@@ -23,7 +23,7 @@ export const EngineBadge = () => {
                 {/* Logo Container - Perfectly Centered in Idle State */}
                 <div className="w-16 h-16 flex items-center justify-center shrink-0 relative z-10">
                     <img
-                        src="/Assets/Primary On Dark_Stack.png"
+                        src="/assets/Primary On Dark_Stack.png"
                         alt="A47 News"
                         className="w-8 h-8 object-contain opacity-90 group-hover:opacity-100 transition-opacity"
                     />
