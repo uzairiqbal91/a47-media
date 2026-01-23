@@ -62,8 +62,8 @@ export const EditorialAssistant: React.FC = () => {
             {messages.map((m, i) => (
               <div key={i} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
                 <div className={`max-w-[85%] p-4 rounded-2xl text-[13px] font-medium leading-relaxed shadow-sm ${m.role === 'user'
-                    ? 'bg-brand text-white rounded-tr-none shadow-brand/20'
-                    : 'bg-white/80 text-slate-700 border border-white/80 backdrop-blur-md rounded-tl-none shadow-black/5'
+                  ? 'bg-brand text-white rounded-tr-none shadow-brand/20'
+                  : 'bg-white/80 text-slate-700 border border-white/80 backdrop-blur-md rounded-tl-none shadow-black/5'
                   }`}>
                   {m.content}
                 </div>
@@ -93,7 +93,7 @@ export const EditorialAssistant: React.FC = () => {
           onClick={() => setIsOpen(true)}
           className="w-16 h-16 glass rounded-full shadow-2xl flex items-center justify-center hover:scale-110 active:scale-95 transition-all group border border-white/20"
         >
-          <img src="/assets/Clock.png" alt="Clock" className="w-10 h-10 relative z-10" />
+          <img src="/assets/clock.png" alt="Clock" className="w-10 h-10 relative z-10" />
         </button>
       )}
     </div>
