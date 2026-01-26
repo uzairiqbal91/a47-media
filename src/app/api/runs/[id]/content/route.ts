@@ -1,0 +1,190 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { createClient } from '@/lib/supabase/server'
+import { callOpenRouterStream, parseAIResponse } from '@/lib/ai/openrouter'
+import { SYSTEM_PROMPTS } from '@/lib/ai/system-prompts'
+
+/**
+ * Generate final content for a run based on approved storyboard
+ * POST /api/runs/[id]/content
+ */
+export async function POST(
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  try {
+    const { id: runId } = await params
+    const supabase = await createClient()
+
+    // Fetch run with all related data
+    const { data: run, error: runError } = await supabase
+      .from('runs')
+      .select(`
+        *,
+        lens_versions!runs_lens_version_id_fkey (
+          id,
+          lens_content,
+          lenses!lens_versions_lens_id_fkey (
+            name,
+            description
+          )
+        ),
+        format_specs!runs_format_spec_id_fkey (
+          id,
+          spec_name,
+          spec_category,
+          spec_details
+        )
+      `)
+      .eq('id', runId)
+      .single()
+
+    if (runError || !run) {
+      return NextResponse.json(
+        { error: 'Run not found' },
+        { status: 404 }
+      )
+    }
+
+    // Fetch storyboard artifact
+    const { data: storyboardArtifact, error: storyboardError } = await supabase
+      .from('artifacts')
+      .select('content')
+      .eq('run_id', runId)
+      .eq('artifact_type', 'storyboard')
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .single()
+
+    if (storyboardError || !storyboardArtifact) {
+      return NextResponse.json(
+        { error: 'Storyboard not found. Please generate storyboard first.' },
+        { status: 404 }
+      )
+    }
+
+    // Check if run status is 'complete' (storyboard approved)
+    if (run.status !== 'complete') {
+      return NextResponse.json(
+        { error: 'Storyboard must be approved before generating content.' },
+        { status: 400 }
+      )
+    }
+
+    // Build user prompt
+    const storyboard = storyboardArtifact.content
+    const lensVersion = run.lens_versions
+    const format = run.format_specs
+
+    const userPrompt = `
+Approved Storyboard:
+${JSON.stringify(storyboard, null, 2)}
+
+---
+
+Creator Lens (House Lens):
+${JSON.stringify({
+  name: lensVersion.lenses.name,
+  description: lensVersion.lenses.description,
+  lens_content: lensVersion.lens_content
+}, null, 2)}
+
+---
+
+Output Format:
+Format: ${format.spec_name}
+Category: ${format.spec_category}
+Spec Details: ${JSON.stringify(format.spec_details, null, 2)}
+
+---
+
+Please transform this storyboard into publish-ready content that matches the creator's voice and the specified format.
+`.trim()
+
+    // Create streaming response
+    const encoder = new TextEncoder()
+    let fullResponse = ''
+
+    const stream = new TransformStream({
+      async start(controller) {
+        try {
+          const openRouterStream = await callOpenRouterStream(
+            SYSTEM_PROMPTS.GENERATE_CONTENT,
+            userPrompt,
+            {
+              onChunk: (chunk: string) => {
+                fullResponse += chunk
+                controller.enqueue(encoder.encode(`data: ${JSON.stringify({ chunk })}\n\n`))
+              },
+              onComplete: (fullText: string) => {
+                try {
+                  const parsed = parseAIResponse(fullText)
+
+                  controller.enqueue(
+                    encoder.encode(`data: ${JSON.stringify({
+                      type: 'complete',
+                      data: parsed
+                    })}\n\n`)
+                  )
+                  controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+                  controller.close()
+                } catch (parseError) {
+                  console.error('Failed to parse AI response:', parseError)
+                  controller.enqueue(
+                    encoder.encode(`data: ${JSON.stringify({
+                      type: 'error',
+                      error: 'Failed to parse AI response. Please try again.'
+                    })}\n\n`)
+                  )
+                  controller.close()
+                }
+              },
+              onError: (error: Error) => {
+                console.error('OpenRouter stream error:', error)
+                controller.enqueue(
+                  encoder.encode(`data: ${JSON.stringify({
+                    type: 'error',
+                    error: 'Platform is facing technical issues. Please try again later.'
+                  })}\n\n`)
+                )
+                controller.close()
+              }
+            },
+            {
+              temperature: 0.7,
+              maxTokens: 4096
+            }
+          )
+
+          const reader = openRouterStream.getReader()
+          while (true) {
+            const { done } = await reader.read()
+            if (done) break
+          }
+        } catch (error) {
+          console.error('Stream initialization error:', error)
+          controller.enqueue(
+            encoder.encode(`data: ${JSON.stringify({
+              type: 'error',
+              error: 'Platform is facing technical issues. Please try again later.'
+            })}\n\n`)
+          )
+          controller.close()
+        }
+      }
+    })
+
+    return new Response(stream.readable, {
+      headers: {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        'Connection': 'keep-alive',
+      },
+    })
+  } catch (error) {
+    console.error('Content generation error:', error)
+    return NextResponse.json(
+      { error: 'Platform is facing technical issues. Please try again later.' },
+      { status: 500 }
+    )
+  }
+}
