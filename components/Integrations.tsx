@@ -1,5 +1,5 @@
 
-import React from 'react';
+import React, { useState, useRef } from 'react';
 
 const STACK = [
   {
@@ -33,8 +33,20 @@ const STACK = [
 ];
 
 export const Integrations: React.FC = () => {
+  const mobileRef = useRef<HTMLDivElement>(null);
+  const [activeMobileIndex, setActiveMobileIndex] = useState(0);
+
+  const handleMobileScroll = () => {
+    if (mobileRef.current) {
+      const scrollLeft = mobileRef.current.scrollLeft;
+      const itemWidth = mobileRef.current.scrollWidth / STACK.length;
+      const index = Math.round(scrollLeft / itemWidth);
+      setActiveMobileIndex(Math.min(Math.max(0, index), STACK.length - 1));
+    }
+  };
+
   return (
-    <section className="py-32 px-6 md:px-12 max-w-[1400px] mx-auto relative overflow-hidden bg-white">
+    <section className="py-32 px-6 md:px-12 max-w-[1600px] mx-auto relative overflow-hidden bg-white">
       {/* Structural Decoration */}
       <div className="absolute top-0 left-0 w-full h-px bg-neutral-100" />
       <div className="absolute top-0 left-1/4 w-px h-full bg-neutral-50/50" />
@@ -56,34 +68,94 @@ export const Integrations: React.FC = () => {
         </p>
       </div>
 
-      <div className="grid md:grid-cols-2 lg:grid-cols-4 border border-neutral-200 divide-x divide-y divide-neutral-200 rounded-[4px] overflow-hidden shadow-2xl shadow-black/5 animate-premium-reveal">
+      {/* --- MOBILE: Horizontal Carousel --- */}
+      <div className="lg:hidden flex overflow-x-auto snap-x snap-mandatory gap-4 pb-8 -mx-6 px-6 no-scrollbar">
         {STACK.map((s, i) => (
           <div
             key={i}
-            className="group relative p-10 bg-white hover:bg-neutral-50 transition-all duration-700 flex flex-col justify-between min-h-[480px]"
+            className="min-w-[85vw] snap-center bg-white border border-neutral-200 rounded-xl p-8 flex flex-col justify-between shadow-sm min-h-[400px]"
+          >
+            <div className="space-y-6">
+              <div className="flex justify-between items-start">
+                <div>
+                  <div className="text-[9px] font-black text-neutral-400 uppercase tracking-widest leading-none mb-2">Category</div>
+                  <h4 className="text-xl font-bold text-neutral-900 tracking-tight italic font-serif">{s.category}</h4>
+                </div>
+                <div className="flex flex-col items-end gap-1">
+                  <span className={`px-2 py-0.5 rounded-[2px] text-[8px] font-black uppercase tracking-widest ${s.status === 'Optimizing' ? 'bg-amber-50 text-amber-600' : 'bg-brand/5 text-brand'}`}>
+                    {s.status}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {s.items.map((item, idx) => (
+                  <div key={idx} className="px-3 py-1.5 bg-neutral-100 rounded-[4px] border border-neutral-200 text-[10px] font-bold text-neutral-600">
+                    {item}
+                  </div>
+                ))}
+              </div>
+
+              <p className="text-sm text-neutral-500 font-medium leading-relaxed">
+                {s.desc}
+              </p>
+            </div>
+
+            <div className="pt-6 border-t border-neutral-100 flex items-center justify-between mt-auto">
+              <div className="flex items-center gap-2 text-[9px] font-black text-neutral-300 uppercase tracking-[0.2em] font-mono">
+                {s.technical}
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Mobile Indicator */}
+      <div className="lg:hidden flex justify-center pb-12">
+        <div className="relative w-48">
+          <div className="absolute top-1/2 left-0 w-full h-[2px] bg-brand/20 -translate-y-1/2 rounded-full" />
+          <div className="absolute top-1/2 left-0 h-[2px] bg-brand -translate-y-1/2 rounded-full transition-all duration-500 will-change-[width]"
+            style={{ width: `${(activeMobileIndex / (STACK.length - 1)) * 100}%` }}
+          />
+          <div className="relative flex justify-between items-center w-full">
+            {STACK.map((_, i) => (
+              <div
+                key={i}
+                className={`w-2.5 h-2.5 rounded-full border-2 border-white transition-all duration-500 ${i === activeMobileIndex ? 'bg-brand scale-125' : 'bg-brand/30'}`}
+              />
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* --- DESKTOP: Grid --- */}
+      <div className="hidden lg:grid grid-cols-2 lg:grid-cols-4 border border-neutral-200 divide-x divide-y divide-neutral-200 rounded-[4px] overflow-hidden shadow-2xl shadow-black/5 animate-premium-reveal">
+        {STACK.map((s, i) => (
+          <div
+            key={i}
+            className="group relative p-8 bg-white hover:bg-neutral-50 transition-all duration-700 flex flex-col justify-between min-h-[320px]"
           >
             {/* Corner Accent */}
             <div className="absolute top-0 right-0 w-8 h-8 border-t border-r border-transparent group-hover:border-brand/20 transition-all duration-700" />
 
-            <div className="space-y-12">
+            <div className="space-y-6">
               <div className="flex justify-between items-start">
-                <div className="space-y-2">
+                <div className="space-y-1">
                   <div className="text-[9px] font-black text-neutral-400 uppercase tracking-widest leading-none">Category</div>
-                  <h4 className="text-xl font-bold text-neutral-900 tracking-tight italic font-serif">{s.category}</h4>
+                  <h4 className="text-lg font-bold text-neutral-900 tracking-tight italic font-serif">{s.category}</h4>
                 </div>
                 <div className="flex flex-col items-end gap-1">
                   <span className={`px-2 py-0.5 rounded-[2px] text-[8px] font-black uppercase tracking-widest ${s.status === 'Optimizing' ? 'bg-amber-50 text-amber-600' : 'bg-brand/5 text-brand'
                     }`}>
                     {s.status}
                   </span>
-                  <span className="text-[7px] font-black text-neutral-300 uppercase tracking-widest">v2.1</span>
                 </div>
               </div>
 
               {/* Visual "Chips" */}
               <div className="flex flex-wrap gap-2">
                 {s.items.map((item, idx) => (
-                  <div key={idx} className="px-3 py-1.5 bg-neutral-100 rounded-[4px] border border-neutral-200 text-[10px] font-bold text-neutral-600 group-hover:bg-white group-hover:border-brand/20 group-hover:text-brand transition-all duration-500">
+                  <div key={idx} className="px-2.5 py-1 bg-neutral-100 rounded-[4px] border border-neutral-200 text-[10px] font-bold text-neutral-600 group-hover:bg-white group-hover:border-brand/20 group-hover:text-brand transition-all duration-500">
                     {item}
                   </div>
                 ))}
@@ -93,28 +165,18 @@ export const Integrations: React.FC = () => {
                 <p className="text-sm text-neutral-500 font-medium leading-relaxed">
                   {s.desc}
                 </p>
-                <div className="flex items-center gap-3 text-[9px] font-black text-neutral-300 uppercase tracking-[0.2em] font-mono">
-                  <svg className="w-3 h-3 text-brand opacity-0 group-hover:opacity-100 transition-opacity" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M13 10V3L4 14h7v7l9-11h-7z" />
-                  </svg>
-                  {s.technical}
-                </div>
               </div>
             </div>
 
-            <div className="mt-12 pt-8 border-t border-neutral-100 flex items-center justify-between">
-              <button className="text-[10px] font-black uppercase tracking-[0.2em] text-neutral-400 hover:text-brand transition-all flex items-center gap-2">
-                Documentation
-                <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
-                </svg>
-              </button>
-              <div className="w-8 h-8 rounded bg-neutral-100 flex items-center justify-center opacity-0 group-hover:opacity-100 group-hover:translate-x-0 translate-x-4 transition-all duration-700">
-                <svg className="w-4 h-4 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M9 5l7 7-7 7" />
-                </svg>
-              </div>
+            <div className="mt-6 flex items-center gap-3 text-[9px] font-black text-neutral-300 uppercase tracking-[0.2em] font-mono">
+              <svg className="w-3 h-3 text-brand opacity-0 group-hover:opacity-100 transition-opacity" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M13 10V3L4 14h7v7l9-11h-7z" />
+              </svg>
+              {s.technical}
             </div>
+
+            {/* Documentation Buttons (Hidden) */}
+            {/* <div className="mt-12 pt-8 border-t border-neutral-100 flex items-center justify-between">...</div> */}
           </div>
         ))}
       </div>

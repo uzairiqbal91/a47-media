@@ -108,14 +108,6 @@ export const Footer = () => {
 
                         <div className="flex gap-12 text-[10px] uppercase tracking-widest font-bold text-neutral-500">
                             <div className="flex flex-col gap-1">
-                                <span>London</span>
-                                <span className="text-white">14:32 GMT</span>
-                            </div>
-                            <div className="flex flex-col gap-1">
-                                <span>New York</span>
-                                <span className="text-white">09:32 EST</span>
-                            </div>
-                            <div className="flex flex-col gap-1">
                                 <span>System Status</span>
                                 <span className="text-emerald-500 flex items-center gap-2">
                                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />

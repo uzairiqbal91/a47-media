@@ -284,7 +284,8 @@ export const LiveDemo: React.FC = () => {
         </div>
 
         {/* Floating Detail Badges */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-6">
+        {/* Floating Detail Badges */}
+        {/* <div className="grid grid-cols-2 md:grid-cols-4 gap-6">
           {[
             { label: 'Latency', val: '12ms', desc: 'Sync lag' },
             { label: 'Uptime', val: '100%', desc: 'Nodes active' },
@@ -297,7 +298,7 @@ export const LiveDemo: React.FC = () => {
               <p className="text-[10px] text-neutral-400 font-bold uppercase tracking-widest">{stat.desc}</p>
             </div>
           ))}
-        </div>
+        </div> */}
       </div>
     </section>
   );

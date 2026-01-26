@@ -6,7 +6,7 @@ export const Pricing: React.FC = () => {
     <section className="py-24 px-6 md:px-12 bg-neutral-950 text-white relative overflow-hidden">
       <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[100vw] h-[100vw] bg-brand/10 blur-[200px] rounded-full -z-10" />
 
-      <div className="max-w-[1400px] mx-auto">
+      <div className="max-w-[1600px] mx-auto">
         <div className="text-center mb-20 space-y-6">
           <span className="text-brand text-[10px] font-black uppercase tracking-[0.5em]">Scale</span>
           <h2 className="font-heading text-4xl md:text-6xl font-bold tracking-tight">Deployment Packages</h2>

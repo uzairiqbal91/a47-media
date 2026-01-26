@@ -97,6 +97,19 @@ export const WorkflowSection: React.FC = () => {
   const activeStep = STEPS.find(s => s.id === activeStepId) || STEPS[0];
 
   const [isHovering, setIsHovering] = useState(false);
+  const mobileRef = useRef<HTMLDivElement>(null);
+  const [activeMobileIndex, setActiveMobileIndex] = useState(0);
+
+  const handleMobileScroll = () => {
+    if (mobileRef.current) {
+      const scrollLeft = mobileRef.current.scrollLeft;
+      // Approximate card width: 85vw. For accuracy we can use element child width.
+      // But simple division of scroll width / count is usually safer if items are equal.
+      const itemWidth = mobileRef.current.scrollWidth / STEPS.length;
+      const index = Math.round(scrollLeft / itemWidth);
+      setActiveMobileIndex(Math.min(Math.max(0, index), STEPS.length - 1));
+    }
+  };
 
   // Idle Animation
   useEffect(() => {
@@ -159,7 +172,7 @@ export const WorkflowSection: React.FC = () => {
       ref={sectionRef}
       onMouseMove={handleMouseMove}
       onMouseLeave={handleMouseLeave}
-      className="py-32 px-6 md:px-12 max-w-[1400px] mx-auto relative overflow-hidden bg-white"
+      className="py-32 px-6 md:px-12 max-w-[1600px] mx-auto relative overflow-hidden bg-white"
       style={{
         '--mouse-x': '50%',
         '--mouse-y': '50%',
@@ -177,28 +190,93 @@ export const WorkflowSection: React.FC = () => {
         }}
       />
 
-      <div className="mb-20 space-y-8 relative z-10 max-w-4xl">
+      <div className="mb-12 lg:mb-20 space-y-6 lg:space-y-8 relative z-10 max-w-4xl">
         <div className="flex items-center gap-4">
-          <div className="h-px w-12 bg-brand/40" />
-          <span className="text-[10px] font-black text-brand uppercase tracking-[0.5em]">System Process Flow</span>
+          <div className="h-px w-8 lg:w-12 bg-brand/40" />
+          <span className="text-[9px] lg:text-[10px] font-black text-brand uppercase tracking-[0.5em]">System Process Flow</span>
         </div>
-        <h2 className="font-heading text-5xl md:text-7xl font-bold text-neutral-900 tracking-tighter leading-[0.9]">
+        <h2 className="font-heading text-4xl md:text-5xl md:text-7xl font-bold text-neutral-900 tracking-tighter leading-[0.95] md:leading-[0.9]">
           Editorial flow, <br />
           <span className="font-serif italic font-normal text-brand">standardized.</span>
         </h2>
-        <p className="text-neutral-500 text-xl max-w-2xl font-medium leading-relaxed">
+        <p className="text-neutral-500 text-lg md:text-xl max-w-2xl font-medium leading-relaxed">
           The A47 operating system defines the rigid precision standards required for high-stakes enterprise journalism at scale.
         </p>
       </div>
 
-      <div className="grid lg:grid-cols-12 gap-16 relative">
-        <div className="lg:col-span-4 relative group/nav">
+      {/* --- MOBILE: Swipeable Carousel --- */}
+      <div
+        ref={mobileRef}
+        onScroll={handleMobileScroll}
+        className="lg:hidden flex overflow-x-auto snap-x snap-mandatory gap-4 pb-8 -mx-6 px-6 no-scrollbar"
+      >
+        {STEPS.map((step) => (
+          <div
+            key={step.id}
+            className="min-w-[85vw] snap-center bg-white rounded-3xl border border-neutral-200 shadow-xl shadow-black/5 overflow-hidden flex flex-col"
+          >
+            {/* Header */}
+            <div className="p-8 border-b border-neutral-100 bg-neutral-50/50 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <div className="w-1.5 h-1.5 rounded-full bg-brand" />
+                  <span className="text-[9px] font-black text-brand uppercase tracking-[0.2em]">{step.title}</span>
+                </div>
+                <span className="text-[9px] font-black text-neutral-300 uppercase tracking-widest">ID: {step.id.toUpperCase()}</span>
+              </div>
+              <h3 className="font-heading text-2xl font-bold text-neutral-900 leading-tight">
+                {step.desc}
+              </h3>
+            </div>
+
+            {/* Content Body */}
+            <div className="p-8 space-y-8 flex-1 flex flex-col justify-between">
+              <p className="text-base text-neutral-500 font-medium leading-relaxed">
+                {step.detail.description}
+              </p>
+
+              {/* Stats Grid */}
+              <div className="grid grid-cols-2 gap-4 pt-4 border-t border-neutral-100">
+                {step.detail.stats.slice(0, 2).map((stat, i) => (
+                  <div key={i} className="space-y-1">
+                    <div className="text-[8px] font-black text-neutral-400 uppercase tracking-widest">{stat.l}</div>
+                    <div className="text-2xl font-black text-neutral-900 italic font-serif">{stat.v}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Mobile Indicator */}
+      <div className="lg:hidden flex justify-center pb-12">
+        <div className="relative w-48">
+          <div className="absolute top-1/2 left-0 w-full h-[2px] bg-brand/20 -translate-y-1/2 rounded-full" />
+          <div className="absolute top-1/2 left-0 h-[2px] bg-brand -translate-y-1/2 rounded-full transition-all duration-500 will-change-[width]"
+            style={{ width: `${(activeMobileIndex / (STEPS.length - 1)) * 100}%` }}
+          />
+          <div className="relative flex justify-between items-center w-full">
+            {STEPS.map((_, i) => (
+              <div
+                key={i}
+                className={`w-2.5 h-2.5 rounded-full border-2 border-white transition-all duration-500 ${i === activeMobileIndex ? 'bg-brand scale-125' : 'bg-brand/30'}`}
+              />
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* --- DESKTOP: Interactive Grid --- */}
+      <div className="hidden lg:grid grid-cols-12 gap-16 relative">
+        <div className="col-span-4 relative group/nav">
           <div className="absolute left-[19px] top-8 bottom-8 w-[1px] bg-neutral-100" />
           <div className="space-y-4">
             {STEPS.map((step) => (
               <div
                 key={step.id}
                 onMouseEnter={() => handleStepChange(step.id)}
+                onClick={() => handleStepChange(step.id)}
                 className={`group relative pl-12 py-6 cursor-pointer transition-all duration-500 ${activeStepId === step.id ? 'opacity-100' : 'opacity-30 hover:opacity-100'
                   }`}
               >
@@ -220,7 +298,7 @@ export const WorkflowSection: React.FC = () => {
           </div>
         </div>
 
-        <div className="lg:col-span-8 sticky top-32 h-fit z-10 group/hud">
+        <div className="col-span-8 sticky top-32 h-fit z-10 group/hud">
           <div className="absolute -top-12 right-0 opacity-40 group-hover/hud:opacity-100 transition-opacity duration-500 text-right">
             <div className="flex items-center justify-end gap-3">
               <span className="text-[8px] font-black text-neutral-400 uppercase tracking-[0.4em]">
