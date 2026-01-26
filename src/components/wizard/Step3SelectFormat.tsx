@@ -134,7 +134,7 @@ export function Step3SelectFormat({
 
       {/* Formats by Category */}
       <div className="space-y-6 mb-8 max-h-[500px] overflow-y-auto pr-2">
-        {Object.entries(groupedFormats).map(([category, categoryFormats]) => (
+        {(Object.entries(groupedFormats) as [string, any[]][]).map(([category, categoryFormats]) => (
           <div key={category}>
             <div className="flex items-center gap-3 mb-3">
               <div className="w-10 h-10 bg-brand/10 rounded-xl flex items-center justify-center text-brand">
