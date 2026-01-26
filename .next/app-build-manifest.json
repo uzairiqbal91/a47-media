@@ -26,6 +26,16 @@
       "static/chunks/main-app.js",
       "static/chunks/app/dashboard/articles/[id]/page.js"
     ],
+    "/dashboard/lens/page": [
+      "static/chunks/webpack.js",
+      "static/chunks/main-app.js",
+      "static/chunks/app/dashboard/lens/page.js"
+    ],
+    "/dashboard/lens/[id]/page": [
+      "static/chunks/webpack.js",
+      "static/chunks/main-app.js",
+      "static/chunks/app/dashboard/lens/[id]/page.js"
+    ],
     "/_not-found/page": [
       "static/chunks/webpack.js",
       "static/chunks/main-app.js",
