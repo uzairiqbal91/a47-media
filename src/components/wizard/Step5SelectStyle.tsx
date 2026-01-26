@@ -42,7 +42,7 @@ export function Step5SelectStyle({
         throw new Error('No run ID found. Please go back and try again.')
       }
 
-      // Call the streaming API
+      // Call the non-streaming API
       const response = await fetch(`/api/runs/${runId}/styles`, {
         method: 'POST'
       })
@@ -52,67 +52,20 @@ export function Step5SelectStyle({
         throw new Error(errorData.error || 'Failed to generate styles')
       }
 
-      const reader = response.body?.getReader()
-      if (!reader) {
-        throw new Error('No response stream available')
-      }
+      const result = await response.json()
 
-      const decoder = new TextDecoder()
-      let generatedStyles: any = null
-
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-
-        const chunk = decoder.decode(value)
-        const lines = chunk.split('\n')
-
-        for (const line of lines) {
-          if (line.startsWith('data: ')) {
-            const data = line.slice(6)
-
-            if (data === '[DONE]') {
-              continue
-            }
-
-            try {
-              const parsed = JSON.parse(data)
-
-              if (parsed.type === 'error') {
-                throw new Error(parsed.error)
-              }
-
-              if (parsed.type === 'complete') {
-                generatedStyles = parsed.data
-              }
-            } catch (e) {
-              console.error('Error parsing SSE data:', e)
-            }
-          }
-        }
-      }
-
-      if (!generatedStyles) {
+      if (!result.success || !result.data) {
         throw new Error('No styles generated. Please try again.')
       }
 
       // Extract the story_style_options array from the response
-      const styleOptions = generatedStyles.story_style_options || []
+      const styleOptions = result.data.story_style_options || []
 
       if (styleOptions.length === 0) {
         throw new Error('No styles were generated. Please try again.')
       }
 
-      // Store styles as artifact in database
-      const supabase = createClient()
-      await supabase
-        .from('artifacts')
-        .insert({
-          run_id: runId,
-          artifact_type: 'styles',
-          content: generatedStyles
-        })
-
+      // API already saved the artifact to database, just update local state
       setStyles(styleOptions)
       updateWizardData({ styles: styleOptions })
 

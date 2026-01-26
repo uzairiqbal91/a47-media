@@ -1,5 +1,3 @@
 {
-  "/dashboard/page": "app/dashboard/page.js",
-  "/dashboard/history/[id]/page": "app/dashboard/history/[id]/page.js",
-  "/dashboard/history/page": "app/dashboard/history/page.js"
+  "/api/runs/[id]/content/route": "app/api/runs/[id]/content/route.js"
 }

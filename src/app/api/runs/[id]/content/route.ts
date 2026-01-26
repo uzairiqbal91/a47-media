@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { callOpenRouterStream, parseAIResponse } from '@/lib/ai/openrouter'
+import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { SYSTEM_PROMPTS } from '@/lib/ai/system-prompts'
 
 /**
@@ -22,16 +22,16 @@ export async function POST(
         *,
         lens_versions!runs_lens_version_id_fkey (
           id,
-          lens_content,
+          markdown_content,
           lenses!lens_versions_lens_id_fkey (
-            name,
-            description
+            id,
+            name
           )
         ),
         format_specs!runs_format_spec_id_fkey (
           id,
           spec_name,
-          spec_category,
+          format,
           spec_details
         )
       `)
@@ -81,104 +81,65 @@ ${JSON.stringify(storyboard, null, 2)}
 
 ---
 
-Creator Lens (House Lens):
-${JSON.stringify({
-  name: lensVersion.lenses.name,
-  description: lensVersion.lenses.description,
-  lens_content: lensVersion.lens_content
-}, null, 2)}
+Creator Lens Document (Full Markdown):
+${lensVersion.markdown_content}
 
 ---
 
-Output Format:
+Output Format Specification:
 Format: ${format.spec_name}
-Category: ${format.spec_category}
+Category: ${format.format}
 Spec Details: ${JSON.stringify(format.spec_details, null, 2)}
 
 ---
 
-Please transform this storyboard into publish-ready content that matches the creator's voice and the specified format.
+Transform this storyboard into publish-ready content that matches the creator's voice and the specified format.
 `.trim()
 
-    // Create streaming response
-    const encoder = new TextEncoder()
-    let fullResponse = ''
-
-    const stream = new TransformStream({
-      async start(controller) {
-        try {
-          const openRouterStream = await callOpenRouterStream(
-            SYSTEM_PROMPTS.GENERATE_CONTENT,
-            userPrompt,
-            {
-              onChunk: (chunk: string) => {
-                fullResponse += chunk
-                controller.enqueue(encoder.encode(`data: ${JSON.stringify({ chunk })}\n\n`))
-              },
-              onComplete: (fullText: string) => {
-                try {
-                  const parsed = parseAIResponse(fullText)
-
-                  controller.enqueue(
-                    encoder.encode(`data: ${JSON.stringify({
-                      type: 'complete',
-                      data: parsed
-                    })}\n\n`)
-                  )
-                  controller.enqueue(encoder.encode('data: [DONE]\n\n'))
-                  controller.close()
-                } catch (parseError) {
-                  console.error('Failed to parse AI response:', parseError)
-                  controller.enqueue(
-                    encoder.encode(`data: ${JSON.stringify({
-                      type: 'error',
-                      error: 'Failed to parse AI response. Please try again.'
-                    })}\n\n`)
-                  )
-                  controller.close()
-                }
-              },
-              onError: (error: Error) => {
-                console.error('OpenRouter stream error:', error)
-                controller.enqueue(
-                  encoder.encode(`data: ${JSON.stringify({
-                    type: 'error',
-                    error: 'Platform is facing technical issues. Please try again later.'
-                  })}\n\n`)
-                )
-                controller.close()
-              }
-            },
-            {
-              temperature: 0.7,
-              maxTokens: 4096
-            }
-          )
-
-          const reader = openRouterStream.getReader()
-          while (true) {
-            const { done } = await reader.read()
-            if (done) break
-          }
-        } catch (error) {
-          console.error('Stream initialization error:', error)
-          controller.enqueue(
-            encoder.encode(`data: ${JSON.stringify({
-              type: 'error',
-              error: 'Platform is facing technical issues. Please try again later.'
-            })}\n\n`)
-          )
-          controller.close()
-        }
+    // Call OpenRouter API (non-streaming)
+    const aiResponse = await callOpenRouter(
+      SYSTEM_PROMPTS.GENERATE_CONTENT,
+      userPrompt,
+      {
+        temperature: 0.7,
+        maxTokens: 8192
       }
-    })
+    )
 
-    return new Response(stream.readable, {
-      headers: {
-        'Content-Type': 'text/event-stream',
-        'Cache-Control': 'no-cache',
-        'Connection': 'keep-alive',
-      },
+    // Parse the AI response
+    const parsed = parseAIResponse(aiResponse)
+
+    // Save to content_outputs table
+    const { error: contentError } = await supabase
+      .from('content_outputs')
+      .insert({
+        run_id: runId,
+        content: parsed,
+        version_number: 1,
+        is_current: true,
+        status: 'final'
+      })
+
+    if (contentError) {
+      console.error('Failed to save content:', contentError)
+      return NextResponse.json(
+        { error: 'Failed to save content. Please try again.' },
+        { status: 500 }
+      )
+    }
+
+    // Update run status to completed
+    await supabase
+      .from('runs')
+      .update({
+        status: 'completed',
+        completed_at: new Date().toISOString()
+      })
+      .eq('id', runId)
+
+    return NextResponse.json({
+      success: true,
+      data: parsed
     })
   } catch (error) {
     console.error('Content generation error:', error)

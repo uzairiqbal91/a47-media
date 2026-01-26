@@ -50,7 +50,7 @@ export function Step7GenerateContent({
         throw new Error('No run ID found. Please go back and try again.')
       }
 
-      // Call the streaming API
+      // Call the non-streaming API
       const response = await fetch(`/api/runs/${runId}/content`, {
         method: 'POST'
       })
@@ -60,65 +60,14 @@ export function Step7GenerateContent({
         throw new Error(errorData.error || 'Failed to generate content')
       }
 
-      const reader = response.body?.getReader()
-      if (!reader) {
-        throw new Error('No response stream available')
-      }
+      const result = await response.json()
 
-      const decoder = new TextDecoder()
-      let generatedContent: any = null
-
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-
-        const chunk = decoder.decode(value)
-        const lines = chunk.split('\n')
-
-        for (const line of lines) {
-          if (line.startsWith('data: ')) {
-            const data = line.slice(6)
-
-            if (data === '[DONE]') {
-              continue
-            }
-
-            try {
-              const parsed = JSON.parse(data)
-
-              if (parsed.type === 'error') {
-                throw new Error(parsed.error)
-              }
-
-              if (parsed.type === 'complete') {
-                generatedContent = parsed.data
-              }
-            } catch (e) {
-              console.error('Error parsing SSE data:', e)
-            }
-          }
-        }
-      }
-
-      if (!generatedContent) {
+      if (!result.success || !result.data) {
         throw new Error('No content generated. Please try again.')
       }
 
-      const contentData = generatedContent.content || generatedContent
-
-      // Save as content output
-      const supabase = createClient()
-      const { data: contentOutput } = await supabase
-        .from('content_outputs')
-        .insert({
-          run_id: runId,
-          content: contentData,
-          version_number: 1,
-          is_current: true,
-          status: 'completed'
-        })
-        .select()
-        .single()
+      // API already saved to content_outputs and updated run status
+      const contentData = result.data
 
       setContent(contentData)
       updateWizardData({ content: contentData })

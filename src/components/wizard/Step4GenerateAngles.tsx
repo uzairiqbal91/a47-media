@@ -45,76 +45,30 @@ export function Step4GenerateAngles({
         throw new Error('No run ID found. Please go back and try again.')
       }
 
-      // Call the streaming API
+      // Call the non-streaming API
       const response = await fetch(`/api/runs/${runId}/angles`, {
         method: 'POST'
       })
 
       if (!response.ok) {
-        throw new Error('Failed to generate angles')
+        const errorData = await response.json().catch(() => ({}))
+        throw new Error(errorData.error || 'Failed to generate angles')
       }
 
-      const reader = response.body?.getReader()
-      if (!reader) {
-        throw new Error('No response stream available')
-      }
+      const result = await response.json()
 
-      const decoder = new TextDecoder()
-      let generatedAngles: any = null
-
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-
-        const chunk = decoder.decode(value)
-        const lines = chunk.split('\n')
-
-        for (const line of lines) {
-          if (line.startsWith('data: ')) {
-            const data = line.slice(6)
-
-            if (data === '[DONE]') {
-              continue
-            }
-
-            try {
-              const parsed = JSON.parse(data)
-
-              if (parsed.type === 'error') {
-                throw new Error(parsed.error)
-              }
-
-              if (parsed.type === 'complete') {
-                generatedAngles = parsed.data
-              }
-            } catch (e) {
-              console.error('Error parsing SSE data:', e)
-            }
-          }
-        }
-      }
-
-      if (!generatedAngles) {
+      if (!result.success || !result.data) {
         throw new Error('No angles generated. Please try again.')
       }
 
       // Extract the angle_menu array from the response
-      const angleMenu = generatedAngles.angle_menu || []
+      const angleMenu = result.data.angle_menu || []
 
       if (angleMenu.length === 0) {
         throw new Error('No angles were generated. Please try again.')
       }
 
-      // Store angles as artifact in database
-      const supabase = createClient()
-      await supabase
-        .from('artifacts')
-        .insert({
-          run_id: runId,
-          artifact_type: 'angles',
-          content: generatedAngles
-        })
-
+      // API already saved the artifact to database, just update local state
       setAngles(angleMenu)
       updateWizardData({ angles: angleMenu })
     } catch (error: any) {

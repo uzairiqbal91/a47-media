@@ -39,7 +39,7 @@ export function Step6ReviewStoryboard({
         throw new Error('No run ID found. Please go back and try again.')
       }
 
-      // Call the streaming API
+      // Call the non-streaming API
       const response = await fetch(`/api/runs/${runId}/storyboard`, {
         method: 'POST'
       })
@@ -49,62 +49,15 @@ export function Step6ReviewStoryboard({
         throw new Error(errorData.error || 'Failed to generate storyboard')
       }
 
-      const reader = response.body?.getReader()
-      if (!reader) {
-        throw new Error('No response stream available')
-      }
+      const result = await response.json()
 
-      const decoder = new TextDecoder()
-      let generatedStoryboard: any = null
-
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-
-        const chunk = decoder.decode(value)
-        const lines = chunk.split('\n')
-
-        for (const line of lines) {
-          if (line.startsWith('data: ')) {
-            const data = line.slice(6)
-
-            if (data === '[DONE]') {
-              continue
-            }
-
-            try {
-              const parsed = JSON.parse(data)
-
-              if (parsed.type === 'error') {
-                throw new Error(parsed.error)
-              }
-
-              if (parsed.type === 'complete') {
-                generatedStoryboard = parsed.data
-              }
-            } catch (e) {
-              console.error('Error parsing SSE data:', e)
-            }
-          }
-        }
-      }
-
-      if (!generatedStoryboard) {
+      if (!result.success || !result.data) {
         throw new Error('No storyboard generated. Please try again.')
       }
 
-      // Store storyboard as artifact
-      const supabase = createClient()
-      await supabase
-        .from('artifacts')
-        .insert({
-          run_id: runId,
-          artifact_type: 'storyboard',
-          content: generatedStoryboard
-        })
-
-      setStoryboard(generatedStoryboard)
-      updateWizardData({ storyboard: generatedStoryboard })
+      // API already saved the artifact to database, just update local state
+      setStoryboard(result.data)
+      updateWizardData({ storyboard: result.data })
     } catch (error: any) {
       console.error('Error generating storyboard:', error)
       setError(error.message || 'Failed to generate storyboard. Please try again.')
