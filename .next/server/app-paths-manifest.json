@@ -1,8 +1,5 @@
 {
-  "/api/lens/generate-from-qa/route": "app/api/lens/generate-from-qa/route.js",
-  "/dashboard/lens/create/samples/page": "app/dashboard/lens/create/samples/page.js",
-  "/dashboard/lens/page": "app/dashboard/lens/page.js",
-  "/dashboard/lens/[id]/page": "app/dashboard/lens/[id]/page.js",
   "/dashboard/page": "app/dashboard/page.js",
-  "/dashboard/lens/create/qa/page": "app/dashboard/lens/create/qa/page.js"
+  "/dashboard/history/[id]/page": "app/dashboard/history/[id]/page.js",
+  "/dashboard/history/page": "app/dashboard/history/page.js"
 }

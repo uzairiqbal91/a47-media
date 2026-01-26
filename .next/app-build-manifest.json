@@ -1,9 +1,9 @@
 {
   "pages": {
-    "/dashboard/create/page": [
+    "/dashboard/history/page": [
       "static/chunks/webpack.js",
       "static/chunks/main-app.js",
-      "static/chunks/app/dashboard/create/page.js"
+      "static/chunks/app/dashboard/history/page.js"
     ],
     "/dashboard/layout": [
       "static/chunks/webpack.js",
@@ -16,30 +16,15 @@
       "static/css/app/layout.css",
       "static/chunks/app/layout.js"
     ],
+    "/dashboard/history/[id]/page": [
+      "static/chunks/webpack.js",
+      "static/chunks/main-app.js",
+      "static/chunks/app/dashboard/history/[id]/page.js"
+    ],
     "/dashboard/page": [
       "static/chunks/webpack.js",
       "static/chunks/main-app.js",
       "static/chunks/app/dashboard/page.js"
-    ],
-    "/dashboard/lens/page": [
-      "static/chunks/webpack.js",
-      "static/chunks/main-app.js",
-      "static/chunks/app/dashboard/lens/page.js"
-    ],
-    "/dashboard/lens/create/samples/page": [
-      "static/chunks/webpack.js",
-      "static/chunks/main-app.js",
-      "static/chunks/app/dashboard/lens/create/samples/page.js"
-    ],
-    "/dashboard/lens/[id]/page": [
-      "static/chunks/webpack.js",
-      "static/chunks/main-app.js",
-      "static/chunks/app/dashboard/lens/[id]/page.js"
-    ],
-    "/dashboard/lens/create/qa/page": [
-      "static/chunks/webpack.js",
-      "static/chunks/main-app.js",
-      "static/chunks/app/dashboard/lens/create/qa/page.js"
     ]
   }
 }
