@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { QA_GENERATION_PROMPT } from '@/lib/ai/lens-prompts'
 
 /**
- * Generate lens content from Q&A responses
+ * Generate lens content from Q&A responses using 6-theme structured approach
  * POST /api/lens/generate-from-qa
  */
 export async function POST(request: NextRequest) {
@@ -26,43 +27,38 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'All fields are required' }, { status: 400 })
     }
 
-    // Build system prompt
-    const systemPrompt = `You are an expert content strategist creating a "House Lens" - a comprehensive guide that captures a creator's unique voice, perspective, and editorial style.
+    // Use centralized 6-theme Q&A generation prompt
+    const systemPrompt = QA_GENERATION_PROMPT
 
-Based on the answers provided, generate a detailed House Lens in markdown format that includes:
+    const userPrompt = `Create a House Lens using the following questionnaire answers:
 
-1. **Brand Voice & Personality**: Core characteristics and values
-2. **Target Audience**: Who they write for and why
-3. **Content Focus**: Topics and themes
-4. **Tone & Style**: How they communicate
-5. **Editorial Perspective**: Unique angles and approaches
-6. **Content Goals**: What they aim to achieve
-7. **Writing Guidelines**: Specific dos and don'ts
-8. **Example Patterns**: Common structures and frameworks they use
+═══════════════════════════════════════════════
+CREATOR INFORMATION
+═══════════════════════════════════════════════
 
-The lens should be comprehensive (800-1200 words) and serve as a complete guide for AI to replicate this creator's voice.`
+**Lens Name:** ${lensName}
 
-    const userPrompt = `Create a House Lens for: "${lensName}"
-
-**Brand Voice & Personality:**
+**1) IDENTITY & PROMISE (Brand Voice & Personality):**
 ${brandVoice}
 
-**Target Audience:**
+**2) AUDIENCE REALITY (Target Audience):**
 ${audience}
 
-**Topics Covered:**
-${topics}
-
-**Preferred Tone:**
-${tone}
-
-**Editorial Perspective:**
+**3) POV STYLE (Editorial Perspective):**
 ${perspective}
 
-**Content Goals:**
+**4) HOOK & PACING PREFERENCES (Tone & Style):**
+Preferred Tone: ${tone}
+
+**5) PROOF OF WHAT WORKS (Content Goals):**
 ${contentGoals}
 
-Generate a comprehensive House Lens in markdown format that captures this creator's unique voice and can guide content creation.`
+**6) BRAND SURFACE AREA (Topics Covered):**
+${topics}
+
+═══════════════════════════════════════════════
+
+Now generate the complete House Lens in markdown format following the exact 6-section structure specified in the system prompt. Use the creator's own language from their answers and be specific, not generic.`
 
     // Call OpenRouter API
     const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {

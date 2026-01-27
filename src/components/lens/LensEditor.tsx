@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/Button'
+import { LensTestFlow } from './LensTestFlow'
 
 interface LensEditorProps {
   lensId: string
@@ -27,10 +28,25 @@ export function LensEditor({
   const [markdown, setMarkdown] = useState(initialMarkdown)
   const [isSaving, setIsSaving] = useState(false)
   const [hasChanges, setHasChanges] = useState(false)
+  const [showTestFlow, setShowTestFlow] = useState(false)
 
   const handleMarkdownChange = (value: string) => {
     setMarkdown(value)
     setHasChanges(value !== initialMarkdown)
+  }
+
+  const handleTestLens = () => {
+    setShowTestFlow(true)
+  }
+
+  const handleApproveTest = async () => {
+    // If test is approved, save the lens
+    await handleSave()
+  }
+
+  const handleRejectTest = () => {
+    // Close test flow and allow user to continue editing
+    setShowTestFlow(false)
   }
 
   const handleSave = async () => {
@@ -99,6 +115,17 @@ export function LensEditor({
             </Button>
           </Link>
           <Button
+            variant="outline"
+            size="lg"
+            onClick={handleTestLens}
+            disabled={!hasChanges}
+          >
+            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
+            </svg>
+            Test Changes
+          </Button>
+          <Button
             variant="primary"
             size="lg"
             onClick={handleSave}
@@ -112,6 +139,29 @@ export function LensEditor({
           </Button>
         </div>
       </div>
+
+      {/* Test Flow Section */}
+      {showTestFlow && (
+        <div className="mb-6 bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 p-8">
+          <div className="flex items-center justify-between mb-6">
+            <h2 className="text-xl font-bold text-neutral-900">Test Your Edited Lens</h2>
+            <button
+              onClick={() => setShowTestFlow(false)}
+              className="text-neutral-500 hover:text-neutral-700 transition-colors"
+            >
+              <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
+          <LensTestFlow
+            lensMarkdown={markdown}
+            onApprove={handleApproveTest}
+            onReject={handleRejectTest}
+            showActions={true}
+          />
+        </div>
+      )}
 
       {/* Editor */}
       <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 overflow-hidden">

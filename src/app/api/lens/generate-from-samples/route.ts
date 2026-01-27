@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { SAMPLE_EXTRACTION_PROMPT } from '@/lib/ai/lens-prompts'
 
 /**
- * Generate lens content from writing samples
+ * Generate lens content from writing samples using deep linguistic analysis
  * POST /api/lens/generate-from-samples
  */
 export async function POST(request: NextRequest) {
@@ -29,34 +30,25 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // Build system prompt
-    const systemPrompt = `You are an expert content analyst creating a "House Lens" - a comprehensive guide that captures a creator's unique voice, perspective, and editorial style.
+    // Use centralized deep analysis prompt
+    const systemPrompt = SAMPLE_EXTRACTION_PROMPT
 
-Analyze the provided writing samples to extract and document:
+    const userPrompt = `Analyze the following content samples to create a House Lens for "${lensName}".
 
-1. **Brand Voice & Personality**: Tone, personality traits, values
-2. **Writing Style**: Sentence structure, vocabulary, rhythm
-3. **Content Patterns**: Common themes, structures, frameworks
-4. **Audience Understanding**: Who they write for (inferred from content)
-5. **Editorial Perspective**: Unique angles and approaches
-6. **Engagement Techniques**: How they hook and retain readers
-7. **Content Goals**: What they aim to achieve (inferred)
-8. **Writing Guidelines**: Specific patterns, dos and don'ts
-
-The lens should be comprehensive (800-1200 words) and serve as a complete guide for AI to replicate this creator's voice.`
-
-    const userPrompt = `Create a House Lens for: "${lensName}"
-
-Analyze these ${samples.length} writing samples to extract the creator's voice and style:
+**SAMPLES PROVIDED: ${samples.length}**
 
 ${samples.map((sample: string, index: number) => `
-**Sample ${index + 1}:**
+═══════════════════════════════════════════════
+SAMPLE ${index + 1}:
+═══════════════════════════════════════════════
+
 ${sample}
 
----
 `).join('\n')}
 
-Based on these samples, generate a comprehensive House Lens in markdown format that captures this creator's unique voice, patterns, and can guide future content creation.`
+═══════════════════════════════════════════════
+
+Now perform the comprehensive 4-dimensional analysis (sentence-level, word-level, paragraph structure, narrative arc) and generate the complete House Lens in the specified markdown format with all 6 sections.`
 
     // Call OpenRouter API
     const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {

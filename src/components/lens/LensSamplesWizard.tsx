@@ -4,11 +4,7 @@ import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/Button'
-
-interface SampleFormData {
-  lensName: string
-  samples: string[]
-}
+import { LensTestFlow } from './LensTestFlow'
 
 export function LensSamplesWizard() {
   const router = useRouter()
@@ -16,6 +12,9 @@ export function LensSamplesWizard() {
   const [samples, setSamples] = useState<string[]>(['', '', ''])
   const [isGenerating, setIsGenerating] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [generatedLensContent, setGeneratedLensContent] = useState<string | null>(null)
+  const [showTestFlow, setShowTestFlow] = useState(false)
+  const [isSaving, setIsSaving] = useState(false)
 
   const updateSample = (index: number, value: string) => {
     const newSamples = [...samples]
@@ -47,19 +46,11 @@ export function LensSamplesWizard() {
     setError(null)
 
     try {
-      const supabase = createClient()
-
-      // Filter out empty samples
       const validSamples = samples.filter(s => s.trim().length >= 100)
-
-      // Call AI API to generate lens content
       const response = await fetch('/api/lens/generate-from-samples', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          lensName,
-          samples: validSamples
-        })
+        body: JSON.stringify({ lensName, samples: validSamples })
       })
 
       if (!response.ok) {
@@ -68,36 +59,9 @@ export function LensSamplesWizard() {
       }
 
       const { lens_content } = await response.json()
-
-      // Create lens
-      const { data: { user } } = await supabase.auth.getUser()
-
-      const { data: lens, error: lensError } = await supabase
-        .from('lenses')
-        .insert({
-          publisher_id: user?.id,
-          name: lensName
-        })
-        .select()
-        .single()
-
-      if (lensError) throw lensError
-
-      // Create first version
-      const { error: versionError } = await supabase
-        .from('lens_versions')
-        .insert({
-          lens_id: lens.id,
-          version_number: 1,
-          markdown_content: lens_content,
-          json_payload: { samples: validSamples },
-          is_current: true
-        })
-
-      if (versionError) throw versionError
-
-      // Redirect to lens detail
-      router.push(`/dashboard/lens/${lens.id}`)
+      setGeneratedLensContent(lens_content)
+      setShowTestFlow(true)
+      setIsGenerating(false)
     } catch (error: any) {
       console.error('Error generating lens:', error)
       setError(error.message || 'Failed to generate lens. Please try again.')
@@ -105,9 +69,105 @@ export function LensSamplesWizard() {
     }
   }
 
+  const handleApproveTest = async () => {
+    if (!generatedLensContent) return
+
+    setIsSaving(true)
+    setError(null)
+
+    try {
+      const supabase = createClient()
+      const { data: { user } } = await supabase.auth.getUser()
+      const validSamples = samples.filter(s => s.trim().length >= 100)
+
+      const { data: lens, error: lensError } = await supabase
+        .from('lenses')
+        .insert({ publisher_id: user?.id, name: lensName })
+        .select()
+        .single()
+
+      if (lensError) throw lensError
+
+      const totalWords = validSamples.reduce((sum, sample) => {
+        return sum + sample.trim().split(/\s+/).length
+      }, 0)
+
+      const extractionMetadata = {
+        extraction_method: 'samples',
+        sample_count: validSamples.length,
+        total_words_analyzed: totalWords,
+        avg_words_per_sample: Math.round(totalWords / validSamples.length),
+        extracted_at: new Date().toISOString(),
+        test_approved: true,
+      }
+
+      const { error: versionError } = await supabase
+        .from('lens_versions')
+        .insert({
+          lens_id: lens.id,
+          version_number: 1,
+          markdown_content: generatedLensContent,
+          json_payload: extractionMetadata,
+          is_current: true
+        })
+
+      if (versionError) throw versionError
+      router.push(`/dashboard/lens/${lens.id}`)
+    } catch (error: any) {
+      console.error('Error saving lens:', error)
+      setError(error.message || 'Failed to save lens. Please try again.')
+      setIsSaving(false)
+    }
+  }
+
+  const handleRejectTest = () => {
+    setShowTestFlow(false)
+    setGeneratedLensContent(null)
+  }
+
+  if (showTestFlow && generatedLensContent) {
+    return (
+      <div className="max-w-4xl mx-auto">
+        <div className="mb-8">
+          <h1 className="text-3xl font-bold text-neutral-900 mb-2">
+            Create Lens from Samples
+          </h1>
+          <p className="text-neutral-600">
+            Test your generated lens to ensure it captures your authentic voice
+          </p>
+        </div>
+
+        {error && (
+          <div className="mb-6 bg-red-50 border border-red-200 rounded-xl p-4">
+            <p className="text-sm text-red-700">{error}</p>
+          </div>
+        )}
+
+        <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 p-8">
+          <LensTestFlow
+            lensMarkdown={generatedLensContent}
+            onApprove={handleApproveTest}
+            onReject={handleRejectTest}
+            showActions={true}
+          />
+          {isSaving && (
+            <div className="mt-6 text-center">
+              <div className="inline-flex items-center gap-2 text-brand">
+                <svg className="animate-spin h-5 w-5" fill="none" viewBox="0 0 24 24">
+                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                </svg>
+                <span className="font-semibold">Saving your lens...</span>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="max-w-4xl mx-auto">
-      {/* Header */}
       <div className="mb-8">
         <h1 className="text-3xl font-bold text-neutral-900 mb-2">
           Create Lens from Samples
@@ -117,14 +177,12 @@ export function LensSamplesWizard() {
         </p>
       </div>
 
-      {/* Error Message */}
       {error && (
         <div className="mb-6 bg-red-50 border border-red-200 rounded-xl p-4">
           <p className="text-sm text-red-700">{error}</p>
         </div>
       )}
 
-      {/* Lens Name */}
       <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 p-6 mb-6">
         <label className="block text-sm font-semibold text-neutral-900 mb-2">
           Lens Name
@@ -138,7 +196,6 @@ export function LensSamplesWizard() {
         />
       </div>
 
-      {/* Samples */}
       <div className="space-y-6 mb-6">
         {samples.map((sample, index) => (
           <div
@@ -163,7 +220,7 @@ export function LensSamplesWizard() {
               onChange={(e) => updateSample(index, e.target.value)}
               rows={8}
               className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-brand focus:outline-none transition-colors resize-none"
-              placeholder={`Paste a complete piece of your content here (min. 100 characters). This could be an article, newsletter, social post, or any writing that represents your voice...`}
+              placeholder="Paste a complete piece of your content here (min. 100 characters). This could be an article, newsletter, social post, or any writing that represents your voice..."
             />
             <div className="mt-2 flex items-center justify-between text-xs">
               <span className={sample.trim().length >= 100 ? 'text-emerald-600' : 'text-neutral-500'}>
@@ -177,7 +234,6 @@ export function LensSamplesWizard() {
         ))}
       </div>
 
-      {/* Add Sample Button */}
       {samples.length < 5 && (
         <div className="mb-8 text-center">
           <Button variant="outline" size="lg" onClick={addSample}>
@@ -192,7 +248,6 @@ export function LensSamplesWizard() {
         </div>
       )}
 
-      {/* Info Box */}
       <div className="bg-gradient-to-r from-brand/5 to-brand/10 rounded-2xl border border-brand/20 p-6 mb-8">
         <div className="flex items-start gap-3">
           <svg className="w-6 h-6 text-brand flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -211,7 +266,6 @@ export function LensSamplesWizard() {
         </div>
       </div>
 
-      {/* Navigation */}
       <div className="flex items-center justify-between">
         <Button
           variant="ghost"

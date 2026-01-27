@@ -1,8 +1,5 @@
 {
-  "/dashboard/lens/page": "app/dashboard/lens/page.js",
-  "/dashboard/lens/create/qa/page": "app/dashboard/lens/create/qa/page.js",
-  "/dashboard/create/page": "app/dashboard/create/page.js",
+  "/api/lens/test-transform/route": "app/api/lens/test-transform/route.js",
   "/dashboard/lens/create/samples/page": "app/dashboard/lens/create/samples/page.js",
-  "/dashboard/articles/[id]/page": "app/dashboard/articles/[id]/page.js",
   "/dashboard/articles/page": "app/dashboard/articles/page.js"
 }
