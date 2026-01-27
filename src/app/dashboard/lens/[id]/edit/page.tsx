@@ -27,7 +27,6 @@ export default async function LensEditPage({ params }: LensEditPageProps) {
         id,
         version_number,
         is_current,
-        markdown_content,
         json_payload
       )
     `)
@@ -43,14 +42,13 @@ export default async function LensEditPage({ params }: LensEditPageProps) {
   const currentVersion = lens.lens_versions[0]
 
   return (
-    <div className="max-w-6xl mx-auto">
+    <div className="max-w-5xl mx-auto">
       <LensEditor
         lensId={lens.id}
         lensName={lens.name}
         currentVersionId={currentVersion.id}
         currentVersionNumber={currentVersion.version_number}
-        initialMarkdown={currentVersion.markdown_content || ''}
-        initialJson={currentVersion.json_payload}
+        initialData={currentVersion.json_payload}
       />
     </div>
   )

@@ -4,7 +4,9 @@ import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/Button'
+import { StructuredLensEditor, type LensData } from './StructuredLensEditor'
 import { LensTestFlow } from './LensTestFlow'
+import { parseMarkdownToLensData } from '@/lib/lens/lens-parser'
 
 interface QAFormData {
   lensName: string
@@ -31,9 +33,9 @@ export function LensQAWizard() {
   const [isGenerating, setIsGenerating] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  // Test flow state
-  const [generatedLensContent, setGeneratedLensContent] = useState<string | null>(null)
-  const [showTestFlow, setShowTestFlow] = useState(false)
+  // Lens editing state
+  const [lensData, setLensData] = useState<LensData | null>(null)
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
 
   const updateFormData = (field: keyof QAFormData, value: string) => {
@@ -72,7 +74,6 @@ export function LensQAWizard() {
     setError(null)
 
     try {
-      // Call AI API to generate lens content
       const response = await fetch('/api/lens/generate-from-qa', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -86,9 +87,10 @@ export function LensQAWizard() {
 
       const { lens_content } = await response.json()
 
-      // Store generated content and show test flow
-      setGeneratedLensContent(lens_content)
-      setShowTestFlow(true)
+      // Parse markdown into structured data
+      const parsedData = parseMarkdownToLensData(lens_content)
+      setLensData(parsedData)
+      setHasUnsavedChanges(false)
       setIsGenerating(false)
     } catch (error: any) {
       console.error('Error generating lens:', error)
@@ -97,8 +99,13 @@ export function LensQAWizard() {
     }
   }
 
-  const handleApproveTest = async () => {
-    if (!generatedLensContent) return
+  const handleLensDataChange = (updatedData: LensData) => {
+    setLensData(updatedData)
+    setHasUnsavedChanges(true)
+  }
+
+  const handleSave = async () => {
+    if (!lensData) return
 
     setIsSaving(true)
     setError(null)
@@ -107,7 +114,7 @@ export function LensQAWizard() {
       const supabase = createClient()
       const { data: { user } } = await supabase.auth.getUser()
 
-      // Create lens
+      // Create or update lens
       const { data: lens, error: lensError } = await supabase
         .from('lenses')
         .insert({
@@ -119,29 +126,31 @@ export function LensQAWizard() {
 
       if (lensError) throw lensError
 
-      // Store Q&A metadata with test approval flag
-      const qaMetadata = {
-        ...formData,
+      const metadata = {
+        ...lensData,
         extraction_method: 'qa',
         extracted_at: new Date().toISOString(),
-        test_approved: true,
+        is_definitive: false // Not definitive until user approves final version
       }
 
-      // Create first version
+      // Create version
       const { error: versionError } = await supabase
         .from('lens_versions')
         .insert({
           lens_id: lens.id,
           version_number: 1,
-          markdown_content: generatedLensContent,
-          json_payload: qaMetadata,
-          is_current: true
+          json_payload: metadata,
+          is_current: true,
+          is_definitive: false
         })
 
       if (versionError) throw versionError
 
-      // Redirect to lens detail
-      router.push(`/dashboard/lens/${lens.id}`)
+      setHasUnsavedChanges(false)
+      setIsSaving(false)
+
+      // Show success feedback
+      alert('Lens saved! Continue testing below or refine further.')
     } catch (error: any) {
       console.error('Error saving lens:', error)
       setError(error.message || 'Failed to save lens. Please try again.')
@@ -149,13 +158,68 @@ export function LensQAWizard() {
     }
   }
 
-  const handleRejectTest = () => {
-    // Go back to editing - reset the test flow
-    setShowTestFlow(false)
-    setGeneratedLensContent(null)
-    // User can modify Q&A answers and regenerate
+  const handleMarkDefinitive = async () => {
+    if (!lensData) return
+
+    if (!confirm('Are you satisfied with this lens? This will mark it as your definitive version.')) {
+      return
+    }
+
+    setIsSaving(true)
+    setError(null)
+
+    try {
+      const supabase = createClient()
+      const { data: { user } } = await supabase.auth.getUser()
+
+      // Create or update lens
+      const { data: lens, error: lensError } = await supabase
+        .from('lenses')
+        .upsert({
+          publisher_id: user?.id,
+          name: formData.lensName
+        })
+        .select()
+        .single()
+
+      if (lensError) throw lensError
+
+      // Mark all previous versions as not definitive
+      await supabase
+        .from('lens_versions')
+        .update({ is_definitive: false, is_current: false })
+        .eq('lens_id', lens.id)
+
+      const metadata = {
+        ...lensData,
+        extraction_method: 'qa',
+        extracted_at: new Date().toISOString(),
+        is_definitive: true
+      }
+
+      // Create final version
+      const { error: versionError } = await supabase
+        .from('lens_versions')
+        .insert({
+          lens_id: lens.id,
+          version_number: 1,
+          json_payload: metadata,
+          is_current: true,
+          is_definitive: true
+        })
+
+      if (versionError) throw versionError
+
+      // Redirect to lenses page
+      router.push('/dashboard/lens')
+    } catch (error: any) {
+      console.error('Error saving final lens:', error)
+      setError(error.message || 'Failed to save lens. Please try again.')
+      setIsSaving(false)
+    }
   }
 
+  // Q&A Form Rendering
   const renderStep = () => {
     switch (step) {
       case 1:
@@ -304,117 +368,151 @@ export function LensQAWizard() {
     }
   }
 
+  // If lens has been generated, show editor + test flow
+  if (lensData) {
+    return (
+      <div className="max-w-5xl mx-auto">
+        <div className="mb-8">
+          <h1 className="text-3xl font-bold text-neutral-900 mb-2">
+            {formData.lensName}
+          </h1>
+          <p className="text-neutral-600">
+            Review and refine your lens, then test it with sample articles below
+          </p>
+        </div>
+
+        {error && (
+          <div className="mb-6 bg-red-50 border border-red-200 rounded-xl p-4">
+            <p className="text-sm text-red-700">{error}</p>
+          </div>
+        )}
+
+        {/* Lens Editor */}
+        <div className="mb-8">
+          <h2 className="text-xl font-bold text-neutral-900 mb-4">Your Lens</h2>
+          <StructuredLensEditor
+            lensData={lensData}
+            onChange={handleLensDataChange}
+            disabled={isSaving}
+          />
+        </div>
+
+        {/* Save Button */}
+        <div className="mb-8 flex items-center justify-center gap-4">
+          <Button
+            variant="outline"
+            size="lg"
+            onClick={handleSave}
+            disabled={!hasUnsavedChanges || isSaving}
+            isLoading={isSaving}
+          >
+            Save Version
+          </Button>
+          <Button
+            variant="primary"
+            size="lg"
+            onClick={handleMarkDefinitive}
+            disabled={isSaving}
+            isLoading={isSaving}
+          >
+            Save as Definitive & Finish
+          </Button>
+        </div>
+
+        {/* Test Section */}
+        <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 p-8">
+          <h2 className="text-xl font-bold text-neutral-900 mb-4">Test Your Lens</h2>
+          <LensTestFlow
+            lensData={lensData}
+            showActions={false}
+          />
+        </div>
+      </div>
+    )
+  }
+
+  // Q&A Form Flow
   return (
     <div className="max-w-3xl mx-auto">
-      {/* Header */}
       <div className="mb-8">
         <h1 className="text-3xl font-bold text-neutral-900 mb-2">
           Create Lens via Q&A
         </h1>
         <p className="text-neutral-600">
-          {showTestFlow
-            ? 'Test your generated lens to ensure it captures your authentic voice'
-            : 'Answer a few questions to help us understand your unique voice and perspective'
-          }
+          Answer a few questions to help us understand your unique voice and perspective
         </p>
       </div>
 
-      {/* Error Message */}
       {error && (
         <div className="mb-6 bg-red-50 border border-red-200 rounded-xl p-4">
           <p className="text-sm text-red-700">{error}</p>
         </div>
       )}
 
-      {/* Show Test Flow or Q&A Form */}
-      {showTestFlow && generatedLensContent ? (
-        <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 p-8">
-          <LensTestFlow
-            lensMarkdown={generatedLensContent}
-            onApprove={handleApproveTest}
-            onReject={handleRejectTest}
-            showActions={true}
-          />
-          {isSaving && (
-            <div className="mt-6 text-center">
-              <div className="inline-flex items-center gap-2 text-brand">
-                <svg className="animate-spin h-5 w-5" fill="none" viewBox="0 0 24 24">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-                </svg>
-                <span className="font-semibold">Saving your lens...</span>
-              </div>
-            </div>
-          )}
+      {/* Progress Bar */}
+      <div className="mb-8">
+        <div className="flex items-center justify-between mb-2">
+          <span className="text-sm font-semibold text-neutral-700">
+            Step {step} of 6
+          </span>
+          <span className="text-sm text-neutral-500">
+            {Math.round((step / 6) * 100)}% Complete
+          </span>
         </div>
-      ) : (
-        <>
-          {/* Progress Bar */}
-          <div className="mb-8">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-sm font-semibold text-neutral-700">
-                Step {step} of 6
-              </span>
-              <span className="text-sm text-neutral-500">
-                {Math.round((step / 6) * 100)}% Complete
-              </span>
-            </div>
-            <div className="h-2 bg-neutral-200 rounded-full overflow-hidden">
-              <div
-                className="h-full bg-brand transition-all duration-300"
-                style={{ width: `${(step / 6) * 100}%` }}
-              />
-            </div>
-          </div>
+        <div className="h-2 bg-neutral-200 rounded-full overflow-hidden">
+          <div
+            className="h-full bg-brand transition-all duration-300"
+            style={{ width: `${(step / 6) * 100}%` }}
+          />
+        </div>
+      </div>
 
-          {/* Form */}
-          <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 p-8 mb-6">
-            {renderStep()}
-          </div>
+      {/* Form */}
+      <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 p-8 mb-6">
+        {renderStep()}
+      </div>
 
-          {/* Navigation */}
-          <div className="flex items-center justify-between">
-            <Button
-              variant="ghost"
-              size="lg"
-              onClick={handleBack}
-              disabled={step === 1 || isGenerating}
-            >
-              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-              </svg>
-              Back
-            </Button>
+      {/* Navigation */}
+      <div className="flex items-center justify-between">
+        <Button
+          variant="ghost"
+          size="lg"
+          onClick={handleBack}
+          disabled={step === 1 || isGenerating}
+        >
+          <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+          </svg>
+          Back
+        </Button>
 
-            {step < 6 ? (
-              <Button
-                variant="primary"
-                size="lg"
-                onClick={handleNext}
-                disabled={!canProceed()}
-              >
-                Next
-                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                </svg>
-              </Button>
-            ) : (
-              <Button
-                variant="primary"
-                size="lg"
-                onClick={handleGenerate}
-                disabled={!canProceed() || isGenerating}
-                isLoading={isGenerating}
-              >
-                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-                </svg>
-                {isGenerating ? 'Generating Lens...' : 'Generate Lens'}
-              </Button>
-            )}
-          </div>
-        </>
-      )}
+        {step < 6 ? (
+          <Button
+            variant="primary"
+            size="lg"
+            onClick={handleNext}
+            disabled={!canProceed()}
+          >
+            Next
+            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+            </svg>
+          </Button>
+        ) : (
+          <Button
+            variant="primary"
+            size="lg"
+            onClick={handleGenerate}
+            disabled={!canProceed() || isGenerating}
+            isLoading={isGenerating}
+          >
+            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
+            </svg>
+            {isGenerating ? 'Generating Lens...' : 'Generate Lens'}
+          </Button>
+        )}
+      </div>
     </div>
   )
 }

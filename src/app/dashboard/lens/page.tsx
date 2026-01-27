@@ -10,7 +10,7 @@ export default async function LensPage() {
     data: { user },
   } = await supabase.auth.getUser()
 
-  // Fetch all lenses with their current version
+  // Fetch all lenses with their current version (only definitive ones)
   const { data: lenses, error } = await supabase
     .from('lenses')
     .select(`
@@ -21,12 +21,14 @@ export default async function LensPage() {
         id,
         version_number,
         is_current,
-        markdown_content,
+        is_definitive,
+        json_payload,
         created_at
       )
     `)
     .eq('publisher_id', user?.id || '')
     .eq('lens_versions.is_current', true)
+    .eq('lens_versions.is_definitive', true)
     .order('created_at', { ascending: false })
 
   const lensesWithVersions = lenses?.map(lens => ({
@@ -34,21 +36,29 @@ export default async function LensPage() {
     currentVersion: lens.lens_versions[0]
   })) || []
 
-  // Extract preview from markdown (first 200 chars of content, excluding headers)
-  const getPreview = (markdown: string | null): string => {
-    if (!markdown) return 'No content available'
+  // Extract preview from JSON lens data (first section with content)
+  const getPreview = (jsonPayload: any): string => {
+    if (!jsonPayload) return 'No content available'
 
-    // Remove markdown headers and get first paragraph
-    const cleanText = markdown
-      .replace(/^#+\s+.*/gm, '') // Remove headers
-      .replace(/\*\*/g, '') // Remove bold
-      .replace(/\*/g, '') // Remove italics
-      .trim()
+    // Try to get content from the first populated section
+    const sections = [
+      jsonPayload.brand_voice,
+      jsonPayload.target_audience,
+      jsonPayload.topics_covered,
+      jsonPayload.tone_style,
+      jsonPayload.editorial_perspective,
+      jsonPayload.content_goals
+    ]
 
-    const firstParagraph = cleanText.split('\n\n')[0]
-    return firstParagraph.length > 200
-      ? firstParagraph.substring(0, 200) + '...'
-      : firstParagraph
+    for (const section of sections) {
+      if (section && section.trim().length > 0) {
+        return section.length > 200
+          ? section.substring(0, 200) + '...'
+          : section
+      }
+    }
+
+    return 'No content available'
   }
 
   return (
@@ -149,18 +159,27 @@ export default async function LensPage() {
                 </div>
 
                 {/* Status Badge */}
-                <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-600">
-                  <svg className="w-3 h-3 mr-1" fill="currentColor" viewBox="0 0 20 20">
-                    <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
-                  </svg>
-                  Active
-                </span>
+                {lens.currentVersion?.is_definitive ? (
+                  <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-600">
+                    <svg className="w-3 h-3 mr-1" fill="currentColor" viewBox="0 0 20 20">
+                      <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
+                    </svg>
+                    Definitive
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-600">
+                    <svg className="w-3 h-3 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                    </svg>
+                    Draft
+                  </span>
+                )}
               </div>
 
               {/* Preview */}
               <div className="flex-1 mb-4">
                 <p className="text-sm text-neutral-600 line-clamp-3">
-                  {getPreview(lens.currentVersion?.markdown_content || null)}
+                  {getPreview(lens.currentVersion?.json_payload || null)}
                 </p>
               </div>
 

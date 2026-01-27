@@ -3,16 +3,17 @@
 import { useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { getAllTestArticles, type TestArticle } from '@/lib/lens/test-articles'
+import type { LensData } from './StructuredLensEditor'
 
 interface LensTestFlowProps {
-  lensMarkdown: string
-  onApprove: () => void
-  onReject: () => void
+  lensData: LensData
+  onApprove?: () => void
+  onReject?: () => void
   showActions?: boolean
 }
 
 export function LensTestFlow({
-  lensMarkdown,
+  lensData,
   onApprove,
   onReject,
   showActions = true,
@@ -37,7 +38,7 @@ export function LensTestFlow({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          lensMarkdown,
+          lensData,
           testArticleId: selectedArticle.id,
         }),
       })
@@ -200,7 +201,7 @@ export function LensTestFlow({
           </div>
 
           {/* Actions */}
-          {showActions && (
+          {showActions && onApprove && onReject && (
             <div className="bg-white/60 rounded-xl border border-neutral-200 p-6">
               <p className="text-sm text-neutral-700 mb-4">
                 Does the transformed article sound like you? If yes, save this lens. If not, you can go back and refine it.

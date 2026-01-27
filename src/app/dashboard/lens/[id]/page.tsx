@@ -4,11 +4,22 @@ import Link from 'next/link'
 import { Button } from '@/components/ui/Button'
 import { LensVersionHistory } from '@/components/lens/LensVersionHistory'
 import { DeleteLensButton } from '@/components/lens/DeleteLensButton'
+import { LensNameEditor } from '@/components/lens/LensNameEditor'
+import type { LensData } from '@/components/lens/StructuredLensEditor'
 
 interface LensDetailPageProps {
   params: {
     id: string
   }
+}
+
+const SECTION_TITLES: Record<keyof LensData, string> = {
+  brand_voice: 'Brand Voice & Personality',
+  target_audience: 'Target Audience',
+  topics_covered: 'Topics Covered',
+  tone_style: 'Tone & Style',
+  editorial_perspective: 'Editorial Perspective',
+  content_goals: 'Content Goals'
 }
 
 export default async function LensDetailPage({ params }: LensDetailPageProps) {
@@ -25,7 +36,7 @@ export default async function LensDetailPage({ params }: LensDetailPageProps) {
         id,
         version_number,
         is_current,
-        markdown_content,
+        is_definitive,
         json_payload,
         created_at
       )
@@ -43,6 +54,7 @@ export default async function LensDetailPage({ params }: LensDetailPageProps) {
   )
 
   const currentVersion = sortedVersions.find(v => v.is_current) || sortedVersions[0]
+  const lensData = currentVersion?.json_payload as LensData | null
 
   return (
     <div className="max-w-5xl mx-auto">
@@ -61,9 +73,9 @@ export default async function LensDetailPage({ params }: LensDetailPageProps) {
       <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 p-8 shadow-lg shadow-black/5 mb-6">
         <div className="flex items-start justify-between mb-6">
           <div className="flex-1">
-            <h1 className="text-3xl font-bold text-neutral-900 mb-2">
-              {lens.name}
-            </h1>
+            <div className="mb-2">
+              <LensNameEditor lensId={lens.id} initialName={lens.name} />
+            </div>
             <div className="flex items-center gap-4 text-sm text-neutral-600">
               <span className="flex items-center gap-1">
                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -90,12 +102,21 @@ export default async function LensDetailPage({ params }: LensDetailPageProps) {
             </div>
           </div>
 
-          <span className="inline-flex items-center px-4 py-2 rounded-full text-sm font-semibold bg-emerald-50 text-emerald-600">
-            <svg className="w-4 h-4 mr-2" fill="currentColor" viewBox="0 0 20 20">
-              <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
-            </svg>
-            Active
-          </span>
+          {currentVersion?.is_definitive ? (
+            <span className="inline-flex items-center px-4 py-2 rounded-full text-sm font-semibold bg-emerald-50 text-emerald-600">
+              <svg className="w-4 h-4 mr-2" fill="currentColor" viewBox="0 0 20 20">
+                <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
+              </svg>
+              Definitive
+            </span>
+          ) : (
+            <span className="inline-flex items-center px-4 py-2 rounded-full text-sm font-semibold bg-amber-50 text-amber-600">
+              <svg className="w-4 h-4 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+              Draft
+            </span>
+          )}
         </div>
 
         {/* Action Buttons */}
@@ -120,28 +141,37 @@ export default async function LensDetailPage({ params }: LensDetailPageProps) {
         </div>
       </div>
 
-      {/* Lens Content */}
+      {/* Lens Content - Structured Display */}
       <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 overflow-hidden mb-6">
         <div className="bg-white/60 border-b border-neutral-200 px-6 py-4">
           <h2 className="text-lg font-bold text-neutral-900">Lens Content</h2>
         </div>
         <div className="p-8">
-          <div className="prose prose-neutral max-w-none">
-            {currentVersion?.markdown_content ? (
-              <div className="whitespace-pre-wrap font-mono text-sm bg-neutral-50 rounded-xl p-6 border border-neutral-200">
-                {currentVersion.markdown_content}
-              </div>
-            ) : (
-              <div className="text-center py-12">
-                <div className="w-16 h-16 bg-neutral-100 rounded-full flex items-center justify-center mx-auto mb-4">
-                  <svg className="w-8 h-8 text-neutral-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                  </svg>
+          {lensData ? (
+            <div className="space-y-6">
+              {(Object.keys(SECTION_TITLES) as Array<keyof LensData>).map((key) => (
+                <div key={key} className="border-b border-neutral-200 pb-6 last:border-0 last:pb-0">
+                  <h3 className="text-lg font-bold text-neutral-900 mb-3">
+                    {SECTION_TITLES[key]}
+                  </h3>
+                  <div className="prose prose-sm prose-neutral max-w-none">
+                    <p className="text-neutral-700 whitespace-pre-wrap leading-relaxed">
+                      {lensData[key] || <span className="text-neutral-400 italic">Not defined</span>}
+                    </p>
+                  </div>
                 </div>
-                <p className="text-neutral-600">No content available for this lens</p>
+              ))}
+            </div>
+          ) : (
+            <div className="text-center py-12">
+              <div className="w-16 h-16 bg-neutral-100 rounded-full flex items-center justify-center mx-auto mb-4">
+                <svg className="w-8 h-8 text-neutral-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                </svg>
               </div>
-            )}
-          </div>
+              <p className="text-neutral-600">No content available for this lens</p>
+            </div>
+          )}
         </div>
       </div>
 

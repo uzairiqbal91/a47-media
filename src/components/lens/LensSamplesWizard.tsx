@@ -4,7 +4,9 @@ import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/Button'
+import { StructuredLensEditor, type LensData } from './StructuredLensEditor'
 import { LensTestFlow } from './LensTestFlow'
+import { parseMarkdownToLensData } from '@/lib/lens/lens-parser'
 
 export function LensSamplesWizard() {
   const router = useRouter()
@@ -12,8 +14,10 @@ export function LensSamplesWizard() {
   const [samples, setSamples] = useState<string[]>(['', '', ''])
   const [isGenerating, setIsGenerating] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [generatedLensContent, setGeneratedLensContent] = useState<string | null>(null)
-  const [showTestFlow, setShowTestFlow] = useState(false)
+
+  // Lens editing state
+  const [lensData, setLensData] = useState<LensData | null>(null)
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
 
   const updateSample = (index: number, value: string) => {
@@ -59,8 +63,11 @@ export function LensSamplesWizard() {
       }
 
       const { lens_content } = await response.json()
-      setGeneratedLensContent(lens_content)
-      setShowTestFlow(true)
+
+      // Parse markdown into structured data
+      const parsedData = parseMarkdownToLensData(lens_content)
+      setLensData(parsedData)
+      setHasUnsavedChanges(false)
       setIsGenerating(false)
     } catch (error: any) {
       console.error('Error generating lens:', error)
@@ -69,8 +76,13 @@ export function LensSamplesWizard() {
     }
   }
 
-  const handleApproveTest = async () => {
-    if (!generatedLensContent) return
+  const handleLensDataChange = (updatedData: LensData) => {
+    setLensData(updatedData)
+    setHasUnsavedChanges(true)
+  }
+
+  const handleSave = async () => {
+    if (!lensData) return
 
     setIsSaving(true)
     setError(null)
@@ -80,6 +92,7 @@ export function LensSamplesWizard() {
       const { data: { user } } = await supabase.auth.getUser()
       const validSamples = samples.filter(s => s.trim().length >= 100)
 
+      // Create lens
       const { data: lens, error: lensError } = await supabase
         .from('lenses')
         .insert({ publisher_id: user?.id, name: lensName })
@@ -92,27 +105,32 @@ export function LensSamplesWizard() {
         return sum + sample.trim().split(/\s+/).length
       }, 0)
 
-      const extractionMetadata = {
+      const metadata = {
+        ...lensData,
         extraction_method: 'samples',
         sample_count: validSamples.length,
         total_words_analyzed: totalWords,
         avg_words_per_sample: Math.round(totalWords / validSamples.length),
         extracted_at: new Date().toISOString(),
-        test_approved: true,
+        is_definitive: false
       }
 
+      // Create version
       const { error: versionError } = await supabase
         .from('lens_versions')
         .insert({
           lens_id: lens.id,
           version_number: 1,
-          markdown_content: generatedLensContent,
-          json_payload: extractionMetadata,
-          is_current: true
+          json_payload: metadata,
+          is_current: true,
+          is_definitive: false
         })
 
       if (versionError) throw versionError
-      router.push(`/dashboard/lens/${lens.id}`)
+
+      setHasUnsavedChanges(false)
+      setIsSaving(false)
+      alert('Lens saved! Continue testing below or refine further.')
     } catch (error: any) {
       console.error('Error saving lens:', error)
       setError(error.message || 'Failed to save lens. Please try again.')
@@ -120,20 +138,82 @@ export function LensSamplesWizard() {
     }
   }
 
-  const handleRejectTest = () => {
-    setShowTestFlow(false)
-    setGeneratedLensContent(null)
+  const handleMarkDefinitive = async () => {
+    if (!lensData) return
+
+    if (!confirm('Are you satisfied with this lens? This will mark it as your definitive version.')) {
+      return
+    }
+
+    setIsSaving(true)
+    setError(null)
+
+    try {
+      const supabase = createClient()
+      const { data: { user } } = await supabase.auth.getUser()
+      const validSamples = samples.filter(s => s.trim().length >= 100)
+
+      // Create or update lens
+      const { data: lens, error: lensError } = await supabase
+        .from('lenses')
+        .upsert({ publisher_id: user?.id, name: lensName })
+        .select()
+        .single()
+
+      if (lensError) throw lensError
+
+      // Mark all previous versions as not definitive
+      await supabase
+        .from('lens_versions')
+        .update({ is_definitive: false, is_current: false })
+        .eq('lens_id', lens.id)
+
+      const totalWords = validSamples.reduce((sum, sample) => {
+        return sum + sample.trim().split(/\s+/).length
+      }, 0)
+
+      const metadata = {
+        ...lensData,
+        extraction_method: 'samples',
+        sample_count: validSamples.length,
+        total_words_analyzed: totalWords,
+        avg_words_per_sample: Math.round(totalWords / validSamples.length),
+        extracted_at: new Date().toISOString(),
+        is_definitive: true
+      }
+
+      // Create final version
+      const { error: versionError } = await supabase
+        .from('lens_versions')
+        .insert({
+          lens_id: lens.id,
+          version_number: 1,
+          json_payload: metadata,
+          is_current: true,
+          is_definitive: true
+        })
+
+      if (versionError) throw versionError
+
+      // Redirect to lenses page
+      router.push('/dashboard/lens')
+    } catch (error: any) {
+      console.error('Error saving final lens:', error)
+      setError(error.message || 'Failed to save lens. Please try again.')
+      setIsSaving(false)
+    }
   }
 
-  if (showTestFlow && generatedLensContent) {
+  // If lens has been generated, show editor + test flow
+  if (lensData) {
     return (
-      <div className="max-w-4xl mx-auto">
+      <div className="max-w-5xl mx-auto">
         <div className="mb-8">
           <h1 className="text-3xl font-bold text-neutral-900 mb-2">
-            Create Lens from Samples
+            {lensName}
           </h1>
           <p className="text-neutral-600">
-            Test your generated lens to ensure it captures your authentic voice
+            Review and refine your lens, then test it with sample articles below
           </p>
         </div>
 
@@ -143,29 +223,51 @@ export function LensSamplesWizard() {
           </div>
         )}
 
-        <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 p-8">
-          <LensTestFlow
-            lensMarkdown={generatedLensContent}
-            onApprove={handleApproveTest}
-            onReject={handleRejectTest}
-            showActions={true}
+        {/* Lens Editor */}
+        <div className="mb-8">
+          <h2 className="text-xl font-bold text-neutral-900 mb-4">Your Lens</h2>
+          <StructuredLensEditor
+            lensData={lensData}
+            onChange={handleLensDataChange}
+            disabled={isSaving}
           />
-          {isSaving && (
-            <div className="mt-6 text-center">
-              <div className="inline-flex items-center gap-2 text-brand">
-                <svg className="animate-spin h-5 w-5" fill="none" viewBox="0 0 24 24">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-                </svg>
-                <span className="font-semibold">Saving your lens...</span>
-              </div>
-            </div>
-          )}
+        </div>
+
+        {/* Save Buttons */}
+        <div className="mb-8 flex items-center justify-center gap-4">
+          <Button
+            variant="outline"
+            size="lg"
+            onClick={handleSave}
+            disabled={!hasUnsavedChanges || isSaving}
+            isLoading={isSaving}
+          >
+            Save Version
+          </Button>
+          <Button
+            variant="primary"
+            size="lg"
+            onClick={handleMarkDefinitive}
+            disabled={isSaving}
+            isLoading={isSaving}
+          >
+            Save as Definitive & Finish
+          </Button>
+        </div>
+
+        {/* Test Section */}
+        <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 p-8">
+          <h2 className="text-xl font-bold text-neutral-900 mb-4">Test Your Lens</h2>
+          <LensTestFlow
+            lensData={lensData}
+            showActions={false}
+          />
         </div>
       </div>
     )
   }
 
+  // Sample input form
   return (
     <div className="max-w-4xl mx-auto">
       <div className="mb-8">

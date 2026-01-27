@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { TEST_TRANSFORM_PROMPT } from '@/lib/ai/lens-prompts'
 import { getTestArticle } from '@/lib/lens/test-articles'
+import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
+import type { LensData } from '@/components/lens/StructuredLensEditor'
 
 /**
  * Transform a neutral test article using a House Lens to validate voice accuracy
@@ -21,12 +23,12 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json()
-    const { lensMarkdown, testArticleId } = body
+    const { lensData, testArticleId } = body
 
     // Validate required fields
-    if (!lensMarkdown || !testArticleId) {
+    if (!lensData || !testArticleId) {
       return NextResponse.json(
-        { error: 'Lens markdown and test article ID are required' },
+        { error: 'Lens data and test article ID are required' },
         { status: 400 }
       )
     }
@@ -39,6 +41,9 @@ export async function POST(request: NextRequest) {
         { status: 400 }
       )
     }
+
+    // Convert lens data to markdown for AI transformation
+    const lensMarkdown = lensDataToMarkdown(lensData as LensData)
 
     // Build the user prompt with lens + neutral article
     const userPrompt = `

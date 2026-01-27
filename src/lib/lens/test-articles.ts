@@ -18,42 +18,32 @@ export const TEST_ARTICLES: TestArticle[] = [
     title: 'AI Company Announces New Language Model',
     category: 'Technology',
     summary: 'A major AI research laboratory has released a new language model with improved capabilities.',
-    neutralContent: `A prominent artificial intelligence research laboratory announced the release of their latest language model on Tuesday. The new model, which represents the company's most advanced release to date, demonstrates improvements in several key areas according to the technical documentation.
+    neutralContent: `A prominent artificial intelligence research laboratory announced the release of their latest language model on Tuesday. The new model represents the company's most advanced release to date, demonstrating improvements in several key areas.
 
-The model shows enhanced performance in mathematical reasoning, with benchmark tests indicating a 15% improvement over the previous version. Code generation capabilities have also been upgraded, with the system now supporting 12 additional programming languages beyond its predecessor.
+The model shows enhanced performance in mathematical reasoning, with benchmark tests indicating a 15% improvement over the previous version. Code generation capabilities have been upgraded, now supporting 12 additional programming languages. The model was trained on a dataset approximately 40% larger than its predecessor, utilizing an improved architecture for better contextual understanding.
 
-According to the company's research team, the model was trained on a dataset approximately 40% larger than the one used for their previous release. The training process utilized an improved architecture that the team says allows for better contextual understanding and more nuanced responses.
+The release includes both a standard version and a smaller variant designed for applications with strict latency requirements. The model is available through the company's existing API platform, with per-token pricing and dedicated capacity options for enterprise customers.
 
-The release includes both a standard version and a smaller, faster variant designed for applications with strict latency requirements. The company has made the model available through their existing API platform, with pricing structured on a per-token basis. Enterprise customers can also access the model through dedicated capacity arrangements.
+Initial testing by independent researchers has confirmed many performance claims, though improvements vary depending on the specific task. The model continues to exhibit limitations common across similar systems, including occasional factual errors and sensitivity to question phrasing.
 
-Initial testing by independent researchers has confirmed many of the company's performance claims, though some have noted that improvements vary significantly depending on the specific task. The model continues to exhibit certain limitations that are common across similar systems, including occasional factual errors and sensitivity to how questions are phrased.
-
-Industry analysts note that this release comes during a period of increased competition in the language model market, with several major technology companies having announced similar products in recent months. The company has indicated that they plan to continue regular updates to their model lineup.
-
-The new model will be integrated into several of the company's existing products over the coming weeks. Third-party developers have already begun experimenting with the new capabilities, with several announcing plans to incorporate the model into their own applications.`,
-    wordCount: 297,
+This release comes during increased competition in the language model market, with several major companies announcing similar products recently. The model will be integrated into the company's existing products over the coming weeks, and third-party developers have begun experimenting with its new capabilities.`,
+    wordCount: 214,
   },
   {
     id: 'business-earnings-report',
     title: 'Technology Company Reports Quarterly Financial Results',
     category: 'Business',
     summary: 'A major technology company released its latest quarterly earnings, showing revenue growth and shifts in business segment performance.',
-    neutralContent: `A large technology corporation reported its financial results for the most recent fiscal quarter on Thursday afternoon. The company posted revenue of $45.2 billion, representing a year-over-year increase of 11%.
+    neutralContent: `A large technology corporation reported financial results for the most recent fiscal quarter on Thursday. The company posted revenue of $45.2 billion, representing an 11% year-over-year increase.
 
-The company's cloud computing division generated $18.3 billion in revenue, marking a 19% increase compared to the same quarter last year. This segment has consistently shown stronger growth than the company's other business units and now represents approximately 40% of total revenue.
+The cloud computing division generated $18.3 billion in revenue, marking a 19% increase compared to the same quarter last year. This segment now represents approximately 40% of total revenue and shows the strongest growth among business units.
 
-Consumer hardware sales reached $14.8 billion for the quarter, a 6% increase year-over-year. The company attributed this growth primarily to the launch of new product models in the premium category. Sales in the mid-tier segment remained relatively flat.
+Consumer hardware sales reached $14.8 billion for the quarter, a 6% increase year-over-year, attributed primarily to new product launches in the premium category. The advertising business brought in $9.4 billion in revenue, a 4% increase, though demand has been uneven across industry sectors.
 
-The advertising business, which includes both search and display advertising, brought in $9.4 billion in revenue. This represents a 4% increase compared to the previous year. Company executives noted that advertising demand has been uneven across different industry sectors.
+Operating expenses totaled $32.1 billion, with research and development accounting for $8.2 billion. The company continues investing heavily in artificial intelligence infrastructure and capabilities. Net income for the quarter was $11.7 billion, yielding earnings per share of $2.18, exceeding analyst consensus estimates of $2.08.
 
-Operating expenses for the quarter totaled $32.1 billion, with research and development accounting for $8.2 billion of that total. The company has been investing heavily in artificial intelligence infrastructure and capabilities. Administrative and sales expenses were $7.3 billion and $9.8 billion respectively.
-
-Net income for the quarter was $11.7 billion, yielding earnings per share of $2.18. This exceeded analyst consensus estimates of $2.08 per share. The company's stock price increased by 3.2% in after-hours trading following the announcement.
-
-During the earnings call, company leadership addressed questions about competitive pressures in the cloud market and the timeline for return on their AI investments. They indicated that they expect continued investment in infrastructure will be necessary throughout the next fiscal year.
-
-The company's cash and equivalents position stood at $78.4 billion at quarter end. The board of directors declared a quarterly dividend of $0.28 per share. The company also announced the completion of $8.2 billion in share buybacks during the quarter.`,
-    wordCount: 319,
+During the earnings call, leadership addressed competitive pressures in the cloud market and AI investment timelines. The company's cash position stood at $78.4 billion at quarter end. The board declared a quarterly dividend of $0.28 per share and completed $8.2 billion in share buybacks.`,
+    wordCount: 221,
   },
   {
     id: 'society-education-initiative',
@@ -62,20 +52,16 @@ The company's cash and equivalents position stood at $78.4 billion at quarter en
     summary: 'A local initiative has been offering technical skills training to community members, with early results showing participant progress.',
     neutralContent: `A community-based program launched six months ago has been providing technology skills training to local residents. The initiative operates from a repurposed community center and serves approximately 150 participants across multiple course offerings.
 
-The program offers instruction in basic computer literacy, web development fundamentals, and data analysis skills. Classes run three evenings per week, with additional weekend sessions available for those with weekday schedule conflicts. Each course runs for eight weeks, with a new cohort starting every two months.
+The program offers instruction in basic computer literacy, web development fundamentals, and data analysis skills. Classes run three evenings per week, with additional weekend sessions available. Each eight-week course welcomes a new cohort every two months.
 
-Participants range in age from 18 to 67, with backgrounds spanning from recent high school graduates to mid-career professionals seeking to transition into technical roles. The program requires no prior technical experience and provides laptop computers to participants who need them for the duration of their courses.
+Participants range in age from 18 to 67, spanning from recent high school graduates to mid-career professionals seeking technical role transitions. The program requires no prior experience and provides laptop computers to participants who need them.
 
-Instructors for the program include local software developers who volunteer their time, as well as three part-time paid staff members with teaching experience. The curriculum was developed in consultation with several employers in the region who indicated which skills they most frequently seek in entry-level technical positions.
+Instructors include local software developers volunteering their time and three part-time paid staff members with teaching experience. The curriculum was developed in consultation with regional employers who indicated sought-after entry-level skills.
 
-According to program coordinator Maria Santos, 73% of participants who completed the full eight-week course reported increased confidence in their technical abilities. Of the 82 individuals who have completed courses so far, 23 have obtained employment in roles that utilize their newly acquired skills. Another 31 have enrolled in additional training programs to further develop their capabilities.
+According to program coordinator Maria Santos, 73% of participants who completed the full course reported increased confidence in their technical abilities. Of 82 individuals who completed courses, 23 obtained employment utilizing their new skills, while 31 enrolled in additional training programs.
 
-The program is funded through a combination of local government grants, corporate sponsorships, and individual donations. Total operating costs for the first year are projected to be $285,000, with the largest expenses being facility costs and instructor compensation.
-
-Program administrators have noted several challenges, including varying levels of participant commitment and the need for more advanced course offerings to serve graduates of the introductory classes. They are currently developing an intermediate curriculum and exploring partnership opportunities with local colleges for potential credit recognition.
-
-Community response has been positive, with a waiting list of approximately 60 individuals for upcoming sessions. The program's advisory board is considering expanding to a second location if additional funding can be secured.`,
-    wordCount: 341,
+The program is funded through local government grants, corporate sponsorships, and individual donations, with first-year operating costs projected at $285,000. Community response has been positive, with a waiting list of approximately 60 individuals. The advisory board is considering expansion to a second location if additional funding can be secured.`,
+    wordCount: 238,
   },
 ]
 
