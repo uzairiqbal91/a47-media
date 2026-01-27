@@ -22,8 +22,8 @@ export default async function DashboardLayout({
       {/* Sidebar Navigation */}
       <DashboardNav />
 
-      {/* Main Content Area */}
-      <div className="lg:pl-64">
+      {/* Main Content Area - adjusted for mobile and desktop sidebar */}
+      <div className="md:pl-64 transition-all duration-300">
         {/* Header */}
         <DashboardHeader user={user} />
 

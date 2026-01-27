@@ -1,3 +1,9 @@
 {
-  "/page": "app/page.js"
+  "/auth/forgot-password/page": "app/auth/forgot-password/page.js",
+  "/auth/login/page": "app/auth/login/page.js",
+  "/dashboard/articles/page": "app/dashboard/articles/page.js",
+  "/dashboard/create/page": "app/dashboard/create/page.js",
+  "/dashboard/articles/[id]/page": "app/dashboard/articles/[id]/page.js",
+  "/dashboard/lens/page": "app/dashboard/lens/page.js",
+  "/dashboard/page": "app/dashboard/page.js"
 }

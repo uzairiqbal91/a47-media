@@ -63,11 +63,13 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(new URL('/auth/login', request.url))
   }
 
-  // Redirect authenticated users away from auth pages
+  // Redirect authenticated users away from auth pages (except password reset)
   if (
     (request.nextUrl.pathname.startsWith('/auth/login') ||
       request.nextUrl.pathname.startsWith('/auth/sign-up')) &&
-    user
+    user &&
+    !request.nextUrl.pathname.startsWith('/auth/reset-password') &&
+    !request.nextUrl.pathname.startsWith('/auth/forgot-password')
   ) {
     return NextResponse.redirect(new URL('/dashboard', request.url))
   }

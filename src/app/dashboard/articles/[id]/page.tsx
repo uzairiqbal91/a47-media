@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation'
 import Link from 'next/link'
 import { Button } from '@/components/ui/Button'
 import { ArticleTabs } from '@/components/articles/ArticleTabs'
+import { ArticleImage } from '@/components/articles/ArticleImage'
 
 interface ArticlePageProps {
   params: {
@@ -89,9 +90,18 @@ export default async function ArticlePage({ params }: ArticlePageProps) {
         </div>
 
         {/* Title */}
-        <h1 className="text-3xl font-bold text-neutral-900 mb-4">
+        <h1 className="text-3xl font-bold text-neutral-900 mb-6">
           {article.title}
         </h1>
+
+        {/* Image Banner */}
+        {article.image_scrape_url && (
+          <ArticleImage
+            src={article.image_scrape_url}
+            alt={article.title}
+            className="relative w-full h-64 md:h-80 rounded-xl overflow-hidden mb-6"
+          />
+        )}
 
         {/* Summary */}
         <p className="text-lg text-neutral-700 leading-relaxed mb-6">

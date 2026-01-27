@@ -1,5 +1,6 @@
 'use client'
 
+import { useState } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { cn } from '@/lib/utils/cn'
@@ -54,19 +55,56 @@ const navItems = [
 
 export function DashboardNav() {
   const pathname = usePathname()
+  const [isCollapsed, setIsCollapsed] = useState(false)
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false)
 
   return (
     <>
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:fixed lg:inset-y-0 lg:flex lg:w-64 lg:flex-col">
+      <aside className={cn(
+        "hidden md:fixed md:inset-y-0 md:flex md:flex-col transition-all duration-300",
+        isCollapsed ? "md:w-20" : "md:w-64"
+      )}>
         <div className="flex grow flex-col gap-y-5 overflow-y-auto bg-white border-r border-neutral-200 px-6 py-8">
-          {/* Logo */}
-          <Link href="/dashboard" className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-brand flex items-center justify-center">
-              <span className="text-white font-bold text-sm">PL</span>
-            </div>
-            <span className="font-bold text-lg">Publisher Lens</span>
-          </Link>
+          {/* Logo and Toggle */}
+          <div className="flex items-center justify-between">
+            <Link href="/dashboard" className={cn(
+              "flex items-center gap-2 transition-all",
+              isCollapsed && "justify-center w-full"
+            )}>
+              <div className="w-8 h-8 rounded-lg bg-brand flex items-center justify-center flex-shrink-0">
+                <span className="text-white font-bold text-sm">PL</span>
+              </div>
+              {!isCollapsed && (
+                <span className="font-bold text-lg whitespace-nowrap">Publisher Lens</span>
+              )}
+            </Link>
+
+            {!isCollapsed && (
+              <button
+                onClick={() => setIsCollapsed(!isCollapsed)}
+                className="p-1.5 rounded-lg hover:bg-neutral-100 transition-colors"
+                aria-label="Collapse sidebar"
+              >
+                <svg className="w-5 h-5 text-neutral-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 19l-7-7 7-7m8 14l-7-7 7-7" />
+                </svg>
+              </button>
+            )}
+          </div>
+
+          {/* Expand Button (when collapsed) */}
+          {isCollapsed && (
+            <button
+              onClick={() => setIsCollapsed(false)}
+              className="p-2 rounded-lg hover:bg-neutral-100 transition-colors mx-auto"
+              aria-label="Expand sidebar"
+            >
+              <svg className="w-5 h-5 text-neutral-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 5l7 7-7 7M5 5l7 7-7 7" />
+              </svg>
+            </button>
+          )}
 
           {/* Navigation */}
           <nav className="flex flex-1 flex-col">
@@ -81,8 +119,10 @@ export function DashboardNav() {
                         'group flex gap-x-3 rounded-xl px-4 py-3 text-sm font-semibold leading-6 transition-all',
                         isActive
                           ? 'bg-brand text-white'
-                          : 'text-neutral-600 hover:bg-neutral-50 hover:text-brand'
+                          : 'text-neutral-600 hover:bg-neutral-50 hover:text-brand',
+                        isCollapsed && 'justify-center'
                       )}
+                      title={isCollapsed ? item.label : undefined}
                     >
                       <span className={cn(
                         'transition-transform group-hover:scale-110',
@@ -90,7 +130,7 @@ export function DashboardNav() {
                       )}>
                         {item.icon}
                       </span>
-                      {item.label}
+                      {!isCollapsed && item.label}
                     </Link>
                   </li>
                 )
@@ -99,29 +139,123 @@ export function DashboardNav() {
           </nav>
 
           {/* Bottom Section */}
-          <div className="mt-auto">
-            <div className="bg-brand/5 border border-brand/20 rounded-xl p-4">
-              <p className="text-xs font-bold text-brand mb-1">
-                Need Help?
-              </p>
-              <p className="text-xs text-neutral-600">
-                Check out our documentation and guides
-              </p>
+          {!isCollapsed && (
+            <div className="mt-auto">
+              <div className="bg-brand/5 border border-brand/20 rounded-xl p-4">
+                <p className="text-xs font-bold text-brand mb-1">
+                  Need Help?
+                </p>
+                <p className="text-xs text-neutral-600">
+                  Check out our documentation and guides
+                </p>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       </aside>
 
-      {/* Mobile Navigation (will be enhanced later) */}
-      <div className="lg:hidden">
-        <div className="bg-white border-b border-neutral-200 px-4 py-3">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-brand flex items-center justify-center">
-              <span className="text-white font-bold text-sm">PL</span>
-            </div>
-            <span className="font-bold">Publisher Lens</span>
+      {/* Mobile Navigation */}
+      <div className="md:hidden">
+        {/* Mobile Header */}
+        <div className="bg-white border-b border-neutral-200 px-4 py-3 sticky top-0 z-40">
+          <div className="flex items-center justify-between">
+            <Link href="/dashboard" className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-lg bg-brand flex items-center justify-center">
+                <span className="text-white font-bold text-sm">PL</span>
+              </div>
+              <span className="font-bold">Publisher Lens</span>
+            </Link>
+
+            {/* Hamburger Button */}
+            <button
+              onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
+              className="p-2 rounded-lg hover:bg-neutral-100 transition-colors"
+              aria-label="Toggle menu"
+            >
+              {isMobileMenuOpen ? (
+                <svg className="w-6 h-6 text-neutral-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              ) : (
+                <svg className="w-6 h-6 text-neutral-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
+                </svg>
+              )}
+            </button>
           </div>
         </div>
+
+        {/* Mobile Slide-out Menu */}
+        {isMobileMenuOpen && (
+          <>
+            {/* Backdrop */}
+            <div
+              className="fixed inset-0 bg-black/50 z-40 transition-opacity"
+              onClick={() => setIsMobileMenuOpen(false)}
+            />
+
+            {/* Menu Panel */}
+            <div className="fixed inset-y-0 right-0 w-64 bg-white shadow-2xl z-50 transform transition-transform duration-300">
+              <div className="flex flex-col h-full p-6">
+                {/* Close Button */}
+                <div className="flex items-center justify-between mb-6">
+                  <span className="font-bold text-lg">Menu</span>
+                  <button
+                    onClick={() => setIsMobileMenuOpen(false)}
+                    className="p-1.5 rounded-lg hover:bg-neutral-100 transition-colors"
+                  >
+                    <svg className="w-5 h-5 text-neutral-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                    </svg>
+                  </button>
+                </div>
+
+                {/* Navigation */}
+                <nav className="flex-1">
+                  <ul className="space-y-2">
+                    {navItems.map((item) => {
+                      const isActive = pathname === item.href
+                      return (
+                        <li key={item.href}>
+                          <Link
+                            href={item.href}
+                            onClick={() => setIsMobileMenuOpen(false)}
+                            className={cn(
+                              'group flex gap-x-3 rounded-xl px-4 py-3 text-sm font-semibold leading-6 transition-all',
+                              isActive
+                                ? 'bg-brand text-white'
+                                : 'text-neutral-600 hover:bg-neutral-50 hover:text-brand'
+                            )}
+                          >
+                            <span className={cn(
+                              'transition-transform group-hover:scale-110',
+                              isActive ? 'text-white' : 'text-neutral-500'
+                            )}>
+                              {item.icon}
+                            </span>
+                            {item.label}
+                          </Link>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                </nav>
+
+                {/* Bottom Section */}
+                <div className="mt-auto">
+                  <div className="bg-brand/5 border border-brand/20 rounded-xl p-4">
+                    <p className="text-xs font-bold text-brand mb-1">
+                      Need Help?
+                    </p>
+                    <p className="text-xs text-neutral-600">
+                      Check out our documentation and guides
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </>
+        )}
       </div>
     </>
   )

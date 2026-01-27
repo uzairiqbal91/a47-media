@@ -1,17 +1,30 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { Button } from '@/components/ui/Button'
 import { createClient } from '@/lib/supabase/client'
 
 export default function LoginPage() {
   const router = useRouter()
+  const searchParams = useSearchParams()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+  const [resetSuccess, setResetSuccess] = useState(false)
+
+  useEffect(() => {
+    // Check if user just reset their password
+    if (searchParams.get('reset') === 'success') {
+      setResetSuccess(true)
+      // Clear the URL parameter after showing the message
+      setTimeout(() => {
+        router.replace('/auth/login')
+      }, 100)
+    }
+  }, [searchParams, router])
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -59,6 +72,14 @@ export default function LoginPage() {
             Sign in to continue to your dashboard
           </p>
 
+          {resetSuccess && (
+            <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 mb-6">
+              <p className="text-emerald-800 text-sm font-semibold">
+                Password reset successful! You can now sign in with your new password.
+              </p>
+            </div>
+          )}
+
           {error && (
             <div className="bg-rose-50 border border-rose-200 rounded-xl p-4 mb-6">
               <p className="text-rose-800 text-sm">{error}</p>
@@ -83,9 +104,17 @@ export default function LoginPage() {
 
             {/* Password */}
             <div>
-              <label className="block text-sm font-bold text-neutral-700 mb-2">
-                Password
-              </label>
+              <div className="flex items-center justify-between mb-2">
+                <label className="block text-sm font-bold text-neutral-700">
+                  Password
+                </label>
+                <Link
+                  href="/auth/forgot-password"
+                  className="text-xs text-brand hover:text-brand/80 font-semibold transition-colors"
+                >
+                  Forgot Password?
+                </Link>
+              </div>
               <input
                 type="password"
                 value={password}
