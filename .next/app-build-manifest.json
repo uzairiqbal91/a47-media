@@ -65,6 +65,11 @@
       "static/chunks/webpack.js",
       "static/chunks/main-app.js",
       "static/chunks/app/dashboard/lens/create/samples/page.js"
+    ],
+    "/dashboard/lens/create/qa/page": [
+      "static/chunks/webpack.js",
+      "static/chunks/main-app.js",
+      "static/chunks/app/dashboard/lens/create/qa/page.js"
     ]
   }
 }
