@@ -1,8 +1,8 @@
 'use client'
 
-import { useState, useEffect } from 'react'
-import { createClient } from '@/lib/supabase/client'
+import Link from 'next/link'
 import { Button } from '@/components/ui/Button'
+import { ArticleImage } from '@/components/articles/ArticleImage'
 import type { WizardData } from './ContentWizard'
 
 interface Step1Props {
@@ -18,53 +18,7 @@ export function Step1SelectArticle({
   nextStep,
   onCancel
 }: Step1Props) {
-  const [articles, setArticles] = useState<any[]>([])
-  const [loading, setLoading] = useState(true)
-  const [selectedArticleId, setSelectedArticleId] = useState<string | null>(
-    wizardData.article?.news_id || null
-  )
-
-  useEffect(() => {
-    fetchArticles()
-  }, [])
-
-  const fetchArticles = async () => {
-    const supabase = createClient()
-
-    // Fetch recent articles (last 24 hours with fallback)
-    const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
-
-    const { data: recentArticles } = await supabase
-      .from('news')
-      .select('*')
-      .gte('date', twentyFourHoursAgo)
-      .order('date', { ascending: false })
-
-    let fetchedArticles = recentArticles || []
-    if (fetchedArticles.length < 9) {
-      const { data: fallbackArticles } = await supabase
-        .from('news')
-        .select('*')
-        .order('date', { ascending: false })
-        .limit(12)
-      fetchedArticles = fallbackArticles || []
-    }
-
-    setArticles(fetchedArticles)
-    setLoading(false)
-  }
-
-  const handleSelectArticle = (article: any) => {
-    setSelectedArticleId(article.news_id)
-  }
-
-  const handleContinue = () => {
-    const selectedArticle = articles.find(a => a.news_id === selectedArticleId)
-    if (selectedArticle) {
-      updateWizardData({ article: selectedArticle })
-      nextStep()
-    }
-  }
+  const article = wizardData.article
 
   const getViralityLevel = (trendingVelocity: string | null): 'high' | 'medium' | 'low' => {
     if (!trendingVelocity) return 'low'
@@ -72,6 +26,17 @@ export function Step1SelectArticle({
     if (lower.includes('high') || lower.includes('explosive')) return 'high'
     if (lower.includes('medium') || lower.includes('moderate')) return 'medium'
     return 'low'
+  }
+
+  const handleContinue = () => {
+    if (article) {
+      nextStep()
+    }
+  }
+
+  const handleChangeArticle = () => {
+    // Clear the article from wizard data
+    updateWizardData({ article: null })
   }
 
   return (
@@ -85,97 +50,111 @@ export function Step1SelectArticle({
         </p>
       </div>
 
-      {/* Articles Grid */}
-      {loading ? (
-        <div className="flex items-center justify-center py-20">
-          <div className="text-center">
-            <svg className="animate-spin h-10 w-10 text-brand mx-auto mb-4" fill="none" viewBox="0 0 24 24">
-              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-            </svg>
-            <p className="text-neutral-600">Loading articles...</p>
+      {/* Pre-selected Article or Empty State */}
+      {article ? (
+        /* Pre-selected Article Card */
+        <div className="mb-8">
+          <div className="bg-white/60 backdrop-blur-sm rounded-xl border-2 border-brand p-6 shadow-lg">
+            {/* Meta Info */}
+            <div className="flex items-center gap-3 mb-4 flex-wrap">
+              <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-brand/10 text-brand">
+                {article.category || 'Uncategorized'}
+              </span>
+
+              {article['Geo region'] && (
+                <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-semibold bg-neutral-100 text-neutral-700">
+                  <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3.055 11H5a2 2 0 012 2v1a2 2 0 002 2 2 2 0 012 2v2.945M8 3.935V5.5A2.5 2.5 0 0010.5 8h.5a2 2 0 012 2 2 2 0 104 0 2 2 0 012-2h1.064M15 20.488V18a2 2 0 012-2h3.064M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                  </svg>
+                  {article['Geo region']}
+                </span>
+              )}
+
+              {article.trending_velocity && (
+                <span className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-semibold ${
+                  getViralityLevel(article.trending_velocity) === 'high'
+                    ? 'bg-rose-50 text-rose-600'
+                    : getViralityLevel(article.trending_velocity) === 'medium'
+                    ? 'bg-amber-50 text-amber-600'
+                    : 'bg-neutral-50 text-neutral-600'
+                }`}>
+                  <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 20 20">
+                    <path d="M2 10.5a1.5 1.5 0 113 0v6a1.5 1.5 0 01-3 0v-6zM6 10.333v5.43a2 2 0 001.106 1.79l.05.025A4 4 0 008.943 18h5.416a2 2 0 001.962-1.608l1.2-6A2 2 0 0015.56 8H12V4a2 2 0 00-2-2 1 1 0 00-1 1v.667a4 4 0 01-.8 2.4L6.8 7.933a4 4 0 00-.8 2.4z" />
+                  </svg>
+                  {getViralityLevel(article.trending_velocity).charAt(0).toUpperCase() + getViralityLevel(article.trending_velocity).slice(1)} Virality
+                </span>
+              )}
+
+              <span className="text-xs text-neutral-500 ml-auto">
+                {new Date(article.date || article.created_at).toLocaleDateString('en-US', {
+                  year: 'numeric',
+                  month: 'long',
+                  day: 'numeric'
+                })}
+              </span>
+            </div>
+
+            {/* Title */}
+            <h4 className="text-xl font-bold text-neutral-900 mb-4">
+              {article.title}
+            </h4>
+
+            {/* Image Banner */}
+            {article.image_scrape_url && (
+              <ArticleImage
+                src={article.image_scrape_url}
+                alt={article.title}
+                className="relative w-full h-48 rounded-lg overflow-hidden mb-4"
+              />
+            )}
+
+            {/* Summary */}
+            <p className="text-neutral-700 leading-relaxed mb-4">
+              {article.summary || article.blurb}
+            </p>
+
+            {/* Change Article Button */}
+            <Link href="/dashboard/articles">
+              <Button
+                variant="ghost"
+                size="md"
+                className="w-full sm:w-auto"
+                onClick={handleChangeArticle}
+              >
+                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
+                </svg>
+                Change Article
+              </Button>
+            </Link>
           </div>
-        </div>
-      ) : articles.length === 0 ? (
-        <div className="text-center py-20">
-          <div className="w-16 h-16 bg-neutral-100 rounded-full flex items-center justify-center mx-auto mb-4">
-            <svg className="w-8 h-8 text-neutral-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z" />
-            </svg>
-          </div>
-          <p className="text-neutral-600">No articles available</p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-8 max-h-[500px] overflow-y-auto pr-2">
-          {articles.map((article) => {
-            const virality = getViralityLevel(article.trending_velocity)
-            const isSelected = selectedArticleId === article.news_id
-
-            return (
-              <button
-                key={article.news_id}
-                onClick={() => handleSelectArticle(article)}
-                className={`
-                  text-left p-5 rounded-xl border-2 transition-all
-                  ${isSelected
-                    ? 'border-brand bg-brand/5 shadow-lg'
-                    : 'border-neutral-200 hover:border-neutral-300 bg-white/60'
-                  }
-                `}
-              >
-                {/* Header */}
-                <div className="flex items-start justify-between mb-3">
-                  <span className="inline-flex items-center px-2 py-1 rounded text-xs font-semibold bg-brand/10 text-brand">
-                    {article.category || 'Uncategorized'}
-                  </span>
-                  {article['Geo region'] && (
-                    <span className="text-xs text-neutral-500">
-                      {article['Geo region']}
-                    </span>
-                  )}
+        /* Empty State - No Article Selected */
+        <div className="mb-8">
+          <Link href="/dashboard/articles">
+            <div className="bg-white/60 backdrop-blur-sm rounded-xl border-2 border-dashed border-neutral-300 p-12 shadow-sm hover:border-brand hover:bg-brand/5 transition-all cursor-pointer group">
+              <div className="text-center">
+                <div className="w-20 h-20 bg-brand/10 rounded-full flex items-center justify-center mx-auto mb-6 group-hover:bg-brand/20 transition-colors">
+                  <svg className="w-10 h-10 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z" />
+                  </svg>
                 </div>
-
-                {/* Title */}
-                <h4 className="font-bold text-neutral-900 mb-2 line-clamp-2 text-sm">
-                  {article.title}
+                <h4 className="text-xl font-bold text-neutral-900 mb-2 group-hover:text-brand transition-colors">
+                  Select a news article to tell a story
                 </h4>
-
-                {/* Summary */}
-                <p className="text-xs text-neutral-600 mb-3 line-clamp-2">
-                  {article.summary}
+                <p className="text-neutral-600 mb-4">
+                  Browse trending articles and choose one to transform into your brand voice
                 </p>
-
-                {/* Footer */}
-                <div className="flex items-center justify-between">
-                  <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-semibold ${
-                    virality === 'high'
-                      ? 'bg-rose-50 text-rose-600'
-                      : virality === 'medium'
-                      ? 'bg-amber-50 text-amber-600'
-                      : 'bg-neutral-50 text-neutral-600'
-                  }`}>
-                    {virality.charAt(0).toUpperCase() + virality.slice(1)}
-                  </span>
-                  <span className="text-xs text-neutral-500">
-                    {new Date(article.date || article.created_at).toLocaleDateString('en-US', {
-                      month: 'short',
-                      day: 'numeric'
-                    })}
-                  </span>
+                <div className="inline-flex items-center gap-2 text-brand font-semibold group-hover:gap-3 transition-all">
+                  Browse Articles
+                  <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                  </svg>
                 </div>
-
-                {/* Selection Indicator */}
-                {isSelected && (
-                  <div className="mt-3 pt-3 border-t border-brand/20 flex items-center gap-2 text-brand">
-                    <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
-                      <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
-                    </svg>
-                    <span className="text-sm font-semibold">Selected</span>
-                  </div>
-                )}
-              </button>
-            )
-          })}
+              </div>
+            </div>
+          </Link>
         </div>
       )}
 
@@ -188,7 +167,7 @@ export function Step1SelectArticle({
           variant="primary"
           size="lg"
           onClick={handleContinue}
-          disabled={!selectedArticleId}
+          disabled={!article}
         >
           Continue
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
