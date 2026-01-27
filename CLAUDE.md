@@ -18,21 +18,24 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
 
 The House Lens is our key differentiator - a structured AI representation of a publisher's unique identity:
 
-### Components:
-- **Voice & Tone**: Conversational style, formality level, energy
-- **Editorial Perspective**: Worldview, values, typical angles
-- **Audience Understanding**: Demographics, psychographics, pain points
-- **Content Patterns**: Structural preferences, hooks, signatures
-- **Boundaries**: Topics/tones/approaches to avoid
+### 6 Fixed Sections (Exact Structure):
+1. **Brand Voice & Personality**: Who they are, credentials, values, communication style
+2. **Target Audience**: Demographics, psychographics, pain points, needs, reader context
+3. **Topics Covered**: Themes, subjects, industries, areas of focus, niche specificity
+4. **Tone & Style**: Writing tone, formality, vocabulary, stylistic preferences, linguistic patterns
+5. **Editorial Perspective**: Unique angle, stance on issues, worldview, what makes perspective distinct
+6. **Content Goals**: What content should achieve, how readers should think/feel/act
 
 ### Creation Methods:
 1. **Q&A Wizard**: 6-theme guided questionnaire
 2. **Sample Seeding**: AI analysis of 3-10 existing content pieces
 
 ### Storage:
-- Stored as both Markdown (editable) and JSON (structured)
-- Version history tracked in `lens_versions` table
-- One current version active at a time
+- **JSON-First Architecture** (as of Jan 27, 2025): All lens data stored in structured `json_payload`
+- Markdown format deprecated - removed `markdown_content` column from database
+- Bidirectional markdown ↔ JSON conversion for AI compatibility
+- Version history tracked in `lens_versions` table with `is_definitive` flag
+- One current version active at a time, users can save intermediate drafts
 
 ---
 
@@ -124,8 +127,11 @@ The House Lens is our key differentiator - a structured AI representation of a p
 
 ### Core Tables:
 - **publishers**: User profiles (1:1 with auth.users)
-- **lenses**: House Lens definitions
-- **lens_versions**: Versioned lens content (markdown + JSON)
+- **lenses**: House Lens definitions (id, name, publisher_id, created_at)
+- **lens_versions**: Versioned lens content with JSON-first architecture
+  - **REMOVED**: `markdown_content` column (deprecated Jan 27, 2025)
+  - **ADDED**: `is_definitive` BOOLEAN flag (Jan 27, 2025)
+  - **Structure**: id, lens_id, version_number, json_payload, is_current, is_definitive, created_at
 - **news**: Pre-existing articles from external pipeline
 - **format_specs**: Output format specifications (✅ verified populated)
 - **runs**: Storyboard generation sessions
@@ -167,11 +173,14 @@ The House Lens is our key differentiator - a structured AI representation of a p
    - **Location**: `/src/app/dashboard/articles/`
 
 3. **Lens Management** ✅
-   - List view with grid layout
+   - List view with grid layout (shows only definitive lenses)
    - Create new (Q&A wizard or sample seeding)
-   - Edit existing lens with markdown editor
+   - **Structured editor** with 6 collapsible sections (Brand Voice, Target Audience, etc.)
+   - **Iterative workflow**: Save drafts → Test → Refine → Mark as Definitive
+   - **Inline rename** functionality with hover-to-edit
+   - **Test flow**: Test lens with 3 sample articles (~250 words each)
    - Delete with confirmation
-   - Version history tracking
+   - Version history tracking with is_definitive flag
    - **Location**: `/src/app/dashboard/lens/`, `/src/components/lens/`
 
 ### ✅ Phase 2: Content Creation Flow (COMPLETE)
@@ -365,7 +374,27 @@ VITE_GEMINI_API_KEY=[configured for landing page]
 ## 🚨 Known Issues & Solutions
 
 ### Recently Resolved:
-1. ✅ Deployment issues - Fixed as of latest commit (Jan 26, 2025)
+1. ✅ **Lens Architecture Overhaul** - Completed Jan 27, 2025
+   - Fixed AI prompt format mismatch (was generating wrong section headers)
+   - Removed markdown_content from database, implemented JSON-first storage
+   - Created structured 6-section editor with collapsible UI
+   - Built iterative workflow: draft → test → refine → definitive
+
+2. ✅ **Empty Lens List Issue** - Fixed Jan 27, 2025
+   - Lens list page was querying deleted `markdown_content` column
+   - Updated to query `json_payload` and `is_definitive` flag
+   - Added filter to show only definitive lenses
+
+3. ✅ **Empty Editor Fields Issue** - Fixed Jan 27, 2025
+   - Root cause: AI prompts generated "## 1) Identity & Promise" format
+   - Parser expected "# Brand Voice & Personality" format
+   - Updated both QA and Sample extraction prompts to match parser
+
+4. ✅ **JSX Webpack Cache Issue** - Resolved Jan 27, 2025
+   - Webpack was serving stale compiled version causing persistent errors
+   - Solution: Server restart + code refactor to early return pattern
+
+5. ✅ Deployment issues - Fixed as of latest commit (Jan 26, 2025)
 
 ### Current Issues:
 1. **AI Output Quality** (High Priority)
@@ -405,6 +434,102 @@ VITE_GEMINI_API_KEY=[configured for landing page]
 - Offline capability for reading
 
 ---
+
+## 🚨 Breaking Changes & Migration Notes (Jan 27, 2025)
+
+### Database Schema Changes:
+1. **Removed Column**: `markdown_content` from `lens_versions` table
+   - **Impact**: Old queries selecting this column will fail
+   - **Migration**: All pages/components updated to use `json_payload`
+
+2. **Added Column**: `is_definitive` BOOLEAN to `lens_versions` table
+   - **Impact**: New lenses can be marked as draft or definitive
+   - **Migration**: Existing lenses set to `is_definitive: true` during migration
+
+### Behavioral Changes:
+1. **Lens List Filtering**: Now shows ONLY definitive lenses
+   - **Old**: All lenses with `is_current: true` appeared
+   - **New**: Must have `is_definitive: true` AND `is_current: true`
+   - **Impact**: Draft lenses invisible until marked definitive
+
+2. **AI Prompt Format**: Changed section headers
+   - **Old**: AI generated `## 1) Identity & Promise` format
+   - **New**: AI generates `# Brand Voice & Personality` format
+   - **Impact**: Old lenses with empty json_payload need recreation
+
+### Data Migration Required:
+**For Existing Lenses**:
+- Lenses created before Jan 27, 2025 may have empty `json_payload`
+- These will display with empty editor fields
+- **Solution**: Users must recreate lens via Q&A or Samples wizard
+- **Alternative**: Manual JSON population (not recommended)
+
+**For Developers**:
+```sql
+-- Migration script already applied:
+ALTER TABLE lens_versions DROP COLUMN IF EXISTS markdown_content;
+ALTER TABLE lens_versions ADD COLUMN IF NOT EXISTS is_definitive BOOLEAN DEFAULT false;
+UPDATE lens_versions SET is_definitive = true WHERE is_current = true;
+```
+
+### Component API Changes:
+- `LensTestFlow`: Now accepts `lensData: LensData` instead of `lensMarkdown: string`
+- `StructuredLensEditor`: New component replacing markdown editor
+- `LensNameEditor`: New inline editing component
+
+---
+
+## 🔄 Lens Creation & Editing Workflow (Updated Jan 27, 2025)
+
+### Complete Iterative Flow:
+1. **Generate Lens** (Q&A or Samples)
+   - Q&A: 6-step questionnaire about brand, audience, topics, tone, perspective, goals
+   - Samples: Paste 3-5 content examples, AI analyzes voice patterns
+   - AI generates structured lens with exact 6 section headers
+
+2. **Review & Edit** (Structured Editor)
+   - 6 collapsible sections displayed in clean UI
+   - Each section: Brand Voice, Target Audience, Topics Covered, Tone & Style, Editorial Perspective, Content Goals
+   - Inline editing with real-time updates
+   - Character count for each section
+
+3. **Save Draft Version**
+   - Click "Save Version" button
+   - Creates new version with `is_definitive: false`
+   - Stays on edit page for continued refinement
+   - Success toast notification
+
+4. **Test Lens** (Optional but Recommended)
+   - Dropdown selector shows 3 neutral test articles:
+     - Tech: AI Model Release (~214 words)
+     - Business: Retail Expansion (~221 words)
+     - Society: Public Transit Initiative (~238 words)
+   - Click "Generate Test" to transform neutral article using lens
+   - Review if voice sounds authentic
+   - Iterate: edit lens → save → test again
+
+5. **Mark as Definitive & Finish**
+   - When satisfied, click "Save as Definitive & Finish"
+   - Confirmation dialog: "Are you satisfied with this lens?"
+   - Updates all previous versions: `is_definitive: false`, `is_current: false`
+   - Creates final version: `is_definitive: true`, `is_current: true`
+   - Redirects to lens list page
+   - Only definitive lenses appear in main list
+
+### Lens Management Features:
+- **List View**: Grid layout showing only definitive lenses
+- **Preview**: Shows first populated section (Brand Voice → Target Audience → etc.)
+- **Status Badge**: Green "Definitive" badge for finalized lenses
+- **Inline Rename**: Hover over lens name → click edit icon → rename with Enter/Escape shortcuts
+- **Version History**: View all versions on detail page, see which is definitive
+- **Edit Anytime**: Click "Edit Lens" to continue refining (creates new draft version)
+
+### Technical Implementation:
+- **JSON-First Storage**: All lens data in `json_payload` column
+- **No Markdown**: Deprecated `markdown_content` column (removed Jan 27, 2025)
+- **Parser Utilities**: Bidirectional markdown ↔ JSON for AI compatibility
+- **AI Prompt Alignment**: Prompts generate exact headers parser expects
+- **Version Control**: `is_current` flag + `is_definitive` flag for state management
 
 ## ✅ What's Working Well
 
@@ -488,8 +613,26 @@ VITE_GEMINI_API_KEY=[configured for landing page]
 - **Status**: Production-ready, 7 active users
 
 ### v0.3 (Current - Jan 27, 2025+)
-- AI prompt optimization 🔄
-- User feedback integration 🔄
+- **JSON-First Lens Architecture** ✅
+  - Removed markdown_content from database schema
+  - Implemented structured 6-section JSON storage
+  - Built bidirectional markdown ↔ JSON parser
+  - Fixed AI prompt format mismatch
+- **Iterative Lens Workflow** ✅
+  - Draft → Test → Refine → Definitive flow
+  - is_definitive flag for version control
+  - 3 test articles (~250 words each)
+  - Inline rename functionality
+- **Structured Lens Editor** ✅
+  - 6 collapsible sections with expand/collapse
+  - Real-time editing with character counts
+  - Smart preview extraction
+- **Lens List Filtering** ✅
+  - Shows only definitive lenses
+  - Status badges (Definitive/Draft)
+  - Preview from first populated section
+- AI prompt optimization 🔄 (ongoing)
+- User feedback integration 🔄 (collecting)
 - Performance optimization ⏳
 - Enhanced mobile UX ⏳
 - Analytics dashboard ⏳
@@ -544,9 +687,12 @@ VITE_GEMINI_API_KEY=[configured for landing page]
 - `/src/components/wizard/Step5SelectStyle.tsx` - Style selection
 - `/src/components/wizard/Step6ReviewStoryboard.tsx` - Storyboard review
 - `/src/components/wizard/Step7GenerateContent.tsx` - Content generation
-- `/src/components/lens/LensQAWizard.tsx` - Q&A lens wizard
-- `/src/components/lens/LensSamplesWizard.tsx` - Sample lens wizard
-- `/src/components/lens/LensEditor.tsx` - Markdown lens editor
+- `/src/components/lens/LensQAWizard.tsx` - Q&A lens wizard (rebuilt Jan 27, 2025)
+- `/src/components/lens/LensSamplesWizard.tsx` - Sample lens wizard (rebuilt Jan 27, 2025)
+- `/src/components/lens/LensEditor.tsx` - Structured lens editor (rebuilt Jan 27, 2025)
+- `/src/components/lens/StructuredLensEditor.tsx` - **NEW**: 6-section collapsible editor (Jan 27, 2025)
+- `/src/components/lens/LensNameEditor.tsx` - **NEW**: Inline rename component (Jan 27, 2025)
+- `/src/components/lens/LensTestFlow.tsx` - Test lens with sample articles (updated Jan 27, 2025)
 - `/src/components/dashboard/DashboardNav.tsx` - Navigation
 - `/src/components/dashboard/DashboardHeader.tsx` - Header with user menu
 
@@ -554,7 +700,9 @@ VITE_GEMINI_API_KEY=[configured for landing page]
 - `/src/lib/supabase/client.ts` - Supabase client (browser)
 - `/src/lib/supabase/server.ts` - Supabase client (server)
 - `/src/lib/ai/openrouter.ts` - OpenRouter API wrapper
-- `/src/lib/ai/system-prompts.ts` - AI prompt templates
+- `/src/lib/ai/lens-prompts.ts` - AI prompt templates for lens generation (updated Jan 27, 2025)
+- `/src/lib/lens/lens-parser.ts` - **NEW**: Markdown ↔ JSON conversion utilities (Jan 27, 2025)
+- `/src/lib/lens/test-articles.ts` - **NEW**: 3 neutral sample articles ~250 words (Jan 27, 2025)
 - `/src/lib/utils/cn.ts` - Class name utility
 - `/src/types/database.ts` - Database type definitions
 - `/src/middleware.ts` - Auth middleware
@@ -587,41 +735,54 @@ VITE_GEMINI_API_KEY=[configured for landing page]
 ## 🎯 Next Actions
 
 ### Week 1 (Jan 27 - Feb 2, 2025)
-1. **Review AI Prompt Performance**
-   - Analyze quality of generated angles across recent runs
-   - Identify patterns in style recommendation accuracy
-   - Review storyboard coherence and user feedback
-   - Document areas needing prompt refinement
+1. **Test New Lens System with Real Users** 🔥
+   - Have 2-3 publishers create new lenses with updated workflow
+   - Monitor for any parsing failures or UI issues
+   - Collect feedback on iterative draft→test→definitive flow
+   - Verify test article quality and usefulness
 
-2. **User Interview & Feedback**
-   - Schedule calls with 3-5 of the 7 active publishers
-   - Understand workflow pain points
-   - Measure brand voice consistency satisfaction
-   - Identify most/least used features
+2. **Monitor System Stability**
+   - Check logs for any lens generation failures
+   - Track AI response times for lens creation
+   - Monitor database queries for performance issues
+   - Set up alerting for critical errors
 
-3. **Performance Audit**
-   - Measure API response times for each generation step
-   - Profile database query performance
-   - Check error rates and timeout incidents
-   - Set up basic monitoring/alerting
+3. **Document Migration Path**
+   - Create guide for users with old lenses
+   - Explain how to recreate lenses with new system
+   - Add help text to lens list page if needed
+   - Consider auto-migration script for old data
+
+4. **Quick Wins & Polish**
+   - Add loading indicators to rename functionality
+   - Improve error messages in lens creation
+   - Add tooltips for new features
+   - Test mobile responsiveness of structured editor
 
 ### Week 2 (Feb 3-9, 2025)
-1. **Prompt Optimization Iteration**
-   - Update `sysprompt_generate_angles.md` based on findings
+1. **Advanced Lens Features**
+   - **Version Rollback**: Allow reverting to previous lens versions
+   - **Version Comparison**: Side-by-side diff view of two versions
+   - **Export to Markdown**: Download lens as .md file for backup
+   - **Bulk Test**: Test lens against all 3 articles simultaneously
+
+2. **Content Generation Workflow Improvements**
+   - Update `sysprompt_generate_angles.md` based on user feedback
    - Refine `sysprompt_generate_styles.md` for better recommendations
    - Enhance `sysprompt_generate_storyboard.md` for narrative flow
    - Test improvements with sample runs
 
-2. **Quick UX Wins**
-   - Add loading progress indicators with estimates
+3. **UX Polish & Performance**
+   - Add loading progress indicators with time estimates
    - Improve error messages with actionable guidance
-   - Implement keyboard shortcuts for common actions
-   - Polish mobile responsive layout
+   - Implement keyboard shortcuts (J/K navigation, Cmd+S save, etc.)
+   - Comprehensive mobile testing (iOS/Android)
+   - Optimize page load times
 
-3. **Analytics Foundation**
-   - Add basic event tracking (runs started, completed, failed)
-   - Track generation times per step
-   - Monitor format preferences
+4. **Analytics Foundation**
+   - Add basic event tracking (lens created, tested, marked definitive)
+   - Track lens generation success/failure rates
+   - Monitor test flow usage
    - Set up weekly usage reports
 
 ---
@@ -672,4 +833,8 @@ VITE_GEMINI_API_KEY=[configured for landing page]
 
 *This document is the living source of truth for the Publisher Lens project. Update it whenever new decisions are made or context changes.*
 
-*Last major update: January 27, 2025 - Comprehensive status overhaul to reflect v0.2 completion*
+*Last major update: January 27, 2025 - Evening Session*
+- **Lens Architecture Overhaul**: JSON-first storage, 6-section structure, iterative workflow
+- **Major Bug Fixes**: AI prompt mismatch, empty lens list, empty editor fields
+- **New Features**: Inline rename, test flow with 250-word articles, definitive filtering
+- **Breaking Changes**: Removed markdown_content column, added is_definitive flag
