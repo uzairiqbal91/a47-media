@@ -37,6 +37,7 @@ export default async function LensDetailPage({ params }: LensDetailPageProps) {
         version_number,
         is_current,
         is_definitive,
+        markdown_content,
         json_payload,
         created_at
       )
