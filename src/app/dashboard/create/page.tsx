@@ -21,7 +21,7 @@ export default async function CreatePage({ searchParams }: CreatePageProps) {
     redirect('/auth/login')
   }
 
-  // Fetch user's lenses
+  // Fetch user's lenses with full content
   const { data: lenses } = await supabase
     .from('lenses')
     .select(`
@@ -30,11 +30,14 @@ export default async function CreatePage({ searchParams }: CreatePageProps) {
       lens_versions!inner (
         id,
         version_number,
-        is_current
+        is_current,
+        is_definitive,
+        json_payload
       )
     `)
     .eq('publisher_id', user.id)
     .eq('lens_versions.is_current', true)
+    .eq('lens_versions.is_definitive', true)
 
   // Check if user has any lenses
   if (!lenses || lenses.length === 0) {

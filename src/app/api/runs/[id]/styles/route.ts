@@ -137,22 +137,101 @@ Generate exactly 3 story style options (1 recommended, 2 alternatives) for this 
     // Parse the AI response
     const parsed = parseAIResponse(aiResponse)
 
-    // Save to artifacts table
-    const { error: artifactError } = await supabase
+    // Get ALL artifacts for this run/type to determine proper version number
+    const { data: allArtifacts, error: fetchError } = await supabase
+      .from('artifacts')
+      .select('id, version_number, is_active')
+      .eq('run_id', runId)
+      .eq('artifact_type', 'styles')
+      .order('version_number', { ascending: false })
+
+    if (fetchError) {
+      console.error('[Styles API] Failed to fetch existing artifacts:', fetchError)
+      return NextResponse.json(
+        { error: 'Failed to check existing versions. Please try again.' },
+        { status: 500 }
+      )
+    }
+
+    // Determine new version number based on highest existing version
+    const highestVersion = allArtifacts && allArtifacts.length > 0
+      ? allArtifacts[0].version_number
+      : 0
+    const newVersionNumber = highestVersion + 1
+
+    console.log('[Styles API] Highest existing version:', highestVersion, '| Creating version:', newVersionNumber)
+
+    // Use upsert approach: Try to insert first, if constraint violation, fetch existing version
+    const { data: insertedArtifact, error: artifactError } = await supabase
       .from('artifacts')
       .insert({
         run_id: runId,
         artifact_type: 'styles',
-        content: parsed
+        content: parsed,
+        version_number: newVersionNumber,
+        is_active: true
       })
+      .select()
+      .single()
 
     if (artifactError) {
-      console.error('Failed to save styles artifact:', artifactError)
+      console.error('[Styles API] Failed to save artifact:', artifactError)
+
+      // If this is a duplicate key constraint violation (23505), it means another concurrent request
+      // already created this version. Fetch it and return success.
+      if (artifactError.code === '23505') {
+        console.log('[Styles API] Version', newVersionNumber, 'already exists (race condition), fetching existing version')
+
+        // Fetch the existing version that was just created by the other request
+        // Don't filter by is_active because the other request might not have deactivated old versions yet
+        const { data: existingArtifact, error: fetchError } = await supabase
+          .from('artifacts')
+          .select('content')
+          .eq('run_id', runId)
+          .eq('artifact_type', 'styles')
+          .eq('version_number', newVersionNumber)
+          .single()
+
+        if (existingArtifact) {
+          console.log('[Styles API] Found existing version', newVersionNumber, ', returning its data')
+          return NextResponse.json({
+            success: true,
+            data: existingArtifact.content
+          })
+        }
+
+        // If we still can't find it, log the error and fall through to 500
+        console.error('[Styles API] Could not fetch existing version:', fetchError)
+      }
+
+      // For other errors, return error response
       return NextResponse.json(
         { error: 'Failed to save styles. Please try again.' },
         { status: 500 }
       )
     }
+
+    // Successfully inserted new version - now deactivate old ones
+    if (allArtifacts && allArtifacts.length > 0) {
+      const { error: deactivateError } = await supabase
+        .from('artifacts')
+        .update({
+          is_active: false,
+          superseded_at: new Date().toISOString()
+        })
+        .eq('run_id', runId)
+        .eq('artifact_type', 'styles')
+        .neq('version_number', newVersionNumber) // Don't deactivate the one we just created
+
+      if (deactivateError) {
+        console.error('[Styles API] Failed to deactivate old versions:', deactivateError)
+        // Non-critical error - the new version is already inserted, so continue
+      } else {
+        console.log('[Styles API] Deactivated', allArtifacts.length, 'old version(s)')
+      }
+    }
+
+    console.log('[Styles API] Artifact saved successfully as version', newVersionNumber)
 
     return NextResponse.json({
       success: true,

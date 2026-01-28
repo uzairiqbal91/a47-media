@@ -1,5 +1,6 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  reactStrictMode: false, // Disabled to prevent double-calling effects during angle generation
   images: {
     domains: ['localhost', 'supabase.co'],
   },

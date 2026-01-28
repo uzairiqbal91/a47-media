@@ -63,7 +63,29 @@ export function Step3SelectFormat({
     try {
       const supabase = createClient()
 
-      // Create a run in the database with status='draft'
+      // Check if we already have a run ID in wizardData (navigating back/forward)
+      if (wizardData.runId) {
+        // Reuse existing run - just update format if it changed
+        const { error: updateError } = await supabase
+          .from('runs')
+          .update({
+            format_spec_id: selectedFormat.id
+          })
+          .eq('id', wizardData.runId)
+
+        if (updateError) {
+          console.error('Error updating run format:', updateError)
+          // Continue anyway - format change is not critical
+        }
+
+        updateWizardData({
+          format: selectedFormat
+        })
+        nextStep()
+        return
+      }
+
+      // No existing run - create a new one
       const { data: run, error: runError } = await supabase
         .from('runs')
         .insert({

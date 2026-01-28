@@ -453,6 +453,21 @@ VITE_GEMINI_API_KEY=[configured for landing page]
    - Solution: Implement progress indicators and retry logic
    - Impact: Occasional user frustration during timeouts
 
+6. **Angle Regeneration Failure** (Critical Priority) ⚠️
+   - Issue: Regenerate angles button fails with 500 error
+   - Status: Under investigation, multiple attempted fixes unsuccessful
+   - Root Causes: Race conditions, RLS policy violations, state management issues
+   - Attempted Fixes:
+     - Disabled React Strict Mode
+     - Removed isGenerating from useEffect dependencies
+     - Simplified handleRegenerate() to not reset state
+     - Changed from INSERT versioning to DELETE + INSERT replacement
+     - All attempts still result in RLS policy or constraint violations
+   - Current Behavior: First generation works, regeneration fails
+   - Impact: Users cannot regenerate angles, blocking workflow iteration
+   - Next Steps: Investigate RLS policies on artifacts table, consider using service role key for regeneration
+   - Location: `/src/app/api/runs/[id]/angles/route.ts`, `/src/components/wizard/Step4GenerateAngles.tsx`
+
 ### Mitigation Strategies:
 - Comprehensive error boundaries
 - Graceful degradation
@@ -896,3 +911,26 @@ UPDATE lens_versions SET is_definitive = true WHERE is_current = true;
 - **Version Navigation UI**: Previous/Next controls, version switching with downstream protection
 - **Critical Bug Fixes**: Angles/Styles API lens data bug, duplicate artifacts, empty lens filtering
 - **Database Migration**: Added versioning columns to artifacts table, backfilled existing data
+
+**Jan 28, 2025 - Evening Session (Angle Regeneration Debugging)**:
+- **Issue**: Angle regeneration failing with multiple 500 errors and race conditions
+- **Root Causes Identified**:
+  1. React Strict Mode double-calling useEffect (disabled in next.config.js)
+  2. useEffect dependency on `isGenerating` causing cascade re-runs (removed from deps)
+  3. `handleRegenerate()` resetting state triggering unwanted re-renders
+  4. RLS policy violations on UPDATE operations
+  5. Complex versioning logic causing duplicate key constraint violations
+- **Attempted Solutions**:
+  1. Disabled React Strict Mode - didn't fully resolve issue
+  2. Removed `isGenerating` from useEffect dependencies
+  3. Modified `handleRegenerate()` to not reset angles/ref
+  4. Attempted upsert() strategy - failed due to RLS UPDATE policy
+  5. Implemented DELETE + INSERT strategy to bypass RLS UPDATE policy
+- **Current Status**: ⚠️ **UNRESOLVED**
+  - First angle generation works ✅
+  - Regeneration still fails with 500 error ❌
+  - Error: RLS policy violation or INSERT constraint issue
+  - Location: `/src/app/api/runs/[id]/angles/route.ts`
+- **User Decision**: Simplified requirement - no versioning needed, just replace artifact on regenerate
+- **Implementation**: Changed from versioning system to simple replacement (DELETE old + INSERT new)
+- **Pending**: Issue persists, needs further investigation of RLS policies or different approach

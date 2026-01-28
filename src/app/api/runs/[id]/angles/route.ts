@@ -115,59 +115,39 @@ Generate 3-5 distinct story angles for this article based on the creator lens an
     const parsed = parseAIResponse(aiResponse)
     console.log('[Angles API] Response parsed successfully')
 
-    // Check for existing active artifact to determine version number
-    const { data: existingArtifact } = await supabase
+    // Delete existing artifact if any, then insert new one
+    // This avoids RLS policy issues with upsert/update
+    const { error: deleteError } = await supabase
       .from('artifacts')
-      .select('id, version_number')
+      .delete()
       .eq('run_id', runId)
       .eq('artifact_type', 'angles')
-      .eq('is_active', true)
-      .single()
 
-    let newVersionNumber = 1
-
-    if (existingArtifact) {
-      console.log('[Angles API] Found existing active version:', existingArtifact.version_number)
-
-      // Mark previous version as inactive
-      const { error: updateError } = await supabase
-        .from('artifacts')
-        .update({
-          is_active: false,
-          superseded_at: new Date().toISOString()
-        })
-        .eq('id', existingArtifact.id)
-
-      if (updateError) {
-        console.error('[Angles API] Failed to supersede old version:', updateError)
-      }
-
-      newVersionNumber = existingArtifact.version_number + 1
-      console.log('[Angles API] Creating new version:', newVersionNumber)
-    } else {
-      console.log('[Angles API] No existing version, creating version 1')
+    if (deleteError) {
+      console.error('[Angles API] Failed to delete old artifact:', deleteError)
+      // Continue anyway - might not exist
     }
 
-    // Save new version to artifacts table
-    const { error: artifactError } = await supabase
+    // Insert new artifact
+    const { error: insertError } = await supabase
       .from('artifacts')
       .insert({
         run_id: runId,
         artifact_type: 'angles',
         content: parsed,
-        version_number: newVersionNumber,
+        version_number: 1,
         is_active: true
       })
 
-    if (artifactError) {
-      console.error('[Angles API] Failed to save artifact:', artifactError)
+    if (insertError) {
+      console.error('[Angles API] Failed to insert artifact:', insertError)
       return NextResponse.json(
         { error: 'Failed to save angles. Please try again.' },
         { status: 500 }
       )
     }
 
-    console.log('[Angles API] Artifact saved successfully as version', newVersionNumber)
+    console.log('[Angles API] Artifact saved successfully')
 
     return NextResponse.json({
       success: true,
