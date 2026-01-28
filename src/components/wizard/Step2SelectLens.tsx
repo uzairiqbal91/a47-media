@@ -1,8 +1,10 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, useMemo } from 'react'
+import Link from 'next/link'
 import { Button } from '@/components/ui/Button'
 import type { WizardData } from './ContentWizard'
+import { isLensUsable } from '@/lib/lens/lens-validation'
 
 interface Step2Props {
   wizardData: WizardData
@@ -23,12 +25,22 @@ export function Step2SelectLens({
     wizardData.lens?.id || null
   )
 
+  // Filter out lenses with empty json_payload
+  const validLenses = useMemo(() => {
+    return lenses.filter(lens => {
+      const currentVersion = lens.lens_versions?.[0]
+      if (!currentVersion) return false
+
+      return isLensUsable(currentVersion.json_payload)
+    })
+  }, [lenses])
+
   const handleSelectLens = (lens: any) => {
     setSelectedLensId(lens.id)
   }
 
   const handleContinue = () => {
-    const selectedLens = lenses.find(l => l.id === selectedLensId)
+    const selectedLens = validLenses.find(l => l.id === selectedLensId)
     if (selectedLens) {
       updateWizardData({ lens: selectedLens })
       nextStep()
@@ -58,9 +70,30 @@ export function Step2SelectLens({
         </div>
       )}
 
+      {/* Empty State */}
+      {validLenses.length === 0 && (
+        <div className="bg-yellow-50 border border-yellow-200 rounded-xl p-8 mb-6 text-center">
+          <svg className="w-16 h-16 text-yellow-500 mx-auto mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+          </svg>
+          <h3 className="text-lg font-bold text-neutral-900 mb-2">
+            No Complete Lenses Found
+          </h3>
+          <p className="text-neutral-600 mb-4">
+            You need to create a complete lens before generating content. A lens should have at least 3 sections filled with meaningful content.
+          </p>
+          <Link href="/dashboard/lens/create/qa">
+            <Button variant="primary">
+              Create Your First Lens
+            </Button>
+          </Link>
+        </div>
+      )}
+
       {/* Lenses Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-8">
-        {lenses.map((lens) => {
+      {validLenses.length > 0 && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-8">
+          {validLenses.map((lens) => {
           const isSelected = selectedLensId === lens.id
           const currentVersion = lens.lens_versions[0]
 
@@ -115,7 +148,8 @@ export function Step2SelectLens({
             </button>
           )
         })}
-      </div>
+        </div>
+      )}
 
       {/* Navigation Buttons */}
       <div className="flex items-center justify-between pt-6 border-t border-neutral-200">

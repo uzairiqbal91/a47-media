@@ -28,6 +28,14 @@ export function Step4GenerateAngles({
   )
   const [error, setError] = useState<string | null>(null)
 
+  // Version navigation state
+  const [currentVersionNumber, setCurrentVersionNumber] = useState(1)
+  const [totalVersions, setTotalVersions] = useState(1)
+  const [allVersions, setAllVersions] = useState<any[]>([])
+  const [isLoadingVersions, setIsLoadingVersions] = useState(false)
+  const [showSwitchWarning, setShowSwitchWarning] = useState(false)
+  const [pendingVersionSwitch, setPendingVersionSwitch] = useState<number | null>(null)
+
   useEffect(() => {
     // If we don't have angles yet, trigger generation
     if (!angles && !isGenerating && wizardData.runId) {
@@ -44,6 +52,136 @@ export function Step4GenerateAngles({
       }
     }
   }, [angles])
+
+  // Fetch all versions when runId is available
+  useEffect(() => {
+    if (wizardData.runId && !isGenerating) {
+      fetchAllVersions()
+    }
+  }, [wizardData.runId, isGenerating])
+
+  const fetchAllVersions = async () => {
+    if (!wizardData.runId) return
+
+    setIsLoadingVersions(true)
+    try {
+      const supabase = createClient()
+      const { data, error } = await supabase
+        .from('artifacts')
+        .select('id, version_number, content, is_active, created_at')
+        .eq('run_id', wizardData.runId)
+        .eq('artifact_type', 'angles')
+        .order('version_number', { ascending: true })
+
+      if (error) throw error
+
+      if (data && data.length > 0) {
+        setAllVersions(data)
+        setTotalVersions(data.length)
+
+        // Find active version
+        const activeVersion = data.find(v => v.is_active)
+        if (activeVersion) {
+          setCurrentVersionNumber(activeVersion.version_number)
+          // Load active version's angles
+          const angleMenu = activeVersion.content.angle_menu || []
+          setAngles(angleMenu)
+        }
+      }
+    } catch (error) {
+      console.error('Error fetching versions:', error)
+    } finally {
+      setIsLoadingVersions(false)
+    }
+  }
+
+  const loadVersion = (versionNumber: number) => {
+    const version = allVersions.find(v => v.version_number === versionNumber)
+    if (version) {
+      const angleMenu = version.content.angle_menu || []
+      setAngles(angleMenu)
+      setCurrentVersionNumber(versionNumber)
+      // Reset selection for new version
+      setSelectedAngleIndex(null)
+    }
+  }
+
+  const handlePreviousVersion = () => {
+    if (currentVersionNumber > 1) {
+      loadVersion(currentVersionNumber - 1)
+    }
+  }
+
+  const handleNextVersion = () => {
+    if (currentVersionNumber < totalVersions) {
+      loadVersion(currentVersionNumber + 1)
+    }
+  }
+
+  const checkDownstreamArtifacts = async (): Promise<boolean> => {
+    try {
+      const supabase = createClient()
+      const { data, error } = await supabase
+        .from('artifacts')
+        .select('artifact_type')
+        .eq('run_id', wizardData.runId)
+        .in('artifact_type', ['styles', 'storyboard'])
+        .eq('is_active', true)
+
+      if (error) throw error
+      return data && data.length > 0
+    } catch (error) {
+      console.error('Error checking downstream artifacts:', error)
+      return false
+    }
+  }
+
+  const handleSwitchVersion = async () => {
+    const hasDownstream = await checkDownstreamArtifacts()
+
+    if (hasDownstream) {
+      setPendingVersionSwitch(currentVersionNumber)
+      setShowSwitchWarning(true)
+      return
+    }
+
+    await confirmSwitchVersion(currentVersionNumber)
+  }
+
+  const confirmSwitchVersion = async (versionNumber: number) => {
+    try {
+      const supabase = createClient()
+
+      // Mark all versions as inactive
+      await supabase
+        .from('artifacts')
+        .update({ is_active: false, superseded_at: new Date().toISOString() })
+        .eq('run_id', wizardData.runId)
+        .eq('artifact_type', 'angles')
+
+      // Mark selected version as active
+      await supabase
+        .from('artifacts')
+        .update({ is_active: true, superseded_at: null })
+        .eq('run_id', wizardData.runId)
+        .eq('artifact_type', 'angles')
+        .eq('version_number', versionNumber)
+
+      // Refresh versions
+      await fetchAllVersions()
+
+      setShowSwitchWarning(false)
+      setPendingVersionSwitch(null)
+    } catch (error) {
+      console.error('Error switching version:', error)
+      alert('Failed to switch version. Please try again.')
+    }
+  }
+
+  const cancelSwitchVersion = () => {
+    setShowSwitchWarning(false)
+    setPendingVersionSwitch(null)
+  }
 
   const generateAngles = async () => {
     setIsGenerating(true)
@@ -91,6 +229,9 @@ export function Step4GenerateAngles({
       // API already saved the artifact to database, just update local state
       setAngles(angleMenu)
       updateWizardData({ angles: angleMenu })
+
+      // Refresh versions to show new version
+      await fetchAllVersions()
     } catch (error: any) {
       console.error('Error generating angles:', error)
       setError(error.message || 'Failed to generate angles. Please try again.')
@@ -214,6 +355,56 @@ export function Step4GenerateAngles({
       {/* Angles List */}
       {!isGenerating && angles && angles.length > 0 && !error && (
         <>
+          {/* Version Navigation Controls */}
+          {totalVersions > 1 && (
+            <div className="mb-6 flex items-center justify-between bg-neutral-50 border border-neutral-200 rounded-xl p-4">
+              <button
+                onClick={handlePreviousVersion}
+                disabled={currentVersionNumber === 1}
+                className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium text-neutral-700 hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+              >
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+                </svg>
+                Previous
+              </button>
+
+              <div className="flex items-center gap-3">
+                <div className="text-center">
+                  <p className="text-sm font-semibold text-neutral-900">
+                    Version {currentVersionNumber} of {totalVersions}
+                  </p>
+                  {allVersions.find(v => v.version_number === currentVersionNumber)?.is_active && (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-green-50 text-green-700 border border-green-200 mt-1">
+                      ✓ Active
+                    </span>
+                  )}
+                </div>
+
+                {!allVersions.find(v => v.version_number === currentVersionNumber)?.is_active && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={handleSwitchVersion}
+                  >
+                    Use This Version
+                  </Button>
+                )}
+              </div>
+
+              <button
+                onClick={handleNextVersion}
+                disabled={currentVersionNumber === totalVersions}
+                className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium text-neutral-700 hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+              >
+                Next
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                </svg>
+              </button>
+            </div>
+          )}
+
           <div className="space-y-4 mb-8">
             {angles.map((angle, index) => {
               const isSelected = selectedAngleIndex === index
@@ -378,6 +569,50 @@ export function Step4GenerateAngles({
           </svg>
         </Button>
       </div>
+
+      {/* Switch Version Warning Dialog */}
+      {showSwitchWarning && (
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6">
+            <div className="flex items-start gap-4 mb-4">
+              <div className="w-12 h-12 rounded-full bg-yellow-100 flex items-center justify-center flex-shrink-0">
+                <svg className="w-6 h-6 text-yellow-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                </svg>
+              </div>
+              <div className="flex-1">
+                <h3 className="text-lg font-bold text-neutral-900 mb-2">
+                  Switch to Version {pendingVersionSwitch}?
+                </h3>
+                <p className="text-sm text-neutral-600 mb-4">
+                  You have already generated styles or storyboard based on the current active version.
+                  Switching versions will require you to regenerate those steps.
+                </p>
+                <p className="text-sm font-semibold text-neutral-900">
+                  Are you sure you want to continue?
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3 justify-end">
+              <Button
+                variant="ghost"
+                size="md"
+                onClick={cancelSwitchVersion}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                size="md"
+                onClick={() => confirmSwitchVersion(pendingVersionSwitch!)}
+              >
+                Yes, Switch Version
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

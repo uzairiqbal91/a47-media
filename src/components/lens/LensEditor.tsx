@@ -7,6 +7,7 @@ import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/Button'
 import { StructuredLensEditor, type LensData } from './StructuredLensEditor'
 import { LensTestFlow } from './LensTestFlow'
+import { validateLensData } from '@/lib/lens/lens-validation'
 
 interface LensEditorProps {
   lensId: string
@@ -80,6 +81,15 @@ export function LensEditor({
   }
 
   const handleMarkDefinitive = async () => {
+    // Validate lens data before marking as definitive
+    const validation = validateLensData(lensData)
+
+    if (!validation.isValid) {
+      setError(validation.errors.join(' '))
+      alert(`Cannot mark as definitive:\n\n${validation.errors.join('\n')}`)
+      return
+    }
+
     if (!confirm('Are you satisfied with this lens? This will mark it as your definitive version.')) {
       return
     }

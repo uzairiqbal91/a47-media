@@ -15,16 +15,16 @@ Constraints:
 - Creator-lens fidelity: align with lens rules; if niche unsupported, fall back to secondary lenses.
 - Output fit: respect constraints of the chosen spec.
 
-Story style catalog (fixed):
-- Hero Arc
-- Mystery Reveal
-- Timeline Compression (How We Got Here)
-- Stakes Ladder (Small → Big)
-- Systems + Incentives
-- Myth vs Reality
-- Case Study
-- Numbers Tell the Story (Quant Lens)
-- Pattern Match
+Story style catalog:
+- Hero Arc: Classic journey of transformation
+- Mystery Reveal: Build suspense, then reveal
+- Timeline Compression: How we got here, fast
+- Stakes Ladder: Small to big escalation
+- Systems & Incentives: Follow the money/power
+- Myth vs Reality: Bust common beliefs
+- Case Study: One example, deep dive
+- Quant Lens: Numbers tell the story
+- Pattern Match: This is like that
 
 Selection policy:
 - Recommended = highest score across (Angle fit, Creator fit, Format fit).

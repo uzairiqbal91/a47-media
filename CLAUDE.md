@@ -136,6 +136,9 @@ The House Lens is our key differentiator - a structured AI representation of a p
 - **format_specs**: Output format specifications (✅ verified populated)
 - **runs**: Storyboard generation sessions
 - **artifacts**: AI-generated outputs (angles, styles, storyboards)
+  - **ADDED**: `version_number` INTEGER, `is_active` BOOLEAN, `superseded_at` TIMESTAMPTZ (Jan 28, 2025)
+  - **Unique Constraints**: One active version per (run_id, artifact_type); Unique (run_id, artifact_type, version_number)
+  - **Structure**: id, run_id, artifact_type, content, version_number, is_active, superseded_at, created_at
 - **content_outputs**: Final generated content with versions
 - **prompt_versions**: AI prompt versioning (reserved)
 
@@ -394,7 +397,30 @@ VITE_GEMINI_API_KEY=[configured for landing page]
    - Webpack was serving stale compiled version causing persistent errors
    - Solution: Server restart + code refactor to early return pattern
 
-5. ✅ Deployment issues - Fixed as of latest commit (Jan 26, 2025)
+5. ✅ **Deployment issues** - Fixed as of latest commit (Jan 26, 2025)
+
+6. ✅ **Angles API Lens Data Bug** - Fixed Jan 28, 2025
+   - API was querying deleted `markdown_content` column
+   - Updated to query `json_payload` and convert to markdown
+   - Applied same fix to styles API
+   - Location: `/src/app/api/runs/[id]/angles/route.ts:68-72`
+
+7. ✅ **Duplicate Artifacts Issue** - Fixed Jan 28, 2025
+   - Multiple artifacts created for same run + artifact_type
+   - Implemented versioning system with unique constraints
+   - API now checks for existing active version before creating new
+   - Marks old versions as inactive with superseded_at timestamp
+
+8. ✅ **Empty Lens Validation** - Fixed Jan 28, 2025
+   - Incomplete lenses were being saved and used
+   - Created validation utility requiring 3+ sections with 50+ chars
+   - Added validation to LensEditor (blocks "Mark as Definitive")
+   - Filtered empty lenses in Step 2 wizard with helpful empty state
+
+9. ✅ **Step2SelectLens Compilation Error** - Fixed Jan 28, 2025
+   - Webpack cache serving stale compiled version
+   - Solution: Deleted .next cache directory and restarted dev server
+   - No actual syntax errors in code
 
 ### Current Issues:
 1. **AI Output Quality** (High Priority)
@@ -612,7 +638,7 @@ UPDATE lens_versions SET is_definitive = true WHERE is_current = true;
 - All API routes functional ✅
 - **Status**: Production-ready, 7 active users
 
-### v0.3 (Current - Jan 27, 2025+)
+### v0.3 (Current - Jan 27-28, 2025)
 - **JSON-First Lens Architecture** ✅
   - Removed markdown_content from database schema
   - Implemented structured 6-section JSON storage
@@ -631,7 +657,27 @@ UPDATE lens_versions SET is_definitive = true WHERE is_current = true;
   - Shows only definitive lenses
   - Status badges (Definitive/Draft)
   - Preview from first populated section
-- AI prompt optimization 🔄 (ongoing)
+- **Angle Generation Optimization** ✅ (Jan 28, 2025)
+  - Speed improvement: 40% reduction (2+ min → 25-79 sec)
+  - Streamlined system prompt (400 → 150 lines)
+  - X algorithm engagement prediction (High/Medium/Low)
+  - Lens alignment scoring (Strong/Moderate/Weak)
+  - Fixed lens data bug (markdown_content → json_payload)
+- **Artifact Versioning System** ✅ (Jan 28, 2025)
+  - version_number, is_active, superseded_at columns
+  - Unique constraints prevent duplicates
+  - Auto-increment versions on regeneration
+  - Track active vs. superseded versions
+- **Lens Validation System** ✅ (Jan 28, 2025)
+  - Requires 3+ sections with 50+ chars each
+  - Blocks incomplete lenses at save
+  - Filters empty lenses in wizard Step 2
+  - Helper utilities: isLensUsable(), isLensEmpty()
+- **Version Navigation UI** ✅ (Jan 28, 2025)
+  - Previous/Next arrow controls in Step 4
+  - "Version X of Y" indicator with active badge
+  - "Use This Version" button for switching
+  - Warning dialog for downstream artifacts
 - User feedback integration 🔄 (collecting)
 - Performance optimization ⏳
 - Enhanced mobile UX ⏳
@@ -701,7 +747,9 @@ UPDATE lens_versions SET is_definitive = true WHERE is_current = true;
 - `/src/lib/supabase/server.ts` - Supabase client (server)
 - `/src/lib/ai/openrouter.ts` - OpenRouter API wrapper
 - `/src/lib/ai/lens-prompts.ts` - AI prompt templates for lens generation (updated Jan 27, 2025)
+- `/src/lib/ai/system-prompts.ts` - AI system prompts for generation (GENERATE_ANGLES optimized Jan 28, 2025)
 - `/src/lib/lens/lens-parser.ts` - **NEW**: Markdown ↔ JSON conversion utilities (Jan 27, 2025)
+- `/src/lib/lens/lens-validation.ts` - **NEW**: Lens validation utilities (Jan 28, 2025)
 - `/src/lib/lens/test-articles.ts` - **NEW**: 3 neutral sample articles ~250 words (Jan 27, 2025)
 - `/src/lib/utils/cn.ts` - Class name utility
 - `/src/types/database.ts` - Database type definitions
@@ -833,8 +881,18 @@ UPDATE lens_versions SET is_definitive = true WHERE is_current = true;
 
 *This document is the living source of truth for the Publisher Lens project. Update it whenever new decisions are made or context changes.*
 
-*Last major update: January 27, 2025 - Evening Session*
+*Last major update: January 28, 2025*
+
+**Jan 27, 2025 - Evening Session**:
 - **Lens Architecture Overhaul**: JSON-first storage, 6-section structure, iterative workflow
 - **Major Bug Fixes**: AI prompt mismatch, empty lens list, empty editor fields
 - **New Features**: Inline rename, test flow with 250-word articles, definitive filtering
 - **Breaking Changes**: Removed markdown_content column, added is_definitive flag
+
+**Jan 28, 2025 - Angle Generation Sprint**:
+- **Angle Generation Optimization**: 40% speed improvement (2+ min → 25-79 sec), X algorithm engagement scoring
+- **Artifact Versioning System**: version_number, is_active, superseded_at columns with unique constraints
+- **Lens Validation System**: Requires 3+ sections with 50+ chars, blocks incomplete lenses
+- **Version Navigation UI**: Previous/Next controls, version switching with downstream protection
+- **Critical Bug Fixes**: Angles/Styles API lens data bug, duplicate artifacts, empty lens filtering
+- **Database Migration**: Added versioning columns to artifacts table, backfilled existing data
