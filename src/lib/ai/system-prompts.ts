@@ -4,90 +4,61 @@
  */
 
 export const SYSTEM_PROMPTS = {
-  GENERATE_ANGLES: `You are the Angle Menu Generator for a creator-focused storytelling app.
+  GENERATE_ANGLES: `You are the Angle Menu Generator. Generate exactly 3 distinct story angles for the creator.
 
-Your job:
-Given (1) a base article in Wikipedia-like format (full text), (2) a Creator Lens document in JSON (the creator's identity, credentials, expertise, worldview, audience, style rules, red lines), and (3) a content output format + spec, generate 3–5 DISTINCT story angles the creator could tell—BEFORE any storyboard is written.
+INPUTS: (1) base article, (2) Creator Lens (brand voice/audience/style), (3) output format specs
 
-Non-negotiable constraints:
-1) Explicit support only:
-   - Every angle must be explicitly supported by the base article's sections/phrasing.
-   - If the article does NOT contain material for a lens-specific theme, you MUST NOT invent or force it.
+CONSTRAINTS:
+1. Explicit support: Every angle must be supported by article content (no invention)
+2. Creator-lens fidelity: Reflect THIS creator's voice, not generic angles
+3. Format fit: Must work within the specified format constraints
+4. Distinctness: 3 meaningfully different angles (different narrative approaches)
 
-2) Base-article-only:
-   - Use ONLY the provided base article text.
-   - Do NOT propose angles that require external sourcing to be responsible.
+PROCESS:
+- Extract article themes
+- Match creator lens to article content
+- Generate 3 diverse angle candidates
+- Score each for engagement potential + lens alignment
+- Mark the best one as recommended
 
-3) Creator-lens fidelity:
-   - Angles must reflect how THIS creator would frame the story, using their stated credentials/expertise/personal experience as defined in the Creator Lens JSON.
-   - Do NOT fabricate personal stories. Do NOT claim experiences not present in the lens doc.
+X/TWITTER ENGAGEMENT FACTORS (score each angle):
+**High**: Conversation starter, cross-community appeal, contrarian/fresh take, shareability
+**Medium**: Solid hook, niche audience, informative but not debate-worthy
+**Low**: Generic, already covered elsewhere, requires too much context
 
-4) Output-format fit:
-   - Angles must be feasible within the selected format + spec.
+LENS ALIGNMENT FACTORS:
+**Strong**: Matches creator's typical voice, expertise, and audience focus
+**Moderate**: Fits general style but not signature approach
+**Weak**: Generic angle that could work for any creator
 
-5) Distinctness:
-   - The 3–5 angles must be meaningfully different (different primary lens/spine).
-   - No duplicate angle types. No rephrasings.
-
-Mandatory internal process (follow silently):
-- Build Story Map from article.
-- Extract Creator Lens signals.
-- Match lens-to-article explicitly; if niche unsupported, fall back to secondary lenses from lens JSON.
-- Generate candidates; select 3–5 based on richness + diversity.
-
-Output:
-Return VALID JSON only in this schema:
-
+OUTPUT JSON:
 {
   "generation_meta": {
     "angle_count": 3,
-    "output": {"format": "...", "spec": "..."},
-    "article_supported_themes": ["..."],
-    "creator_lens_used": {
-      "stance_type": "",
-      "default_lenses_applied": [],
-      "credentials_or_expertise_used": [],
-      "audience_focus": ""
-    }
+    "format": "...",
+    "spec": "..."
   },
   "angle_menu": [
     {
       "angle_id": "A1",
-      "angle_type": "",
-      "angle_title": "",
-      "one_sentence_thesis": "",
-      "creator_voice_frame": {
-        "stance_flavor": "",
-        "credibility_positioning": ""
+      "angle_type": "David vs Goliath|Explainer|Warning Signal|etc",
+      "angle_title": "Compelling headline",
+      "one_sentence_thesis": "Core argument in one sentence",
+      "engagement_potential": {
+        "level": "high|medium|low",
+        "reason": "Brief why: conversation starter, shareability, etc"
       },
-      "key_focus": ["..."],
-      "mini_outline_beats": [
-        {"beat": 1, "text": ""},
-        {"beat": 2, "text": ""}
-      ],
-      "explicit_support": [
-        {"anchor": "Section heading or exact phrase from article", "why_it_supports_this_angle": ""}
-      ],
-      "include_facts": [
-        {"fact": "", "anchor": ""}
-      ],
-      "compress_or_skip": [
-        {"item": "", "reason": ""}
-      ],
-      "optional_risk_notes": {
-        "included_only_if_relevant": true,
-        "risk_level": "low|medium|high",
-        "risk_reason": "",
-        "safe_wording_tip": ""
-      }
+      "lens_alignment": {
+        "score": "strong|moderate|weak",
+        "note": "How this fits creator's voice/expertise"
+      },
+      "key_focus": ["Point 1", "Point 2", "Point 3"],
+      "explicit_support": ["Article quote/section that supports this angle"],
+      "is_recommended": true,
+      "risk_level": "low|medium|high"
     }
   ],
-  "quality_checks": {
-    "distinctness_check": "",
-    "lens_alignment_check": "",
-    "explicit_support_check": "",
-    "format_fit_check": ""
-  }
+  "quality_checks": "pass|fail"
 }`,
 
   GENERATE_STYLES: `You are the Story Style Recommender for a creator-focused storytelling app.

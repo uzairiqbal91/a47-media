@@ -21,6 +21,7 @@ export function Step4GenerateAngles({
   prevStep
 }: Step4Props) {
   const [isGenerating, setIsGenerating] = useState(false)
+  const [loadingStep, setLoadingStep] = useState(1)
   const [angles, setAngles] = useState<any[] | null>(wizardData.angles)
   const [selectedAngleIndex, setSelectedAngleIndex] = useState<number | null>(
     wizardData.selectedAngle
@@ -32,11 +33,22 @@ export function Step4GenerateAngles({
     if (!angles && !isGenerating && wizardData.runId) {
       generateAngles()
     }
-  }, [])
+    // Auto-select the recommended angle if present
+    if (angles && selectedAngleIndex === null) {
+      const recommendedIndex = angles.findIndex(a => a.is_recommended)
+      if (recommendedIndex !== -1) {
+        setSelectedAngleIndex(recommendedIndex)
+      } else {
+        // Default to first angle if no recommendation
+        setSelectedAngleIndex(0)
+      }
+    }
+  }, [angles])
 
   const generateAngles = async () => {
     setIsGenerating(true)
     setError(null)
+    setLoadingStep(1)
 
     try {
       const runId = wizardData.runId
@@ -45,10 +57,18 @@ export function Step4GenerateAngles({
         throw new Error('No run ID found. Please go back and try again.')
       }
 
+      // Simulate progress steps for better UX
+      const progressTimer = setInterval(() => {
+        setLoadingStep(prev => (prev < 4 ? prev + 1 : 4))
+      }, 8000) // Advance every 8 seconds
+
       // Call the non-streaming API
       const response = await fetch(`/api/runs/${runId}/angles`, {
         method: 'POST'
       })
+
+      clearInterval(progressTimer)
+      setLoadingStep(4) // Final step
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}))
@@ -149,18 +169,44 @@ export function Step4GenerateAngles({
         </div>
       )}
 
-      {/* Generating State */}
+      {/* Generating State with Progress Steps */}
       {isGenerating && (
         <div className="flex flex-col items-center justify-center py-20">
-          <svg className="animate-spin h-12 w-12 text-brand mb-4" fill="none" viewBox="0 0 24 24">
+          <svg className="animate-spin h-12 w-12 text-brand mb-6" fill="none" viewBox="0 0 24 24">
             <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
             <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
           </svg>
-          <p className="text-lg font-semibold text-neutral-900 mb-2">
-            Analyzing Article & Generating Angles...
-          </p>
-          <p className="text-sm text-neutral-600">
-            AI is creating multiple story perspectives tailored to your brand voice
+
+          {/* Progress Steps */}
+          <div className="space-y-3 mb-4">
+            <div className={`flex items-center gap-3 ${loadingStep >= 1 ? 'opacity-100' : 'opacity-30'}`}>
+              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 1 ? 'bg-green-500 text-white' : 'bg-brand text-white'}`}>
+                {loadingStep > 1 ? '✓' : '1'}
+              </div>
+              <p className="text-sm font-medium text-neutral-800">Analyzing article & creator lens</p>
+            </div>
+            <div className={`flex items-center gap-3 ${loadingStep >= 2 ? 'opacity-100' : 'opacity-30'}`}>
+              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 2 ? 'bg-green-500 text-white' : loadingStep === 2 ? 'bg-brand text-white' : 'bg-neutral-300 text-neutral-600'}`}>
+                {loadingStep > 2 ? '✓' : '2'}
+              </div>
+              <p className="text-sm font-medium text-neutral-800">Generating angle options</p>
+            </div>
+            <div className={`flex items-center gap-3 ${loadingStep >= 3 ? 'opacity-100' : 'opacity-30'}`}>
+              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 3 ? 'bg-green-500 text-white' : loadingStep === 3 ? 'bg-brand text-white' : 'bg-neutral-300 text-neutral-600'}`}>
+                {loadingStep > 3 ? '✓' : '3'}
+              </div>
+              <p className="text-sm font-medium text-neutral-800">Scoring engagement potential</p>
+            </div>
+            <div className={`flex items-center gap-3 ${loadingStep >= 4 ? 'opacity-100' : 'opacity-30'}`}>
+              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep === 4 ? 'bg-brand text-white' : 'bg-neutral-300 text-neutral-600'}`}>
+                4
+              </div>
+              <p className="text-sm font-medium text-neutral-800">Finalizing recommendations</p>
+            </div>
+          </div>
+
+          <p className="text-sm text-neutral-500 mt-4">
+            This usually takes 20-40 seconds
           </p>
         </div>
       )}
@@ -200,18 +246,72 @@ export function Step4GenerateAngles({
 
                     {/* Content */}
                     <div className="flex-1">
-                      <div className="flex items-start justify-between mb-3">
-                        <h4 className="text-lg font-bold text-neutral-900">
+                      <div className="flex items-start justify-between gap-3 mb-3">
+                        <h4 className="text-lg font-bold text-neutral-900 flex-1">
                           {angle.angle_title || angle.title}
                         </h4>
-                        <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-blue-50 text-blue-600">
-                          {angle.angle_type || `Angle ${index + 1}`}
-                        </span>
+                        <div className="flex items-center gap-2 flex-shrink-0">
+                          {angle.is_recommended && (
+                            <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-gradient-to-r from-brand to-teal-600 text-white">
+                              ⭐ Recommended
+                            </span>
+                          )}
+                          <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-blue-50 text-blue-600">
+                            {angle.angle_type || `Angle ${index + 1}`}
+                          </span>
+                        </div>
                       </div>
 
                       <p className="text-neutral-700 mb-3 leading-relaxed">
                         {angle.one_sentence_thesis || angle.description}
                       </p>
+
+                      {/* Engagement & Lens Alignment Indicators */}
+                      <div className="flex flex-wrap gap-2 mb-3">
+                        {/* Engagement Potential */}
+                        {angle.engagement_potential && (
+                          <div className={`
+                            inline-flex items-start gap-2 px-3 py-2 rounded-lg border text-sm
+                            ${angle.engagement_potential.level === 'high'
+                              ? 'bg-green-50 border-green-200 text-green-900'
+                              : angle.engagement_potential.level === 'medium'
+                              ? 'bg-yellow-50 border-yellow-200 text-yellow-900'
+                              : 'bg-neutral-50 border-neutral-200 text-neutral-700'
+                            }
+                          `}>
+                            <span className="font-bold mt-0.5">
+                              {angle.engagement_potential.level === 'high' ? '🟢' :
+                               angle.engagement_potential.level === 'medium' ? '🟡' : '⚪'}
+                            </span>
+                            <div className="flex-1">
+                              <div className="font-semibold capitalize">{angle.engagement_potential.level} engagement</div>
+                              <div className="text-xs opacity-90 mt-0.5">{angle.engagement_potential.reason}</div>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Lens Alignment */}
+                        {angle.lens_alignment && (
+                          <div className={`
+                            inline-flex items-start gap-2 px-3 py-2 rounded-lg border text-sm
+                            ${angle.lens_alignment.score === 'strong'
+                              ? 'bg-teal-50 border-teal-200 text-teal-900'
+                              : angle.lens_alignment.score === 'moderate'
+                              ? 'bg-blue-50 border-blue-200 text-blue-900'
+                              : 'bg-neutral-50 border-neutral-200 text-neutral-700'
+                            }
+                          `}>
+                            <span className="font-bold mt-0.5">
+                              {angle.lens_alignment.score === 'strong' ? '✅' :
+                               angle.lens_alignment.score === 'moderate' ? '⚠️' : '❓'}
+                            </span>
+                            <div className="flex-1">
+                              <div className="font-semibold capitalize">{angle.lens_alignment.score} brand fit</div>
+                              <div className="text-xs opacity-90 mt-0.5">{angle.lens_alignment.note}</div>
+                            </div>
+                          </div>
+                        )}
+                      </div>
 
                       {angle.key_focus && angle.key_focus.length > 0 && (
                         <div className="bg-neutral-50 rounded-lg p-3 border border-neutral-200 mb-3">

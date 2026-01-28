@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { SYSTEM_PROMPTS } from '@/lib/ai/system-prompts'
+import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 
 /**
  * Generate story angles for a run
@@ -32,7 +33,8 @@ export async function POST(
         ),
         lens_versions!runs_lens_version_id_fkey (
           id,
-          markdown_content,
+          json_payload,
+          is_definitive,
           lenses!lens_versions_lens_id_fkey (
             id,
             name
@@ -63,6 +65,13 @@ export async function POST(
     const lensVersion = run.lens_versions
     const format = run.format_specs
 
+    // Convert json_payload to markdown format for AI prompt
+    const lensMarkdown = lensVersion.json_payload
+      ? lensDataToMarkdown(lensVersion.json_payload)
+      : '(No creator lens defined)'
+
+    console.log('[Angles API] Lens data converted to markdown')
+
     const userPrompt = `
 Base Article:
 Title: ${article.title}
@@ -75,7 +84,7 @@ ${article.deep_research_article}
 ---
 
 Creator Lens Document (Full Markdown):
-${lensVersion.markdown_content}
+${lensMarkdown}
 
 ---
 
@@ -95,8 +104,8 @@ Generate 3-5 distinct story angles for this article based on the creator lens an
       SYSTEM_PROMPTS.GENERATE_ANGLES,
       userPrompt,
       {
-        temperature: 0.7,
-        maxTokens: 8192
+        temperature: 0.8,  // Increased for faster, more creative responses
+        maxTokens: 4096    // Reduced to encourage conciseness
       }
     )
 
