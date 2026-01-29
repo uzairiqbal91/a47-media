@@ -32,12 +32,31 @@ export function Step7GenerateContent({
   const [copied, setCopied] = useState(false)
   const [isRefining, setIsRefining] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [currentVersion, setCurrentVersion] = useState(1)
+  const [allVersions, setAllVersions] = useState<any[]>([])
+  const [showVersionComparison, setShowVersionComparison] = useState(false)
 
   useEffect(() => {
     if (!content && !isGenerating && wizardData.runId) {
       generateContent()
     }
   }, [])
+
+  const fetchAllVersions = async () => {
+    try {
+      const supabase = createClient()
+      const { data, error } = await supabase
+        .from('content_outputs')
+        .select('*')
+        .eq('run_id', wizardData.runId)
+        .order('version_number', { ascending: true })
+
+      if (error) throw error
+      setAllVersions(data || [])
+    } catch (error) {
+      console.error('Error fetching versions:', error)
+    }
+  }
 
   const generateContent = async () => {
     setIsGenerating(true)
@@ -70,7 +89,11 @@ export function Step7GenerateContent({
       const contentData = result.data
 
       setContent(contentData)
+      setCurrentVersion(1)
       updateWizardData({ content: contentData })
+
+      // Fetch all versions
+      await fetchAllVersions()
     } catch (error: any) {
       console.error('Error generating content:', error)
       setError(error.message || 'Failed to generate content. Please try again.')
@@ -81,12 +104,46 @@ export function Step7GenerateContent({
 
   const handleRefine = async (preset: typeof REFINEMENT_PRESETS[0]) => {
     setIsRefining(true)
+    setError(null)
 
     try {
-      // TODO: Call AI API to refine content based on preset
-      alert(`Refinement with "${preset.label}" will be implemented in the next phase`)
-    } catch (error) {
+      const runId = wizardData.runId
+
+      if (!runId) {
+        throw new Error('No run ID found. Please go back and try again.')
+      }
+
+      const response = await fetch(`/api/runs/${runId}/content/refine`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          instruction: preset.instruction
+        })
+      })
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}))
+        throw new Error(errorData.error || 'Failed to refine content')
+      }
+
+      const result = await response.json()
+
+      if (!result.success || !result.data) {
+        throw new Error('No refined content generated. Please try again.')
+      }
+
+      const refinedContent = result.data
+      const newVersion = result.version
+
+      setContent(refinedContent)
+      setCurrentVersion(newVersion)
+      updateWizardData({ content: refinedContent })
+
+      // Refresh all versions
+      await fetchAllVersions()
+    } catch (error: any) {
       console.error('Error refining content:', error)
+      setError(error.message || 'Failed to refine content. Please try again.')
     } finally {
       setIsRefining(false)
     }
@@ -114,6 +171,41 @@ export function Step7GenerateContent({
     setContent(null)
     setError(null)
     generateContent()
+  }
+
+  const handleVersionSwitch = (versionNumber: number) => {
+    const version = allVersions.find(v => v.version_number === versionNumber)
+    if (version) {
+      setContent(version.content)
+      setCurrentVersion(versionNumber)
+    }
+  }
+
+  const handleMakeCurrentVersion = async (versionNumber: number) => {
+    try {
+      const supabase = createClient()
+
+      // Mark all as not current
+      await supabase
+        .from('content_outputs')
+        .update({ is_current: false })
+        .eq('run_id', wizardData.runId)
+
+      // Mark selected version as current
+      const { error } = await supabase
+        .from('content_outputs')
+        .update({ is_current: true })
+        .eq('run_id', wizardData.runId)
+        .eq('version_number', versionNumber)
+
+      if (error) throw error
+
+      await fetchAllVersions()
+      handleVersionSwitch(versionNumber)
+    } catch (error) {
+      console.error('Error updating current version:', error)
+      alert('Failed to update current version. Please try again.')
+    }
   }
 
   return (
@@ -239,9 +331,63 @@ export function Step7GenerateContent({
             </div>
           </div>
 
+          {/* Version Controls */}
+          {allVersions.length > 1 && (
+            <div className="mb-6 p-4 bg-neutral-50 rounded-xl border border-neutral-200">
+              <div className="flex items-center justify-between mb-3">
+                <h4 className="text-sm font-bold text-neutral-900">
+                  Version {currentVersion} of {allVersions.length}
+                </h4>
+                <button
+                  onClick={() => setShowVersionComparison(!showVersionComparison)}
+                  className="text-xs text-brand hover:text-brand/80 font-semibold"
+                >
+                  {showVersionComparison ? 'Hide' : 'Compare'} Versions
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => handleVersionSwitch(currentVersion - 1)}
+                  disabled={currentVersion === 1}
+                >
+                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+                  </svg>
+                  Previous
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => handleVersionSwitch(currentVersion + 1)}
+                  disabled={currentVersion === allVersions.length}
+                >
+                  Next
+                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                  </svg>
+                </Button>
+                {!allVersions.find(v => v.version_number === currentVersion)?.is_current && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => handleMakeCurrentVersion(currentVersion)}
+                    className="ml-auto"
+                  >
+                    Make Current
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Refinement Presets */}
           <div className="mb-8">
-            <h4 className="text-sm font-bold text-neutral-900 mb-4">Quick Refinements (Coming Soon)</h4>
+            <h4 className="text-sm font-bold text-neutral-900 mb-4">
+              Quick Refinements
+              {isRefining && <span className="ml-2 text-brand">(Refining...)</span>}
+            </h4>
             <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
               {REFINEMENT_PRESETS.map((preset) => (
                 <Button
@@ -259,7 +405,47 @@ export function Step7GenerateContent({
                 </Button>
               ))}
             </div>
+            <p className="text-xs text-neutral-500 mt-3">
+              Each refinement creates a new version. You can switch between versions and compare them.
+            </p>
           </div>
+
+          {/* Version Comparison */}
+          {showVersionComparison && allVersions.length > 1 && (
+            <div className="mb-8 p-6 bg-white/80 rounded-xl border border-neutral-200">
+              <h4 className="text-sm font-bold text-neutral-900 mb-4">Version Comparison</h4>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {allVersions.map((version) => (
+                  <div
+                    key={version.version_number}
+                    className={`p-4 rounded-lg border-2 transition-all cursor-pointer ${
+                      version.version_number === currentVersion
+                        ? 'bg-brand/5 border-brand'
+                        : 'bg-neutral-50 border-neutral-200 hover:border-brand/50'
+                    }`}
+                    onClick={() => handleVersionSwitch(version.version_number)}
+                  >
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="font-semibold text-neutral-900">
+                        Version {version.version_number}
+                      </span>
+                      {version.is_current && (
+                        <span className="px-2 py-0.5 bg-brand text-white rounded text-xs font-semibold">
+                          Current
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs text-neutral-600 mb-3">
+                      {new Date(version.created_at).toLocaleString()}
+                    </div>
+                    <div className="text-sm text-neutral-700 line-clamp-3">
+                      {version.content?.body?.substring(0, 150) || 'No preview available'}...
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Regenerate Button */}
           <div className="mb-8 text-center">

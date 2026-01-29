@@ -181,7 +181,7 @@ Make it actionable for content creators to execute from.
       userPrompt,
       {
         temperature: 0.7,
-        maxTokens: 8192
+        maxTokens: 6144  // Increased from 5120 to prevent JSON truncation on detailed storyboards
       }
     )
 
