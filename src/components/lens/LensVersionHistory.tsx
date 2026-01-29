@@ -7,7 +7,7 @@ interface LensVersion {
   id: string
   version_number: number
   is_current: boolean
-  markdown_content: string | null
+  is_definitive?: boolean
   json_payload: any
   created_at: string
 }
@@ -102,9 +102,9 @@ export function LensVersionHistory({ versions, lensId }: LensVersionHistoryProps
               {selectedVersionId === version.id && (
                 <div className="mt-4 pt-4 border-t border-neutral-200">
                   <div className="prose prose-sm prose-neutral max-w-none">
-                    {version.markdown_content ? (
+                    {version.json_payload ? (
                       <div className="whitespace-pre-wrap font-mono text-xs bg-neutral-50 rounded-lg p-4 border border-neutral-200 max-h-96 overflow-y-auto">
-                        {version.markdown_content}
+                        {JSON.stringify(version.json_payload, null, 2)}
                       </div>
                     ) : (
                       <p className="text-neutral-500 text-sm italic">No content available</p>

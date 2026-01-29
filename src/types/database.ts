@@ -14,11 +14,11 @@ export interface Lens {
 
 export interface LensVersion {
   id: string
-  lens_id: string
+  lens_id?: string
   version_number: number
-  markdown_content: string
-  json_payload: LensJson
+  json_payload: LensJson | any
   is_current: boolean
+  is_definitive?: boolean
   created_at: string
 }
 

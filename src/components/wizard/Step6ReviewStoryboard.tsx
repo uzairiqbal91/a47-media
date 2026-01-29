@@ -1250,7 +1250,7 @@ export function Step6ReviewStoryboard({
           {/* Universal Sections */}
           <CollapsibleSection title="Narrative Strategy" defaultOpen={false}>
             <ul className="space-y-2">
-              {displayStoryboard.narrative_strategy?.map((strategy, i) => (
+              {displayStoryboard?.narrative_strategy?.map((strategy, i) => (
                 <li key={i} className="flex items-start gap-2 text-sm text-neutral-800">
                   <span className="text-brand mt-1">•</span>
                   <span>{strategy}</span>
@@ -1261,7 +1261,7 @@ export function Step6ReviewStoryboard({
 
           <CollapsibleSection title="Audience Starting Point" defaultOpen={false}>
             <ul className="space-y-2">
-              {displayStoryboard.audience_starting_point?.map((point, i) => (
+              {displayStoryboard?.audience_starting_point?.map((point, i) => (
                 <li key={i} className="flex items-start gap-2 text-sm text-neutral-800">
                   <span className="text-brand mt-1">•</span>
                   <span>{point}</span>
@@ -1274,7 +1274,7 @@ export function Step6ReviewStoryboard({
           <div className="my-6">
             <h4 className="text-lg font-bold text-neutral-900 mb-4">Production Blueprint</h4>
 
-            {formatType === 'video' && displayStoryboard.video_structure && (
+            {formatType === 'video' && displayStoryboard?.video_structure && (
               <VideoStoryboardDisplay
                 video={displayStoryboard.video_structure}
                 editingActIndex={editingActIndex}
@@ -1285,7 +1285,7 @@ export function Step6ReviewStoryboard({
               />
             )}
 
-            {formatType === 'audio' && displayStoryboard.audio_structure && (
+            {formatType === 'audio' && displayStoryboard?.audio_structure && (
               <AudioStoryboardDisplay
                 audio={displayStoryboard.audio_structure}
                 editingSegmentIndex={editingSegmentIndex}
@@ -1296,7 +1296,7 @@ export function Step6ReviewStoryboard({
               />
             )}
 
-            {formatType === 'text' && displayStoryboard.text_structure && (
+            {formatType === 'text' && displayStoryboard?.text_structure && (
               <TextStoryboardDisplay
                 text={displayStoryboard.text_structure}
                 editingSectionIndex={editingSectionIndex}
@@ -1307,7 +1307,7 @@ export function Step6ReviewStoryboard({
               />
             )}
 
-            {formatType === 'graphic' && displayStoryboard.graphic_structure && (
+            {formatType === 'graphic' && displayStoryboard?.graphic_structure && (
               <GraphicStoryboardDisplay
                 graphic={displayStoryboard.graphic_structure}
                 editingSlideIndex={editingSlideIndex}
@@ -1319,7 +1319,7 @@ export function Step6ReviewStoryboard({
             )}
 
             {/* Fallback for old generic storyboard format */}
-            {!displayStoryboard.video_structure && !displayStoryboard.audio_structure && !displayStoryboard.text_structure && !displayStoryboard.graphic_structure && (displayStoryboard as any).storyboard_outline && (
+            {displayStoryboard && !displayStoryboard.video_structure && !displayStoryboard.audio_structure && !displayStoryboard.text_structure && !displayStoryboard.graphic_structure && (displayStoryboard as any).storyboard_outline && (
               <div className="bg-white/60 rounded-xl p-8 border border-neutral-200">
                 <div className="prose prose-neutral max-w-none">
                   <div className="whitespace-pre-wrap text-neutral-700 leading-relaxed">
