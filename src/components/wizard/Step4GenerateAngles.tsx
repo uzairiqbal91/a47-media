@@ -355,56 +355,6 @@ export function Step4GenerateAngles({
       {/* Angles List */}
       {!isGenerating && angles && angles.length > 0 && !error && (
         <>
-          {/* Version Navigation Controls */}
-          {totalVersions > 1 && (
-            <div className="mb-6 flex items-center justify-between bg-neutral-50 border border-neutral-200 rounded-xl p-4">
-              <button
-                onClick={handlePreviousVersion}
-                disabled={currentVersionNumber === 1}
-                className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium text-neutral-700 hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-              >
-                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-                </svg>
-                Previous
-              </button>
-
-              <div className="flex items-center gap-3">
-                <div className="text-center">
-                  <p className="text-sm font-semibold text-neutral-900">
-                    Version {currentVersionNumber} of {totalVersions}
-                  </p>
-                  {allVersions.find(v => v.version_number === currentVersionNumber)?.is_active && (
-                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-green-50 text-green-700 border border-green-200 mt-1">
-                      ✓ Active
-                    </span>
-                  )}
-                </div>
-
-                {!allVersions.find(v => v.version_number === currentVersionNumber)?.is_active && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={handleSwitchVersion}
-                  >
-                    Use This Version
-                  </Button>
-                )}
-              </div>
-
-              <button
-                onClick={handleNextVersion}
-                disabled={currentVersionNumber === totalVersions}
-                className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium text-neutral-700 hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-              >
-                Next
-                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                </svg>
-              </button>
-            </div>
-          )}
-
           <div className="space-y-4 mb-8">
             {angles.map((angle, index) => {
               const isSelected = selectedAngleIndex === index
@@ -553,6 +503,35 @@ export function Step4GenerateAngles({
             </Button>
           </div>
         </>
+      )}
+
+      {/* Version Navigation - at bottom */}
+      {!isGenerating && angles && totalVersions > 1 && (
+        <div className="flex items-center justify-center gap-4 py-4 mb-4">
+          <button
+            onClick={handlePreviousVersion}
+            disabled={currentVersionNumber === 1}
+            className="flex items-center gap-1 px-3 py-2 rounded-lg text-sm font-medium text-neutral-600 hover:bg-neutral-100 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+          >
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+            </svg>
+            Previous
+          </button>
+          <span className="text-sm font-semibold text-neutral-900">
+            Version {currentVersionNumber} of {totalVersions}
+          </span>
+          <button
+            onClick={handleNextVersion}
+            disabled={currentVersionNumber === totalVersions}
+            className="flex items-center gap-1 px-3 py-2 rounded-lg text-sm font-medium text-neutral-600 hover:bg-neutral-100 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+          >
+            Next
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+            </svg>
+          </button>
+        </div>
       )}
 
       {/* Navigation Buttons */}

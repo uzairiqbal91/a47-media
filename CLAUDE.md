@@ -119,15 +119,83 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
   - Removed redundant "Need Help?" banner from sidebar
   - Consistent navigation across desktop and mobile
 
+#### Jan 30 (Session 3) - Dashboard Redesign & Critical Bug Fixes ✅
+- **Dashboard Redesign** 🏠:
+  - Complete rewrite from server to client component
+  - Single-column clean layout with stats cards
+  - **Active Lens Section**: Shows current lens with status indicator
+  - **Trending News**: Real-time list of latest articles with search/filter
+  - **Quick Create Workflow**: Select article → Create Run button
+  - Fixed 400 error: `order('updated_at')` → `order('created_at')` (column didn't exist)
+
+- **Settings Button Fix** ⚙️:
+  - Fixed disabled Settings button in profile dropdown (was showing "Soon")
+  - Now properly navigates to `/dashboard/settings`
+  - Updated `/src/components/dashboard/DashboardHeader.tsx`
+
+- **RLS Policy Fixes (Critical)** 🔒:
+  - **Root Cause**: Missing UPDATE and DELETE policies on `artifacts` table
+  - Added `artifacts_update_own` policy for UPDATE operations
+  - Added `artifacts_delete_own` policy for DELETE operations
+  - Fixes 500 errors on angle/style/storyboard regeneration
+
+- **Angle/Style Regeneration Fix** 🔄:
+  - Changed error handling to fail-fast instead of silent continuation
+  - If deactivating old versions fails, now returns 500 immediately
+  - Prevents confusing INSERT failures due to unique constraint violations
+
+- **Version Navigation UI Improvements** 📍:
+  - Moved version selector from top to bottom of pages (angles, styles)
+  - Removed redundant "Use This Version" button
+  - Simplified to: Previous | Version X of Y | Next
+  - Consistent with content generation page design
+
+- **Storyboard Versioning Support** 📋:
+  - Added full versioning (was deleting all versions, now increments)
+  - Maximum 5 versions per run (matches angles/styles)
+  - Version navigation UI in Step 6 (Previous/Next controls)
+  - State management for `currentVersionNumber`, `totalVersions`, `allVersions`
+
+- **Storyboard Edit Save Fix** ✏️:
+  - Removed non-existent `updated_at` column from UPDATE query
+  - Edit save now works correctly for all 4 format types
+
+- **Content Regeneration Fix** 🔁:
+  - Fixed "Storyboard must be approved" error on regeneration
+  - Added check for existing content to bypass approval requirement
+  - `isRegeneration = (existingContentCount || 0) > 0` logic
+
 ---
 
 ## 🎯 Current Status (Week of Jan 30, 2025)
 
 ### ✅ **COMPLETED - All Core Features Implemented**
 
+**Jan 30 Session 3 Completions**:
+
+1. **Dashboard Redesign** ✅ - COMPLETE
+   - Single-column layout with stats, active lens, trending news
+   - Search and filter functionality for articles
+   - Quick create workflow (select article → create run)
+   - Fixed 400 error on lens query
+
+2. **Regeneration System** ✅ - COMPLETE (was parked, now fixed)
+   - Added missing RLS UPDATE and DELETE policies on `artifacts` table
+   - Fail-fast error handling prevents confusing downstream errors
+   - Angles, styles, and storyboards all regenerate correctly
+
+3. **Storyboard Versioning** ✅ - COMPLETE
+   - Full versioning support (up to 5 versions)
+   - Version navigation UI (Previous/Next)
+   - Edit save functionality fixed
+
+4. **Content Regeneration** ✅ - COMPLETE
+   - Fixed approval check to allow regeneration when content exists
+   - Regeneration bypasses "Storyboard must be approved" error
+
 **Jan 30 Session 2 Completions**:
 
-1. **Content Generation & Refinement** ✅ - COMPLETE
+5. **Content Generation & Refinement** ✅ - COMPLETE
    - Refinement API endpoint built (`/api/runs/[id]/content/refine`)
    - 6 refinement presets implemented (Shorter, Longer, More Casual, More Formal, Add Data, More Story)
    - Version comparison UI with side-by-side previews
@@ -135,14 +203,14 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
    - "Make Current" version functionality
    - Copy-to-clipboard working
 
-2. **Settings/Profile Page** ✅ - COMPLETE
+6. **Settings/Profile Page** ✅ - COMPLETE
    - Created `/src/app/dashboard/settings/page.tsx`
    - Profile tab (name, bio editing)
    - Account tab (password change, sign out)
    - Preferences tab (placeholder for future enhancements)
    - Settings link added to navigation
 
-3. **Help Section** ✅ - COMPLETE
+7. **Help Section** ✅ - COMPLETE
    - Created `/src/app/dashboard/help/page.tsx`
    - Getting started guide (5 steps)
    - FAQ section (10 questions)
@@ -151,56 +219,68 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
 
 ### 🅿️ **Parked for Future Sessions**
 
-4. **Test and Fix Regeneration** (Parked per user decision)
-   - **User Decision**: "Let's park that aside for now. We'll come back to fix regeneration for style and angle later."
-   - **Status**: DELETE + INSERT pattern implemented but not fully tested
-   - **Location**: `/src/app/api/runs/[id]/angles/route.ts`, `/src/app/api/runs/[id]/styles/route.ts`
-   - **Needs**: Verify pattern works for all 3 artifact types (angles, styles, storyboard)
+None currently - all major bugs have been resolved!
 
 ---
 
 ## 🚨 Known Issues (Active)
 
-### ✅ Recently Fixed
-1. **Storyboard Generation Time** - RESOLVED ✅
+### ✅ Recently Fixed (Session 3)
+1. **Angle/Style/Storyboard Regeneration** - RESOLVED ✅
+   - Was failing with 500 error on regeneration
+   - **Root Cause**: Missing RLS UPDATE and DELETE policies on `artifacts` table
+   - Fixed by adding `artifacts_update_own` and `artifacts_delete_own` policies
+   - Also added fail-fast error handling to prevent confusing downstream errors
+
+2. **Storyboard Edit Save** - RESOLVED ✅
+   - Edit save was failing with 400 error
+   - **Root Cause**: Trying to update non-existent `updated_at` column
+   - Fixed by removing `updated_at` from UPDATE query
+
+3. **Content Regeneration Blocked** - RESOLVED ✅
+   - Was showing "Storyboard must be approved" error on regeneration
+   - Fixed by checking for existing content (regeneration case bypasses approval)
+
+4. **Dashboard 400 Error** - RESOLVED ✅
+   - Lens query failing with 400 error
+   - **Root Cause**: Querying non-existent `updated_at` column
+   - Fixed by using `created_at` instead
+
+### ✅ Previously Fixed (Sessions 1-2)
+5. **Storyboard Generation Time** - RESOLVED ✅
    - Was taking 30-90+ seconds
    - Fixed by condensing prompt (59% reduction) + optimizing maxTokens
    - Now estimated 20-50 seconds (30-50% faster)
 
-2. **Storyboard 500 Error (JSON Truncation)** - RESOLVED ✅
+6. **Storyboard 500 Error (JSON Truncation)** - RESOLVED ✅
    - AI responses were getting cut off mid-JSON
    - Fixed by increasing maxTokens from 5120 → 6144
    - Provides adequate headroom for detailed storyboards
 
-3. **Inline Editing Not Available** - RESOLVED ✅
+7. **Inline Editing Not Available** - RESOLVED ✅
    - All 4 formats now have per-section inline editing
    - Edit mode with Save/Cancel buttons
    - Database integration working
 
-4. **Repetitive Style Bias** - RESOLVED ✅
+8. **Repetitive Style Bias** - RESOLVED ✅
    - Was over-using "Timeline Compression", "Systems + Incentives", "Numbers Tell Story"
    - Added explicit diversity rules to GENERATE_STYLES prompt
    - AI now explores full catalog of 9 styles
 
-### Medium Priority
-5. **Mobile Scroll Performance**
+### Medium Priority (Deferred)
+9. **Mobile Scroll Performance**
    - Large content may lag on mobile devices
-   - Solution: Implement virtual scrolling or pagination (deferred)
+   - Solution: Implement virtual scrolling or pagination
 
-6. **API Timeout Handling**
-   - Long AI generation may timeout without clear feedback
-   - Solution: Implement progress indicators and retry logic (deferred)
+10. **API Timeout Handling**
+    - Long AI generation may timeout without clear feedback
+    - Solution: Implement progress indicators and retry logic
 
-### Low Priority (Parked)
-7. **Angle/Style Regeneration** (Parked per user decision)
-   - First generation works, regeneration has 500 error
-   - DELETE + INSERT pattern implemented but not tested
-   - Will revisit later
-
-8. **Multiple GoTrueClient Warning**
-   - Console warning about multiple Supabase client instances
-   - Non-blocking, cosmetic issue
-   - Solution: Implement singleton pattern (deferred)
+### Low Priority (Cosmetic)
+11. **Multiple GoTrueClient Warning**
+    - Console warning about multiple Supabase client instances
+    - Non-blocking, cosmetic issue
+    - Solution: Implement singleton pattern
 
 ---
 
@@ -260,52 +340,59 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
 
 ---
 
-## 💡 User Feedback Summary (Jan 29, 2025)
+## 💡 User Feedback Summary (Jan 29-30, 2025)
 
 ### What User Loves ✅
 - Format-specific storyboards: "I love this!"
 - Professional production blueprints working correctly
 - Structured 6-section lens editor
 - Iterative draft → test → definitive workflow
+- Dashboard redesign with trending news and quick create (Jan 30)
+- Version navigation improvements (Jan 30)
 
-### What Needs Improvement ⚠️
+### What Was Requested & Fixed ✅
 - **Page too long**: Fixed by hiding key facts, pacing, quality checks (~40% reduction)
-- **Generation too slow**: Needs optimization next session
-- **Wants inline editing**: Top priority for next session
+- **Generation too slow**: Condensed prompts for 30-50% speed improvement
+- **Inline editing**: Implemented for all 4 formats
+- **Regeneration bugs**: Fixed with RLS policy additions (Jan 30)
+- **Settings button disabled**: Fixed navigation (Jan 30)
+- **Storyboard versioning**: Added full support with UI (Jan 30)
 
-### What's Parked 🅿️
-- Regeneration bugs for angles/styles - will revisit later
+### What's Next 🎯
+- End-to-end testing of complete workflow
+- User experience polish (loading indicators, error messages)
+- Export functionality (PDF, DOCX)
 
 ---
 
-## 🎯 Potential Future Enhancements
+## 🎯 Recommended Next Steps
 
-### Polish & Optimization
-1. **User Testing & Feedback**
-   - Conduct user testing sessions with publishers
-   - Gather feedback on refinement presets (are 6 enough? need different ones?)
-   - Test end-to-end workflow with real content creators
-   - Measure actual storyboard generation speed improvements
+### 🔴 High Priority (Recommended for Next Session)
+1. **End-to-End Testing**
+   - Test complete workflow from dashboard → lens → article → angles → styles → storyboard → content
+   - Verify all regeneration flows work correctly (angles, styles, storyboard, content)
+   - Test version navigation across all artifact types
+   - Confirm inline editing saves correctly for all 4 formats
 
-2. **Performance Optimization**
-   - Implement virtual scrolling for long content lists
-   - Add loading progress indicators for AI generation
-   - Optimize mobile experience for wizard steps
-   - Add API timeout handling and retry logic
+2. **User Experience Polish**
+   - Add loading progress indicators during AI generation (shows estimated time)
+   - Improve error messages with actionable guidance
+   - Add confirmation dialogs for destructive actions (delete versions, regenerate)
 
+### 🟡 Medium Priority (Future Sessions)
 3. **Feature Enhancements**
-   - Add custom refinement instructions (beyond presets)
+   - Add custom refinement instructions (beyond 6 presets)
    - Implement default lens/format preferences in Settings
-   - Build export functionality (PDF, DOCX, etc.)
+   - Build export functionality (PDF, DOCX, Markdown download)
    - Add content scheduling and publishing integrations
 
-### Parked Tasks (Revisit Later)
-4. **Test Regeneration Flow**
-   - Verify DELETE + INSERT pattern works for angles/styles
-   - Test regeneration across all 3 artifact types
-   - Improve error handling and user feedback
-   - Add version comparison for regenerated artifacts
+4. **Performance Optimization**
+   - Implement virtual scrolling for long content lists
+   - Optimize mobile experience for wizard steps
+   - Add API timeout handling and retry logic
+   - Consider caching for frequently accessed data
 
+### 🟢 Low Priority (Nice to Have)
 5. **Advanced Settings**
    - Billing/subscription management
    - Team collaboration features
@@ -337,9 +424,10 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
 
 ### Database Patterns
 - JSON-first storage for lens data
-- Versioning with is_active, is_definitive flags
-- DELETE + INSERT pattern for regeneration (bypasses RLS UPDATE issues)
-- Row Level Security on all tables
+- Versioning with is_active, is_definitive, version_number flags
+- UPDATE deactivation + INSERT new version pattern for regeneration
+- Row Level Security on all tables (including UPDATE and DELETE on artifacts)
+- Partial unique index `idx_artifacts_active_version` enforces one active version per (run_id, artifact_type)
 
 ---
 

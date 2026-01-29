@@ -857,11 +857,75 @@ export function Step6ReviewStoryboard({
   const [editedStoryboard, setEditedStoryboard] = useState<Storyboard | null>(null)
   const [isSaving, setIsSaving] = useState(false)
 
+  // Version navigation state
+  const [currentVersionNumber, setCurrentVersionNumber] = useState(1)
+  const [totalVersions, setTotalVersions] = useState(1)
+  const [allVersions, setAllVersions] = useState<any[]>([])
+
   useEffect(() => {
     if (!storyboard && !isGenerating && wizardData.runId) {
       generateStoryboard()
     }
   }, [])
+
+  // Fetch all versions when runId is available
+  useEffect(() => {
+    if (wizardData.runId && !isGenerating) {
+      fetchAllVersions()
+    }
+  }, [wizardData.runId, isGenerating])
+
+  const fetchAllVersions = async () => {
+    if (!wizardData.runId) return
+
+    try {
+      const supabase = createClient()
+      const { data, error } = await supabase
+        .from('artifacts')
+        .select('id, version_number, content, is_active, created_at')
+        .eq('run_id', wizardData.runId)
+        .eq('artifact_type', 'storyboard')
+        .order('version_number', { ascending: true })
+
+      if (error) throw error
+
+      if (data && data.length > 0) {
+        setAllVersions(data)
+        setTotalVersions(data.length)
+        // Set current version to the active one
+        const activeVersion = data.find(v => v.is_active)
+        if (activeVersion) {
+          setCurrentVersionNumber(activeVersion.version_number)
+          setStoryboard(activeVersion.content)
+          updateWizardData({ storyboard: activeVersion.content })
+        }
+      }
+    } catch (error) {
+      console.error('Error fetching versions:', error)
+    }
+  }
+
+  const handlePreviousVersion = () => {
+    if (currentVersionNumber > 1) {
+      const prevVersion = allVersions.find(v => v.version_number === currentVersionNumber - 1)
+      if (prevVersion) {
+        setCurrentVersionNumber(currentVersionNumber - 1)
+        setStoryboard(prevVersion.content)
+        updateWizardData({ storyboard: prevVersion.content })
+      }
+    }
+  }
+
+  const handleNextVersion = () => {
+    if (currentVersionNumber < totalVersions) {
+      const nextVersion = allVersions.find(v => v.version_number === currentVersionNumber + 1)
+      if (nextVersion) {
+        setCurrentVersionNumber(currentVersionNumber + 1)
+        setStoryboard(nextVersion.content)
+        updateWizardData({ storyboard: nextVersion.content })
+      }
+    }
+  }
 
   const generateStoryboard = async () => {
     setIsGenerating(true)
@@ -903,6 +967,14 @@ export function Step6ReviewStoryboard({
 
       setStoryboard(result.data)
       updateWizardData({ storyboard: result.data })
+
+      // Update version number if provided
+      if (result.version) {
+        setCurrentVersionNumber(result.version)
+      }
+
+      // Refresh all versions
+      await fetchAllVersions()
     } catch (error: any) {
       console.error('Error generating storyboard:', error)
       setError(error.message || 'Failed to generate storyboard. Please try again.')
@@ -1026,8 +1098,7 @@ export function Step6ReviewStoryboard({
       const { error: updateError } = await supabase
         .from('artifacts')
         .update({
-          content: editedStoryboard,
-          updated_at: new Date().toISOString()
+          content: editedStoryboard
         })
         .eq('run_id', wizardData.runId)
         .eq('artifact_type', 'storyboard')
@@ -1264,14 +1335,49 @@ export function Step6ReviewStoryboard({
 
           {/* Regenerate Button */}
           <div className="my-6 text-center">
-            <Button variant="ghost" size="sm" onClick={handleRegenerate}>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={handleRegenerate}
+              disabled={totalVersions >= 5}
+              title={totalVersions >= 5 ? 'Maximum 5 versions reached' : undefined}
+            >
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
               </svg>
-              Regenerate Storyboard
+              {totalVersions >= 5 ? 'Max Versions Reached (5)' : 'Regenerate Storyboard'}
             </Button>
           </div>
         </>
+      )}
+
+      {/* Version Navigation - at bottom */}
+      {!isGenerating && storyboard && totalVersions > 1 && (
+        <div className="flex items-center justify-center gap-4 py-4 mb-4">
+          <button
+            onClick={handlePreviousVersion}
+            disabled={currentVersionNumber === 1}
+            className="flex items-center gap-1 px-3 py-2 rounded-lg text-sm font-medium text-neutral-600 hover:bg-neutral-100 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+          >
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+            </svg>
+            Previous
+          </button>
+          <span className="text-sm font-semibold text-neutral-900">
+            Version {currentVersionNumber} of {totalVersions}
+          </span>
+          <button
+            onClick={handleNextVersion}
+            disabled={currentVersionNumber === totalVersions}
+            className="flex items-center gap-1 px-3 py-2 rounded-lg text-sm font-medium text-neutral-600 hover:bg-neutral-100 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+          >
+            Next
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+            </svg>
+          </button>
+        </div>
       )}
 
       {/* Navigation Buttons */}

@@ -64,8 +64,16 @@ export async function POST(
       )
     }
 
-    // Check if run status is 'complete' (storyboard approved)
-    if (run.status !== 'complete') {
+    // For first-time generation, ensure storyboard is approved
+    // For regeneration (content already exists), allow without status check
+    const { count: existingContentCount } = await supabase
+      .from('content_outputs')
+      .select('*', { count: 'exact', head: true })
+      .eq('run_id', runId)
+
+    const isRegeneration = (existingContentCount || 0) > 0
+
+    if (!isRegeneration && run.status !== 'complete') {
       return NextResponse.json(
         { error: 'Storyboard must be approved before generating content.' },
         { status: 400 }

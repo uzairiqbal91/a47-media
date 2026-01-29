@@ -188,26 +188,56 @@ Make it actionable for content creators to execute from.
     // Parse the AI response
     const parsed = parseAIResponse(aiResponse)
 
-    // Delete any existing storyboard artifacts for this run (simple replacement, no versioning)
-    const { error: deleteError } = await supabase
+    // Get existing storyboard versions to determine next version number
+    const { data: existingVersions, error: versionsError } = await supabase
       .from('artifacts')
-      .delete()
+      .select('version_number')
       .eq('run_id', runId)
       .eq('artifact_type', 'storyboard')
+      .order('version_number', { ascending: false })
 
-    if (deleteError) {
-      console.error('[Storyboard API] Failed to delete old artifact:', deleteError)
-      // Non-fatal, continue with insert
+    if (versionsError) {
+      console.error('[Storyboard API] Failed to fetch existing versions:', versionsError)
     }
 
-    // Insert new storyboard artifact
+    const maxVersion = existingVersions?.[0]?.version_number || 0
+    const newVersionNumber = maxVersion + 1
+
+    // Check max 5 versions limit
+    if (newVersionNumber > 5) {
+      return NextResponse.json(
+        { error: 'Maximum 5 storyboard versions reached. Delete an old version to generate more.' },
+        { status: 400 }
+      )
+    }
+
+    console.log('[Storyboard API] Creating version', newVersionNumber)
+
+    // Mark all existing versions as not active
+    if (maxVersion > 0) {
+      const { error: deactivateError } = await supabase
+        .from('artifacts')
+        .update({ is_active: false, superseded_at: new Date().toISOString() })
+        .eq('run_id', runId)
+        .eq('artifact_type', 'storyboard')
+
+      if (deactivateError) {
+        console.error('[Storyboard API] Failed to deactivate old versions:', deactivateError)
+        return NextResponse.json(
+          { error: 'Failed to update existing versions. Please try again.' },
+          { status: 500 }
+        )
+      }
+    }
+
+    // Insert new storyboard artifact with incremented version number
     const { error: artifactError } = await supabase
       .from('artifacts')
       .insert({
         run_id: runId,
         artifact_type: 'storyboard',
         content: parsed,
-        version_number: 1,
+        version_number: newVersionNumber,
         is_active: true
       })
 
@@ -219,9 +249,12 @@ Make it actionable for content creators to execute from.
       )
     }
 
+    console.log('[Storyboard API] Artifact saved successfully as version', newVersionNumber)
+
     return NextResponse.json({
       success: true,
-      data: parsed
+      data: parsed,
+      version: newVersionNumber
     })
   } catch (error) {
     console.error('Storyboard generation error:', error)

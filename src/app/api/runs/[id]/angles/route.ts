@@ -150,7 +150,10 @@ Generate 3-5 distinct story angles for this article based on the creator lens an
 
       if (deactivateError) {
         console.error('[Angles API] Failed to deactivate old versions:', deactivateError)
-        // Continue anyway - not critical
+        return NextResponse.json(
+          { error: 'Failed to update existing versions. Please try again.' },
+          { status: 500 }
+        )
       }
     }
 

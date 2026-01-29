@@ -173,7 +173,10 @@ Generate exactly 3 story style options (1 recommended, 2 alternatives) for this 
 
       if (deactivateError) {
         console.error('[Styles API] Failed to deactivate old versions:', deactivateError)
-        // Continue anyway - not critical
+        return NextResponse.json(
+          { error: 'Failed to update existing versions. Please try again.' },
+          { status: 500 }
+        )
       }
     }
 
