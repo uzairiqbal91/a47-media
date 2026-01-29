@@ -114,3 +114,170 @@ export interface ContentOutput {
   is_current: boolean
   created_at: string
 }
+
+// ============================================
+// STORYBOARD TYPE DEFINITIONS
+// ============================================
+
+// Video Storyboard Types
+export interface VideoBeat {
+  beat_number: string
+  timing: string
+  shot_type: 'extreme close-up' | 'close-up' | 'medium' | 'wide' | 'establishing'
+  visual_description: string
+  narration: string
+  audio_notes?: string
+  on_screen_text?: string
+  article_anchor?: string
+}
+
+export interface VideoAct {
+  act_name: string
+  timing: string
+  beats: VideoBeat[]
+}
+
+export interface VideoStructure {
+  acts: VideoAct[]
+  retention_hooks: string[]
+  b_roll_opportunities: string[]
+}
+
+// Audio Storyboard Types
+export interface AudioSegment {
+  segment_name: string
+  timing: string
+  duration_minutes: number
+  script_or_points: string | string[] // String for word-for-word, array for bullet points
+  pacing_cues?: string[]
+  article_anchor?: string
+}
+
+export interface SoundDesignElement {
+  timing: string
+  element: string // e.g., "THEME MUSIC: upbeat, fade under"
+}
+
+export interface AudioStructure {
+  segments: AudioSegment[]
+  sound_design: SoundDesignElement[]
+  segue_suggestions?: string[]
+}
+
+// Text Storyboard Types
+export interface TextTitle {
+  text: string
+  character_count: number
+  seo_keyword?: string
+}
+
+export interface TextIntroduction {
+  hook: string
+  stakes: string
+  preview: string
+  word_count_target: number
+}
+
+export interface TextSubsection {
+  heading_level: 'H3' | 'H4'
+  title: string
+  content_outline: string[]
+  word_count_target?: number
+}
+
+export interface TextSection {
+  heading_level: 'H2' | 'H3'
+  title: string
+  subsections?: TextSubsection[]
+  content_outline?: string[]
+  word_count_target: number
+  article_anchor?: string
+}
+
+export interface TextConclusion {
+  summary: string
+  cta: string
+  word_count_target: number
+}
+
+export interface TextStructure {
+  title: TextTitle
+  introduction: TextIntroduction
+  sections: TextSection[]
+  conclusion: TextConclusion
+  seo_notes?: string[]
+}
+
+// Graphic Storyboard Types
+export interface VisualHierarchy {
+  entry_point: string
+  primary_focal_point: string
+  flow_direction: string
+}
+
+export interface GraphicSlide {
+  slide_number: number
+  section_name: string
+  headline: string
+  visual_description: string
+  body_text: string
+  layout_notes?: string
+  article_anchor?: string
+}
+
+export interface DesignSpecs {
+  color_palette: string[]
+  typography: string
+  icon_style: string
+  consistency_notes?: string
+}
+
+export interface GraphicStructure {
+  visual_hierarchy: VisualHierarchy
+  slides_or_sections: GraphicSlide[]
+  design_specs: DesignSpecs
+}
+
+// Universal Storyboard Elements
+export interface KeyFact {
+  fact: string
+  anchor: string
+  used_in: string
+}
+
+export interface StoryboardGenerationMeta {
+  mode: 'storyboard'
+  format_type: 'video' | 'audio' | 'text' | 'graphic'
+  output: {
+    format: string
+    spec: string
+  }
+  selected_angle_id: string
+  selected_story_style: string
+  target_length: string
+}
+
+export interface StoryboardQualityChecks {
+  detail_level: string
+  angle_fidelity: string
+  lens_alignment: string
+  format_fit: string
+  anchor_coverage: string
+}
+
+// Complete Storyboard Type (what gets stored in artifacts.content)
+export interface Storyboard {
+  generation_meta: StoryboardGenerationMeta
+  narrative_strategy: string[]
+  audience_starting_point: string[]
+
+  // Format-specific structures (only one will be populated)
+  video_structure?: VideoStructure
+  audio_structure?: AudioStructure
+  text_structure?: TextStructure
+  graphic_structure?: GraphicStructure
+
+  key_facts: KeyFact[]
+  pacing_notes: string[]
+  quality_checks: StoryboardQualityChecks
+}

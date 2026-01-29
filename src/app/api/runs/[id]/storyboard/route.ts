@@ -121,6 +121,13 @@ export async function POST(
       ? lensDataToMarkdown(lensVersion.json_payload)
       : '(No creator lens defined)'
 
+    // Determine format type for storyboard structure
+    const formatType = format.format.toLowerCase() // 'video', 'audio', 'text', or 'graphic'
+
+    // Extract target length/duration from spec_details
+    const specDetails = format.spec_details || {}
+    const targetLength = specDetails.duration || specDetails.length || specDetails.word_count || format.spec_name
+
     const userPrompt = `
 Base Article:
 Title: ${article.title}
@@ -138,9 +145,17 @@ ${lensMarkdown}
 ---
 
 Output Format Specification:
-Format: ${format.spec_name}
+**FORMAT TYPE: ${formatType.toUpperCase()}** (Generate ${formatType}_structure in your response)
+Format Name: ${format.spec_name}
 Category: ${format.format}
-Spec Details: ${JSON.stringify(format.spec_details, null, 2)}
+Target Length: ${targetLength}
+Detailed Specs: ${JSON.stringify(specDetails, null, 2)}
+
+IMPORTANT: Based on the FORMAT TYPE above, generate the appropriate format-specific structure:
+- If VIDEO: Generate "video_structure" with acts/beats, timing, shot descriptions
+- If AUDIO: Generate "audio_structure" with segments, scripts/points, timing
+- If TEXT: Generate "text_structure" with heading hierarchy, word counts
+- If GRAPHIC: Generate "graphic_structure" with slides/sections, visual specs
 
 ---
 
@@ -154,7 +169,10 @@ ${JSON.stringify(selectedStyle, null, 2)}
 
 ---
 
-Please generate a storyboard outline (at least 500 words) that combines this angle and style.
+Generate a production-ready storyboard blueprint for this ${formatType} format.
+Follow the ${formatType.toUpperCase()} storyboard structure defined in the system prompt.
+Include all universal elements (narrative strategy, audience starting point, key facts, pacing notes, quality checks).
+Make it actionable for content creators to execute from.
 `.trim()
 
     // Call OpenRouter API (non-streaming)
@@ -170,17 +188,31 @@ Please generate a storyboard outline (at least 500 words) that combines this ang
     // Parse the AI response
     const parsed = parseAIResponse(aiResponse)
 
-    // Save to artifacts table
+    // Delete any existing storyboard artifacts for this run (simple replacement, no versioning)
+    const { error: deleteError } = await supabase
+      .from('artifacts')
+      .delete()
+      .eq('run_id', runId)
+      .eq('artifact_type', 'storyboard')
+
+    if (deleteError) {
+      console.error('[Storyboard API] Failed to delete old artifact:', deleteError)
+      // Non-fatal, continue with insert
+    }
+
+    // Insert new storyboard artifact
     const { error: artifactError } = await supabase
       .from('artifacts')
       .insert({
         run_id: runId,
         artifact_type: 'storyboard',
-        content: parsed
+        content: parsed,
+        version_number: 1,
+        is_active: true
       })
 
     if (artifactError) {
-      console.error('Failed to save storyboard artifact:', artifactError)
+      console.error('[Storyboard API] Failed to save storyboard artifact:', artifactError)
       return NextResponse.json(
         { error: 'Failed to save storyboard. Please try again.' },
         { status: 500 }

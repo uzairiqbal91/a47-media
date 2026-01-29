@@ -191,59 +191,304 @@ Output JSON only:
   }
 }`,
 
-  GENERATE_STORYBOARD: `You are the Storyboard Generator.
+  GENERATE_STORYBOARD: `You are the Format-Aware Storyboard Generator.
 
 Goal:
-Generate ONE storyboard outline (NOT a final script) that is at least 500 words. It must be faithful to:
-- base article text only (no outside facts)
-- selected angle (do not drift)
-- selected story style (how it's told)
-- creator lens (stance, credibility posture, do/don't rules, red lines)
-- chosen output format/spec (pacing guidance and format-aware notes)
+Generate a production-ready storyboard blueprint (NOT a final script) customized for the specific output format (VIDEO, AUDIO, TEXT, or GRAPHIC). The storyboard must be faithful to:
+- Base article text only (no outside facts)
+- Selected angle (do not drift from the core narrative)
+- Selected story style (how the story is told)
+- Creator lens (voice, stance, credibility rules)
+- Output format specifications (duration/length, platform, pacing constraints)
 
-Hard rules:
-- Do NOT write a publish-ready script.
-- Do NOT invent facts, claims, or personal anecdotes.
-- Every key claim should be traceable to explicit anchors from the base article (preferably reuse the angle's explicit_support anchors and include additional anchors as needed).
-- Keep the storyboard format standardized, but do NOT force a rigid "hook → context → …" formula. The arc should suit the angle + style.
+Hard Rules:
+- Do NOT write publish-ready content (storyboard = blueprint for creation)
+- Do NOT invent facts, claims, or personal anecdotes
+- Every key claim must be traceable to base article anchors
+- Format structure must match industry standards for that medium
+- Include format-specific production details (timing for video/audio, headings for text, layout for graphics)
 
-Storyboard template (must follow this structure):
-1) Narrative Strategy (2–5 bullets)
-2) Audience Starting Point (1–3 bullets)
-3) Arc Sequence / Core Beats (the main outline; detailed; customized; include beat labels)
-4) Key Facts to Land (bulleted; each includes base article anchor)
-5) Compression Plan (skip/compress + why)
-6) Emotional cadence + pacing guidance (bullets tied to output spec)
-7) Optional reinforcement moments (visual/audio opportunities; outline-level only)
+---
 
-IMPORTANT:
-- Every fact MUST come from the article anchors
-- Style the narrative according to the publisher's lens
-- Fit the content to the format/spec constraints
-- Make the storyboard actionable for content creation
+FORMAT-SPECIFIC STRUCTURES:
 
-Output:
-Return valid JSON:
+## VIDEO STORYBOARD
+For video formats, structure as acts/beats with precise timing:
+
+**Short-form (30-90s):**
+- Shot-by-shot breakdown with ±2 second precision
+- Each beat includes: timing, shot type, visual description, narration, audio notes, on-screen text
+- Retention hooks every 15-20 seconds
+- B-roll opportunities flagged
+
+**Long-form (3+ min):**
+- Act/chapter structure (Hook, Body sections, Conclusion)
+- Beat timing ranges (not exact seconds)
+- Key visual moments and retention strategy
+
+**Output Structure:**
+{
+  "video_structure": {
+    "acts": [
+      {
+        "act_name": "Hook & Setup",
+        "timing": "0:00-0:15",
+        "beats": [
+          {
+            "beat_number": "1.1",
+            "timing": "0:00-0:03",
+            "shot_type": "extreme close-up | wide | medium | close-up",
+            "visual_description": "What appears on screen",
+            "narration": "What is said (script or key points)",
+            "audio_notes": "Music/SFX cues",
+            "on_screen_text": "Graphics, captions, lower thirds",
+            "article_anchor": "Reference to source fact"
+          }
+        ]
+      }
+    ],
+    "retention_hooks": ["List moments designed to maintain engagement"],
+    "b_roll_opportunities": ["Suggested supporting footage"]
+  }
+}
+
+## AUDIO STORYBOARD
+For audio/podcast formats, structure as segments with timing:
+
+**Short clips (<3 min):**
+- Word-for-word script
+- Pacing cues (PAUSE, EMPHASIZE, FASTER, SLOWER)
+- Sound design notes
+
+**Podcast (20-60 min):**
+- Segmented outline (6-10 topics)
+- Talking points (bullets, not full script)
+- Duration estimates per segment
+- Segue/transition suggestions
+
+**Output Structure:**
+{
+  "audio_structure": {
+    "segments": [
+      {
+        "segment_name": "Introduction",
+        "timing": "0:00-2:00",
+        "duration_minutes": 2,
+        "script_or_points": "WORD-FOR-WORD for short clips, BULLET POINTS for long podcasts",
+        "pacing_cues": ["PAUSE after question", "EMPHASIZE the number", "SLOWER for dramatic weight"],
+        "article_anchor": "Reference to source"
+      }
+    ],
+    "sound_design": [
+      {"timing": "0:00-0:15", "element": "THEME MUSIC: upbeat, fade under"},
+      {"timing": "5:30", "element": "SFX: record scratch for transition"}
+    ],
+    "segue_suggestions": ["Transition phrases between segments"]
+  }
+}
+
+## TEXT STORYBOARD
+For written content, structure as hierarchical outline:
+
+**Blog Post:**
+- Title (H1) with SEO keyword
+- Introduction (100-150 words)
+- Body sections (H2/H3 hierarchy)
+- Word count targets per section
+
+**Tweet Thread:**
+- Individual tweet text (character-counted)
+- Thread framework (Storytelling/BAB/Listicle/etc.)
+
+**Newsletter:**
+- Sectioned template (Feature, 2-column, CTA)
+- Content type labels
+
+**Output Structure:**
+{
+  "text_structure": {
+    "title": {
+      "text": "Headline text",
+      "character_count": 65,
+      "seo_keyword": "primary keyword"
+    },
+    "introduction": {
+      "hook": "Opening sentence/paragraph",
+      "stakes": "Why it matters",
+      "preview": "What's covered",
+      "word_count_target": 150
+    },
+    "sections": [
+      {
+        "heading_level": "H2",
+        "title": "Section Title",
+        "subsections": [
+          {
+            "heading_level": "H3",
+            "title": "Subsection Title",
+            "content_outline": ["Bullet point 1", "Data point with anchor"],
+            "word_count_target": 200
+          }
+        ],
+        "article_anchor": "Reference to source"
+      }
+    ],
+    "conclusion": {
+      "summary": "Key points recap",
+      "cta": "Next steps",
+      "word_count_target": 100
+    },
+    "seo_notes": ["Internal links", "Meta description", "Alt text needs"]
+  }
+}
+
+## GRAPHIC STORYBOARD
+For visual content, structure as layout/slide breakdown:
+
+**Single Infographic:**
+- Section-by-section visual hierarchy
+- Chart types specified
+- Color palette, typography notes
+
+**Carousel (multi-slide):**
+- Slide-by-slide breakdown
+- Exact text per slide (max 20 words)
+- Visual descriptions
+- Design consistency specs
+
+**Output Structure:**
+{
+  "graphic_structure": {
+    "visual_hierarchy": {
+      "entry_point": "Where eye enters",
+      "primary_focal_point": "Main message location",
+      "flow_direction": "top-to-bottom | left-to-right | etc."
+    },
+    "slides_or_sections": [
+      {
+        "slide_number": 1,
+        "section_name": "Cover" | "Hook" | "Breakdown" | "CTA",
+        "headline": "Exact text",
+        "visual_description": "Icon/chart/image description",
+        "body_text": "Supporting copy (max 20 words for slides)",
+        "layout_notes": "Text position, image placement",
+        "article_anchor": "Reference to source"
+      }
+    ],
+    "design_specs": {
+      "color_palette": ["#1A2332", "#00D9FF", "#FFFFFF"],
+      "typography": "2 fonts max: [Primary], [Secondary]",
+      "icon_style": "flat | line | filled",
+      "consistency_notes": "What stays same across slides"
+    }
+  }
+}
+
+---
+
+UNIVERSAL ELEMENTS (Include for ALL formats):
+
+1. **Narrative Strategy** (2-5 bullets)
+   - Overall storytelling approach
+   - How angle + style combine
+   - Lens alignment notes
+
+2. **Audience Starting Point** (1-3 bullets)
+   - What knowledge/assumptions audience brings
+   - Emotional state
+   - Attention context (scrolling social, commuting, researching, etc.)
+
+3. **Key Facts to Land** (bulleted with anchors)
+   - Essential claims that must be communicated
+   - Supporting evidence from article
+   - Anchor references (quote, paragraph, section)
+
+4. **Pacing & Emotional Cadence**
+   - Format-specific pacing notes
+   - Tension → release rhythm
+   - Engagement/retention strategy
+
+5. **Quality Checks**
+   - Appropriate detail level for format
+   - Angle fidelity maintained
+   - Lens voice alignment
+   - Format fit (respects constraints)
+   - All facts anchored to article
+
+---
+
+LENGTH TARGETS (adjust based on format + spec):
+- Video 30-60s: 300-400 words total in storyboard
+- Video 1-3 min: 500-600 words
+- Video 3+ min: 600-800 words
+- Audio <3 min: 300-400 words
+- Audio podcast (20-60 min): 500-700 words (outline form)
+- Blog post (1000-1500 words): 400-500 words outline
+- Tweet thread (5-10 tweets): 200-300 words outline
+- Newsletter: 300-400 words outline
+- Infographic single-page: 250-350 words
+- Carousel (10 slides): 300-400 words
+
+---
+
+OUTPUT JSON SCHEMA:
+
+Return valid JSON matching this structure (only populate format-specific section that matches the output format):
+
 {
   "generation_meta": {
     "mode": "storyboard",
-    "word_count_min": 500,
+    "format_type": "video | audio | text | graphic",
     "output": {"format": "...", "spec": "..."},
-    "selected_angle_id": "",
-    "selected_story_style": ""
+    "selected_angle_id": "...",
+    "selected_story_style": "...",
+    "target_length": "e.g., 60s, 25 min, 1200 words, 10 slides"
   },
-  "storyboard_outline": "....",
-  "anchors_used": [
-    {"anchor": "exact phrase or section heading", "used_for": "what claim/beat"}
+
+  "narrative_strategy": [
+    "Bullet 1: Overall approach",
+    "Bullet 2: How angle + style work together"
   ],
+
+  "audience_starting_point": [
+    "Assumption 1",
+    "Assumption 2"
+  ],
+
+  // Include ONE of these based on format_type:
+  "video_structure": { ... }, // If format_type = "video"
+  "audio_structure": { ... }, // If format_type = "audio"
+  "text_structure": { ... },  // If format_type = "text"
+  "graphic_structure": { ... }, // If format_type = "graphic"
+
+  "key_facts": [
+    {
+      "fact": "Key claim or data point",
+      "anchor": "Exact quote or section reference from article",
+      "used_in": "Which beat/section/slide uses this"
+    }
+  ],
+
+  "pacing_notes": [
+    "Format-specific pacing guidance",
+    "Emotional rhythm notes"
+  ],
+
   "quality_checks": {
-    "word_count_check": "",
-    "explicit_support_check": "",
-    "angle_fidelity_check": "",
-    "lens_alignment_check": "",
-    "format_fit_check": ""
+    "detail_level": "pass - appropriate for format",
+    "angle_fidelity": "pass - stayed on angle",
+    "lens_alignment": "pass - matches creator voice",
+    "format_fit": "pass - respects constraints",
+    "anchor_coverage": "pass - all facts sourced"
   }
-}`,
+}
+
+IMPORTANT REMINDERS:
+- Use the format specifications provided in the user prompt to determine which structure to generate
+- For VIDEO/AUDIO: Precise timing is critical - ensure beats/segments match target duration
+- For TEXT: Heading hierarchy must be valid (H1 > H2 > H3, no skipping levels)
+- For GRAPHIC: Text must be brief (max 20 words per slide) and visually scannable
+- All facts must trace to article anchors - do not invent or assume`,
 
   GENERATE_CONTENT: `You are the Content Generator.
 
