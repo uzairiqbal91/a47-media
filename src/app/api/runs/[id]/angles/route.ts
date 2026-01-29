@@ -115,27 +115,53 @@ Generate 3-5 distinct story angles for this article based on the creator lens an
     const parsed = parseAIResponse(aiResponse)
     console.log('[Angles API] Response parsed successfully')
 
-    // Delete existing artifact if any, then insert new one
-    // This avoids RLS policy issues with upsert/update
-    const { error: deleteError } = await supabase
+    // Get existing angle versions to determine next version number
+    const { data: existingVersions, error: versionsError } = await supabase
       .from('artifacts')
-      .delete()
+      .select('version_number')
       .eq('run_id', runId)
       .eq('artifact_type', 'angles')
+      .order('version_number', { ascending: false })
 
-    if (deleteError) {
-      console.error('[Angles API] Failed to delete old artifact:', deleteError)
-      // Continue anyway - might not exist
+    if (versionsError) {
+      console.error('[Angles API] Failed to fetch existing versions:', versionsError)
     }
 
-    // Insert new artifact
+    const maxVersion = existingVersions?.[0]?.version_number || 0
+    const newVersionNumber = maxVersion + 1
+
+    // Check max 5 versions limit
+    if (newVersionNumber > 5) {
+      return NextResponse.json(
+        { error: 'Maximum 5 angle versions reached. Delete an old version to generate more.' },
+        { status: 400 }
+      )
+    }
+
+    console.log('[Angles API] Creating version', newVersionNumber)
+
+    // Mark all existing versions as not active
+    if (maxVersion > 0) {
+      const { error: deactivateError } = await supabase
+        .from('artifacts')
+        .update({ is_active: false, superseded_at: new Date().toISOString() })
+        .eq('run_id', runId)
+        .eq('artifact_type', 'angles')
+
+      if (deactivateError) {
+        console.error('[Angles API] Failed to deactivate old versions:', deactivateError)
+        // Continue anyway - not critical
+      }
+    }
+
+    // Insert new artifact with incremented version number
     const { error: insertError } = await supabase
       .from('artifacts')
       .insert({
         run_id: runId,
         artifact_type: 'angles',
         content: parsed,
-        version_number: 1,
+        version_number: newVersionNumber,
         is_active: true
       })
 
@@ -147,11 +173,12 @@ Generate 3-5 distinct story angles for this article based on the creator lens an
       )
     }
 
-    console.log('[Angles API] Artifact saved successfully')
+    console.log('[Angles API] Artifact saved successfully as version', newVersionNumber)
 
     return NextResponse.json({
       success: true,
-      data: parsed
+      data: parsed,
+      version: newVersionNumber
     })
   } catch (error) {
     console.error('Angles generation error:', error)

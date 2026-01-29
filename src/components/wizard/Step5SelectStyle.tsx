@@ -26,11 +26,109 @@ export function Step5SelectStyle({
   )
   const [error, setError] = useState<string | null>(null)
 
+  // Version navigation state
+  const [currentVersionNumber, setCurrentVersionNumber] = useState(1)
+  const [totalVersions, setTotalVersions] = useState(1)
+  const [allVersions, setAllVersions] = useState<any[]>([])
+  const [isLoadingVersions, setIsLoadingVersions] = useState(false)
+
   useEffect(() => {
     if (!styles && !isGenerating && wizardData.runId) {
       generateStyles()
     }
   }, [])
+
+  // Fetch all versions when runId is available
+  useEffect(() => {
+    if (wizardData.runId && !isGenerating) {
+      fetchAllVersions()
+    }
+  }, [wizardData.runId, isGenerating])
+
+  const fetchAllVersions = async () => {
+    if (!wizardData.runId) return
+
+    setIsLoadingVersions(true)
+    try {
+      const supabase = createClient()
+      const { data, error } = await supabase
+        .from('artifacts')
+        .select('id, version_number, content, is_active, created_at')
+        .eq('run_id', wizardData.runId)
+        .eq('artifact_type', 'styles')
+        .order('version_number', { ascending: true })
+
+      if (error) throw error
+
+      if (data && data.length > 0) {
+        setAllVersions(data)
+        setTotalVersions(data.length)
+
+        // Find active version
+        const activeVersion = data.find(v => v.is_active)
+        if (activeVersion) {
+          setCurrentVersionNumber(activeVersion.version_number)
+          // Load active version's styles
+          const styleOptions = activeVersion.content.story_style_options || []
+          setStyles(styleOptions)
+        }
+      }
+    } catch (error) {
+      console.error('Error fetching versions:', error)
+    } finally {
+      setIsLoadingVersions(false)
+    }
+  }
+
+  const loadVersion = (versionNumber: number) => {
+    const version = allVersions.find(v => v.version_number === versionNumber)
+    if (version) {
+      const styleOptions = version.content.story_style_options || []
+      setStyles(styleOptions)
+      setCurrentVersionNumber(versionNumber)
+      // Reset selection for new version
+      setSelectedStyleIndex(null)
+    }
+  }
+
+  const handlePreviousVersion = () => {
+    if (currentVersionNumber > 1) {
+      loadVersion(currentVersionNumber - 1)
+    }
+  }
+
+  const handleNextVersion = () => {
+    if (currentVersionNumber < totalVersions) {
+      loadVersion(currentVersionNumber + 1)
+    }
+  }
+
+  const handleSwitchVersion = async () => {
+    try {
+      const supabase = createClient()
+
+      // Mark all versions as inactive
+      await supabase
+        .from('artifacts')
+        .update({ is_active: false, superseded_at: new Date().toISOString() })
+        .eq('run_id', wizardData.runId)
+        .eq('artifact_type', 'styles')
+
+      // Mark selected version as active
+      await supabase
+        .from('artifacts')
+        .update({ is_active: true, superseded_at: null })
+        .eq('run_id', wizardData.runId)
+        .eq('artifact_type', 'styles')
+        .eq('version_number', currentVersionNumber)
+
+      // Refresh versions
+      await fetchAllVersions()
+    } catch (error) {
+      console.error('Error switching version:', error)
+      alert('Failed to switch version. Please try again.')
+    }
+  }
 
   const generateStyles = async () => {
     setIsGenerating(true)
@@ -87,6 +185,9 @@ export function Step5SelectStyle({
       if (recommendedIndex !== -1) {
         setSelectedStyleIndex(recommendedIndex)
       }
+
+      // Refresh versions to show new version
+      await fetchAllVersions()
     } catch (error: any) {
       console.error('Error generating styles:', error)
       setError(error.message || 'Failed to generate styles. Please try again.')
@@ -225,6 +326,56 @@ export function Step5SelectStyle({
       {/* Styles List */}
       {!isGenerating && styles && styles.length > 0 && !error && (
         <>
+          {/* Version Navigation Controls */}
+          {totalVersions > 1 && (
+            <div className="mb-6 flex items-center justify-between bg-neutral-50 border border-neutral-200 rounded-xl p-4">
+              <button
+                onClick={handlePreviousVersion}
+                disabled={currentVersionNumber === 1}
+                className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium text-neutral-700 hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+              >
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+                </svg>
+                Previous
+              </button>
+
+              <div className="flex items-center gap-3">
+                <div className="text-center">
+                  <p className="text-sm font-semibold text-neutral-900">
+                    Version {currentVersionNumber} of {totalVersions}
+                  </p>
+                  {allVersions.find(v => v.version_number === currentVersionNumber)?.is_active && (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-green-50 text-green-700 border border-green-200 mt-1">
+                      ✓ Active
+                    </span>
+                  )}
+                </div>
+
+                {!allVersions.find(v => v.version_number === currentVersionNumber)?.is_active && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={handleSwitchVersion}
+                  >
+                    Use This Version
+                  </Button>
+                )}
+              </div>
+
+              <button
+                onClick={handleNextVersion}
+                disabled={currentVersionNumber === totalVersions}
+                className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium text-neutral-700 hover:bg-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+              >
+                Next
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                </svg>
+              </button>
+            </div>
+          )}
+
           <div className="space-y-4 mb-8">
             {styles.map((style, index) => {
               const isSelected = selectedStyleIndex === index
@@ -418,11 +569,17 @@ export function Step5SelectStyle({
 
           {/* Regenerate Button */}
           <div className="mb-6 text-center">
-            <Button variant="ghost" size="sm" onClick={handleRegenerate}>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={handleRegenerate}
+              disabled={totalVersions >= 5}
+              title={totalVersions >= 5 ? 'Maximum 5 versions reached' : undefined}
+            >
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
               </svg>
-              Generate Different Styles
+              {totalVersions >= 5 ? 'Max Versions Reached (5)' : 'Generate Different Styles'}
             </Button>
           </div>
         </>

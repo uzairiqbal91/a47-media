@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { SYSTEM_PROMPTS } from '@/lib/ai/system-prompts'
+import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 
 /**
  * Generate final content for a run based on approved storyboard
@@ -22,7 +23,8 @@ export async function POST(
         *,
         lens_versions!runs_lens_version_id_fkey (
           id,
-          markdown_content,
+          json_payload,
+          is_definitive,
           lenses!lens_versions_lens_id_fkey (
             id,
             name
@@ -75,6 +77,11 @@ export async function POST(
     const lensVersion = run.lens_versions
     const format = run.format_specs
 
+    // Convert JSON payload to markdown for AI consumption
+    const lensMarkdown = lensVersion.json_payload
+      ? lensDataToMarkdown(lensVersion.json_payload)
+      : '(No creator lens defined)'
+
     const userPrompt = `
 Approved Storyboard:
 ${JSON.stringify(storyboard, null, 2)}
@@ -82,7 +89,7 @@ ${JSON.stringify(storyboard, null, 2)}
 ---
 
 Creator Lens Document (Full Markdown):
-${lensVersion.markdown_content}
+${lensMarkdown}
 
 ---
 

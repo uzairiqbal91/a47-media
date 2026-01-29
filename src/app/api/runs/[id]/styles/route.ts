@@ -138,27 +138,53 @@ Generate exactly 3 story style options (1 recommended, 2 alternatives) for this 
     const parsed = parseAIResponse(aiResponse)
     console.log('[Styles API] Response parsed successfully')
 
-    // Delete existing active artifact and insert new one
-    // This avoids RLS policy issues with upsert/update
-    const { error: deleteError } = await supabase
+    // Get existing style versions to determine next version number
+    const { data: existingVersions, error: versionsError } = await supabase
       .from('artifacts')
-      .delete()
+      .select('version_number')
       .eq('run_id', runId)
       .eq('artifact_type', 'styles')
+      .order('version_number', { ascending: false })
 
-    if (deleteError) {
-      console.error('[Styles API] Failed to delete old artifacts:', deleteError)
-      // Continue anyway - might not exist
+    if (versionsError) {
+      console.error('[Styles API] Failed to fetch existing versions:', versionsError)
     }
 
-    // Insert new artifact (always version 1 since we deleted all previous versions)
+    const maxVersion = existingVersions?.[0]?.version_number || 0
+    const newVersionNumber = maxVersion + 1
+
+    // Check max 5 versions limit
+    if (newVersionNumber > 5) {
+      return NextResponse.json(
+        { error: 'Maximum 5 style versions reached. Delete an old version to generate more.' },
+        { status: 400 }
+      )
+    }
+
+    console.log('[Styles API] Creating version', newVersionNumber)
+
+    // Mark all existing versions as not active
+    if (maxVersion > 0) {
+      const { error: deactivateError } = await supabase
+        .from('artifacts')
+        .update({ is_active: false, superseded_at: new Date().toISOString() })
+        .eq('run_id', runId)
+        .eq('artifact_type', 'styles')
+
+      if (deactivateError) {
+        console.error('[Styles API] Failed to deactivate old versions:', deactivateError)
+        // Continue anyway - not critical
+      }
+    }
+
+    // Insert new artifact with incremented version number
     const { error: insertError } = await supabase
       .from('artifacts')
       .insert({
         run_id: runId,
         artifact_type: 'styles',
         content: parsed,
-        version_number: 1,
+        version_number: newVersionNumber,
         is_active: true
       })
 
@@ -170,11 +196,12 @@ Generate exactly 3 story style options (1 recommended, 2 alternatives) for this 
       )
     }
 
-    console.log('[Styles API] Artifact saved successfully')
+    console.log('[Styles API] Artifact saved successfully as version', newVersionNumber)
 
     return NextResponse.json({
       success: true,
-      data: parsed
+      data: parsed,
+      version: newVersionNumber
     })
   } catch (error) {
     console.error('Styles generation error:', error)
