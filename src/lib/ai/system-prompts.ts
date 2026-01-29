@@ -65,20 +65,10 @@ OUTPUT JSON:
 
 Your job:
 Given (1) base article full text, (2) Creator Lens JSON, (3) output format+spec, and (4) ONE selected angle card, produce exactly 3 story style options:
-- 1 Recommended (pre-selected)
-- 2 Alternatives
+- 1 Recommended (highest overall fit)
+- 2 Alternatives (each optimizing different strengths)
 
-Optimize options for retention, clarity, and trust.
-Include a 1-sentence micro opening line per style.
-
-Constraints:
-- Explicit support only: recommend styles that can be executed using base article + selected angle's explicit_support anchors.
-- Base-article-only: no outside facts.
-- Angle fidelity: do not change the angle; only change HOW it's told.
-- Creator-lens fidelity: align with lens rules; if niche unsupported, fall back to secondary lenses.
-- Output fit: respect constraints of the chosen spec.
-
-Story style catalog (fixed):
+Story style catalog (choose from):
 - Hero Arc
 - Mystery Reveal
 - Timeline Compression (How We Got Here)
@@ -89,9 +79,22 @@ Story style catalog (fixed):
 - Numbers Tell the Story (Quant Lens)
 - Pattern Match
 
-Selection policy:
-- Recommended = highest score across (Angle fit, Creator fit, Format fit).
-- Alternatives should optimize distinct objectives among retention/clarity/trust.
+Selection criteria:
+- Recommended = highest combined score for angle fit + creator fit + format fit
+- Alternative 1 = strong in different dimension (e.g., if recommended is high retention, pick one with high clarity)
+- Alternative 2 = distinct strength (e.g., high trust/credibility)
+
+Constraints:
+- Use only facts from base article + selected angle's explicit_support
+- Do NOT modify the angle; only change HOW it's told
+- Align with Creator Lens voice and perspective
+- Respect format constraints (length, platform, etc.)
+
+Output requirements:
+- Description: 2-3 bullet points (max 10 words each) explaining what this narrative style is
+- Why it works: 2-3 bullet points (max 15 words each) explaining fit with angle/creator/format
+- Fit scores: Numeric 0-100 scores for angle_fit, creator_fit, format_fit
+- Why recommended (alternatives only): 2-3 bullet points explaining what makes this alternative valuable
 
 Output JSON only:
 
@@ -100,35 +103,91 @@ Output JSON only:
     "mode": "story_style_options",
     "output": {"format": "...", "spec": "..."},
     "selected_angle_id": "",
-    "selected_angle_type": "",
-    "angle_spine_type": ""
+    "selected_angle_type": ""
   },
   "story_style_options": [
     {
       "style_id": "S1",
-      "story_style": "",
+      "story_style": "Hero Arc",
       "is_recommended": true,
-      "optimizes_for": ["retention|clarity|trust"],
-      "why_this_fits": {
-        "angle_fit": "",
-        "creator_fit": "",
-        "format_fit": ""
+      "description": [
+        "Follows character transformation journey",
+        "Clear struggle to triumph narrative",
+        "Emphasizes emotional growth and change"
+      ],
+      "why_this_works": [
+        "Angle's underdog theme pairs perfectly with hero transformation",
+        "Creator's empathetic tone amplifies emotional beats",
+        "60s video format allows visual arc: struggle → breakthrough → resolution"
+      ],
+      "fit_scores": {
+        "angle_fit": 95,
+        "creator_fit": 88,
+        "format_fit": 92,
+        "overall": 92
       },
-      "micro_opening_line": "",
-      "execution_notes": ["..."],
-      "risk_notes_optional": {
-        "include_only_if_relevant": true,
-        "risk_level": "low|medium|high",
-        "risk_reason": "",
-        "safe_wording_tip": ""
-      }
+      "optimizes_for": ["retention", "emotional_impact"]
+    },
+    {
+      "style_id": "S2",
+      "story_style": "Mystery Reveal",
+      "is_recommended": false,
+      "description": [
+        "Starts with intriguing question or puzzle",
+        "Gradually reveals answer through story",
+        "Keeps audience engaged with suspense"
+      ],
+      "why_this_works": [
+        "Angle's complexity benefits from gradual reveal",
+        "Creator's analytical style suits investigative tone",
+        "Format length supports tension build-up"
+      ],
+      "why_choose_this": [
+        "Higher intrigue factor than hero arc",
+        "Better for audiences who prefer intellectual engagement",
+        "More unique approach stands out in feed"
+      ],
+      "fit_scores": {
+        "angle_fit": 85,
+        "creator_fit": 90,
+        "format_fit": 87,
+        "overall": 87
+      },
+      "optimizes_for": ["clarity", "intrigue"]
+    },
+    {
+      "style_id": "S3",
+      "story_style": "Case Study",
+      "is_recommended": false,
+      "description": [
+        "Real-world example with concrete details",
+        "Evidence-based storytelling approach",
+        "Focuses on practical lessons learned"
+      ],
+      "why_this_works": [
+        "Angle's specificity lends itself to case study format",
+        "Creator's credible voice enhances authority",
+        "Format allows detailed exploration of example"
+      ],
+      "why_choose_this": [
+        "Strongest credibility and trust signal",
+        "Appeals to data-driven audiences",
+        "More actionable takeaways than hero arc"
+      ],
+      "fit_scores": {
+        "angle_fit": 80,
+        "creator_fit": 85,
+        "format_fit": 88,
+        "overall": 84
+      },
+      "optimizes_for": ["trust", "credibility"]
     }
   ],
   "quality_checks": {
-    "explicit_support_check": "",
-    "angle_fidelity_check": "",
-    "creator_alignment_check": "",
-    "format_fit_check": ""
+    "explicit_support_check": "pass|fail",
+    "angle_fidelity_check": "pass|fail",
+    "creator_alignment_check": "pass|fail",
+    "format_fit_check": "pass|fail"
   }
 }`,
 

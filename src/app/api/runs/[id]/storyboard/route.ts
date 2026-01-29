@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { SYSTEM_PROMPTS } from '@/lib/ai/system-prompts'
+import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 
 /**
  * Generate storyboard for a run based on selected angle and style
@@ -29,7 +30,7 @@ export async function POST(
         ),
         lens_versions!runs_lens_version_id_fkey (
           id,
-          markdown_content,
+          json_payload,
           lenses!lens_versions_lens_id_fkey (
             id,
             name
@@ -115,6 +116,11 @@ export async function POST(
     const lensVersion = run.lens_versions
     const format = run.format_specs
 
+    // Convert json_payload to markdown format for AI prompt
+    const lensMarkdown = lensVersion.json_payload
+      ? lensDataToMarkdown(lensVersion.json_payload)
+      : '(No creator lens defined)'
+
     const userPrompt = `
 Base Article:
 Title: ${article.title}
@@ -127,7 +133,7 @@ ${article.deep_research_article}
 ---
 
 Creator Lens Document (Full Markdown):
-${lensVersion.markdown_content}
+${lensMarkdown}
 
 ---
 

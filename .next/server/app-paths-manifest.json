@@ -1,8 +1,8 @@
 {
   "/_not-found/page": "app/_not-found/page.js",
-  "/api/runs/[id]/angles/route": "app/api/runs/[id]/angles/route.js",
-  "/dashboard/page": "app/dashboard/page.js",
+  "/api/runs/[id]/storyboard/route": "app/api/runs/[id]/storyboard/route.js",
   "/dashboard/articles/page": "app/dashboard/articles/page.js",
   "/dashboard/articles/[id]/page": "app/dashboard/articles/[id]/page.js",
+  "/dashboard/page": "app/dashboard/page.js",
   "/dashboard/create/page": "app/dashboard/create/page.js"
 }

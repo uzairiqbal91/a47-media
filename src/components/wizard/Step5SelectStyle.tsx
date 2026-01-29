@@ -19,6 +19,7 @@ export function Step5SelectStyle({
   prevStep
 }: Step5Props) {
   const [isGenerating, setIsGenerating] = useState(false)
+  const [loadingStep, setLoadingStep] = useState(0)
   const [styles, setStyles] = useState<any[] | null>(wizardData.styles)
   const [selectedStyleIndex, setSelectedStyleIndex] = useState<number | null>(
     wizardData.selectedStyle
@@ -34,6 +35,18 @@ export function Step5SelectStyle({
   const generateStyles = async () => {
     setIsGenerating(true)
     setError(null)
+    setLoadingStep(0)
+
+    // Simulated progress steps for better UX
+    const progressInterval = setInterval(() => {
+      setLoadingStep(prev => {
+        if (prev >= 4) {
+          clearInterval(progressInterval)
+          return 4
+        }
+        return prev + 1
+      })
+    }, 2500) // Update every 2.5 seconds
 
     try {
       const runId = wizardData.runId
@@ -78,6 +91,8 @@ export function Step5SelectStyle({
       console.error('Error generating styles:', error)
       setError(error.message || 'Failed to generate styles. Please try again.')
     } finally {
+      clearInterval(progressInterval)
+      setLoadingStep(0)
       setIsGenerating(false)
     }
   }
@@ -109,10 +124,26 @@ export function Step5SelectStyle({
   }
 
   const handleRegenerate = () => {
-    setStyles(null)
-    setSelectedStyleIndex(null)
-    setError(null)
     generateStyles()
+  }
+
+  // Helper function to get fit score level
+  const getFitLevel = (score: number): 'high' | 'medium' | 'low' => {
+    if (score >= 85) return 'high'
+    if (score >= 70) return 'medium'
+    return 'low'
+  }
+
+  // Helper function to get fit level color
+  const getFitColorClasses = (level: string) => {
+    switch (level) {
+      case 'high':
+        return 'bg-green-50 border-green-200 text-green-900'
+      case 'medium':
+        return 'bg-yellow-50 border-yellow-200 text-yellow-900'
+      default:
+        return 'bg-neutral-50 border-neutral-200 text-neutral-700'
+    }
   }
 
   return (
@@ -152,15 +183,41 @@ export function Step5SelectStyle({
       {/* Generating State */}
       {isGenerating && (
         <div className="flex flex-col items-center justify-center py-20">
-          <svg className="animate-spin h-12 w-12 text-brand mb-4" fill="none" viewBox="0 0 24 24">
+          <svg className="animate-spin h-12 w-12 text-brand mb-6" fill="none" viewBox="0 0 24 24">
             <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
             <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
           </svg>
-          <p className="text-lg font-semibold text-neutral-900 mb-2">
-            Generating Style Recommendations...
-          </p>
-          <p className="text-sm text-neutral-600">
-            AI is tailoring narrative approaches to your selected angle
+
+          {/* Progress Steps */}
+          <div className="space-y-3 mb-4">
+            <div className={`flex items-center gap-3 ${loadingStep >= 1 ? 'opacity-100' : 'opacity-30'}`}>
+              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 1 ? 'bg-green-500 text-white' : 'bg-brand text-white'}`}>
+                {loadingStep > 1 ? '✓' : '1'}
+              </div>
+              <p className="text-sm font-medium text-neutral-800">Analyzing selected angle</p>
+            </div>
+            <div className={`flex items-center gap-3 ${loadingStep >= 2 ? 'opacity-100' : 'opacity-30'}`}>
+              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 2 ? 'bg-green-500 text-white' : loadingStep === 2 ? 'bg-brand text-white' : 'bg-neutral-300 text-neutral-600'}`}>
+                {loadingStep > 2 ? '✓' : '2'}
+              </div>
+              <p className="text-sm font-medium text-neutral-800">Evaluating narrative styles</p>
+            </div>
+            <div className={`flex items-center gap-3 ${loadingStep >= 3 ? 'opacity-100' : 'opacity-30'}`}>
+              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 3 ? 'bg-green-500 text-white' : loadingStep === 3 ? 'bg-brand text-white' : 'bg-neutral-300 text-neutral-600'}`}>
+                {loadingStep > 3 ? '✓' : '3'}
+              </div>
+              <p className="text-sm font-medium text-neutral-800">Scoring fit metrics</p>
+            </div>
+            <div className={`flex items-center gap-3 ${loadingStep >= 4 ? 'opacity-100' : 'opacity-30'}`}>
+              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep === 4 ? 'bg-brand text-white' : 'bg-neutral-300 text-neutral-600'}`}>
+                4
+              </div>
+              <p className="text-sm font-medium text-neutral-800">Finalizing recommendations</p>
+            </div>
+          </div>
+
+          <p className="text-sm text-neutral-500 mt-4">
+            This usually takes 10-20 seconds
           </p>
         </div>
       )}
@@ -173,15 +230,25 @@ export function Step5SelectStyle({
               const isSelected = selectedStyleIndex === index
               const isRecommended = style.is_recommended
 
+              // Get fit scores with fallback
+              const fitScores = style.fit_scores || {}
+              const angleFit = fitScores.angle_fit || 0
+              const creatorFit = fitScores.creator_fit || 0
+              const formatFit = fitScores.format_fit || 0
+
+              const angleFitLevel = getFitLevel(angleFit)
+              const creatorFitLevel = getFitLevel(creatorFit)
+              const formatFitLevel = getFitLevel(formatFit)
+
               return (
                 <button
                   key={index}
                   onClick={() => handleSelectStyle(index)}
                   className={`
-                    w-full text-left p-6 rounded-xl border-2 transition-all
+                    w-full text-left rounded-xl transition-all
                     ${isSelected
-                      ? 'border-brand bg-brand/5 shadow-lg'
-                      : 'border-neutral-200 hover:border-neutral-300 bg-white/60'
+                      ? 'p-6 border-3 border-brand bg-brand/5 shadow-lg'
+                      : 'p-6 border-2 border-neutral-200 hover:border-neutral-300 bg-white/60'
                     }
                   `}
                 >
@@ -201,75 +268,145 @@ export function Step5SelectStyle({
 
                     {/* Content */}
                     <div className="flex-1">
-                      <div className="flex items-start justify-between mb-2">
-                        <h4 className="text-lg font-bold text-neutral-900">
+                      {/* Header */}
+                      <div className="flex items-start justify-between gap-3 mb-3">
+                        <h4 className="text-lg font-bold text-neutral-900 flex-1">
                           {style.story_style || style.name}
                         </h4>
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-shrink-0">
                           {isRecommended && (
-                            <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-semibold bg-green-50 text-green-600">
-                              Recommended
+                            <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-gradient-to-r from-brand to-teal-600 text-white">
+                              ⭐ Recommended
                             </span>
                           )}
                         </div>
                       </div>
 
-                      {/* Optimizes For */}
-                      {style.optimizes_for && style.optimizes_for.length > 0 && (
-                        <div className="flex items-center gap-2 mb-3">
-                          <span className="text-xs font-semibold text-neutral-500">Optimizes for:</span>
-                          {style.optimizes_for.map((opt: string, i: number) => (
-                            <span key={i} className="inline-flex items-center px-2 py-1 rounded text-xs font-semibold bg-purple-50 text-purple-600">
-                              {opt}
-                            </span>
-                          ))}
+                      {/* Description */}
+                      {style.description && (
+                        <div className="mb-3">
+                          {Array.isArray(style.description) ? (
+                            <ul className="space-y-1">
+                              {style.description.map((point: string, i: number) => (
+                                <li key={i} className="text-sm text-neutral-700 flex items-start gap-2">
+                                  <span className="text-brand mt-1 flex-shrink-0">•</span>
+                                  <span>{point}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : (
+                            <p className="text-neutral-700 leading-relaxed text-sm">
+                              {style.description}
+                            </p>
+                          )}
                         </div>
                       )}
 
-                      {/* Why This Fits */}
-                      {style.why_this_fits && (
-                        <div className="mb-3">
-                          <p className="text-xs font-semibold text-neutral-500 mb-2">Why this fits:</p>
-                          <div className="space-y-1 text-sm text-neutral-700">
-                            {style.why_this_fits.angle_fit && (
-                              <p><span className="font-semibold">Angle:</span> {style.why_this_fits.angle_fit}</p>
-                            )}
-                            {style.why_this_fits.creator_fit && (
-                              <p><span className="font-semibold">Creator:</span> {style.why_this_fits.creator_fit}</p>
-                            )}
-                            {style.why_this_fits.format_fit && (
-                              <p><span className="font-semibold">Format:</span> {style.why_this_fits.format_fit}</p>
-                            )}
+                      {/* Fit Score Badges */}
+                      {fitScores.angle_fit && (
+                        <div className="flex flex-wrap gap-2 mb-3">
+                          {/* Angle Fit */}
+                          <div className={`
+                            inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs
+                            ${getFitColorClasses(angleFitLevel)}
+                          `}>
+                            <span className="font-bold">
+                              {angleFitLevel === 'high' ? '🟢' :
+                               angleFitLevel === 'medium' ? '🟡' : '⚪'}
+                            </span>
+                            <div>
+                              <span className="font-semibold">Angle Fit: </span>
+                              <span className="capitalize">{angleFitLevel}</span>
+                            </div>
+                          </div>
+
+                          {/* Creator Fit */}
+                          <div className={`
+                            inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs
+                            ${getFitColorClasses(creatorFitLevel)}
+                          `}>
+                            <span className="font-bold">
+                              {creatorFitLevel === 'high' ? '✅' :
+                               creatorFitLevel === 'medium' ? '⚠️' : '❓'}
+                            </span>
+                            <div>
+                              <span className="font-semibold">Creator Fit: </span>
+                              <span className="capitalize">{creatorFitLevel}</span>
+                            </div>
+                          </div>
+
+                          {/* Format Fit */}
+                          <div className={`
+                            inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs
+                            ${getFitColorClasses(formatFitLevel)}
+                          `}>
+                            <span className="font-bold">
+                              {formatFitLevel === 'high' ? '🎯' :
+                               formatFitLevel === 'medium' ? '👍' : '👎'}
+                            </span>
+                            <div>
+                              <span className="font-semibold">Format Fit: </span>
+                              <span className="capitalize">{formatFitLevel}</span>
+                            </div>
                           </div>
                         </div>
                       )}
 
-                      {/* Opening Line */}
-                      {style.micro_opening_line && (
+                      {/* Why This Works */}
+                      {style.why_this_works && (
                         <div className="bg-neutral-50 rounded-lg p-3 border border-neutral-200 mb-3">
-                          <p className="text-xs font-semibold text-neutral-500 mb-1">
-                            Opening line:
+                          <p className="text-xs font-semibold text-neutral-500 mb-2">
+                            Why this works:
                           </p>
-                          <p className="text-sm text-neutral-700 italic">
-                            "{style.micro_opening_line}"
-                          </p>
+                          {Array.isArray(style.why_this_works) ? (
+                            <ul className="space-y-1">
+                              {style.why_this_works.map((point: string, i: number) => (
+                                <li key={i} className="text-sm text-neutral-700 flex items-start gap-2">
+                                  <span className="text-brand mt-0.5 flex-shrink-0">•</span>
+                                  <span>{point}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : (
+                            <p className="text-sm text-neutral-700">
+                              {style.why_this_works}
+                            </p>
+                          )}
                         </div>
                       )}
 
-                      {/* Execution Notes */}
-                      {style.execution_notes && style.execution_notes.length > 0 && (
-                        <div className="bg-neutral-50 rounded-lg p-3 border border-neutral-200">
-                          <p className="text-xs font-semibold text-neutral-500 mb-2">
-                            Execution notes:
+                      {/* Why Choose This (for alternatives) */}
+                      {!isRecommended && style.why_choose_this && (
+                        <div className="bg-blue-50 rounded-lg p-3 border border-blue-200 mb-3">
+                          <p className="text-xs font-semibold text-blue-600 mb-2">
+                            Why choose this alternative:
                           </p>
-                          <ul className="space-y-1">
-                            {style.execution_notes.map((note: string, i: number) => (
-                              <li key={i} className="text-sm text-neutral-600 flex items-start gap-2">
-                                <span className="text-brand mt-1">•</span>
-                                <span>{note}</span>
-                              </li>
-                            ))}
-                          </ul>
+                          {Array.isArray(style.why_choose_this) ? (
+                            <ul className="space-y-1">
+                              {style.why_choose_this.map((point: string, i: number) => (
+                                <li key={i} className="text-sm text-blue-900 flex items-start gap-2">
+                                  <span className="text-blue-600 mt-0.5 flex-shrink-0">•</span>
+                                  <span>{point}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : (
+                            <p className="text-sm text-blue-900">
+                              {style.why_choose_this}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Optimizes For Tags */}
+                      {style.optimizes_for && style.optimizes_for.length > 0 && (
+                        <div className="flex items-center gap-2 mt-3">
+                          <span className="text-xs font-semibold text-neutral-500">Optimizes for:</span>
+                          {style.optimizes_for.map((opt: string, i: number) => (
+                            <span key={i} className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-purple-50 text-purple-600 border border-purple-200">
+                              {opt.replace(/_/g, ' ')}
+                            </span>
+                          ))}
                         </div>
                       )}
                     </div>
