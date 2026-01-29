@@ -1,7 +1,8 @@
 {
-  "/dashboard/lens/page": "app/dashboard/lens/page.js",
-  "/dashboard/settings/page": "app/dashboard/settings/page.js",
-  "/dashboard/help/page": "app/dashboard/help/page.js",
+  "/page": "app/page.js",
+  "/dashboard/articles/page": "app/dashboard/articles/page.js",
+  "/dashboard/page": "app/dashboard/page.js",
+  "/dashboard/history/page": "app/dashboard/history/page.js",
   "/dashboard/create/page": "app/dashboard/create/page.js",
-  "/dashboard/page": "app/dashboard/page.js"
+  "/dashboard/articles/[id]/page": "app/dashboard/articles/[id]/page.js"
 }
