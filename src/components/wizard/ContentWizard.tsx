@@ -29,6 +29,7 @@ export interface WizardData {
   storyboard: any | null
   content: any | null
   runId: string | null
+  generatedImages: string[] | null // Blob URLs from n8n webhook
 }
 
 const STEPS = [
@@ -61,6 +62,7 @@ export function ContentWizard({
     storyboard: null,
     content: null,
     runId: null,
+    generatedImages: null,
   })
 
   const updateWizardData = (updates: Partial<WizardData>) => {
