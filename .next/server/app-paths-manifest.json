@@ -1,8 +1,7 @@
 {
-  "/page": "app/page.js",
-  "/api/notifications/route": "app/api/notifications/route.js",
-  "/dashboard/page": "app/dashboard/page.js",
+  "/auth/login/page": "app/auth/login/page.js",
+  "/auth/sign-up/page": "app/auth/sign-up/page.js",
   "/dashboard/library/page": "app/dashboard/library/page.js",
   "/dashboard/create/page": "app/dashboard/create/page.js",
-  "/dashboard/articles/[id]/page": "app/dashboard/articles/[id]/page.js"
+  "/dashboard/settings/page": "app/dashboard/settings/page.js"
 }

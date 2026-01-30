@@ -1,6 +1,6 @@
-# Publisher Lens - Current State & Priorities
+# A47 Media Workbench - Current State & Priorities
 
-*Last Updated: January 30, 2025 (Session 5)*
+*Last Updated: January 31, 2025 (Session 6)*
 *Single source of truth for active development context*
 
 **Quick Reference**:
@@ -12,7 +12,7 @@
 
 ## 📋 Executive Summary
 
-Publisher Lens is an AI-powered content automation platform that transforms verified news articles into publish-ready multi-format content while maintaining authentic brand voice through the "House Lens" system.
+A47 Media Workbench (formerly "Publisher Lens") is an AI-powered content automation platform that transforms verified news articles into publish-ready multi-format content while maintaining authentic brand voice through the "House Lens" system.
 
 **Current Status**: ✅ **PRODUCTION-READY** - Full end-to-end platform functional with 7 active publishers, 42 completed runs, 58 AI-generated artifacts.
 
@@ -39,7 +39,7 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
 
 ---
 
-## 🚀 Current Phase: v0.4 (Jan 27-30, 2025)
+## 🚀 Current Phase: v0.5 (Jan 27-31, 2025)
 
 ### ✅ Recent Completions
 
@@ -255,11 +255,118 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
   - Created `avatars` storage bucket (10MB limit, public access)
   - Added RLS policies for all new tables
 
+#### Jan 31 (Session 6) - Dashboard Redesign & Full Rebrand ✅
+- **Full Rebrand to "A47 Media Workbench"** 🎨:
+  - Renamed from "Publisher Lens"/"PL" to "A47 Media Workbench"/"A47"
+  - Updated logo from "PL" to "A47" across all pages
+  - Updated tagline from "Publisher Lens" to "Media Workbench"
+  - Design philosophy: "Trust through Simplicity" (Jony Ive inspired)
+  - Maintained teal (#007367) brand color
+
+- **Dashboard Complete Redesign** 🏠:
+  - Two-column responsive layout (65/35 split on desktop)
+  - **Left column (65%)**: Trending Sources - article list with search/filter
+  - **Right column (35%)**: Content Pipeline - in-progress and completed runs
+  - Stats strip at top: Monthly count, Total count, Lens alignment
+  - "Create from this" quick action on articles
+  - Fixed 400 error: Removed non-existent `current_step` column from runs query
+  - Uses `status` field instead for run state display
+
+- **Navigation Simplification** 🧭:
+  - Reduced from 10 items to 5 items (50% reduction)
+  - **New nav items**: Home, Create, Library, House Lens, Settings
+  - Brand Kit and Automations accessible via Settings > Preferences
+  - **Help & Support** moved to bottom of sidebar with distinctive amber styling
+  - Help link uses amber-50/amber-700 colors to stand out as support feature
+
+- **New Components Created** 🧩:
+  - `/src/components/dashboard/StatsStrip.tsx` - Horizontal metrics display
+  - `/src/components/dashboard/TrendingSources.tsx` - Article list with virality badges
+  - `/src/components/dashboard/ContentPipeline.tsx` - In-progress runs with status labels
+
+- **New Library Page** 📚:
+  - Created `/src/app/dashboard/library/page.tsx`
+  - Combines Articles and History into unified view
+  - Tab switcher: "Sources" | "Generated"
+  - Sources tab = former Articles page functionality
+  - Generated tab = former History page functionality
+  - Unified search across both tabs
+
+- **Landing Page Redesign** 🌐:
+  - Complete rewrite of `/src/app/page.tsx`
+  - New hero: "Transform news into your content"
+  - 4-step workflow visualization (Select → Discover → Review → Publish)
+  - Features section: House Lens, Multi-Format Output, Version Control
+  - Simplicity statement: "The right amount of complexity is the minimum needed"
+  - Glass-card styling consistent with dashboard
+  - CTA buttons updated to "A47 Media Workbench" branding
+
+- **Auth Pages Redesign** 🔐:
+  - Updated all 4 auth pages to match new branding
+  - `/src/app/auth/login/page.tsx` - A47 logo, "Media Workbench" tagline
+  - `/src/app/auth/sign-up/page.tsx` - "Create your account" with new branding
+  - `/src/app/auth/forgot-password/page.tsx` - Consistent glass-card styling
+  - `/src/app/auth/reset-password/page.tsx` - Updated logo and typography
+  - All pages use: `glass-card rounded-2xl`, `text-2xl font-light` headings
+  - Sentence case headings (not ALL CAPS)
+
+- **Settings Page Updates** ⚙️:
+  - Added links to Brand Kit and Automations in Preferences tab
+  - Brand Kit card with purple icon theme
+  - Automations card with blue icon theme
+  - Maintains navigation access even with simplified sidebar
+
+- **Micro-Interactions Added** ✨:
+  - Added `.card-lift` class for hover animations (translateY + shadow)
+  - Added `.status-dot-pulse` animation for in-progress states
+  - Standardized `.glass-card` utility (rgba(255,255,255,0.6), blur 16px)
+  - 300ms ease-out transitions throughout
+
+- **Bug Fixes** 🐛:
+  - Fixed TypeScript Set iteration error in automations pages
+  - Changed `[...new Set(arr)]` to `Array.from(new Set(arr))`
+  - Fixed dashboard 400 error: removed `current_step` from runs query
+  - ContentPipeline now uses `status` field with `getStatusLabel()` function
+
 ---
 
-## 🎯 Current Status (Week of Jan 30, 2025)
+## 🎯 Current Status (Week of Jan 31, 2025)
 
 ### ✅ **COMPLETED - All Core Features Implemented**
+
+**Jan 31 Session 6 Completions**:
+
+1. **Full Rebrand to A47 Media Workbench** ✅ - COMPLETE
+   - All branding updated from "Publisher Lens" to "A47 Media Workbench"
+   - Logo changed from "PL" to "A47"
+   - Landing page, dashboard, auth pages all updated
+   - Design philosophy: "Trust through Simplicity"
+
+2. **Dashboard Redesign** ✅ - COMPLETE
+   - Two-column layout (Trending Sources 65% + Content Pipeline 35%)
+   - New components: StatsStrip, TrendingSources, ContentPipeline
+   - Fixed 400 error (removed `current_step` column reference)
+   - Quick create workflow from article selection
+
+3. **Navigation Simplification** ✅ - COMPLETE
+   - Reduced from 10 items to 5 items
+   - New structure: Home, Create, Library, House Lens, Settings
+   - Help & Support with amber styling at bottom
+   - Brand Kit/Automations accessible via Settings > Preferences
+
+4. **Library Page** ✅ - NEW PAGE CREATED
+   - Combines Articles (Sources) and History (Generated) with tabs
+   - Unified search across both content types
+   - `/src/app/dashboard/library/page.tsx`
+
+5. **Landing Page Redesign** ✅ - COMPLETE
+   - Full visual refresh with A47 branding
+   - 4-step workflow, features section
+   - Glass-card styling, updated CTAs
+
+6. **Auth Pages Redesign** ✅ - COMPLETE
+   - All 4 auth pages updated (login, sign-up, forgot-password, reset-password)
+   - Consistent A47 branding and glass-card styling
 
 **Jan 30 Session 5 Completions**:
 
@@ -282,10 +389,11 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
    - Mark as read functionality
    - **Pending**: Will populate when automation logic runs
 
-4. **Navigation Update** ✅ - COMPLETE
-   - Restored Help link to sidebar
-   - Added Brand Kit, Automations, Settings to sidebar
-   - 9 total navigation items
+4. **Navigation Update** ✅ - SUPERSEDED BY SESSION 6
+   - Was: Restored Help link to sidebar, 9 total navigation items
+   - **Now**: Simplified to 5 items (Home, Create, Library, House Lens, Settings)
+   - Help moved to bottom with amber styling
+   - Brand Kit/Automations accessible via Settings > Preferences
 
 **Jan 30 Session 4 Completions**:
 
@@ -370,8 +478,21 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
 
 ## 🚨 Known Issues (Active)
 
-### ✅ Recently Fixed (Session 3)
-1. **Angle/Style/Storyboard Regeneration** - RESOLVED ✅
+### ✅ Recently Fixed (Session 6)
+1. **TypeScript Set Iteration Error** - RESOLVED ✅
+   - Error: `Type 'Set<string>' can only be iterated through when using the '--downlevelIteration' flag`
+   - Files: `automations/[id]/page.tsx`, `automations/create/page.tsx`
+   - **Root Cause**: Direct spread of Set to array
+   - Fixed by changing `[...new Set(arr)]` to `Array.from(new Set(arr))`
+
+2. **Dashboard 400 Error (current_step)** - RESOLVED ✅
+   - Dashboard page was failing to load with 400 error
+   - **Root Cause**: Query selecting non-existent `current_step` column from `runs` table
+   - Fixed by removing `current_step` from query
+   - ContentPipeline now uses `status` field with `getStatusLabel()` function
+
+### ✅ Previously Fixed (Sessions 3-5)
+3. **Angle/Style/Storyboard Regeneration** - RESOLVED ✅
    - Was failing with 500 error on regeneration
    - **Root Cause**: Missing RLS UPDATE and DELETE policies on `artifacts` table
    - Fixed by adding `artifacts_update_own` and `artifacts_delete_own` policies
@@ -499,12 +620,13 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
 - **`/src/app/api/notifications/route.ts`** - Notifications list (NEW - Session 5)
 
 ### Dashboard Pages
-- `/src/app/dashboard/page.tsx` - Dashboard overview
-- `/src/app/dashboard/articles/page.tsx` - Articles library
+- `/src/app/dashboard/page.tsx` - **Dashboard overview (Redesigned Session 6 - two-column layout)**
+- `/src/app/dashboard/articles/page.tsx` - Articles library (legacy, use Library instead)
 - `/src/app/dashboard/lens/page.tsx` - House Lens management
 - `/src/app/dashboard/create/page.tsx` - Content wizard
-- `/src/app/dashboard/history/page.tsx` - Content history list
+- `/src/app/dashboard/history/page.tsx` - Content history list (legacy, use Library instead)
 - `/src/app/dashboard/history/[id]/page.tsx` - Content detail view
+- **`/src/app/dashboard/library/page.tsx`** - Combined Articles + History with tabs (NEW - Session 6)
 - **`/src/app/dashboard/settings/page.tsx`** - Settings page
 - **`/src/app/dashboard/help/page.tsx`** - Help & documentation
 - **`/src/app/dashboard/brand-kit/page.tsx`** - Brand Kit management (NEW - Session 5)
@@ -512,10 +634,20 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
 - **`/src/app/dashboard/automations/create/page.tsx`** - Create automation (NEW - Session 5)
 - **`/src/app/dashboard/automations/[id]/page.tsx`** - Edit automation (NEW - Session 5)
 
+### Landing & Auth Pages
+- `/src/app/page.tsx` - **Landing page (Redesigned Session 6 - A47 branding)**
+- `/src/app/auth/login/page.tsx` - Login page (Updated Session 6)
+- `/src/app/auth/sign-up/page.tsx` - Sign up page (Updated Session 6)
+- `/src/app/auth/forgot-password/page.tsx` - Forgot password page (Updated Session 6)
+- `/src/app/auth/reset-password/page.tsx` - Reset password page (Updated Session 6)
+
 ### Components
-- `/src/components/dashboard/DashboardNav.tsx` - **Sidebar navigation (9 items including Brand Kit, Automations)**
+- `/src/components/dashboard/DashboardNav.tsx` - **Sidebar navigation (5 items + Help, Redesigned Session 6)**
 - `/src/components/dashboard/DashboardHeader.tsx` - **Top header with notification bell**
-- **`/src/components/settings/SettingsForm.tsx`** - Settings form with tabs
+- **`/src/components/dashboard/StatsStrip.tsx`** - Horizontal stats display (NEW - Session 6)
+- **`/src/components/dashboard/TrendingSources.tsx`** - Article list with create action (NEW - Session 6)
+- **`/src/components/dashboard/ContentPipeline.tsx`** - In-progress runs display (NEW - Session 6)
+- **`/src/components/settings/SettingsForm.tsx`** - Settings form with tabs (Updated Session 6 - Brand Kit/Automations links)
 - `/src/components/ui/Button.tsx` - Reusable button component
 - `/src/components/ui/CopyButton.tsx` - Copy-to-clipboard button
 - **`/src/components/brand-kit/BrandKitForm.tsx`** - Brand Kit 4-tab form (NEW - Session 5)
@@ -537,7 +669,7 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
 
 ---
 
-## 💡 User Feedback Summary (Jan 29-30, 2025)
+## 💡 User Feedback Summary (Jan 29-31, 2025)
 
 ### What User Loves ✅
 - Format-specific storyboards: "I love this!"
@@ -547,6 +679,9 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
 - Dashboard redesign with trending news and quick create (Jan 30)
 - Version navigation improvements (Jan 30)
 - n8n webhook integration for automatic image generation (Jan 30)
+- Full rebrand to A47 Media Workbench (Jan 31)
+- Simplified navigation (10→5 items) with better organization (Jan 31)
+- Library page combining Articles + History (Jan 31)
 
 ### What Was Requested & Fixed ✅
 - **Page too long**: Fixed by hiding key facts, pacing, quality checks (~40% reduction)
@@ -556,6 +691,11 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
 - **Settings button disabled**: Fixed navigation (Jan 30)
 - **Storyboard versioning**: Added full support with UI (Jan 30)
 - **Automatic image generation**: Integrated n8n webhook for graphic formats (Jan 30)
+- **Dashboard redesign**: Two-column layout with Trending Sources + Content Pipeline (Jan 31)
+- **Navigation simplification**: Reduced to 5 items with Help as support feature (Jan 31)
+- **Auth pages alignment**: Updated to match app design language (Jan 31)
+- **TypeScript Set error**: Fixed with Array.from() (Jan 31)
+- **Dashboard 400 error**: Removed non-existent current_step column (Jan 31)
 
 ### What's Next 🎯
 - Automation execution logic (background jobs, story selection, auto-generation)
@@ -563,6 +703,7 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
 - End-to-end testing of complete workflow including n8n image generation
 - User experience polish (loading indicators, error messages)
 - Export functionality (PDF, DOCX)
+- Mobile responsiveness optimization
 
 ---
 
@@ -628,6 +769,12 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
 - Component composition pattern
 - Error boundaries for robustness
 
+### CSS Utilities (Session 6 Additions)
+- `.card-lift` - Hover animation with translateY(-4px) + enhanced shadow
+- `.status-dot-pulse` - Pulsing animation for in-progress indicators (2s ease-in-out infinite)
+- `.glass-card` - Glassmorphism styling (rgba(255,255,255,0.6), blur 16px)
+- All transitions use 300ms ease-out for consistency
+
 ### AI Integration Pattern
 - Use OpenRouter API with Claude Sonnet 4.5
 - Structured JSON outputs from AI
@@ -647,6 +794,14 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
 - UPDATE deactivation + INSERT new version pattern for regeneration
 - Row Level Security on all tables (including UPDATE and DELETE on artifacts)
 - Partial unique index `idx_artifacts_active_version` enforces one active version per (run_id, artifact_type)
+
+### History Page Criteria (Documented Session 6)
+- Runs appear in History when: `status = 'completed'` AND `content_outputs IS NOT NULL`
+- **Why content_outputs has more rows than History entries**:
+  - Each refinement creates a new version_number in content_outputs
+  - History shows runs, not individual content versions
+  - A single run can have multiple content versions (e.g., original + 3 refinements = 4 rows)
+  - History page shows 1 entry for that run, content_outputs shows 4 rows
 
 ### Database Tables (Session 5 Additions)
 - **`brand_kits`** - colors (JSONB), templates (JSONB), guidelines (TEXT), avatar_url
@@ -681,3 +836,7 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
 ---
 
 *For full history, technical architecture, and detailed workflows, see HISTORY.md, ARCHITECTURE.md, and WORKFLOWS.md*
+
+---
+
+*A47 Media Workbench - "Trust through Simplicity"*

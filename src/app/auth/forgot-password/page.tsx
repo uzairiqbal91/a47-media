@@ -45,23 +45,23 @@ export default function ForgotPasswordPage() {
       <div className="min-h-screen bg-gradient-to-b from-gray-50 to-gray-100 flex items-center justify-center px-6 py-12">
         <div className="w-full max-w-md">
           {/* Logo */}
-          <Link href="/" className="flex items-center justify-center gap-2 mb-8">
-            <div className="w-10 h-10 rounded-lg bg-brand flex items-center justify-center">
-              <span className="text-white font-bold">PL</span>
+          <Link href="/" className="flex items-center justify-center gap-2.5 mb-8">
+            <div className="w-10 h-10 rounded-xl bg-brand flex items-center justify-center">
+              <span className="text-white font-bold text-sm">A47</span>
             </div>
-            <span className="text-2xl font-bold">Publisher Lens</span>
+            <span className="text-xl font-semibold tracking-tight">Media Workbench</span>
           </Link>
 
           {/* Success Card */}
-          <div className="bg-white/40 backdrop-blur-xl rounded-3xl border border-white/80 p-8 shadow-2xl shadow-black/5 text-center">
+          <div className="glass-card rounded-2xl p-8 shadow-lg text-center">
             <div className="w-16 h-16 bg-emerald-50 rounded-full flex items-center justify-center mx-auto mb-4">
               <svg className="w-8 h-8 text-emerald-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 19v-8.93a2 2 0 01.89-1.664l7-4.666a2 2 0 012.22 0l7 4.666A2 2 0 0121 10.07V19M3 19a2 2 0 002 2h14a2 2 0 002-2M3 19l6.75-4.5M21 19l-6.75-4.5M3 10l6.75 4.5M21 10l-6.75 4.5m0 0l-1.14.76a2 2 0 01-2.22 0l-1.14-.76" />
               </svg>
             </div>
 
-            <h1 className="text-2xl font-bold text-neutral-900 mb-2">
-              Check Your Email
+            <h1 className="text-2xl font-light text-neutral-900 mb-2">
+              Check your email
             </h1>
             <p className="text-neutral-600 mb-6">
               We've sent a password reset link to <strong>{email}</strong>.
@@ -87,18 +87,18 @@ export default function ForgotPasswordPage() {
     <div className="min-h-screen bg-gradient-to-b from-gray-50 to-gray-100 flex items-center justify-center px-6 py-12">
       <div className="w-full max-w-md">
         {/* Logo */}
-        <Link href="/" className="flex items-center justify-center gap-2 mb-8">
-          <div className="w-10 h-10 rounded-lg bg-brand flex items-center justify-center">
-            <span className="text-white font-bold">PL</span>
+        <Link href="/" className="flex items-center justify-center gap-2.5 mb-8">
+          <div className="w-10 h-10 rounded-xl bg-brand flex items-center justify-center">
+            <span className="text-white font-bold text-sm">A47</span>
           </div>
-          <span className="text-2xl font-bold">Publisher Lens</span>
+          <span className="text-xl font-semibold tracking-tight">Media Workbench</span>
         </Link>
 
         {/* Forgot Password Card */}
-        <div className="bg-white/40 backdrop-blur-xl rounded-3xl border border-white/80 p-8 shadow-2xl shadow-black/5">
-          <h1 className="text-3xl font-bold text-center mb-2">Reset Password</h1>
+        <div className="glass-card rounded-2xl p-8 shadow-lg">
+          <h1 className="text-2xl font-light text-center mb-2">Reset password</h1>
           <p className="text-neutral-500 text-center mb-8">
-            Enter your email address and we'll send you a link to reset your password
+            Enter your email and we'll send you a reset link
           </p>
 
           {error && (
