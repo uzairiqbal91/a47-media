@@ -30,12 +30,11 @@ export function DashboardHeader({ user }: DashboardHeaderProps) {
   return (
     <header className="bg-white border-b border-neutral-200 sticky top-0 z-40">
       <div className="px-6 py-4 flex items-center justify-between">
-        {/* Page Title / Breadcrumb (can be customized per page) */}
-        <div>
-          <h1 className="text-lg font-semibold text-neutral-900">
-            Dashboard
-          </h1>
+        {/* Brand mark visible on wider screens */}
+        <div className="hidden lg:flex items-center gap-2">
+          <span className="text-sm text-neutral-500">A47 Media Workbench</span>
         </div>
+        <div className="lg:hidden" />
 
         {/* Notification Bell and User Menu */}
         <div className="flex items-center gap-4">

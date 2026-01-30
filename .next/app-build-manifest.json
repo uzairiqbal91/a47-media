@@ -21,35 +21,40 @@
       "static/chunks/main-app.js",
       "static/chunks/app/dashboard/layout.js"
     ],
-    "/dashboard/help/page": [
+    "/dashboard/lens/page": [
       "static/chunks/webpack.js",
       "static/chunks/main-app.js",
-      "static/chunks/app/dashboard/help/page.js"
+      "static/chunks/app/dashboard/lens/page.js"
     ],
     "/dashboard/settings/page": [
       "static/chunks/webpack.js",
       "static/chunks/main-app.js",
       "static/chunks/app/dashboard/settings/page.js"
     ],
-    "/dashboard/automations/page": [
+    "/dashboard/library/page": [
       "static/chunks/webpack.js",
       "static/chunks/main-app.js",
-      "static/chunks/app/dashboard/automations/page.js"
+      "static/chunks/app/dashboard/library/page.js"
     ],
-    "/dashboard/automations/create/page": [
+    "/dashboard/history/[id]/page": [
       "static/chunks/webpack.js",
       "static/chunks/main-app.js",
-      "static/chunks/app/dashboard/automations/create/page.js"
+      "static/chunks/app/dashboard/history/[id]/page.js"
     ],
-    "/dashboard/brand-kit/page": [
+    "/dashboard/history/page": [
       "static/chunks/webpack.js",
       "static/chunks/main-app.js",
-      "static/chunks/app/dashboard/brand-kit/page.js"
+      "static/chunks/app/dashboard/history/page.js"
     ],
-    "/_not-found/page": [
+    "/dashboard/create/page": [
       "static/chunks/webpack.js",
       "static/chunks/main-app.js",
-      "static/chunks/app/_not-found/page.js"
+      "static/chunks/app/dashboard/create/page.js"
+    ],
+    "/dashboard/articles/[id]/page": [
+      "static/chunks/webpack.js",
+      "static/chunks/main-app.js",
+      "static/chunks/app/dashboard/articles/[id]/page.js"
     ]
   }
 }

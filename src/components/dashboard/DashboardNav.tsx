@@ -7,29 +7,11 @@ import { cn } from '@/lib/utils/cn'
 
 const navItems = [
   {
-    label: 'Overview',
+    label: 'Home',
     href: '/dashboard',
     icon: (
       <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
-      </svg>
-    ),
-  },
-  {
-    label: 'Articles',
-    href: '/dashboard/articles',
-    icon: (
-      <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z" />
-      </svg>
-    ),
-  },
-  {
-    label: 'House Lens',
-    href: '/dashboard/lens',
-    icon: (
-      <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
       </svg>
     ),
   },
@@ -43,29 +25,20 @@ const navItems = [
     ),
   },
   {
-    label: 'History',
-    href: '/dashboard/history',
+    label: 'Library',
+    href: '/dashboard/library',
     icon: (
       <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
       </svg>
     ),
   },
   {
-    label: 'Brand Kit',
-    href: '/dashboard/brand-kit',
+    label: 'House Lens',
+    href: '/dashboard/lens',
     icon: (
       <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 21a4 4 0 01-4-4V5a2 2 0 012-2h4a2 2 0 012 2v12a4 4 0 01-4 4zm0 0h12a2 2 0 002-2v-4a2 2 0 00-2-2h-2.343M11 7.343l1.657-1.657a2 2 0 012.828 0l2.829 2.829a2 2 0 010 2.828l-8.486 8.485M7 17h.01" />
-      </svg>
-    ),
-  },
-  {
-    label: 'Automations',
-    href: '/dashboard/automations',
-    icon: (
-      <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
       </svg>
     ),
   },
@@ -76,15 +49,6 @@ const navItems = [
       <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-      </svg>
-    ),
-  },
-  {
-    label: 'Help',
-    href: '/dashboard/help',
-    icon: (
-      <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
       </svg>
     ),
   },
@@ -110,10 +74,10 @@ export function DashboardNav() {
               isCollapsed && "justify-center w-full"
             )}>
               <div className="w-8 h-8 rounded-lg bg-brand flex items-center justify-center flex-shrink-0">
-                <span className="text-white font-bold text-sm">PL</span>
+                <span className="text-white font-bold text-sm">A47</span>
               </div>
               {!isCollapsed && (
-                <span className="font-bold text-lg whitespace-nowrap">Publisher Lens</span>
+                <span className="font-bold text-lg whitespace-nowrap">Media Workbench</span>
               )}
             </Link>
 
@@ -173,6 +137,44 @@ export function DashboardNav() {
                 )
               })}
             </ul>
+
+            {/* Help & Support - Bottom */}
+            <div className={cn(
+              "mt-auto pt-4 border-t border-neutral-100",
+              isCollapsed && "border-t-0 pt-2"
+            )}>
+              <Link
+                href="/dashboard/help"
+                className={cn(
+                  'group flex gap-x-3 rounded-xl px-4 py-3 transition-all',
+                  pathname === '/dashboard/help'
+                    ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                    : 'text-neutral-500 hover:bg-amber-50/50 hover:text-amber-600',
+                  isCollapsed && 'justify-center px-2'
+                )}
+                title={isCollapsed ? 'Help & Support' : undefined}
+              >
+                <span className={cn(
+                  'transition-transform group-hover:scale-110',
+                  pathname === '/dashboard/help' ? 'text-amber-600' : 'text-amber-500'
+                )}>
+                  <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M18.364 5.636l-3.536 3.536m0 5.656l3.536 3.536M9.172 9.172L5.636 5.636m3.536 9.192l-3.536 3.536M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-5 0a4 4 0 11-8 0 4 4 0 018 0z" />
+                  </svg>
+                </span>
+                {!isCollapsed && (
+                  <div className="flex flex-col">
+                    <span className="text-sm font-medium">Help & Support</span>
+                    <span className={cn(
+                      "text-xs",
+                      pathname === '/dashboard/help' ? 'text-amber-600' : 'text-neutral-400'
+                    )}>
+                      Get assistance
+                    </span>
+                  </div>
+                )}
+              </Link>
+            </div>
           </nav>
 
         </div>
@@ -185,9 +187,9 @@ export function DashboardNav() {
           <div className="flex items-center justify-between">
             <Link href="/dashboard" className="flex items-center gap-2">
               <div className="w-8 h-8 rounded-lg bg-brand flex items-center justify-center">
-                <span className="text-white font-bold text-sm">PL</span>
+                <span className="text-white font-bold text-sm">A47</span>
               </div>
-              <span className="font-bold">Publisher Lens</span>
+              <span className="font-bold">Media Workbench</span>
             </Link>
 
             {/* Hamburger Button */}
@@ -235,7 +237,7 @@ export function DashboardNav() {
                 </div>
 
                 {/* Navigation */}
-                <nav className="flex-1">
+                <nav className="flex-1 flex flex-col">
                   <ul className="space-y-2">
                     {navItems.map((item) => {
                       const isActive = pathname === item.href
@@ -263,6 +265,38 @@ export function DashboardNav() {
                       )
                     })}
                   </ul>
+
+                  {/* Help & Support - Mobile */}
+                  <div className="mt-auto pt-4 border-t border-neutral-100">
+                    <Link
+                      href="/dashboard/help"
+                      onClick={() => setIsMobileMenuOpen(false)}
+                      className={cn(
+                        'group flex gap-x-3 rounded-xl px-4 py-3 transition-all',
+                        pathname === '/dashboard/help'
+                          ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                          : 'text-neutral-500 hover:bg-amber-50/50 hover:text-amber-600'
+                      )}
+                    >
+                      <span className={cn(
+                        'transition-transform group-hover:scale-110',
+                        pathname === '/dashboard/help' ? 'text-amber-600' : 'text-amber-500'
+                      )}>
+                        <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M18.364 5.636l-3.536 3.536m0 5.656l3.536 3.536M9.172 9.172L5.636 5.636m3.536 9.192l-3.536 3.536M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-5 0a4 4 0 11-8 0 4 4 0 018 0z" />
+                        </svg>
+                      </span>
+                      <div className="flex flex-col">
+                        <span className="text-sm font-medium">Help & Support</span>
+                        <span className={cn(
+                          "text-xs",
+                          pathname === '/dashboard/help' ? 'text-amber-600' : 'text-neutral-400'
+                        )}>
+                          Get assistance
+                        </span>
+                      </div>
+                    </Link>
+                  </div>
                 </nav>
 
               </div>

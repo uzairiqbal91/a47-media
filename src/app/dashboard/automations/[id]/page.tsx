@@ -45,7 +45,7 @@ export default function EditAutomationPage({ params }: { params: Promise<{ id: s
           .from('news')
           .select('category')
 
-        const uniqueCategories = [...new Set(news?.map(n => n.category).filter(Boolean) as string[])]
+        const uniqueCategories = Array.from(new Set(news?.map(n => n.category).filter(Boolean) as string[]))
         setCategories(uniqueCategories.sort())
       } catch (err: any) {
         setError(err.message)
