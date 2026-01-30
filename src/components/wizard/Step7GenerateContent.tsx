@@ -334,6 +334,85 @@ export function Step7GenerateContent({
             </div>
           </div>
 
+          {/* Generated Images Gallery */}
+          {wizardData.generatedImages && wizardData.generatedImages.length > 0 && (
+            <div className="mb-6">
+              <div className="flex items-center justify-between mb-4">
+                <h4 className="text-lg font-bold text-neutral-900">
+                  Generated Images ({wizardData.generatedImages.length})
+                </h4>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    wizardData.generatedImages?.forEach((url, index) => {
+                      const link = document.createElement('a')
+                      link.href = url
+                      link.download = `slide-${index + 1}.png`
+                      link.click()
+                    })
+                  }}
+                >
+                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                  </svg>
+                  Download All
+                </Button>
+              </div>
+              <div className={`grid gap-4 ${
+                wizardData.generatedImages.length === 1
+                  ? 'grid-cols-1 max-w-md mx-auto'
+                  : wizardData.generatedImages.length === 2
+                    ? 'grid-cols-2'
+                    : 'grid-cols-2 lg:grid-cols-3'
+              }`}>
+                {wizardData.generatedImages.map((imageUrl, index) => (
+                  <div
+                    key={index}
+                    className="relative group rounded-xl overflow-hidden border border-neutral-200 bg-white shadow-sm"
+                  >
+                    <img
+                      src={imageUrl}
+                      alt={`Generated slide ${index + 1}`}
+                      className="w-full h-auto"
+                    />
+                    <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={() => {
+                          const link = document.createElement('a')
+                          link.href = imageUrl
+                          link.download = `slide-${index + 1}.png`
+                          link.click()
+                        }}
+                      >
+                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                        </svg>
+                        Download
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => window.open(imageUrl, '_blank')}
+                        className="bg-white/90"
+                      >
+                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+                        </svg>
+                        Full Size
+                      </Button>
+                    </div>
+                    <div className="absolute bottom-2 left-2 bg-black/70 text-white text-xs px-2 py-1 rounded">
+                      Slide {index + 1}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Version Controls */}
           {allVersions.length > 1 && (
             <div className="mb-6 p-4 bg-neutral-50 rounded-xl border border-neutral-200">
