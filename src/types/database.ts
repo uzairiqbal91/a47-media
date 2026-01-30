@@ -281,3 +281,66 @@ export interface Storyboard {
   pacing_notes: string[]
   quality_checks: StoryboardQualityChecks
 }
+
+// ============================================
+// AUTOMATION TYPE DEFINITIONS
+// ============================================
+
+export type AutomationStatus = 'active' | 'paused'
+export type ScheduleType = 'hourly' | 'daily'
+export type TrendingVelocityFilter = 'low' | 'medium' | 'high'
+export type RecencyHours = 6 | 12 | 24 | 48
+
+export interface SelectionCriteria {
+  categories?: string[]
+  keywords?: string[]
+  min_trending_velocity?: TrendingVelocityFilter
+  recency_hours?: RecencyHours
+  source_preferences?: string[]
+}
+
+export interface Automation {
+  id: string
+  publisher_id: string
+  name: string
+  status: AutomationStatus
+  schedule_type: ScheduleType
+  schedule_time?: string // HH:MM:SS format for daily schedules
+  timezone: string
+  selection_criteria: SelectionCriteria
+  format_spec_id: string
+  created_at: string
+  updated_at: string
+  last_run_at?: string
+  next_run_at?: string
+  run_count: number
+}
+
+export interface AutomationWithRelations extends Automation {
+  format_specs?: FormatSpec
+}
+
+// ============================================
+// NOTIFICATION TYPE DEFINITIONS
+// ============================================
+
+export type NotificationType = 'automation_complete' | 'automation_failed' | 'system'
+
+export interface NotificationPreview {
+  article_title?: string
+  format?: string
+  content_preview?: string
+}
+
+export interface Notification {
+  id: string
+  publisher_id: string
+  type: NotificationType
+  title: string
+  message: string
+  related_run_id?: string
+  related_automation_id?: string
+  preview_data: NotificationPreview
+  is_read: boolean
+  created_at: string
+}
