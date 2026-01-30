@@ -11,7 +11,7 @@ const N8N_GRAPHIC_WEBHOOK_URL = 'https://n8n.srv1078519.hstgr.cloud/webhook/2b6d
 export async function POST(request: NextRequest) {
   try {
     const payload = await request.json()
-    console.log('[n8n API] Triggering graphic generation for run:', payload.runId)
+    console.log('[n8n API] Triggering graphic generation for run:', payload.runId, 'newsId:', payload.newsId)
 
     // Call n8n webhook from server (no CORS issues)
     const response = await fetch(N8N_GRAPHIC_WEBHOOK_URL, {

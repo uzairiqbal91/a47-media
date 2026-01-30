@@ -207,15 +207,55 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
   - Ready for PR to upstream when approved
   - 8 files modified: webhook utility, API route, UI components, package files, documentation
 
+#### Jan 30 (Session 5) - Webhook Enhancement & Supabase Migration ✅
+- **Webhook Payload Enhancement** 📤:
+  - Added `newsId` (UUID string) to `GraphicWebhookPayload` interface
+  - Passes `wizardData.article?.news_id` from Step6 to n8n webhook
+  - n8n can now access news article UUID via `{{ $json.newsId }}`
+  - Enables n8n to link generated images to source news articles
+  - API route logs both `runId` and `newsId` for debugging
+
+- **Supabase Project Migration** 🗄️:
+  - Switched to new Supabase project: `cfsktcwxalknmohpuocg.supabase.co`
+  - Updated `.env.local` with new credentials
+  - n8n now stores images in new Supabase storage bucket
+  - Image storage path includes runId: `A47/Graphic/{runId}-{filename}.png`
+
+- **Webhook Payload Structure** (Updated):
+  ```json
+  {
+    "runId": "uuid",
+    "newsId": "uuid",  // NEW - News article UUID
+    "newsTitle": "Article headline",
+    "formatSpecName": "Carousel",
+    "storyboard": { ... },
+    "narrativeStrategy": [...],
+    "triggeredAt": "ISO timestamp"
+  }
+  ```
+
 ---
 
 ## 🎯 Current Status (Week of Jan 30, 2025)
 
 ### ✅ **COMPLETED - All Core Features Implemented**
 
+**Jan 30 Session 5 Completions**:
+
+1. **Webhook Payload Enhancement** ✅ - COMPLETE
+   - Added `newsId` to webhook payload for n8n to link images to news articles
+   - Passes `wizardData.article?.news_id` (UUID string) from Step6
+   - API route logs both `runId` and `newsId` for debugging
+   - Verified in server logs: `newsId: a30c41e8-8fb8-46ad-a93e-dacfe60a4553`
+
+2. **Supabase Project Migration** ✅ - COMPLETE
+   - Migrated to new Supabase project: `cfsktcwxalknmohpuocg.supabase.co`
+   - Updated `.env.local` with new credentials
+   - n8n stores images at: `A47/Graphic/{runId}-{filename}.png`
+
 **Jan 30 Session 4 Completions**:
 
-1. **n8n Webhook Integration** ✅ - COMPLETE
+3. **n8n Webhook Integration** ✅ - COMPLETE
    - Automatic image generation for graphic formats (carousel, infographic, etc.)
    - Server-side API proxy (CORS bypass)
    - Multi-format support (ZIP, PNG, JPEG, JSON URLs)
