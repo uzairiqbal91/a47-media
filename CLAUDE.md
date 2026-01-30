@@ -165,37 +165,90 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
   - Added check for existing content to bypass approval requirement
   - `isRegeneration = (existingContentCount || 0) > 0` logic
 
+#### Jan 30 (Session 4) - n8n Webhook Integration for Automatic Image Generation ✅
+- **n8n Webhook Integration** 🖼️:
+  - Created `/src/lib/webhooks/n8n.ts` - Client-side webhook utility
+  - Created `/src/app/api/webhook/n8n-images/route.ts` - Server-side API route (bypasses CORS)
+  - Modified Step6ReviewStoryboard.tsx to trigger webhook on "Approve & Generate Content"
+  - Modified Step7GenerateContent.tsx with image gallery component
+  - Added jszip dependency (^3.10.1) for ZIP file extraction
+  - Created N8N_INTEGRATION.md comprehensive documentation
+
+- **Multi-Format Response Handling** 📦:
+  - Magic byte detection for format identification (ZIP: `0x50 0x4B`, PNG: `0x89 PNG`, JPEG: `0xFF 0xD8 0xFF`)
+  - Supports ZIP archives (extracts images using JSZip)
+  - Supports direct PNG/JPEG responses (converts to base64)
+  - Supports JSON with URLs (aggregated and non-aggregated formats)
+  - Handles Supabase storage URLs directly (no fetch/conversion needed)
+
+- **Image Gallery UI** 🎨:
+  - Responsive grid layout (1-3 columns based on image count)
+  - Hover overlay with "Download" and "Full Size" buttons
+  - "Download All" functionality for batch downloads
+  - Slide numbering for easy identification
+  - Integrated into Step 7 content generation page
+
+- **Architecture** 🏗️:
+  - Server-side proxy pattern (Next.js API route → n8n webhook)
+  - Eliminates CORS restrictions for browser calls
+  - Consistent API interface for frontend
+  - Webhook URL: `https://n8n.srv1078519.hstgr.cloud/webhook/2b6d3769-24a0-4f05-8e31-f579b637f424`
+  - Response time: 2-3 minutes (blocking call, user waits on Step 6)
+
+- **Testing & Verification** ✅:
+  - Tested with real n8n workflow returning 5 images
+  - Confirmed URL format parsing (aggregated: `[{ "URL": ["url1", "url2", ...] }]`)
+  - Verified end-to-end flow: Step 1-6 → n8n → 5 images displayed in Step 7
+  - Empty response for test payloads (expected - n8n requires full real payloads)
+
+- **Git Workflow** 📝:
+  - Committed all changes with co-author tag
+  - Pushed to fork: `origin/feature/ken-image-automation` branch
+  - Ready for PR to upstream when approved
+  - 8 files modified: webhook utility, API route, UI components, package files, documentation
+
 ---
 
 ## 🎯 Current Status (Week of Jan 30, 2025)
 
 ### ✅ **COMPLETED - All Core Features Implemented**
 
+**Jan 30 Session 4 Completions**:
+
+1. **n8n Webhook Integration** ✅ - COMPLETE
+   - Automatic image generation for graphic formats (carousel, infographic, etc.)
+   - Server-side API proxy (CORS bypass)
+   - Multi-format support (ZIP, PNG, JPEG, JSON URLs)
+   - Image gallery UI with download functionality
+   - Supabase storage integration
+   - Full documentation in N8N_INTEGRATION.md
+   - Pushed to fork (ready for PR)
+
 **Jan 30 Session 3 Completions**:
 
-1. **Dashboard Redesign** ✅ - COMPLETE
+2. **Dashboard Redesign** ✅ - COMPLETE
    - Single-column layout with stats, active lens, trending news
    - Search and filter functionality for articles
    - Quick create workflow (select article → create run)
    - Fixed 400 error on lens query
 
-2. **Regeneration System** ✅ - COMPLETE (was parked, now fixed)
+3. **Regeneration System** ✅ - COMPLETE (was parked, now fixed)
    - Added missing RLS UPDATE and DELETE policies on `artifacts` table
    - Fail-fast error handling prevents confusing downstream errors
    - Angles, styles, and storyboards all regenerate correctly
 
-3. **Storyboard Versioning** ✅ - COMPLETE
+4. **Storyboard Versioning** ✅ - COMPLETE
    - Full versioning support (up to 5 versions)
    - Version navigation UI (Previous/Next)
    - Edit save functionality fixed
 
-4. **Content Regeneration** ✅ - COMPLETE
+5. **Content Regeneration** ✅ - COMPLETE
    - Fixed approval check to allow regeneration when content exists
    - Regeneration bypasses "Storyboard must be approved" error
 
 **Jan 30 Session 2 Completions**:
 
-5. **Content Generation & Refinement** ✅ - COMPLETE
+6. **Content Generation & Refinement** ✅ - COMPLETE
    - Refinement API endpoint built (`/api/runs/[id]/content/refine`)
    - 6 refinement presets implemented (Shorter, Longer, More Casual, More Formal, Add Data, More Story)
    - Version comparison UI with side-by-side previews
@@ -203,14 +256,14 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
    - "Make Current" version functionality
    - Copy-to-clipboard working
 
-6. **Settings/Profile Page** ✅ - COMPLETE
+7. **Settings/Profile Page** ✅ - COMPLETE
    - Created `/src/app/dashboard/settings/page.tsx`
    - Profile tab (name, bio editing)
    - Account tab (password change, sign out)
    - Preferences tab (placeholder for future enhancements)
    - Settings link added to navigation
 
-7. **Help Section** ✅ - COMPLETE
+8. **Help Section** ✅ - COMPLETE
    - Created `/src/app/dashboard/help/page.tsx`
    - Getting started guide (5 steps)
    - FAQ section (10 questions)
@@ -219,7 +272,12 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
 
 ### 🅿️ **Parked for Future Sessions**
 
-None currently - all major bugs have been resolved!
+1. **n8n Webhook Future Improvements** (Optional Enhancements)
+   - Non-blocking webhook (fire-and-forget with polling)
+   - Environment variable for webhook URL
+   - User-friendly error UI
+   - Retry logic for transient failures
+   - Progress indicator during generation
 
 ---
 
@@ -267,20 +325,52 @@ None currently - all major bugs have been resolved!
    - Added explicit diversity rules to GENERATE_STYLES prompt
    - AI now explores full catalog of 9 styles
 
-### Medium Priority (Deferred)
-9. **Mobile Scroll Performance**
-   - Large content may lag on mobile devices
-   - Solution: Implement virtual scrolling or pagination
+### Medium Priority (Testing Needed)
+9. **n8n Integration Manual Testing** (Session 4 - Partially Tested)
+   - ✅ API route compiles without errors
+   - ✅ n8n webhook receives payload from real UI flow
+   - ✅ n8n returns 5 image URLs (aggregated format)
+   - ✅ API route parses URLs correctly
+   - ✅ Frontend receives `imageUrls` array
+   - ✅ Images display in Step 7 gallery
+   - ⏳ Download individual images (needs testing)
+   - ⏳ Download all images (needs testing)
+   - ⏳ Test with different n8n response formats (PNG, ZIP)
 
-10. **API Timeout Handling**
+10. **Mobile Scroll Performance**
+    - Large content may lag on mobile devices
+    - Solution: Implement virtual scrolling or pagination
+
+11. **API Timeout Handling**
     - Long AI generation may timeout without clear feedback
+    - n8n webhook takes 2-3 minutes (blocking call)
     - Solution: Implement progress indicators and retry logic
 
 ### Low Priority (Cosmetic)
-11. **Multiple GoTrueClient Warning**
+12. **Multiple GoTrueClient Warning**
     - Console warning about multiple Supabase client instances
     - Non-blocking, cosmetic issue
     - Solution: Implement singleton pattern
+
+---
+
+## 🔀 Git Status & Collaboration
+
+### Current Branch Structure
+- **Upstream**: `andreteow/a47-newsroom-platform-andre` (original repository)
+  - `main` branch - Production code
+- **Fork**: `kenooimh/a47-newsroom-platform-andre` (personal fork)
+  - `main` branch - Synced with upstream
+  - `feature/ken-image-automation` branch - n8n webhook integration (Session 4)
+
+### Pending Pull Requests
+- **n8n Webhook Integration** (feature/ken-image-automation)
+  - Status: Committed and pushed to fork ✅
+  - Ready for PR: Yes (needs approval to create PR to upstream)
+  - Commit: d4585f4 "Add n8n webhook integration for automatic image generation"
+  - Files changed: 8 (webhook utility, API route, UI components, package files, docs)
+  - Branch: `origin/feature/ken-image-automation`
+  - Next step: Create PR to `andreteow/a47-newsroom-platform-andre:main`
 
 ---
 
@@ -314,7 +404,8 @@ None currently - all major bugs have been resolved!
 - `/src/app/api/runs/[id]/styles/route.ts` - Style generation API
 - `/src/app/api/runs/[id]/storyboard/route.ts` - Storyboard generation API (format detection logic)
 - `/src/app/api/runs/[id]/content/route.ts` - Final content generation API
-- **`/src/app/api/runs/[id]/content/refine/route.ts`** - Content refinement API (NEW)
+- **`/src/app/api/runs/[id]/content/refine/route.ts`** - Content refinement API
+- **`/src/app/api/webhook/n8n-images/route.ts`** - n8n webhook proxy API (NEW - Session 4)
 
 ### Dashboard Pages
 - `/src/app/dashboard/page.tsx` - Dashboard overview
@@ -336,7 +427,13 @@ None currently - all major bugs have been resolved!
 ### Utilities
 - `/src/lib/lens/lens-parser.ts` - Markdown ↔ JSON conversion
 - `/src/lib/lens/lens-validation.ts` - Lens validation (isLensUsable, isLensEmpty)
+- **`/src/lib/webhooks/n8n.ts`** - n8n webhook integration (NEW - Session 4)
 - `/src/types/database.ts` - TypeScript types (VideoBeat, AudioSegment, TextSection, GraphicSlide)
+
+### Documentation
+- **`N8N_INTEGRATION.md`** - Comprehensive n8n webhook integration documentation (NEW - Session 4)
+- `summary.md` - Project overview and tech stack
+- `CLAUDE.md` - Current state and development priorities (this file)
 
 ---
 
@@ -349,6 +446,7 @@ None currently - all major bugs have been resolved!
 - Iterative draft → test → definitive workflow
 - Dashboard redesign with trending news and quick create (Jan 30)
 - Version navigation improvements (Jan 30)
+- n8n webhook integration for automatic image generation (Jan 30)
 
 ### What Was Requested & Fixed ✅
 - **Page too long**: Fixed by hiding key facts, pacing, quality checks (~40% reduction)
@@ -357,25 +455,35 @@ None currently - all major bugs have been resolved!
 - **Regeneration bugs**: Fixed with RLS policy additions (Jan 30)
 - **Settings button disabled**: Fixed navigation (Jan 30)
 - **Storyboard versioning**: Added full support with UI (Jan 30)
+- **Automatic image generation**: Integrated n8n webhook for graphic formats (Jan 30)
 
 ### What's Next 🎯
-- End-to-end testing of complete workflow
+- End-to-end testing of complete workflow including n8n image generation
 - User experience polish (loading indicators, error messages)
 - Export functionality (PDF, DOCX)
+- PR to upstream repository for n8n integration feature
 
 ---
 
 ## 🎯 Recommended Next Steps
 
 ### 🔴 High Priority (Recommended for Next Session)
-1. **End-to-End Testing**
+1. **n8n Integration Testing & PR**
+   - Test end-to-end graphic format workflow with n8n image generation
+   - Test download individual and download all functionality
+   - Verify different n8n response formats (PNG, ZIP, JSON URLs)
+   - Create Pull Request to upstream repository (andreteow/a47-newsroom-platform-andre)
+   - Document PR with integration details and testing results
+
+2. **End-to-End Testing**
    - Test complete workflow from dashboard → lens → article → angles → styles → storyboard → content
    - Verify all regeneration flows work correctly (angles, styles, storyboard, content)
    - Test version navigation across all artifact types
    - Confirm inline editing saves correctly for all 4 formats
 
-2. **User Experience Polish**
+3. **User Experience Polish**
    - Add loading progress indicators during AI generation (shows estimated time)
+   - Add progress indicator for n8n image generation (2-3 min wait time)
    - Improve error messages with actionable guidance
    - Add confirmation dialogs for destructive actions (delete versions, regenerate)
 
@@ -422,12 +530,43 @@ None currently - all major bugs have been resolved!
 - Fallback to simpler prompts on failure
 - Cache successful generations
 
+### External Integration Pattern (n8n Webhooks)
+- Server-side proxy API routes for CORS bypass
+- Magic byte detection for file format identification
+- Multi-format response handling (ZIP, PNG, JPEG, JSON)
+- Error handling with fallback mechanisms
+- Direct URL usage for external storage (Supabase)
+
 ### Database Patterns
 - JSON-first storage for lens data
 - Versioning with is_active, is_definitive, version_number flags
 - UPDATE deactivation + INSERT new version pattern for regeneration
 - Row Level Security on all tables (including UPDATE and DELETE on artifacts)
 - Partial unique index `idx_artifacts_active_version` enforces one active version per (run_id, artifact_type)
+
+### Dependencies
+**Core Framework:**
+- next@14.2.35
+- react@18.3.1
+- typescript@5.3.3
+
+**UI & Styling:**
+- tailwindcss@3.4.1
+- @headlessui/react@1.7.18
+
+**State & Data:**
+- zustand@4.5.0
+- @tanstack/react-query@5.17.19
+
+**Backend & Storage:**
+- @supabase/supabase-js@2.39.3
+- @supabase/ssr@0.1.0
+
+**AI Integration:**
+- openai@4.24.1 (OpenRouter compatible)
+
+**Image Processing:**
+- jszip@3.10.1 (for n8n ZIP extraction)
 
 ---
 
