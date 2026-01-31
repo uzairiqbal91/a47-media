@@ -192,7 +192,7 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
   - Server-side proxy pattern (Next.js API route → n8n webhook)
   - Eliminates CORS restrictions for browser calls
   - Consistent API interface for frontend
-  - Webhook URL: `https://n8n.srv1078519.hstgr.cloud/webhook/2b6d3769-24a0-4f05-8e31-f579b637f424`
+  - Webhook URL: `https://n8n.srv1078519.hstgr.cloud/webhook/deb5bb8a-66b8-4cf0-98f9-7e0527bf0d27`
   - Response time: 2-3 minutes (blocking call, user waits on Step 6)
 
 - **Testing & Verification** ✅:
@@ -233,6 +233,12 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
     "triggeredAt": "ISO timestamp"
   }
   ```
+
+#### Jan 31 (Session 6) - Webhook URL Update ✅
+- **n8n Webhook URL Change** 🔗:
+  - Updated production webhook URL from `2b6d3769-24a0-4f05-8e31-f579b637f424` to `deb5bb8a-66b8-4cf0-98f9-7e0527bf0d27`
+  - New URL: `https://n8n.srv1078519.hstgr.cloud/webhook/deb5bb8a-66b8-4cf0-98f9-7e0527bf0d27`
+  - Configured for production use (not test webhook)
 
 ---
 

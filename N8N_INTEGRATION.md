@@ -121,13 +121,14 @@ Added image gallery component that:
 
 **Webhook URL:**
 ```
-https://n8n.srv1078519.hstgr.cloud/webhook/2b6d3769-24a0-4f05-8e31-f579b637f424
+https://n8n.srv1078519.hstgr.cloud/webhook/deb5bb8a-66b8-4cf0-98f9-7e0527bf0d27
 ```
 
 **Expected Payload:**
 ```json
 {
   "runId": "uuid",
+  "newsId": "uuid",
   "newsTitle": "Article headline",
   "formatSpecName": "Carousel",
   "storyboard": {
