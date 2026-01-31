@@ -1,6 +1,6 @@
-# Publisher Lens - Current State & Priorities
+# A47 Media Workbench - Current State & Priorities
 
-*Last Updated: January 30, 2025*
+*Last Updated: January 31, 2025 (Session 6)*
 *Single source of truth for active development context*
 
 **Quick Reference**:
@@ -12,7 +12,7 @@
 
 ## 📋 Executive Summary
 
-Publisher Lens is an AI-powered content automation platform that transforms verified news articles into publish-ready multi-format content while maintaining authentic brand voice through the "House Lens" system.
+A47 Media Workbench (formerly "Publisher Lens") is an AI-powered content automation platform that transforms verified news articles into publish-ready multi-format content while maintaining authentic brand voice through the "House Lens" system.
 
 **Current Status**: ✅ **PRODUCTION-READY** - Full end-to-end platform functional with 7 active publishers, 42 completed runs, 58 AI-generated artifacts.
 
@@ -39,7 +39,7 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
 
 ---
 
-## 🚀 Current Phase: v0.4 (Jan 27-30, 2025)
+## 🚀 Current Phase: v0.5 (Jan 27-31, 2025)
 
 ### ✅ Recent Completions
 
@@ -207,7 +207,128 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
   - Ready for PR to upstream when approved
   - 8 files modified: webhook utility, API route, UI components, package files, documentation
 
-#### Jan 30 (Session 5) - Webhook Enhancement & Supabase Migration ✅
+#### Jan 30 (Session 5) - Brand Kit & Automations UI/Schema Complete ✅
+- **Navigation Overhaul** 🧭:
+  - Restored Help link to sidebar (was missing)
+  - Added Brand Kit, Automations, Settings links to sidebar
+  - **New sidebar order**: Overview, Articles, House Lens, Create, History, Brand Kit, Automations, Settings, Help
+  - Total 9 navigation items visible in sidebar
+
+- **Brand Kit (Template Section)** 🎨:
+  - Created `/src/app/dashboard/brand-kit/page.tsx` - Brand Kit page
+  - Created `/src/components/brand-kit/BrandKitForm.tsx` - 4-tab form component
+  - Created `/src/types/brand-kit.ts` - TypeScript types
+  - Created `/src/app/api/brand-kit/route.ts` - GET/POST brand kit data
+  - Created `/src/app/api/brand-kit/avatar/route.ts` - Upload/delete avatar images
+  - **4 Tabs**: Colors, Templates, Guidelines, Avatar
+  - **Colors Tab**: 5 color pickers (Primary, Secondary, Accent, Background, Text) with hex input
+  - **Templates Tab**: Add/edit/delete Figma links with categories (carousel, story, post, infographic, other)
+  - **Guidelines Tab**: Optional textarea for brand voice/visual guidelines (max 5000 chars)
+  - **Avatar Tab**: AI avatar upload for video hosts (10MB max, stored in Supabase Storage)
+  - **NOTE**: UI + database schema only - no integration with content generation yet
+
+- **Automations Section** ⚙️:
+  - Created `/src/app/dashboard/automations/page.tsx` - List page with stats
+  - Created `/src/app/dashboard/automations/create/page.tsx` - Create automation form
+  - Created `/src/app/dashboard/automations/[id]/page.tsx` - Edit automation form
+  - Created `/src/components/automations/AutomationCard.tsx` - Card component with toggle
+  - Created `/src/components/automations/AutomationForm.tsx` - Create/edit form
+  - Created API routes: `/api/automations`, `/api/automations/[id]`, `/api/automations/[id]/toggle`
+  - **Features**: Name, schedule (hourly/daily), selection criteria, format selection
+  - **Selection Criteria**: Categories, keywords, trending velocity filter, recency (6/12/24/48h)
+  - **Limits**: Max 4 concurrent automations per user
+  - **NOTE**: UI + database schema only - no automation execution logic yet
+
+- **Notification Bell** 🔔:
+  - Created `/src/components/notifications/NotificationBell.tsx` - Bell icon with dropdown
+  - Created API routes: `/api/notifications`, `/api/notifications/[id]/read`, `/api/notifications/mark-all-read`
+  - Bell icon with red badge showing unread count
+  - Dropdown shows recent notifications with preview
+  - Mark as read / mark all read functionality
+  - Integrated into DashboardHeader.tsx
+  - **NOTE**: Will populate when automation logic runs in future sessions
+
+- **Database Migrations** 🗄️:
+  - Created `brand_kits` table (colors JSONB, templates JSONB, guidelines, avatar_url)
+  - Created `automations` table (name, status, schedule_type, schedule_time, selection_criteria JSONB, format_spec_id)
+  - Created `notifications` table (type, title, message, preview_data JSONB, is_read)
+  - Created `avatars` storage bucket (10MB limit, public access)
+  - Added RLS policies for all new tables
+
+#### Jan 31 (Session 6) - Dashboard Redesign & Full Rebrand ✅
+- **Full Rebrand to "A47 Media Workbench"** 🎨:
+  - Renamed from "Publisher Lens"/"PL" to "A47 Media Workbench"/"A47"
+  - Updated logo from "PL" to "A47" across all pages
+  - Updated tagline from "Publisher Lens" to "Media Workbench"
+  - Design philosophy: "Trust through Simplicity" (Jony Ive inspired)
+  - Maintained teal (#007367) brand color
+
+- **Dashboard Complete Redesign** 🏠:
+  - Two-column responsive layout (65/35 split on desktop)
+  - **Left column (65%)**: Trending Sources - article list with search/filter
+  - **Right column (35%)**: Content Pipeline - in-progress and completed runs
+  - Stats strip at top: Monthly count, Total count, Lens alignment
+  - "Create from this" quick action on articles
+  - Fixed 400 error: Removed non-existent `current_step` column from runs query
+  - Uses `status` field instead for run state display
+
+- **Navigation Simplification** 🧭:
+  - Reduced from 10 items to 5 items (50% reduction)
+  - **New nav items**: Home, Create, Library, House Lens, Settings
+  - Brand Kit and Automations accessible via Settings > Preferences
+  - **Help & Support** moved to bottom of sidebar with distinctive amber styling
+  - Help link uses amber-50/amber-700 colors to stand out as support feature
+
+- **New Components Created** 🧩:
+  - `/src/components/dashboard/StatsStrip.tsx` - Horizontal metrics display
+  - `/src/components/dashboard/TrendingSources.tsx` - Article list with virality badges
+  - `/src/components/dashboard/ContentPipeline.tsx` - In-progress runs with status labels
+
+- **New Library Page** 📚:
+  - Created `/src/app/dashboard/library/page.tsx`
+  - Combines Articles and History into unified view
+  - Tab switcher: "Sources" | "Generated"
+  - Sources tab = former Articles page functionality
+  - Generated tab = former History page functionality
+  - Unified search across both tabs
+
+- **Landing Page Redesign** 🌐:
+  - Complete rewrite of `/src/app/page.tsx`
+  - New hero: "Transform news into your content"
+  - 4-step workflow visualization (Select → Discover → Review → Publish)
+  - Features section: House Lens, Multi-Format Output, Version Control
+  - Simplicity statement: "The right amount of complexity is the minimum needed"
+  - Glass-card styling consistent with dashboard
+  - CTA buttons updated to "A47 Media Workbench" branding
+
+- **Auth Pages Redesign** 🔐:
+  - Updated all 4 auth pages to match new branding
+  - `/src/app/auth/login/page.tsx` - A47 logo, "Media Workbench" tagline
+  - `/src/app/auth/sign-up/page.tsx` - "Create your account" with new branding
+  - `/src/app/auth/forgot-password/page.tsx` - Consistent glass-card styling
+  - `/src/app/auth/reset-password/page.tsx` - Updated logo and typography
+  - All pages use: `glass-card rounded-2xl`, `text-2xl font-light` headings
+  - Sentence case headings (not ALL CAPS)
+
+- **Settings Page Updates** ⚙️:
+  - Added links to Brand Kit and Automations in Preferences tab
+  - Brand Kit card with purple icon theme
+  - Automations card with blue icon theme
+  - Maintains navigation access even with simplified sidebar
+
+- **Micro-Interactions Added** ✨:
+  - Added `.card-lift` class for hover animations (translateY + shadow)
+  - Added `.status-dot-pulse` animation for in-progress states
+  - Standardized `.glass-card` utility (rgba(255,255,255,0.6), blur 16px)
+  - 300ms ease-out transitions throughout
+
+- **Bug Fixes** 🐛:
+  - Fixed TypeScript Set iteration error in automations pages
+  - Changed `[...new Set(arr)]` to `Array.from(new Set(arr))`
+  - Fixed dashboard 400 error: removed `current_step` from runs query
+  - ContentPipeline now uses `status` field with `getStatusLabel()` function
+
+#### Jan 30 (Session 7 - Ken) - Webhook Enhancement & Supabase Migration ✅
 - **Webhook Payload Enhancement** 📤:
   - Added `newsId` (UUID string) to `GraphicWebhookPayload` interface
   - Passes `wizardData.article?.news_id` from Step6 to n8n webhook
@@ -234,7 +355,7 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
   }
   ```
 
-#### Jan 31 (Session 6) - Webhook URL Update ✅
+#### Jan 31 (Session 8 - Ken) - Webhook URL Update ✅
 - **n8n Webhook URL Change** 🔗:
   - Updated production webhook URL from `2b6d3769-24a0-4f05-8e31-f579b637f424` to `deb5bb8a-66b8-4cf0-98f9-7e0527bf0d27`
   - New URL: `https://n8n.srv1078519.hstgr.cloud/webhook/deb5bb8a-66b8-4cf0-98f9-7e0527bf0d27`
@@ -242,33 +363,98 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
 
 ---
 
-## 🎯 Current Status (Week of Jan 30, 2025)
+## 🎯 Current Status (Week of Jan 31, 2025)
 
 ### ✅ **COMPLETED - All Core Features Implemented**
 
-**Jan 30 Session 5 Completions**:
+**Jan 31 Session 8 Completions (Ken - Webhook)**:
+
+1. **Webhook URL Update** ✅ - COMPLETE
+   - Updated production webhook URL to `deb5bb8a-66b8-4cf0-98f9-7e0527bf0d27`
+   - Configured for production use
+
+**Jan 30 Session 7 Completions (Ken - Webhook)**:
 
 1. **Webhook Payload Enhancement** ✅ - COMPLETE
    - Added `newsId` to webhook payload for n8n to link images to news articles
    - Passes `wizardData.article?.news_id` (UUID string) from Step6
    - API route logs both `runId` and `newsId` for debugging
-   - Verified in server logs: `newsId: a30c41e8-8fb8-46ad-a93e-dacfe60a4553`
 
 2. **Supabase Project Migration** ✅ - COMPLETE
    - Migrated to new Supabase project: `cfsktcwxalknmohpuocg.supabase.co`
-   - Updated `.env.local` with new credentials
    - n8n stores images at: `A47/Graphic/{runId}-{filename}.png`
+
+**Jan 31 Session 6 Completions**:
+
+1. **Full Rebrand to A47 Media Workbench** ✅ - COMPLETE
+   - All branding updated from "Publisher Lens" to "A47 Media Workbench"
+   - Logo changed from "PL" to "A47"
+   - Landing page, dashboard, auth pages all updated
+   - Design philosophy: "Trust through Simplicity"
+
+2. **Dashboard Redesign** ✅ - COMPLETE
+   - Two-column layout (Trending Sources 65% + Content Pipeline 35%)
+   - New components: StatsStrip, TrendingSources, ContentPipeline
+   - Fixed 400 error (removed `current_step` column reference)
+   - Quick create workflow from article selection
+
+3. **Navigation Simplification** ✅ - COMPLETE
+   - Reduced from 10 items to 5 items
+   - New structure: Home, Create, Library, House Lens, Settings
+   - Help & Support with amber styling at bottom
+   - Brand Kit/Automations accessible via Settings > Preferences
+
+4. **Library Page** ✅ - NEW PAGE CREATED
+   - Combines Articles (Sources) and History (Generated) with tabs
+   - Unified search across both content types
+   - `/src/app/dashboard/library/page.tsx`
+
+5. **Landing Page Redesign** ✅ - COMPLETE
+   - Full visual refresh with A47 branding
+   - 4-step workflow, features section
+   - Glass-card styling, updated CTAs
+
+6. **Auth Pages Redesign** ✅ - COMPLETE
+   - All 4 auth pages updated (login, sign-up, forgot-password, reset-password)
+   - Consistent A47 branding and glass-card styling
+
+**Jan 30 Session 5 Completions**:
+
+1. **Brand Kit (Template Section)** ✅ - UI + SCHEMA COMPLETE
+   - 4-tab form: Colors, Templates, Guidelines, Avatar
+   - Figma link management with categories
+   - AI avatar upload to Supabase Storage
+   - **Pending**: Integration with content generation (manual reference only for now)
+
+2. **Automations Section** ✅ - UI + SCHEMA COMPLETE
+   - Create/edit/delete automations (max 4)
+   - Schedule configuration (hourly/daily)
+   - Story selection criteria (categories, keywords, velocity, recency)
+   - Status toggle (active/paused)
+   - **Pending**: Automation execution logic (background jobs/scheduler)
+
+3. **Notification System** ✅ - UI + SCHEMA COMPLETE
+   - Notification bell in header with unread count
+   - Dropdown with notification previews
+   - Mark as read functionality
+   - **Pending**: Will populate when automation logic runs
+
+4. **Navigation Update** ✅ - SUPERSEDED BY SESSION 6
+   - Was: Restored Help link to sidebar, 9 total navigation items
+   - **Now**: Simplified to 5 items (Home, Create, Library, House Lens, Settings)
+   - Help moved to bottom with amber styling
+   - Brand Kit/Automations accessible via Settings > Preferences
 
 **Jan 30 Session 4 Completions**:
 
-3. **n8n Webhook Integration** ✅ - COMPLETE
+1. **n8n Webhook Integration** ✅ - COMPLETE & MERGED (PR #1)
    - Automatic image generation for graphic formats (carousel, infographic, etc.)
    - Server-side API proxy (CORS bypass)
    - Multi-format support (ZIP, PNG, JPEG, JSON URLs)
    - Image gallery UI with download functionality
    - Supabase storage integration
    - Full documentation in N8N_INTEGRATION.md
-   - Pushed to fork (ready for PR)
+   - **Merged to main**: Commit ebdb9c9
 
 **Jan 30 Session 3 Completions**:
 
@@ -318,7 +504,20 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
 
 ### 🅿️ **Parked for Future Sessions**
 
-1. **n8n Webhook Future Improvements** (Optional Enhancements)
+1. **Brand Kit Integration** (Pending Logic)
+   - Connect brand colors to content generation prompts
+   - Auto-apply Figma templates to graphic outputs
+   - Use AI avatar in video generation
+   - Brand guidelines fed to AI for style consistency
+
+2. **Automation Execution Logic** (Pending Implementation)
+   - Background job scheduler (Supabase Edge Functions or external)
+   - Story selection algorithm based on criteria
+   - AI angle/style selection based on House Lens
+   - Automatic content generation to History
+   - Notification creation on completion/failure
+
+3. **n8n Webhook Future Improvements** (Optional Enhancements)
    - Non-blocking webhook (fire-and-forget with polling)
    - Environment variable for webhook URL
    - User-friendly error UI
@@ -329,8 +528,21 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
 
 ## 🚨 Known Issues (Active)
 
-### ✅ Recently Fixed (Session 3)
-1. **Angle/Style/Storyboard Regeneration** - RESOLVED ✅
+### ✅ Recently Fixed (Session 6)
+1. **TypeScript Set Iteration Error** - RESOLVED ✅
+   - Error: `Type 'Set<string>' can only be iterated through when using the '--downlevelIteration' flag`
+   - Files: `automations/[id]/page.tsx`, `automations/create/page.tsx`
+   - **Root Cause**: Direct spread of Set to array
+   - Fixed by changing `[...new Set(arr)]` to `Array.from(new Set(arr))`
+
+2. **Dashboard 400 Error (current_step)** - RESOLVED ✅
+   - Dashboard page was failing to load with 400 error
+   - **Root Cause**: Query selecting non-existent `current_step` column from `runs` table
+   - Fixed by removing `current_step` from query
+   - ContentPipeline now uses `status` field with `getStatusLabel()` function
+
+### ✅ Previously Fixed (Sessions 3-5)
+3. **Angle/Style/Storyboard Regeneration** - RESOLVED ✅
    - Was failing with 500 error on regeneration
    - **Root Cause**: Missing RLS UPDATE and DELETE policies on `artifacts` table
    - Fixed by adding `artifacts_update_own` and `artifacts_delete_own` policies
@@ -409,14 +621,12 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
   - `main` branch - Synced with upstream
   - `feature/ken-image-automation` branch - n8n webhook integration (Session 4)
 
-### Pending Pull Requests
-- **n8n Webhook Integration** (feature/ken-image-automation)
-  - Status: Committed and pushed to fork ✅
-  - Ready for PR: Yes (needs approval to create PR to upstream)
-  - Commit: d4585f4 "Add n8n webhook integration for automatic image generation"
-  - Files changed: 8 (webhook utility, API route, UI components, package files, docs)
-  - Branch: `origin/feature/ken-image-automation`
-  - Next step: Create PR to `andreteow/a47-newsroom-platform-andre:main`
+### Merged Pull Requests
+- **n8n Webhook Integration** (PR #1) ✅ MERGED
+  - Commit: ebdb9c9 "Merge pull request #1 from kenooimh/feature/ken-image-automation"
+  - Original commit: d4585f4 "Add n8n webhook integration for automatic image generation"
+  - Files: webhook utility, API route, UI components, package files, N8N_INTEGRATION.md
+  - Status: Successfully merged to main on Jan 30, 2025
 
 ---
 
@@ -452,29 +662,55 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
 - `/src/app/api/runs/[id]/content/route.ts` - Final content generation API
 - **`/src/app/api/runs/[id]/content/refine/route.ts`** - Content refinement API
 - **`/src/app/api/webhook/n8n-images/route.ts`** - n8n webhook proxy API (NEW - Session 4)
+- **`/src/app/api/brand-kit/route.ts`** - Brand Kit CRUD (NEW - Session 5)
+- **`/src/app/api/brand-kit/avatar/route.ts`** - Avatar upload/delete (NEW - Session 5)
+- **`/src/app/api/automations/route.ts`** - Automations list/create (NEW - Session 5)
+- **`/src/app/api/automations/[id]/route.ts`** - Automation CRUD (NEW - Session 5)
+- **`/src/app/api/automations/[id]/toggle/route.ts`** - Toggle automation status (NEW - Session 5)
+- **`/src/app/api/notifications/route.ts`** - Notifications list (NEW - Session 5)
 
 ### Dashboard Pages
-- `/src/app/dashboard/page.tsx` - Dashboard overview
-- `/src/app/dashboard/articles/page.tsx` - Articles library
+- `/src/app/dashboard/page.tsx` - **Dashboard overview (Redesigned Session 6 - two-column layout)**
+- `/src/app/dashboard/articles/page.tsx` - Articles library (legacy, use Library instead)
 - `/src/app/dashboard/lens/page.tsx` - House Lens management
 - `/src/app/dashboard/create/page.tsx` - Content wizard
-- `/src/app/dashboard/history/page.tsx` - Content history list
+- `/src/app/dashboard/history/page.tsx` - Content history list (legacy, use Library instead)
 - `/src/app/dashboard/history/[id]/page.tsx` - Content detail view
-- **`/src/app/dashboard/settings/page.tsx`** - Settings page (NEW)
-- **`/src/app/dashboard/help/page.tsx`** - Help & documentation (NEW)
+- **`/src/app/dashboard/library/page.tsx`** - Combined Articles + History with tabs (NEW - Session 6)
+- **`/src/app/dashboard/settings/page.tsx`** - Settings page
+- **`/src/app/dashboard/help/page.tsx`** - Help & documentation
+- **`/src/app/dashboard/brand-kit/page.tsx`** - Brand Kit management (NEW - Session 5)
+- **`/src/app/dashboard/automations/page.tsx`** - Automations list (NEW - Session 5)
+- **`/src/app/dashboard/automations/create/page.tsx`** - Create automation (NEW - Session 5)
+- **`/src/app/dashboard/automations/[id]/page.tsx`** - Edit automation (NEW - Session 5)
+
+### Landing & Auth Pages
+- `/src/app/page.tsx` - **Landing page (Redesigned Session 6 - A47 branding)**
+- `/src/app/auth/login/page.tsx` - Login page (Updated Session 6)
+- `/src/app/auth/sign-up/page.tsx` - Sign up page (Updated Session 6)
+- `/src/app/auth/forgot-password/page.tsx` - Forgot password page (Updated Session 6)
+- `/src/app/auth/reset-password/page.tsx` - Reset password page (Updated Session 6)
 
 ### Components
-- `/src/components/dashboard/DashboardNav.tsx` - **Sidebar navigation (includes Settings & Help links)**
-- `/src/components/dashboard/DashboardHeader.tsx` - Top header
-- **`/src/components/settings/SettingsForm.tsx`** - Settings form with tabs (NEW)
+- `/src/components/dashboard/DashboardNav.tsx` - **Sidebar navigation (5 items + Help, Redesigned Session 6)**
+- `/src/components/dashboard/DashboardHeader.tsx` - **Top header with notification bell**
+- **`/src/components/dashboard/StatsStrip.tsx`** - Horizontal stats display (NEW - Session 6)
+- **`/src/components/dashboard/TrendingSources.tsx`** - Article list with create action (NEW - Session 6)
+- **`/src/components/dashboard/ContentPipeline.tsx`** - In-progress runs display (NEW - Session 6)
+- **`/src/components/settings/SettingsForm.tsx`** - Settings form with tabs (Updated Session 6 - Brand Kit/Automations links)
 - `/src/components/ui/Button.tsx` - Reusable button component
 - `/src/components/ui/CopyButton.tsx` - Copy-to-clipboard button
+- **`/src/components/brand-kit/BrandKitForm.tsx`** - Brand Kit 4-tab form (NEW - Session 5)
+- **`/src/components/automations/AutomationCard.tsx`** - Automation card with toggle (NEW - Session 5)
+- **`/src/components/automations/AutomationForm.tsx`** - Create/edit automation form (NEW - Session 5)
+- **`/src/components/notifications/NotificationBell.tsx`** - Header notification bell (NEW - Session 5)
 
-### Utilities
+### Utilities & Types
 - `/src/lib/lens/lens-parser.ts` - Markdown ↔ JSON conversion
 - `/src/lib/lens/lens-validation.ts` - Lens validation (isLensUsable, isLensEmpty)
-- **`/src/lib/webhooks/n8n.ts`** - n8n webhook integration (NEW - Session 4)
-- `/src/types/database.ts` - TypeScript types (VideoBeat, AudioSegment, TextSection, GraphicSlide)
+- **`/src/lib/webhooks/n8n.ts`** - n8n webhook integration (Session 4)
+- `/src/types/database.ts` - TypeScript types (VideoBeat, AudioSegment, TextSection, GraphicSlide, **Automation, Notification** - Session 5)
+- **`/src/types/brand-kit.ts`** - Brand Kit types (NEW - Session 5)
 
 ### Documentation
 - **`N8N_INTEGRATION.md`** - Comprehensive n8n webhook integration documentation (NEW - Session 4)
@@ -483,7 +719,7 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
 
 ---
 
-## 💡 User Feedback Summary (Jan 29-30, 2025)
+## 💡 User Feedback Summary (Jan 29-31, 2025)
 
 ### What User Loves ✅
 - Format-specific storyboards: "I love this!"
@@ -493,6 +729,9 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
 - Dashboard redesign with trending news and quick create (Jan 30)
 - Version navigation improvements (Jan 30)
 - n8n webhook integration for automatic image generation (Jan 30)
+- Full rebrand to A47 Media Workbench (Jan 31)
+- Simplified navigation (10→5 items) with better organization (Jan 31)
+- Library page combining Articles + History (Jan 31)
 
 ### What Was Requested & Fixed ✅
 - **Page too long**: Fixed by hiding key facts, pacing, quality checks (~40% reduction)
@@ -502,62 +741,72 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
 - **Settings button disabled**: Fixed navigation (Jan 30)
 - **Storyboard versioning**: Added full support with UI (Jan 30)
 - **Automatic image generation**: Integrated n8n webhook for graphic formats (Jan 30)
+- **Dashboard redesign**: Two-column layout with Trending Sources + Content Pipeline (Jan 31)
+- **Navigation simplification**: Reduced to 5 items with Help as support feature (Jan 31)
+- **Auth pages alignment**: Updated to match app design language (Jan 31)
+- **TypeScript Set error**: Fixed with Array.from() (Jan 31)
+- **Dashboard 400 error**: Removed non-existent current_step column (Jan 31)
 
 ### What's Next 🎯
+- Automation execution logic (background jobs, story selection, auto-generation)
+- Brand Kit integration with content generation
 - End-to-end testing of complete workflow including n8n image generation
 - User experience polish (loading indicators, error messages)
 - Export functionality (PDF, DOCX)
-- PR to upstream repository for n8n integration feature
+- Mobile responsiveness optimization
 
 ---
 
 ## 🎯 Recommended Next Steps
 
 ### 🔴 High Priority (Recommended for Next Session)
-1. **n8n Integration Testing & PR**
+1. **Automation Execution Logic**
+   - Implement background job scheduler (Supabase Edge Functions, cron, or n8n)
+   - Story selection algorithm based on user criteria
+   - AI-driven angle/style selection using House Lens
+   - Auto-generate content to History
+   - Create notifications on completion/failure
+
+2. **Brand Kit Integration**
+   - Feed brand colors to AI prompts for visual content
+   - Use brand guidelines in storyboard/content generation
+   - Connect AI avatar to video generation workflows
+
+3. **n8n Integration Testing** (PR merged, testing remaining)
    - Test end-to-end graphic format workflow with n8n image generation
    - Test download individual and download all functionality
-   - Verify different n8n response formats (PNG, ZIP, JSON URLs)
-   - Create Pull Request to upstream repository (andreteow/a47-newsroom-platform-andre)
-   - Document PR with integration details and testing results
+   - Verify different response formats (PNG, ZIP, JSON URLs)
 
-2. **End-to-End Testing**
+### 🟡 Medium Priority (Future Sessions)
+4. **End-to-End Testing**
    - Test complete workflow from dashboard → lens → article → angles → styles → storyboard → content
-   - Verify all regeneration flows work correctly (angles, styles, storyboard, content)
+   - Verify all regeneration flows work correctly
    - Test version navigation across all artifact types
    - Confirm inline editing saves correctly for all 4 formats
 
-3. **User Experience Polish**
-   - Add loading progress indicators during AI generation (shows estimated time)
-   - Add progress indicator for n8n image generation (2-3 min wait time)
-   - Improve error messages with actionable guidance
-   - Add confirmation dialogs for destructive actions (delete versions, regenerate)
-
-### 🟡 Medium Priority (Future Sessions)
-3. **Feature Enhancements**
+5. **Feature Enhancements**
    - Add custom refinement instructions (beyond 6 presets)
    - Implement default lens/format preferences in Settings
    - Build export functionality (PDF, DOCX, Markdown download)
-   - Add content scheduling and publishing integrations
+   - Auto-apply Figma templates to graphic outputs
 
-4. **Performance Optimization**
+6. **User Experience Polish**
+   - Add loading progress indicators during AI generation
+   - Add progress indicator for n8n image generation (2-3 min wait time)
+   - Improve error messages with actionable guidance
+   - Add confirmation dialogs for destructive actions
+
+### 🟢 Low Priority (Nice to Have)
+7. **Performance Optimization**
    - Implement virtual scrolling for long content lists
    - Optimize mobile experience for wizard steps
    - Add API timeout handling and retry logic
-   - Consider caching for frequently accessed data
 
-### 🟢 Low Priority (Nice to Have)
-5. **Advanced Settings**
+8. **Advanced Settings**
    - Billing/subscription management
    - Team collaboration features
    - Account deletion and data export
    - Notification preferences
-
-6. **Help & Documentation**
-   - Video tutorials for each workflow step
-   - Interactive onboarding tour
-   - Keyboard shortcuts guide
-   - Advanced tips and best practices
 
 ---
 
@@ -569,6 +818,12 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
 - Tailwind utilities for styling
 - Component composition pattern
 - Error boundaries for robustness
+
+### CSS Utilities (Session 6 Additions)
+- `.card-lift` - Hover animation with translateY(-4px) + enhanced shadow
+- `.status-dot-pulse` - Pulsing animation for in-progress indicators (2s ease-in-out infinite)
+- `.glass-card` - Glassmorphism styling (rgba(255,255,255,0.6), blur 16px)
+- All transitions use 300ms ease-out for consistency
 
 ### AI Integration Pattern
 - Use OpenRouter API with Claude Sonnet 4.5
@@ -589,6 +844,20 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
 - UPDATE deactivation + INSERT new version pattern for regeneration
 - Row Level Security on all tables (including UPDATE and DELETE on artifacts)
 - Partial unique index `idx_artifacts_active_version` enforces one active version per (run_id, artifact_type)
+
+### History Page Criteria (Documented Session 6)
+- Runs appear in History when: `status = 'completed'` AND `content_outputs IS NOT NULL`
+- **Why content_outputs has more rows than History entries**:
+  - Each refinement creates a new version_number in content_outputs
+  - History shows runs, not individual content versions
+  - A single run can have multiple content versions (e.g., original + 3 refinements = 4 rows)
+  - History page shows 1 entry for that run, content_outputs shows 4 rows
+
+### Database Tables (Session 5 Additions)
+- **`brand_kits`** - colors (JSONB), templates (JSONB), guidelines (TEXT), avatar_url
+- **`automations`** - name, status, schedule_type, schedule_time, selection_criteria (JSONB), format_spec_id
+- **`notifications`** - type, title, message, preview_data (JSONB), is_read, related_run_id, related_automation_id
+- **`avatars` bucket** - Supabase Storage for AI avatar images (10MB limit)
 
 ### Dependencies
 **Core Framework:**
@@ -617,3 +886,7 @@ Publisher Lens is an AI-powered content automation platform that transforms veri
 ---
 
 *For full history, technical architecture, and detailed workflows, see HISTORY.md, ARCHITECTURE.md, and WORKFLOWS.md*
+
+---
+
+*A47 Media Workbench - "Trust through Simplicity"*

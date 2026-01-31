@@ -1,0 +1,133 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { createClient } from '@/lib/supabase/server'
+import type { SelectionCriteria } from '@/types/database'
+
+const MAX_AUTOMATIONS = 4
+
+// GET - List user's automations
+export async function GET() {
+  try {
+    const supabase = await createClient()
+    const { data: { user } } = await supabase.auth.getUser()
+
+    if (!user) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+
+    const { data: automations, error } = await supabase
+      .from('automations')
+      .select(`
+        *,
+        format_specs (
+          id,
+          format,
+          spec_name
+        )
+      `)
+      .eq('publisher_id', user.id)
+      .order('created_at', { ascending: false })
+
+    if (error) {
+      console.error('Error fetching automations:', error)
+      return NextResponse.json({ error: 'Failed to fetch automations' }, { status: 500 })
+    }
+
+    return NextResponse.json({
+      success: true,
+      automations: automations || [],
+    })
+  } catch (error) {
+    console.error('Error in GET /api/automations:', error)
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+  }
+}
+
+// POST - Create new automation
+export async function POST(request: NextRequest) {
+  try {
+    const supabase = await createClient()
+    const { data: { user } } = await supabase.auth.getUser()
+
+    if (!user) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+
+    // Check current automation count
+    const { count } = await supabase
+      .from('automations')
+      .select('*', { count: 'exact', head: true })
+      .eq('publisher_id', user.id)
+
+    if ((count || 0) >= MAX_AUTOMATIONS) {
+      return NextResponse.json({
+        error: `Maximum ${MAX_AUTOMATIONS} automations allowed. Please delete an existing automation first.`
+      }, { status: 400 })
+    }
+
+    const body = await request.json()
+
+    // Validate required fields
+    if (!body.name || !body.name.trim()) {
+      return NextResponse.json({ error: 'Name is required' }, { status: 400 })
+    }
+
+    if (!body.schedule_type || !['hourly', 'daily'].includes(body.schedule_type)) {
+      return NextResponse.json({ error: 'Invalid schedule type' }, { status: 400 })
+    }
+
+    if (body.schedule_type === 'daily' && !body.schedule_time) {
+      return NextResponse.json({ error: 'Schedule time is required for daily automations' }, { status: 400 })
+    }
+
+    if (!body.format_spec_id) {
+      return NextResponse.json({ error: 'Format specification is required' }, { status: 400 })
+    }
+
+    // Validate format_spec exists
+    const { data: formatSpec } = await supabase
+      .from('format_specs')
+      .select('id')
+      .eq('id', body.format_spec_id)
+      .single()
+
+    if (!formatSpec) {
+      return NextResponse.json({ error: 'Invalid format specification' }, { status: 400 })
+    }
+
+    // Create automation
+    const { data: automation, error } = await supabase
+      .from('automations')
+      .insert({
+        publisher_id: user.id,
+        name: body.name.trim(),
+        status: 'paused', // Always start paused
+        schedule_type: body.schedule_type,
+        schedule_time: body.schedule_time || null,
+        timezone: body.timezone || 'UTC',
+        selection_criteria: body.selection_criteria || {},
+        format_spec_id: body.format_spec_id,
+      })
+      .select(`
+        *,
+        format_specs (
+          id,
+          format,
+          spec_name
+        )
+      `)
+      .single()
+
+    if (error) {
+      console.error('Error creating automation:', error)
+      return NextResponse.json({ error: 'Failed to create automation' }, { status: 500 })
+    }
+
+    return NextResponse.json({
+      success: true,
+      automation,
+    })
+  } catch (error) {
+    console.error('Error in POST /api/automations:', error)
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+  }
+}

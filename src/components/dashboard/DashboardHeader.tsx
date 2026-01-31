@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
+import { NotificationBell } from '@/components/notifications/NotificationBell'
 import type { User } from '@supabase/supabase-js'
 
 interface DashboardHeaderProps {
@@ -29,15 +30,18 @@ export function DashboardHeader({ user }: DashboardHeaderProps) {
   return (
     <header className="bg-white border-b border-neutral-200 sticky top-0 z-40">
       <div className="px-6 py-4 flex items-center justify-between">
-        {/* Page Title / Breadcrumb (can be customized per page) */}
-        <div>
-          <h1 className="text-lg font-semibold text-neutral-900">
-            Dashboard
-          </h1>
+        {/* Brand mark visible on wider screens */}
+        <div className="hidden lg:flex items-center gap-2">
+          <span className="text-sm text-neutral-500">A47 Media Workbench</span>
         </div>
+        <div className="lg:hidden" />
 
-        {/* User Menu */}
-        <div className="relative">
+        {/* Notification Bell and User Menu */}
+        <div className="flex items-center gap-4">
+          <NotificationBell />
+
+          {/* User Menu */}
+          <div className="relative">
           <button
             onClick={() => setIsDropdownOpen(!isDropdownOpen)}
             className="flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-neutral-50 transition-colors"
@@ -129,6 +133,7 @@ export function DashboardHeader({ user }: DashboardHeaderProps) {
               </div>
             </>
           )}
+          </div>
         </div>
       </div>
     </header>

@@ -58,18 +58,18 @@ function LoginForm() {
     <div className="min-h-screen bg-gradient-to-b from-gray-50 to-gray-100 flex items-center justify-center px-6 py-12">
       <div className="w-full max-w-md">
         {/* Logo */}
-        <Link href="/" className="flex items-center justify-center gap-2 mb-8">
-          <div className="w-10 h-10 rounded-lg bg-brand flex items-center justify-center">
-            <span className="text-white font-bold">PL</span>
+        <Link href="/" className="flex items-center justify-center gap-2.5 mb-8">
+          <div className="w-10 h-10 rounded-xl bg-brand flex items-center justify-center">
+            <span className="text-white font-bold text-sm">A47</span>
           </div>
-          <span className="text-2xl font-bold">Publisher Lens</span>
+          <span className="text-xl font-semibold tracking-tight">Media Workbench</span>
         </Link>
 
         {/* Login Card */}
-        <div className="bg-white/40 backdrop-blur-xl rounded-3xl border border-white/80 p-8 shadow-2xl shadow-black/5">
-          <h1 className="text-3xl font-bold text-center mb-2">Welcome Back</h1>
+        <div className="glass-card rounded-2xl p-8 shadow-lg">
+          <h1 className="text-2xl font-light text-center mb-2">Welcome back</h1>
           <p className="text-neutral-500 text-center mb-8">
-            Sign in to continue to your dashboard
+            Sign in to continue to your workspace
           </p>
 
           {resetSuccess && (

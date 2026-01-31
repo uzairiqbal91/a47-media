@@ -1,0 +1,89 @@
+// Brand Kit (Template) Type Definitions
+
+// Template categories for Figma designs
+export type TemplateCategory = 'carousel' | 'story' | 'post' | 'infographic' | 'other'
+
+// Individual template object (Figma link)
+export interface Template {
+  id: string           // UUID for unique identification
+  name: string         // Display name (e.g., "Instagram Carousel v2")
+  figma_url: string    // Publicly accessible Figma link
+  category: TemplateCategory
+  thumbnail_url?: string // Optional preview image
+  created_at?: string
+}
+
+// Brand color palette (5 colors)
+export interface BrandColors {
+  primary: string      // Hex code (e.g., "#3B82F6")
+  secondary: string
+  accent: string
+  background: string
+  text: string
+}
+
+// Default brand colors
+export const DEFAULT_BRAND_COLORS: BrandColors = {
+  primary: '#000000',
+  secondary: '#666666',
+  accent: '#3B82F6',
+  background: '#FFFFFF',
+  text: '#1F2937',
+}
+
+// Complete Brand Kit
+export interface BrandKit {
+  id: string
+  publisher_id: string
+  colors: BrandColors
+  templates: Template[]
+  guidelines?: string  // Optional brand guidelines text
+  avatar_url?: string  // AI avatar image URL
+  created_at: string
+  updated_at: string
+}
+
+// Form state for editing (client-side)
+export interface BrandKitFormState {
+  colors: BrandColors
+  templates: Template[]
+  guidelines: string
+  avatar_url: string
+  avatarFile?: File    // For upload handling
+}
+
+// API request/response types
+export interface BrandKitUpdateRequest {
+  colors?: BrandColors
+  templates?: Template[]
+  guidelines?: string
+  avatar_url?: string
+}
+
+export interface BrandKitResponse {
+  success: boolean
+  brandKit?: BrandKit
+  error?: string
+}
+
+// Template form state
+export interface TemplateFormState {
+  name: string
+  figma_url: string
+  category: TemplateCategory
+  thumbnail_url: string
+}
+
+// Validation helpers
+export const TEMPLATE_CATEGORIES: { value: TemplateCategory; label: string }[] = [
+  { value: 'carousel', label: 'Carousel' },
+  { value: 'story', label: 'Story' },
+  { value: 'post', label: 'Post' },
+  { value: 'infographic', label: 'Infographic' },
+  { value: 'other', label: 'Other' },
+]
+
+export const MAX_TEMPLATES = 50
+export const MAX_GUIDELINES_LENGTH = 5000
+export const MAX_AVATAR_SIZE = 10 * 1024 * 1024 // 10MB
+export const ALLOWED_AVATAR_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']

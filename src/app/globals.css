@@ -165,4 +165,54 @@
   .glow-brand-strong {
     box-shadow: 0 0 40px rgba(0, 115, 103, 0.4);
   }
+
+  /* Card lift effect on hover */
+  .card-lift {
+    @apply transition-all duration-300 ease-out;
+  }
+
+  .card-lift:hover {
+    transform: translateY(-4px);
+    box-shadow: 0 12px 40px -12px rgba(0, 0, 0, 0.15);
+  }
+
+  /* Status dot pulse for in-progress items */
+  @keyframes status-pulse {
+    0%, 100% {
+      opacity: 1;
+      transform: scale(1);
+    }
+    50% {
+      opacity: 0.6;
+      transform: scale(1.1);
+    }
+  }
+
+  .status-dot-pulse {
+    animation: status-pulse 2s ease-in-out infinite;
+  }
+
+  /* Refined glassmorphism - consistent across components */
+  .glass-card {
+    background: rgba(255, 255, 255, 0.6);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border: 1px solid rgba(255, 255, 255, 0.8);
+  }
+
+  .glass-card-hover:hover {
+    background: rgba(255, 255, 255, 0.75);
+    border-color: rgba(0, 115, 103, 0.2);
+  }
+
+  /* Smooth transitions default */
+  .transition-smooth {
+    @apply transition-all duration-300 ease-out;
+  }
+
+  /* Border glow on hover */
+  .border-glow-hover:hover {
+    box-shadow: 0 0 0 1px rgba(0, 115, 103, 0.1),
+                0 4px 16px rgba(0, 115, 103, 0.08);
+  }
 }
