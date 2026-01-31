@@ -1005,6 +1005,7 @@ export function Step6ReviewStoryboard({
 
         const result = await triggerGraphicGenerationWebhook({
           runId: wizardData.runId!,
+          newsId: wizardData.article?.news_id || '',
           newsTitle: wizardData.article?.title || '',
           formatSpecName: wizardData.format?.spec_name || '',
           storyboard: storyboard.graphic_structure,

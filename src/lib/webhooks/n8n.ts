@@ -7,6 +7,7 @@ import { GraphicStructure } from '@/types/database'
 
 export interface GraphicWebhookPayload {
   runId: string
+  newsId: string
   newsTitle: string
   formatSpecName: string
   storyboard: GraphicStructure

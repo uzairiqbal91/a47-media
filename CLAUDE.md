@@ -192,7 +192,7 @@ A47 Media Workbench (formerly "Publisher Lens") is an AI-powered content automat
   - Server-side proxy pattern (Next.js API route → n8n webhook)
   - Eliminates CORS restrictions for browser calls
   - Consistent API interface for frontend
-  - Webhook URL: `https://n8n.srv1078519.hstgr.cloud/webhook/2b6d3769-24a0-4f05-8e31-f579b637f424`
+  - Webhook URL: `https://n8n.srv1078519.hstgr.cloud/webhook/deb5bb8a-66b8-4cf0-98f9-7e0527bf0d27`
   - Response time: 2-3 minutes (blocking call, user waits on Step 6)
 
 - **Testing & Verification** ✅:
@@ -328,11 +328,61 @@ A47 Media Workbench (formerly "Publisher Lens") is an AI-powered content automat
   - Fixed dashboard 400 error: removed `current_step` from runs query
   - ContentPipeline now uses `status` field with `getStatusLabel()` function
 
+#### Jan 30 (Session 7 - Ken) - Webhook Enhancement & Supabase Migration ✅
+- **Webhook Payload Enhancement** 📤:
+  - Added `newsId` (UUID string) to `GraphicWebhookPayload` interface
+  - Passes `wizardData.article?.news_id` from Step6 to n8n webhook
+  - n8n can now access news article UUID via `{{ $json.newsId }}`
+  - Enables n8n to link generated images to source news articles
+  - API route logs both `runId` and `newsId` for debugging
+
+- **Supabase Project Migration** 🗄️:
+  - Switched to new Supabase project: `cfsktcwxalknmohpuocg.supabase.co`
+  - Updated `.env.local` with new credentials
+  - n8n now stores images in new Supabase storage bucket
+  - Image storage path includes runId: `A47/Graphic/{runId}-{filename}.png`
+
+- **Webhook Payload Structure** (Updated):
+  ```json
+  {
+    "runId": "uuid",
+    "newsId": "uuid",  // NEW - News article UUID
+    "newsTitle": "Article headline",
+    "formatSpecName": "Carousel",
+    "storyboard": { ... },
+    "narrativeStrategy": [...],
+    "triggeredAt": "ISO timestamp"
+  }
+  ```
+
+#### Jan 31 (Session 8 - Ken) - Webhook URL Update ✅
+- **n8n Webhook URL Change** 🔗:
+  - Updated production webhook URL from `2b6d3769-24a0-4f05-8e31-f579b637f424` to `deb5bb8a-66b8-4cf0-98f9-7e0527bf0d27`
+  - New URL: `https://n8n.srv1078519.hstgr.cloud/webhook/deb5bb8a-66b8-4cf0-98f9-7e0527bf0d27`
+  - Configured for production use (not test webhook)
+
 ---
 
 ## 🎯 Current Status (Week of Jan 31, 2025)
 
 ### ✅ **COMPLETED - All Core Features Implemented**
+
+**Jan 31 Session 8 Completions (Ken - Webhook)**:
+
+1. **Webhook URL Update** ✅ - COMPLETE
+   - Updated production webhook URL to `deb5bb8a-66b8-4cf0-98f9-7e0527bf0d27`
+   - Configured for production use
+
+**Jan 30 Session 7 Completions (Ken - Webhook)**:
+
+1. **Webhook Payload Enhancement** ✅ - COMPLETE
+   - Added `newsId` to webhook payload for n8n to link images to news articles
+   - Passes `wizardData.article?.news_id` (UUID string) from Step6
+   - API route logs both `runId` and `newsId` for debugging
+
+2. **Supabase Project Migration** ✅ - COMPLETE
+   - Migrated to new Supabase project: `cfsktcwxalknmohpuocg.supabase.co`
+   - n8n stores images at: `A47/Graphic/{runId}-{filename}.png`
 
 **Jan 31 Session 6 Completions**:
 
