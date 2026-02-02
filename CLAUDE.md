@@ -20,6 +20,10 @@
 5. **Step 7 UI**: Updated `/src/components/wizard/Step7GenerateContent.tsx`:
    - Carousel output displays as formatted JSON with slide count badge
    - Version switching and copy-to-clipboard work for carousel content
+6. **Traceability IDs**: Added `news_id` and `artifact_id` to carousel JSON outputs
+   - Modified storyboard artifact query to include `id` field
+   - Both `carousel_structure` and `carousel_copy` now include source IDs at root level
+   - Enables tracing generated content back to source news article and storyboard artifact
 
 ### Pending
 - [ ] **End-to-end test**: Create run with "Carousel 10" format, verify structure + copy generation

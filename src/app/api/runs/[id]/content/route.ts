@@ -60,7 +60,7 @@ export async function POST(
     // Fetch storyboard artifact
     const { data: storyboardArtifact, error: storyboardError } = await supabase
       .from('artifacts')
-      .select('content')
+      .select('id, content')
       .eq('run_id', runId)
       .eq('artifact_type', 'storyboard')
       .order('created_at', { ascending: false })
@@ -165,6 +165,9 @@ Generate the carousel content now.
       )
 
       const carouselStructure = parseAIResponse(structureResponse)
+      // Inject source IDs for traceability
+      carouselStructure.news_id = news.id
+      carouselStructure.artifact_id = storyboardArtifact.id
 
       // Step 2: Generate carousel copy (actual text content)
       const copyPrompt = `
@@ -215,6 +218,9 @@ Generate the copy now.
       )
 
       const carouselCopy = parseAIResponse(copyResponse)
+      // Inject source IDs for traceability
+      carouselCopy.news_id = news.id
+      carouselCopy.artifact_id = storyboardArtifact.id
 
       // Save to content_outputs table with carousel columns
       const { error: contentError } = await supabase
@@ -223,7 +229,7 @@ Generate the copy now.
           run_id: runId,
           carousel_structure: carouselStructure,
           carousel_copy: carouselCopy,
-          content: null, // Leave content column null for carousel formats
+          content: 'CAROUSEL_FORMAT', // Placeholder - actual data in carousel_structure/carousel_copy columns
           version_number: 1,
           is_current: true,
           status: 'final'

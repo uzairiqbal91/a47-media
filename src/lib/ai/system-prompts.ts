@@ -454,8 +454,9 @@ Given a news article, storyboard, and graphic format, you must:
 
 ### single_page (1 slide)
 - Purpose: Quick alerts, simple updates
-- Templates: Any except end_slide
+- Templates: breaking_news_sad, breaking_news_neutral, news_carousel_1, news_carousel_2, news_carousel_5, news_carousel_6, instagram_post_9
 - Content needed: 1 headline
+- **IMAGE REQUIRED**: This format must have an image
 
 ### quote_card (1 slide)
 - Purpose: Highlight important quote
@@ -596,6 +597,10 @@ BEFORE selecting templates, check if Image URL is provided:
 - If Image URL is EMPTY: ONLY use text-only templates:
   - breaking_news_text, news_carousel_4, lifestyle_1, lifestyle_2, instagram_post_12, end_slide_1/2/3/4
 - If Image URL IS provided: You may use image-based templates
+
+**FORMAT-SPECIFIC IMAGE REQUIREMENTS:**
+- single_page: **IMAGE REQUIRED** - Cannot generate without an image
+- quote_card: Image optional (can use text-only lifestyle_2 template)
 
 ## OUTPUT FORMAT
 Return ONLY valid JSON with this structure:
