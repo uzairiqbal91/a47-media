@@ -155,7 +155,17 @@ export function Step7GenerateContent({
   const handleCopy = async () => {
     if (!content) return
 
-    const textToCopy = content.body || JSON.stringify(content, null, 2)
+    // Handle carousel content differently
+    let textToCopy: string
+    if (content.carousel_structure || content.carousel_copy) {
+      textToCopy = JSON.stringify({
+        carousel_structure: content.carousel_structure,
+        carousel_copy: content.carousel_copy
+      }, null, 2)
+    } else {
+      textToCopy = content.body || JSON.stringify(content, null, 2)
+    }
+
     await navigator.clipboard.writeText(textToCopy)
     setCopied(true)
     setTimeout(() => setCopied(false), 2000)
@@ -179,7 +189,15 @@ export function Step7GenerateContent({
   const handleVersionSwitch = (versionNumber: number) => {
     const version = allVersions.find(v => v.version_number === versionNumber)
     if (version) {
-      setContent(version.content)
+      // Handle both carousel and regular content
+      if (version.carousel_structure || version.carousel_copy) {
+        setContent({
+          carousel_structure: version.carousel_structure,
+          carousel_copy: version.carousel_copy
+        })
+      } else {
+        setContent(version.content)
+      }
       setCurrentVersion(versionNumber)
     }
   }
@@ -320,19 +338,71 @@ export function Step7GenerateContent({
             </div>
           )}
 
-          {/* Content Display */}
-          <div className="bg-white/60 rounded-xl p-8 border border-neutral-200 mb-6">
-            {content.title && (
-              <h2 className="text-2xl font-bold text-neutral-900 mb-6">
-                {content.title}
-              </h2>
-            )}
-            <div className="prose prose-neutral max-w-none">
-              <div className="whitespace-pre-wrap text-neutral-700 leading-relaxed">
-                {content.body || JSON.stringify(content, null, 2)}
+          {/* Carousel Content Display */}
+          {(content.carousel_structure || content.carousel_copy) && (
+            <div className="space-y-6 mb-6">
+              <div className="bg-gradient-to-br from-brand/5 to-brand/10 rounded-xl p-4 border border-brand/20">
+                <div className="flex items-center gap-2 mb-3">
+                  <svg className="w-5 h-5 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                  </svg>
+                  <h4 className="font-bold text-neutral-900">Carousel Output</h4>
+                  <span className="text-xs bg-brand/20 text-brand px-2 py-0.5 rounded-full font-semibold">
+                    {content.carousel_structure?.total_slides || content.carousel_copy?.slides?.length || 0} slides
+                  </span>
+                </div>
+                <p className="text-sm text-neutral-600">
+                  Structured carousel content ready for image generation via n8n.
+                </p>
+              </div>
+
+              {content.carousel_structure && (
+                <div className="bg-neutral-50 rounded-xl p-4 border border-neutral-200">
+                  <div className="flex items-center justify-between mb-3">
+                    <h4 className="font-bold text-neutral-900">Carousel Structure</h4>
+                    <span className="text-xs text-neutral-500">
+                      {content.carousel_structure.news_category} • {content.carousel_structure.tone}
+                    </span>
+                  </div>
+                  <pre className="text-sm text-neutral-700 overflow-x-auto whitespace-pre-wrap bg-white rounded-lg p-4 border border-neutral-100 max-h-96 overflow-y-auto">
+                    {JSON.stringify(content.carousel_structure, null, 2)}
+                  </pre>
+                </div>
+              )}
+
+              {content.carousel_copy && (
+                <div className="bg-neutral-50 rounded-xl p-4 border border-neutral-200">
+                  <div className="flex items-center justify-between mb-3">
+                    <h4 className="font-bold text-neutral-900">Slide Copy</h4>
+                    {content.carousel_copy.story_summary && (
+                      <span className="text-xs text-neutral-500 max-w-xs truncate">
+                        {content.carousel_copy.story_summary}
+                      </span>
+                    )}
+                  </div>
+                  <pre className="text-sm text-neutral-700 overflow-x-auto whitespace-pre-wrap bg-white rounded-lg p-4 border border-neutral-100 max-h-96 overflow-y-auto">
+                    {JSON.stringify(content.carousel_copy, null, 2)}
+                  </pre>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Regular Content Display (non-carousel) */}
+          {!content.carousel_structure && !content.carousel_copy && (
+            <div className="bg-white/60 rounded-xl p-8 border border-neutral-200 mb-6">
+              {content.title && (
+                <h2 className="text-2xl font-bold text-neutral-900 mb-6">
+                  {content.title}
+                </h2>
+              )}
+              <div className="prose prose-neutral max-w-none">
+                <div className="whitespace-pre-wrap text-neutral-700 leading-relaxed">
+                  {content.body || JSON.stringify(content, null, 2)}
+                </div>
               </div>
             </div>
-          </div>
+          )}
 
           {/* Generated Images Gallery */}
           {wizardData.generatedImages && wizardData.generatedImages.length > 0 && (
@@ -531,7 +601,10 @@ export function Step7GenerateContent({
                       {new Date(version.created_at).toLocaleString()}
                     </div>
                     <div className="text-sm text-neutral-700 line-clamp-3">
-                      {version.content?.body?.substring(0, 150) || 'No preview available'}...
+                      {version.carousel_copy?.story_summary ||
+                       version.content?.body?.substring(0, 150) ||
+                       (version.carousel_structure ? `Carousel with ${version.carousel_structure.total_slides} slides` : 'No preview available')}
+                      {!version.carousel_copy?.story_summary && version.content?.body && '...'}
                     </div>
                   </div>
                 ))}

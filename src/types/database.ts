@@ -344,3 +344,36 @@ export interface Notification {
   is_read: boolean
   created_at: string
 }
+
+// ============================================
+// CAROUSEL TYPE DEFINITIONS
+// ============================================
+
+export interface CarouselSlideStructure {
+  position: number
+  slide_type: 'intro' | 'content' | 'end_slide'
+  template_id: string
+  content: Record<string, string>
+  requires_image: boolean
+}
+
+export interface CarouselStructure {
+  graphic_format: string
+  total_slides: number
+  news_category: 'politics' | 'sports' | 'entertainment' | 'business' | 'weather' | 'science' | 'lifestyle'
+  tone: 'breaking' | 'serious' | 'neutral' | 'positive'
+  slides: CarouselSlideStructure[]
+}
+
+export interface CarouselSlideCopy {
+  position: number
+  template_id: string
+  content: Record<string, string>
+  word_counts: Record<string, number>
+  image_url?: string
+}
+
+export interface CarouselCopy {
+  story_summary: string
+  slides: CarouselSlideCopy[]
+}

@@ -4,6 +4,9 @@ import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { SYSTEM_PROMPTS } from '@/lib/ai/system-prompts'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 
+// Carousel format spec names that trigger two-step generation
+const CAROUSEL_FORMATS = ['Carousel 5', 'Carousel 7', 'Carousel 10', 'Quote Card', 'Single-page carousel']
+
 /**
  * Generate final content for a run based on approved storyboard
  * POST /api/runs/[id]/content
@@ -16,7 +19,7 @@ export async function POST(
     const { id: runId } = await params
     const supabase = await createClient()
 
-    // Fetch run with all related data
+    // Fetch run with all related data including news article
     const { data: run, error: runError } = await supabase
       .from('runs')
       .select(`
@@ -35,6 +38,13 @@ export async function POST(
           spec_name,
           format,
           spec_details
+        ),
+        news!runs_news_id_fkey (
+          id,
+          title,
+          summary,
+          deep_research_article,
+          image_scrape_url
         )
       `)
       .eq('id', runId)
@@ -84,13 +94,171 @@ export async function POST(
     const storyboard = storyboardArtifact.content
     const lensVersion = run.lens_versions
     const format = run.format_specs
+    const news = run.news
 
     // Convert JSON payload to markdown for AI consumption
     const lensMarkdown = lensVersion.json_payload
       ? lensDataToMarkdown(lensVersion.json_payload)
       : '(No creator lens defined)'
 
-    const userPrompt = `
+    // Check if this is a carousel format
+    const isCarouselFormat = CAROUSEL_FORMATS.includes(format.spec_name)
+
+    if (isCarouselFormat) {
+      // ========================================
+      // CAROUSEL FORMAT: Two-step generation
+      // ========================================
+
+      // Determine image availability
+      const hasImage = !!news?.image_scrape_url
+      const imageCount = hasImage ? 1 : 0
+
+      // Map spec_name to graphic_format for AI
+      const graphicFormatMap: Record<string, string> = {
+        'Carousel 5': 'carousel_5',
+        'Carousel 7': 'carousel_7',
+        'Carousel 10': 'carousel_10',
+        'Quote Card': 'quote_card',
+        'Single-page carousel': 'single_page'
+      }
+      const graphicFormat = graphicFormatMap[format.spec_name] || 'carousel_10'
+
+      // Step 1: Generate carousel structure (template assignments)
+      const structurePrompt = `
+Generate carousel content for this news article.
+
+## INPUTS
+**News Title:** ${news?.title || 'Untitled Article'}
+
+**Graphic Format:** ${graphicFormat}
+
+**News Article:**
+${news?.deep_research_article || news?.summary || '(No article content available)'}
+
+**Storyboard Context:**
+${JSON.stringify(storyboard, null, 2)}
+
+**Creator Lens:**
+${lensMarkdown}
+
+**IMAGES AVAILABLE:** ${imageCount}
+**IMAGE STATUS:** ${hasImage ? 'YES - 1 image scraped from article. You may use image-based templates for up to 1 slide.' : 'NO - Use ONLY text-only templates'}
+
+## INSTRUCTIONS
+1. Analyze the article content and tone
+2. **CRITICAL: Check IMAGE STATUS above. If NO images, only use text-only templates!**
+3. Based on the graphic format, generate content for each slide
+4. **COUNT YOUR WORDS! Each template has STRICT word limits.**
+5. Select appropriate templates following the selection rules
+6. Return the structured JSON response
+
+Generate the carousel content now.
+`.trim()
+
+      const structureResponse = await callOpenRouter(
+        SYSTEM_PROMPTS.GENERATE_CAROUSEL_STRUCTURE,
+        structurePrompt,
+        {
+          temperature: 0.7,
+          maxTokens: 4096
+        }
+      )
+
+      const carouselStructure = parseAIResponse(structureResponse)
+
+      // Step 2: Generate carousel copy (actual text content)
+      const copyPrompt = `
+Write copy for each slide based on this news article, storyboard, and template assignments.
+
+## NEWS ARTICLE
+**Title:** ${news?.title || 'Untitled Article'}
+
+**Content:**
+${news?.deep_research_article || news?.summary || '(No article content available)'}
+
+## APPROVED STORYBOARD
+This storyboard was approved by the user. Follow its narrative strategy and key points.
+${JSON.stringify(storyboard, null, 2)}
+
+## ASSIGNED TEMPLATES WITH WORD LIMITS
+${JSON.stringify(carouselStructure, null, 2)}
+
+## IMAGE URL
+${news?.image_scrape_url || '(No image available)'}
+
+## CREATOR LENS
+${lensMarkdown}
+
+## INSTRUCTIONS
+1. Read the article carefully
+2. Follow the storyboard's narrative strategy and slide direction
+3. For each slide, write copy that EXACTLY matches the word limits
+4. Tell a coherent story across all slides
+5. Extract actual quotes for quote templates
+6. Include word_counts in your output
+
+## NOTES
+Do NOT include filler text like "..." or ".."
+Write complete, polished sentences
+Every piece of text should be publication-ready
+
+Generate the copy now.
+`.trim()
+
+      const copyResponse = await callOpenRouter(
+        SYSTEM_PROMPTS.GENERATE_CAROUSEL_COPY,
+        copyPrompt,
+        {
+          temperature: 0.7,
+          maxTokens: 4096
+        }
+      )
+
+      const carouselCopy = parseAIResponse(copyResponse)
+
+      // Save to content_outputs table with carousel columns
+      const { error: contentError } = await supabase
+        .from('content_outputs')
+        .insert({
+          run_id: runId,
+          carousel_structure: carouselStructure,
+          carousel_copy: carouselCopy,
+          content: null, // Leave content column null for carousel formats
+          version_number: 1,
+          is_current: true,
+          status: 'final'
+        })
+
+      if (contentError) {
+        console.error('Failed to save carousel content:', contentError)
+        return NextResponse.json(
+          { error: 'Failed to save content. Please try again.' },
+          { status: 500 }
+        )
+      }
+
+      // Update run status to completed
+      await supabase
+        .from('runs')
+        .update({
+          status: 'completed',
+          completed_at: new Date().toISOString()
+        })
+        .eq('id', runId)
+
+      return NextResponse.json({
+        success: true,
+        data: {
+          carousel_structure: carouselStructure,
+          carousel_copy: carouselCopy
+        }
+      })
+    } else {
+      // ========================================
+      // NON-CAROUSEL FORMAT: Existing behavior
+      // ========================================
+
+      const userPrompt = `
 Approved Storyboard:
 ${JSON.stringify(storyboard, null, 2)}
 
@@ -111,51 +279,52 @@ Spec Details: ${JSON.stringify(format.spec_details, null, 2)}
 Transform this storyboard into publish-ready content that matches the creator's voice and the specified format.
 `.trim()
 
-    // Call OpenRouter API (non-streaming)
-    const aiResponse = await callOpenRouter(
-      SYSTEM_PROMPTS.GENERATE_CONTENT,
-      userPrompt,
-      {
-        temperature: 0.7,
-        maxTokens: 8192
-      }
-    )
-
-    // Parse the AI response
-    const parsed = parseAIResponse(aiResponse)
-
-    // Save to content_outputs table
-    const { error: contentError } = await supabase
-      .from('content_outputs')
-      .insert({
-        run_id: runId,
-        content: parsed,
-        version_number: 1,
-        is_current: true,
-        status: 'final'
-      })
-
-    if (contentError) {
-      console.error('Failed to save content:', contentError)
-      return NextResponse.json(
-        { error: 'Failed to save content. Please try again.' },
-        { status: 500 }
+      // Call OpenRouter API (non-streaming)
+      const aiResponse = await callOpenRouter(
+        SYSTEM_PROMPTS.GENERATE_CONTENT,
+        userPrompt,
+        {
+          temperature: 0.7,
+          maxTokens: 8192
+        }
       )
-    }
 
-    // Update run status to completed
-    await supabase
-      .from('runs')
-      .update({
-        status: 'completed',
-        completed_at: new Date().toISOString()
+      // Parse the AI response
+      const parsed = parseAIResponse(aiResponse)
+
+      // Save to content_outputs table
+      const { error: contentError } = await supabase
+        .from('content_outputs')
+        .insert({
+          run_id: runId,
+          content: parsed,
+          version_number: 1,
+          is_current: true,
+          status: 'final'
+        })
+
+      if (contentError) {
+        console.error('Failed to save content:', contentError)
+        return NextResponse.json(
+          { error: 'Failed to save content. Please try again.' },
+          { status: 500 }
+        )
+      }
+
+      // Update run status to completed
+      await supabase
+        .from('runs')
+        .update({
+          status: 'completed',
+          completed_at: new Date().toISOString()
+        })
+        .eq('id', runId)
+
+      return NextResponse.json({
+        success: true,
+        data: parsed
       })
-      .eq('id', runId)
-
-    return NextResponse.json({
-      success: true,
-      data: parsed
-    })
+    }
   } catch (error) {
     console.error('Content generation error:', error)
     return NextResponse.json(

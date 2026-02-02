@@ -1,128 +1,94 @@
-# Publisher Lens - Project History
+# A47 Media Workbench - Project History
 
-*Last Updated: January 29, 2025*
+*Last Updated: February 2, 2025*
 
-## 🔄 Version History
+## Version History
 
-### v0.1 (Completed - Jan 2025)
-- Marketing landing page
-- Authentication system
-- House Lens CRUD
-- Database schema
-- Initial deployment
+### v0.1 (Jan 2025)
+Marketing landing page, authentication system, House Lens CRUD, database schema, initial deployment.
 
-### v0.2 (Completed - Jan 26, 2025)
-- User dashboard
-- Complete 7-step wizard
-- Full AI integration (angles, styles, storyboards, content)
-- History tracking
-- Lens creation via Q&A and sample seeding
-- All API routes functional
-- **Status**: Production-ready, 7 active users
+### v0.2 (Jan 26, 2025)
+User dashboard, complete 7-step wizard, full AI integration (angles, styles, storyboards, content), history tracking, lens creation via Q&A and sample seeding. **Status**: Production-ready with 7 active users.
 
-### v0.3 (Current - Jan 27-29, 2025)
+### v0.3 (Jan 27-29, 2025)
+Lens architecture overhaul (JSON-first storage), 6-section structured editor, iterative workflow (draft → test → definitive), artifact versioning, format-specific storyboards for all 4 formats.
 
-#### Jan 27 - Lens Architecture Overhaul
-- Removed markdown_content from database, JSON-first storage
-- Structured 6-section editor with collapsible UI
-- Iterative workflow: draft → test → refine → definitive
-- Inline rename functionality
-- 3 test articles (~250 words each)
+### v0.4 (Jan 30, 2025)
+Storyboard optimization (59% prompt reduction), inline editing for all formats, content refinement system with 6 presets, Settings/Help pages, n8n webhook integration for image generation, Brand Kit and Automations UI.
 
-#### Jan 28 - Angle Generation Sprint
-- 40% speed improvement (2+ min → 25-79 sec)
-- Streamlined system prompt (400 → 150 lines)
-- X algorithm engagement prediction
-- Artifact versioning system (version_number, is_active, superseded_at)
-- Lens validation (requires 3+ sections with 50+ chars)
-- Version navigation UI (Previous/Next controls)
-
-#### Jan 29 - Format-Specific Storyboards
-- TypeScript types for video/audio/text/graphic structures (165 lines)
-- Rebuilt GENERATE_STORYBOARD prompt (~350 lines, format-aware)
-- Format detection in API (video/audio/text/graphic)
-- Four specialized display components in Step 6
-- UI simplification (hidden: key facts, pacing, quality checks)
-- Collapsible sections with smooth animations
-
-### v0.4 (Planned - Q1 2025)
-- Team/workspace features
-- Direct publishing to social platforms
-- URL-based article ingestion
-- Advanced analytics and insights
-- Keyboard shortcuts for power users
-- A/B testing for content variations
+### v0.5 (Jan 31, 2025)
+Full rebrand to "A47 Media Workbench", dashboard redesign (two-column layout), navigation simplification (10→5 items), Library page combining Articles + History, auth pages alignment.
 
 ---
 
-## 🚨 Resolved Issues
+## Session Summaries (Jan 27-31, 2025)
 
-### Jan 27, 2025
-1. **Lens Architecture Overhaul**
-   - Fixed AI prompt format mismatch (was generating wrong section headers)
-   - Removed markdown_content from database, implemented JSON-first storage
+### Jan 27 - Lens Architecture Overhaul
+Removed `markdown_content` from database, implemented JSON-first storage with `json_payload`. Created 6-section structured editor with collapsible UI. Added iterative workflow with draft/definitive states and inline rename functionality.
 
-2. **Empty Lens List Issue**
-   - Lens list page was querying deleted `markdown_content` column
-   - Updated to query `json_payload` and `is_definitive` flag
+### Jan 28 - Angle Generation Sprint
+Achieved 40% speed improvement (2+ min → 25-79 sec) by streamlining prompts. Implemented artifact versioning system with `version_number`, `is_active`, `superseded_at`. Added lens validation requiring 3+ sections with 50+ chars. Built version navigation UI.
 
-3. **Empty Editor Fields Issue**
-   - Root cause: AI prompts generated "## 1) Identity & Promise" format
-   - Parser expected "# Brand Voice & Personality" format
-   - Updated both QA and Sample extraction prompts to match parser
+### Jan 29 - Format-Specific Storyboards
+Created TypeScript types for video/audio/text/graphic structures. Rebuilt GENERATE_STORYBOARD prompt (~350 lines, format-aware). Implemented four specialized display components in Step 6. Simplified UI by hiding key facts, pacing, quality checks (~40% page reduction).
 
-4. **JSX Webpack Cache Issue**
-   - Webpack was serving stale compiled version causing persistent errors
-   - Solution: Server restart + code refactor to early return pattern
+### Jan 30 (Session 1) - Storyboard Optimization & Inline Editing
+Condensed GENERATE_STORYBOARD prompt from ~298 to ~122 lines (59% reduction). Fixed JSON truncation by increasing maxTokens 5120→6144. Implemented inline editing for all 4 formats with per-section edit mode and Save/Cancel.
 
-### Jan 28, 2025
-5. **Angles API Lens Data Bug**
-   - API was querying deleted `markdown_content` column
-   - Updated to query `json_payload` and convert to markdown
-   - Applied same fix to styles API
+### Jan 30 (Session 2) - Content Refinement & Pages
+Built refinement API with 6 presets (Shorter, Longer, More Casual, More Formal, Add Data, More Story). Added version comparison UI with Previous/Next navigation. Created Settings page (Profile, Account, Preferences tabs) and Help page (Getting Started, FAQ, Support).
 
-6. **Duplicate Artifacts Issue**
-   - Multiple artifacts created for same run + artifact_type
-   - Implemented versioning system with unique constraints
-   - API checks for existing active version before creating new
+### Jan 30 (Session 3) - Dashboard & Bug Fixes
+Redesigned dashboard from server to client component with single-column layout. Fixed critical RLS policy issues by adding UPDATE and DELETE policies on `artifacts` table. Fixed storyboard versioning and edit save functionality.
 
-7. **Empty Lens Validation**
-   - Incomplete lenses were being saved and used
-   - Created validation utility requiring 3+ sections with 50+ chars
-   - Added validation to LensEditor (blocks "Mark as Definitive")
+### Jan 30 (Session 4) - n8n Webhook Integration
+Created webhook utility and API proxy for n8n image generation. Implemented multi-format response handling (ZIP, PNG, JPEG, JSON URLs). Built image gallery UI with download functionality. Merged via PR #1.
 
-8. **Step2SelectLens Compilation Error**
-   - Webpack cache serving stale compiled version
-   - Solution: Deleted .next cache directory and restarted dev server
+### Jan 30 (Session 5) - Brand Kit & Automations
+Created Brand Kit page with 4 tabs (Colors, Templates, Guidelines, Avatar). Built Automations section with create/edit/delete (max 4), schedule configuration, selection criteria. Added notification bell to header. Created database migrations for new tables.
 
-### Jan 29, 2025
-9. **Storyboard Page Too Long**
-   - Hidden: Key Facts, Pacing & Emotional Cadence, Quality Checks
-   - Result: Page ~40% shorter, focuses on production blueprint only
+### Jan 31 (Session 6) - Rebrand & Dashboard Redesign
+Full rebrand from "Publisher Lens" to "A47 Media Workbench". Dashboard redesign with two-column layout (Trending Sources 65% + Content Pipeline 35%). Navigation simplified from 10 to 5 items. Created Library page combining Articles + History. Updated all auth pages to match new branding.
+
+### Jan 30-31 (Ken Sessions) - Webhook Enhancements
+Added `newsId` to webhook payload for n8n to link images to news articles. Migrated to new Supabase project. Updated production webhook URL.
 
 ---
 
-## 🚨 Breaking Changes & Migration Notes (Jan 27, 2025)
+## Resolved Issues
+
+### Database & Schema
+- **Lens Architecture Overhaul** (Jan 27): Fixed AI prompt format mismatch, removed `markdown_content`, implemented JSON-first storage
+- **Empty Lens List** (Jan 27): Updated queries from `markdown_content` to `json_payload` and `is_definitive` flag
+- **Angles API Lens Data Bug** (Jan 28): Updated API to query `json_payload` instead of deleted column
+
+### Artifacts & Versioning
+- **Duplicate Artifacts** (Jan 28): Implemented versioning system with unique constraints
+- **Angle/Style/Storyboard Regeneration 500 Error** (Jan 30): Added missing RLS UPDATE and DELETE policies on `artifacts` table
+- **Storyboard Edit Save 400 Error** (Jan 30): Removed non-existent `updated_at` column from UPDATE query
+
+### Performance
+- **Storyboard Generation Time** (Jan 30): Condensed prompt 59% + optimized maxTokens; now 20-50 seconds
+- **Storyboard 500 Error (JSON Truncation)** (Jan 30): Increased maxTokens 5120→6144
+
+### UI/UX
+- **Inline Editing** (Jan 30): Implemented for all 4 formats with database integration
+- **Repetitive Style Bias** (Jan 30): Added explicit diversity rules to GENERATE_STYLES prompt
+- **Settings Button Disabled** (Jan 30): Fixed navigation in profile dropdown
+- **Dashboard 400 Error** (Jan 30, Jan 31): Fixed queries using non-existent columns (`updated_at`, `current_step`)
+- **TypeScript Set Iteration Error** (Jan 31): Changed `[...new Set(arr)]` to `Array.from(new Set(arr))`
+
+---
+
+## Breaking Changes & Migration Notes (Jan 27, 2025)
 
 ### Database Schema Changes
-1. **Removed Column**: `markdown_content` from `lens_versions` table
-   - Impact: Old queries selecting this column will fail
-   - Migration: All pages/components updated to use `json_payload`
-
-2. **Added Column**: `is_definitive` BOOLEAN to `lens_versions` table
-   - Impact: New lenses can be marked as draft or definitive
-   - Migration: Existing lenses set to `is_definitive: true` during migration
+1. **Removed**: `markdown_content` from `lens_versions` table
+2. **Added**: `is_definitive` BOOLEAN to `lens_versions` table
 
 ### Behavioral Changes
-1. **Lens List Filtering**: Now shows ONLY definitive lenses
-   - Old: All lenses with `is_current: true` appeared
-   - New: Must have `is_definitive: true` AND `is_current: true`
-   - Impact: Draft lenses invisible until marked definitive
-
-2. **AI Prompt Format**: Changed section headers
-   - Old: AI generated `## 1) Identity & Promise` format
-   - New: AI generates `# Brand Voice & Personality` format
-   - Impact: Old lenses with empty json_payload need recreation
+- Lens list now shows ONLY lenses with `is_definitive: true` AND `is_current: true`
+- AI generates `# Brand Voice & Personality` format (not `## 1) Identity & Promise`)
 
 ### Component API Changes
 - `LensTestFlow`: Now accepts `lensData: LensData` instead of `lensMarkdown: string`
@@ -131,21 +97,29 @@
 
 ---
 
-## 📝 Key Historical Decisions
+## User Feedback Highlights
 
-### Confirmed Decisions
+### Positive
+- Format-specific storyboards: "I love this!"
+- Dashboard redesign with trending news and quick create
+- Simplified navigation (10→5 items)
+- n8n webhook integration for automatic image generation
+
+### Implemented Requests
+- Page too long → Hidden key facts, pacing, quality checks (~40% reduction)
+- Generation too slow → Condensed prompts (30-50% improvement)
+- Inline editing → All 4 formats supported
+- Dashboard redesign → Two-column layout with quick create
+
+---
+
+## Key Decisions
+
+### Confirmed
 - Single-user focus (no teams/workspaces yet)
 - OpenRouter for AI (no direct OpenAI/Anthropic)
 - Clipboard copy only (no export features yet)
-- No direct publishing (Phase 3)
 - News from external pipeline (no URL ingestion)
-
-### Technical Constraints
-- Must maintain brand voice consistency
-- 15-minute max generation time
-- Mobile-responsive required
-- WCAG AA accessibility
-- 60fps animations
 
 ### Business Rules
 - Human-in-the-loop always

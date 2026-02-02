@@ -1,7 +1,7 @@
 {
-  "/auth/login/page": "app/auth/login/page.js",
-  "/auth/sign-up/page": "app/auth/sign-up/page.js",
-  "/dashboard/library/page": "app/dashboard/library/page.js",
+  "/dashboard/articles/page": "app/dashboard/articles/page.js",
   "/dashboard/create/page": "app/dashboard/create/page.js",
-  "/dashboard/settings/page": "app/dashboard/settings/page.js"
+  "/dashboard/articles/[id]/page": "app/dashboard/articles/[id]/page.js",
+  "/dashboard/library/page": "app/dashboard/library/page.js",
+  "/dashboard/history/[id]/page": "app/dashboard/history/[id]/page.js"
 }
