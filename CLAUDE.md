@@ -4,6 +4,41 @@
 
 ---
 
+## Session Log: February 2, 2025 - n8n Webhook Integration Fix
+
+### Completed
+1. **Moved webhook trigger from Step 6 to Step 7**: Fixed timing issue where webhook fired before carousel data existed
+   - `/src/components/wizard/Step6ReviewStoryboard.tsx` - Removed webhook trigger, simplified to just approve and nextStep()
+   - `/src/components/wizard/Step7GenerateContent.tsx` - Added webhook trigger after generateContent() completes
+2. **Webhook payload includes runId**: n8n can now query `content_outputs WHERE run_id = '<runId>'` to get carousel_structure and carousel_copy
+3. **Flow corrected**:
+   - Step 6: Click "Approve & Generate Content" → updates run status → nextStep()
+   - Step 7: Page loads → useEffect triggers generateContent() → API creates carousel data → webhook fires with runId
+
+### Key Code Changes
+**Step 7** (`/src/components/wizard/Step7GenerateContent.tsx`):
+```typescript
+// After generateContent completes and fetchAllVersions():
+if (wizardData.storyboard?.graphic_structure) {
+  const webhookResult = await triggerGraphicGenerationWebhook({
+    runId: runId,
+    newsId: wizardData.article?.news_id || '',
+    newsTitle: wizardData.article?.title || '',
+    formatSpecName: wizardData.format?.spec_name || '',
+    storyboard: wizardData.storyboard.graphic_structure,
+    narrativeStrategy: wizardData.storyboard.narrative_strategy || [],
+    triggeredAt: new Date().toISOString()
+  })
+}
+```
+
+**Step 6** (`/src/components/wizard/Step6ReviewStoryboard.tsx`):
+- Removed `triggerGraphicGenerationWebhook` import
+- Removed `isGeneratingImages` state
+- Simplified `handleContinue()` to just update run status and call nextStep()
+
+---
+
 ## Session Log: February 2, 2025 - Carousel Content Generation
 
 ### Completed
@@ -26,9 +61,9 @@
    - Enables tracing generated content back to source news article and storyboard artifact
 
 ### Pending
+- [x] **n8n integration**: Webhook now triggers from Step 7 with runId for querying carousel data
 - [ ] **End-to-end test**: Create run with "Carousel 10" format, verify structure + copy generation
 - [ ] **Storyboard fidelity check**: Verify copy follows storyboard's `narrative_strategy` and `graphic_structure`
-- [ ] **n8n integration**: Test carousel JSON output with n8n image generation workflow
 - [ ] **Refinement flow**: Test carousel refinement (may need separate handling)
 
 ## Project Summary

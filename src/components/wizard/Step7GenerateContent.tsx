@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/Button'
+import { triggerGraphicGenerationWebhook } from '@/lib/webhooks/n8n'
 import type { WizardData } from './ContentWizard'
 
 interface Step7Props {
@@ -95,6 +96,27 @@ export function Step7GenerateContent({
 
       // Fetch all versions
       await fetchAllVersions()
+
+      // Trigger n8n webhook for image generation (carousel/graphic formats)
+      if (wizardData.storyboard?.graphic_structure) {
+        console.log('[Step7] Triggering n8n webhook for runId:', runId)
+        const webhookResult = await triggerGraphicGenerationWebhook({
+          runId: runId,
+          newsId: wizardData.article?.news_id || '',
+          newsTitle: wizardData.article?.title || '',
+          formatSpecName: wizardData.format?.spec_name || '',
+          storyboard: wizardData.storyboard.graphic_structure,
+          narrativeStrategy: wizardData.storyboard.narrative_strategy || [],
+          triggeredAt: new Date().toISOString()
+        })
+
+        if (webhookResult.success && webhookResult.images.length > 0) {
+          console.log('[Step7] Received', webhookResult.images.length, 'images from n8n')
+          updateWizardData({ generatedImages: webhookResult.images })
+        } else if (webhookResult.error) {
+          console.error('[Step7] Webhook error:', webhookResult.error)
+        }
+      }
     } catch (error: any) {
       console.error('Error generating content:', error)
       setError(error.message || 'Failed to generate content. Please try again.')
