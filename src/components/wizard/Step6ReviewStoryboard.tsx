@@ -5,7 +5,6 @@ import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/Button'
 import type { WizardData } from './ContentWizard'
 import type { Storyboard, VideoStructure, AudioStructure, TextStructure, GraphicStructure } from '@/types/database'
-import { triggerGraphicGenerationWebhook } from '@/lib/webhooks/n8n'
 
 interface Step6Props {
   wizardData: WizardData
@@ -986,8 +985,6 @@ export function Step6ReviewStoryboard({
     }
   }
 
-  const [isGeneratingImages, setIsGeneratingImages] = useState(false)
-
   const handleContinue = async () => {
     try {
       const supabase = createClient()
@@ -999,34 +996,11 @@ export function Step6ReviewStoryboard({
         })
         .eq('id', wizardData.runId)
 
-      // Trigger webhook for graphic formats and wait for images
-      if (formatType === 'graphic' && storyboard?.graphic_structure) {
-        setIsGeneratingImages(true)
-
-        const result = await triggerGraphicGenerationWebhook({
-          runId: wizardData.runId!,
-          newsId: wizardData.article?.news_id || '',
-          newsTitle: wizardData.article?.title || '',
-          formatSpecName: wizardData.format?.spec_name || '',
-          storyboard: storyboard.graphic_structure,
-          narrativeStrategy: storyboard.narrative_strategy || [],
-          triggeredAt: new Date().toISOString()
-        })
-
-        setIsGeneratingImages(false)
-
-        if (result.success && result.images.length > 0) {
-          updateWizardData({ generatedImages: result.images })
-        } else if (result.error) {
-          console.error('[Image Generation] Error:', result.error)
-          // Continue anyway - images are optional
-        }
-      }
-
+      // Webhook for image generation is triggered in Step 7 after content is generated
+      // This ensures carousel_structure and carousel_copy exist in content_outputs
       nextStep()
     } catch (error) {
       console.error('Error updating run:', error)
-      setIsGeneratingImages(false)
       alert('Failed to approve storyboard. Please try again.')
     }
   }
@@ -1420,24 +1394,12 @@ export function Step6ReviewStoryboard({
           variant="primary"
           size="lg"
           onClick={handleContinue}
-          disabled={!storyboard || isGenerating || isGeneratingImages}
+          disabled={!storyboard || isGenerating}
         >
-          {isGeneratingImages ? (
-            <>
-              <svg className="animate-spin w-5 h-5" fill="none" viewBox="0 0 24 24">
-                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-              </svg>
-              Generating Images...
-            </>
-          ) : (
-            <>
-              Approve & Generate Content
-              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-              </svg>
-            </>
-          )}
+          Approve & Generate Content
+          <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+          </svg>
         </Button>
       </div>
     </div>
