@@ -377,3 +377,60 @@ export interface CarouselCopy {
   story_summary: string
   slides: CarouselSlideCopy[]
 }
+
+// ============================================
+// TEMPLATE TYPE DEFINITIONS
+// ============================================
+
+export type TemplateStatus = 'WORKING' | 'PARTIAL' | 'SKIPPED'
+export type SlideType = 'intro' | 'content' | 'end_slide'
+export type StoryTone = 'sad' | 'neutral' | 'positive' | 'breaking'
+export type ContentSignal =
+  | 'quote_personal'
+  | 'quote_formal'
+  | 'timeline'
+  | 'explainer'
+  | 'context'
+  | 'background'
+  | 'visual_story'
+  | 'key_fact'
+  | 'detailed_narrative'
+  | 'long_form'
+
+export interface TemplateSelectionCriteria {
+  slide_types: SlideType[]
+  tone?: StoryTone[]
+  content_signals?: ContentSignal[]
+  categories?: string[]
+  priority?: number
+}
+
+export interface TemplateTextLimit {
+  min: number
+  max: number
+  example?: string
+  max_characters?: number
+}
+
+export interface TemplateInputField {
+  name: string
+  type: 'text' | 'image' | 'dynamic_image'
+  layer: string
+  node_id: string | null
+}
+
+export interface Template {
+  id: string
+  name: string
+  category: string
+  requires_image: boolean
+  status: TemplateStatus
+  usage_notes: string
+  text_limits: Record<string, TemplateTextLimit>
+  input_fields: TemplateInputField[]
+  selection_criteria: TemplateSelectionCriteria | null
+  figma_node_id?: string
+  layout_config?: Record<string, any>
+  layer_config?: Record<string, any>
+  updated_at?: string
+}

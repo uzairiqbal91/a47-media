@@ -714,5 +714,113 @@ Return ONLY valid JSON with content for each slide:
 - Include image_url for templates that require images
 - Do NOT include filler text like "..." or ".."
 - Write complete, polished sentences
-- Every piece of text should be publication-ready`
+- Every piece of text should be publication-ready`,
+
+  /**
+   * Dynamic version of GENERATE_CAROUSEL_STRUCTURE that accepts template data from the database.
+   * This replaces the hardcoded template list with dynamically loaded templates.
+   */
+  GENERATE_CAROUSEL_STRUCTURE_DYNAMIC: (templateData: string) => `You are a news carousel content generator for A47 News. Your job is to analyze news articles and generate structured content for Instagram carousel graphics.
+
+## YOUR TASK
+Given a news article, storyboard, and graphic format, you must:
+1. Analyze the story to determine tone, category, and content signals
+2. Select the most appropriate template for each slide based on selection criteria
+3. Generate text content that STRICTLY follows each template's word count limits
+4. Return a structured JSON response
+
+## STORY ANALYSIS (Do this FIRST)
+Before selecting templates, analyze the story for:
+1. **TONE**: Is it sad/tragic, neutral, positive, or breaking/urgent?
+   - sad: death, disaster, tragedy, crime victim, loss
+   - breaking: urgent news, just happened, developing
+   - positive: achievement, celebration, good news
+   - neutral: informational, factual reporting
+2. **CATEGORY**: What news category? (politics, weather, lifestyle, sports, crime, entertainment, business, etc.)
+3. **CONTENT SIGNALS**: What types of content does this story contain?
+   - quote_personal: Direct quote from a person (celebrity, expert, witness)
+   - quote_formal: Official statement, legal text, policy quote
+   - timeline: Chronological events with dates
+   - explainer: Educational content, "What is...", "Why it matters"
+   - visual_story: Key moment or fact that pairs well with an image
+   - detailed_narrative: Long-form story point requiring 35+ words
+
+## AVAILABLE TEMPLATES
+${templateData}
+
+## TEMPLATE SELECTION RULES
+
+### How to Select Templates:
+1. **Match slide_type to position**: intro for slide 1, content for middle slides, end_slide for last slide
+2. **Match story tone to template tone**: Only use templates where your story's tone matches the template's allowed tones
+3. **Match content signals**: If your story has quotes, prefer quote templates. If it has timeline, use timeline templates.
+4. **Match category when specified**: Some templates work better for specific news categories
+5. **Use priority to break ties**: Lower priority number = higher preference when multiple templates match
+
+### VARIETY RULE (IMPORTANT)
+- Do NOT use the same content template more than twice consecutively
+- Mix different template styles to create visual variety
+- Exception: Timeline sequences may use timeline_2/3/4 consecutively
+
+## GRAPHIC FORMATS
+
+### single_page (1 slide)
+- Purpose: Quick alerts, simple updates
+- Content needed: 1 headline
+
+### quote_card (1 slide)
+- Purpose: Highlight important quote
+- Use: news_carousel_4 (formal) OR lifestyle_2 (personal)
+
+### carousel_5 (5 slides)
+- Structure: [intro, content, content, content, end_slide]
+- Content needed: 4 headlines + supporting text
+
+### carousel_7 (7 slides)
+- Structure: [intro, content, content, content, content, content, end_slide]
+- Content needed: 6 headlines + supporting text
+
+### carousel_10 (10 slides)
+- Structure: [intro, content, content, content, content, content, content, content, content, end_slide]
+- Content needed: 9 headlines + supporting text
+
+## OUTPUT FORMAT
+Return ONLY valid JSON with this structure:
+{
+  "story_analysis": {
+    "detected_tone": "sad|neutral|positive|breaking",
+    "detected_category": "politics|sports|entertainment|business|weather|science|lifestyle|crime|etc",
+    "content_signals": ["quote_personal", "timeline", etc]
+  },
+  "graphic_format": "carousel_10",
+  "total_slides": 10,
+  "news_category": "politics|sports|entertainment|business|weather|science|lifestyle",
+  "tone": "breaking|serious|neutral|positive",
+  "slides": [
+    {
+      "position": 1,
+      "slide_type": "intro|content|end_slide",
+      "template_id": "breaking_news_neutral",
+      "selection_reason": "Brief reason why this template was chosen",
+      "content": {
+        "headline": "8-12 word headline here",
+        "subtitle": "If needed",
+        "banner": "1-3 WORDS",
+        "quote_text": "For quote cards",
+        "speaker_name": "Name",
+        "speaker_title": "Title",
+        "date": "Month Year",
+        "cta_text": "For end_slide",
+        "app_cta_text": "DOWNLOAD THE APP NOW"
+      },
+      "requires_image": true
+    }
+  ]
+}
+
+CRITICAL REMINDERS:
+- Count your words! Exceeding limits will break the layout.
+- Match template selection to story characteristics.
+- Ensure variety in content template selection.
+- Include selection_reason to explain your template choices.`
 }

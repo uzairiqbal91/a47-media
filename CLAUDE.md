@@ -1,6 +1,114 @@
 # A47 Media Workbench - Claude Context
 
-*Last Updated: February 2, 2025*
+*Last Updated: February 6, 2025*
+
+---
+
+## Session Log: February 6, 2025 - Dynamic Template Selection
+
+### Problem Identified
+AI was consistently defaulting to the same "safe" templates regardless of story content:
+
+**Before Fix (Template Distribution):**
+| Slide Type | Template | Usage Count |
+|------------|----------|-------------|
+| Intro | `breaking_news_neutral` | 23 (92%) |
+| Intro | `news_carousel_1` | 2 (8%) |
+| Intro | `breaking_news_sad` | 0 |
+| Intro | `weather_color_overlay` | 0 |
+| Content | `news_carousel_5` | 43 (dominant) |
+| Content | `lifestyle_2` | 1 (only once!) |
+| End | `end_slide_1` / `end_slide_2` | All |
+| End | `end_slide_3` / `end_slide_4` | 0 |
+
+**Root Cause:** Hardcoded template list in AI prompt with generic selection rules that didn't connect story characteristics to template choices.
+
+### Solution Implemented
+Replaced hardcoded template list with **dynamic database queries** that:
+1. Query templates table at runtime (excludes only SKIPPED status)
+2. Use structured `selection_criteria` JSONB column for story-appropriate matching
+3. Pass template metadata to AI including when-to-use rules
+
+### Database Changes
+
+**Migration Applied:**
+```sql
+ALTER TABLE templates ADD COLUMN selection_criteria JSONB;
+```
+
+**Selection Criteria Structure:**
+```json
+{
+  "slide_types": ["intro", "content", "end_slide"],
+  "tone": ["sad", "neutral", "positive", "breaking"],
+  "content_signals": ["quote_personal", "quote_formal", "timeline", "explainer"],
+  "categories": ["politics", "weather", "lifestyle"],
+  "priority": 1
+}
+```
+
+**Templates Updated:** 24 templates (20 WORKING + 4 PARTIAL) now have selection_criteria populated.
+
+### Files Created
+
+| File | Purpose |
+|------|---------|
+| `/src/lib/templates/getTemplatesForCarousel.ts` | Queries non-SKIPPED templates with selection_criteria from DB |
+| `/src/lib/templates/formatTemplatesForPrompt.ts` | Formats template data for AI prompt injection |
+| `/src/lib/templates/index.ts` | Module exports |
+
+### Files Modified
+
+| File | Changes |
+|------|---------|
+| `/src/types/database.ts` | Added types: `TemplateStatus`, `SlideType`, `StoryTone`, `ContentSignal`, `TemplateSelectionCriteria`, `Template` |
+| `/src/lib/ai/system-prompts.ts` | Added `GENERATE_CAROUSEL_STRUCTURE_DYNAMIC(templateData)` function |
+| `/src/app/api/runs/[id]/content/route.ts` | Imports template utilities, calls `getTemplatesForCarousel()`, uses dynamic prompt |
+
+### Template Selection Logic
+
+AI now selects templates based on:
+1. **Slide type**: intro, content, or end_slide (must match position)
+2. **Story tone**: sad, neutral, positive, breaking (detected from article content)
+3. **Content signals**: quote_personal, quote_formal, timeline, explainer, visual_story, detailed_narrative
+4. **News category**: politics, weather, lifestyle, crime, etc.
+5. **Priority**: Lower number = preferred when multiple templates match (1 = highest priority)
+6. **Variety rule**: Same content template cannot repeat more than twice consecutively
+
+### Expected Behavior After Fix
+
+| Story Characteristic | Expected Template |
+|---------------------|-------------------|
+| Sad/tragic news (death, disaster, crime) | `breaking_news_sad` intro |
+| Weather news | `weather_color_overlay` intro |
+| Personal quote (celebrity, expert, witness) | `lifestyle_2` |
+| Official quote (legal, policy, government) | `news_carousel_4` |
+| Timeline/chronological events | `timeline_1/2/3/4` |
+| Explainer content | `instagram_post_12`, `circle_shape_*` |
+| Positive story | `end_slide_3` for end |
+| Sad/breaking story | `end_slide_1` for end |
+
+### Verification Queries
+
+```sql
+-- Check template selection criteria is correctly populated
+SELECT id, selection_criteria->'tone', selection_criteria->'content_signals'
+FROM templates WHERE status != 'SKIPPED' ORDER BY id;
+
+-- Compare template distribution after fix
+SELECT slide->>'template_id' as template, COUNT(*)
+FROM content_outputs, jsonb_array_elements(carousel_structure->'slides') as slide
+WHERE carousel_structure IS NOT NULL AND created_at > '2026-02-06'
+GROUP BY slide->>'template_id' ORDER BY COUNT(*) DESC;
+```
+
+### Status
+- [x] Database migration applied
+- [x] Selection criteria populated for all 24 eligible templates
+- [x] Template query utility created
+- [x] AI prompt converted to dynamic version
+- [x] API route updated to use dynamic templates
+- [ ] **Pending UI testing** - User will test and provide feedback
 
 ---
 
@@ -112,8 +220,13 @@ Verify complete workflow and edge cases:
 ## Key File Paths
 
 ### AI System
-- `/src/lib/ai/system-prompts.ts` - GENERATE_ANGLES, GENERATE_STYLES, GENERATE_STORYBOARD, GENERATE_CONTENT, GENERATE_CAROUSEL_STRUCTURE, GENERATE_CAROUSEL_COPY
+- `/src/lib/ai/system-prompts.ts` - GENERATE_ANGLES, GENERATE_STYLES, GENERATE_STORYBOARD, GENERATE_CONTENT, GENERATE_CAROUSEL_STRUCTURE_DYNAMIC
 - `/src/lib/ai/lens-prompts.ts` - QA_LENS_PROMPT, SAMPLE_LENS_PROMPT
+
+### Template System (NEW - Feb 6, 2025)
+- `/src/lib/templates/getTemplatesForCarousel.ts` - Queries templates from DB with selection_criteria
+- `/src/lib/templates/formatTemplatesForPrompt.ts` - Formats templates for AI consumption
+- `/src/lib/templates/index.ts` - Module exports
 
 ### Core Wizard (7-step flow)
 - `/src/components/wizard/Step6ReviewStoryboard.tsx` - Storyboard with inline editing
@@ -144,6 +257,13 @@ Verify complete workflow and edge cases:
 - History shows runs where `status = 'completed'` AND `content_outputs IS NOT NULL`
 - Partial unique index enforces one active version per (run_id, artifact_type)
 - Carousel formats use `carousel_structure` + `carousel_copy` columns (content column is null)
+- Templates table has `status` (WORKING/PARTIAL/SKIPPED) and `selection_criteria` (JSONB) columns
+
+**Template Selection**:
+- Templates are queried at runtime from DB (excludes SKIPPED status only)
+- `selection_criteria` contains: slide_types, tone, content_signals, categories, priority
+- AI prompt is a function: `GENERATE_CAROUSEL_STRUCTURE_DYNAMIC(templateData)`
+- Priority 1 = highest preference when multiple templates match
 
 ---
 

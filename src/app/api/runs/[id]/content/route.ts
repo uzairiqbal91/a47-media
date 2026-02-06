@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { SYSTEM_PROMPTS } from '@/lib/ai/system-prompts'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
+import { getTemplatesForCarousel, formatTemplatesForPrompt } from '@/lib/templates'
 
 // Carousel format spec names that trigger two-step generation
 const CAROUSEL_FORMATS = ['Carousel 5', 'Carousel 7', 'Carousel 10', 'Quote Card', 'Single-page carousel']
@@ -109,9 +110,9 @@ export async function POST(
       // CAROUSEL FORMAT: Two-step generation
       // ========================================
 
-      // Determine image availability
-      const hasImage = !!news?.image_scrape_url
-      const imageCount = hasImage ? 1 : 0
+      // Fetch templates from database dynamically
+      const templates = await getTemplatesForCarousel()
+      const templateContext = formatTemplatesForPrompt(templates)
 
       // Map spec_name to graphic_format for AI
       const graphicFormatMap: Record<string, string> = {
@@ -141,22 +142,20 @@ ${JSON.stringify(storyboard, null, 2)}
 **Creator Lens:**
 ${lensMarkdown}
 
-**IMAGES AVAILABLE:** ${imageCount}
-**IMAGE STATUS:** ${hasImage ? 'YES - 1 image scraped from article. You may use image-based templates for up to 1 slide.' : 'NO - Use ONLY text-only templates'}
-
 ## INSTRUCTIONS
-1. Analyze the article content and tone
-2. **CRITICAL: Check IMAGE STATUS above. If NO images, only use text-only templates!**
-3. Based on the graphic format, generate content for each slide
+1. Analyze the article content, tone, and category
+2. Identify content signals (quotes, timeline, explainer content, etc.)
+3. Based on the graphic format, select the most appropriate template for each slide
 4. **COUNT YOUR WORDS! Each template has STRICT word limits.**
-5. Select appropriate templates following the selection rules
+5. Ensure template variety - don't repeat the same content template more than twice
 6. Return the structured JSON response
 
 Generate the carousel content now.
 `.trim()
 
+      // Use dynamic prompt with templates from database
       const structureResponse = await callOpenRouter(
-        SYSTEM_PROMPTS.GENERATE_CAROUSEL_STRUCTURE,
+        SYSTEM_PROMPTS.GENERATE_CAROUSEL_STRUCTURE_DYNAMIC(templateContext),
         structurePrompt,
         {
           temperature: 0.7,
