@@ -6,7 +6,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import JSZip from 'jszip'
 
-const N8N_GRAPHIC_WEBHOOK_URL = 'https://n8n.srv1078519.hstgr.cloud/webhook/deb5bb8a-66b8-4cf0-98f9-7e0527bf0d27'
+const N8N_GRAPHIC_WEBHOOK_URL = 'https://n8n.srv1078519.hstgr.cloud/webhook/e88c07f6-e6f0-49b1-a975-7045cd901d4a'
 
 export async function POST(request: NextRequest) {
   try {

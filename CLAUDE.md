@@ -1,6 +1,59 @@
 # A47 Media Workbench - Claude Context
 
-*Last Updated: February 2, 2025*
+*Last Updated: February 6, 2026*
+
+---
+
+## Session Log: February 6, 2026 - Figma Template Integration
+
+### Completed
+1. **Full Figma integration**: Upload Figma JSON → edit layers → render images
+2. **Per-user ownership**: `user_templates` table with RLS policies
+3. **A47 storage bucket**: Templates stored in `figma_templates` bucket with per-user folders
+4. **Figma integration**: All directories use `figma` naming convention
+
+### Key Architecture
+
+**API Routes** (`/api/figma/*`):
+- `convert/route.ts` → POST `/api/a47/convert` with `storage_config`
+- `templates/route.ts` → GET (filtered by ownership)
+- `templates/[id]/route.ts` → GET/PUT/DELETE (with ownership checks)
+- `render/route.ts` → POST `/api/a47/render` with `storage_config`
+
+**Storage Config** (sent with convert/render):
+```json
+{
+  "storage_config": {
+    "supabase_url": "https://cfsktcwxalknmohpuocg.supabase.co",
+    "supabase_key": "<service_role_key>",
+    "bucket": "figma_templates",
+    "path_prefix": "{user_id}"
+  }
+}
+```
+
+**Database** (`user_templates` table):
+- Columns: `publisher_id`, `figma_template_id`, `name`, `preview_url`, `storage_bucket`
+- RLS: Users can only view/modify their own templates
+- `storage_bucket = 'figma_templates'` for A47 bucket, `NULL` for legacy
+
+### File Structure
+```
+src/lib/figma/           — types, api, template-storage, content-mapper
+src/components/figma/    — CanvasPreview, LayerList, LayerRow, DynamicForm, RenderPreview, DragDropZone, TemplateCard
+src/app/api/figma/       — convert, templates, templates/[id], render routes
+src/app/dashboard/templates/ — page, upload, [id], [id]/render pages
+```
+
+### Known Limitations
+1. **One template per user**: path_prefix is `{user_id}` only. Backend needs to auto-append template_id for multi-template support.
+2. **Legacy templates**: Templates with `storage_bucket = NULL` use legacy render endpoint.
+
+### Infrastructure
+| Service | URL | Purpose |
+|---------|-----|---------|
+| A47 Supabase | `cfsktcwxalknmohpuocg.supabase.co` | Auth, brand_kits, user_templates, figma_templates bucket |
+| Figma Backend | `http://72.62.254.27:8200` | Template convert/CRUD/render API |
 
 ---
 
@@ -89,7 +142,12 @@ Connect brand assets to content generation:
 - Use brand guidelines in storyboard/content generation
 - Connect AI avatar to video generation workflows
 
-### 3. End-to-End Testing (Medium)
+### 3. Multi-Template Support (Medium)
+Fix Figma template storage to support multiple templates per user:
+- Backend needs to auto-append template_id to path_prefix
+- OR frontend pre-generates template_id before calling convert
+
+### 4. End-to-End Testing (Medium)
 Verify complete workflow and edge cases:
 - Full flow: dashboard → lens → article → angles → styles → storyboard → content
 - Test all regeneration flows and version navigation
@@ -111,6 +169,12 @@ Verify complete workflow and edge cases:
 
 ## Key File Paths
 
+### Figma Integration
+- `/src/lib/figma/` - types, api, template-storage, content-mapper
+- `/src/components/figma/` - UI components for template editing/rendering
+- `/src/app/api/figma/` - API proxy routes with ownership checks
+- `/src/app/dashboard/templates/` - Dashboard pages
+
 ### AI System
 - `/src/lib/ai/system-prompts.ts` - GENERATE_ANGLES, GENERATE_STYLES, GENERATE_STORYBOARD, GENERATE_CONTENT, GENERATE_CAROUSEL_STRUCTURE, GENERATE_CAROUSEL_COPY
 - `/src/lib/ai/lens-prompts.ts` - QA_LENS_PROMPT, SAMPLE_LENS_PROMPT
@@ -127,7 +191,7 @@ Verify complete workflow and edge cases:
 ### Dashboard
 - `/src/app/dashboard/page.tsx` - Two-column layout (Trending Sources + Pipeline)
 - `/src/app/dashboard/library/page.tsx` - Combined Articles + History
-- `/src/components/dashboard/DashboardNav.tsx` - 5-item sidebar navigation
+- `/src/components/dashboard/DashboardNav.tsx` - 6-item sidebar navigation (includes Templates)
 
 ---
 
@@ -138,13 +202,18 @@ Verify complete workflow and edge cases:
 - Artifact versioning: `is_active`, `is_definitive`, `version_number` flags
 - Server-side proxy for n8n webhooks (CORS bypass)
 - CSS utilities: `.card-lift`, `.status-dot-pulse`, `.glass-card`
+- **TypeScript constraint**: Use `Array.from(new Set())` instead of `[...new Set()]`
 
 **Database**:
 - RLS on all tables including UPDATE/DELETE on `artifacts`
 - History shows runs where `status = 'completed'` AND `content_outputs IS NOT NULL`
 - Partial unique index enforces one active version per (run_id, artifact_type)
 - Carousel formats use `carousel_structure` + `carousel_copy` columns (content column is null)
+- `user_templates` table for Figma template ownership with RLS
+
+**Environment Variables**:
+- `FIGMA_API_URL=http://72.62.254.27:8200` (server-side only)
 
 ---
 
-*See HISTORY.md for session logs, ARCHITECTURE.md for full technical reference*
+*See Integration.md for detailed Figma integration documentation, ARCHITECTURE.md for full technical reference*

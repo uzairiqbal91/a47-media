@@ -5,6 +5,8 @@ import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/Button'
 import { triggerGraphicGenerationWebhook } from '@/lib/webhooks/n8n'
+import { renderTemplate, getTemplate as getFigmaTemplate } from '@/lib/figma/api'
+import { mapSlideToTemplateInputs, mapContentToTemplateInputs } from '@/lib/figma/content-mapper'
 import type { WizardData } from './ContentWizard'
 
 interface Step7Props {
@@ -107,7 +109,13 @@ export function Step7GenerateContent({
           formatSpecName: wizardData.format?.spec_name || '',
           storyboard: wizardData.storyboard.graphic_structure,
           narrativeStrategy: wizardData.storyboard.narrative_strategy || [],
-          triggeredAt: new Date().toISOString()
+          triggeredAt: new Date().toISOString(),
+          lensVersion: {
+            id: wizardData.lens?.lens_versions?.[0]?.id || '',
+            versionNumber: wizardData.lens?.lens_versions?.[0]?.version_number || 1,
+            jsonPayload: wizardData.lens?.lens_versions?.[0]?.json_payload,
+            lensName: wizardData.lens?.name || ''
+          }
         })
 
         if (webhookResult.success && webhookResult.images.length > 0) {
@@ -116,6 +124,57 @@ export function Step7GenerateContent({
         } else if (webhookResult.error) {
           console.error('[Step7] Webhook error:', webhookResult.error)
         }
+      }
+
+      // Figma auto-rendering: check for linked templates in Brand Kit
+      try {
+        const supabase = createClient()
+        const { data: brandKit } = await supabase
+          .from('brand_kits')
+          .select('templates')
+          .single()
+
+        if (brandKit?.templates) {
+          const linkedTemplates = (brandKit.templates as any[]).filter(
+            (t: any) => t.figma_template_id
+          )
+
+          if (linkedTemplates.length > 0) {
+            const figmaImages: string[] = []
+
+            for (const linkedTpl of linkedTemplates) {
+              const figTemplate = await getFigmaTemplate(linkedTpl.figma_template_id)
+
+              // Carousel content: render each slide
+              if (contentData.carousel_copy?.slides) {
+                for (const slide of contentData.carousel_copy.slides) {
+                  const inputs = mapSlideToTemplateInputs(slide, figTemplate)
+                  if (Object.keys(inputs).length > 0) {
+                    const result = await renderTemplate(linkedTpl.figma_template_id, inputs)
+                    if (result.image_url) figmaImages.push(result.image_url)
+                  }
+                }
+              }
+              // Graphic content: render once
+              else if (contentData.body || contentData.title) {
+                const inputs = mapContentToTemplateInputs(contentData, figTemplate)
+                if (Object.keys(inputs).length > 0) {
+                  const result = await renderTemplate(linkedTpl.figma_template_id, inputs)
+                  if (result.image_url) figmaImages.push(result.image_url)
+                }
+              }
+            }
+
+            if (figmaImages.length > 0) {
+              console.log('[Step7] Rendered', figmaImages.length, 'images via Figma')
+              const existing = wizardData.generatedImages || []
+              updateWizardData({ generatedImages: [...existing, ...figmaImages] })
+            }
+          }
+        }
+      } catch (figmaErr) {
+        console.error('[Step7] Figma auto-render error:', figmaErr)
+        // Non-blocking — n8n images (if any) are already saved
       }
     } catch (error: any) {
       console.error('Error generating content:', error)
