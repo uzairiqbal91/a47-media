@@ -12,7 +12,7 @@ export interface TemplateForAI {
 
 /**
  * Fetches eligible templates from the database for carousel generation.
- * Templates are filtered to exclude only SKIPPED status (includes WORKING and PARTIAL).
+ * Templates are filtered to WORKING status only (excludes PARTIAL and SKIPPED).
  *
  * @returns Array of templates formatted for AI consumption
  */
@@ -22,7 +22,7 @@ export async function getTemplatesForCarousel(): Promise<TemplateForAI[]> {
   const { data: templates, error } = await supabase
     .from('templates')
     .select('id, category, usage_notes, input_fields, text_limits, selection_criteria')
-    .neq('status', 'SKIPPED')
+    .eq('status', 'WORKING')
     .not('selection_criteria', 'is', null)
     .order('category')
     .order('id')
