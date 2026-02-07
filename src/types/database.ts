@@ -113,6 +113,7 @@ export interface ContentOutput {
   version_number: number
   is_current: boolean
   created_at: string
+  infographic_image?: InfographicImageMetadata | null
 }
 
 // ============================================
@@ -343,6 +344,22 @@ export interface Notification {
   preview_data: NotificationPreview
   is_read: boolean
   created_at: string
+}
+
+// ============================================
+// INFOGRAPHIC TYPE DEFINITIONS
+// ============================================
+
+export interface InfographicImageMetadata {
+  image_url: string
+  storage_path: string
+  prompt_used: string
+  model: string
+  mime_type: string
+  generated_at: string
+  news_id: string
+  artifact_id: string
+  text_response?: string | null
 }
 
 // ============================================

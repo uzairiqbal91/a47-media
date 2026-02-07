@@ -90,15 +90,20 @@ export function Step7GenerateContent({
       // API already saved to content_outputs and updated run status
       const contentData = result.data
 
-      setContent(contentData)
+      // Handle infographic response
+      if (contentData.infographic_image) {
+        setContent({ infographic_image: contentData.infographic_image })
+      } else {
+        setContent(contentData)
+      }
       setCurrentVersion(1)
       updateWizardData({ content: contentData })
 
       // Fetch all versions
       await fetchAllVersions()
 
-      // Trigger n8n webhook for image generation (carousel/graphic formats)
-      if (wizardData.storyboard?.graphic_structure) {
+      // Trigger n8n webhook for image generation (carousel/graphic formats, NOT infographic)
+      if (wizardData.storyboard?.graphic_structure && wizardData.format?.spec_name !== 'Infographic') {
         console.log('[Step7] Triggering n8n webhook for runId:', runId)
         const webhookResult = await triggerGraphicGenerationWebhook({
           runId: runId,
@@ -159,7 +164,12 @@ export function Step7GenerateContent({
       const refinedContent = result.data
       const newVersion = result.version
 
-      setContent(refinedContent)
+      // Handle infographic refinement response
+      if (refinedContent.infographic_image) {
+        setContent({ infographic_image: refinedContent.infographic_image })
+      } else {
+        setContent(refinedContent)
+      }
       setCurrentVersion(newVersion)
       updateWizardData({ content: refinedContent })
 
@@ -177,9 +187,11 @@ export function Step7GenerateContent({
   const handleCopy = async () => {
     if (!content) return
 
-    // Handle carousel content differently
+    // Handle different content types
     let textToCopy: string
-    if (content.carousel_structure || content.carousel_copy) {
+    if (content.infographic_image) {
+      textToCopy = content.infographic_image.image_url
+    } else if (content.carousel_structure || content.carousel_copy) {
       textToCopy = JSON.stringify({
         carousel_structure: content.carousel_structure,
         carousel_copy: content.carousel_copy
@@ -208,11 +220,24 @@ export function Step7GenerateContent({
     generateContent()
   }
 
+  const handleDownloadInfographic = () => {
+    if (!content?.infographic_image?.image_url) return
+    const link = document.createElement('a')
+    link.href = content.infographic_image.image_url
+    link.download = `infographic-v${currentVersion}.png`
+    link.target = '_blank'
+    link.click()
+  }
+
+  const isInfographicFormat = wizardData.format?.spec_name === 'Infographic'
+
   const handleVersionSwitch = (versionNumber: number) => {
     const version = allVersions.find(v => v.version_number === versionNumber)
     if (version) {
-      // Handle both carousel and regular content
-      if (version.carousel_structure || version.carousel_copy) {
+      // Handle infographic, carousel, and regular content
+      if (version.infographic_image) {
+        setContent({ infographic_image: version.infographic_image })
+      } else if (version.carousel_structure || version.carousel_copy) {
         setContent({
           carousel_structure: version.carousel_structure,
           carousel_copy: version.carousel_copy
@@ -293,11 +318,12 @@ export function Step7GenerateContent({
             <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
           </svg>
           <p className="text-xl font-bold text-neutral-900 mb-3">
-            Generating Your Content...
+            {isInfographicFormat ? 'Generating Your Infographic...' : 'Generating Your Content...'}
           </p>
           <p className="text-neutral-600 text-center max-w-md">
-            AI is crafting your content using your House Lens, selected angle, and narrative style.
-            This may take 30-60 seconds.
+            {isInfographicFormat
+              ? 'AI is creating your infographic image based on the approved storyboard. This may take 30-90 seconds.'
+              : 'AI is crafting your content using your House Lens, selected angle, and narrative style. This may take 30-60 seconds.'}
           </p>
         </div>
       )}
@@ -360,6 +386,60 @@ export function Step7GenerateContent({
             </div>
           )}
 
+          {/* Infographic Display */}
+          {content.infographic_image && (
+            <div className="space-y-4 mb-6">
+              <div className="bg-gradient-to-br from-purple-50 to-purple-100 rounded-xl p-4 border border-purple-200">
+                <div className="flex items-center gap-2 mb-1">
+                  <svg className="w-5 h-5 text-purple-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                  </svg>
+                  <h4 className="font-bold text-neutral-900">Infographic</h4>
+                  <span className="text-xs bg-purple-200 text-purple-700 px-2 py-0.5 rounded-full font-semibold">
+                    1080 x 1920
+                  </span>
+                </div>
+                <p className="text-sm text-neutral-600">
+                  AI-generated infographic ready for Instagram Story.
+                </p>
+              </div>
+
+              <div className="flex justify-center">
+                <div className="relative group max-w-sm w-full rounded-xl overflow-hidden border border-neutral-200 bg-white shadow-sm">
+                  <img
+                    src={content.infographic_image.image_url}
+                    alt="Generated infographic"
+                    className="w-full h-auto"
+                    style={{ aspectRatio: '9/16' }}
+                  />
+                  <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-3">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={handleDownloadInfographic}
+                    >
+                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                      </svg>
+                      Download
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => window.open(content.infographic_image.image_url, '_blank')}
+                      className="bg-white/90"
+                    >
+                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+                      </svg>
+                      Full Size
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Carousel Content Display */}
           {(content.carousel_structure || content.carousel_copy) && (
             <div className="space-y-6 mb-6">
@@ -410,8 +490,8 @@ export function Step7GenerateContent({
             </div>
           )}
 
-          {/* Regular Content Display (non-carousel) */}
-          {!content.carousel_structure && !content.carousel_copy && (
+          {/* Regular Content Display (non-carousel, non-infographic) */}
+          {!content.carousel_structure && !content.carousel_copy && !content.infographic_image && (
             <div className="bg-white/60 rounded-xl p-8 border border-neutral-200 mb-6">
               {content.title && (
                 <h2 className="text-2xl font-bold text-neutral-900 mb-6">
@@ -557,42 +637,85 @@ export function Step7GenerateContent({
           )}
 
           {/* Refinement Presets */}
-          <div className="mb-8">
-            <h4 className="text-sm font-bold text-neutral-900 mb-4">
-              Quick Refinements
-              {isRefining && <span className="ml-2 text-brand">(Refining...)</span>}
-            </h4>
-            <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-              {REFINEMENT_PRESETS.map((preset) => {
-                const isThisRefining = refiningPreset === preset.label
-                return (
-                  <Button
-                    key={preset.label}
-                    variant="outline"
-                    size="sm"
-                    onClick={() => handleRefine(preset)}
-                    disabled={isRefining}
-                    className="justify-start"
-                  >
-                    {isThisRefining ? (
-                      <svg className="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24">
-                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-                      </svg>
-                    ) : (
-                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                      </svg>
-                    )}
-                    {preset.label}
-                  </Button>
-                )
-              })}
+          {isInfographicFormat ? (
+            <div className="mb-8">
+              <h4 className="text-sm font-bold text-neutral-900 mb-4">
+                Refine Infographic
+                {isRefining && <span className="ml-2 text-brand">(Regenerating...)</span>}
+              </h4>
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+                {[
+                  { label: 'Bolder Colors', instruction: 'Use more vibrant, bold colors with higher contrast' },
+                  { label: 'Simpler Layout', instruction: 'Simplify the layout with fewer visual elements and more whitespace' },
+                  { label: 'More Detail', instruction: 'Add more data points, icons, and visual detail to the infographic' },
+                ].map((preset) => {
+                  const isThisRefining = refiningPreset === preset.label
+                  return (
+                    <Button
+                      key={preset.label}
+                      variant="outline"
+                      size="sm"
+                      onClick={() => handleRefine(preset)}
+                      disabled={isRefining}
+                      className="justify-start"
+                    >
+                      {isThisRefining ? (
+                        <svg className="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24">
+                          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                        </svg>
+                      ) : (
+                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                        </svg>
+                      )}
+                      {preset.label}
+                    </Button>
+                  )
+                })}
+              </div>
+              <p className="text-xs text-neutral-500 mt-3">
+                Each refinement regenerates the infographic as a new version.
+              </p>
             </div>
-            <p className="text-xs text-neutral-500 mt-3">
-              Each refinement creates a new version. You can switch between versions and compare them.
-            </p>
-          </div>
+          ) : (
+            <div className="mb-8">
+              <h4 className="text-sm font-bold text-neutral-900 mb-4">
+                Quick Refinements
+                {isRefining && <span className="ml-2 text-brand">(Refining...)</span>}
+              </h4>
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+                {REFINEMENT_PRESETS.map((preset) => {
+                  const isThisRefining = refiningPreset === preset.label
+                  return (
+                    <Button
+                      key={preset.label}
+                      variant="outline"
+                      size="sm"
+                      onClick={() => handleRefine(preset)}
+                      disabled={isRefining}
+                      className="justify-start"
+                    >
+                      {isThisRefining ? (
+                        <svg className="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24">
+                          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                        </svg>
+                      ) : (
+                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                        </svg>
+                      )}
+                      {preset.label}
+                    </Button>
+                  )
+                })}
+              </div>
+              <p className="text-xs text-neutral-500 mt-3">
+                Each refinement creates a new version. You can switch between versions and compare them.
+              </p>
+            </div>
+          )}
 
           {/* Version Comparison */}
           {showVersionComparison && allVersions.length > 1 && (
@@ -623,10 +746,20 @@ export function Step7GenerateContent({
                       {new Date(version.created_at).toLocaleString()}
                     </div>
                     <div className="text-sm text-neutral-700 line-clamp-3">
-                      {version.carousel_copy?.story_summary ||
-                       version.content?.body?.substring(0, 150) ||
-                       (version.carousel_structure ? `Carousel with ${version.carousel_structure.total_slides} slides` : 'No preview available')}
-                      {!version.carousel_copy?.story_summary && version.content?.body && '...'}
+                      {version.infographic_image ? (
+                        <img
+                          src={version.infographic_image.image_url}
+                          alt={`Infographic V${version.version_number}`}
+                          className="w-full max-w-[120px] h-auto rounded border border-neutral-200"
+                        />
+                      ) : (
+                        <>
+                          {version.carousel_copy?.story_summary ||
+                           version.content?.body?.substring(0, 150) ||
+                           (version.carousel_structure ? `Carousel with ${version.carousel_structure.total_slides} slides` : 'No preview available')}
+                          {!version.carousel_copy?.story_summary && version.content?.body && '...'}
+                        </>
+                      )}
                     </div>
                   </div>
                 ))}

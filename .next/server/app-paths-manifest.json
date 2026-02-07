@@ -1,7 +1,4 @@
 {
-  "/api/notifications/route": "app/api/notifications/route.js",
-  "/api/webhook/n8n-images/route": "app/api/webhook/n8n-images/route.js",
-  "/page": "app/page.js",
-  "/dashboard/create/page": "app/dashboard/create/page.js",
-  "/dashboard/page": "app/dashboard/page.js"
+  "/_not-found/page": "app/_not-found/page.js",
+  "/page": "app/page.js"
 }
