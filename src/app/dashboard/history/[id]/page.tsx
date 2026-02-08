@@ -2,6 +2,7 @@ import { createClient } from '@/lib/supabase/server'
 import { redirect, notFound } from 'next/navigation'
 import Link from 'next/link'
 import { CopyButton } from '@/components/ui/CopyButton'
+import { FinalContentDisplay } from '@/components/history/FinalContentDisplay'
 
 interface PageProps {
   params: Promise<{ id: string }>
@@ -548,6 +549,14 @@ export default async function HistoryDetailPage({ params }: PageProps) {
       )}
 
       {/* Final Content - Accordion */}
+      {(() => {
+        const isCarouselFormat = !!(contentOutputs?.carousel_structure || contentOutputs?.carousel_copy)
+        const hasDisplayableContent =
+          contentOutputs?.infographic_image ||
+          (isCarouselFormat && contentOutputs?.generated_image_urls?.length > 0) ||
+          (!isCarouselFormat && contentData)
+        return hasDisplayableContent ? true : false
+      })() && (
       <details className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 mb-6 group" open>
         <summary className="p-6 cursor-pointer list-none flex items-center justify-between hover:bg-white/20 rounded-2xl transition-colors">
           <div className="flex items-center gap-3">
@@ -564,130 +573,17 @@ export default async function HistoryDetailPage({ params }: PageProps) {
           </div>
         </summary>
         <div className="px-6 pb-6 pt-2">
-          <div className="bg-neutral-50 rounded-xl p-6 border border-neutral-200">
-            {/* Render based on content type */}
-            {!contentData && (
-              <p className="text-neutral-500">No content available</p>
-            )}
-
-            {/* String content or body property */}
-            {contentData && (typeof contentData === 'string' || contentData.body) && (
-              <pre className="whitespace-pre-wrap font-sans text-neutral-800 leading-relaxed">
-                {typeof contentData === 'string' ? contentData : contentData.body}
-              </pre>
-            )}
-
-            {/* Graphic format - slides */}
-            {contentData && contentData.slides && Array.isArray(contentData.slides) && (
-              <div className="space-y-4">
-                {contentData.title && (
-                  <h3 className="text-lg font-bold text-neutral-900 mb-4">{contentData.title}</h3>
-                )}
-                {contentData.slides.map((slide: any, idx: number) => (
-                  <div key={idx} className="p-4 bg-white rounded-lg border border-neutral-200">
-                    <div className="flex items-center gap-2 mb-2">
-                      <span className="px-2 py-1 bg-brand/10 text-brand rounded text-xs font-semibold">
-                        Slide {idx + 1}
-                      </span>
-                    </div>
-                    {slide.headline && (
-                      <h4 className="font-bold text-neutral-900 mb-2">{slide.headline}</h4>
-                    )}
-                    {slide.body_text && (
-                      <p className="text-neutral-700 mb-2">{slide.body_text}</p>
-                    )}
-                    {slide.visual_description && (
-                      <p className="text-sm text-neutral-500 italic">Visual: {slide.visual_description}</p>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {/* Video format - beats */}
-            {contentData && contentData.beats && Array.isArray(contentData.beats) && (
-              <div className="space-y-4">
-                {contentData.beats.map((beat: any, idx: number) => (
-                  <div key={idx} className="p-4 bg-white rounded-lg border border-neutral-200">
-                    <div className="flex items-center gap-2 mb-2">
-                      <span className="px-2 py-1 bg-purple-100 text-purple-700 rounded text-xs font-semibold">
-                        Beat {idx + 1}
-                      </span>
-                      {beat.timing && (
-                        <span className="text-xs text-neutral-500">{beat.timing}</span>
-                      )}
-                    </div>
-                    {beat.narration && (
-                      <p className="text-neutral-800 mb-2">{beat.narration}</p>
-                    )}
-                    {beat.visuals && (
-                      <p className="text-sm text-neutral-500 italic">Visuals: {beat.visuals}</p>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {/* Audio format - segments */}
-            {contentData && contentData.segments && Array.isArray(contentData.segments) && (
-              <div className="space-y-4">
-                {contentData.segments.map((segment: any, idx: number) => (
-                  <div key={idx} className="p-4 bg-white rounded-lg border border-neutral-200">
-                    <div className="flex items-center gap-2 mb-2">
-                      <span className="px-2 py-1 bg-green-100 text-green-700 rounded text-xs font-semibold">
-                        Segment {idx + 1}
-                      </span>
-                      {segment.duration && (
-                        <span className="text-xs text-neutral-500">{segment.duration}</span>
-                      )}
-                    </div>
-                    {segment.script && (
-                      <p className="text-neutral-800">{segment.script}</p>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {/* Text format - sections */}
-            {contentData && contentData.sections && Array.isArray(contentData.sections) && (
-              <div className="space-y-4">
-                {contentData.introduction && (
-                  <div className="mb-4">
-                    <h4 className="font-bold text-neutral-900 mb-2">Introduction</h4>
-                    <p className="text-neutral-700">{contentData.introduction.hook || contentData.introduction}</p>
-                  </div>
-                )}
-                {contentData.sections.map((section: any, idx: number) => (
-                  <div key={idx} className="p-4 bg-white rounded-lg border border-neutral-200">
-                    <h4 className="font-bold text-neutral-900 mb-2">{section.heading || `Section ${idx + 1}`}</h4>
-                    <p className="text-neutral-700">{section.content || section.body}</p>
-                  </div>
-                ))}
-                {contentData.conclusion && (
-                  <div className="mt-4">
-                    <h4 className="font-bold text-neutral-900 mb-2">Conclusion</h4>
-                    <p className="text-neutral-700">{contentData.conclusion.summary || contentData.conclusion}</p>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Fallback for unknown formats */}
-            {contentData &&
-             typeof contentData !== 'string' &&
-             !contentData.body &&
-             !contentData.slides &&
-             !contentData.beats &&
-             !contentData.segments &&
-             !contentData.sections && (
-              <pre className="whitespace-pre-wrap font-sans text-neutral-800 leading-relaxed text-sm">
-                {JSON.stringify(contentData, null, 2)}
-              </pre>
-            )}
-          </div>
+          <FinalContentDisplay
+            contentData={contentOutputs?.content}
+            infographicImage={contentOutputs?.infographic_image || null}
+            carouselStructure={contentOutputs?.carousel_structure || null}
+            carouselCopy={contentOutputs?.carousel_copy || null}
+            generatedImageUrls={contentOutputs?.generated_image_urls || null}
+            formatSpecName={format?.spec_name || ''}
+          />
         </div>
       </details>
+      )}
 
       {/* Actions */}
       <div className="flex items-center justify-between">

@@ -1,6 +1,113 @@
 # A47 Media Workbench - Claude Context
 
-*Last Updated: February 6, 2025*
+*Last Updated: February 9, 2025*
+
+---
+
+## Session Log: February 9, 2025 - Progressive Image Loading ("X of Y" Progress)
+
+### Problem Identified
+After the DB trigger fix (below), n8n sends image callbacks incrementally (one or a few at a time). But the polling logic in Step 7 transitioned to `'ready'` as soon as `generated_image_urls.length > 0`. This meant:
+- On a Carousel 10 run, the first image arrives → polling stops → user sees only 1 slide
+- The remaining 9 images are generated and written to DB, but the UI never picks them up
+- User is stuck seeing 1 slide with no indication that more are coming
+
+### Solution Implemented
+Updated `Step7GenerateContent.tsx` to keep polling until ALL expected images arrive, with progressive "X of Y" progress display.
+
+### Changes Made
+
+**File Modified:** `/src/components/wizard/Step7GenerateContent.tsx`
+
+| Change | Description |
+|--------|-------------|
+| **`expectedSlideCount`** | New derived value from `carousel_structure.total_slides` or `carousel_copy.slides.length` |
+| **Polling loop** | Only transitions to `'ready'` when `urls.length >= expectedSlideCount`. Partial URLs are set for display while polling continues |
+| **`generateContent()` image check** | Three-way logic: all present → `'ready'`; partial → start polling (skip webhook); zero → trigger webhook + poll |
+| **Count-based progress bar** | Progress bar fills based on `imageCount / expectedSlideCount` instead of `elapsed / timeout` |
+| **Polling banner text** | Changed from `"Generating slide images... (45s)"` to `"Generating slide images — 3 of 10"` with elapsed time as secondary info |
+| **Image thumbnails** | Slide preview cards show 48x48 thumbnail + green checkmark when image exists; grey placeholder with spinner when pending |
+| **`handleCheckAgain`** | Compares count vs expected; partial → restart polling; all present → `'ready'` |
+| **Timeout banner** | Shows `"7 of 10 images generated — some are still processing"` when partial images exist |
+
+### State Transitions
+
+```
+generateContent() completes:
+  → Images in DB: count >= expected  → 'ready' (skip webhook/polling)
+  → Images in DB: count > 0         → 'polling' (skip webhook, resume with partial URLs)
+  → Images in DB: count === 0       → 'polling' (trigger webhook, start polling)
+
+During polling:
+  → count >= expected → 'ready'
+  → count < expected  → stay 'polling', update generatedImageUrls for display
+  → elapsed >= 180s   → 'timeout'
+```
+
+### Status
+- [x] Polling loop updated for progressive loading
+- [x] Count-based progress bar replacing time-based
+- [x] Image thumbnails in carousel preview cards
+- [x] Timeout banner shows partial count
+- [x] handleCheckAgain handles partial state
+- [x] TypeScript clean (zero diagnostics)
+- [ ] **Pending UI testing** — verify with live Carousel 10 run
+
+---
+
+## Session Log: February 9, 2025 - Auto-populate Generated Image URLs via DB Trigger
+
+### Problem Identified
+When n8n generates carousel images and uploads them to Supabase Storage (`A47/Graphic/`), the `content_outputs.generated_image_urls` column stayed null. The designed flow relied on n8n calling back to `/api/webhook/n8n-callback` with image URLs, but n8n never made that callback. This meant:
+- Step 7's polling timed out after 3 minutes (images never appeared)
+- History page showed no images even though they existed in storage
+- Manual SQL backfills were needed to populate the column
+
+### Solution Implemented
+Created a **Postgres trigger on `storage.objects`** that automatically populates `generated_image_urls` whenever images are uploaded to `A47/Graphic/`. This eliminates the dependency on n8n's callback entirely.
+
+### Database Changes
+
+**Migration Applied:** `auto_populate_generated_image_urls`
+
+1. **Trigger function** `public.handle_graphic_image_upload()`:
+   - Fires AFTER INSERT on `storage.objects`
+   - Filters for bucket `A47` with name starting with `Graphic/`
+   - Extracts run_id UUID from filename pattern `Graphic/{uuid}-...`
+   - Aggregates ALL image URLs for that run_id, ordered by `created_at ASC`
+   - Updates `content_outputs.generated_image_urls` for the matching run (`is_current = true`)
+   - Uses `SECURITY DEFINER` to write to `public.content_outputs` from a trigger on `storage.objects`
+
+2. **Trigger** `on_graphic_image_upload` on `storage.objects` AFTER INSERT
+
+3. **One-time backfill**: Populated `generated_image_urls` for all existing runs that had images in storage but null URLs (10 runs backfilled)
+
+### Key Design Decisions
+- Re-aggregates ALL images on each upload — ensures the list is always complete and ordered
+- `ORDER BY created_at ASC` — n8n generates images in slide sequence, so chronological = correct order
+- No count-gating — populates immediately on first upload, updates on each subsequent upload
+- Step 7's existing polling picks up images progressively as they arrive
+
+### Backfill Results
+| Run ID (prefix) | Images |
+|-----------------|--------|
+| `5859f49c` | 5 |
+| `952d279b` | 20 |
+| `43da74d8` | 7 |
+| `5f69bb17` | 5 |
+| `f35e4bb0` | 5 |
+| `9cb32375` | 5 |
+| `3b290acd` | 10 |
+| `9a96f538` | 10 |
+| `89f73008` | 5 |
+| `6f29c03b` | 3 |
+
+### Status
+- [x] Migration applied (trigger function + trigger)
+- [x] Backfill completed for all existing runs
+- [x] Trigger verified active (`tgenabled: "O"`)
+- [x] User confirmed images populate correctly on new uploads
+- **No app code changes needed** — existing polling in Step 7 and history page already read from `generated_image_urls`
 
 ---
 
@@ -258,6 +365,7 @@ Verify complete workflow and edge cases:
 - Partial unique index enforces one active version per (run_id, artifact_type)
 - Carousel formats use `carousel_structure` + `carousel_copy` columns (content column is null)
 - Templates table has `status` (WORKING/PARTIAL/SKIPPED) and `selection_criteria` (JSONB) columns
+- **DB trigger** `on_graphic_image_upload` on `storage.objects` auto-populates `content_outputs.generated_image_urls` when images are uploaded to `A47/Graphic/` — no n8n callback needed
 
 **Template Selection**:
 - Templates are queried at runtime from DB (excludes SKIPPED status only)

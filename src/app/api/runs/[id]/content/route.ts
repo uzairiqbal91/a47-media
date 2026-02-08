@@ -345,6 +345,27 @@ Generate the copy now.
       carouselCopy.news_id = news.id
       carouselCopy.artifact_id = storyboardArtifact.id
 
+      // Determine next version number
+      const { data: existingCarouselOutputs } = await supabase
+        .from('content_outputs')
+        .select('version_number')
+        .eq('run_id', runId)
+        .order('version_number', { ascending: false })
+        .limit(1)
+
+      const nextCarouselVersion = existingCarouselOutputs && existingCarouselOutputs.length > 0
+        ? existingCarouselOutputs[0].version_number + 1
+        : 1
+
+      // Mark existing versions as not current
+      if (nextCarouselVersion > 1) {
+        await supabase
+          .from('content_outputs')
+          .update({ is_current: false })
+          .eq('run_id', runId)
+          .eq('is_current', true)
+      }
+
       // Save to content_outputs table with carousel columns
       const { error: contentError } = await supabase
         .from('content_outputs')
@@ -353,7 +374,7 @@ Generate the copy now.
           carousel_structure: carouselStructure,
           carousel_copy: carouselCopy,
           content: 'CAROUSEL_FORMAT', // Placeholder - actual data in carousel_structure/carousel_copy columns
-          version_number: 1,
+          version_number: nextCarouselVersion,
           is_current: true,
           status: 'final'
         })
@@ -421,13 +442,34 @@ Transform this storyboard into publish-ready content that matches the creator's 
       // Parse the AI response
       const parsed = parseAIResponse(aiResponse)
 
+      // Determine next version number
+      const { data: existingRegularOutputs } = await supabase
+        .from('content_outputs')
+        .select('version_number')
+        .eq('run_id', runId)
+        .order('version_number', { ascending: false })
+        .limit(1)
+
+      const nextRegularVersion = existingRegularOutputs && existingRegularOutputs.length > 0
+        ? existingRegularOutputs[0].version_number + 1
+        : 1
+
+      // Mark existing versions as not current
+      if (nextRegularVersion > 1) {
+        await supabase
+          .from('content_outputs')
+          .update({ is_current: false })
+          .eq('run_id', runId)
+          .eq('is_current', true)
+      }
+
       // Save to content_outputs table
       const { error: contentError } = await supabase
         .from('content_outputs')
         .insert({
           run_id: runId,
           content: parsed,
-          version_number: 1,
+          version_number: nextRegularVersion,
           is_current: true,
           status: 'final'
         })

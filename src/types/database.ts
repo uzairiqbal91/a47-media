@@ -114,6 +114,9 @@ export interface ContentOutput {
   is_current: boolean
   created_at: string
   infographic_image?: InfographicImageMetadata | null
+  carousel_structure?: CarouselStructure | null
+  carousel_copy?: CarouselCopy | null
+  generated_image_urls?: string[] | null
 }
 
 // ============================================
