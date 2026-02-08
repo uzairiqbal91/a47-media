@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { callOpenRouter, callOpenRouterImageGen, parseAIResponse } from '@/lib/ai/openrouter'
-import { SYSTEM_PROMPTS } from '@/lib/ai/system-prompts'
+import { callOpenRouter, callOpenRouterImageGen, parseAIResponse, GENERATE_CONTENT, GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY, GENERATE_INFOGRAPHIC_PROMPT } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { getTemplatesForCarousel, formatTemplatesForPrompt } from '@/lib/templates'
 
@@ -120,7 +119,7 @@ export async function POST(
       }
 
       // Build the image generation prompt
-      const prompt = SYSTEM_PROMPTS.GENERATE_INFOGRAPHIC_PROMPT(
+      const prompt = GENERATE_INFOGRAPHIC_PROMPT(
         graphicStructure,
         news?.title || 'Untitled Article',
         news?.summary || ''
@@ -279,7 +278,7 @@ Generate the carousel content now.
 
       // Use dynamic prompt with templates from database
       const structureResponse = await callOpenRouter(
-        SYSTEM_PROMPTS.GENERATE_CAROUSEL_STRUCTURE_DYNAMIC(templateContext),
+        GENERATE_CAROUSEL_STRUCTURE_DYNAMIC(templateContext),
         structurePrompt,
         {
           temperature: 0.7,
@@ -332,7 +331,7 @@ Generate the copy now.
 `.trim()
 
       const copyResponse = await callOpenRouter(
-        SYSTEM_PROMPTS.GENERATE_CAROUSEL_COPY,
+        GENERATE_CAROUSEL_COPY,
         copyPrompt,
         {
           temperature: 0.7,
@@ -431,7 +430,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
 
       // Call OpenRouter API (non-streaming)
       const aiResponse = await callOpenRouter(
-        SYSTEM_PROMPTS.GENERATE_CONTENT,
+        GENERATE_CONTENT,
         userPrompt,
         {
           temperature: 0.7,

@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
-import { SYSTEM_PROMPTS } from '@/lib/ai/system-prompts'
+import { callOpenRouter, parseAIResponse, GENERATE_STORYBOARD } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 
 /**
@@ -177,7 +176,7 @@ Make it actionable for content creators to execute from.
 
     // Call OpenRouter API (non-streaming)
     const aiResponse = await callOpenRouter(
-      SYSTEM_PROMPTS.GENERATE_STORYBOARD,
+      GENERATE_STORYBOARD,
       userPrompt,
       {
         temperature: 0.7,

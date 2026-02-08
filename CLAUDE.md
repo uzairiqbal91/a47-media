@@ -169,7 +169,7 @@ ALTER TABLE templates ADD COLUMN selection_criteria JSONB;
 | File | Changes |
 |------|---------|
 | `/src/types/database.ts` | Added types: `TemplateStatus`, `SlideType`, `StoryTone`, `ContentSignal`, `TemplateSelectionCriteria`, `Template` |
-| `/src/lib/ai/system-prompts.ts` | Added `GENERATE_CAROUSEL_STRUCTURE_DYNAMIC(templateData)` function |
+| `/src/lib/ai/carousel-prompts.ts` | Contains `GENERATE_CAROUSEL_STRUCTURE_DYNAMIC(templateData)` function |
 | `/src/app/api/runs/[id]/content/route.ts` | Imports template utilities, calls `getTemplatesForCarousel()`, uses dynamic prompt |
 
 ### Template Selection Logic
@@ -258,8 +258,8 @@ if (wizardData.storyboard?.graphic_structure) {
 
 ### Completed
 1. **Database Migration**: Added `carousel_structure` and `carousel_copy` JSONB columns to `content_outputs` table
-2. **AI Prompts**: Added two new prompts to `/src/lib/ai/system-prompts.ts`:
-   - `GENERATE_CAROUSEL_STRUCTURE` - Selects templates based on slide count, image availability, news tone
+2. **AI Prompts**: Carousel prompts now in `/src/lib/ai/carousel-prompts.ts`:
+   - `GENERATE_CAROUSEL_STRUCTURE_DYNAMIC` - Selects templates based on DB selection_criteria, tone, content signals
    - `GENERATE_CAROUSEL_COPY` - Writes copy matching word limits per template
 3. **TypeScript Types**: Added carousel interfaces to `/src/types/database.ts`:
    - `CarouselSlideStructure`, `CarouselStructure`, `CarouselSlideCopy`, `CarouselCopy`
@@ -327,8 +327,12 @@ Verify complete workflow and edge cases:
 ## Key File Paths
 
 ### AI System
-- `/src/lib/ai/system-prompts.ts` - GENERATE_ANGLES, GENERATE_STYLES, GENERATE_STORYBOARD, GENERATE_CONTENT, GENERATE_CAROUSEL_STRUCTURE_DYNAMIC
-- `/src/lib/ai/lens-prompts.ts` - QA_LENS_PROMPT, SAMPLE_LENS_PROMPT
+- `/src/lib/ai/index.ts` - Barrel re-exports all prompts + openrouter utilities
+- `/src/lib/ai/wizard-prompts.ts` - GENERATE_ANGLES, GENERATE_STYLES, GENERATE_STORYBOARD, GENERATE_CONTENT
+- `/src/lib/ai/carousel-prompts.ts` - GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY
+- `/src/lib/ai/infographic-prompts.ts` - GENERATE_INFOGRAPHIC_PROMPT
+- `/src/lib/ai/lens-prompts.ts` - SAMPLE_EXTRACTION_PROMPT, QA_GENERATION_PROMPT, TEST_TRANSFORM_PROMPT
+- `/src/lib/ai/openrouter.ts` - callOpenRouter, callOpenRouterImageGen, parseAIResponse
 
 ### Template System (NEW - Feb 6, 2025)
 - `/src/lib/templates/getTemplatesForCarousel.ts` - Queries templates from DB with selection_criteria
@@ -370,7 +374,8 @@ Verify complete workflow and edge cases:
 **Template Selection**:
 - Templates are queried at runtime from DB (excludes SKIPPED status only)
 - `selection_criteria` contains: slide_types, tone, content_signals, categories, priority
-- AI prompt is a function: `GENERATE_CAROUSEL_STRUCTURE_DYNAMIC(templateData)`
+- AI prompt is a function in `carousel-prompts.ts`: `GENERATE_CAROUSEL_STRUCTURE_DYNAMIC(templateData)`
+- All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 - Priority 1 = highest preference when multiple templates match
 
 ---

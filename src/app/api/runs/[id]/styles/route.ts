@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
-import { SYSTEM_PROMPTS } from '@/lib/ai/system-prompts'
+import { callOpenRouter, parseAIResponse, GENERATE_STYLES } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 
 /**
@@ -126,7 +125,7 @@ Generate exactly 3 story style options (1 recommended, 2 alternatives) for this 
 
     // Call OpenRouter API (non-streaming)
     const aiResponse = await callOpenRouter(
-      SYSTEM_PROMPTS.GENERATE_STYLES,
+      GENERATE_STYLES,
       userPrompt,
       {
         temperature: 0.7,

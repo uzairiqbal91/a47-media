@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
-import { SYSTEM_PROMPTS } from '@/lib/ai/system-prompts'
+import { callOpenRouter, parseAIResponse, GENERATE_ANGLES } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 
 /**
@@ -101,7 +100,7 @@ Generate 3-5 distinct story angles for this article based on the creator lens an
     // Call OpenRouter API (non-streaming)
     console.log('[Angles API] Calling OpenRouter API...')
     const aiResponse = await callOpenRouter(
-      SYSTEM_PROMPTS.GENERATE_ANGLES,
+      GENERATE_ANGLES,
       userPrompt,
       {
         temperature: 0.8,  // Increased for faster, more creative responses

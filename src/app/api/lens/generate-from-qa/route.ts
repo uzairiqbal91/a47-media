@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { QA_GENERATION_PROMPT } from '@/lib/ai/lens-prompts'
+import { QA_GENERATION_PROMPT } from '@/lib/ai'
 
 /**
  * Generate lens content from Q&A responses using 6-theme structured approach
