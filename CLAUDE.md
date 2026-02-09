@@ -1,6 +1,19 @@
 # A47 Media Workbench - Claude Context
 
-*Last Updated: February 6, 2026*
+*Last Updated: February 9, 2026*
+
+---
+
+## Session Log: February 9, 2026 - Figma Plugin Download Page
+
+### Completed
+1. **Plugin files**: Moved `manifest.json`, `code.js`, `ui.html` to `public/figma-plugin/`
+2. **ZIP download**: Pre-built `figma-plugin.zip` at `public/figma-plugin/figma-plugin.zip`
+3. **Plugin page**: New page at `/dashboard/templates/plugin` with download button + 5-step installation guide
+4. **Templates page**: Added "Get Plugin" button next to "Upload Template"
+
+### Flow
+Get Plugin → Download ZIP → Unzip → Import manifest in Figma → Export JSON → Upload to Templates
 
 ---
 
@@ -42,7 +55,8 @@
 src/lib/figma/           — types, api, template-storage, content-mapper
 src/components/figma/    — CanvasPreview, LayerList, LayerRow, DynamicForm, RenderPreview, DragDropZone, TemplateCard
 src/app/api/figma/       — convert, templates, templates/[id], render routes
-src/app/dashboard/templates/ — page, upload, [id], [id]/render pages
+src/app/dashboard/templates/ — page, upload, plugin, [id], [id]/render pages
+public/figma-plugin/          — manifest.json, code.js, ui.html, figma-plugin.zip
 ```
 
 ### Known Limitations
