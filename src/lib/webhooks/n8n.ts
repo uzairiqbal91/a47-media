@@ -14,6 +14,12 @@ export interface GraphicWebhookPayload {
   storyboard: GraphicStructure
   narrativeStrategy: string[]
   triggeredAt: string
+  lensVersion?: {
+    id: string
+    versionNumber: number
+    jsonPayload: any
+    lensName: string
+  }
 }
 
 export interface WebhookResult {

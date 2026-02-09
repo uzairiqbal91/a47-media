@@ -11,6 +11,7 @@ export interface Template {
   category: TemplateCategory
   thumbnail_url?: string // Optional preview image
   created_at?: string
+  figma_template_id?: string // Links to a Figma template for auto-rendering
 }
 
 // Brand color palette (5 colors)

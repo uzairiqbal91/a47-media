@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useRef } from 'react'
+import { useState, useRef, useEffect } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { cn } from '@/lib/utils/cn'
 import type {
@@ -17,6 +17,8 @@ import {
   MAX_AVATAR_SIZE,
   ALLOWED_AVATAR_TYPES
 } from '@/types/brand-kit'
+import { getTemplates as getFigmaTemplates } from '@/lib/figma/api'
+import type { BackendTemplateListItem } from '@/lib/figma/api'
 
 type TabType = 'colors' | 'templates' | 'guidelines' | 'avatar'
 
@@ -44,6 +46,28 @@ export function BrandKitForm({ initialData }: BrandKitFormProps) {
     category: 'carousel' as TemplateCategory,
     thumbnail_url: '',
   })
+
+  // Figma templates for linking
+  const [figmaTemplates, setFigmaTemplates] = useState<BackendTemplateListItem[]>([])
+  const [figmaLoading, setFigmaLoading] = useState(false)
+
+  useEffect(() => {
+    if (activeTab === 'templates') {
+      setFigmaLoading(true)
+      getFigmaTemplates()
+        .then(setFigmaTemplates)
+        .catch(() => {}) // Silently fail — Figma linking is optional
+        .finally(() => setFigmaLoading(false))
+    }
+  }, [activeTab])
+
+  const handleLinkFigma = (templateId: string, figmaId: string) => {
+    setTemplates(prev => prev.map(t =>
+      t.id === templateId
+        ? { ...t, figma_template_id: figmaId || undefined }
+        : t
+    ))
+  }
 
   // Avatar upload ref
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -410,43 +434,70 @@ export function BrandKitForm({ initialData }: BrandKitFormProps) {
             ) : (
               <div className="space-y-3">
                 {templates.map((template) => (
-                  <div key={template.id} className="flex items-center justify-between p-4 bg-white rounded-xl border border-neutral-200">
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2">
-                        <h4 className="font-semibold text-neutral-900 truncate">{template.name}</h4>
-                        <span className="px-2 py-0.5 bg-brand/10 text-brand text-xs font-semibold rounded-full capitalize">
-                          {template.category}
-                        </span>
+                  <div key={template.id} className="p-4 bg-white rounded-xl border border-neutral-200 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-2">
+                          <h4 className="font-semibold text-neutral-900 truncate">{template.name}</h4>
+                          <span className="px-2 py-0.5 bg-brand/10 text-brand text-xs font-semibold rounded-full capitalize">
+                            {template.category}
+                          </span>
+                          {template.figma_template_id && (
+                            <span className="px-2 py-0.5 bg-green-50 text-green-700 text-xs font-semibold rounded-full">
+                              Linked
+                            </span>
+                          )}
+                        </div>
+                        <a
+                          href={template.figma_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-sm text-brand hover:underline truncate block"
+                        >
+                          {template.figma_url}
+                        </a>
                       </div>
-                      <a
-                        href={template.figma_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-sm text-brand hover:underline truncate block"
-                      >
-                        {template.figma_url}
-                      </a>
+                      <div className="flex gap-2 ml-4">
+                        <button
+                          type="button"
+                          onClick={() => handleEditTemplate(template)}
+                          className="p-2 text-neutral-500 hover:text-brand transition-colors"
+                        >
+                          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                          </svg>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteTemplate(template.id)}
+                          className="p-2 text-neutral-500 hover:text-red-500 transition-colors"
+                        >
+                          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                          </svg>
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex gap-2 ml-4">
-                      <button
-                        type="button"
-                        onClick={() => handleEditTemplate(template)}
-                        className="p-2 text-neutral-500 hover:text-brand transition-colors"
-                      >
-                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-                        </svg>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteTemplate(template.id)}
-                        className="p-2 text-neutral-500 hover:text-red-500 transition-colors"
-                      >
-                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                        </svg>
-                      </button>
-                    </div>
+                    {/* Figma Template Linking */}
+                    {figmaTemplates.length > 0 && (
+                      <div className="flex items-center gap-3 pt-2 border-t border-neutral-100">
+                        <label className="text-xs font-semibold text-neutral-500 whitespace-nowrap">
+                          Auto-render:
+                        </label>
+                        <select
+                          value={template.figma_template_id || ''}
+                          onChange={(e) => handleLinkFigma(template.id, e.target.value)}
+                          className="flex-1 px-3 py-2 border border-neutral-200 rounded-lg text-xs text-neutral-700 focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
+                        >
+                          <option value="">No Figma template linked</option>
+                          {figmaTemplates.map(ft => (
+                            <option key={ft.template_id} value={ft.template_id}>
+                              {ft.name} ({ft.input_fields.length} inputs)
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
