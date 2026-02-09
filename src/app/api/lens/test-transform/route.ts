@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { TEST_TRANSFORM_PROMPT } from '@/lib/ai/lens-prompts'
+import { TEST_TRANSFORM_PROMPT } from '@/lib/ai'
 import { getTestArticle } from '@/lib/lens/test-articles'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import type { LensData } from '@/components/lens/StructuredLensEditor'

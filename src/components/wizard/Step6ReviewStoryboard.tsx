@@ -898,6 +898,7 @@ export function Step6ReviewStoryboard({
           setCurrentVersionNumber(activeVersion.version_number)
           setStoryboard(activeVersion.content)
           updateWizardData({ storyboard: activeVersion.content })
+          setError(null)
         }
       }
     } catch (error) {
@@ -1188,7 +1189,7 @@ export function Step6ReviewStoryboard({
               <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 1 ? 'bg-green-500 text-white' : 'bg-brand text-white'}`}>
                 {loadingStep > 1 ? '✓' : '1'}
               </div>
-              <p className="text-sm font-medium text-neutral-800">Analyzing angle & style combination</p>
+              <p className="text-sm font-medium text-neutral-800">Designing narrative approach</p>
             </div>
             <div className={`flex items-center gap-3 ${loadingStep >= 2 ? 'opacity-100' : 'opacity-30'}`}>
               <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 2 ? 'bg-green-500 text-white' : loadingStep === 2 ? 'bg-brand text-white' : 'bg-neutral-300 text-neutral-600'}`}>
@@ -1217,7 +1218,7 @@ export function Step6ReviewStoryboard({
       )}
 
       {/* Storyboard Display */}
-      {!isGenerating && storyboard && !error && (
+      {!isGenerating && storyboard && (
         <>
           {/* Summary Card */}
           <div className="bg-brand/5 rounded-xl p-6 border border-brand/20 mb-6">
@@ -1229,9 +1230,9 @@ export function Step6ReviewStoryboard({
                 </p>
               </div>
               <div>
-                <p className="text-xs font-semibold text-brand mb-2">Style:</p>
+                <p className="text-xs font-semibold text-brand mb-2">Narrative Framework:</p>
                 <p className="font-bold text-neutral-900">
-                  {wizardData.styles?.[wizardData.selectedStyle!]?.story_style || wizardData.styles?.[wizardData.selectedStyle!]?.name}
+                  {storyboard?.narrative_framework?.name || 'Auto-selected'}
                 </p>
               </div>
               <div>
@@ -1248,6 +1249,14 @@ export function Step6ReviewStoryboard({
               </div>
             </div>
           </div>
+
+          {/* Narrative Framework Rationale */}
+          {displayStoryboard?.narrative_framework?.rationale && (
+            <div className="bg-indigo-50 rounded-xl p-4 border border-indigo-200 mb-6">
+              <p className="text-xs font-semibold text-indigo-600 mb-1">Why this framework:</p>
+              <p className="text-sm text-indigo-900 leading-relaxed">{displayStoryboard.narrative_framework.rationale}</p>
+            </div>
+          )}
 
           {/* Universal Sections */}
           <CollapsibleSection title="Narrative Strategy" defaultOpen={false}>

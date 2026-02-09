@@ -113,6 +113,10 @@ export interface ContentOutput {
   version_number: number
   is_current: boolean
   created_at: string
+  infographic_image?: InfographicImageMetadata | null
+  carousel_structure?: CarouselStructure | null
+  carousel_copy?: CarouselCopy | null
+  generated_image_urls?: string[] | null
 }
 
 // ============================================
@@ -253,7 +257,7 @@ export interface StoryboardGenerationMeta {
     spec: string
   }
   selected_angle_id: string
-  selected_story_style: string
+  selected_story_style?: string // Legacy field from old runs
   target_length: string
 }
 
@@ -266,8 +270,14 @@ export interface StoryboardQualityChecks {
 }
 
 // Complete Storyboard Type (what gets stored in artifacts.content)
+export interface NarrativeFramework {
+  name: string
+  rationale: string
+}
+
 export interface Storyboard {
   generation_meta: StoryboardGenerationMeta
+  narrative_framework?: NarrativeFramework
   narrative_strategy: string[]
   audience_starting_point: string[]
 
@@ -346,6 +356,22 @@ export interface Notification {
 }
 
 // ============================================
+// INFOGRAPHIC TYPE DEFINITIONS
+// ============================================
+
+export interface InfographicImageMetadata {
+  image_url: string
+  storage_path: string
+  prompt_used: string
+  model: string
+  mime_type: string
+  generated_at: string
+  news_id: string
+  artifact_id: string
+  text_response?: string | null
+}
+
+// ============================================
 // CAROUSEL TYPE DEFINITIONS
 // ============================================
 
@@ -376,4 +402,61 @@ export interface CarouselSlideCopy {
 export interface CarouselCopy {
   story_summary: string
   slides: CarouselSlideCopy[]
+}
+
+// ============================================
+// TEMPLATE TYPE DEFINITIONS
+// ============================================
+
+export type TemplateStatus = 'WORKING' | 'PARTIAL' | 'SKIPPED'
+export type SlideType = 'intro' | 'content' | 'end_slide'
+export type StoryTone = 'sad' | 'neutral' | 'positive' | 'breaking'
+export type ContentSignal =
+  | 'quote_personal'
+  | 'quote_formal'
+  | 'timeline'
+  | 'explainer'
+  | 'context'
+  | 'background'
+  | 'visual_story'
+  | 'key_fact'
+  | 'detailed_narrative'
+  | 'long_form'
+
+export interface TemplateSelectionCriteria {
+  slide_types: SlideType[]
+  tone?: StoryTone[]
+  content_signals?: ContentSignal[]
+  categories?: string[]
+  priority?: number
+}
+
+export interface TemplateTextLimit {
+  min: number
+  max: number
+  example?: string
+  max_characters?: number
+}
+
+export interface TemplateInputField {
+  name: string
+  type: 'text' | 'image' | 'dynamic_image'
+  layer: string
+  node_id: string | null
+}
+
+export interface Template {
+  id: string
+  name: string
+  category: string
+  requires_image: boolean
+  status: TemplateStatus
+  usage_notes: string
+  text_limits: Record<string, TemplateTextLimit>
+  input_fields: TemplateInputField[]
+  selection_criteria: TemplateSelectionCriteria | null
+  figma_node_id?: string
+  layout_config?: Record<string, any>
+  layer_config?: Record<string, any>
+  updated_at?: string
 }

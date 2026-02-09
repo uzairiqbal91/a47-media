@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
-import { SYSTEM_PROMPTS } from '@/lib/ai/system-prompts'
+import { callOpenRouter, parseAIResponse, GENERATE_STORYBOARD } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 
 /**
@@ -70,29 +69,9 @@ export async function POST(
       )
     }
 
-    // Fetch styles artifact
-    const { data: stylesArtifact, error: stylesError } = await supabase
-      .from('artifacts')
-      .select('content')
-      .eq('run_id', runId)
-      .eq('artifact_type', 'styles')
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .single()
-
-    if (stylesError || !stylesArtifact) {
-      return NextResponse.json(
-        { error: 'Styles not found. Please generate styles first.' },
-        { status: 404 }
-      )
-    }
-
-    // Get selected angle and style
+    // Get selected angle
     const angles = anglesArtifact.content as any
-    const styles = stylesArtifact.content as any
-
     const selectedAngleIndex = run.selected_angle_index
-    const selectedStyleIndex = run.selected_style_index
 
     if (selectedAngleIndex === null || selectedAngleIndex === undefined) {
       return NextResponse.json(
@@ -101,15 +80,7 @@ export async function POST(
       )
     }
 
-    if (selectedStyleIndex === null || selectedStyleIndex === undefined) {
-      return NextResponse.json(
-        { error: 'No style selected. Please select a style first.' },
-        { status: 400 }
-      )
-    }
-
     const selectedAngle = angles.angle_menu?.[selectedAngleIndex] || angles[selectedAngleIndex]
-    const selectedStyle = styles.story_style_options?.[selectedStyleIndex] || styles[selectedStyleIndex]
 
     // Build user prompt
     const article = run.news
@@ -164,20 +135,16 @@ ${JSON.stringify(selectedAngle, null, 2)}
 
 ---
 
-Selected Story Style:
-${JSON.stringify(selectedStyle, null, 2)}
-
----
-
 Generate a production-ready storyboard blueprint for this ${formatType} format.
-Follow the ${formatType.toUpperCase()} storyboard structure defined in the system prompt.
-Include all universal elements (narrative strategy, audience starting point, key facts, pacing notes, quality checks).
+First, design the best narrative framework for this story based on the article content, creator lens, selected angle, and format constraints.
+Then follow the ${formatType.toUpperCase()} storyboard structure defined in the system prompt.
+Include all universal elements (narrative_framework, narrative strategy, audience starting point, key facts, pacing notes, quality checks).
 Make it actionable for content creators to execute from.
 `.trim()
 
     // Call OpenRouter API (non-streaming)
     const aiResponse = await callOpenRouter(
-      SYSTEM_PROMPTS.GENERATE_STORYBOARD,
+      GENERATE_STORYBOARD,
       userPrompt,
       {
         temperature: 0.7,
@@ -258,8 +225,9 @@ Make it actionable for content creators to execute from.
     })
   } catch (error) {
     console.error('Storyboard generation error:', error)
+    const errorMessage = error instanceof Error ? error.message : 'Unknown error'
     return NextResponse.json(
-      { error: 'Platform is facing technical issues. Please try again later.' },
+      { error: `Storyboard generation failed: ${errorMessage}` },
       { status: 500 }
     )
   }

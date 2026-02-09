@@ -1,12 +1,13 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/Button'
 import { triggerGraphicGenerationWebhook } from '@/lib/webhooks/n8n'
 import { renderTemplate, getTemplate as getFigmaTemplate } from '@/lib/figma/api'
 import { mapSlideToTemplateInputs, mapContentToTemplateInputs } from '@/lib/figma/content-mapper'
+import { FinalContentDisplay } from '@/components/history/FinalContentDisplay'
 import type { WizardData } from './ContentWizard'
 
 interface Step7Props {
@@ -14,6 +15,8 @@ interface Step7Props {
   updateWizardData: (updates: Partial<WizardData>) => void
   prevStep: () => void
 }
+
+const CAROUSEL_FORMATS = ['Carousel 5', 'Carousel 7', 'Carousel 10', 'Quote Card', 'Single-page carousel']
 
 const REFINEMENT_PRESETS = [
   { label: 'Shorter', instruction: 'Make the content more concise and punchy' },
@@ -23,6 +26,9 @@ const REFINEMENT_PRESETS = [
   { label: 'Add Data', instruction: 'Include more statistics and evidence' },
   { label: 'More Story', instruction: 'Add more narrative elements and examples' },
 ]
+
+const POLL_INTERVAL_MS = 5000
+const POLL_TIMEOUT_MS = 180000
 
 export function Step7GenerateContent({
   wizardData,
@@ -40,11 +46,89 @@ export function Step7GenerateContent({
   const [allVersions, setAllVersions] = useState<any[]>([])
   const [showVersionComparison, setShowVersionComparison] = useState(false)
 
+  // Image polling state
+  const [imagePollingState, setImagePollingState] = useState<'idle' | 'polling' | 'ready' | 'timeout'>('idle')
+  const [generatedImageUrls, setGeneratedImageUrls] = useState<string[] | null>(null)
+  const [pollingElapsed, setPollingElapsed] = useState(0)
+  const pollingRef = useRef<NodeJS.Timeout | null>(null)
+  const elapsedRef = useRef<NodeJS.Timeout | null>(null)
+
+  const isCarouselFormat = CAROUSEL_FORMATS.includes(wizardData.format?.spec_name || '')
+  const isInfographicFormat = wizardData.format?.spec_name === 'Infographic'
+  const expectedSlideCount = content?.carousel_structure?.total_slides
+    || content?.carousel_copy?.slides?.length
+    || 0
+
   useEffect(() => {
     if (!content && !isGenerating && wizardData.runId) {
       generateContent()
     }
   }, [])
+
+  // Polling loop for carousel images
+  useEffect(() => {
+    if (imagePollingState !== 'polling') return
+
+    const pollForImages = async () => {
+      try {
+        const supabase = createClient()
+        const { data, error } = await supabase
+          .from('content_outputs')
+          .select('generated_image_urls')
+          .eq('run_id', wizardData.runId)
+          .eq('is_current', true)
+          .limit(1)
+          .maybeSingle()
+
+        if (error) {
+          console.error('[Step7] Poll error:', error.message)
+          return
+        }
+
+        if (data?.generated_image_urls && Array.isArray(data.generated_image_urls) && data.generated_image_urls.length > 0) {
+          const urls = data.generated_image_urls
+          console.log('[Step7] Images arrived:', urls.length, 'of', expectedSlideCount)
+          setGeneratedImageUrls(urls)
+
+          if (urls.length >= expectedSlideCount && expectedSlideCount > 0) {
+            setImagePollingState('ready')
+          }
+          // Otherwise: stay in 'polling', partial images are displayed
+        }
+      } catch (err) {
+        console.error('[Step7] Poll exception:', err)
+      }
+    }
+
+    // Initial poll immediately
+    pollForImages()
+
+    pollingRef.current = setInterval(pollForImages, POLL_INTERVAL_MS)
+
+    // Elapsed timer
+    elapsedRef.current = setInterval(() => {
+      setPollingElapsed(prev => {
+        const next = prev + 1000
+        if (next >= POLL_TIMEOUT_MS) {
+          setImagePollingState('timeout')
+        }
+        return next
+      })
+    }, 1000)
+
+    return () => {
+      if (pollingRef.current) clearInterval(pollingRef.current)
+      if (elapsedRef.current) clearInterval(elapsedRef.current)
+    }
+  }, [imagePollingState, wizardData.runId])
+
+  // Cleanup polling when state changes away from 'polling'
+  useEffect(() => {
+    if (imagePollingState !== 'polling') {
+      if (pollingRef.current) { clearInterval(pollingRef.current); pollingRef.current = null }
+      if (elapsedRef.current) { clearInterval(elapsedRef.current); elapsedRef.current = null }
+    }
+  }, [imagePollingState])
 
   const fetchAllVersions = async () => {
     try {
@@ -92,15 +176,53 @@ export function Step7GenerateContent({
       // API already saved to content_outputs and updated run status
       const contentData = result.data
 
-      setContent(contentData)
+      // Handle infographic response
+      if (contentData.infographic_image) {
+        setContent({ infographic_image: contentData.infographic_image })
+      } else {
+        setContent(contentData)
+      }
       setCurrentVersion(1)
       updateWizardData({ content: contentData })
 
       // Fetch all versions
       await fetchAllVersions()
 
-      // Trigger n8n webhook for image generation (carousel/graphic formats)
-      if (wizardData.storyboard?.graphic_structure) {
+      // Check if images already exist in DB (handles: returning to Step 7, n8n callback already succeeded, etc.)
+      if (isCarouselFormat) {
+        const supabase = createClient()
+        const { data: imgCheck } = await supabase
+          .from('content_outputs')
+          .select('generated_image_urls')
+          .eq('run_id', runId)
+          .eq('is_current', true)
+          .limit(1)
+          .maybeSingle()
+
+        if (imgCheck?.generated_image_urls && Array.isArray(imgCheck.generated_image_urls) && imgCheck.generated_image_urls.length > 0) {
+          const urls = imgCheck.generated_image_urls
+          const expected = contentData?.carousel_structure?.total_slides
+            || contentData?.carousel_copy?.slides?.length
+            || 0
+
+          if (expected > 0 && urls.length >= expected) {
+            console.log('[Step7] All images already exist in DB:', urls.length, 'of', expected, '— skipping webhook/polling')
+            setGeneratedImageUrls(urls)
+            setImagePollingState('ready')
+            return // All images present → skip webhook + polling entirely
+          } else if (urls.length > 0) {
+            console.log('[Step7] Partial images in DB:', urls.length, 'of', expected, '— resuming polling (no webhook)')
+            setGeneratedImageUrls(urls)
+            setPollingElapsed(0)
+            setImagePollingState('polling')
+            return // Partial images → poll for remaining (skip webhook)
+          }
+        }
+      }
+
+      // Trigger n8n webhook for image generation (fire-and-forget, carousel/graphic formats, NOT infographic)
+      // Images will be delivered asynchronously via the n8n callback endpoint
+      if (wizardData.storyboard?.graphic_structure && wizardData.format?.spec_name !== 'Infographic') {
         console.log('[Step7] Triggering n8n webhook for runId:', runId)
         const webhookResult = await triggerGraphicGenerationWebhook({
           runId: runId,
@@ -118,9 +240,10 @@ export function Step7GenerateContent({
           }
         })
 
-        if (webhookResult.success && webhookResult.images.length > 0) {
-          console.log('[Step7] Received', webhookResult.images.length, 'images from n8n')
-          updateWizardData({ generatedImages: webhookResult.images })
+        if (webhookResult.success) {
+          console.log('[Step7] n8n webhook triggered successfully — starting image polling')
+          setPollingElapsed(0)
+          setImagePollingState('polling')
         } else if (webhookResult.error) {
           console.error('[Step7] Webhook error:', webhookResult.error)
         }
@@ -218,7 +341,12 @@ export function Step7GenerateContent({
       const refinedContent = result.data
       const newVersion = result.version
 
-      setContent(refinedContent)
+      // Handle infographic refinement response
+      if (refinedContent.infographic_image) {
+        setContent({ infographic_image: refinedContent.infographic_image })
+      } else {
+        setContent(refinedContent)
+      }
       setCurrentVersion(newVersion)
       updateWizardData({ content: refinedContent })
 
@@ -236,12 +364,15 @@ export function Step7GenerateContent({
   const handleCopy = async () => {
     if (!content) return
 
-    // Handle carousel content differently
+    // Handle different content types
     let textToCopy: string
-    if (content.carousel_structure || content.carousel_copy) {
+    if (content.infographic_image) {
+      textToCopy = content.infographic_image.image_url
+    } else if (content.carousel_structure || content.carousel_copy) {
       textToCopy = JSON.stringify({
         carousel_structure: content.carousel_structure,
-        carousel_copy: content.carousel_copy
+        carousel_copy: content.carousel_copy,
+        ...(generatedImageUrls ? { generated_image_urls: generatedImageUrls } : {})
       }, null, 2)
     } else {
       textToCopy = content.body || JSON.stringify(content, null, 2)
@@ -264,18 +395,71 @@ export function Step7GenerateContent({
   const handleRegenerate = () => {
     setContent(null)
     setError(null)
+    setGeneratedImageUrls(null)
+    setImagePollingState('idle')
+    setPollingElapsed(0)
     generateContent()
+  }
+
+  const handleCheckAgain = async () => {
+    // Do an instant DB check first before restarting full polling
+    try {
+      const supabase = createClient()
+      const { data } = await supabase
+        .from('content_outputs')
+        .select('generated_image_urls')
+        .eq('run_id', wizardData.runId)
+        .eq('is_current', true)
+        .limit(1)
+        .maybeSingle()
+
+      if (data?.generated_image_urls && Array.isArray(data.generated_image_urls) && data.generated_image_urls.length > 0) {
+        const urls = data.generated_image_urls
+        console.log('[Step7] Check Again: images found!', urls.length, 'of', expectedSlideCount)
+        setGeneratedImageUrls(urls)
+
+        if (expectedSlideCount > 0 && urls.length >= expectedSlideCount) {
+          setImagePollingState('ready')
+          return
+        }
+        // Partial images — restart polling for remaining
+      }
+    } catch (err) {
+      console.error('[Step7] Check Again error:', err)
+    }
+    // No images yet — restart polling
+    setPollingElapsed(0)
+    setImagePollingState('polling')
+  }
+
+  const handleDownloadInfographic = () => {
+    if (!content?.infographic_image?.image_url) return
+    const link = document.createElement('a')
+    link.href = content.infographic_image.image_url
+    link.download = `infographic-v${currentVersion}.png`
+    link.target = '_blank'
+    link.click()
   }
 
   const handleVersionSwitch = (versionNumber: number) => {
     const version = allVersions.find(v => v.version_number === versionNumber)
     if (version) {
-      // Handle both carousel and regular content
-      if (version.carousel_structure || version.carousel_copy) {
+      // Handle infographic, carousel, and regular content
+      if (version.infographic_image) {
+        setContent({ infographic_image: version.infographic_image })
+      } else if (version.carousel_structure || version.carousel_copy) {
         setContent({
           carousel_structure: version.carousel_structure,
           carousel_copy: version.carousel_copy
         })
+        // Load images for this version if available
+        if (version.generated_image_urls && Array.isArray(version.generated_image_urls) && version.generated_image_urls.length > 0) {
+          setGeneratedImageUrls(version.generated_image_urls)
+          setImagePollingState('ready')
+        } else {
+          setGeneratedImageUrls(null)
+          setImagePollingState('idle')
+        }
       } else {
         setContent(version.content)
       }
@@ -309,6 +493,12 @@ export function Step7GenerateContent({
       alert('Failed to update current version. Please try again.')
     }
   }
+
+  const imageCount = generatedImageUrls?.length || 0
+  const pollingProgressPercent = expectedSlideCount > 0
+    ? Math.min((imageCount / expectedSlideCount) * 100, 100)
+    : 0
+  const pollingElapsedSec = Math.floor(pollingElapsed / 1000)
 
   return (
     <div className="p-8">
@@ -352,11 +542,12 @@ export function Step7GenerateContent({
             <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
           </svg>
           <p className="text-xl font-bold text-neutral-900 mb-3">
-            Generating Your Content...
+            {isInfographicFormat ? 'Generating Your Infographic...' : 'Generating Your Content...'}
           </p>
           <p className="text-neutral-600 text-center max-w-md">
-            AI is crafting your content using your House Lens, selected angle, and narrative style.
-            This may take 30-60 seconds.
+            {isInfographicFormat
+              ? 'AI is creating your infographic image based on the approved storyboard. This may take 30-90 seconds.'
+              : 'AI is crafting your content using your House Lens, selected angle, and narrative style. This may take 30-60 seconds.'}
           </p>
         </div>
       )}
@@ -364,8 +555,8 @@ export function Step7GenerateContent({
       {/* Content Display */}
       {!isGenerating && content && !error && (
         <>
-          {/* Metadata Bar */}
-          {content.metadata && (
+          {/* Metadata Bar — skip for carousel formats */}
+          {!isCarouselFormat && content.metadata && (
             <div className="bg-brand/5 rounded-xl p-4 border border-brand/20 mb-6 flex items-center justify-between">
               <div className="flex items-center gap-6 text-sm">
                 {content.metadata.word_count && (
@@ -419,58 +610,226 @@ export function Step7GenerateContent({
             </div>
           )}
 
-          {/* Carousel Content Display */}
-          {(content.carousel_structure || content.carousel_copy) && (
-            <div className="space-y-6 mb-6">
-              <div className="bg-gradient-to-br from-brand/5 to-brand/10 rounded-xl p-4 border border-brand/20">
-                <div className="flex items-center gap-2 mb-3">
-                  <svg className="w-5 h-5 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          {/* Infographic Display */}
+          {content.infographic_image && (
+            <div className="space-y-4 mb-6">
+              <div className="bg-gradient-to-br from-purple-50 to-purple-100 rounded-xl p-4 border border-purple-200">
+                <div className="flex items-center gap-2 mb-1">
+                  <svg className="w-5 h-5 text-purple-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
                   </svg>
-                  <h4 className="font-bold text-neutral-900">Carousel Output</h4>
-                  <span className="text-xs bg-brand/20 text-brand px-2 py-0.5 rounded-full font-semibold">
-                    {content.carousel_structure?.total_slides || content.carousel_copy?.slides?.length || 0} slides
+                  <h4 className="font-bold text-neutral-900">Infographic</h4>
+                  <span className="text-xs bg-purple-200 text-purple-700 px-2 py-0.5 rounded-full font-semibold">
+                    1080 x 1920
                   </span>
                 </div>
                 <p className="text-sm text-neutral-600">
-                  Structured carousel content ready for image generation via n8n.
+                  AI-generated infographic ready for Instagram Story.
                 </p>
               </div>
 
-              {content.carousel_structure && (
-                <div className="bg-neutral-50 rounded-xl p-4 border border-neutral-200">
-                  <div className="flex items-center justify-between mb-3">
-                    <h4 className="font-bold text-neutral-900">Carousel Structure</h4>
-                    <span className="text-xs text-neutral-500">
-                      {content.carousel_structure.news_category} • {content.carousel_structure.tone}
-                    </span>
+              <div className="flex justify-center">
+                <div className="relative group max-w-sm w-full rounded-xl overflow-hidden border border-neutral-200 bg-white shadow-sm">
+                  <img
+                    src={content.infographic_image.image_url}
+                    alt="Generated infographic"
+                    className="w-full h-auto"
+                    style={{ aspectRatio: '9/16' }}
+                  />
+                  <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-3">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={handleDownloadInfographic}
+                    >
+                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                      </svg>
+                      Download
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => window.open(content.infographic_image.image_url, '_blank')}
+                      className="bg-white/90"
+                    >
+                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+                      </svg>
+                      Full Size
+                    </Button>
                   </div>
-                  <pre className="text-sm text-neutral-700 overflow-x-auto whitespace-pre-wrap bg-white rounded-lg p-4 border border-neutral-100 max-h-96 overflow-y-auto">
-                    {JSON.stringify(content.carousel_structure, null, 2)}
-                  </pre>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Carousel Display — banner + content always visible */}
+          {isCarouselFormat && (content.carousel_structure || content.carousel_copy) && (
+            <div className="mb-6 space-y-4">
+              {/* Image status banner — polling */}
+              {imagePollingState === 'polling' && (
+                <div className="bg-blue-50 border border-blue-200 rounded-xl p-4">
+                  <div className="flex items-center gap-3">
+                    <svg className="animate-spin h-5 w-5 text-blue-600 flex-shrink-0" fill="none" viewBox="0 0 24 24">
+                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                    </svg>
+                    <div className="flex-1">
+                      <p className="font-semibold text-blue-900 text-sm">
+                        Generating slide images — {imageCount} of {expectedSlideCount}
+                      </p>
+                      <p className="text-xs text-blue-700 mt-0.5">
+                        n8n is rendering your slides. {pollingElapsedSec}s elapsed
+                      </p>
+                    </div>
+                  </div>
+                  <div className="mt-3">
+                    <div className="h-1.5 bg-blue-200 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-blue-500 rounded-full transition-all duration-1000 ease-linear"
+                        style={{ width: `${pollingProgressPercent}%` }}
+                      />
+                    </div>
+                  </div>
                 </div>
               )}
 
-              {content.carousel_copy && (
-                <div className="bg-neutral-50 rounded-xl p-4 border border-neutral-200">
-                  <div className="flex items-center justify-between mb-3">
-                    <h4 className="font-bold text-neutral-900">Slide Copy</h4>
-                    {content.carousel_copy.story_summary && (
-                      <span className="text-xs text-neutral-500 max-w-xs truncate">
+              {/* Image status banner — timeout */}
+              {imagePollingState === 'timeout' && (
+                <div className="bg-amber-50 border border-amber-200 rounded-xl p-4">
+                  <div className="flex items-start gap-3">
+                    <svg className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L4.082 16.5c-.77.833.192 2.5 1.732 2.5z" />
+                    </svg>
+                    <div className="flex-1">
+                      <p className="font-semibold text-amber-900 text-sm">
+                        {imageCount > 0
+                          ? `${imageCount} of ${expectedSlideCount} images generated — some are still processing`
+                          : 'Image generation timed out'}
+                      </p>
+                      <p className="text-xs text-amber-700 mt-0.5">
+                        {imageCount > 0
+                          ? 'Click "Check Again" to see if more images have arrived.'
+                          : 'Images may still be processing. Your carousel content is shown below.'}
+                      </p>
+                      <div className="flex items-center gap-3 mt-2">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={handleCheckAgain}
+                        >
+                          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                          </svg>
+                          Check Again
+                        </Button>
+                        <button
+                          onClick={() => router.push(`/dashboard/history/${wizardData.runId}`)}
+                          className="text-xs text-brand hover:text-brand/80 font-semibold"
+                        >
+                          View in History
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Content: slideshow when images ready, structured preview otherwise */}
+              {imagePollingState === 'ready' && generatedImageUrls ? (
+                <FinalContentDisplay
+                  contentData={null}
+                  infographicImage={null}
+                  carouselStructure={content.carousel_structure}
+                  carouselCopy={content.carousel_copy}
+                  generatedImageUrls={generatedImageUrls}
+                  formatSpecName={wizardData.format?.spec_name || ''}
+                />
+              ) : (
+                <div className="bg-white/60 rounded-xl border border-neutral-200 overflow-hidden">
+                  {/* Header */}
+                  <div className="bg-gradient-to-r from-brand/5 to-brand/10 px-5 py-3 border-b border-neutral-200 flex items-center gap-2">
+                    <svg className="w-5 h-5 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                    </svg>
+                    <h4 className="font-bold text-neutral-900">Carousel Preview</h4>
+                    <span className="text-xs bg-brand/20 text-brand px-2 py-0.5 rounded-full font-semibold">
+                      {content.carousel_structure?.total_slides || content.carousel_copy?.slides?.length || 0} slides
+                    </span>
+                  </div>
+                  {/* Slide cards */}
+                  <div className="p-5 space-y-3">
+                    {(() => {
+                      const slides = content.carousel_structure?.slides || []
+                      const copySlides = content.carousel_copy?.slides || []
+                      return slides.map((slide: any, idx: number) => {
+                        const copy = copySlides[idx]
+                        const slideImageUrl = generatedImageUrls?.[idx]
+                        return (
+                          <div key={idx} className="flex gap-4 p-3 bg-neutral-50 rounded-lg border border-neutral-100">
+                            {/* Thumbnail or pending indicator */}
+                            {slideImageUrl ? (
+                              <div className="flex-shrink-0 relative">
+                                <img
+                                  src={slideImageUrl}
+                                  alt={`Slide ${idx + 1}`}
+                                  className="w-12 h-12 rounded-lg object-cover border border-neutral-200"
+                                />
+                                <div className="absolute -top-1 -right-1 w-4 h-4 bg-green-500 rounded-full flex items-center justify-center">
+                                  <svg className="w-2.5 h-2.5 text-white" fill="currentColor" viewBox="0 0 20 20">
+                                    <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
+                                  </svg>
+                                </div>
+                              </div>
+                            ) : imagePollingState === 'polling' ? (
+                              <div className="flex-shrink-0 w-12 h-12 rounded-lg bg-neutral-200 flex items-center justify-center">
+                                <svg className="animate-spin w-4 h-4 text-neutral-400" fill="none" viewBox="0 0 24 24">
+                                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                                </svg>
+                              </div>
+                            ) : (
+                              <div className="flex-shrink-0 w-8 h-8 rounded-full bg-brand/10 text-brand flex items-center justify-center text-sm font-bold">
+                                {idx + 1}
+                              </div>
+                            )}
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center gap-2 mb-1">
+                                <span className="text-xs font-semibold text-neutral-500 uppercase">{slide.slide_type || 'Slide'}</span>
+                                <span className="text-xs text-neutral-400">·</span>
+                                <span className="text-xs text-neutral-400 truncate">{slide.template_id}</span>
+                              </div>
+                              {copy?.headline && (
+                                <p className="text-sm font-semibold text-neutral-900 mb-0.5">{copy.headline}</p>
+                              )}
+                              {copy?.body && (
+                                <p className="text-xs text-neutral-600 line-clamp-2">{copy.body}</p>
+                              )}
+                              {copy?.cta && (
+                                <p className="text-xs text-brand font-semibold mt-1">{copy.cta}</p>
+                              )}
+                              {!copy?.headline && !copy?.body && slide.purpose && (
+                                <p className="text-xs text-neutral-500 italic">{slide.purpose}</p>
+                              )}
+                            </div>
+                          </div>
+                        )
+                      })
+                    })()}
+                    {content.carousel_copy?.story_summary && (
+                      <p className="text-xs text-neutral-500 mt-2 pt-2 border-t border-neutral-100">
                         {content.carousel_copy.story_summary}
-                      </span>
+                      </p>
                     )}
                   </div>
-                  <pre className="text-sm text-neutral-700 overflow-x-auto whitespace-pre-wrap bg-white rounded-lg p-4 border border-neutral-100 max-h-96 overflow-y-auto">
-                    {JSON.stringify(content.carousel_copy, null, 2)}
-                  </pre>
                 </div>
               )}
             </div>
           )}
 
-          {/* Regular Content Display (non-carousel) */}
-          {!content.carousel_structure && !content.carousel_copy && (
+          {/* Regular Content Display (non-carousel, non-infographic) */}
+          {!content.carousel_structure && !content.carousel_copy && !content.infographic_image && (
             <div className="bg-white/60 rounded-xl p-8 border border-neutral-200 mb-6">
               {content.title && (
                 <h2 className="text-2xl font-bold text-neutral-900 mb-6">
@@ -481,85 +840,6 @@ export function Step7GenerateContent({
                 <div className="whitespace-pre-wrap text-neutral-700 leading-relaxed">
                   {content.body || JSON.stringify(content, null, 2)}
                 </div>
-              </div>
-            </div>
-          )}
-
-          {/* Generated Images Gallery */}
-          {wizardData.generatedImages && wizardData.generatedImages.length > 0 && (
-            <div className="mb-6">
-              <div className="flex items-center justify-between mb-4">
-                <h4 className="text-lg font-bold text-neutral-900">
-                  Generated Images ({wizardData.generatedImages.length})
-                </h4>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    wizardData.generatedImages?.forEach((url, index) => {
-                      const link = document.createElement('a')
-                      link.href = url
-                      link.download = `slide-${index + 1}.png`
-                      link.click()
-                    })
-                  }}
-                >
-                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                  </svg>
-                  Download All
-                </Button>
-              </div>
-              <div className={`grid gap-4 ${
-                wizardData.generatedImages.length === 1
-                  ? 'grid-cols-1 max-w-md mx-auto'
-                  : wizardData.generatedImages.length === 2
-                    ? 'grid-cols-2'
-                    : 'grid-cols-2 lg:grid-cols-3'
-              }`}>
-                {wizardData.generatedImages.map((imageUrl, index) => (
-                  <div
-                    key={index}
-                    className="relative group rounded-xl overflow-hidden border border-neutral-200 bg-white shadow-sm"
-                  >
-                    <img
-                      src={imageUrl}
-                      alt={`Generated slide ${index + 1}`}
-                      className="w-full h-auto"
-                    />
-                    <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        onClick={() => {
-                          const link = document.createElement('a')
-                          link.href = imageUrl
-                          link.download = `slide-${index + 1}.png`
-                          link.click()
-                        }}
-                      >
-                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                        </svg>
-                        Download
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => window.open(imageUrl, '_blank')}
-                        className="bg-white/90"
-                      >
-                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
-                        </svg>
-                        Full Size
-                      </Button>
-                    </div>
-                    <div className="absolute bottom-2 left-2 bg-black/70 text-white text-xs px-2 py-1 rounded">
-                      Slide {index + 1}
-                    </div>
-                  </div>
-                ))}
               </div>
             </div>
           )}
@@ -616,42 +896,91 @@ export function Step7GenerateContent({
           )}
 
           {/* Refinement Presets */}
-          <div className="mb-8">
-            <h4 className="text-sm font-bold text-neutral-900 mb-4">
-              Quick Refinements
-              {isRefining && <span className="ml-2 text-brand">(Refining...)</span>}
-            </h4>
-            <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-              {REFINEMENT_PRESETS.map((preset) => {
-                const isThisRefining = refiningPreset === preset.label
-                return (
-                  <Button
-                    key={preset.label}
-                    variant="outline"
-                    size="sm"
-                    onClick={() => handleRefine(preset)}
-                    disabled={isRefining}
-                    className="justify-start"
-                  >
-                    {isThisRefining ? (
-                      <svg className="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24">
-                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-                      </svg>
-                    ) : (
-                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                      </svg>
-                    )}
-                    {preset.label}
-                  </Button>
-                )
-              })}
+          {isInfographicFormat ? (
+            <div className="mb-8">
+              <h4 className="text-sm font-bold text-neutral-900 mb-4">
+                Refine Infographic
+                {isRefining && <span className="ml-2 text-brand">(Regenerating...)</span>}
+              </h4>
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+                {[
+                  { label: 'Bolder Colors', instruction: 'Use more vibrant, bold colors with higher contrast' },
+                  { label: 'Simpler Layout', instruction: 'Simplify the layout with fewer visual elements and more whitespace' },
+                  { label: 'More Detail', instruction: 'Add more data points, icons, and visual detail to the infographic' },
+                ].map((preset) => {
+                  const isThisRefining = refiningPreset === preset.label
+                  return (
+                    <Button
+                      key={preset.label}
+                      variant="outline"
+                      size="sm"
+                      onClick={() => handleRefine(preset)}
+                      disabled={isRefining}
+                      className="justify-start"
+                    >
+                      {isThisRefining ? (
+                        <svg className="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24">
+                          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                        </svg>
+                      ) : (
+                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                        </svg>
+                      )}
+                      {preset.label}
+                    </Button>
+                  )
+                })}
+              </div>
+              <p className="text-xs text-neutral-500 mt-3">
+                Each refinement regenerates the infographic as a new version.
+              </p>
             </div>
-            <p className="text-xs text-neutral-500 mt-3">
-              Each refinement creates a new version. You can switch between versions and compare them.
-            </p>
-          </div>
+          ) : isCarouselFormat ? (
+            <div className="mb-8">
+              <p className="text-sm text-neutral-500">
+                To regenerate carousel content with different templates or copy, use the Regenerate button below.
+              </p>
+            </div>
+          ) : (
+            <div className="mb-8">
+              <h4 className="text-sm font-bold text-neutral-900 mb-4">
+                Quick Refinements
+                {isRefining && <span className="ml-2 text-brand">(Refining...)</span>}
+              </h4>
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+                {REFINEMENT_PRESETS.map((preset) => {
+                  const isThisRefining = refiningPreset === preset.label
+                  return (
+                    <Button
+                      key={preset.label}
+                      variant="outline"
+                      size="sm"
+                      onClick={() => handleRefine(preset)}
+                      disabled={isRefining}
+                      className="justify-start"
+                    >
+                      {isThisRefining ? (
+                        <svg className="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24">
+                          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                        </svg>
+                      ) : (
+                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                        </svg>
+                      )}
+                      {preset.label}
+                    </Button>
+                  )
+                })}
+              </div>
+              <p className="text-xs text-neutral-500 mt-3">
+                Each refinement creates a new version. You can switch between versions and compare them.
+              </p>
+            </div>
+          )}
 
           {/* Version Comparison */}
           {showVersionComparison && allVersions.length > 1 && (
@@ -682,10 +1011,20 @@ export function Step7GenerateContent({
                       {new Date(version.created_at).toLocaleString()}
                     </div>
                     <div className="text-sm text-neutral-700 line-clamp-3">
-                      {version.carousel_copy?.story_summary ||
-                       version.content?.body?.substring(0, 150) ||
-                       (version.carousel_structure ? `Carousel with ${version.carousel_structure.total_slides} slides` : 'No preview available')}
-                      {!version.carousel_copy?.story_summary && version.content?.body && '...'}
+                      {version.infographic_image ? (
+                        <img
+                          src={version.infographic_image.image_url}
+                          alt={`Infographic V${version.version_number}`}
+                          className="w-full max-w-[120px] h-auto rounded border border-neutral-200"
+                        />
+                      ) : (
+                        <>
+                          {version.carousel_copy?.story_summary ||
+                           version.content?.body?.substring(0, 150) ||
+                           (version.carousel_structure ? `Carousel with ${version.carousel_structure.total_slides} slides` : 'No preview available')}
+                          {!version.carousel_copy?.story_summary && version.content?.body && '...'}
+                        </>
+                      )}
                     </div>
                   </div>
                 ))}

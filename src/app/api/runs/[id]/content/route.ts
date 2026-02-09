@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
-import { SYSTEM_PROMPTS } from '@/lib/ai/system-prompts'
+import { callOpenRouter, callOpenRouterImageGen, parseAIResponse, GENERATE_CONTENT, GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY, GENERATE_INFOGRAPHIC_PROMPT } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
+import { getTemplatesForCarousel, formatTemplatesForPrompt } from '@/lib/templates'
 
 // Carousel format spec names that trigger two-step generation
 const CAROUSEL_FORMATS = ['Carousel 5', 'Carousel 7', 'Carousel 10', 'Quote Card', 'Single-page carousel']
@@ -101,17 +101,141 @@ export async function POST(
       ? lensDataToMarkdown(lensVersion.json_payload)
       : '(No creator lens defined)'
 
-    // Check if this is a carousel format
+    // Check format type
+    const isInfographicFormat = format.spec_name === 'Infographic'
     const isCarouselFormat = CAROUSEL_FORMATS.includes(format.spec_name)
 
-    if (isCarouselFormat) {
+    if (isInfographicFormat) {
+      // ========================================
+      // INFOGRAPHIC FORMAT: AI image generation
+      // ========================================
+
+      const graphicStructure = storyboard.graphic_structure
+      if (!graphicStructure) {
+        return NextResponse.json(
+          { error: 'Storyboard must have graphic_structure for infographic generation.' },
+          { status: 400 }
+        )
+      }
+
+      // Build the image generation prompt
+      const prompt = GENERATE_INFOGRAPHIC_PROMPT(
+        graphicStructure,
+        news?.title || 'Untitled Article',
+        news?.summary || ''
+      )
+
+      // Generate image via OpenRouter (Gemini 3 Pro Image)
+      const { base64Data, mimeType, textResponse } = await callOpenRouterImageGen(prompt)
+
+      // Convert base64 to Uint8Array for storage upload
+      const imageBuffer = Buffer.from(base64Data, 'base64')
+      const imageBytes = new Uint8Array(imageBuffer)
+
+      // Determine next version number
+      const { data: existingOutputs } = await supabase
+        .from('content_outputs')
+        .select('version_number')
+        .eq('run_id', runId)
+        .order('version_number', { ascending: false })
+        .limit(1)
+
+      const nextVersion = existingOutputs && existingOutputs.length > 0
+        ? existingOutputs[0].version_number + 1
+        : 1
+
+      // Determine file extension from mime type
+      const ext = mimeType === 'image/jpeg' ? 'jpg' : 'png'
+      const storagePath = `${runId}/v${nextVersion}.${ext}`
+
+      // Upload to Supabase Storage
+      const { error: uploadError } = await supabase.storage
+        .from('infographics')
+        .upload(storagePath, imageBytes, {
+          contentType: mimeType,
+          upsert: false,
+        })
+
+      if (uploadError) {
+        console.error('Failed to upload infographic:', uploadError)
+        return NextResponse.json(
+          { error: 'Failed to upload infographic image. Please try again.' },
+          { status: 500 }
+        )
+      }
+
+      // Get public URL
+      const { data: urlData } = supabase.storage
+        .from('infographics')
+        .getPublicUrl(storagePath)
+
+      const imageUrl = urlData.publicUrl
+
+      // Build infographic metadata
+      const infographicImage = {
+        image_url: imageUrl,
+        storage_path: storagePath,
+        prompt_used: prompt,
+        model: 'google/gemini-3-pro-image-preview',
+        mime_type: mimeType,
+        generated_at: new Date().toISOString(),
+        news_id: news?.id || '',
+        artifact_id: storyboardArtifact.id,
+        text_response: textResponse || null,
+      }
+
+      // Mark existing versions as not current
+      if (nextVersion > 1) {
+        await supabase
+          .from('content_outputs')
+          .update({ is_current: false })
+          .eq('run_id', runId)
+          .eq('is_current', true)
+      }
+
+      // Insert content_output
+      const { error: contentError } = await supabase
+        .from('content_outputs')
+        .insert({
+          run_id: runId,
+          content: 'INFOGRAPHIC_FORMAT',
+          infographic_image: infographicImage,
+          version_number: nextVersion,
+          is_current: true,
+          status: 'final',
+        })
+
+      if (contentError) {
+        console.error('Failed to save infographic content:', contentError)
+        return NextResponse.json(
+          { error: 'Failed to save infographic. Please try again.' },
+          { status: 500 }
+        )
+      }
+
+      // Update run status to completed
+      await supabase
+        .from('runs')
+        .update({
+          status: 'completed',
+          completed_at: new Date().toISOString(),
+        })
+        .eq('id', runId)
+
+      return NextResponse.json({
+        success: true,
+        data: {
+          infographic_image: infographicImage,
+        },
+      })
+    } else if (isCarouselFormat) {
       // ========================================
       // CAROUSEL FORMAT: Two-step generation
       // ========================================
 
-      // Determine image availability
-      const hasImage = !!news?.image_scrape_url
-      const imageCount = hasImage ? 1 : 0
+      // Fetch templates from database dynamically
+      const templates = await getTemplatesForCarousel()
+      const templateContext = formatTemplatesForPrompt(templates)
 
       // Map spec_name to graphic_format for AI
       const graphicFormatMap: Record<string, string> = {
@@ -141,22 +265,20 @@ ${JSON.stringify(storyboard, null, 2)}
 **Creator Lens:**
 ${lensMarkdown}
 
-**IMAGES AVAILABLE:** ${imageCount}
-**IMAGE STATUS:** ${hasImage ? 'YES - 1 image scraped from article. You may use image-based templates for up to 1 slide.' : 'NO - Use ONLY text-only templates'}
-
 ## INSTRUCTIONS
-1. Analyze the article content and tone
-2. **CRITICAL: Check IMAGE STATUS above. If NO images, only use text-only templates!**
-3. Based on the graphic format, generate content for each slide
+1. Analyze the article content, tone, and category
+2. Identify content signals (quotes, timeline, explainer content, etc.)
+3. Based on the graphic format, select the most appropriate template for each slide
 4. **COUNT YOUR WORDS! Each template has STRICT word limits.**
-5. Select appropriate templates following the selection rules
+5. Ensure template variety - don't repeat the same content template more than twice
 6. Return the structured JSON response
 
 Generate the carousel content now.
 `.trim()
 
+      // Use dynamic prompt with templates from database
       const structureResponse = await callOpenRouter(
-        SYSTEM_PROMPTS.GENERATE_CAROUSEL_STRUCTURE,
+        GENERATE_CAROUSEL_STRUCTURE_DYNAMIC(templateContext),
         structurePrompt,
         {
           temperature: 0.7,
@@ -209,7 +331,7 @@ Generate the copy now.
 `.trim()
 
       const copyResponse = await callOpenRouter(
-        SYSTEM_PROMPTS.GENERATE_CAROUSEL_COPY,
+        GENERATE_CAROUSEL_COPY,
         copyPrompt,
         {
           temperature: 0.7,
@@ -222,6 +344,27 @@ Generate the copy now.
       carouselCopy.news_id = news.id
       carouselCopy.artifact_id = storyboardArtifact.id
 
+      // Determine next version number
+      const { data: existingCarouselOutputs } = await supabase
+        .from('content_outputs')
+        .select('version_number')
+        .eq('run_id', runId)
+        .order('version_number', { ascending: false })
+        .limit(1)
+
+      const nextCarouselVersion = existingCarouselOutputs && existingCarouselOutputs.length > 0
+        ? existingCarouselOutputs[0].version_number + 1
+        : 1
+
+      // Mark existing versions as not current
+      if (nextCarouselVersion > 1) {
+        await supabase
+          .from('content_outputs')
+          .update({ is_current: false })
+          .eq('run_id', runId)
+          .eq('is_current', true)
+      }
+
       // Save to content_outputs table with carousel columns
       const { error: contentError } = await supabase
         .from('content_outputs')
@@ -230,7 +373,7 @@ Generate the copy now.
           carousel_structure: carouselStructure,
           carousel_copy: carouselCopy,
           content: 'CAROUSEL_FORMAT', // Placeholder - actual data in carousel_structure/carousel_copy columns
-          version_number: 1,
+          version_number: nextCarouselVersion,
           is_current: true,
           status: 'final'
         })
@@ -287,7 +430,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
 
       // Call OpenRouter API (non-streaming)
       const aiResponse = await callOpenRouter(
-        SYSTEM_PROMPTS.GENERATE_CONTENT,
+        GENERATE_CONTENT,
         userPrompt,
         {
           temperature: 0.7,
@@ -298,13 +441,34 @@ Transform this storyboard into publish-ready content that matches the creator's 
       // Parse the AI response
       const parsed = parseAIResponse(aiResponse)
 
+      // Determine next version number
+      const { data: existingRegularOutputs } = await supabase
+        .from('content_outputs')
+        .select('version_number')
+        .eq('run_id', runId)
+        .order('version_number', { ascending: false })
+        .limit(1)
+
+      const nextRegularVersion = existingRegularOutputs && existingRegularOutputs.length > 0
+        ? existingRegularOutputs[0].version_number + 1
+        : 1
+
+      // Mark existing versions as not current
+      if (nextRegularVersion > 1) {
+        await supabase
+          .from('content_outputs')
+          .update({ is_current: false })
+          .eq('run_id', runId)
+          .eq('is_current', true)
+      }
+
       // Save to content_outputs table
       const { error: contentError } = await supabase
         .from('content_outputs')
         .insert({
           run_id: runId,
           content: parsed,
-          version_number: 1,
+          version_number: nextRegularVersion,
           is_current: true,
           status: 'final'
         })

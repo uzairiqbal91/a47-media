@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
+import { callOpenRouter, callOpenRouterImageGen, parseAIResponse } from '@/lib/ai/openrouter'
 
 /**
  * Refine existing content based on user preset
@@ -63,6 +63,91 @@ export async function POST(
         { error: 'Current content not found. Please generate content first.' },
         { status: 404 }
       )
+    }
+
+    // Check if this is an infographic refinement
+    if (currentContent.infographic_image) {
+      const originalPrompt = currentContent.infographic_image.prompt_used
+      const refinedPrompt = `${originalPrompt}\n\nAdditional instruction: ${instruction}`
+
+      // Generate new image with refined prompt
+      const { base64Data, mimeType, textResponse } = await callOpenRouterImageGen(refinedPrompt)
+
+      // Convert base64 to Uint8Array
+      const imageBuffer = Buffer.from(base64Data, 'base64')
+      const imageBytes = new Uint8Array(imageBuffer)
+
+      // Get next version number
+      const nextVersion = currentContent.version_number + 1
+
+      // Upload to storage
+      const ext = mimeType === 'image/jpeg' ? 'jpg' : 'png'
+      const storagePath = `${runId}/v${nextVersion}.${ext}`
+
+      const { error: uploadError } = await supabase.storage
+        .from('infographics')
+        .upload(storagePath, imageBytes, {
+          contentType: mimeType,
+          upsert: false,
+        })
+
+      if (uploadError) {
+        console.error('Failed to upload refined infographic:', uploadError)
+        return NextResponse.json(
+          { error: 'Failed to upload refined infographic. Please try again.' },
+          { status: 500 }
+        )
+      }
+
+      // Get public URL
+      const { data: urlData } = supabase.storage
+        .from('infographics')
+        .getPublicUrl(storagePath)
+
+      const infographicImage = {
+        image_url: urlData.publicUrl,
+        storage_path: storagePath,
+        prompt_used: refinedPrompt,
+        model: 'google/gemini-3-pro-image-preview',
+        mime_type: mimeType,
+        generated_at: new Date().toISOString(),
+        news_id: currentContent.infographic_image.news_id,
+        artifact_id: currentContent.infographic_image.artifact_id,
+        text_response: textResponse || null,
+      }
+
+      // Mark current as not current
+      await supabase
+        .from('content_outputs')
+        .update({ is_current: false })
+        .eq('run_id', runId)
+        .eq('is_current', true)
+
+      // Insert new version
+      const { error: insertError } = await supabase
+        .from('content_outputs')
+        .insert({
+          run_id: runId,
+          content: 'INFOGRAPHIC_FORMAT',
+          infographic_image: infographicImage,
+          version_number: nextVersion,
+          is_current: true,
+          status: 'final',
+        })
+
+      if (insertError) {
+        console.error('Failed to save refined infographic:', insertError)
+        return NextResponse.json(
+          { error: 'Failed to save refined infographic. Please try again.' },
+          { status: 500 }
+        )
+      }
+
+      return NextResponse.json({
+        success: true,
+        data: { infographic_image: infographicImage },
+        version: nextVersion,
+      })
     }
 
     // Build refinement prompt

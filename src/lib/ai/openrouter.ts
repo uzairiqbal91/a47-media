@@ -198,6 +198,96 @@ export async function callOpenRouterStream(
 }
 
 /**
+ * Call OpenRouter API for image generation using Gemini 3 Pro Image
+ */
+const IMAGE_MODEL = 'google/gemini-3-pro-image-preview'
+
+export async function callOpenRouterImageGen(prompt: string): Promise<{
+  base64Data: string
+  mimeType: string
+  textResponse?: string
+}> {
+  const payload = {
+    model: IMAGE_MODEL,
+    messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+    modalities: ['image', 'text'],
+    image_config: { aspect_ratio: '9:16' },
+    stream: false,
+  }
+
+  let lastError: Error | null = null
+
+  for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+    try {
+      const response = await fetch(OPENROUTER_API_URL, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${process.env.OPENROUTER_API_KEY}`,
+          'Content-Type': 'application/json',
+          'HTTP-Referer': process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000',
+          'X-Title': 'Publisher Lens',
+        },
+        body: JSON.stringify(payload),
+      })
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}))
+        throw new Error(`OpenRouter Image API error: ${response.status} - ${JSON.stringify(errorData)}`)
+      }
+
+      const data = await response.json()
+
+      if (!data.choices || !data.choices[0] || !data.choices[0].message) {
+        throw new Error('Invalid response format from OpenRouter Image API')
+      }
+
+      const message = data.choices[0].message
+
+      // Extract image from response
+      let base64Data = ''
+      let mimeType = 'image/png'
+
+      if (message.images && message.images.length > 0) {
+        const imageUrl = message.images[0].image_url?.url || ''
+        // Format: data:image/png;base64,<data>
+        const [header, data64] = imageUrl.split(',')
+        base64Data = data64 || ''
+        const mimeMatch = header?.match(/data:(.*?);/)
+        if (mimeMatch) mimeType = mimeMatch[1]
+      }
+
+      if (!base64Data) {
+        throw new Error('No image data in OpenRouter response')
+      }
+
+      // Extract any text response
+      let textResponse: string | undefined
+      if (Array.isArray(message.content)) {
+        const textParts = message.content.filter((part: any) => part.type === 'text')
+        if (textParts.length > 0) {
+          textResponse = textParts.map((part: any) => part.text).join('\n')
+        }
+      } else if (typeof message.content === 'string') {
+        textResponse = message.content
+      }
+
+      return { base64Data, mimeType, textResponse }
+    } catch (error) {
+      lastError = error as Error
+      console.error(`OpenRouter Image attempt ${attempt + 1} failed:`, error)
+
+      if (attempt < MAX_RETRIES - 1) {
+        await new Promise(resolve => setTimeout(resolve, RETRY_DELAY * (attempt + 1)))
+      }
+    }
+  }
+
+  throw new Error(
+    `Failed to generate image after ${MAX_RETRIES} attempts. ${lastError?.message || ''}`
+  )
+}
+
+/**
  * Parse JSON from AI response (handles markdown code blocks)
  */
 export function parseAIResponse(response: string): any {

@@ -54,6 +54,222 @@ src/app/dashboard/templates/ — page, upload, [id], [id]/render pages
 |---------|-----|---------|
 | A47 Supabase | `cfsktcwxalknmohpuocg.supabase.co` | Auth, brand_kits, user_templates, figma_templates bucket |
 | Figma Backend | `http://72.62.254.27:8200` | Template convert/CRUD/render API |
+*Last Updated: February 9, 2025*
+
+---
+
+## Session Log: February 9, 2025 - Progressive Image Loading ("X of Y" Progress)
+
+### Problem Identified
+After the DB trigger fix (below), n8n sends image callbacks incrementally (one or a few at a time). But the polling logic in Step 7 transitioned to `'ready'` as soon as `generated_image_urls.length > 0`. This meant:
+- On a Carousel 10 run, the first image arrives → polling stops → user sees only 1 slide
+- The remaining 9 images are generated and written to DB, but the UI never picks them up
+- User is stuck seeing 1 slide with no indication that more are coming
+
+### Solution Implemented
+Updated `Step7GenerateContent.tsx` to keep polling until ALL expected images arrive, with progressive "X of Y" progress display.
+
+### Changes Made
+
+**File Modified:** `/src/components/wizard/Step7GenerateContent.tsx`
+
+| Change | Description |
+|--------|-------------|
+| **`expectedSlideCount`** | New derived value from `carousel_structure.total_slides` or `carousel_copy.slides.length` |
+| **Polling loop** | Only transitions to `'ready'` when `urls.length >= expectedSlideCount`. Partial URLs are set for display while polling continues |
+| **`generateContent()` image check** | Three-way logic: all present → `'ready'`; partial → start polling (skip webhook); zero → trigger webhook + poll |
+| **Count-based progress bar** | Progress bar fills based on `imageCount / expectedSlideCount` instead of `elapsed / timeout` |
+| **Polling banner text** | Changed from `"Generating slide images... (45s)"` to `"Generating slide images — 3 of 10"` with elapsed time as secondary info |
+| **Image thumbnails** | Slide preview cards show 48x48 thumbnail + green checkmark when image exists; grey placeholder with spinner when pending |
+| **`handleCheckAgain`** | Compares count vs expected; partial → restart polling; all present → `'ready'` |
+| **Timeout banner** | Shows `"7 of 10 images generated — some are still processing"` when partial images exist |
+
+### State Transitions
+
+```
+generateContent() completes:
+  → Images in DB: count >= expected  → 'ready' (skip webhook/polling)
+  → Images in DB: count > 0         → 'polling' (skip webhook, resume with partial URLs)
+  → Images in DB: count === 0       → 'polling' (trigger webhook, start polling)
+
+During polling:
+  → count >= expected → 'ready'
+  → count < expected  → stay 'polling', update generatedImageUrls for display
+  → elapsed >= 180s   → 'timeout'
+```
+
+### Status
+- [x] Polling loop updated for progressive loading
+- [x] Count-based progress bar replacing time-based
+- [x] Image thumbnails in carousel preview cards
+- [x] Timeout banner shows partial count
+- [x] handleCheckAgain handles partial state
+- [x] TypeScript clean (zero diagnostics)
+- [ ] **Pending UI testing** — verify with live Carousel 10 run
+
+---
+
+## Session Log: February 9, 2025 - Auto-populate Generated Image URLs via DB Trigger
+
+### Problem Identified
+When n8n generates carousel images and uploads them to Supabase Storage (`A47/Graphic/`), the `content_outputs.generated_image_urls` column stayed null. The designed flow relied on n8n calling back to `/api/webhook/n8n-callback` with image URLs, but n8n never made that callback. This meant:
+- Step 7's polling timed out after 3 minutes (images never appeared)
+- History page showed no images even though they existed in storage
+- Manual SQL backfills were needed to populate the column
+
+### Solution Implemented
+Created a **Postgres trigger on `storage.objects`** that automatically populates `generated_image_urls` whenever images are uploaded to `A47/Graphic/`. This eliminates the dependency on n8n's callback entirely.
+
+### Database Changes
+
+**Migration Applied:** `auto_populate_generated_image_urls`
+
+1. **Trigger function** `public.handle_graphic_image_upload()`:
+   - Fires AFTER INSERT on `storage.objects`
+   - Filters for bucket `A47` with name starting with `Graphic/`
+   - Extracts run_id UUID from filename pattern `Graphic/{uuid}-...`
+   - Aggregates ALL image URLs for that run_id, ordered by `created_at ASC`
+   - Updates `content_outputs.generated_image_urls` for the matching run (`is_current = true`)
+   - Uses `SECURITY DEFINER` to write to `public.content_outputs` from a trigger on `storage.objects`
+
+2. **Trigger** `on_graphic_image_upload` on `storage.objects` AFTER INSERT
+
+3. **One-time backfill**: Populated `generated_image_urls` for all existing runs that had images in storage but null URLs (10 runs backfilled)
+
+### Key Design Decisions
+- Re-aggregates ALL images on each upload — ensures the list is always complete and ordered
+- `ORDER BY created_at ASC` — n8n generates images in slide sequence, so chronological = correct order
+- No count-gating — populates immediately on first upload, updates on each subsequent upload
+- Step 7's existing polling picks up images progressively as they arrive
+
+### Backfill Results
+| Run ID (prefix) | Images |
+|-----------------|--------|
+| `5859f49c` | 5 |
+| `952d279b` | 20 |
+| `43da74d8` | 7 |
+| `5f69bb17` | 5 |
+| `f35e4bb0` | 5 |
+| `9cb32375` | 5 |
+| `3b290acd` | 10 |
+| `9a96f538` | 10 |
+| `89f73008` | 5 |
+| `6f29c03b` | 3 |
+
+### Status
+- [x] Migration applied (trigger function + trigger)
+- [x] Backfill completed for all existing runs
+- [x] Trigger verified active (`tgenabled: "O"`)
+- [x] User confirmed images populate correctly on new uploads
+- **No app code changes needed** — existing polling in Step 7 and history page already read from `generated_image_urls`
+
+---
+
+## Session Log: February 6, 2025 - Dynamic Template Selection
+
+### Problem Identified
+AI was consistently defaulting to the same "safe" templates regardless of story content:
+
+**Before Fix (Template Distribution):**
+| Slide Type | Template | Usage Count |
+|------------|----------|-------------|
+| Intro | `breaking_news_neutral` | 23 (92%) |
+| Intro | `news_carousel_1` | 2 (8%) |
+| Intro | `breaking_news_sad` | 0 |
+| Intro | `weather_color_overlay` | 0 |
+| Content | `news_carousel_5` | 43 (dominant) |
+| Content | `lifestyle_2` | 1 (only once!) |
+| End | `end_slide_1` / `end_slide_2` | All |
+| End | `end_slide_3` / `end_slide_4` | 0 |
+
+**Root Cause:** Hardcoded template list in AI prompt with generic selection rules that didn't connect story characteristics to template choices.
+
+### Solution Implemented
+Replaced hardcoded template list with **dynamic database queries** that:
+1. Query templates table at runtime (excludes only SKIPPED status)
+2. Use structured `selection_criteria` JSONB column for story-appropriate matching
+3. Pass template metadata to AI including when-to-use rules
+
+### Database Changes
+
+**Migration Applied:**
+```sql
+ALTER TABLE templates ADD COLUMN selection_criteria JSONB;
+```
+
+**Selection Criteria Structure:**
+```json
+{
+  "slide_types": ["intro", "content", "end_slide"],
+  "tone": ["sad", "neutral", "positive", "breaking"],
+  "content_signals": ["quote_personal", "quote_formal", "timeline", "explainer"],
+  "categories": ["politics", "weather", "lifestyle"],
+  "priority": 1
+}
+```
+
+**Templates Updated:** 24 templates (20 WORKING + 4 PARTIAL) now have selection_criteria populated.
+
+### Files Created
+
+| File | Purpose |
+|------|---------|
+| `/src/lib/templates/getTemplatesForCarousel.ts` | Queries non-SKIPPED templates with selection_criteria from DB |
+| `/src/lib/templates/formatTemplatesForPrompt.ts` | Formats template data for AI prompt injection |
+| `/src/lib/templates/index.ts` | Module exports |
+
+### Files Modified
+
+| File | Changes |
+|------|---------|
+| `/src/types/database.ts` | Added types: `TemplateStatus`, `SlideType`, `StoryTone`, `ContentSignal`, `TemplateSelectionCriteria`, `Template` |
+| `/src/lib/ai/carousel-prompts.ts` | Contains `GENERATE_CAROUSEL_STRUCTURE_DYNAMIC(templateData)` function |
+| `/src/app/api/runs/[id]/content/route.ts` | Imports template utilities, calls `getTemplatesForCarousel()`, uses dynamic prompt |
+
+### Template Selection Logic
+
+AI now selects templates based on:
+1. **Slide type**: intro, content, or end_slide (must match position)
+2. **Story tone**: sad, neutral, positive, breaking (detected from article content)
+3. **Content signals**: quote_personal, quote_formal, timeline, explainer, visual_story, detailed_narrative
+4. **News category**: politics, weather, lifestyle, crime, etc.
+5. **Priority**: Lower number = preferred when multiple templates match (1 = highest priority)
+6. **Variety rule**: Same content template cannot repeat more than twice consecutively
+
+### Expected Behavior After Fix
+
+| Story Characteristic | Expected Template |
+|---------------------|-------------------|
+| Sad/tragic news (death, disaster, crime) | `breaking_news_sad` intro |
+| Weather news | `weather_color_overlay` intro |
+| Personal quote (celebrity, expert, witness) | `lifestyle_2` |
+| Official quote (legal, policy, government) | `news_carousel_4` |
+| Timeline/chronological events | `timeline_1/2/3/4` |
+| Explainer content | `instagram_post_12`, `circle_shape_*` |
+| Positive story | `end_slide_3` for end |
+| Sad/breaking story | `end_slide_1` for end |
+
+### Verification Queries
+
+```sql
+-- Check template selection criteria is correctly populated
+SELECT id, selection_criteria->'tone', selection_criteria->'content_signals'
+FROM templates WHERE status != 'SKIPPED' ORDER BY id;
+
+-- Compare template distribution after fix
+SELECT slide->>'template_id' as template, COUNT(*)
+FROM content_outputs, jsonb_array_elements(carousel_structure->'slides') as slide
+WHERE carousel_structure IS NOT NULL AND created_at > '2026-02-06'
+GROUP BY slide->>'template_id' ORDER BY COUNT(*) DESC;
+```
+
+### Status
+- [x] Database migration applied
+- [x] Selection criteria populated for all 24 eligible templates
+- [x] Template query utility created
+- [x] AI prompt converted to dynamic version
+- [x] API route updated to use dynamic templates
+- [ ] **Pending UI testing** - User will test and provide feedback
 
 ---
 
@@ -96,8 +312,8 @@ if (wizardData.storyboard?.graphic_structure) {
 
 ### Completed
 1. **Database Migration**: Added `carousel_structure` and `carousel_copy` JSONB columns to `content_outputs` table
-2. **AI Prompts**: Added two new prompts to `/src/lib/ai/system-prompts.ts`:
-   - `GENERATE_CAROUSEL_STRUCTURE` - Selects templates based on slide count, image availability, news tone
+2. **AI Prompts**: Carousel prompts now in `/src/lib/ai/carousel-prompts.ts`:
+   - `GENERATE_CAROUSEL_STRUCTURE_DYNAMIC` - Selects templates based on DB selection_criteria, tone, content signals
    - `GENERATE_CAROUSEL_COPY` - Writes copy matching word limits per template
 3. **TypeScript Types**: Added carousel interfaces to `/src/types/database.ts`:
    - `CarouselSlideStructure`, `CarouselStructure`, `CarouselSlideCopy`, `CarouselCopy`
@@ -149,7 +365,7 @@ Fix Figma template storage to support multiple templates per user:
 
 ### 4. End-to-End Testing (Medium)
 Verify complete workflow and edge cases:
-- Full flow: dashboard → lens → article → angles → styles → storyboard → content
+- Full flow: dashboard → lens → article → angles → storyboard → content
 - Test all regeneration flows and version navigation
 - Verify n8n image generation (download individual/all, different formats)
 
@@ -176,10 +392,19 @@ Verify complete workflow and edge cases:
 - `/src/app/dashboard/templates/` - Dashboard pages
 
 ### AI System
-- `/src/lib/ai/system-prompts.ts` - GENERATE_ANGLES, GENERATE_STYLES, GENERATE_STORYBOARD, GENERATE_CONTENT, GENERATE_CAROUSEL_STRUCTURE, GENERATE_CAROUSEL_COPY
-- `/src/lib/ai/lens-prompts.ts` - QA_LENS_PROMPT, SAMPLE_LENS_PROMPT
+- `/src/lib/ai/index.ts` - Barrel re-exports all prompts + openrouter utilities
+- `/src/lib/ai/wizard-prompts.ts` - GENERATE_ANGLES, GENERATE_STORYBOARD, GENERATE_CONTENT
+- `/src/lib/ai/carousel-prompts.ts` - GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY
+- `/src/lib/ai/infographic-prompts.ts` - GENERATE_INFOGRAPHIC_PROMPT
+- `/src/lib/ai/lens-prompts.ts` - SAMPLE_EXTRACTION_PROMPT, QA_GENERATION_PROMPT, TEST_TRANSFORM_PROMPT
+- `/src/lib/ai/openrouter.ts` - callOpenRouter, callOpenRouterImageGen, parseAIResponse
 
-### Core Wizard (7-step flow)
+### Template System (NEW - Feb 6, 2025)
+- `/src/lib/templates/getTemplatesForCarousel.ts` - Queries templates from DB with selection_criteria
+- `/src/lib/templates/formatTemplatesForPrompt.ts` - Formats templates for AI consumption
+- `/src/lib/templates/index.ts` - Module exports
+
+### Core Wizard (6-step flow)
 - `/src/components/wizard/Step6ReviewStoryboard.tsx` - Storyboard with inline editing
 - `/src/components/wizard/Step7GenerateContent.tsx` - Content generation + refinement
 
@@ -198,6 +423,8 @@ Verify complete workflow and edge cases:
 ## Quick Dev Notes
 
 **Patterns**:
+- API error responses surface actual error messages (not generic text) — check browser console/network tab for real errors
+- Wizard steps show previous valid data alongside error banners (don't gate display on `!error` when previous data exists)
 - JSON-first storage for lens data in `json_payload` column
 - Artifact versioning: `is_active`, `is_definitive`, `version_number` flags
 - Server-side proxy for n8n webhooks (CORS bypass)
@@ -213,6 +440,15 @@ Verify complete workflow and edge cases:
 
 **Environment Variables**:
 - `FIGMA_API_URL=http://72.62.254.27:8200` (server-side only)
+- Templates table has `status` (WORKING/PARTIAL/SKIPPED) and `selection_criteria` (JSONB) columns
+- **DB trigger** `on_graphic_image_upload` on `storage.objects` auto-populates `content_outputs.generated_image_urls` when images are uploaded to `A47/Graphic/` — no n8n callback needed
+
+**Template Selection**:
+- Templates are queried at runtime from DB (excludes SKIPPED status only)
+- `selection_criteria` contains: slide_types, tone, content_signals, categories, priority
+- AI prompt is a function in `carousel-prompts.ts`: `GENERATE_CAROUSEL_STRUCTURE_DYNAMIC(templateData)`
+- All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
+- Priority 1 = highest preference when multiple templates match
 
 ---
 

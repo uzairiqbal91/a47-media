@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { SAMPLE_EXTRACTION_PROMPT } from '@/lib/ai/lens-prompts'
+import { SAMPLE_EXTRACTION_PROMPT } from '@/lib/ai'
 
 /**
  * Generate lens content from writing samples using deep linguistic analysis
