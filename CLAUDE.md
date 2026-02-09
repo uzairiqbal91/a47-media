@@ -11,6 +11,7 @@
 2. **ZIP download**: Pre-built `figma-plugin.zip` at `public/figma-plugin/figma-plugin.zip`
 3. **Plugin page**: New page at `/dashboard/templates/plugin` with download button + 5-step installation guide
 4. **Templates page**: Added "Get Plugin" button next to "Upload Template"
+5. **Webhook URL updated**: n8n graphic generation webhook changed to `e88c07f6-e6f0-49b1-a975-7045cd901d4a`
 
 ### Flow
 Get Plugin → Download ZIP → Unzip → Import manifest in Figma → Export JSON → Upload to Templates
