@@ -1,3 +1,8 @@
 {
-  "/page": "app/page.js"
+  "/api/notifications/route": "app/api/notifications/route.js",
+  "/page": "app/page.js",
+  "/dashboard/page": "app/dashboard/page.js",
+  "/dashboard/history/page": "app/dashboard/history/page.js",
+  "/dashboard/create/page": "app/dashboard/create/page.js",
+  "/dashboard/history/[id]/page": "app/dashboard/history/[id]/page.js"
 }

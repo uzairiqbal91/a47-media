@@ -125,7 +125,7 @@ export function Step4GenerateAngles({
         .from('artifacts')
         .select('artifact_type')
         .eq('run_id', wizardData.runId)
-        .in('artifact_type', ['styles', 'storyboard'])
+        .in('artifact_type', ['storyboard'])
         .eq('is_active', true)
 
       if (error) throw error

@@ -250,7 +250,7 @@ export default async function HistoryDetailPage({ params }: PageProps) {
           </div>
         </details>
 
-        {/* Selected Style - Expandable */}
+        {/* Narrative Style / Framework - Expandable */}
         <details className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 group">
           <summary className="p-5 cursor-pointer list-none">
             <div className="flex items-center justify-between">
@@ -258,18 +258,28 @@ export default async function HistoryDetailPage({ params }: PageProps) {
                 <svg className="w-5 h-5 text-teal-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 21a4 4 0 01-4-4V5a2 2 0 012-2h4a2 2 0 012 2v12a4 4 0 01-4 4zm0 0h12a2 2 0 002-2v-4a2 2 0 00-2-2h-2.343M11 7.343l1.657-1.657a2 2 0 012.828 0l2.829 2.829a2 2 0 010 2.828l-8.486 8.485M7 17h.01" />
                 </svg>
-                <h2 className="text-sm font-bold text-neutral-900">Narrative Style</h2>
+                <h2 className="text-sm font-bold text-neutral-900">Narrative Framework</h2>
               </div>
               <svg className="w-4 h-4 text-neutral-400 transition-transform group-open:rotate-180" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
               </svg>
             </div>
-            {selectedStyle && (
+            {/* New runs: show framework from storyboard */}
+            {storyboard?.narrative_framework?.name && (
+              <p className="text-neutral-800 font-semibold mt-2 text-sm">{storyboard.narrative_framework.name}</p>
+            )}
+            {/* Legacy runs: show style from artifact */}
+            {!storyboard?.narrative_framework?.name && selectedStyle && (
               <p className="text-neutral-800 font-semibold mt-2 text-sm">{selectedStyle.story_style || selectedStyle.name}</p>
             )}
           </summary>
           <div className="px-5 pb-5 pt-0">
-            {selectedStyle ? (
+            {/* New runs: show framework rationale */}
+            {storyboard?.narrative_framework ? (
+              <div className="text-xs text-neutral-600 leading-relaxed">
+                <p>{storyboard.narrative_framework.rationale}</p>
+              </div>
+            ) : selectedStyle ? (
               <>
                 <div className="text-xs text-neutral-600 leading-relaxed mb-3">
                   {Array.isArray(selectedStyle.description) ? (
@@ -311,7 +321,7 @@ export default async function HistoryDetailPage({ params }: PageProps) {
                 )}
               </>
             ) : (
-              <p className="text-neutral-500 text-sm">No style selected</p>
+              <p className="text-neutral-500 text-sm">No narrative framework available</p>
             )}
           </div>
         </details>

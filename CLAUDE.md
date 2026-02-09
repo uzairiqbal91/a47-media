@@ -306,7 +306,7 @@ Connect brand assets to content generation:
 
 ### 3. End-to-End Testing (Medium)
 Verify complete workflow and edge cases:
-- Full flow: dashboard → lens → article → angles → styles → storyboard → content
+- Full flow: dashboard → lens → article → angles → storyboard → content
 - Test all regeneration flows and version navigation
 - Verify n8n image generation (download individual/all, different formats)
 
@@ -328,7 +328,7 @@ Verify complete workflow and edge cases:
 
 ### AI System
 - `/src/lib/ai/index.ts` - Barrel re-exports all prompts + openrouter utilities
-- `/src/lib/ai/wizard-prompts.ts` - GENERATE_ANGLES, GENERATE_STYLES, GENERATE_STORYBOARD, GENERATE_CONTENT
+- `/src/lib/ai/wizard-prompts.ts` - GENERATE_ANGLES, GENERATE_STORYBOARD, GENERATE_CONTENT
 - `/src/lib/ai/carousel-prompts.ts` - GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY
 - `/src/lib/ai/infographic-prompts.ts` - GENERATE_INFOGRAPHIC_PROMPT
 - `/src/lib/ai/lens-prompts.ts` - SAMPLE_EXTRACTION_PROMPT, QA_GENERATION_PROMPT, TEST_TRANSFORM_PROMPT
@@ -339,7 +339,7 @@ Verify complete workflow and edge cases:
 - `/src/lib/templates/formatTemplatesForPrompt.ts` - Formats templates for AI consumption
 - `/src/lib/templates/index.ts` - Module exports
 
-### Core Wizard (7-step flow)
+### Core Wizard (6-step flow)
 - `/src/components/wizard/Step6ReviewStoryboard.tsx` - Storyboard with inline editing
 - `/src/components/wizard/Step7GenerateContent.tsx` - Content generation + refinement
 
@@ -358,6 +358,8 @@ Verify complete workflow and edge cases:
 ## Quick Dev Notes
 
 **Patterns**:
+- API error responses surface actual error messages (not generic text) — check browser console/network tab for real errors
+- Wizard steps show previous valid data alongside error banners (don't gate display on `!error` when previous data exists)
 - JSON-first storage for lens data in `json_payload` column
 - Artifact versioning: `is_active`, `is_definitive`, `version_number` flags
 - Server-side proxy for n8n webhooks (CORS bypass)

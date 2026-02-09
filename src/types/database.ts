@@ -257,7 +257,7 @@ export interface StoryboardGenerationMeta {
     spec: string
   }
   selected_angle_id: string
-  selected_story_style: string
+  selected_story_style?: string // Legacy field from old runs
   target_length: string
 }
 
@@ -270,8 +270,14 @@ export interface StoryboardQualityChecks {
 }
 
 // Complete Storyboard Type (what gets stored in artifacts.content)
+export interface NarrativeFramework {
+  name: string
+  rationale: string
+}
+
 export interface Storyboard {
   generation_meta: StoryboardGenerationMeta
+  narrative_framework?: NarrativeFramework
   narrative_strategy: string[]
   audience_starting_point: string[]
 

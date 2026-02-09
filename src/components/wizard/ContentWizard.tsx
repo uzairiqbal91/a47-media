@@ -6,7 +6,6 @@ import { Step1SelectArticle } from './Step1SelectArticle'
 import { Step2SelectLens } from './Step2SelectLens'
 import { Step3SelectFormat } from './Step3SelectFormat'
 import { Step4GenerateAngles } from './Step4GenerateAngles'
-import { Step5SelectStyle } from './Step5SelectStyle'
 import { Step6ReviewStoryboard } from './Step6ReviewStoryboard'
 import { Step7GenerateContent } from './Step7GenerateContent'
 
@@ -24,8 +23,6 @@ export interface WizardData {
   format: any | null
   angles: any[] | null
   selectedAngle: number | null
-  styles: any[] | null
-  selectedStyle: number | null
   storyboard: any | null
   content: any | null
   runId: string | null
@@ -37,9 +34,8 @@ const STEPS = [
   { number: 2, title: 'Select Lens', description: 'Apply your brand voice' },
   { number: 3, title: 'Select Format', description: 'Choose output format' },
   { number: 4, title: 'Generate Angles', description: 'Pick story angle' },
-  { number: 5, title: 'Select Style', description: 'Choose narrative style' },
-  { number: 6, title: 'Review Storyboard', description: 'Preview outline' },
-  { number: 7, title: 'Generate Content', description: 'Create final output' },
+  { number: 5, title: 'Review Storyboard', description: 'Preview outline' },
+  { number: 6, title: 'Generate Content', description: 'Create final output' },
 ]
 
 export function ContentWizard({
@@ -57,8 +53,6 @@ export function ContentWizard({
     format: null,
     angles: null,
     selectedAngle: null,
-    styles: null,
-    selectedStyle: null,
     storyboard: null,
     content: null,
     runId: null,
@@ -193,14 +187,6 @@ export function ContentWizard({
           />
         )}
         {currentStep === 5 && (
-          <Step5SelectStyle
-            wizardData={wizardData}
-            updateWizardData={updateWizardData}
-            nextStep={nextStep}
-            prevStep={prevStep}
-          />
-        )}
-        {currentStep === 6 && (
           <Step6ReviewStoryboard
             wizardData={wizardData}
             updateWizardData={updateWizardData}
@@ -208,7 +194,7 @@ export function ContentWizard({
             prevStep={prevStep}
           />
         )}
-        {currentStep === 7 && (
+        {currentStep === 6 && (
           <Step7GenerateContent
             wizardData={wizardData}
             updateWizardData={updateWizardData}

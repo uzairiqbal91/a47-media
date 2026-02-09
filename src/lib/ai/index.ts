@@ -1,5 +1,5 @@
-// Wizard prompts (angles, styles, storyboard, content)
-export { GENERATE_ANGLES, GENERATE_STYLES, GENERATE_STORYBOARD, GENERATE_CONTENT } from './wizard-prompts'
+// Wizard prompts (angles, storyboard, content)
+export { GENERATE_ANGLES, GENERATE_STORYBOARD, GENERATE_CONTENT } from './wizard-prompts'
 
 // Carousel prompts
 export { GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY } from './carousel-prompts'
