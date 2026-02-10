@@ -292,6 +292,23 @@ Generate the carousel content now.
       carouselStructure.artifact_id = storyboardArtifact.id
 
       // Step 2: Generate carousel copy (actual text content)
+
+      // Build per-template word limits reference from the database
+      // This is critical — Step 1's output does NOT include exact word limits
+      const assignedTemplateIds: string[] = Array.from(new Set(
+        (carouselStructure.slides || []).map((s: any) => s.template_id).filter(Boolean)
+      )) as string[]
+      const wordLimitsRef = assignedTemplateIds.map((tid: string) => {
+        const tpl = templates.find(t => t.id === tid)
+        if (!tpl) return `**${tid}**: (template not found in database)`
+        const fields = Object.entries(tpl.text_limits).map(([field, limit]) => {
+          const l = limit as { min: number; max: number; max_characters?: number }
+          const charNote = l.max_characters ? ` (max ${l.max_characters} chars)` : ''
+          return `  - ${field}: ${l.min}-${l.max} words${charNote}`
+        })
+        return `**${tid}**:\n${fields.join('\n')}`
+      }).join('\n\n')
+
       const copyPrompt = `
 Write copy for each slide based on this news article, storyboard, and template assignments.
 
@@ -305,8 +322,15 @@ ${news?.deep_research_article || news?.summary || '(No article content available
 This storyboard was approved by the user. Follow its narrative strategy and key points.
 ${JSON.stringify(storyboard, null, 2)}
 
-## ASSIGNED TEMPLATES WITH WORD LIMITS
+## CAROUSEL STRUCTURE (template assignments per slide)
 ${JSON.stringify(carouselStructure, null, 2)}
+
+## EXACT WORD LIMITS PER TEMPLATE (from database — you MUST follow these)
+${wordLimitsRef}
+
+IMPORTANT: The word limits above are the EXACT requirements from the template database.
+Every field MUST hit its minimum word count. Under-filling looks broken on the rendered slide.
+For example, if a subtitle requires 60-64 words, you MUST write 60-64 words — not 5, not 35.
 
 ## IMAGE URL
 ${news?.image_scrape_url || '(No image available)'}
@@ -317,10 +341,10 @@ ${lensMarkdown}
 ## INSTRUCTIONS
 1. Read the article carefully
 2. Follow the storyboard's narrative strategy and slide direction
-3. For each slide, write copy that EXACTLY matches the word limits
+3. For EVERY field in EVERY slide, check the EXACT WORD LIMITS section above and write copy that matches
 4. Tell a coherent story across all slides
 5. Extract actual quotes for quote templates
-6. Include word_counts in your output
+6. Include word_counts in your output — verify each count matches the limits above
 
 ## NOTES
 Do NOT include filler text like "..." or ".."

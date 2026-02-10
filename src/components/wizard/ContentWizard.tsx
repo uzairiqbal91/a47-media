@@ -154,6 +154,7 @@ export function ContentWizard({
           <Step1SelectArticle
             wizardData={wizardData}
             updateWizardData={updateWizardData}
+            userId={userId}
             nextStep={nextStep}
             onCancel={handleCancel}
           />

@@ -4,6 +4,62 @@
 
 ---
 
+## Session Log: February 10, 2026 - Keyword Search Feature (Complete)
+
+### Feature Overview
+Users can now search the web for trending articles directly from the content wizard (Step 1). Searched articles go through Grok deep research + Claude summarization → inserted into `news` table → enter the normal wizard pipeline (Steps 2-6) unchanged.
+
+### Database Changes (SQL migration applied)
+```sql
+ALTER TABLE news ADD COLUMN IF NOT EXISTS source_type TEXT DEFAULT 'editorial';
+ALTER TABLE news ADD COLUMN IF NOT EXISTS publisher_id UUID;
+ALTER TABLE news ADD COLUMN IF NOT EXISTS search_keyword TEXT;
+ALTER TABLE news ADD COLUMN IF NOT EXISTS original_url TEXT;
+```
+- Existing rows auto-get `source_type = 'editorial'` — no behavior change
+- n8n pipeline unaffected (INSERT not REPLACE, new columns are nullable)
+
+### New Files Created
+| File | Purpose |
+|------|---------|
+| `/src/app/api/search/keyword/route.ts` | Grok live search (`x-ai/grok-4.1-fast:online`) with URL verification |
+| `/src/app/api/search/process/route.ts` | Scrape + deep research + summarize + insert into `news` |
+| `/src/lib/ai/search-prompts.ts` | SEARCH_SYSTEM_PROMPT, DEEP_RESEARCH_SYSTEM, buildDeepResearchUser, SUMMARY_AGENT_SYSTEM |
+| `/src/components/wizard/KeywordSearchPanel.tsx` | Main search panel (input → results → processing → done) |
+| `/src/components/wizard/SearchResultCard.tsx` | Individual search result card with checkbox |
+| `/src/components/wizard/ProcessingOverlay.tsx` | Per-article processing progress overlay |
+
+### Files Modified
+| File | Changes |
+|------|---------|
+| `/src/lib/ai/openrouter.ts` | Added optional `model` param to `callOpenRouter()` (backward-compatible). Improved `parseAIResponse()` with fallback regex JSON extraction. |
+| `/src/lib/ai/index.ts` | Added barrel exports for search prompts |
+| `/src/types/database.ts` | Extended `NewsArticle` with 4 optional fields: `source_type`, `publisher_id`, `search_keyword`, `original_url` |
+| `/src/components/wizard/Step1SelectArticle.tsx` | Replaced empty state with two-tile layout ("Browse A47 Articles" + "Search the Web") + inline KeywordSearchPanel |
+| `/src/components/wizard/ContentWizard.tsx` | Passes `userId` prop to Step1 |
+| `/src/app/dashboard/articles/page.tsx` | Added `.or()` privacy filter: editorial articles visible to all, user-searched articles visible only to owner |
+
+### Architecture Decisions
+- **Grok `:online`** fetches article text during deep research — Beautiful Soup scrape is only for hero images
+- **Service client** used for INSERT to bypass RLS (`createServiceClient()` with service role key)
+- **Safe ID generation**: `Math.floor(Date.now() / 1000) + Math.floor(Math.random() * 1000)` — epoch seconds (~1.7B) far above n8n's sequential range (~hundreds)
+- **URL verification**: Parallel HEAD requests with 5s timeout filter out fabricated/unreachable URLs
+- **parseAIResponse fallback**: Extracts first `{...}` or `[...]` from AI responses that include surrounding text
+
+### Bugs Found & Fixed During Testing
+1. **RLS INSERT violation**: `createClient()` (anon key) can't insert into `news` → switched to `createServiceClient()` (service role)
+2. **n8n ID collision**: n8n reads `max(id)+1` from Google Sheets — our auto-increment could collide → added explicit `id` using epoch seconds
+3. **Storyboard JSON parse failure** (pre-existing): AI added text before/after JSON → added fallback regex extraction in `parseAIResponse()`
+
+### Known Issues (Not Yet Fixed)
+- **brand_kits 406 error**: `Step7GenerateContent.tsx` line 256 queries `brand_kits` with `.single()` but missing `.eq('publisher_id', user.id)` filter. Returns 406 when no brand kit exists or multiple rows found. Non-blocking (caught in try/catch), but should add user filter + handle PGRST116 (no rows). **Pre-existing issue, not related to keyword search.**
+- **library/dashboard privacy gap**: `library/page.tsx` and `dashboard/page.tsx` have no `source_type` filter — user-searched articles may appear to all users in those views
+
+### End-to-End Test Results
+Full flow confirmed working: keyword search → Grok returns results → URL verification filters fakes → user selects article → scrape + deep research + summarize → inserted into `news` → wizard Steps 2-6 complete → n8n webhook triggers successfully
+
+---
+
 ## Session Log: February 10, 2026 - Plugin Page Update & Body Size Fix
 
 ### Changes Made
@@ -429,6 +485,8 @@ Verify complete workflow and edge cases:
 ## Active Issues
 
 ### Medium Priority
+- **brand_kits 406 error**: `Step7GenerateContent.tsx:256` queries `brand_kits` with `.single()` but missing `.eq('publisher_id', user.id)` filter. Fix: add user filter + handle PGRST116 (no rows found). Pre-existing, non-blocking (caught in try/catch).
+- **library/dashboard privacy gap**: `library/page.tsx` and `dashboard/page.tsx` have no `source_type` filter — user-searched articles may appear to all users in those views. Fix: add `.or()` filter matching `articles/page.tsx`.
 - **n8n download testing**: Individual/batch download and ZIP format handling need verification
 - **Mobile scroll performance**: Large content may lag; consider virtual scrolling
 - **API timeout handling**: Long AI generation needs progress indicators
@@ -452,14 +510,24 @@ Verify complete workflow and edge cases:
 - `/src/lib/ai/carousel-prompts.ts` - GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY
 - `/src/lib/ai/infographic-prompts.ts` - GENERATE_INFOGRAPHIC_PROMPT
 - `/src/lib/ai/lens-prompts.ts` - SAMPLE_EXTRACTION_PROMPT, QA_GENERATION_PROMPT, TEST_TRANSFORM_PROMPT
-- `/src/lib/ai/openrouter.ts` - callOpenRouter, callOpenRouterImageGen, parseAIResponse
+- `/src/lib/ai/search-prompts.ts` - SEARCH_SYSTEM_PROMPT, DEEP_RESEARCH_SYSTEM, buildDeepResearchUser, SUMMARY_AGENT_SYSTEM
+- `/src/lib/ai/openrouter.ts` - callOpenRouter, callOpenRouterImageGen, parseAIResponse (with fallback JSON extraction)
 
 ### Template System (NEW - Feb 6, 2025)
 - `/src/lib/templates/getTemplatesForCarousel.ts` - Queries templates from DB with selection_criteria
 - `/src/lib/templates/formatTemplatesForPrompt.ts` - Formats templates for AI consumption
 - `/src/lib/templates/index.ts` - Module exports
 
+### Keyword Search (NEW - Feb 10, 2026)
+- `/src/app/api/search/keyword/route.ts` - Grok live search with URL verification
+- `/src/app/api/search/process/route.ts` - Scrape + deep research + summarize + insert into news
+- `/src/lib/ai/search-prompts.ts` - Search/research/summary prompts
+- `/src/components/wizard/KeywordSearchPanel.tsx` - Search panel (input → results → processing)
+- `/src/components/wizard/SearchResultCard.tsx` - Search result card with checkbox
+- `/src/components/wizard/ProcessingOverlay.tsx` - Per-article processing progress
+
 ### Core Wizard (6-step flow)
+- `/src/components/wizard/Step1SelectArticle.tsx` - Two-tile layout: Browse A47 Articles + Search the Web
 - `/src/components/wizard/Step6ReviewStoryboard.tsx` - Storyboard with inline editing
 - `/src/components/wizard/Step7GenerateContent.tsx` - Content generation + refinement
 
@@ -507,6 +575,16 @@ Verify complete workflow and edge cases:
 - `text_limits` JSONB includes `max_characters` per field — enforced in AI prompt alongside word counts
 - Credit fields always "A47 News" — hardcoded in prompt instruction
 - `news_carousel_4` gated: only selected when article has formal quote long enough for 60-64 words
+
+**Keyword Search**:
+- Grok model: `x-ai/grok-4.1-fast:online` (`:online` suffix enables live web + X/Twitter search)
+- Beautiful Soup scrape (`http://72.60.237.157:5002/scrape-images`) for hero images only — Grok fetches text itself
+- `news` table: `source_type` column distinguishes `'editorial'` (A47 feed/n8n) vs `'user_search'` (keyword search)
+- Articles page privacy: `.or('source_type.eq.editorial,publisher_id.eq.${user.id}')` filter
+- Safe ID for news inserts: epoch seconds + random offset (~1.7B range, far above n8n's sequential integers)
+- `createServiceClient()` required for INSERT into `news` (RLS blocks anon inserts)
+- `parseAIResponse()` has fallback regex: extracts first `{...}` or `[...]` from responses with surrounding text
+- n8n ID generation: reads `max(id)+1` from Google Sheets, explicitly sets `id` field (NOT auto-increment)
 
 ---
 
