@@ -71,6 +71,10 @@ export interface NewsArticle {
   sources: any[]
   date: string
   editor_approved: boolean
+  source_type?: 'editorial' | 'user_search'
+  publisher_id?: string
+  search_keyword?: string
+  original_url?: string
 }
 
 export interface FormatSpec {

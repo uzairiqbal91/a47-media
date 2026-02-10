@@ -31,12 +31,13 @@ export async function callOpenRouter(
   options: {
     temperature?: number
     maxTokens?: number
+    model?: string
   } = {}
 ): Promise<string> {
-  const { temperature = 0.7, maxTokens = 4096 } = options
+  const { temperature = 0.7, maxTokens = 4096, model } = options
 
   const payload: OpenRouterRequest = {
-    model: MODEL,
+    model: model || MODEL,
     messages: [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt },
@@ -307,11 +308,31 @@ export function parseAIResponse(response: string): any {
 
   cleaned = cleaned.trim()
 
+  // Try direct parse first
   try {
     return JSON.parse(cleaned)
-  } catch (error) {
-    console.error('Failed to parse AI response as JSON:', error)
-    console.error('Response:', cleaned)
+  } catch {
+    // Fallback: extract the first JSON object or array from the response
+    // This handles cases where the AI adds text before/after the JSON
+    const objectMatch = cleaned.match(/\{[\s\S]*\}/)
+    const arrayMatch = cleaned.match(/\[[\s\S]*\]/)
+
+    // Try whichever starts first in the response
+    const objectIdx = objectMatch ? cleaned.indexOf(objectMatch[0]) : Infinity
+    const arrayIdx = arrayMatch ? cleaned.indexOf(arrayMatch[0]) : Infinity
+
+    const bestMatch = objectIdx <= arrayIdx ? objectMatch?.[0] : arrayMatch?.[0]
+
+    if (bestMatch) {
+      try {
+        return JSON.parse(bestMatch)
+      } catch {
+        // Fall through to error
+      }
+    }
+
+    console.error('Failed to parse AI response as JSON')
+    console.error('Response (first 500 chars):', cleaned.substring(0, 500))
     throw new Error('AI returned invalid JSON format')
   }
 }
