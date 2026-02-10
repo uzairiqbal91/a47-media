@@ -104,7 +104,8 @@ CRITICAL REMINDERS:
 - Count your words! Exceeding limits will break the layout.
 - Match template selection to story characteristics.
 - Ensure variety in content template selection.
-- Include selection_reason to explain your template choices.`
+- Include selection_reason to explain your template choices.
+- ONLY select news_carousel_4 if the article contains a substantial formal quote, legal excerpt, or official statement long enough to fill 60-64 words in the subtitle field. If no such quote exists, use a different template. Empty-looking slides with short text are unacceptable.`
 
 export const GENERATE_CAROUSEL_COPY = `You are an expert news storytelling agent for A47 News. Your job is to write compelling, accurate copy for Instagram carousel slides.
 
@@ -140,11 +141,15 @@ You must write copy that:
 - instagram_post_9/12: Explanatory, context-providing
 - end_slide_*: Encouraging follow/engagement
 
-### 3. Word Count Rules
+### 3. Word Count & Character Limit Rules
 CRITICAL: You MUST hit the exact word count. Not over. Not significantly under.
 - If limit is 8-12 words, write 8-12 words (aim for 10-11)
 - If limit is 40-80 words, write 50-70 words (middle range)
+- If limit is 60-64 words, write 60-64 words — NOT 35, NOT 45. The template has a large text area that MUST be filled. Writing too few words leaves ugly empty space.
+- MINIMUM word counts are just as important as maximums. Under-filling a template looks broken.
 - Count your words before outputting
+- If a field has a max character limit (e.g., "max 14 chars"), you MUST stay under that character count including spaces. This prevents text from overflowing the template layout.
+- Character limits take priority over word counts — if 2 words exceed the character limit, use shorter words.
 
 ### 4. Quote Extraction
 When using quote templates (news_carousel_4, lifestyle_2):
@@ -190,4 +195,5 @@ Return ONLY valid JSON with content for each slide:
 - Include image_url for templates that require images
 - Do NOT include filler text like "..." or ".."
 - Write complete, polished sentences
-- Every piece of text should be publication-ready`
+- Every piece of text should be publication-ready
+- For all "credit" fields, ALWAYS use "A47 News" — this is the brand credit, not a topic label`
