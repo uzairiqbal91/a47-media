@@ -2,29 +2,21 @@
 
 import Link from 'next/link'
 
+const PLUGIN_URL = 'https://www.figma.com/community/plugin/1601619411524108730'
+
 const steps = [
   {
     number: 1,
-    title: 'Download the plugin',
-    description: 'Click the button above to download the ZIP file, then unzip it to a folder on your computer.',
+    title: 'Install the plugin',
+    description: 'Click the button above to open the plugin in Figma Community, then click "Try it out" to install it.',
   },
   {
     number: 2,
-    title: 'Open Figma plugin settings',
-    description: 'In Figma, go to Plugins → Development → Import plugin from manifest...',
+    title: 'Run the plugin',
+    description: 'Open any Figma file, right-click on the canvas → Plugins → Figmatic Template Exporter. Select your frames and click Export.',
   },
   {
     number: 3,
-    title: 'Select the manifest file',
-    description: 'Navigate to the unzipped folder and select the manifest.json file.',
-  },
-  {
-    number: 4,
-    title: 'Run the plugin',
-    description: 'Open any Figma file, then go to Plugins → Development → Figmatic Template Exporter. Select your frames and click Export.',
-  },
-  {
-    number: 5,
     title: 'Upload the exported JSON',
     description: 'The plugin generates a JSON file. Upload it on the Templates page to create your template.',
   },
@@ -47,24 +39,25 @@ export default function PluginPage() {
       {/* Header */}
       <h1 className="text-2xl font-bold text-neutral-900 mb-2">Figma Plugin</h1>
       <p className="text-neutral-600 mb-8">
-        Download and install the Figma plugin to export your designs as templates.
+        Install the Figma plugin from Figma Community to export your designs as templates.
       </p>
 
-      {/* Download Card */}
+      {/* Install Card */}
       <div className="bg-white border border-neutral-200 rounded-2xl p-6 mb-10 flex items-center justify-between">
         <div>
           <h2 className="font-semibold text-neutral-900">Figmatic Template Exporter</h2>
-          <p className="text-sm text-neutral-500 mt-1">v2.0 &middot; manifest.json, code.js, ui.html</p>
+          <p className="text-sm text-neutral-500 mt-1">Available on Figma Community</p>
         </div>
         <a
-          href="/figma-plugin/figma-plugin.zip"
-          download
+          href={PLUGIN_URL}
+          target="_blank"
+          rel="noopener noreferrer"
           className="inline-flex items-center gap-2 px-6 py-2.5 rounded-full text-[10px] font-black uppercase tracking-[0.2em] bg-[#007367] text-white hover:bg-[#006058] shadow-xl shadow-[#007367]/20 transition-all duration-500 active:scale-95"
         >
           <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+            <path strokeLinecap="round" strokeLinejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
           </svg>
-          Download Plugin
+          Install from Figma
         </a>
       </div>
 

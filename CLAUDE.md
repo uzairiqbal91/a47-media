@@ -4,6 +4,20 @@
 
 ---
 
+## Session Log: February 10, 2026 - Plugin Page Update & Body Size Fix
+
+### Changes Made
+
+**Plugin page updated** (`/src/app/dashboard/templates/plugin/page.tsx`):
+- Removed ZIP file download button and 5-step manual install flow
+- Replaced with "Install from Figma" button linking to Figma Community: `https://www.figma.com/community/plugin/1601619411524108730`
+- Simplified to 3 steps: Install from Community → Run plugin in Figma → Upload exported JSON
+
+**Body size limit** (`next.config.js`):
+- Added `experimental.serverActions.bodySizeLimit: '50mb'` to fix 413 errors when uploading large Figma template JSONs (4MB+)
+
+---
+
 ## Session Log: February 10, 2026 - Carousel Copy Quality Fixes
 
 ### Problems Identified
@@ -31,17 +45,16 @@
 
 ---
 
-## Session Log: February 9, 2026 - Figma Plugin Download Page
+## Session Log: February 9, 2026 - Figma Plugin Page
 
 ### Completed
-1. **Plugin files**: Moved `manifest.json`, `code.js`, `ui.html` to `public/figma-plugin/`
-2. **ZIP download**: Pre-built `figma-plugin.zip` at `public/figma-plugin/figma-plugin.zip`
-3. **Plugin page**: New page at `/dashboard/templates/plugin` with download button + 5-step installation guide
-4. **Templates page**: Added "Get Plugin" button next to "Upload Template"
-5. **Webhook URL updated**: n8n graphic generation webhook changed to `e88c07f6-e6f0-49b1-a975-7045cd901d4a`
+1. **Plugin page**: `/dashboard/templates/plugin` — links to published Figma Community plugin
+2. **Plugin URL**: `https://www.figma.com/community/plugin/1601619411524108730`
+3. **Templates page**: "Get Plugin" button links to plugin page with install instructions
+4. **Webhook URL updated**: n8n graphic generation webhook changed to `e88c07f6-e6f0-49b1-a975-7045cd901d4a`
 
 ### Flow
-Get Plugin → Download ZIP → Unzip → Import manifest in Figma → Export JSON → Upload to Templates
+Get Plugin → Install from Figma Community → Run plugin in Figma → Export JSON → Upload to Templates
 
 ---
 
@@ -84,7 +97,7 @@ src/lib/figma/           — types, api, template-storage, content-mapper
 src/components/figma/    — CanvasPreview, LayerList, LayerRow, DynamicForm, RenderPreview, DragDropZone, TemplateCard
 src/app/api/figma/       — convert, templates, templates/[id], render routes
 src/app/dashboard/templates/ — page, upload, plugin, [id], [id]/render pages
-public/figma-plugin/          — manifest.json, code.js, ui.html, figma-plugin.zip
+public/figma-plugin/          — manifest.json, code.js, ui.html (legacy; plugin now on Figma Community)
 ```
 
 ### Known Limitations
