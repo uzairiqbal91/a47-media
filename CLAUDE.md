@@ -38,6 +38,7 @@ ALTER TABLE news ADD COLUMN IF NOT EXISTS original_url TEXT;
 | `/src/components/wizard/Step1SelectArticle.tsx` | Replaced empty state with two-tile layout ("Browse A47 Articles" + "Search the Web") + inline KeywordSearchPanel |
 | `/src/components/wizard/ContentWizard.tsx` | Passes `userId` prop to Step1 |
 | `/src/app/dashboard/articles/page.tsx` | Added `.or()` privacy filter: editorial articles visible to all, user-searched articles visible only to owner |
+| `/src/app/dashboard/page.tsx` | Added `.eq('source_type', 'editorial')` filter — home page only shows editorial news |
 
 ### Architecture Decisions
 - **Grok `:online`** fetches article text during deep research — Beautiful Soup scrape is only for hero images
@@ -53,7 +54,7 @@ ALTER TABLE news ADD COLUMN IF NOT EXISTS original_url TEXT;
 
 ### Known Issues (Not Yet Fixed)
 - **brand_kits 406 error**: `Step7GenerateContent.tsx` line 256 queries `brand_kits` with `.single()` but missing `.eq('publisher_id', user.id)` filter. Returns 406 when no brand kit exists or multiple rows found. Non-blocking (caught in try/catch), but should add user filter + handle PGRST116 (no rows). **Pre-existing issue, not related to keyword search.**
-- **library/dashboard privacy gap**: `library/page.tsx` and `dashboard/page.tsx` have no `source_type` filter — user-searched articles may appear to all users in those views
+- **library privacy gap**: `library/page.tsx` has no `source_type` filter — user-searched articles may appear to all users there. (Dashboard `page.tsx` fixed — editorial only.)
 
 ### End-to-End Test Results
 Full flow confirmed working: keyword search → Grok returns results → URL verification filters fakes → user selects article → scrape + deep research + summarize → inserted into `news` → wizard Steps 2-6 complete → n8n webhook triggers successfully
@@ -486,7 +487,7 @@ Verify complete workflow and edge cases:
 
 ### Medium Priority
 - **brand_kits 406 error**: `Step7GenerateContent.tsx:256` queries `brand_kits` with `.single()` but missing `.eq('publisher_id', user.id)` filter. Fix: add user filter + handle PGRST116 (no rows found). Pre-existing, non-blocking (caught in try/catch).
-- **library/dashboard privacy gap**: `library/page.tsx` and `dashboard/page.tsx` have no `source_type` filter — user-searched articles may appear to all users in those views. Fix: add `.or()` filter matching `articles/page.tsx`.
+- **library privacy gap**: `library/page.tsx` has no `source_type` filter — user-searched articles may appear to all users. Fix: add `.or()` filter matching `articles/page.tsx`. (Dashboard `page.tsx` fixed — now filters to `source_type = 'editorial'` only.)
 - **n8n download testing**: Individual/batch download and ZIP format handling need verification
 - **Mobile scroll performance**: Large content may lag; consider virtual scrolling
 - **API timeout handling**: Long AI generation needs progress indicators
