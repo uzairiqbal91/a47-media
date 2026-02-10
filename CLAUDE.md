@@ -1,6 +1,47 @@
 # A47 Media Workbench - Claude Context
 
-*Last Updated: February 6, 2026*
+*Last Updated: February 10, 2026*
+
+---
+
+## Session Log: February 10, 2026 - Carousel Copy Quality Fixes
+
+### Problems Identified
+1. **Text overflow**: Short headlines (e.g., "SCALING CHALLENGES") overflowed template layout despite being within word count — word count alone doesn't prevent overflow when characters are wide/uppercase
+2. **Credit field misuse**: AI was generating topic labels ("THE TRADE-OFF", "REGIONAL IMPACT") instead of photo attribution for the `credit` field
+3. **Under-filled templates**: `news_carousel_4` subtitle rendered with 35 words instead of required 60-64, leaving ugly empty space
+
+### Changes Made
+
+**`/src/lib/templates/formatTemplatesForPrompt.ts`**:
+- Human-readable format now includes `max_characters` (e.g., `headline (1-2 words, max 14 chars)`)
+- JSON format now includes `max_characters` field when present
+
+**`/src/lib/ai/carousel-prompts.ts`**:
+- **GENERATE_CAROUSEL_STRUCTURE_DYNAMIC**: Added gate — only select `news_carousel_4` if article has substantial formal quote (60-64 words worth)
+- **GENERATE_CAROUSEL_COPY**: Added character limit enforcement rules (char limits take priority over word counts)
+- **GENERATE_CAROUSEL_COPY**: Added minimum word count enforcement — under-filling templates looks broken
+- **GENERATE_CAROUSEL_COPY**: Added credit field instruction — always use "A47 News"
+
+### Key Findings
+- `max_characters` was already defined in `TemplateTextLimit` type and populated in Supabase for all WORKING templates — but the formatting code was dropping it before sending to the AI
+- No `image_credit` column exists in `news` table — only `image_scrape_url` (raw URL, no attribution)
+- Template selection is fully dynamic from Supabase (`getTemplatesForCarousel()` queries live, filters `status = 'WORKING'`)
+- Logo on templates comes from backend assets (baked in during Figma conversion), not passed by frontend
+
+---
+
+## Session Log: February 9, 2026 - Figma Plugin Download Page
+
+### Completed
+1. **Plugin files**: Moved `manifest.json`, `code.js`, `ui.html` to `public/figma-plugin/`
+2. **ZIP download**: Pre-built `figma-plugin.zip` at `public/figma-plugin/figma-plugin.zip`
+3. **Plugin page**: New page at `/dashboard/templates/plugin` with download button + 5-step installation guide
+4. **Templates page**: Added "Get Plugin" button next to "Upload Template"
+5. **Webhook URL updated**: n8n graphic generation webhook changed to `e88c07f6-e6f0-49b1-a975-7045cd901d4a`
+
+### Flow
+Get Plugin → Download ZIP → Unzip → Import manifest in Figma → Export JSON → Upload to Templates
 
 ---
 
@@ -42,7 +83,8 @@
 src/lib/figma/           — types, api, template-storage, content-mapper
 src/components/figma/    — CanvasPreview, LayerList, LayerRow, DynamicForm, RenderPreview, DragDropZone, TemplateCard
 src/app/api/figma/       — convert, templates, templates/[id], render routes
-src/app/dashboard/templates/ — page, upload, [id], [id]/render pages
+src/app/dashboard/templates/ — page, upload, plugin, [id], [id]/render pages
+public/figma-plugin/          — manifest.json, code.js, ui.html, figma-plugin.zip
 ```
 
 ### Known Limitations
@@ -444,11 +486,14 @@ Verify complete workflow and edge cases:
 - **DB trigger** `on_graphic_image_upload` on `storage.objects` auto-populates `content_outputs.generated_image_urls` when images are uploaded to `A47/Graphic/` — no n8n callback needed
 
 **Template Selection**:
-- Templates are queried at runtime from DB (excludes SKIPPED status only)
+- Templates are queried at runtime from DB (only `status = 'WORKING'` AND `selection_criteria IS NOT NULL`)
 - `selection_criteria` contains: slide_types, tone, content_signals, categories, priority
 - AI prompt is a function in `carousel-prompts.ts`: `GENERATE_CAROUSEL_STRUCTURE_DYNAMIC(templateData)`
 - All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 - Priority 1 = highest preference when multiple templates match
+- `text_limits` JSONB includes `max_characters` per field — enforced in AI prompt alongside word counts
+- Credit fields always "A47 News" — hardcoded in prompt instruction
+- `news_carousel_4` gated: only selected when article has formal quote long enough for 60-64 words
 
 ---
 

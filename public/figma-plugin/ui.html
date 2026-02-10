@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: Inter, system-ui, -apple-system, sans-serif;
+            padding: 16px;
+            background: #1e1e1e;
+            color: #e0e0e0;
+            font-size: 13px;
+        }
+
+        h2 {
+            font-size: 15px;
+            font-weight: 600;
+            margin-bottom: 12px;
+            color: #fff;
+        }
+
+        .info {
+            background: #2a2a2a;
+            border-radius: 6px;
+            padding: 12px;
+            margin-bottom: 12px;
+            font-size: 12px;
+            line-height: 1.5;
+            color: #aaa;
+        }
+
+        .status {
+            background: #2a2a2a;
+            border-radius: 6px;
+            padding: 12px;
+            margin-bottom: 12px;
+            min-height: 40px;
+            font-size: 12px;
+            line-height: 1.5;
+        }
+
+        .status.success {
+            border-left: 3px solid #4caf50;
+        }
+
+        .status.error {
+            border-left: 3px solid #f44336;
+        }
+
+        .status.processing {
+            border-left: 3px solid #ff9800;
+        }
+
+        button {
+            width: 100%;
+            padding: 10px 16px;
+            border: none;
+            border-radius: 6px;
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+            margin-bottom: 8px;
+            transition: background 0.2s;
+        }
+
+        .btn-primary {
+            background: #0d99ff;
+            color: #fff;
+        }
+
+        .btn-primary:hover {
+            background: #0b85e0;
+        }
+
+        .btn-primary:disabled {
+            background: #555;
+            cursor: not-allowed;
+        }
+
+        .btn-secondary {
+            background: #333;
+            color: #ccc;
+        }
+
+        .btn-secondary:hover {
+            background: #444;
+        }
+
+        .btn-accent {
+            background: #7c3aed;
+            color: #fff;
+        }
+
+        .btn-accent:hover {
+            background: #6d28d9;
+        }
+
+        .checkbox-row {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 12px;
+            font-size: 12px;
+        }
+
+        .checkbox-row input {
+            width: 14px;
+            height: 14px;
+        }
+
+        .frame-count {
+            font-size: 12px;
+            color: #888;
+            margin-bottom: 12px;
+        }
+
+        .divider {
+            border-top: 1px solid #333;
+            margin: 12px 0;
+        }
+    </style>
+</head>
+
+<body>
+    <h2>Template Exporter v2</h2>
+
+    <div class="info">
+        Select elements in Figma, then click Export. The plugin exports
+        all layers, visuals, effects, strokes, and component metadata
+        as structured JSON with base64 image data.
+    </div>
+
+    <div id="frameCount" class="frame-count">No elements selected</div>
+
+    <div class="checkbox-row">
+        <input type="checkbox" id="exportDecorative" checked>
+        <label for="exportDecorative">Export decorative layers as images (recommended)</label>
+    </div>
+
+    <button id="exportBtn" class="btn-primary" disabled>Export Selected Elements</button>
+    <button id="exportAllBtn" class="btn-secondary">Export Current Page</button>
+
+    <div class="divider"></div>
+
+    <button id="exportAllPagesBtn" class="btn-accent">Export All Pages</button>
+
+    <div id="status" class="status" style="display:none;"></div>
+
+    <script>
+        const exportBtn = document.getElementById('exportBtn');
+        const exportAllBtn = document.getElementById('exportAllBtn');
+        const exportAllPagesBtn = document.getElementById('exportAllPagesBtn');
+        const statusDiv = document.getElementById('status');
+        const frameCountDiv = document.getElementById('frameCount');
+        const exportDecorativeCheckbox = document.getElementById('exportDecorative');
+
+        // Listen for messages from the plugin code
+        window.onmessage = (event) => {
+            const msg = event.data.pluginMessage;
+            if (!msg) return;
+
+            if (msg.type === 'selection-count') {
+                const count = msg.count;
+                frameCountDiv.textContent = count === 0
+                    ? 'No elements selected'
+                    : `${count} element${count > 1 ? 's' : ''} selected`;
+                exportBtn.disabled = count === 0;
+            }
+
+            if (msg.type === 'export-progress') {
+                statusDiv.style.display = 'block';
+                statusDiv.className = 'status processing';
+                statusDiv.textContent = msg.message;
+            }
+
+            if (msg.type === 'export-complete') {
+                statusDiv.style.display = 'block';
+                statusDiv.className = 'status success';
+                const parts = [];
+                if (msg.pageCount > 1) parts.push(`${msg.pageCount} page(s)`);
+                parts.push(`${msg.frameCount} element(s)`);
+                parts.push(`${msg.layerCount} total layers`);
+                statusDiv.innerHTML = `Exported ${parts.join(', ')}.<br>JSON ready for download.`;
+
+                // Trigger download
+                try {
+                    const blob = new Blob([msg.json], { type: 'application/json' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `template_export_${Date.now()}.json`;
+                    a.style.display = 'none';
+                    document.body.appendChild(a);
+                    a.click();
+                    setTimeout(() => {
+                        document.body.removeChild(a);
+                        URL.revokeObjectURL(url);
+                    }, 1000);
+                } catch (e) {
+                    // Fallback: show a clickable download link
+                    const blob = new Blob([msg.json], { type: 'application/json' });
+                    const url = URL.createObjectURL(blob);
+                    const link = document.createElement('a');
+                    link.href = url;
+                    link.download = `template_export_${Date.now()}.json`;
+                    link.textContent = 'Click here to download JSON';
+                    link.style.cssText = 'display:block;margin-top:8px;color:#0d99ff;text-decoration:underline;cursor:pointer;';
+                    statusDiv.appendChild(link);
+                }
+            }
+
+            if (msg.type === 'export-error') {
+                statusDiv.style.display = 'block';
+                statusDiv.className = 'status error';
+                statusDiv.textContent = `Error: ${msg.message}`;
+            }
+        };
+
+        exportBtn.onclick = () => {
+            parent.postMessage({
+                pluginMessage: {
+                    type: 'export-selected',
+                    exportDecorative: exportDecorativeCheckbox.checked
+                }
+            }, '*');
+        };
+
+        exportAllBtn.onclick = () => {
+            parent.postMessage({
+                pluginMessage: {
+                    type: 'export-all',
+                    exportDecorative: exportDecorativeCheckbox.checked
+                }
+            }, '*');
+        };
+
+        exportAllPagesBtn.onclick = () => {
+            parent.postMessage({
+                pluginMessage: {
+                    type: 'export-all-pages',
+                    exportDecorative: exportDecorativeCheckbox.checked
+                }
+            }, '*');
+        };
+    </script>
+</body>
+
+</html>
