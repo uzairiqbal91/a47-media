@@ -1,6 +1,45 @@
 # A47 Media Workbench - Claude Context
 
-*Last Updated: February 10, 2026*
+*Last Updated: February 11, 2026*
+
+---
+
+## Session Log: February 11, 2026 - Search Card UX + Smart Image Retrigger
+
+### 1. Expandable Search Result Cards + Clickable URLs
+
+**Problem:** Search results showed a flat 2-sentence summary with no way to get more detail before processing. URLs were not clickable.
+
+**Solution:** Added `executive_summary` field (3-5 sentences, 50-80 words) from Grok, shown on expand. Made URLs clickable.
+
+| File | Changes |
+|------|---------|
+| `/src/lib/ai/search-prompts.ts` | Added `executive_summary` to `SEARCH_SYSTEM_PROMPT` JSON schema |
+| `/src/app/api/search/keyword/route.ts` | Pass through `executive_summary` with fallback to `summary` |
+| `/src/components/wizard/KeywordSearchPanel.tsx` | Added `executive_summary` to `SearchResult` interface |
+| `/src/components/wizard/SearchResultCard.tsx` | Full rewrite: checkbox = select, card body = expand/collapse, clickable URL |
+
+**Interaction model:**
+- Clicking checkbox toggles article selection (for processing)
+- Clicking card body toggles expand/collapse (chevron indicator)
+- Collapsed: 2-sentence preview summary
+- Expanded: executive summary below a subtle divider
+- URL: clickable `<a>` tag, opens in new tab, brand-colored hover
+
+### 2. Smart Retrigger for "Check Again" Button
+
+**Problem:** When image generation timed out (180s), the "Check Again" button only checked the DB — it never retriggered the n8n webhook. If n8n was down or the webhook failed silently, clicking "Check Again" would never find images.
+
+**Solution:** Smart retrigger logic in `handleCheckAgain()`:
+- **All images found** → set state to `'ready'` (done)
+- **Partial images found** → restart polling only (n8n is still working, don't retrigger)
+- **Zero images found** → retrigger the n8n webhook, then start polling
+
+| File | Changes |
+|------|---------|
+| `/src/components/wizard/Step7GenerateContent.tsx` | Updated `handleCheckAgain()` (~line 404) to retrigger webhook when zero images exist |
+
+**Safety:** Uses the same `triggerGraphicGenerationWebhook()` function and identical payload as the original call in `generateContent()`. The "zero images" guard prevents duplicate triggers when n8n is just slow (partial images = still working).
 
 ---
 
@@ -55,6 +94,16 @@ ALTER TABLE news ADD COLUMN IF NOT EXISTS original_url TEXT;
 ### Known Issues (Not Yet Fixed)
 - **brand_kits 406 error**: `Step7GenerateContent.tsx` line 256 queries `brand_kits` with `.single()` but missing `.eq('publisher_id', user.id)` filter. Returns 406 when no brand kit exists or multiple rows found. Non-blocking (caught in try/catch), but should add user filter + handle PGRST116 (no rows). **Pre-existing issue, not related to keyword search.**
 - **library privacy gap**: `library/page.tsx` has no `source_type` filter — user-searched articles may appear to all users there. (Dashboard `page.tsx` fixed — editorial only.)
+
+### Dashboard "Search the Web" Shortcut (added same session)
+One-click shortcut from dashboard to keyword search. "Search the Web" button in TrendingSources header links to `/dashboard/create?search=true`. The `?search=true` URL param threads through `create/page.tsx` → `ContentWizard` → `Step1SelectArticle` as `autoOpenSearch` prop, which initializes `showSearchPanel = true` so the search panel opens immediately.
+
+| File | Change |
+|------|--------|
+| `src/components/dashboard/TrendingSources.tsx` | Added "Search the Web" link button in header |
+| `src/app/dashboard/create/page.tsx` | Reads `?search=true` param, passes as `autoOpenSearch` |
+| `src/components/wizard/ContentWizard.tsx` | Accepts + forwards `autoOpenSearch` prop |
+| `src/components/wizard/Step1SelectArticle.tsx` | Accepts `autoOpenSearch`, initializes search panel state from it |
 
 ### End-to-End Test Results
 Full flow confirmed working: keyword search → Grok returns results → URL verification filters fakes → user selects article → scrape + deep research + summarize → inserted into `news` → wizard Steps 2-6 complete → n8n webhook triggers successfully

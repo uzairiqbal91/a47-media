@@ -15,6 +15,7 @@ interface ContentWizardProps {
   formats: any[]
   preselectedArticle?: any
   preselectedLens?: any
+  autoOpenSearch?: boolean
 }
 
 export interface WizardData {
@@ -43,7 +44,8 @@ export function ContentWizard({
   lenses,
   formats,
   preselectedArticle,
-  preselectedLens
+  preselectedLens,
+  autoOpenSearch
 }: ContentWizardProps) {
   const router = useRouter()
   const [currentStep, setCurrentStep] = useState(1)
@@ -157,6 +159,7 @@ export function ContentWizard({
             userId={userId}
             nextStep={nextStep}
             onCancel={handleCancel}
+            autoOpenSearch={autoOpenSearch}
           />
         )}
         {currentStep === 2 && (

@@ -6,6 +6,7 @@ interface CreatePageProps {
   searchParams: {
     article?: string
     lens?: string
+    search?: string
   }
 }
 
@@ -78,6 +79,7 @@ export default async function CreatePage({ searchParams }: CreatePageProps) {
         formats={formats || []}
         preselectedArticle={preselectedArticle}
         preselectedLens={preselectedLens}
+        autoOpenSearch={searchParams.search === 'true'}
       />
     </div>
   )

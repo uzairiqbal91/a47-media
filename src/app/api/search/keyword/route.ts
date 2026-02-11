@@ -62,6 +62,7 @@ export async function POST(request: NextRequest) {
       .map(r => ({
         title: r.title,
         summary: r.summary || '',
+        executive_summary: r.executive_summary || r.summary || '',
         url: r.url,
         source_name: r.source_name || 'Unknown',
         published_date: r.published_date || new Date().toISOString().split('T')[0],
