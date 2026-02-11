@@ -1,6 +1,27 @@
 # A47 Media Workbench - Claude Context
 
-*Last Updated: February 11, 2026*
+*Last Updated: February 12, 2026*
+
+---
+
+## Session Log: February 12, 2026 - Carousel Headline Quality Rules
+
+### Problem
+Carousel headlines were sometimes incomplete fragments or didn't make sense as standalone text. The AI was prioritizing fitting within character/word limits at the expense of coherence — truncating thoughts rather than restructuring them.
+
+### Solution
+Added explicit headline quality rules to both carousel prompts in `carousel-prompts.ts`:
+
+| Prompt | Change |
+|--------|--------|
+| `GENERATE_CAROUSEL_STRUCTURE_DYNAMIC` | Added coherence rule to CRITICAL REMINDERS: headlines must be self-contained phrases, never truncated |
+| `GENERATE_CAROUSEL_COPY` | Added new Section 3 "Headline Quality Rules" with BAD/GOOD examples and restructuring guidance |
+
+**Key instruction**: If a headline can't express a complete idea within the limit, rewrite with shorter words or a different angle — never just chop off the end.
+
+**Examples added to prompt**:
+- BAD: "Supply Chain Disruptions Continue To", "Markets React After"
+- GOOD: "Supply Chain Crisis Disrupts Global Trade", "Markets Plunge After Rate Hike"
 
 ---
 
