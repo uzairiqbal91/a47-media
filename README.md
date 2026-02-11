@@ -1,4 +1,6 @@
-# Publisher Lens
+# A47 Media Workbench
+
+*Last Updated: February 11, 2026*
 
 AI-powered content automation platform that transforms verified news articles into publish-ready multi-format content while maintaining authentic brand voice.
 
@@ -6,10 +8,14 @@ AI-powered content automation platform that transforms verified news articles in
 
 - **House Lens System** - Define your brand's unique voice, audience, and editorial perspective across 6 structured sections
 - **Multi-Format Output** - Generate content for video, audio, text, and graphic formats
-- **AI-Powered Workflow** - Automated angle generation, style selection, storyboarding, and final content creation
-- **Version Control** - Track and compare multiple versions of angles, styles, and storyboards
-- **Inline Editing** - Edit generated content directly within the platform
-- **Content Refinement** - Refine outputs with presets (Shorter, Longer, More Casual, More Formal, Add Data, More Story)
+- **6-Step Content Wizard** - Streamlined pipeline: article selection, lens, format, angles, storyboard, content generation
+- **Keyword Web Search** - Search the web for trending articles via Grok, with deep research and AI summarization
+- **Carousel Generation** - Two-step AI pipeline (template structure assignment → copy generation) with dynamic template selection from database
+- **Figma Template Integration** - Upload Figma JSON templates, edit layers, render images with per-user ownership
+- **Progressive Image Loading** - n8n generates carousel images with "X of Y" real-time progress via DB trigger
+- **Version Control** - Track and compare multiple versions of angles, storyboards, and content
+- **Inline Editing** - Edit generated storyboards directly within the platform
+- **Content Refinement** - Refine outputs with 6 presets (Shorter, Longer, More Casual, More Formal, Add Data, More Story)
 
 ## Tech Stack
 
@@ -17,7 +23,7 @@ AI-powered content automation platform that transforms verified news articles in
 - **Language**: TypeScript
 - **Styling**: Tailwind CSS
 - **Database**: Supabase (PostgreSQL + Auth + RLS)
-- **AI**: OpenRouter API (Claude Sonnet 4)
+- **AI**: OpenRouter API (Claude Sonnet 4.5) + Grok (x-ai, keyword search) + Gemini (infographics)
 - **State Management**: Zustand + React Query
 - **Deployment**: Vercel
 
@@ -53,11 +59,16 @@ NEXT_PUBLIC_SUPABASE_URL=your_supabase_project_url
 NEXT_PUBLIC_SUPABASE_ANON_KEY=your_supabase_anon_key
 SUPABASE_SERVICE_ROLE_KEY=your_supabase_service_role_key
 
-# OpenRouter (AI)
+# AI
 OPENROUTER_API_KEY=your_openrouter_api_key
-
-# Optional: Gemini (for alternative AI features)
 NEXT_PUBLIC_GEMINI_API_KEY=your_gemini_api_key
+
+# n8n Image Generation
+N8N_GRAPHIC_WEBHOOK_URL=your_n8n_webhook_url
+N8N_CALLBACK_SECRET=your_n8n_callback_secret
+
+# Figma Backend
+FIGMA_API_URL=http://your-figma-backend:8200
 ```
 
 ### 4. Set up Supabase
@@ -81,30 +92,56 @@ Open [http://localhost:3000](http://localhost:3000) in your browser.
 src/
 ├── app/                    # Next.js App Router pages
 │   ├── api/               # API routes
-│   │   └── runs/[id]/     # Run-specific endpoints (angles, styles, storyboard, content)
+│   │   ├── runs/[id]/     # Run endpoints (angles, storyboard, content)
+│   │   ├── search/        # Keyword search + article processing
+│   │   ├── figma/         # Figma template proxy routes
+│   │   └── webhook/       # n8n webhook proxy
 │   ├── auth/              # Authentication pages
-│   └── dashboard/         # Dashboard pages (lens, articles, create, history, settings)
+│   └── dashboard/         # Dashboard pages
+│       ├── templates/     # Figma template management
+│       └── ...            # lens, articles, history, create, etc.
 ├── components/            # React components
-│   ├── dashboard/         # Dashboard-specific components
-│   ├── lens/             # Lens management components
-│   ├── ui/               # Reusable UI components
-│   └── wizard/           # Content creation wizard steps
+│   ├── dashboard/         # Dashboard components
+│   ├── wizard/            # 6-step wizard + keyword search
+│   ├── figma/             # Figma template components
+│   ├── lens/              # Lens management components
+│   └── ui/                # Reusable UI components
 ├── lib/                   # Utilities and configurations
-│   ├── ai/               # AI integration (OpenRouter, system prompts)
+│   ├── ai/               # AI integration (OpenRouter, prompts by domain)
+│   ├── templates/         # Template selection + formatting for AI
+│   ├── figma/             # Figma backend client + storage
 │   ├── lens/             # Lens parsing and validation
-│   └── supabase/         # Supabase client configuration
+│   ├── supabase/          # Supabase client configuration
+│   └── webhooks/          # n8n webhook client
 └── types/                # TypeScript type definitions
 ```
 
 ## Content Creation Workflow
 
-1. **Select Article** - Choose a verified news article from the library
+1. **Select Article** - Browse editorial articles or search the web for trending stories
 2. **Choose Lens** - Select your House Lens (brand voice profile)
 3. **Pick Format** - Choose output format (video, audio, text, graphic)
 4. **Generate Angles** - AI generates 3-5 story angles based on your lens
-5. **Select Style** - Choose from AI-generated storytelling styles
-6. **Review Storyboard** - Review and edit the production blueprint
-7. **Generate Content** - Create final publish-ready content
+5. **Review Storyboard** - Review and edit the AI-generated production blueprint
+6. **Generate Content** - Create final publish-ready content with refinement options
+
+## Database Schema
+
+Key tables:
+- `publishers` - User accounts
+- `lenses` / `lens_versions` - House Lens definitions (JSON payload)
+- `news` - Source articles (editorial + user-searched, with `source_type` column)
+- `format_specs` - Output format specifications
+- `runs` - Content generation sessions
+- `artifacts` - Generated content (angles, storyboards)
+- `content_outputs` - Final content (text, carousel_structure, carousel_copy, generated_image_urls)
+- `templates` - Carousel template definitions (with `selection_criteria` JSONB)
+- `user_templates` - Per-user Figma template ownership (with RLS)
+- `brand_kits` - Brand assets
+- `automations` - Scheduled generation (UI only)
+- `notifications` - User notifications
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for full schema details.
 
 ## Available Scripts
 
@@ -139,18 +176,10 @@ npm run start
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase anonymous key (public) |
 | `SUPABASE_SERVICE_ROLE_KEY` | Supabase service role key (server-side only) |
 | `OPENROUTER_API_KEY` | OpenRouter API key for AI features |
-
-## Database Schema
-
-Key tables:
-- `publishers` - User accounts
-- `lenses` - House Lens definitions
-- `lens_versions` - Versioned lens content (JSON payload)
-- `news` - Source news articles
-- `format_specs` - Output format specifications
-- `runs` - Content generation sessions
-- `artifacts` - Generated content (angles, styles, storyboards)
-- `content_outputs` - Final generated content
+| `NEXT_PUBLIC_GEMINI_API_KEY` | Google Gemini API key (infographics) |
+| `N8N_GRAPHIC_WEBHOOK_URL` | n8n webhook URL for image generation |
+| `N8N_CALLBACK_SECRET` | n8n callback authentication secret |
+| `FIGMA_API_URL` | Figma Backend URL for template processing |
 
 ## Contributing
 

@@ -1,1 +1,1 @@
-self.__REACT_LOADABLE_MANIFEST='{"components/history/FinalContentDisplay.tsx -> jszip":{"id":7635,"files":["static/chunks/434-e3000e1272edfcbe.js","static/chunks/635.c192f7fb4da1b4d1.js"]}}';
+self.__REACT_LOADABLE_MANIFEST="{\"components/history/FinalContentDisplay.tsx -> jszip\":{\"id\":\"components/history/FinalContentDisplay.tsx -> jszip\",\"files\":[\"static/chunks/_app-pages-browser_node_modules_jszip_dist_jszip_min_js.js\"]}}"

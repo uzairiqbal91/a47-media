@@ -1,452 +1,232 @@
 # A47 Media Workbench - Implementation Plan
-## Turning Stories into Published Content
 
 *Created: January 26, 2025*
-*Last Updated: February 2, 2025*
+*Last Updated: February 11, 2026*
 
 ---
 
-## Current Status: v0.5 Complete
+## Current Status: v1.0 Complete
 
-All phases 1-6 are **COMPLETE**. The platform is production-ready with:
-- Full 7-step content wizard
+All phases 1-10 are **COMPLETE**. The platform is production-ready with:
+- Full 6-step content wizard with keyword web search
 - House Lens system with 6-section editor
+- Carousel content generation (two-step: structure → copy)
+- Dynamic template selection from database
 - Content refinement with 6 presets
-- n8n webhook integration for image generation
-- Brand Kit and Automations UI (execution logic pending)
+- n8n image generation (fire-and-forget + DB trigger + progressive polling)
+- Figma template integration with per-user ownership
+- Keyword web search (Grok + deep research + Claude summarization)
 
-**Next priorities**: Automation execution logic, Brand Kit integration, end-to-end testing.
-
----
-
-## 🎯 Implementation Overview
-
-This plan details the implementation of the complete user dashboard and 7-step content creation wizard for A47 Media Workbench, enabling users to transform news articles into publish-ready multi-format content.
+**Next priorities**: Automation execution logic, Brand Kit integration, multi-template support.
 
 ---
 
-## 📁 Project Structure
+## Implementation Overview
+
+This plan details the implementation of the A47 Media Workbench platform, enabling users to transform news articles into publish-ready multi-format content using AI.
+
+---
+
+## Project Structure
 
 ```
 src/
 ├── app/
+│   ├── page.tsx                          # Marketing landing page
+│   ├── auth/                             # Login, sign-up, forgot/reset password
 │   ├── dashboard/
-│   │   ├── page.tsx          # Dashboard home
-│   │   ├── layout.tsx        # Dashboard layout with navigation
-│   │   └── loading.tsx       # Loading state
-│   ├── articles/
-│   │   ├── page.tsx          # Articles list
-│   │   └── [id]/
-│   │       └── page.tsx      # Article detail
-│   ├── lens/
-│   │   ├── page.tsx          # Lens list
-│   │   ├── new/
-│   │   │   └── page.tsx      # Choose creation method
-│   │   ├── wizard/
-│   │   │   └── page.tsx      # Q&A wizard
-│   │   ├── seed/
-│   │   │   └── page.tsx      # Sample-based creation
-│   │   └── [id]/
-│   │       └── page.tsx      # Lens detail/edit
-│   ├── create/
-│   │   └── page.tsx          # 7-step wizard
-│   ├── history/
-│   │   ├── page.tsx          # History list
-│   │   └── [id]/
-│   │       └── page.tsx      # Run detail
+│   │   ├── page.tsx                      # Dashboard home (two-column layout)
+│   │   ├── layout.tsx                    # Dashboard layout with navigation
+│   │   ├── create/page.tsx               # 6-step content wizard
+│   │   ├── library/page.tsx              # Combined Articles + History
+│   │   ├── articles/page.tsx             # Articles list (with privacy filter)
+│   │   ├── lens/
+│   │   │   ├── page.tsx                  # Lens list
+│   │   │   ├── create/page.tsx           # Choose creation method
+│   │   │   └── [id]/
+│   │   │       ├── page.tsx              # Lens detail
+│   │   │       └── edit/page.tsx         # Lens edit
+│   │   ├── history/
+│   │   │   ├── page.tsx                  # History list
+│   │   │   └── [id]/page.tsx             # Run detail view
+│   │   ├── templates/
+│   │   │   ├── page.tsx                  # Figma template management
+│   │   │   ├── upload/page.tsx           # Upload Figma JSON
+│   │   │   ├── plugin/page.tsx           # Figma plugin install
+│   │   │   └── [id]/
+│   │   │       ├── page.tsx              # Template detail/edit
+│   │   │       └── render/page.tsx       # Render preview
+│   │   ├── brand-kit/page.tsx            # Brand Kit management
+│   │   ├── automations/
+│   │   │   ├── page.tsx                  # Automations list
+│   │   │   ├── create/page.tsx           # Create automation
+│   │   │   └── [id]/page.tsx             # Edit automation
+│   │   ├── settings/page.tsx             # Settings
+│   │   └── help/page.tsx                 # Help & documentation
 │   └── api/
 │       ├── lens/
-│       │   ├── generate-from-qa/
-│       │   ├── generate-from-samples/
-│       │   └── parse-to-json/
-│       ├── runs/
-│       │   ├── create/
+│       │   ├── generate-from-qa/route.ts
+│       │   ├── generate-from-samples/route.ts
+│       │   └── test-transform/route.ts
+│       ├── runs/[id]/
+│       │   ├── angles/route.ts
+│       │   ├── storyboard/route.ts
+│       │   └── content/
+│       │       ├── route.ts              # Generate content (text + carousel)
+│       │       ├── refine/route.ts       # Refine content
+│       │       └── images/route.ts       # Fetch generated image URLs
+│       ├── search/
+│       │   ├── keyword/route.ts          # Grok live search
+│       │   └── process/route.ts          # Scrape + research + summarize
+│       ├── figma/
+│       │   ├── convert/route.ts          # Convert Figma JSON
+│       │   ├── templates/route.ts        # List templates
+│       │   ├── templates/[id]/route.ts   # Template CRUD
+│       │   └── render/route.ts           # Render template
+│       ├── webhook/
+│       │   └── n8n-images/route.ts       # n8n proxy (fire-and-forget)
+│       ├── brand-kit/
+│       │   ├── route.ts
+│       │   └── avatar/route.ts
+│       ├── automations/
+│       │   ├── route.ts
 │       │   └── [id]/
-│       │       ├── angles/
-│       │       ├── styles/
-│       │       ├── storyboard/
-│       │       └── content/
-│       └── articles/
-│           └── ingest/       # Reserved for future
+│       │       ├── route.ts
+│       │       └── toggle/route.ts
+│       └── notifications/
+│           ├── route.ts
+│           ├── [id]/read/route.ts
+│           └── mark-all-read/route.ts
 ├── components/
-│   ├── dashboard/
-│   │   ├── DashboardNav.tsx
-│   │   ├── DashboardHeader.tsx
-│   │   └── StatsOverview.tsx
-│   ├── articles/
-│   │   ├── ArticleCard.tsx
-│   │   ├── ArticleGrid.tsx
-│   │   └── ArticleDetail.tsx
-│   ├── lens/
-│   │   ├── LensCard.tsx
-│   │   ├── LensEditor.tsx
-│   │   ├── QAWizard.tsx
-│   │   └── SampleSeeder.tsx
-│   ├── create/
-│   │   ├── StepIndicator.tsx
-│   │   ├── ArticleSelector.tsx
-│   │   ├── LensSelector.tsx
-│   │   ├── FormatSelector.tsx
-│   │   ├── AngleGenerator.tsx
-│   │   ├── StyleSelector.tsx
-│   │   ├── StoryboardViewer.tsx
-│   │   └── ContentGenerator.tsx
-│   └── ui/
-│       └── [existing components]
+│   ├── dashboard/                        # DashboardNav, Header, StatsStrip, etc.
+│   ├── wizard/                           # 6-step wizard + search components
+│   │   ├── ContentWizard.tsx
+│   │   ├── Step1SelectArticle.tsx        # Two-tile: Browse + Search
+│   │   ├── Step2SelectLens.tsx
+│   │   ├── Step3SelectFormat.tsx
+│   │   ├── Step4GenerateAngles.tsx
+│   │   ├── Step5ReviewStoryboard.tsx
+│   │   ├── Step6GenerateContent.tsx
+│   │   ├── KeywordSearchPanel.tsx
+│   │   ├── SearchResultCard.tsx
+│   │   └── ProcessingOverlay.tsx
+│   ├── figma/                            # 7 Figma components
+│   ├── lens/                             # Lens wizards, editor, test flow
+│   ├── history/                          # FinalContentDisplay
+│   ├── automations/                      # Card, Form
+│   ├── brand-kit/                        # BrandKitForm
+│   ├── notifications/                    # NotificationBell
+│   ├── settings/                         # SettingsForm
+│   └── ui/                               # Button, CopyButton
 ├── lib/
-│   ├── supabase/
-│   │   ├── client.ts
-│   │   └── queries.ts
-│   ├── openrouter/
-│   │   └── client.ts
-│   └── utils/
-│       └── helpers.ts
+│   ├── ai/
+│   │   ├── index.ts                      # Barrel exports
+│   │   ├── openrouter.ts                 # callOpenRouter, parseAIResponse
+│   │   ├── wizard-prompts.ts             # GENERATE_ANGLES, STORYBOARD, CONTENT
+│   │   ├── carousel-prompts.ts           # CAROUSEL_STRUCTURE, CAROUSEL_COPY
+│   │   ├── infographic-prompts.ts        # INFOGRAPHIC_PROMPT
+│   │   ├── lens-prompts.ts              # Lens generation prompts
+│   │   └── search-prompts.ts            # Search/research/summary prompts
+│   ├── templates/
+│   │   ├── getTemplatesForCarousel.ts    # Query templates from DB
+│   │   ├── formatTemplatesForPrompt.ts   # Format for AI consumption
+│   │   └── index.ts
+│   ├── figma/                            # types, api, storage, content-mapper
+│   ├── lens/                             # parser, validation, test articles
+│   ├── supabase/                         # client, server
+│   └── webhooks/                         # n8n client
 └── types/
-    ├── database.ts
-    ├── lens.ts
-    ├── content.ts
-    └── api.ts
+    ├── database.ts                       # All DB types
+    └── brand-kit.ts                      # Brand Kit types
 ```
 
 ---
 
-## 🏗️ Phase 1: Dashboard Foundation (Day 1-2)
+## Phase 1: Dashboard Foundation (Complete)
+Dashboard layout, sidebar navigation, authentication middleware, dashboard home page.
 
-### 1.1 Dashboard Layout & Navigation
+## Phase 2: Articles Section (Complete)
+Articles list with virality indicators, article detail view, "Create Content" CTA.
 
-**File: `app/dashboard/layout.tsx`**
-```tsx
-// Features to implement:
-- Sidebar navigation (Articles, Lens, Create, History)
-- User profile dropdown
-- Logout functionality
-- Mobile responsive hamburger menu
-- Active state indicators
-```
+## Phase 3: Lens Management (Complete)
+Lens list, Q&A wizard, sample seeder, structured 6-section editor, iterative workflow (draft → test → definitive).
 
-**File: `components/dashboard/DashboardNav.tsx`**
-```tsx
-// Navigation items:
-const navItems = [
-  { label: 'Articles', href: '/articles', icon: NewspaperIcon },
-  { label: 'House Lens', href: '/lens', icon: SparklesIcon },
-  { label: 'Create', href: '/create', icon: PlusIcon },
-  { label: 'History', href: '/history', icon: ClockIcon },
-];
-```
+## Phase 4: 6-Step Content Creation Wizard (Complete)
 
-### 1.2 Dashboard Home Page
-
-**File: `app/dashboard/page.tsx`**
-```tsx
-// Quick stats overview:
-- Total content created
-- Active lenses
-- Recent articles
-- Quick actions (Create Content, Manage Lens)
-```
-
-### 1.3 Authentication Middleware
-
-**File: `middleware.ts`**
-```tsx
-// Protect dashboard routes
-- Check Supabase session
-- Redirect to login if unauthenticated
-- Handle token refresh
-```
-
----
-
-## 🏗️ Phase 2: Articles Section (Day 2-3)
-
-### 2.1 Articles List View
-
-**File: `app/articles/page.tsx`**
-```tsx
-// Features:
-- Fetch articles from 'news' table
-- 24-hour filter with 9-article fallback
-- Grid layout (3 columns desktop, 1 mobile)
-- Virality indicators (High/Medium/Low)
-- Word count badges
-- Click to view detail
-```
-
-**File: `components/articles/ArticleCard.tsx`**
-```tsx
-interface ArticleCardProps {
-  title: string;
-  summary: string;
-  category: string;
-  region: string;
-  date: Date;
-  viralityScore: 'high' | 'medium' | 'low';
-  wordCount?: number;
-}
-```
-
-### 2.2 Article Detail View
-
-**File: `app/articles/[id]/page.tsx`**
-```tsx
-// Tabs:
-- Context & Sources (summary, source list)
-- Article Research (full content)
-// Actions:
-- "Create Content from This Article" button
-- Back to list navigation
-```
-
----
-
-## 🏗️ Phase 3: Lens Management (Day 3-4)
-
-### 3.1 Lens List
-
-**File: `app/lens/page.tsx`**
-```tsx
-// Features:
-- Grid of lens cards
-- Empty state with CTA
-- Delete with confirmation modal
-- Inline rename functionality
-```
-
-### 3.2 Lens Creation
-
-**File: `app/lens/wizard/page.tsx`**
-```tsx
-// Q&A Wizard - 6 Themes:
-1. Identity & Mission
-2. Audience Understanding
-3. Voice & Tone
-4. Content Approach
-5. Values & Perspective
-6. Differentiation
-
-// Multi-step form with progress indicator
-// Generate lens from answers
-// Save to database
-```
-
-**File: `app/lens/seed/page.tsx`**
-```tsx
-// Sample Seeding:
-- Dynamic form for 3-10 samples
-- Text area for each sample
-- AI analysis on submit
-- Generate lens from patterns
-```
-
-### 3.3 Lens Editor
-
-**File: `app/lens/[id]/page.tsx`**
-```tsx
-// Features:
-- Rich text editor (Tiptap or similar)
-- Markdown preview
-- JSON structure view (readonly)
-- Auto-save with debounce
-- Version history
-```
-
----
-
-## 🏗️ Phase 4: 7-Step Content Creation Wizard (Day 4-7)
-
-### 4.1 Wizard State Management
-
-**File: `app/create/page.tsx`**
-```tsx
-// State structure:
+### Wizard State Management
+```typescript
 interface WizardState {
-  currentStep: 1 | 2 | 3 | 4 | 5 | 6 | 7;
+  currentStep: 1 | 2 | 3 | 4 | 5 | 6;
   articleId?: string;
   lensId?: string;
   formatSpec?: string;
   selectedAngleIndex?: number;
-  selectedStyleIndex?: number;
   storyboard?: Storyboard;
   content?: ContentOutput;
 }
-
-// Use React Context or Zustand for state
 ```
 
-### 4.2 Step Components
+### Step Components
+- **Step 1**: Two-tile article selection (Browse A47 Articles + Search the Web with keyword search)
+- **Step 2**: Lens selection with preview
+- **Step 3**: Format selection with tab navigation (Video, Audio, Text, Graphic)
+- **Step 4**: AI angle generation (3-5 angles with title, thesis, type, risk)
+- **Step 5**: Storyboard review with AI-selected narrative framework + inline editing
+- **Step 6**: Content generation with 6 refinement presets, version history, carousel output, progressive image loading
 
-**Step 1: Article Selection**
-```tsx
-// Components/create/ArticleSelector.tsx
-- Show selected article or "Select Article" CTA
-- Link to articles page with return URL
-- Display article metadata
-- Clear selection option
+## Phase 5: API Integration (Complete)
+
+### OpenRouter Setup
+```typescript
+// lib/ai/openrouter.ts
+// Uses OPENROUTER_API_KEY (server-side only)
+// Optional model parameter for Grok, etc.
+export async function callOpenRouter(params: {
+  systemPrompt: string;
+  userMessage: string;
+  maxTokens?: number;
+  model?: string;
+}): Promise<string>
 ```
 
-**Step 2: Lens Selection**
-```tsx
-// Components/create/LensSelector.tsx
-- Fetch user's lenses
-- Radio button selection
-- Lens preview
-- Link to create if none exist
-```
+### API Routes
+- Lens generation (Q&A, samples, test-transform)
+- Run generation (angles, storyboard, content, content/refine, content/images)
+- Search (keyword, process)
+- Figma (convert, templates, templates/[id], render)
+- Integrations (n8n webhook proxy)
+- Features (brand-kit, automations, notifications)
 
-**Step 3: Format Selection**
-```tsx
-// Components/create/FormatSelector.tsx
-- Tab navigation (Video, Audio, Text, Graphic)
-- Dynamic specs from format_specs table
-- Radio selection within category
-- Show spec details (duration, word count, etc.)
-```
+## Phase 6: History & Refinement (Complete)
+History list with filtering, run detail view with tabbed interface, version navigation, content refinement with 6 presets.
 
-**Step 4: Angle Generation**
-```tsx
-// Components/create/AngleGenerator.tsx
-- Call API to generate angles
-- Display 3-5 angle cards
-- Show: Title, Thesis, Type badge, Risk level
-- Radio selection
-- Regenerate option
-```
+## Phase 7: Dynamic Template Selection (Complete - Feb 6, 2025)
+- Added `selection_criteria` JSONB column to `templates` table
+- Created `/src/lib/templates/` module for runtime template queries
+- AI prompt converted to function: `GENERATE_CAROUSEL_STRUCTURE_DYNAMIC(templateData)`
+- Templates matched by slide_type, tone, content_signals, categories, priority
 
-**Step 5: Style Selection**
-```tsx
-// Components/create/StyleSelector.tsx
-- 9 available styles
-- AI recommendations (top 3)
-- Fit score display
-- Radio selection
-```
+## Phase 8: Figma Template Integration (Complete - Feb 6, 2026)
+- Full upload → edit → render workflow via Figma Backend
+- `user_templates` table with RLS for per-user ownership
+- `figma_templates` storage bucket
+- Figma Community plugin for JSON export
+- 7 Figma UI components, 4 API proxy routes
 
-**Step 6: Storyboard Review**
-```tsx
-// Components/create/StoryboardViewer.tsx
-- Visual timeline
-- Narrative beats
-- Collapsible details
-- Hook → Body → Closeout structure
-```
+## Phase 9: Keyword Web Search (Complete - Feb 10, 2026)
+- Grok live search (`x-ai/grok-4.1-fast:online`) with URL verification
+- Deep research + Claude summarization pipeline
+- Articles inserted into `news` table with `source_type = 'user_search'`
+- Privacy filter: editorial visible to all, user-searched visible only to owner
 
-**Step 7: Content Generation**
-```tsx
-// Components/create/ContentGenerator.tsx
-- Format-specific display
-- Quick refinement presets (8 options)
-- Custom feedback textarea
-- Version history
-- Copy to clipboard
-```
+## Phase 10: Progressive Image Loading (Complete - Feb 9, 2025)
+- DB trigger `on_graphic_image_upload` auto-populates `generated_image_urls`
+- Fire-and-forget n8n webhook (replaced blocking call)
+- Progressive polling with "X of Y" progress, image thumbnails, count-based progress bar
 
 ---
 
-## 🏗️ Phase 5: API Integration (Day 5-8)
-
-### 5.1 OpenRouter Setup
-
-**File: `lib/openrouter/client.ts`**
-```typescript
-import { Configuration, OpenAIApi } from 'openai';
-
-const configuration = new Configuration({
-  apiKey: process.env.VITE_OPENROUTER_API_KEY,
-  basePath: 'https://openrouter.ai/api/v1',
-});
-
-export const openrouter = new OpenAIApi(configuration);
-```
-
-### 5.2 API Routes
-
-**Lens Generation APIs**
-```typescript
-// app/api/lens/generate-from-qa/route.ts
-export async function POST(request: Request) {
-  const { answers } = await request.json();
-  // Use sysprompt_lens_qna.md
-  // Call OpenRouter
-  // Return markdown + JSON
-}
-
-// app/api/lens/generate-from-samples/route.ts
-export async function POST(request: Request) {
-  const { samples } = await request.json();
-  // Use sysprompt_lens_seed.md
-  // Call OpenRouter
-  // Return markdown + JSON
-}
-```
-
-**Content Generation APIs**
-```typescript
-// app/api/runs/[id]/angles/route.ts
-export async function POST(request: Request) {
-  // Fetch run context
-  // Use sysprompt_generate_angles.md
-  // Generate 3-5 angles
-  // Save to artifacts table
-  // Return angles
-}
-
-// app/api/runs/[id]/styles/route.ts
-export async function POST(request: Request) {
-  // Use sysprompt_generate_styles.md
-  // Recommend 3 styles
-  // Save to artifacts
-  // Return styles
-}
-
-// app/api/runs/[id]/storyboard/route.ts
-export async function POST(request: Request) {
-  // Use sysprompt_generate_storyboard.md
-  // Generate storyboard outline
-  // Save to artifacts
-  // Return storyboard
-}
-
-// app/api/runs/[id]/content/route.ts
-export async function POST(request: Request) {
-  // Use sysprompt_generate_content.md
-  // Generate final content
-  // Save to content_outputs
-  // Track version number
-  // Return content
-}
-```
-
----
-
-## 🏗️ Phase 6: History & Refinement (Day 8-9)
-
-### 6.1 History List
-
-**File: `app/history/page.tsx`**
-```tsx
-// Features:
-- List all runs with pagination
-- Filter by status (all/pending/completed/failed)
-- Show: Article title, lens, format, date, status
-- Click to view details
-```
-
-### 6.2 Run Detail View
-
-**File: `app/history/[id]/page.tsx`**
-```tsx
-// Features:
-- Show all inputs and outputs
-- Tabbed interface (angles, styles, storyboard, content)
-- Version history for content
-- Re-run with modifications
-- Copy any output
-```
-
----
-
-## 🎨 UI/UX Considerations
+## UI/UX Considerations
 
 ### Design System Application
 - Use teal brand color (#007367) for CTAs and active states
@@ -459,148 +239,62 @@ export async function POST(request: Request) {
 - Stack wizard steps vertically on mobile
 - Use drawer navigation on small screens
 - Ensure touch targets are 44px minimum
-- Test on various viewport sizes
 
 ### Loading States
-```tsx
-// AI generation loading
-<div className="flex flex-col items-center justify-center py-12">
-  <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-brand" />
-  <p className="mt-4 text-neutral-500">Generating angles...</p>
-  <p className="text-sm text-neutral-400 mt-2">This usually takes 10-15 seconds</p>
-</div>
-```
-
-### Error Handling
-```tsx
-// API error display
-<div className="bg-rose-50 border border-rose-200 rounded-xl p-4">
-  <p className="text-rose-800 font-semibold">Generation failed</p>
-  <p className="text-rose-600 text-sm mt-1">{error.message}</p>
-  <button className="mt-3 text-rose-700 underline" onClick={retry}>
-    Try again
-  </button>
-</div>
-```
+- AI generation: Spinning loader with context-specific messages
+- Image generation: Progressive "X of Y" counter with thumbnails
+- Timeout handling: Shows partial progress with retry option
 
 ---
 
-## 🧪 Testing Strategy
-
-### Unit Tests
-- Component rendering
-- State management
-- API response handling
-- Utility functions
-
-### Integration Tests
-- Complete wizard flow
-- API endpoints
-- Database operations
-- Authentication flow
-
-### E2E Tests
-- Full user journey from login to content generation
-- Error recovery scenarios
-- Mobile responsiveness
-
----
-
-## 📊 Performance Optimization
-
-### Code Splitting
-```tsx
-// Lazy load heavy components
-const LensEditor = lazy(() => import('./components/lens/LensEditor'));
-const ContentGenerator = lazy(() => import('./components/create/ContentGenerator'));
-```
-
-### API Response Caching
-```tsx
-// Cache format specs
-const formatSpecsQuery = useQuery({
-  queryKey: ['format-specs'],
-  queryFn: fetchFormatSpecs,
-  staleTime: 1000 * 60 * 60, // 1 hour
-});
-```
-
-### Debouncing
-```tsx
-// Debounce lens editor saves
-const debouncedSave = useMemo(
-  () => debounce(saveLens, 1000),
-  []
-);
-```
-
----
-
-## 🚀 Deployment Checklist
+## Deployment Checklist
 
 ### Pre-deployment
-- [ ] Environment variables configured
-- [ ] Database migrations run
-- [ ] Format specs populated
-- [ ] RLS policies verified
-- [ ] API keys tested
+- [x] Environment variables configured
+- [x] Database migrations run
+- [x] Format specs populated
+- [x] RLS policies verified
+- [x] API keys tested (OpenRouter, Gemini)
+- [x] n8n webhook URL configured (`N8N_GRAPHIC_WEBHOOK_URL`)
+- [x] Figma Backend accessible (`FIGMA_API_URL`)
+- [x] Supabase service role key configured
 
 ### Testing
-- [ ] All wizard steps functional
-- [ ] AI generation working
-- [ ] Error handling robust
-- [ ] Mobile responsive
-- [ ] Performance acceptable
+- [x] All 6 wizard steps functional
+- [x] AI generation working (angles, storyboard, content, carousel)
+- [x] Keyword search end-to-end
+- [x] Figma template upload/edit/render
+- [x] Error handling robust
+- [ ] Mobile responsive (partial)
+- [ ] Performance optimization
 
 ### Go-live
-- [ ] Deploy to Vercel/Netlify
-- [ ] Configure custom domain
+- [x] Deploy to Vercel
+- [x] Configure environment variables
 - [ ] Set up monitoring
-- [ ] Enable analytics
+- [x] Enable analytics (@vercel/analytics)
 - [ ] Create user documentation
 
 ---
 
-## 📅 Timeline
-
-### Week 1
-- Day 1-2: Dashboard foundation
-- Day 2-3: Articles section
-- Day 3-4: Lens management
-
-### Week 2
-- Day 4-7: 7-step wizard
-- Day 5-8: API integration
-- Day 8-9: History & refinement
-
-### Week 3
-- Testing & bug fixes
-- Performance optimization
-- Documentation
-- Deployment
-
----
-
-## 🎯 Success Criteria
+## Success Criteria
 
 ### Functional
-- ✅ Users can create and manage lenses
-- ✅ 7-step wizard completes successfully
-- ✅ Content generation produces quality output
-- ✅ History tracking works correctly
+- Users can create and manage lenses
+- 6-step wizard completes successfully
+- Content generation produces quality output (text + carousel)
+- Keyword search finds and processes articles
+- Figma templates upload and render
+- History tracking works correctly
 
 ### Performance
-- ✅ Page loads < 2 seconds
-- ✅ AI responses < 15 seconds
-- ✅ No memory leaks
-- ✅ Smooth animations (60fps)
+- Page loads < 2 seconds
+- AI responses < 15 seconds
+- No memory leaks
+- Smooth animations (60fps)
 
 ### User Experience
-- ✅ Intuitive navigation
-- ✅ Clear progress indicators
-- ✅ Helpful error messages
-- ✅ Mobile-friendly
-
----
-
-*This implementation plan provides a comprehensive roadmap for building the Publisher Lens user area. Follow it sequentially for best results.*
+- Intuitive navigation
+- Clear progress indicators (including "X of Y" for images)
+- Helpful error messages
+- Mobile-friendly
