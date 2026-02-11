@@ -1,10 +1,9 @@
 {
   "/api/notifications/route": "app/api/notifications/route.js",
-  "/dashboard/lens/page": "app/dashboard/lens/page.js",
+  "/api/webhook/n8n-images/route": "app/api/webhook/n8n-images/route.js",
+  "/page": "app/page.js",
+  "/api/runs/[id]/content/route": "app/api/runs/[id]/content/route.js",
+  "/dashboard/page": "app/dashboard/page.js",
   "/dashboard/create/page": "app/dashboard/create/page.js",
-  "/dashboard/lens/[id]/edit/page": "app/dashboard/lens/[id]/edit/page.js",
-  "/dashboard/articles/[id]/page": "app/dashboard/articles/[id]/page.js",
-  "/dashboard/lens/[id]/page": "app/dashboard/lens/[id]/page.js",
-  "/dashboard/articles/page": "app/dashboard/articles/page.js",
-  "/dashboard/templates/page": "app/dashboard/templates/page.js"
+  "/dashboard/library/page": "app/dashboard/library/page.js"
 }

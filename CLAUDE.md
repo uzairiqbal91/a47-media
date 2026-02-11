@@ -79,9 +79,9 @@ ALTER TABLE news ADD COLUMN IF NOT EXISTS original_url TEXT;
 | `/src/app/dashboard/articles/page.tsx` | Added `.or()` privacy filter: editorial articles visible to all, user-searched articles visible only to owner |
 | `/src/app/dashboard/page.tsx` | Added `.eq('source_type', 'editorial')` filter — home page only shows editorial news |
 
-### Known Issues (Not Yet Fixed)
-- **brand_kits 406 error**: `Step7GenerateContent.tsx` line 256 queries `brand_kits` with `.single()` but missing `.eq('publisher_id', user.id)` filter. Returns 406 when no brand kit exists or multiple rows found. Non-blocking (caught in try/catch), but should add user filter + handle PGRST116 (no rows). **Pre-existing issue, not related to keyword search.**
-- **library privacy gap**: `library/page.tsx` has no `source_type` filter — user-searched articles may appear to all users there. (Dashboard `page.tsx` fixed — editorial only.)
+### Known Issues (Fixed Feb 11, 2026)
+- **brand_kits 406 error**: Fixed — added `.eq('publisher_id', user.id)` + PGRST116 handling
+- **library privacy gap**: Fixed — added `.or()` privacy filter to `library/page.tsx`
 
 ### Dashboard "Search the Web" Shortcut (added same session)
 One-click shortcut from dashboard to keyword search. "Search the Web" button in TrendingSources header links to `/dashboard/create?search=true`. The `?search=true` URL param threads through `create/page.tsx` → `ContentWizard` → `Step1SelectArticle` as `autoOpenSearch` prop, which initializes `showSearchPanel = true` so the search panel opens immediately.
@@ -170,6 +170,7 @@ Verify complete workflow and edge cases:
 - Verify n8n image generation (download individual/all, different formats)
 
 ### Completed
+- Bug Fix Sprint: brand_kits 406, library privacy, RLS on templates/user_templates (Feb 11, 2026)
 - Figma Template Integration (Feb 6, 2026)
 - Keyword Web Search (Feb 10, 2026)
 - Carousel Copy Quality Fixes (Feb 10, 2026)
@@ -182,8 +183,6 @@ Verify complete workflow and edge cases:
 ## Active Issues
 
 ### Medium Priority
-- **brand_kits 406 error**: `Step7GenerateContent.tsx:256` queries `brand_kits` with `.single()` but missing `.eq('publisher_id', user.id)` filter. Fix: add user filter + handle PGRST116 (no rows found). Pre-existing, non-blocking (caught in try/catch).
-- **library privacy gap**: `library/page.tsx` has no `source_type` filter — user-searched articles may appear to all users. Fix: add `.or()` filter matching `articles/page.tsx`. (Dashboard `page.tsx` fixed — now filters to `source_type = 'editorial'` only.)
 - **n8n download testing**: Individual/batch download and ZIP format handling need verification
 - **Mobile scroll performance**: Large content may lag; consider virtual scrolling
 - **API timeout handling**: Long AI generation needs progress indicators
@@ -253,7 +252,8 @@ Verify complete workflow and edge cases:
 - **TypeScript constraint**: Use `Array.from(new Set())` instead of `[...new Set()]`
 
 **Database**:
-- RLS on all tables including UPDATE/DELETE on `artifacts`
+- RLS on all tables — `templates` (read-only), `user_templates` (owner CRUD), UPDATE/DELETE on `artifacts`
+- `brand_kits` queries must include `.eq('publisher_id', user.id)` + handle PGRST116 (no rows) — `.single()` without filter causes 406
 - History shows runs where `status = 'completed'` AND `content_outputs IS NOT NULL`
 - Partial unique index enforces one active version per (run_id, artifact_type)
 - Carousel formats use `carousel_structure` + `carousel_copy` columns (content column is null)
@@ -282,6 +282,7 @@ Verify complete workflow and edge cases:
 - Beautiful Soup scrape (`http://72.60.237.157:5002/scrape-images`) for hero images only — Grok fetches text itself
 - `news` table: `source_type` column distinguishes `'editorial'` (A47 feed/n8n) vs `'user_search'` (keyword search)
 - Articles page privacy: `.or('source_type.eq.editorial,publisher_id.eq.${user.id}')` filter
+- **Privacy filter applied on**: `articles/page.tsx`, `library/page.tsx`, `dashboard/page.tsx` (editorial only)
 - Safe ID for news inserts: epoch seconds + random offset (~1.7B range, far above n8n's sequential integers)
 - `createServiceClient()` required for INSERT into `news` (RLS blocks anon inserts)
 - `parseAIResponse()` has fallback regex: extracts first `{...}` or `[...]` from responses with surrounding text
