@@ -422,12 +422,41 @@ export function Step7GenerateContent({
           setImagePollingState('ready')
           return
         }
-        // Partial images — restart polling for remaining
+        // Partial images — restart polling for remaining (n8n is still working)
+        setPollingElapsed(0)
+        setImagePollingState('polling')
+        return
       }
     } catch (err) {
       console.error('[Step7] Check Again error:', err)
     }
-    // No images yet — restart polling
+
+    // Zero images — retrigger webhook (n8n likely failed or never received it)
+    if (wizardData.storyboard?.graphic_structure && wizardData.format?.spec_name !== 'Infographic') {
+      console.log('[Step7] Check Again: no images found, retriggering webhook for runId:', wizardData.runId)
+      const webhookResult = await triggerGraphicGenerationWebhook({
+        runId: wizardData.runId || '',
+        newsId: wizardData.article?.news_id || '',
+        newsTitle: wizardData.article?.title || '',
+        formatSpecName: wizardData.format?.spec_name || '',
+        storyboard: wizardData.storyboard.graphic_structure,
+        narrativeStrategy: wizardData.storyboard.narrative_strategy || [],
+        triggeredAt: new Date().toISOString(),
+        lensVersion: {
+          id: wizardData.lens?.lens_versions?.[0]?.id || '',
+          versionNumber: wizardData.lens?.lens_versions?.[0]?.version_number || 1,
+          jsonPayload: wizardData.lens?.lens_versions?.[0]?.json_payload,
+          lensName: wizardData.lens?.name || ''
+        }
+      })
+
+      if (webhookResult.success) {
+        console.log('[Step7] Check Again: webhook retriggered successfully — starting polling')
+      } else {
+        console.error('[Step7] Check Again: webhook retrigger failed:', webhookResult.error)
+      }
+    }
+
     setPollingElapsed(0)
     setImagePollingState('polling')
   }

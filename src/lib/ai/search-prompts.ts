@@ -20,7 +20,8 @@ QUALITY FILTERS:
 OUTPUT: Return a JSON array. Each item:
 {
   "title": "...",
-  "summary": "2-sentence summary",
+  "summary": "2-sentence preview summary",
+  "executive_summary": "3-5 sentence executive summary (50-80 words) covering: what happened, why it matters, key data points, and what comes next",
   "url": "https://real-source-url.com/article",
   "source_name": "Bloomberg",
   "published_date": "2026-02-10",

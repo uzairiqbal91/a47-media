@@ -13,6 +13,7 @@ interface Step1Props {
   userId: string
   nextStep: () => void
   onCancel: () => void
+  autoOpenSearch?: boolean
 }
 
 export function Step1SelectArticle({
@@ -20,10 +21,11 @@ export function Step1SelectArticle({
   updateWizardData,
   userId,
   nextStep,
-  onCancel
+  onCancel,
+  autoOpenSearch
 }: Step1Props) {
   const article = wizardData.article
-  const [showSearchPanel, setShowSearchPanel] = useState(false)
+  const [showSearchPanel, setShowSearchPanel] = useState(autoOpenSearch ?? false)
 
   const getViralityLevel = (trendingVelocity: string | null): 'high' | 'medium' | 'low' => {
     if (!trendingVelocity) return 'low'

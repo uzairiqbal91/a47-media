@@ -8,6 +8,7 @@ import { ProcessingOverlay, type ProcessingArticle, type ProcessingStage } from 
 interface SearchResult {
   title: string
   summary: string
+  executive_summary: string
   url: string
   source_name: string
   published_date: string
