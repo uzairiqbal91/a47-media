@@ -13,5 +13,16 @@ export { SAMPLE_EXTRACTION_PROMPT, QA_GENERATION_PROMPT, TEST_TRANSFORM_PROMPT }
 // Search prompts (keyword search + deep research + summary)
 export { SEARCH_SYSTEM_PROMPT, DEEP_RESEARCH_SYSTEM, buildDeepResearchUser, SUMMARY_AGENT_SYSTEM } from './search-prompts'
 
+// Text format-specific prompts
+export {
+  GENERATE_BLOG_POST_LONG,
+  GENERATE_BLOG_POST_SHORT,
+  GENERATE_LINKEDIN_POST,
+  GENERATE_NEWSLETTER,
+  GENERATE_TWEET_THREAD,
+  getTextFormatPrompt,
+  getTextFormatMaxTokens,
+} from './text-prompts'
+
 // OpenRouter client
 export { callOpenRouter, callOpenRouterImageGen, parseAIResponse } from './openrouter'

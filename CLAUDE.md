@@ -4,6 +4,57 @@
 
 ---
 
+## Session Log: February 11, 2026 - Format-Specific Text Content Generation
+
+### Overview
+Replaced the single generic `GENERATE_CONTENT` prompt for all text formats with 5 dedicated format-specific prompts (Blog Post Long, Blog Post Short, LinkedIn Post, Newsletter, Tweet Thread). Each prompt includes platform-specific virality structures, strict word/character limits, humanizer rules, and 10th grade reading level cap. Text formats now skip the storyboard step entirely (angle → content directly). Enhanced angle output serves as a richer creative brief.
+
+### New Files
+
+| File | Purpose |
+|------|---------|
+| `/src/types/text-content.ts` | TypeScript interfaces for all 4 format schemas + type guards |
+| `/src/lib/ai/text-prompts.ts` | 5 format-specific prompts with humanizer + virality rules, format router function |
+| `/src/components/content-display/TweetThreadDisplay.tsx` | Vertical card stack with connecting line, per-tweet copy, char count badges |
+| `/src/components/content-display/LinkedInPostDisplay.tsx` | LinkedIn-style card with fold line, word counter |
+| `/src/components/content-display/NewsletterDisplay.tsx` | Email preview with subject line header, sections, CTA button |
+| `/src/components/content-display/BlogPostDisplay.tsx` | Article layout with H1/H2, framework badge, collapsible SEO metadata |
+| `/src/components/content-display/FormatContentDisplay.tsx` | Router: type guards → correct renderer, GenericTextDisplay fallback |
+| `/src/components/content-display/index.ts` | Barrel exports |
+
+### Modified Files
+
+| File | Changes |
+|------|---------|
+| `/src/lib/ai/index.ts` | Added barrel exports for text-prompts |
+| `/src/lib/ai/wizard-prompts.ts` | Enhanced `GENERATE_ANGLES` with `suggested_hook`, `key_quote`, `emotional_arc` |
+| `/src/components/wizard/ContentWizard.tsx` | Dynamic step computation — text formats skip storyboard step (5→4 steps) |
+| `/src/app/api/runs/[id]/content/route.ts` | Format-specific prompt selection for text formats, optional storyboard, angle data fetch |
+| `/src/app/api/runs/[id]/content/refine/route.ts` | Format-aware refinement with humanizer rules + format-specific constraints |
+| `/src/components/wizard/Step7GenerateContent.tsx` | Uses `FormatContentDisplay` for text content, structured copy handler |
+| `/src/components/history/FinalContentDisplay.tsx` | Uses `FormatContentDisplay` for structured text, legacy renderers preserved |
+
+### DB Migration
+Updated `format_specs.spec_details` word count limits:
+- Blog Post Long: 1200-2500 → 600-1000
+- Blog Post Short: 500-800 → 300-500
+- LinkedIn Post: added `word_count_max: 150`
+- Newsletter: 800-1500 → 300-500
+- Tweet threads: unchanged (5/8/12 tweets, 280 chars/tweet)
+
+### Key Design Decisions
+- **Storyboard skip**: Text formats go angle → content (no storyboard generation/review step)
+- **Humanizer baked in**: Writing quality rules embedded in every text prompt (no separate pass)
+- **Format detection**: Type guards (`isBlogPostOutput()`, etc.) detect structured content → route to renderer
+- **Backward compat**: Old `{ title, body, metadata }` content falls through to `GenericTextDisplay`
+- **Tweet char counts**: Green ≤240, Yellow 241-270, Red 271-280
+- **Blog frameworks**: AI picks best fit from 3 options (narrative-first, data-driven, contrarian essay)
+- **LinkedIn**: Justin Welsh 3-step formula, no hashtags, no links, 150 words max
+- **Newsletter**: Subject ≤8 words, preview 40-90 chars, single CTA
+- **Angle enhancement**: `suggested_hook`, `key_quote`, `emotional_arc` provide richer brief when storyboard is skipped
+
+---
+
 ## Session Log: February 11, 2026 - Search Card UX + Smart Image Retrigger
 
 ### 1. Expandable Search Result Cards + Clickable URLs
@@ -222,7 +273,16 @@ Verify complete workflow and edge cases:
 - `/src/components/wizard/SearchResultCard.tsx` - Search result card with checkbox
 - `/src/components/wizard/ProcessingOverlay.tsx` - Per-article processing progress
 
-### Core Wizard (6-step flow)
+### Text Content Display
+- `/src/types/text-content.ts` - TypeScript interfaces + type guards for all text format schemas
+- `/src/lib/ai/text-prompts.ts` - Format-specific prompts: blog long/short, LinkedIn, newsletter, tweet thread
+- `/src/components/content-display/FormatContentDisplay.tsx` - Router: detects format → delegates to renderer
+- `/src/components/content-display/TweetThreadDisplay.tsx` - Thread display with per-tweet copy + char badges
+- `/src/components/content-display/LinkedInPostDisplay.tsx` - LinkedIn-style card preview
+- `/src/components/content-display/NewsletterDisplay.tsx` - Email preview with subject + CTA
+- `/src/components/content-display/BlogPostDisplay.tsx` - Article layout with SEO metadata
+
+### Core Wizard (5-step for text, 6-step for other formats)
 - `/src/components/wizard/ContentWizard.tsx` - Main wizard orchestrator
 - `/src/components/wizard/Step1SelectArticle.tsx` - Two-tile layout: Browse A47 Articles + Search the Web
 - `/src/components/wizard/Step6ReviewStoryboard.tsx` - Storyboard with inline editing

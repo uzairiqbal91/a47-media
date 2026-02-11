@@ -1,0 +1,144 @@
+'use client'
+
+import { useState } from 'react'
+import type { BlogPostOutput } from '@/types/text-content'
+
+interface BlogPostDisplayProps {
+  data: BlogPostOutput
+}
+
+export function BlogPostDisplay({ data }: BlogPostDisplayProps) {
+  const [copied, setCopied] = useState(false)
+  const [showMeta, setShowMeta] = useState(false)
+  const { content, generation_meta } = data
+
+  const handleCopy = async () => {
+    // Build markdown version
+    const parts = [
+      `# ${content.title}`,
+      '',
+      content.introduction,
+      '',
+      ...content.sections.flatMap(s => [
+        `## ${s.heading}`,
+        '',
+        s.body,
+        '',
+      ]),
+      content.conclusion,
+    ]
+    await navigator.clipboard.writeText(parts.join('\n'))
+    setCopied(true)
+    setTimeout(() => setCopied(false), 2000)
+  }
+
+  return (
+    <div className="max-w-2xl mx-auto">
+      {/* Metadata bar */}
+      <div className="flex items-center justify-between mb-4 pb-3 border-b border-neutral-100">
+        <div className="flex items-center gap-4 text-xs text-neutral-500">
+          {generation_meta.structural_framework && (
+            <span className="px-2 py-1 bg-brand/10 text-brand rounded-full font-semibold">
+              {generation_meta.structural_framework}
+            </span>
+          )}
+          <span className="font-semibold text-neutral-600">
+            {generation_meta.word_count || '?'} words
+          </span>
+          {generation_meta.reading_time && (
+            <span>{generation_meta.reading_time}</span>
+          )}
+        </div>
+        <button
+          onClick={handleCopy}
+          className="px-3 py-1.5 text-xs font-semibold text-brand hover:bg-brand/5 rounded-lg transition-colors flex items-center gap-1.5"
+        >
+          {copied ? (
+            <>
+              <svg className="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 20 20">
+                <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
+              </svg>
+              Copied!
+            </>
+          ) : (
+            <>
+              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2m0 0h2a2 2 0 012 2v3m2 4H10m0 0l3-3m-3 3l3 3" />
+              </svg>
+              Copy Article
+            </>
+          )}
+        </button>
+      </div>
+
+      {/* Article content */}
+      <article className="prose prose-neutral prose-sm max-w-none">
+        {/* Title */}
+        <h1 className="text-2xl font-bold text-neutral-900 mb-4 leading-tight">
+          {content.title}
+        </h1>
+
+        {/* Introduction */}
+        <p className="text-neutral-700 leading-relaxed text-base mb-6">
+          {content.introduction}
+        </p>
+
+        {/* Sections */}
+        {content.sections.map((section, idx) => (
+          <div key={idx} className="mb-6">
+            <h2 className="text-lg font-bold text-neutral-900 mb-2">
+              {section.heading}
+            </h2>
+            <div className="text-neutral-700 leading-relaxed whitespace-pre-wrap">
+              {section.body}
+            </div>
+          </div>
+        ))}
+
+        {/* Conclusion */}
+        <div className="mt-6 pt-4 border-t border-neutral-100">
+          <p className="text-neutral-700 leading-relaxed whitespace-pre-wrap">
+            {content.conclusion}
+          </p>
+        </div>
+      </article>
+
+      {/* SEO metadata (collapsible) */}
+      {(content.meta_description || content.tags?.length > 0) && (
+        <div className="mt-6">
+          <button
+            onClick={() => setShowMeta(!showMeta)}
+            className="text-xs text-neutral-400 hover:text-neutral-600 font-semibold flex items-center gap-1"
+          >
+            <svg className={`w-3 h-3 transition-transform ${showMeta ? 'rotate-90' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+            </svg>
+            SEO Metadata
+          </button>
+          {showMeta && (
+            <div className="mt-2 p-3 bg-neutral-50 rounded-lg border border-neutral-100 space-y-2">
+              {content.meta_description && (
+                <div>
+                  <span className="text-[10px] font-semibold text-neutral-400 uppercase">Meta Description</span>
+                  <p className="text-xs text-neutral-600">{content.meta_description}</p>
+                </div>
+              )}
+              {content.tags?.length > 0 && (
+                <div>
+                  <span className="text-[10px] font-semibold text-neutral-400 uppercase">Tags</span>
+                  <div className="flex flex-wrap gap-1 mt-1">
+                    {content.tags.map((tag, i) => (
+                      <span key={i} className="px-2 py-0.5 bg-neutral-200 text-neutral-600 rounded text-[10px] font-medium">
+                        {tag}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}

@@ -1,9 +1,9 @@
 {
+  "/api/runs/[id]/angles/route": "app/api/runs/[id]/angles/route.js",
   "/api/notifications/route": "app/api/notifications/route.js",
-  "/api/webhook/n8n-images/route": "app/api/webhook/n8n-images/route.js",
-  "/page": "app/page.js",
-  "/api/runs/[id]/content/route": "app/api/runs/[id]/content/route.js",
-  "/dashboard/page": "app/dashboard/page.js",
+  "/dashboard/history/[id]/page": "app/dashboard/history/[id]/page.js",
   "/dashboard/create/page": "app/dashboard/create/page.js",
-  "/dashboard/library/page": "app/dashboard/library/page.js"
+  "/dashboard/articles/[id]/page": "app/dashboard/articles/[id]/page.js",
+  "/dashboard/articles/page": "app/dashboard/articles/page.js",
+  "/dashboard/page": "app/dashboard/page.js"
 }
