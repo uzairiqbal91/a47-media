@@ -252,10 +252,16 @@ export function Step7GenerateContent({
       // Figma auto-rendering: check for linked templates in Brand Kit
       try {
         const supabase = createClient()
-        const { data: brandKit } = await supabase
+        const { data: { user } } = await supabase.auth.getUser()
+        if (!user) return
+
+        const { data: brandKit, error: bkError } = await supabase
           .from('brand_kits')
           .select('templates')
+          .eq('publisher_id', user.id)
           .single()
+
+        if (bkError && bkError.code !== 'PGRST116') throw bkError
 
         if (brandKit?.templates) {
           const linkedTemplates = (brandKit.templates as any[]).filter(

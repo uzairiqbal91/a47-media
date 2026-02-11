@@ -46,6 +46,7 @@ export default function LibraryPage() {
       supabase
         .from('news')
         .select('*')
+        .or(`source_type.eq.editorial,publisher_id.eq.${user.id}`)
         .order('date', { ascending: false }),
       supabase
         .from('runs')
