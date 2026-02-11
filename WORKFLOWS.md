@@ -1,13 +1,13 @@
-# Publisher Lens - Workflows & User Journeys
+# A47 Media Workbench - Workflows & User Journeys
 
-*Last Updated: January 29, 2025*
+*Last Updated: February 11, 2026*
 
-## 🔄 The 7-Step Content Pipeline
+## The 6-Step Content Pipeline
 
 ### Step 1: Select Article
-- Choose from trending news (24hr filter, fallback to 9 most recent)
-- Articles from `news` table (external pipeline, pre-processed)
-- Shows title, summary, category, region, virality score
+- **Browse A47 Articles**: Choose from trending editorial news (24hr filter, fallback to 9 most recent). Shows title, summary, category, region, virality score.
+- **Search the Web**: Enter keywords to search for articles via Grok. Results are verified, processed through deep research + summarization, and inserted into the `news` table.
+- Two-tile layout lets users pick their source method.
 
 ### Step 2: Select Lens
 - Choose which House Lens to apply
@@ -18,40 +18,53 @@
 - **Video**: 30s, 30-60s, 60-90s, 1-3min, Long-form
 - **Audio**: Short (<3min), Long (>3min), Podcast (2-host)
 - **Text**: Tweet threads, Blog posts, LinkedIn, Newsletter
-- **Graphic**: Single-page, Carousels, Infographic, Quote cards
+- **Graphic**: Single-page, Carousels (5/7/10), Infographic, Quote cards
 
 ### Step 4: Generate Angles
 - AI generates 3-5 content angles
 - Each shows: Title, Thesis, Angle type badge, Risk level
 - User selects one or regenerates
 
-### Step 5: Select Style
-- 9 narrative styles (Hero Arc, Countdown, Myth Buster, etc.)
-- AI recommends top 3 for selected angle
-- Shows fit score percentage
-
-### Step 6: Review Storyboard
+### Step 5: Review Storyboard
+- AI auto-selects narrative framework (from 18 reference examples) and provides rationale
 - Format-specific production blueprint:
   - **Video**: Acts/beats with timing, shot types, narration, B-roll
   - **Audio**: Segments with scripts/bullet points, pacing cues, sound design
   - **Text**: Title/SEO, heading hierarchy, word counts, introduction, conclusion
   - **Graphic**: Visual hierarchy, slide-by-slide, design specs
+- Inline editing for all formats with per-section edit mode
 - Narrative strategy summary
-- Audience starting point
 - Collapsible sections
 
-### Step 7: Generate Content
+### Step 6: Generate Content
 - Format-specific final output
-- 8 quick refinement presets:
-  - More Dramatic, Add Humor, Simplify, More Data
-  - Shorter, More Emotional, Add Edge, More Authoritative
+- For carousel formats: two-step generation (structure with template assignment → copy with text content)
+- 6 quick refinement presets: Shorter, Longer, More Casual, More Formal, Add Data, More Story
 - Custom feedback option
-- Version history tracking
+- Version history tracking with Previous/Next navigation
 - Copy-to-clipboard functionality
+- For graphic formats: fires n8n webhook (fire-and-forget), then polls for images progressively with "X of Y" progress display
+- Image thumbnails appear as they arrive; count-based progress bar
 
 ---
 
-## 🎨 Lens Creation & Editing Workflow
+## Keyword Search Workflow
+
+When a user chooses "Search the Web" in Step 1:
+
+1. **Search**: User enters keywords → Grok (`x-ai/grok-4.1-fast:online`) returns relevant articles with titles, summaries, and URLs
+2. **Verify**: Parallel HEAD requests with 5s timeout filter out fabricated/unreachable URLs
+3. **Select**: User selects one or more articles via checkboxes
+4. **Process** (per article):
+   - Beautiful Soup scrapes the URL for hero images
+   - Grok deep research extracts full article content
+   - Claude summarizes into structured format (title, summary, content, category, region)
+   - Inserted into `news` table with `source_type = 'user_search'` and `publisher_id` for privacy
+5. **Continue**: Processed articles appear in the article list; user selects one to continue through Steps 2-6
+
+---
+
+## Lens Creation & Editing Workflow
 
 ### Complete Iterative Flow
 
@@ -104,7 +117,18 @@
 
 ---
 
-## 🎓 Onboarding Flow Recommendations
+## Figma Template Workflow
+
+1. **Install Plugin**: Get Figma Community plugin from `/dashboard/templates/plugin`
+2. **Export JSON**: Run plugin in Figma to export template as JSON
+3. **Upload**: Upload JSON at `/dashboard/templates/upload` → calls Figma Backend to convert
+4. **Edit Layers**: View canvas preview, edit text layers via dynamic form
+5. **Render**: Generate final image via Figma Backend render endpoint
+6. **Manage**: View, edit, delete templates at `/dashboard/templates`
+
+---
+
+## Onboarding Flow Recommendations
 
 ### First-Time User Journey
 1. **Welcome Screen**
@@ -117,8 +141,8 @@
    - Save and preview
 
 3. **First Content Generation**
-   - Select a trending article
-   - Walk through 7 steps with tooltips
+   - Select a trending article (or search the web for one)
+   - Walk through 6 steps with tooltips
    - Celebrate first generated content
 
 4. **Quick Wins**
@@ -134,7 +158,7 @@
 
 ---
 
-## 📈 Success Metrics
+## Success Metrics
 
 ### User Success
 - Time to first content < 15 minutes

@@ -1,6 +1,6 @@
 # A47 Media Workbench - Project History
 
-*Last Updated: February 2, 2025*
+*Last Updated: February 11, 2026*
 
 ## Version History
 
@@ -19,39 +19,87 @@ Storyboard optimization (59% prompt reduction), inline editing for all formats, 
 ### v0.5 (Jan 31, 2025)
 Full rebrand to "A47 Media Workbench", dashboard redesign (two-column layout), navigation simplification (10→5 items), Library page combining Articles + History, auth pages alignment.
 
+### v0.6 (Feb 2, 2025)
+Carousel content generation (two-step: structure → copy), n8n webhook timing fix (moved from Step 6 to Step 7), traceability IDs in carousel JSON. Added `carousel_structure` and `carousel_copy` JSONB columns to `content_outputs`.
+
+### v0.7 (Feb 6, 2025)
+Dynamic template selection with `selection_criteria` JSONB column. Replaced hardcoded template list with runtime DB queries. Created `/src/lib/templates/` module for template querying and formatting.
+
+### v0.8 (Feb 9, 2025)
+Wizard reduced from 7 steps to 6 (removed Step 5: Style Selection — folded into storyboard generation). AI prompt refactor: deleted monolithic `system-prompts.ts`, split into domain-specific files. DB trigger `on_graphic_image_upload` auto-populates `generated_image_urls`. Progressive image loading with "X of Y" progress.
+
+### v0.9 (Feb 6, 2026)
+Full Figma template integration: upload JSON → edit layers → render images. Per-user template ownership via `user_templates` table with RLS. `figma_templates` storage bucket.
+
+### v1.0 (Feb 9-10, 2026)
+Figma plugin page linked to Figma Community. Keyword web search: Grok live search → URL verification → scrape + deep research → Claude summarization → insert into `news` table. Carousel copy quality fixes (character limits, minimum word counts, credit field enforcement). Body size limit fix for large Figma JSON uploads.
+
 ---
 
-## Session Summaries (Jan 27-31, 2025)
+## Session Summaries
 
-### Jan 27 - Lens Architecture Overhaul
+### Jan 27, 2025 - Lens Architecture Overhaul
 Removed `markdown_content` from database, implemented JSON-first storage with `json_payload`. Created 6-section structured editor with collapsible UI. Added iterative workflow with draft/definitive states and inline rename functionality.
 
-### Jan 28 - Angle Generation Sprint
+### Jan 28, 2025 - Angle Generation Sprint
 Achieved 40% speed improvement (2+ min → 25-79 sec) by streamlining prompts. Implemented artifact versioning system with `version_number`, `is_active`, `superseded_at`. Added lens validation requiring 3+ sections with 50+ chars. Built version navigation UI.
 
-### Jan 29 - Format-Specific Storyboards
+### Jan 29, 2025 - Format-Specific Storyboards
 Created TypeScript types for video/audio/text/graphic structures. Rebuilt GENERATE_STORYBOARD prompt (~350 lines, format-aware). Implemented four specialized display components in Step 6. Simplified UI by hiding key facts, pacing, quality checks (~40% page reduction).
 
-### Jan 30 (Session 1) - Storyboard Optimization & Inline Editing
+### Jan 30, 2025 (Session 1) - Storyboard Optimization & Inline Editing
 Condensed GENERATE_STORYBOARD prompt from ~298 to ~122 lines (59% reduction). Fixed JSON truncation by increasing maxTokens 5120→6144. Implemented inline editing for all 4 formats with per-section edit mode and Save/Cancel.
 
-### Jan 30 (Session 2) - Content Refinement & Pages
+### Jan 30, 2025 (Session 2) - Content Refinement & Pages
 Built refinement API with 6 presets (Shorter, Longer, More Casual, More Formal, Add Data, More Story). Added version comparison UI with Previous/Next navigation. Created Settings page (Profile, Account, Preferences tabs) and Help page (Getting Started, FAQ, Support).
 
-### Jan 30 (Session 3) - Dashboard & Bug Fixes
+### Jan 30, 2025 (Session 3) - Dashboard & Bug Fixes
 Redesigned dashboard from server to client component with single-column layout. Fixed critical RLS policy issues by adding UPDATE and DELETE policies on `artifacts` table. Fixed storyboard versioning and edit save functionality.
 
-### Jan 30 (Session 4) - n8n Webhook Integration
+### Jan 30, 2025 (Session 4) - n8n Webhook Integration
 Created webhook utility and API proxy for n8n image generation. Implemented multi-format response handling (ZIP, PNG, JPEG, JSON URLs). Built image gallery UI with download functionality. Merged via PR #1.
 
-### Jan 30 (Session 5) - Brand Kit & Automations
+### Jan 30, 2025 (Session 5) - Brand Kit & Automations
 Created Brand Kit page with 4 tabs (Colors, Templates, Guidelines, Avatar). Built Automations section with create/edit/delete (max 4), schedule configuration, selection criteria. Added notification bell to header. Created database migrations for new tables.
 
-### Jan 31 (Session 6) - Rebrand & Dashboard Redesign
+### Jan 31, 2025 (Session 6) - Rebrand & Dashboard Redesign
 Full rebrand from "Publisher Lens" to "A47 Media Workbench". Dashboard redesign with two-column layout (Trending Sources 65% + Content Pipeline 35%). Navigation simplified from 10 to 5 items. Created Library page combining Articles + History. Updated all auth pages to match new branding.
 
-### Jan 30-31 (Ken Sessions) - Webhook Enhancements
+### Jan 30-31, 2025 (Ken Sessions) - Webhook Enhancements
 Added `newsId` to webhook payload for n8n to link images to news articles. Migrated to new Supabase project. Updated production webhook URL.
+
+### Feb 2, 2025 - Carousel Content Generation
+Added `carousel_structure` and `carousel_copy` JSONB columns to `content_outputs`. Created carousel prompts in `/src/lib/ai/carousel-prompts.ts` with two-step generation (structure → copy). Content API route detects carousel formats and generates accordingly. Step 7 UI displays carousel output as formatted JSON with slide count badge. Added traceability IDs (`news_id`, `artifact_id`) to carousel JSON outputs.
+
+### Feb 2, 2025 - n8n Webhook Timing Fix
+Moved webhook trigger from Step 6 to Step 7 to fix timing issue where webhook fired before carousel data existed. Step 6 simplified to approve + next. Step 7 triggers webhook after `generateContent()` completes, passing `runId` so n8n can query carousel data.
+
+### Feb 6, 2025 - Dynamic Template Selection
+AI was defaulting to same templates (92% `breaking_news_neutral`, dominant `news_carousel_5`). Root cause: hardcoded template list with generic rules. Solution: added `selection_criteria` JSONB column to `templates` table, populated for 24 templates. Created `/src/lib/templates/` module to query templates at runtime. AI prompt converted to function `GENERATE_CAROUSEL_STRUCTURE_DYNAMIC(templateData)` that receives template data as parameter.
+
+### Feb 9, 2025 - Wizard Step Reduction & AI Prompt Refactor
+Removed Step 5 (Style Selection) — narrative framework selection folded into storyboard generation with 18 reference examples as soft guidance. AI names its approach and provides rationale. Deleted monolithic `system-prompts.ts` (887 lines), replaced with domain-specific files: `wizard-prompts.ts`, `carousel-prompts.ts`, `infographic-prompts.ts`, `lens-prompts.ts`. Barrel export at `src/lib/ai/index.ts`.
+
+### Feb 9, 2025 - DB Trigger for Image URLs
+Created Postgres trigger `on_graphic_image_upload` on `storage.objects` that auto-populates `content_outputs.generated_image_urls` when images are uploaded to `A47/Graphic/`. Eliminates dependency on n8n callback. Uses `SECURITY DEFINER`, re-aggregates all images on each upload, orders by `created_at ASC`. Backfilled 10 existing runs.
+
+### Feb 9, 2025 - Progressive Image Loading
+Updated Step 7 polling to keep polling until ALL expected images arrive (not just first one). Added "X of Y" progress display, count-based progress bar, image thumbnails with green checkmarks, and partial-count timeout banners. Three-way logic: all present → ready; partial → poll (skip webhook); zero → trigger webhook + poll.
+
+### Feb 6, 2026 - Figma Template Integration
+Full Figma integration: upload JSON → edit layers → render images. Created `user_templates` table with RLS for per-user ownership. `figma_templates` storage bucket with per-user folders. API routes at `/api/figma/*` proxy to Figma Backend at `http://72.62.254.27:8200`. Created 7 Figma UI components and 4 API routes.
+
+### Feb 9, 2026 - Figma Plugin Page
+Created plugin page at `/dashboard/templates/plugin` linking to Figma Community plugin. Updated n8n graphic generation webhook URL to `e88c07f6-e6f0-49b1-a975-7045cd901d4a`.
+
+### Feb 10, 2026 - Plugin Page Update & Body Size Fix
+Simplified plugin page from 5-step manual install to 3-step Figma Community flow. Added `experimental.serverActions.bodySizeLimit: '50mb'` in `next.config.js` to fix 413 errors for large Figma JSON uploads.
+
+### Feb 10, 2026 - Keyword Web Search
+Users can search the web from Step 1 via Grok (`x-ai/grok-4.1-fast:online`). Flow: keyword search → URL verification (parallel HEAD requests) → select articles → scrape for hero images → Grok deep research → Claude summarization → insert into `news` table with `source_type = 'user_search'`. Added privacy filter: editorial articles visible to all, user-searched articles visible only to owner. Safe ID generation using epoch seconds to avoid n8n collision.
+
+### Feb 10, 2026 - Carousel Copy Quality Fixes
+Fixed text overflow by enforcing `max_characters` limits (already in DB but not sent to AI). Fixed credit field to always use "A47 News". Added minimum word count enforcement. Gated `news_carousel_4` to only select when article has formal quote of 60-64 words.
 
 ---
 
@@ -61,6 +109,9 @@ Added `newsId` to webhook payload for n8n to link images to news articles. Migra
 - **Lens Architecture Overhaul** (Jan 27): Fixed AI prompt format mismatch, removed `markdown_content`, implemented JSON-first storage
 - **Empty Lens List** (Jan 27): Updated queries from `markdown_content` to `json_payload` and `is_definitive` flag
 - **Angles API Lens Data Bug** (Jan 28): Updated API to query `json_payload` instead of deleted column
+- **Image URL Auto-Population** (Feb 9, 2025): DB trigger on `storage.objects` eliminates need for n8n callback
+- **n8n ID Collision** (Feb 10, 2026): Safe ID generation using epoch seconds (~1.7B range) avoids collision with n8n's sequential integers
+- **RLS INSERT Violation** (Feb 10, 2026): Keyword search uses `createServiceClient()` for INSERT into `news`
 
 ### Artifacts & Versioning
 - **Duplicate Artifacts** (Jan 28): Implemented versioning system with unique constraints
@@ -70,27 +121,49 @@ Added `newsId` to webhook payload for n8n to link images to news articles. Migra
 ### Performance
 - **Storyboard Generation Time** (Jan 30): Condensed prompt 59% + optimized maxTokens; now 20-50 seconds
 - **Storyboard 500 Error (JSON Truncation)** (Jan 30): Increased maxTokens 5120→6144
+- **JSON Parse Failure** (Feb 10, 2026): Added fallback regex extraction in `parseAIResponse()` for AI responses with surrounding text
 
 ### UI/UX
 - **Inline Editing** (Jan 30): Implemented for all 4 formats with database integration
-- **Repetitive Style Bias** (Jan 30): Added explicit diversity rules to GENERATE_STYLES prompt
+- **Repetitive Style Bias** (Jan 30): Added explicit diversity rules (later removed with Step 5)
 - **Settings Button Disabled** (Jan 30): Fixed navigation in profile dropdown
 - **Dashboard 400 Error** (Jan 30, Jan 31): Fixed queries using non-existent columns (`updated_at`, `current_step`)
 - **TypeScript Set Iteration Error** (Jan 31): Changed `[...new Set(arr)]` to `Array.from(new Set(arr))`
+- **Template Selection Bias** (Feb 6, 2025): Dynamic template selection with `selection_criteria` replaces hardcoded list
+- **n8n Webhook Timing** (Feb 2, 2025): Moved webhook trigger from Step 6 to Step 7 (fired before carousel data existed)
+- **Progressive Image Loading** (Feb 9, 2025): Polling now waits for ALL expected images, not just first one
+- **Carousel Text Overflow** (Feb 10, 2026): Character limit enforcement alongside word counts
+- **Carousel Credit Misuse** (Feb 10, 2026): Credit field hardcoded to "A47 News"
+- **Carousel Under-Fill** (Feb 10, 2026): Minimum word count enforcement for template fields
+
+### Integration
+- **n8n Image URL Population** (Feb 9, 2025): DB trigger replaces failed n8n callback mechanism
+- **Figma 413 Error** (Feb 10, 2026): Body size limit increased to 50MB for large template JSONs
 
 ---
 
-## Breaking Changes & Migration Notes (Jan 27, 2025)
+## Breaking Changes & Migration Notes
 
-### Database Schema Changes
+### Feb 9, 2025 - Step 5 Removal
+- **Deleted**: `Step5SelectStyle.tsx` component
+- **Deleted**: `/src/app/api/runs/[id]/styles/route.ts` API route
+- **Deleted**: `system-prompts.ts` (replaced by domain-specific prompt files)
+- **Behavioral**: Wizard reduced from 7 steps to 6. Style selection folded into storyboard generation.
+- **Database**: `selected_style_index` column and styles artifacts remain for backward compat (old history entries)
+
+### Feb 9, 2025 - n8n Flow Change
+- **Before**: Blocking call — Step 7 waited for n8n to return images
+- **After**: Fire-and-forget — Step 7 triggers webhook, DB trigger populates `generated_image_urls`, Step 7 polls for images progressively
+
+### Jan 27, 2025 - Database Schema Changes
 1. **Removed**: `markdown_content` from `lens_versions` table
 2. **Added**: `is_definitive` BOOLEAN to `lens_versions` table
 
-### Behavioral Changes
+### Jan 27, 2025 - Behavioral Changes
 - Lens list now shows ONLY lenses with `is_definitive: true` AND `is_current: true`
 - AI generates `# Brand Voice & Personality` format (not `## 1) Identity & Promise`)
 
-### Component API Changes
+### Jan 27, 2025 - Component API Changes
 - `LensTestFlow`: Now accepts `lensData: LensData` instead of `lensMarkdown: string`
 - `StructuredLensEditor`: New component replacing markdown editor
 - `LensNameEditor`: New inline editing component
@@ -104,12 +177,14 @@ Added `newsId` to webhook payload for n8n to link images to news articles. Migra
 - Dashboard redesign with trending news and quick create
 - Simplified navigation (10→5 items)
 - n8n webhook integration for automatic image generation
+- Keyword web search for article sourcing
 
 ### Implemented Requests
 - Page too long → Hidden key facts, pacing, quality checks (~40% reduction)
 - Generation too slow → Condensed prompts (30-50% improvement)
 - Inline editing → All 4 formats supported
 - Dashboard redesign → Two-column layout with quick create
+- Web article sourcing → Keyword search with Grok deep research
 
 ---
 
@@ -119,7 +194,9 @@ Added `newsId` to webhook payload for n8n to link images to news articles. Migra
 - Single-user focus (no teams/workspaces yet)
 - OpenRouter for AI (no direct OpenAI/Anthropic)
 - Clipboard copy only (no export features yet)
-- News from external pipeline (no URL ingestion)
+- Keyword search enables URL-based article ingestion (added Feb 10, 2026)
+- Fire-and-forget n8n with DB trigger (replaced blocking call)
+- 6-step wizard (style selection folded into storyboard)
 
 ### Business Rules
 - Human-in-the-loop always
