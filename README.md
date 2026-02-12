@@ -1,198 +1,229 @@
 # A47 Media Workbench
 
-*Last Updated: February 11, 2026*
+*Last Updated: February 12, 2026*
 
-AI-powered content automation platform that transforms verified news articles into publish-ready multi-format content while maintaining authentic brand voice.
+AI-powered content automation platform that transforms verified news articles into publish-ready multi-format content while maintaining authentic brand voice through the "House Lens" system.
 
-## Features
+**Stack**: Next.js 14 + React 18 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
 
-- **House Lens System** - Define your brand's unique voice, audience, and editorial perspective across 6 structured sections
-- **Multi-Format Output** - Generate content for video, audio, text, and graphic formats
-- **6-Step Content Wizard** - Streamlined pipeline: article selection, lens, format, angles, storyboard, content generation
-- **Keyword Web Search** - Search the web for trending articles via Grok, with deep research and AI summarization
-- **Carousel Generation** - Two-step AI pipeline (template structure assignment → copy generation) with dynamic template selection from database
-- **Figma Template Integration** - Upload Figma JSON templates, edit layers, render images with per-user ownership
-- **Progressive Image Loading** - n8n generates carousel images with "X of Y" real-time progress via DB trigger
-- **Version Control** - Track and compare multiple versions of angles, storyboards, and content
-- **Inline Editing** - Edit generated storyboards directly within the platform
-- **Content Refinement** - Refine outputs with 6 presets (Shorter, Longer, More Casual, More Formal, Add Data, More Story)
+---
 
-## Tech Stack
-
-- **Framework**: Next.js 14 (App Router)
-- **Language**: TypeScript
-- **Styling**: Tailwind CSS
-- **Database**: Supabase (PostgreSQL + Auth + RLS)
-- **AI**: OpenRouter API (Claude Sonnet 4.5) + Grok (x-ai, keyword search) + Gemini (infographics)
-- **State Management**: Zustand + React Query
-- **Deployment**: Vercel
-
-## Prerequisites
-
-- Node.js 18+
-- npm or yarn
-- Supabase account
-- OpenRouter API key
-
-## Local Development
-
-### 1. Clone the repository
+## 🚀 Quick Start
 
 ```bash
-git clone https://github.com/your-username/a47-newsroom-platform-andre.git
-cd a47-newsroom-platform-andre
-```
-
-### 2. Install dependencies
-
-```bash
+# Install dependencies
 npm install
-```
 
-### 3. Set up environment variables
+# Set up .env.local (see Environment Variables below)
 
-Create a `.env.local` file in the root directory:
-
-```env
-# Supabase
-NEXT_PUBLIC_SUPABASE_URL=your_supabase_project_url
-NEXT_PUBLIC_SUPABASE_ANON_KEY=your_supabase_anon_key
-SUPABASE_SERVICE_ROLE_KEY=your_supabase_service_role_key
-
-# AI
-OPENROUTER_API_KEY=your_openrouter_api_key
-NEXT_PUBLIC_GEMINI_API_KEY=your_gemini_api_key
-
-# n8n Image Generation
-N8N_GRAPHIC_WEBHOOK_URL=your_n8n_webhook_url
-N8N_CALLBACK_SECRET=your_n8n_callback_secret
-
-# Figma Backend
-FIGMA_API_URL=http://your-figma-backend:8200
-```
-
-### 4. Set up Supabase
-
-1. Create a new Supabase project at [supabase.com](https://supabase.com)
-2. Run the database migrations (found in `supabase/migrations/`)
-3. Enable Row Level Security (RLS) on all tables
-4. Configure authentication providers as needed
-
-### 5. Run the development server
-
-```bash
+# Run development server
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) in your browser.
+**→ New developers**: Read [CLAUDE.md](CLAUDE.md) first for critical patterns and gotchas
 
-## Project Structure
+---
+
+## 📁 Project Structure
 
 ```
 src/
-├── app/                    # Next.js App Router pages
-│   ├── api/               # API routes
-│   │   ├── runs/[id]/     # Run endpoints (angles, storyboard, content)
-│   │   ├── search/        # Keyword search + article processing
-│   │   ├── figma/         # Figma template proxy routes
-│   │   └── webhook/       # n8n webhook proxy
+├── app/                    # Next.js 14 App Router
+│   ├── api/               # API routes (runs, search, figma, webhook)
 │   ├── auth/              # Authentication pages
-│   └── dashboard/         # Dashboard pages
-│       ├── templates/     # Figma template management
-│       └── ...            # lens, articles, history, create, etc.
+│   └── dashboard/         # Main application pages
 ├── components/            # React components
-│   ├── dashboard/         # Dashboard components
-│   ├── wizard/            # 6-step wizard + keyword search
-│   ├── figma/             # Figma template components
-│   ├── lens/              # Lens management components
+│   ├── wizard/            # 6-step content creation wizard
+│   ├── figma/             # Figma template integration
+│   ├── lens/              # House Lens management
 │   └── ui/                # Reusable UI components
-├── lib/                   # Utilities and configurations
-│   ├── ai/               # AI integration (OpenRouter, prompts by domain)
-│   ├── templates/         # Template selection + formatting for AI
-│   ├── figma/             # Figma backend client + storage
-│   ├── lens/             # Lens parsing and validation
-│   ├── supabase/          # Supabase client configuration
-│   └── webhooks/          # n8n webhook client
+├── lib/                   # Core utilities
+│   ├── ai/               # AI prompts & OpenRouter client
+│   ├── templates/         # Template selection & formatting
+│   ├── figma/             # Figma backend integration
+│   ├── supabase/          # Database clients (server & browser)
+│   └── utils/            # Shared utilities
 └── types/                # TypeScript type definitions
+
+docs/                      # Documentation (see below)
+.claude/                   # Claude Code auto memory
+CLAUDE.md                  # AI assistant context (actively maintained)
+README.md                  # This file (actively maintained)
 ```
 
-## Content Creation Workflow
+**Key conventions**:
+- API routes use Next.js App Router conventions
+- All AI prompts live in `/src/lib/ai/*.ts` (not docs)
+- Types organized by domain in `/src/types/`
+- RLS-aware Supabase clients in `/src/lib/supabase/`
 
-1. **Select Article** - Browse editorial articles or search the web for trending stories
-2. **Choose Lens** - Select your House Lens (brand voice profile)
-3. **Pick Format** - Choose output format (video, audio, text, graphic)
-4. **Generate Angles** - AI generates 3-5 story angles based on your lens
-5. **Review Storyboard** - Review and edit the AI-generated production blueprint
-6. **Generate Content** - Create final publish-ready content with refinement options
+---
 
-## Database Schema
+## 📚 Documentation
 
-Key tables:
-- `publishers` - User accounts
-- `lenses` / `lens_versions` - House Lens definitions (JSON payload)
-- `news` - Source articles (editorial + user-searched, with `source_type` column)
-- `format_specs` - Output format specifications
-- `runs` - Content generation sessions
-- `artifacts` - Generated content (angles, storyboards)
-- `content_outputs` - Final content (text, carousel_structure, carousel_copy, generated_image_urls)
-- `templates` - Carousel template definitions (with `selection_criteria` JSONB)
-- `user_templates` - Per-user Figma template ownership (with RLS)
-- `brand_kits` - Brand assets
-- `automations` - Scheduled generation (UI only)
-- `notifications` - User notifications
+**Actively maintained** (human-written, kept current):
+1. **[CLAUDE.md](CLAUDE.md)** ⭐ - AI assistant context, critical gotchas, project patterns
+2. **[README.md](README.md)** - This file (project overview)
+3. **[docs/HISTORY.md](docs/HISTORY.md)** - Session logs, resolved issues, version history
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for full schema details.
+**Historical reference only** (archived, may be outdated):
+- **[docs/archive/](docs/archive/)** - 23 archived docs (architecture, onboarding, workflows, PRD, design specs, etc.)
+  - Useful for historical context, but **not actively maintained**
+  - **For current implementation**: Read the codebase and CLAUDE.md
+  - **AI prompts**: See `/src/lib/ai/*.ts` (code is source of truth, not archived docs)
 
-## Available Scripts
+---
+
+## 🔑 Environment Variables
+
+Create `.env.local`:
+
+```env
+# Supabase
+NEXT_PUBLIC_SUPABASE_URL=your_supabase_url
+NEXT_PUBLIC_SUPABASE_ANON_KEY=your_anon_key
+SUPABASE_SERVICE_ROLE_KEY=your_service_role_key
+
+# AI
+OPENROUTER_API_KEY=your_openrouter_key
+NEXT_PUBLIC_GEMINI_API_KEY=your_gemini_key
+
+# n8n
+N8N_GRAPHIC_WEBHOOK_URL=your_webhook_url
+N8N_CALLBACK_SECRET=your_secret
+
+# Figma Backend
+FIGMA_API_URL=http://figma-backend:8200
+```
+
+See [CLAUDE.md](CLAUDE.md) for detailed setup and project-specific patterns.
+
+---
+
+## 🎯 Core Features
+
+**Content Creation Workflow** (6 steps):
+1. Select article (browse A47 feed or search web via Grok)
+2. Choose House Lens (brand voice profile)
+3. Pick format (video, audio, text, graphic)
+4. Generate angles (AI creates 3-5 perspectives)
+5. Review storyboard (format-specific, inline editing)
+6. Generate content (refinement presets available)
+
+**Key Capabilities**:
+- House Lens System - Define brand voice across 6 structured sections
+- Multi-Format Output - Video, audio, text, graphic generation
+- Keyword Web Search - Grok live search + deep research + summarization
+- Carousel Generation - Dynamic template selection from database
+- Figma Template Integration - Upload JSON, edit layers, render images
+- Progressive Image Loading - n8n generates images with real-time progress
+- Version Control - Track and compare multiple content versions
+
+---
+
+## 🗄️ Database
+
+**Key tables**:
+- `publishers`, `lenses`, `lens_versions` - User accounts & brand voice
+- `news` - Source articles (editorial + user-searched, uses `source_type`)
+- `runs`, `artifacts`, `content_outputs` - Content generation pipeline
+- `templates`, `user_templates` - Carousel templates & Figma ownership
+- `brand_kits`, `automations`, `notifications` - Supporting features
+
+**Important patterns**:
+- RLS enabled on all tables (service role key for admin operations)
+- Artifact versioning with `is_active`, `is_definitive`, `version_number`
+- Carousel uses `carousel_structure` + `carousel_copy` JSONB columns
+- Lens data stored as JSON in `json_payload` column
+
+See [CLAUDE.md](CLAUDE.md) for current patterns and constraints.
+
+---
+
+## 💻 Development
 
 ```bash
-npm run dev      # Start development server
-npm run build    # Build for production
-npm run start    # Start production server
+npm run dev      # Development server (localhost:3000)
+npm run build    # Production build
 npm run lint     # Run ESLint
 ```
 
-## Deployment
+**Deployment**: Vercel (recommended)
 
-### Vercel (Recommended)
+**Contributing**: Use Compound Engineering workflows (`/workflows:plan` → `/workflows:work` → `/workflows:review` → `/workflows:compound`)
 
-1. Push your code to GitHub
-2. Import the project in [Vercel](https://vercel.com)
-3. Add environment variables in Vercel dashboard
-4. Deploy
+---
 
-### Manual Deployment
+## 🤖 Compound Engineering Workflow
+
+This project uses [Every's Compound Engineering](https://every.to/guides/compound-engineering) plugin for AI-assisted development.
+
+### Core Commands
+
+**Primary workflow** (Plan → Work → Review → Compound):
 
 ```bash
-npm run build
-npm run start
+/workflows:plan       # Create structured implementation plan (spawns 3 research agents)
+/workflows:work       # AI implements plan in isolated branch with auto-testing
+/workflows:review     # Run 14+ specialized reviewers (security, performance, architecture)
+/workflows:compound   # Document solution for future reuse (searchable metadata)
 ```
 
-## Environment Variables for Production
+**Quick automation**:
+```bash
+/lfg                  # Full pipeline: plan → work → review → deploy
+```
 
-| Variable | Description |
-|----------|-------------|
-| `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL |
-| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase anonymous key (public) |
-| `SUPABASE_SERVICE_ROLE_KEY` | Supabase service role key (server-side only) |
-| `OPENROUTER_API_KEY` | OpenRouter API key for AI features |
-| `NEXT_PUBLIC_GEMINI_API_KEY` | Google Gemini API key (infographics) |
-| `N8N_GRAPHIC_WEBHOOK_URL` | n8n webhook URL for image generation |
-| `N8N_CALLBACK_SECRET` | n8n callback authentication secret |
-| `FIGMA_API_URL` | Figma Backend URL for template processing |
+**Supporting commands**:
+```bash
+/brainstorm          # Clarify fuzzy requirements before planning
+/triage              # Filter review findings by priority
+```
 
-## Contributing
+### Best Practices
 
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit your changes (`git commit -m 'Add amazing feature'`)
-4. Push to the branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
+- **Plan first**: Approve approach before implementation, review only final PR
+- **Agent-native**: Grant AI access to tests, logs, deployments (full capabilities)
+- **Document patterns**: Maintain `CLAUDE.md` with preferences and gotchas
+- **Trust systems**: Use automated safety nets (tests, CI/CD) over manual gates
+- **80/20 allocation**: 80% planning & review, 20% coding & documentation
 
-## License
+### Project-Specific Notes
 
-This project is private and proprietary.
+- `CLAUDE.md` contains project context and critical gotchas
+- `docs/HISTORY.md` tracks resolved issues and patterns
+- Review agents understand Next.js 14, Supabase RLS, and TypeScript patterns
+- Use `/workflows:compound` after solving tricky issues (e.g., RLS policies, n8n integration)
 
-## Support
+---
 
-For support, please open an issue in the GitHub repository.
+## 📖 Learning Path
+
+**If you're new**:
+1. Read [CLAUDE.md](CLAUDE.md) - Critical gotchas, patterns, project context
+2. Explore the codebase structure (see [Project Structure](#-project-structure) above)
+3. Review [HISTORY.md](docs/HISTORY.md) - Understand resolved issues & evolution
+4. Try `/workflows:brainstorm` and `/workflows:plan` - Practice Compound Engineering workflow
+5. Check `docs/archive/` for historical context (onboarding, architecture, workflows) - useful but may be outdated
+
+**If you're building features**:
+- Check [HISTORY.md](docs/HISTORY.md) for patterns and resolved issues
+- Review [CLAUDE.md](CLAUDE.md) for critical constraints (RLS, n8n, etc.)
+- Use `/workflows:compound` to document your solutions
+- Explore existing code in `/src` for implementation patterns
+
+**If you're working with AI**:
+- All prompts in `/src/lib/ai/*.ts` (code is source of truth, not docs)
+- Template selection logic in `/src/lib/templates/`
+- Carousel generation in `/src/lib/ai/carousel-prompts.ts`
+
+---
+
+## 🤝 Support
+
+- **Project context & patterns**: [CLAUDE.md](CLAUDE.md)
+- **Historical reference**: [docs/HISTORY.md](docs/HISTORY.md) and `docs/archive/`
+- **Development workflow**: Use Compound Engineering (`/workflows:*` commands)
+- **Technical issues**: Open GitHub issue or ask the team
+
+**License**: Private and proprietary

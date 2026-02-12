@@ -8,7 +8,7 @@ import { DynamicForm } from '@/components/figma/DynamicForm'
 import { RenderPreview } from '@/components/figma/RenderPreview'
 import { getTemplate, renderTemplate } from '@/lib/figma/api'
 import { decodeAutomationConfig, applyAutomationConfig } from '@/lib/figma/template-storage'
-import type { Template } from '@/lib/figma/types'
+import type { FigmaCanvasTemplate } from '@/lib/figma/types'
 import Link from 'next/link'
 
 export default function TemplateRenderPage() {
@@ -16,7 +16,7 @@ export default function TemplateRenderPage() {
   const searchParams = useSearchParams()
   const id = params.id as string
 
-  const [template, setTemplate] = useState<Template | null>(null)
+  const [template, setTemplate] = useState<FigmaCanvasTemplate | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [values, setValues] = useState<Record<string, string>>({})
