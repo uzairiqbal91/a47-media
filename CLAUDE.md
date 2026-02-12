@@ -1,145 +1,174 @@
-# A47 Media Workbench - Claude Context
+# A47 Media Workbench
 
-*Last Updated: February 11, 2026*
-
----
-
-## Session Log: February 11, 2026 - Search Card UX + Smart Image Retrigger
-
-### 1. Expandable Search Result Cards + Clickable URLs
-
-**Problem:** Search results showed a flat 2-sentence summary with no way to get more detail before processing. URLs were not clickable.
-
-**Solution:** Added `executive_summary` field (3-5 sentences, 50-80 words) from Grok, shown on expand. Made URLs clickable.
-
-| File | Changes |
-|------|---------|
-| `/src/lib/ai/search-prompts.ts` | Added `executive_summary` to `SEARCH_SYSTEM_PROMPT` JSON schema |
-| `/src/app/api/search/keyword/route.ts` | Pass through `executive_summary` with fallback to `summary` |
-| `/src/components/wizard/KeywordSearchPanel.tsx` | Added `executive_summary` to `SearchResult` interface |
-| `/src/components/wizard/SearchResultCard.tsx` | Full rewrite: checkbox = select, card body = expand/collapse, clickable URL |
-
-**Interaction model:**
-- Clicking checkbox toggles article selection (for processing)
-- Clicking card body toggles expand/collapse (chevron indicator)
-- Collapsed: 2-sentence preview summary
-- Expanded: executive summary below a subtle divider
-- URL: clickable `<a>` tag, opens in new tab, brand-colored hover
-
-### 2. Smart Retrigger for "Check Again" Button
-
-**Problem:** When image generation timed out (180s), the "Check Again" button only checked the DB — it never retriggered the n8n webhook. If n8n was down or the webhook failed silently, clicking "Check Again" would never find images.
-
-**Solution:** Smart retrigger logic in `handleCheckAgain()`:
-- **All images found** → set state to `'ready'` (done)
-- **Partial images found** → restart polling only (n8n is still working, don't retrigger)
-- **Zero images found** → retrigger the n8n webhook, then start polling
-
-| File | Changes |
-|------|---------|
-| `/src/components/wizard/Step7GenerateContent.tsx` | Updated `handleCheckAgain()` (~line 404) to retrigger webhook when zero images exist |
-
-**Safety:** Uses the same `triggerGraphicGenerationWebhook()` function and identical payload as the original call in `generateContent()`. The "zero images" guard prevents duplicate triggers when n8n is just slow (partial images = still working).
-
----
-
-## Session Log: February 10, 2026 - Keyword Search Feature (Complete)
-
-### Feature Overview
-Users can now search the web for trending articles directly from the content wizard (Step 1). Searched articles go through Grok deep research + Claude summarization → inserted into `news` table → enter the normal wizard pipeline (Steps 2-6) unchanged.
-
-### Database Changes (SQL migration applied)
-```sql
-ALTER TABLE news ADD COLUMN IF NOT EXISTS source_type TEXT DEFAULT 'editorial';
-ALTER TABLE news ADD COLUMN IF NOT EXISTS publisher_id UUID;
-ALTER TABLE news ADD COLUMN IF NOT EXISTS search_keyword TEXT;
-ALTER TABLE news ADD COLUMN IF NOT EXISTS original_url TEXT;
-```
-- Existing rows auto-get `source_type = 'editorial'` — no behavior change
-- n8n pipeline unaffected (INSERT not REPLACE, new columns are nullable)
-
-### New Files Created
-| File | Purpose |
-|------|---------|
-| `/src/app/api/search/keyword/route.ts` | Grok live search (`x-ai/grok-4.1-fast:online`) with URL verification |
-| `/src/app/api/search/process/route.ts` | Scrape + deep research + summarize + insert into `news` |
-| `/src/lib/ai/search-prompts.ts` | SEARCH_SYSTEM_PROMPT, DEEP_RESEARCH_SYSTEM, buildDeepResearchUser, SUMMARY_AGENT_SYSTEM |
-| `/src/components/wizard/KeywordSearchPanel.tsx` | Main search panel (input → results → processing → done) |
-| `/src/components/wizard/SearchResultCard.tsx` | Individual search result card with checkbox |
-| `/src/components/wizard/ProcessingOverlay.tsx` | Per-article processing progress overlay |
-
-### Files Modified
-| File | Changes |
-|------|---------|
-| `/src/lib/ai/openrouter.ts` | Added optional `model` param to `callOpenRouter()` (backward-compatible). Improved `parseAIResponse()` with fallback regex JSON extraction. |
-| `/src/lib/ai/index.ts` | Added barrel exports for search prompts |
-| `/src/types/database.ts` | Extended `NewsArticle` with 4 optional fields: `source_type`, `publisher_id`, `search_keyword`, `original_url` |
-| `/src/components/wizard/Step1SelectArticle.tsx` | Replaced empty state with two-tile layout ("Browse A47 Articles" + "Search the Web") + inline KeywordSearchPanel |
-| `/src/components/wizard/ContentWizard.tsx` | Passes `userId` prop to Step1 |
-| `/src/app/dashboard/articles/page.tsx` | Added `.or()` privacy filter: editorial articles visible to all, user-searched articles visible only to owner |
-| `/src/app/dashboard/page.tsx` | Added `.eq('source_type', 'editorial')` filter — home page only shows editorial news |
-
-### Known Issues (Fixed Feb 11, 2026)
-- **brand_kits 406 error**: Fixed — added `.eq('publisher_id', user.id)` + PGRST116 handling
-- **library privacy gap**: Fixed — added `.or()` privacy filter to `library/page.tsx`
-
-### Dashboard "Search the Web" Shortcut (added same session)
-One-click shortcut from dashboard to keyword search. "Search the Web" button in TrendingSources header links to `/dashboard/create?search=true`. The `?search=true` URL param threads through `create/page.tsx` → `ContentWizard` → `Step1SelectArticle` as `autoOpenSearch` prop, which initializes `showSearchPanel = true` so the search panel opens immediately.
-
-| File | Change |
-|------|--------|
-| `src/components/dashboard/TrendingSources.tsx` | Added "Search the Web" link button in header |
-| `src/app/dashboard/create/page.tsx` | Reads `?search=true` param, passes as `autoOpenSearch` |
-| `src/components/wizard/ContentWizard.tsx` | Accepts + forwards `autoOpenSearch` prop |
-| `src/components/wizard/Step1SelectArticle.tsx` | Accepts `autoOpenSearch`, initializes search panel state from it |
-
-### End-to-End Test Results
-Full flow confirmed working: keyword search → Grok returns results → URL verification filters fakes → user selects article → scrape + deep research + summarize → inserted into `news` → wizard Steps 2-6 complete → n8n webhook triggers successfully
-
----
-
-## Session Log: February 10, 2026 - Plugin Page Update & Body Size Fix
-
-### Changes Made
-
-**Plugin page updated** (`/src/app/dashboard/templates/plugin/page.tsx`):
-- Removed ZIP file download button and 5-step manual install flow
-- Replaced with "Install from Figma" button linking to Figma Community: `https://www.figma.com/community/plugin/1601619411524108730`
-- Simplified to 3 steps: Install from Community → Run plugin in Figma → Upload exported JSON
-
-**Body size limit** (`next.config.js`):
-- Added `experimental.serverActions.bodySizeLimit: '50mb'` to fix 413 errors when uploading large Figma template JSONs (4MB+)
-
----
-
-## Session Log: February 10, 2026 - Carousel Copy Quality Fixes
-
-### Problems Identified
-1. **Text overflow**: Short headlines (e.g., "SCALING CHALLENGES") overflowed template layout despite being within word count — word count alone doesn't prevent overflow when characters are wide/uppercase
-2. **Credit field misuse**: AI was generating topic labels ("THE TRADE-OFF", "REGIONAL IMPACT") instead of photo attribution for the `credit` field
-3. **Under-filled templates**: `news_carousel_4` subtitle rendered with 35 words instead of required 60-64, leaving ugly empty space
-
-### Changes Made
-
-**`/src/lib/templates/formatTemplatesForPrompt.ts`**:
-- Human-readable format now includes `max_characters` (e.g., `headline (1-2 words, max 14 chars)`)
-- JSON format now includes `max_characters` field when present
-
-**`/src/lib/ai/carousel-prompts.ts`**:
-- **GENERATE_CAROUSEL_STRUCTURE_DYNAMIC**: Added gate — only select `news_carousel_4` if article has substantial formal quote (60-64 words worth)
-- **GENERATE_CAROUSEL_COPY**: Added character limit enforcement rules (char limits take priority over word counts)
-- **GENERATE_CAROUSEL_COPY**: Added minimum word count enforcement — under-filling templates looks broken
-- **GENERATE_CAROUSEL_COPY**: Added credit field instruction — always use "A47 News"
-
----
-
-## Project Summary
-
-A47 Media Workbench is an AI-powered content automation platform that transforms verified news articles into publish-ready multi-format content (video, audio, text, graphic) while maintaining authentic brand voice through the "House Lens" system.
+AI-powered content automation platform that transforms verified news articles into publish-ready multi-format content (video, audio, text, graphic) while maintaining authentic brand voice through the "House Lens" system.
 
 **Stack**: Next.js 14 + React 18 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
 
-**See [HISTORY.md](HISTORY.md) for full session logs and version history.**
+**Last Updated**: February 12, 2026
+
+*See [HISTORY.md](HISTORY.md) for full session logs and resolved issues.*
+
+---
+
+## Quick Start
+
+```bash
+npm run dev                 # Start dev server (http://localhost:3000)
+npm run build              # Production build
+npx supabase start         # Local Supabase (optional)
+```
+
+**Key URLs**:
+- Dashboard: `/dashboard`
+- Create content: `/dashboard/create`
+- Templates: `/dashboard/templates`
+- Library (Articles + History): `/dashboard/library`
+
+**Key Commands**:
+- Content wizard: 6-step flow (article → lens → angle → storyboard → content → generate)
+- Figma plugin: Upload JSON from [Figma Community Plugin](https://www.figma.com/community/plugin/1601619411524108730)
+- Web search: Grok live search → deep research → summarization
+
+---
+
+## ⚠️ Critical Gotchas
+
+### Database Queries
+- **brand_kits**: MUST include `.eq('publisher_id', user.id)` filter. Handle PGRST116 (no rows) — calling `.single()` without filter causes 406 error.
+- **Privacy filters**: Use `.or('source_type.eq.editorial,publisher_id.eq.${user.id}')` for all article queries in dashboard pages.
+- **RLS bypass**: Import `createServiceClient()` from `/src/lib/supabase/server.ts` for service role operations (e.g., keyword search INSERT into `news`).
+
+### TypeScript Constraints
+- Use `Array.from(new Set())` instead of `[...new Set()]` to avoid iteration errors.
+
+### AI Integration
+- **Grok online search**: Model MUST be `x-ai/grok-4.1-fast:online` (`:online` suffix enables live web + X/Twitter search).
+- **JSON extraction**: `parseAIResponse()` has fallback regex to extract first `{...}` or `[...]` from responses with surrounding text.
+- **Template limits**: `text_limits.max_characters` enforced alongside word counts — character limits take priority.
+
+### n8n Webhooks
+- **Fire-and-forget**: Step 7 triggers webhook, DB trigger auto-populates `generated_image_urls`, frontend polls progressively.
+- **Smart retrigger**: "Check Again" button retriggers webhook only when zero images exist (partial = still working, don't retrigger).
+
+### Figma Integration
+- **Body size limit**: `next.config.js` has `experimental.serverActions.bodySizeLimit: '50mb'` for large template JSONs.
+- **Ownership**: All Figma API routes check `user_templates.user_id = auth.uid()` for RLS.
+
+---
+
+## Database Conventions
+
+### Schema Rules
+- **RLS on all tables**: `templates` (read-only), `user_templates` (owner CRUD), `artifacts` (UPDATE/DELETE by owner).
+- **Artifact versioning**: Partial unique index enforces one active version per `(run_id, artifact_type)`. Use `is_active`, `is_definitive`, `version_number` flags.
+- **Carousel storage**: Uses `carousel_structure` + `carousel_copy` JSONB columns (`content` column is null).
+- **Lens storage**: JSON-first via `json_payload` column (6 sections: Brand Voice, Core Values, Content Strategy, Formatting Rules, Content Signals, Tone).
+
+### Key Columns
+- **news.source_type**: `'editorial'` (A47 feed/n8n) vs `'user_search'` (keyword search).
+- **templates.selection_criteria**: JSONB with `slide_types`, `tone`, `content_signals`, `categories`, `priority`.
+- **templates.text_limits**: JSONB with `max_characters` per field.
+
+### Triggers
+- **on_graphic_image_upload**: Auto-populates `content_outputs.generated_image_urls` when images uploaded to `A47/Graphic/` bucket.
+
+### Safe ID Generation
+- **Keyword search**: Use epoch seconds + random offset (~1.7B range) to avoid collision with n8n's sequential integers.
+
+---
+
+## AI System Reference
+
+### Models
+- **Primary**: Claude Sonnet 4.5 via OpenRouter
+- **Search**: Grok 4.1 Fast (`:online` for live web)
+- **Deep research**: Grok 4.1 Fast (multi-turn)
+- **Summarization**: Claude Sonnet 4.5
+
+### Prompt Structure
+All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
+
+**Prompt Files**:
+- `wizard-prompts.ts` — GENERATE_ANGLES, GENERATE_STORYBOARD, GENERATE_CONTENT
+- `carousel-prompts.ts` — GENERATE_CAROUSEL_STRUCTURE_DYNAMIC (function), GENERATE_CAROUSEL_COPY
+- `infographic-prompts.ts` — GENERATE_INFOGRAPHIC_PROMPT
+- `lens-prompts.ts` — SAMPLE_EXTRACTION_PROMPT, QA_GENERATION_PROMPT, TEST_TRANSFORM_PROMPT
+- `search-prompts.ts` — SEARCH_SYSTEM_PROMPT, DEEP_RESEARCH_SYSTEM, buildDeepResearchUser, SUMMARY_AGENT_SYSTEM
+
+### Template Selection Logic
+- Query templates at runtime from DB (only `status = 'WORKING'` AND `selection_criteria IS NOT NULL`).
+- `selection_criteria.priority`: 1 = highest preference when multiple templates match.
+- **news_carousel_4 gate**: Only selected when article has substantial formal quote (60-64 words worth).
+
+### Content Quality Rules
+- **Character limits**: Enforced alongside word counts; char limits take priority over word counts.
+- **Minimum word counts**: Enforced to prevent under-filled templates with ugly empty space.
+- **Credit fields**: Always "A47 News" (hardcoded in prompt instruction).
+
+---
+
+## Key File Paths
+
+### Core Wizard (6-step flow)
+- `/src/components/wizard/ContentWizard.tsx` — Main orchestrator
+- `/src/components/wizard/Step1SelectArticle.tsx` — Two-tile layout: Browse A47 Articles + Search the Web
+- `/src/components/wizard/Step6ReviewStoryboard.tsx` — Storyboard with inline editing
+- `/src/components/wizard/Step7GenerateContent.tsx` — Content generation + refinement + image polling
+
+### AI System
+- `/src/lib/ai/index.ts` — Barrel re-exports all prompts + utilities
+- `/src/lib/ai/openrouter.ts` — callOpenRouter, callOpenRouterImageGen, parseAIResponse
+
+### Template System
+- `/src/lib/templates/getTemplatesForCarousel.ts` — Runtime DB query with selection_criteria
+- `/src/lib/templates/formatTemplatesForPrompt.ts` — Format templates for AI (human-readable + JSON)
+
+### Keyword Search
+- `/src/app/api/search/keyword/route.ts` — Grok live search + URL verification
+- `/src/app/api/search/process/route.ts` — Scrape + deep research + summarize + INSERT into news
+- `/src/components/wizard/KeywordSearchPanel.tsx` — Search UI (input → results → processing)
+- `/src/components/wizard/SearchResultCard.tsx` — Expandable cards with executive summary
+
+### Figma Integration
+- `/src/lib/figma/` — types, api, template-storage, content-mapper
+- `/src/components/figma/` — UI components for template editing/rendering
+- `/src/app/api/figma/` — Proxy routes with ownership checks (to `http://72.62.254.27:8200`)
+
+### Key API Routes
+- `/src/app/api/runs/[id]/content/refine/route.ts` — Content refinement (6 presets)
+- `/src/app/api/webhook/n8n-images/route.ts` — n8n image generation proxy
+
+---
+
+## Code Patterns
+
+### Error Handling
+- API error responses surface actual error messages (not generic text) — check browser console/network tab.
+- Wizard steps show previous valid data alongside error banners (don't gate display on `!error`).
+
+### Server-Side Patterns
+- Proxy for n8n webhooks (CORS bypass).
+- Use `createServiceClient()` for RLS bypass (service role key).
+
+### Frontend Patterns
+- Progressive image loading: poll until ALL expected images arrive (not just first one).
+- "X of Y" progress display for image generation.
+- Three-way polling logic: all present → ready; partial → poll (skip webhook); zero → trigger webhook + poll.
+
+### CSS Utilities
+- `.card-lift` — Hover elevation
+- `.status-dot-pulse` — Animated status indicator
+- `.glass-card` — Glassmorphism effect
+
+---
+
+## Environment Variables
+
+All server-side only:
+- `OPENROUTER_API_KEY` — OpenRouter API access
+- `FIGMA_API_URL=http://72.62.254.27:8200` — Figma backend proxy
+- `N8N_GRAPHIC_WEBHOOK_URL` — n8n graphic generation webhook
+- `createServiceClient()` — Uses service role key to bypass RLS
 
 ---
 
@@ -147,10 +176,10 @@ A47 Media Workbench is an AI-powered content automation platform that transforms
 
 ### 1. Automation Execution Logic (High)
 Implement background job scheduler for automated content generation:
-- Story selection algorithm based on user criteria (categories, keywords, velocity, recency)
+- Story selection algorithm based on user criteria
 - AI-driven angle selection using House Lens
-- Auto-generate content to History with notifications on completion/failure
-- Options: Supabase Edge Functions, cron, or n8n workflows
+- Auto-generate content to History with notifications
+- Consider: Supabase Edge Functions, cron, or n8n workflows
 
 ### 2. Brand Kit Integration (High)
 Connect brand assets to content generation:
@@ -169,125 +198,59 @@ Verify complete workflow and edge cases:
 - Test all regeneration flows and version navigation
 - Verify n8n image generation (download individual/all, different formats)
 
-### Completed
-- Bug Fix Sprint: brand_kits 406, library privacy, RLS on templates/user_templates (Feb 11, 2026)
-- Figma Template Integration (Feb 6, 2026)
-- Keyword Web Search (Feb 10, 2026)
-- Carousel Copy Quality Fixes (Feb 10, 2026)
-- Dynamic Template Selection (Feb 6, 2025)
-- Progressive Image Loading + DB Trigger (Feb 9, 2025)
-- Wizard Step Reduction 7→6 (Feb 9, 2025)
+**Recently Completed**:
+- Search card UX: expandable cards with executive summary (Feb 11, 2026)
+- Smart retrigger: "Check Again" button now retriggers n8n webhook when zero images (Feb 11, 2026)
+- Keyword web search (Feb 10, 2026)
+- Carousel copy quality fixes (Feb 10, 2026)
+- Figma template integration (Feb 6, 2026)
 
 ---
 
 ## Active Issues
 
 ### Medium Priority
-- **n8n download testing**: Individual/batch download and ZIP format handling need verification
-- **Mobile scroll performance**: Large content may lag; consider virtual scrolling
-- **API timeout handling**: Long AI generation needs progress indicators
+- **n8n download testing**: Individual/batch download and ZIP format handling need verification.
+- **Mobile scroll performance**: Large content may lag; consider virtual scrolling.
+- **API timeout handling**: Long AI generation needs progress indicators.
 
 ### Low Priority
-- **Multiple GoTrueClient warning**: Cosmetic console warning; implement singleton pattern
+- **Multiple GoTrueClient warning**: Cosmetic console warning; implement singleton pattern.
 
 ---
 
-## Key File Paths
+## Development Workflow
 
-### Figma Integration
-- `/src/lib/figma/` - types, api, template-storage, content-mapper
-- `/src/components/figma/` - UI components for template editing/rendering
-- `/src/app/api/figma/` - API proxy routes with ownership checks
-- `/src/app/dashboard/templates/` - Dashboard pages
+### Content Generation Flow
+1. **Step 1**: Select article (browse A47 feed OR keyword search web)
+2. **Step 2**: Select House Lens (brand voice filter)
+3. **Step 3**: Select angle (AI-generated perspectives)
+4. **Step 4**: Review storyboard (format-specific, inline editing)
+5. **Step 5**: Generate content (triggers n8n webhook for graphics)
+6. **Step 6**: Refine content (6 presets: Shorter, Longer, Casual, Formal, Add Data, More Story)
 
-### AI System
-- `/src/lib/ai/index.ts` - Barrel re-exports all prompts + openrouter utilities
-- `/src/lib/ai/wizard-prompts.ts` - GENERATE_ANGLES, GENERATE_STORYBOARD, GENERATE_CONTENT
-- `/src/lib/ai/carousel-prompts.ts` - GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY
-- `/src/lib/ai/infographic-prompts.ts` - GENERATE_INFOGRAPHIC_PROMPT
-- `/src/lib/ai/lens-prompts.ts` - SAMPLE_EXTRACTION_PROMPT, QA_GENERATION_PROMPT, TEST_TRANSFORM_PROMPT
-- `/src/lib/ai/search-prompts.ts` - SEARCH_SYSTEM_PROMPT, DEEP_RESEARCH_SYSTEM, buildDeepResearchUser, SUMMARY_AGENT_SYSTEM
-- `/src/lib/ai/openrouter.ts` - callOpenRouter, callOpenRouterImageGen, parseAIResponse (with fallback JSON extraction)
+### Keyword Search Flow
+1. User enters keyword → Grok live search (`:online` model)
+2. Parallel URL verification (HEAD requests filter fakes)
+3. User selects articles → scrape for hero images
+4. Grok deep research (multi-turn) → Claude summarization
+5. INSERT into `news` with `source_type = 'user_search'`
+6. Enter normal wizard flow (Steps 2-6)
 
-### Template System
-- `/src/lib/templates/getTemplatesForCarousel.ts` - Queries templates from DB with selection_criteria
-- `/src/lib/templates/formatTemplatesForPrompt.ts` - Formats templates for AI consumption
-- `/src/lib/templates/index.ts` - Module exports
-
-### Keyword Search
-- `/src/app/api/search/keyword/route.ts` - Grok live search with URL verification
-- `/src/app/api/search/process/route.ts` - Scrape + deep research + summarize + insert into news
-- `/src/lib/ai/search-prompts.ts` - Search/research/summary prompts
-- `/src/components/wizard/KeywordSearchPanel.tsx` - Search panel (input → results → processing)
-- `/src/components/wizard/SearchResultCard.tsx` - Search result card with checkbox
-- `/src/components/wizard/ProcessingOverlay.tsx` - Per-article processing progress
-
-### Core Wizard (6-step flow)
-- `/src/components/wizard/ContentWizard.tsx` - Main wizard orchestrator
-- `/src/components/wizard/Step1SelectArticle.tsx` - Two-tile layout: Browse A47 Articles + Search the Web
-- `/src/components/wizard/Step6ReviewStoryboard.tsx` - Storyboard with inline editing
-- `/src/components/wizard/Step7GenerateContent.tsx` - Content generation + refinement
-
-### Key API Routes
-- `/src/app/api/runs/[id]/content/refine/route.ts` - Content refinement
-- `/src/app/api/webhook/n8n-images/route.ts` - n8n image generation proxy
-- `/src/app/api/automations/` - Automation CRUD (UI only, no execution)
-
-### Dashboard
-- `/src/app/dashboard/page.tsx` - Two-column layout (Trending Sources + Pipeline)
-- `/src/app/dashboard/library/page.tsx` - Combined Articles + History
-- `/src/components/dashboard/DashboardNav.tsx` - 6-item sidebar navigation (includes Templates)
+### Figma Template Flow
+1. Install [Figma Community Plugin](https://www.figma.com/community/plugin/1601619411524108730)
+2. Run plugin in Figma → export JSON
+3. Upload to `/dashboard/templates/plugin`
+4. Edit layer mappings (text fields, images)
+5. Render test image
+6. Templates stored in `figma_templates` bucket with RLS
 
 ---
 
-## Quick Dev Notes
+## Business Rules
 
-**Patterns**:
-- API error responses surface actual error messages (not generic text) — check browser console/network tab for real errors
-- Wizard steps show previous valid data alongside error banners (don't gate display on `!error` when previous data exists)
-- JSON-first storage for lens data in `json_payload` column
-- Artifact versioning: `is_active`, `is_definitive`, `version_number` flags
-- Server-side proxy for n8n webhooks (CORS bypass)
-- CSS utilities: `.card-lift`, `.status-dot-pulse`, `.glass-card`
-- **TypeScript constraint**: Use `Array.from(new Set())` instead of `[...new Set()]`
-
-**Database**:
-- RLS on all tables — `templates` (read-only), `user_templates` (owner CRUD), UPDATE/DELETE on `artifacts`
-- `brand_kits` queries must include `.eq('publisher_id', user.id)` + handle PGRST116 (no rows) — `.single()` without filter causes 406
-- History shows runs where `status = 'completed'` AND `content_outputs IS NOT NULL`
-- Partial unique index enforces one active version per (run_id, artifact_type)
-- Carousel formats use `carousel_structure` + `carousel_copy` columns (content column is null)
-- `user_templates` table for Figma template ownership with RLS
-- **DB trigger** `on_graphic_image_upload` on `storage.objects` auto-populates `content_outputs.generated_image_urls` when images are uploaded to `A47/Graphic/` — no n8n callback needed
-
-**Environment Variables**:
-- `OPENROUTER_API_KEY` (server-side only)
-- `FIGMA_API_URL=http://72.62.254.27:8200` (server-side only)
-- `N8N_GRAPHIC_WEBHOOK_URL` (server-side only)
-- `createServiceClient()` imported from `/src/lib/supabase/server.ts` — uses service role key to bypass RLS
-- Templates table has `status` (WORKING/PARTIAL/SKIPPED) and `selection_criteria` (JSONB) columns
-
-**Template Selection**:
-- Templates are queried at runtime from DB (only `status = 'WORKING'` AND `selection_criteria IS NOT NULL`)
-- `selection_criteria` contains: slide_types, tone, content_signals, categories, priority
-- AI prompt is a function in `carousel-prompts.ts`: `GENERATE_CAROUSEL_STRUCTURE_DYNAMIC(templateData)`
-- All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
-- Priority 1 = highest preference when multiple templates match
-- `text_limits` JSONB includes `max_characters` per field — enforced in AI prompt alongside word counts
-- Credit fields always "A47 News" — hardcoded in prompt instruction
-- `news_carousel_4` gated: only selected when article has formal quote long enough for 60-64 words
-
-**Keyword Search**:
-- Grok model: `x-ai/grok-4.1-fast:online` (`:online` suffix enables live web + X/Twitter search)
-- Beautiful Soup scrape (`http://72.60.237.157:5002/scrape-images`) for hero images only — Grok fetches text itself
-- `news` table: `source_type` column distinguishes `'editorial'` (A47 feed/n8n) vs `'user_search'` (keyword search)
-- Articles page privacy: `.or('source_type.eq.editorial,publisher_id.eq.${user.id}')` filter
-- **Privacy filter applied on**: `articles/page.tsx`, `library/page.tsx`, `dashboard/page.tsx` (editorial only)
-- Safe ID for news inserts: epoch seconds + random offset (~1.7B range, far above n8n's sequential integers)
-- `createServiceClient()` required for INSERT into `news` (RLS blocks anon inserts)
-- `parseAIResponse()` has fallback regex: extracts first `{...}` or `[...]` from responses with surrounding text
-- n8n ID generation: reads `max(id)+1` from Google Sheets, explicitly sets `id` field (NOT auto-increment)
-
----
-
-*See HISTORY.md for full session logs, ARCHITECTURE.md for full technical reference*
+- **Human-in-the-loop always**: AI assists, humans approve
+- **Quality over speed**: No compromise on output quality
+- **Voice is sacred**: House Lens is the brand voice filter
+- **Format-native thinking**: Each format has unique structure and patterns
+- **Transparent AI**: Show AI reasoning and allow editing at every step

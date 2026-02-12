@@ -449,7 +449,7 @@ export interface TemplateInputField {
   node_id: string | null
 }
 
-export interface Template {
+export interface CarouselTemplate {
   id: string
   name: string
   category: string

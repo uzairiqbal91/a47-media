@@ -1,4 +1,4 @@
-// File: /Users/leongshiwei/SWs_Stuff/04_Career/a47_Project/a47-newsroom-platform-shiwei/src/app/page.tsx
+// File: /Users/leongshiwei/SWs_Stuff/04_Career/A47/a47-newsroom-platform-shiwei/src/app/page.tsx
 import * as entry from '../../../src/app/page.js'
 import type { ResolvingMetadata, ResolvingViewport } from 'next/dist/lib/metadata/types/metadata-interface.js'
 
