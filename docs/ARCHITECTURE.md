@@ -1,0 +1,1084 @@
+# A47 Media Workbench - Technical Architecture
+
+**Last Updated: February 12, 2026**
+
+## Overview
+
+A47 Media Workbench is an AI-powered content automation platform that transforms verified news articles into publish-ready multi-format content (video, audio, text, graphic) while maintaining authentic brand voice through the "House Lens" system.
+
+**Core Philosophy**: Human-in-the-loop AI assistance where AI augments creativity, humans maintain control, and brand voice is sacred.
+
+---
+
+## System Architecture
+
+```mermaid
+graph TB
+    subgraph "Frontend Layer"
+        UI[Next.js 14 App Router]
+        Wizard[Content Wizard<br/>6-Step Flow]
+        Dashboard[Dashboard UI]
+        Templates[Template Manager]
+    end
+
+    subgraph "API Layer"
+        RunsAPI[Runs API<br/>Content Generation]
+        LensAPI[Lens API<br/>Brand Voice]
+        SearchAPI[Search API<br/>Web Search]
+        FigmaAPI[Figma API Proxy]
+        WebhookAPI[Webhook Handler]
+    end
+
+    subgraph "AI Services"
+        OpenRouter[OpenRouter<br/>Claude Sonnet 4.5]
+        Grok[Grok 4.1 Fast<br/>:online mode]
+        Gemini[Gemini API<br/>Infographics]
+    end
+
+    subgraph "External Services"
+        Supabase[(Supabase PostgreSQL<br/>Auth + Storage)]
+        n8n[n8n Automation<br/>Image Generation]
+        FigmaBackend[Figma Backend<br/>Template Engine]
+    end
+
+    subgraph "Storage"
+        DB[(PostgreSQL DB)]
+        Buckets[Storage Buckets<br/>avatars, figma_templates, A47]
+    end
+
+    UI --> Wizard
+    UI --> Dashboard
+    UI --> Templates
+
+    Wizard --> RunsAPI
+    Wizard --> SearchAPI
+    Dashboard --> LensAPI
+    Templates --> FigmaAPI
+
+    RunsAPI --> OpenRouter
+    LensAPI --> OpenRouter
+    SearchAPI --> Grok
+    FigmaAPI --> FigmaBackend
+
+    RunsAPI --> WebhookAPI
+    WebhookAPI --> n8n
+    n8n --> Buckets
+
+    RunsAPI --> DB
+    LensAPI --> DB
+    SearchAPI --> DB
+    FigmaAPI --> DB
+
+    Supabase --> DB
+    Supabase --> Buckets
+
+    FigmaBackend --> Buckets
+```
+
+---
+
+## Content Generation Flow (6-Step Wizard)
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant UI as Content Wizard
+    participant API as Runs API
+    participant AI as OpenRouter<br/>(Claude)
+    participant DB as Supabase DB
+    participant n8n as n8n Webhook
+    participant Storage as Supabase Storage
+
+    Note over User,Storage: Step 1: Select Article
+    User->>UI: Select from A47 feed OR Search Web
+    alt Web Search
+        UI->>API: Keyword search (Grok :online)
+        API->>AI: Live web search
+        AI-->>API: Search results
+        API->>API: URL verification
+        API->>API: Deep research + summarize
+        API->>DB: INSERT into news (source_type='user_search')
+    end
+
+    Note over User,Storage: Step 2-3: Select Lens & Format
+    User->>UI: Choose House Lens & Format
+    UI->>DB: Fetch lens JSON + format specs
+
+    Note over User,Storage: Step 4: Generate Angles
+    User->>UI: Generate content angles
+    UI->>API: POST /api/runs/{id}/angles
+    API->>DB: CREATE run, INSERT artifact (type='angles')
+    API->>AI: GENERATE_ANGLES prompt
+    AI-->>API: 4-6 angles (JSON)
+    API->>DB: UPDATE artifact content
+    API-->>UI: Return angles
+    User->>UI: Select preferred angle
+
+    Note over User,Storage: Step 5: Review Storyboard
+    User->>UI: Generate storyboard
+    UI->>API: POST /api/runs/{id}/storyboard
+    API->>AI: GENERATE_STORYBOARD prompt
+    AI-->>API: Format-specific outline (JSON)
+    API->>DB: INSERT artifact (type='storyboard')
+    API-->>UI: Return storyboard
+    User->>UI: Edit inline (optional)
+    UI->>DB: UPDATE artifact
+
+    Note over User,Storage: Step 6: Generate Content
+    User->>UI: Generate final content
+    UI->>API: POST /api/runs/{id}/content
+
+    alt Text/Audio/Video
+        API->>AI: GENERATE_CONTENT prompt
+        AI-->>API: Final content (JSON)
+        API->>DB: INSERT content_outputs
+    else Graphic (Carousel)
+        API->>DB: Query templates (selection_criteria)
+        API->>AI: GENERATE_CAROUSEL_STRUCTURE
+        AI-->>API: Matched template + structure
+        API->>AI: GENERATE_CAROUSEL_COPY
+        AI-->>API: Carousel copy (JSON)
+        API->>DB: INSERT content_outputs (carousel_structure + carousel_copy)
+        API->>n8n: Fire-and-forget webhook (run_id, carousel data)
+        n8n->>n8n: Generate images
+        n8n->>Storage: Upload to A47/Graphic/{run_id}-*
+        Storage->>DB: Trigger: on_graphic_image_upload
+        DB->>DB: UPDATE content_outputs.generated_image_urls
+        UI->>API: Poll /api/runs/{id}/content/images
+        API->>DB: SELECT generated_image_urls
+        API-->>UI: Progressive image URLs
+    end
+
+    Note over User,Storage: Content Refinement (Optional)
+    User->>UI: Refine (Shorter/Longer/Casual/etc)
+    UI->>API: POST /api/runs/{id}/content/refine
+    API->>AI: Refinement prompt
+    AI-->>API: Refined content
+    API->>DB: INSERT new version (version_number++)
+    API-->>UI: Updated content
+```
+
+---
+
+## Database Schema
+
+```mermaid
+erDiagram
+    publishers ||--o{ lenses : "owns"
+    publishers ||--o{ brand_kits : "owns"
+    publishers ||--o{ automations : "owns"
+    publishers ||--o{ notifications : "receives"
+    publishers ||--o{ runs : "creates"
+    publishers ||--o{ user_templates : "owns"
+    publishers ||--o{ news : "searches (user_search)"
+
+    lenses ||--o{ lens_versions : "versioned"
+    lenses ||--o{ runs : "applies_to"
+
+    news ||--o{ runs : "source_for"
+
+    format_specs ||--o{ runs : "defines_format"
+    format_specs ||--o{ automations : "used_in"
+
+    runs ||--o{ artifacts : "generates"
+    runs ||--o{ content_outputs : "produces"
+
+    templates ||--o{ content_outputs : "structures (carousel)"
+
+    publishers {
+        uuid id PK
+        uuid user_id FK
+        text name
+        text bio
+        timestamptz created_at
+    }
+
+    lenses {
+        uuid id PK
+        uuid publisher_id FK
+        text name
+        timestamptz created_at
+    }
+
+    lens_versions {
+        uuid id PK
+        uuid lens_id FK
+        int version_number
+        jsonb json_payload "6 sections"
+        boolean is_current
+        boolean is_definitive
+        timestamptz created_at
+    }
+
+    news {
+        uuid id PK
+        int news_id UK "editorial=sequential, user_search=epoch+random"
+        text title
+        text summary
+        text content
+        text category
+        text region
+        text source_url
+        int virality_score
+        text image_scrape_url
+        text source_type "editorial | user_search"
+        uuid publisher_id FK "NULL for editorial"
+        text search_keyword "for user_search"
+        text original_url "for user_search"
+        timestamptz created_at
+    }
+
+    format_specs {
+        uuid id PK
+        text name
+        text category "video | audio | text | graphic"
+        jsonb specs
+        timestamptz created_at
+    }
+
+    runs {
+        uuid id PK
+        uuid publisher_id FK
+        int news_id FK
+        uuid lens_id FK
+        uuid format_spec_id FK
+        text status "draft | in_progress | completed | failed"
+        timestamptz created_at
+    }
+
+    artifacts {
+        uuid id PK
+        uuid run_id FK
+        text artifact_type "angles | storyboard"
+        jsonb content
+        int version_number
+        boolean is_active
+        timestamptz superseded_at
+        timestamptz created_at
+    }
+
+    content_outputs {
+        uuid id PK
+        uuid run_id FK
+        jsonb content "text/audio/video"
+        jsonb carousel_structure "graphic carousel"
+        jsonb carousel_copy "graphic carousel"
+        text[] generated_image_urls "from n8n"
+        text infographic_image
+        int version_number
+        boolean is_current
+        timestamptz created_at
+    }
+
+    templates {
+        uuid id PK
+        text name
+        text category
+        boolean requires_image
+        text status "WORKING | PARTIAL | SKIPPED"
+        text usage_notes
+        jsonb text_limits "max_characters per field"
+        jsonb input_fields
+        jsonb selection_criteria "matching logic"
+        text figma_node_id
+        jsonb layout_config
+        jsonb layer_config
+    }
+
+    brand_kits {
+        uuid id PK
+        uuid publisher_id FK
+        jsonb colors
+        jsonb templates
+        text guidelines
+        text avatar_url
+        timestamptz created_at
+    }
+
+    automations {
+        uuid id PK
+        uuid publisher_id FK
+        text name
+        text status "active | paused"
+        text schedule_type "daily | weekly | custom"
+        time schedule_time
+        jsonb selection_criteria
+        uuid format_spec_id FK
+        timestamptz created_at
+    }
+
+    notifications {
+        uuid id PK
+        uuid publisher_id FK
+        text type
+        text title
+        text message
+        jsonb preview_data
+        boolean is_read
+        uuid related_run_id FK
+        uuid related_automation_id FK
+        timestamptz created_at
+    }
+
+    user_templates {
+        uuid id PK
+        uuid publisher_id FK
+        text figma_template_id
+        text name
+        text preview_url
+        text storage_bucket "figma_templates"
+        timestamptz created_at
+    }
+```
+
+---
+
+## House Lens System
+
+The House Lens is the core brand voice filter that transforms generic news into brand-specific content.
+
+### Architecture
+
+```mermaid
+graph LR
+    subgraph "Lens Creation"
+        QA[Q&A Wizard<br/>15 questions]
+        Samples[Sample Content<br/>3-5 examples]
+        Manual[Manual Entry<br/>6 sections]
+    end
+
+    subgraph "Lens Storage"
+        LensTable[(lenses table)]
+        VersionTable[(lens_versions table)]
+    end
+
+    subgraph "JSON Payload Structure"
+        BrandVoice[1. Brand Voice &<br/>Personality]
+        Audience[2. Target Audience]
+        Topics[3. Topics Covered]
+        Tone[4. Tone & Style]
+        Perspective[5. Editorial<br/>Perspective]
+        Goals[6. Content Goals]
+    end
+
+    subgraph "Usage in Content Gen"
+        AnglesPrompt[Angles Generation]
+        StoryboardPrompt[Storyboard Gen]
+        ContentPrompt[Content Gen]
+    end
+
+    QA --> LensTable
+    Samples --> LensTable
+    Manual --> LensTable
+
+    LensTable --> VersionTable
+
+    VersionTable --> BrandVoice
+    VersionTable --> Audience
+    VersionTable --> Topics
+    VersionTable --> Tone
+    VersionTable --> Perspective
+    VersionTable --> Goals
+
+    BrandVoice --> AnglesPrompt
+    Audience --> AnglesPrompt
+    Topics --> AnglesPrompt
+    Tone --> StoryboardPrompt
+    Perspective --> StoryboardPrompt
+    Goals --> ContentPrompt
+```
+
+### 6 Fixed Sections
+
+1. **Brand Voice & Personality** - Who they are, credentials, values, communication style
+2. **Target Audience** - Demographics, psychographics, pain points, needs
+3. **Topics Covered** - Themes, subjects, industries, areas of focus
+4. **Tone & Style** - Writing tone, formality, vocabulary, stylistic preferences
+5. **Editorial Perspective** - Unique angle, stance on issues, worldview
+6. **Content Goals** - What content should achieve, how readers should think/feel/act
+
+### Storage & Versioning
+
+- All lens data stored in `json_payload` column (JSON-first architecture)
+- Bidirectional markdown ↔ JSON conversion for AI compatibility
+- Version tracking with `is_definitive` flag
+- Iterative workflow: draft → test → refine → definitive
+
+---
+
+## AI Integration Patterns
+
+```mermaid
+graph TB
+    subgraph "Primary AI (OpenRouter)"
+        Claude[Claude Sonnet 4.5<br/>Default Model]
+        ClaudeUse[Angles, Storyboards,<br/>Content, Refinement,<br/>Lens Generation]
+    end
+
+    subgraph "Search AI (Grok)"
+        GrokOnline[Grok 4.1 Fast<br/>:online mode]
+        GrokUse[Live Web Search<br/>X/Twitter Search]
+        DeepResearch[Deep Research<br/>Multi-turn]
+        Summarize[Summarization]
+    end
+
+    subgraph "Infographic AI (Gemini)"
+        GeminiNano[Gemini Nano<br/>Banana Pro]
+        GeminiUse[Image Generation<br/>Text Overlays]
+    end
+
+    subgraph "Prompt Architecture"
+        System[System Prompt<br/>Role & Rules]
+        User[User Prompt<br/>Context + Task]
+        Response[JSON Response<br/>with parseAIResponse()]
+    end
+
+    Claude --> ClaudeUse
+    GrokOnline --> GrokUse
+    GrokOnline --> DeepResearch
+    Claude --> Summarize
+    GeminiNano --> GeminiUse
+
+    ClaudeUse --> System
+    GrokUse --> System
+    System --> User
+    User --> Response
+```
+
+### Model Selection
+
+| Use Case | Model | Key Features |
+|----------|-------|-------------|
+| Primary Content Gen | Claude Sonnet 4.5 | High-quality text, JSON output, context understanding |
+| Keyword Search | Grok 4.1 Fast `:online` | Live web search, X/Twitter integration, real-time data |
+| Deep Research | Grok 4.1 Fast | Multi-turn conversation, detailed analysis |
+| Summarization | Claude Sonnet 4.5 | Quality synthesis, editorial voice |
+| Infographics | Gemini Nano | Image generation, text overlays |
+
+### Prompt Organization
+
+```
+/src/lib/ai/
+├── index.ts                  # Barrel exports
+├── openrouter.ts            # callOpenRouter(), parseAIResponse()
+├── wizard-prompts.ts        # GENERATE_ANGLES, GENERATE_STORYBOARD, GENERATE_CONTENT
+├── carousel-prompts.ts      # GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY
+├── infographic-prompts.ts   # GENERATE_INFOGRAPHIC_PROMPT
+├── lens-prompts.ts          # SAMPLE_EXTRACTION_PROMPT, QA_GENERATION_PROMPT
+└── search-prompts.ts        # SEARCH_SYSTEM_PROMPT, DEEP_RESEARCH_SYSTEM
+```
+
+---
+
+## Keyword Search Flow
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant UI as Search Panel
+    participant API as Search API
+    participant Grok as Grok :online
+    participant Scraper as Web Scraper
+    participant Claude as Claude Sonnet 4.5
+    participant DB as Supabase DB
+
+    User->>UI: Enter keyword
+    UI->>API: POST /api/search/keyword
+
+    Note over API,Grok: Phase 1: Live Search
+    API->>Grok: Search with :online mode
+    Grok->>Grok: Web + X/Twitter search
+    Grok-->>API: 10-15 results with URLs
+
+    Note over API: Phase 2: URL Verification
+    API->>API: Parallel HEAD requests (5s timeout)
+    API->>API: Filter out fabricated URLs
+    API-->>UI: Verified search results
+
+    Note over User,DB: User Selects Articles
+    User->>UI: Check articles (1-5)
+    UI->>API: POST /api/search/process
+
+    loop For each selected article
+        Note over API,Scraper: Phase 3: Scrape
+        API->>Scraper: Beautiful Soup scrape
+        Scraper-->>API: Hero image URL
+
+        Note over API,Grok: Phase 4: Deep Research
+        API->>Grok: Multi-turn deep research
+        Grok-->>API: Detailed findings
+
+        Note over API,Claude: Phase 5: Summarize
+        API->>Claude: SUMMARY_AGENT_SYSTEM prompt
+        Claude-->>API: Executive summary + full article
+
+        Note over API,DB: Phase 6: Store
+        API->>DB: INSERT into news<br/>(source_type='user_search'<br/>publisher_id=user.id<br/>news_id=epoch+random)
+    end
+
+    API-->>UI: Processing complete
+    UI->>UI: Articles appear in wizard
+```
+
+### Key Features
+
+- **Live Search**: Grok `:online` mode for real-time web + X/Twitter results
+- **URL Verification**: Parallel HEAD requests filter out AI-fabricated URLs
+- **Hero Image Scraping**: Beautiful Soup for visual content
+- **Deep Research**: Multi-turn Grok conversation for comprehensive analysis
+- **Smart IDs**: Epoch seconds + random offset (avoids n8n collision)
+- **Privacy**: User-owned articles with RLS via `publisher_id`
+
+---
+
+## Figma Integration Architecture
+
+```mermaid
+graph TB
+    subgraph "Figma Design Tool"
+        Designer[Designer in Figma]
+        Plugin[A47 Community Plugin]
+        FigmaJSON[Template JSON Export]
+    end
+
+    subgraph "A47 Platform"
+        Upload[Template Upload UI]
+        TemplateEditor[Layer Mapping Editor]
+        RenderPreview[Render Preview]
+    end
+
+    subgraph "Figma Backend (72.62.254.27:8200)"
+        Convert[/api/a47/convert<br/>Parse template]
+        Render[/api/a47/render<br/>Generate image]
+        CRUD[/api/a47/templates/*<br/>Manage templates]
+    end
+
+    subgraph "Storage Layer"
+        A47Bucket[Supabase Storage<br/>figma_templates bucket]
+        UserFolder[User-specific folders<br/>{publisher_id}/{template_id}/]
+    end
+
+    subgraph "Database"
+        UserTemplates[(user_templates table)]
+        Templates[(templates table)]
+    end
+
+    Designer --> Plugin
+    Plugin --> FigmaJSON
+    FigmaJSON --> Upload
+
+    Upload --> Convert
+    Convert --> A47Bucket
+    Convert --> UserTemplates
+
+    Upload --> TemplateEditor
+    TemplateEditor --> CRUD
+    CRUD --> A47Bucket
+    CRUD --> UserTemplates
+
+    TemplateEditor --> RenderPreview
+    RenderPreview --> Render
+    Render --> A47Bucket
+
+    UserTemplates --> UserFolder
+    Templates --> UserFolder
+```
+
+### Template Flow
+
+1. **Design Phase**: Designer creates template in Figma
+2. **Export Phase**: Run A47 Community Plugin → export JSON
+3. **Upload Phase**: Upload JSON to A47 platform
+4. **Convert Phase**: Backend parses Figma structure → stores assets in Supabase
+5. **Mapping Phase**: User maps text layers to content fields
+6. **Test Phase**: Generate preview render with sample data
+7. **Production Phase**: Template available for content generation
+
+### Storage Structure
+
+```
+figma_templates/
+└── {publisher_id}/
+    └── {template_id}/
+        ├── template.json         # Figma structure
+        ├── images/
+        │   ├── layer1.png
+        │   └── layer2.png
+        └── previews/
+            └── preview.png
+```
+
+---
+
+## n8n Image Generation Flow
+
+```mermaid
+sequenceDiagram
+    participant UI as Step 7 UI
+    participant API as Webhook Proxy
+    participant n8n as n8n Automation
+    participant AI as Image Gen AI
+    participant Storage as Supabase Storage
+    participant DB as PostgreSQL
+    participant Trigger as DB Trigger
+
+    Note over UI,Trigger: Fire-and-Forget Pattern
+
+    UI->>API: POST /api/webhook/n8n-images<br/>{run_id, carousel_data}
+    API->>n8n: Fire webhook (no wait)
+    API-->>UI: 200 OK immediately
+
+    Note over UI: UI starts polling
+
+    par n8n Processing
+        n8n->>n8n: Parse carousel_data
+        loop For each carousel slide
+            n8n->>AI: Generate image
+            AI-->>n8n: Image bytes
+            n8n->>Storage: Upload to A47/Graphic/{run_id}-slide-{N}.png
+            Storage->>Trigger: INSERT event on storage.objects
+            Trigger->>DB: UPDATE content_outputs.generated_image_urls<br/>Re-aggregate ALL images for run_id
+        end
+    and UI Polling
+        loop Every 3 seconds
+            UI->>API: GET /api/runs/{id}/content/images
+            API->>DB: SELECT generated_image_urls
+            DB-->>API: Current image URLs
+            API-->>UI: Image URLs array
+            UI->>UI: Show "X of Y" progress
+
+            alt All images present
+                UI->>UI: Display all images, stop polling
+            else Partial images
+                UI->>UI: Continue polling (skip re-trigger)
+            else Zero images after 30s
+                UI->>UI: Show "Check Again" button
+            end
+        end
+    end
+
+    Note over UI,Trigger: Smart Retrigger Logic
+    UI->>API: Click "Check Again" (only if zero images)
+    API->>n8n: Retrigger webhook
+```
+
+### Progressive Loading Strategy
+
+| Scenario | Generated Images | UI Behavior |
+|----------|------------------|-------------|
+| All present | 5 of 5 | Display all, stop polling ✅ |
+| Partial | 2 of 5 | Continue polling, show progress 🔄 |
+| Zero (< 30s) | 0 of 5 | Continue polling ⏳ |
+| Zero (> 30s) | 0 of 5 | Show "Check Again" button 🔴 |
+
+### Database Trigger
+
+```sql
+-- Auto-populate generated_image_urls on image upload
+CREATE OR REPLACE FUNCTION on_graphic_image_upload()
+RETURNS TRIGGER AS $$
+BEGIN
+  -- Extract run_id from path: A47/Graphic/{run_id}-slide-1.png
+  -- Re-aggregate ALL images for that run_id (ordered by created_at ASC)
+  -- UPDATE content_outputs.generated_image_urls
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER;
+```
+
+---
+
+## Tech Stack Details
+
+### Frontend
+
+| Technology | Version | Purpose |
+|------------|---------|---------|
+| Next.js | 14.2.35 | App Router, SSR, API routes |
+| React | 18.3.1 | UI components, client state |
+| TypeScript | 5.3.3 | Type safety |
+| TailwindCSS | 3.4.1 | Utility-first styling |
+| Zustand | 4.5.0 | Client state management |
+| React Query | 5.17.19 | Server state, caching |
+| @headlessui/react | 1.7.18 | Accessible UI primitives |
+| react-markdown | 10.1.0 | Markdown rendering |
+| date-fns | 3.3.1 | Date utilities |
+
+### Backend
+
+| Service | Technology | Purpose |
+|---------|-----------|---------|
+| Database | Supabase PostgreSQL | Primary data store |
+| Auth | Supabase Auth | Email/password auth |
+| Storage | Supabase Storage | File storage (avatars, templates, images) |
+| AI (Primary) | OpenRouter + Claude Sonnet 4.5 | Content generation |
+| AI (Search) | Grok 4.1 Fast `:online` | Web search |
+| AI (Infographic) | Gemini API | Image generation |
+| Automation | n8n | Graphic generation |
+| Figma Backend | Custom Python service | Template rendering |
+
+### Design System
+
+- **Brand Color**: Teal (#007367)
+- **Visual Style**: Glassmorphism effects with backdrop blur
+- **Typography**: Inter font family
+- **Accessibility**: WCAG AA compliant
+- **Animation**: GPU-accelerated, 60fps target
+
+---
+
+## Security Architecture
+
+```mermaid
+graph TB
+    subgraph "Authentication Layer"
+        SupabaseAuth[Supabase Auth]
+        JWT[JWT Tokens]
+        Session[Session Management]
+    end
+
+    subgraph "Authorization Layer (RLS)"
+        PublisherRLS[Publishers:<br/>self-owned rows only]
+        LensRLS[Lenses:<br/>owner CRUD]
+        RunsRLS[Runs:<br/>owner CRUD]
+        NewsRLS[News:<br/>editorial=all, user_search=owner]
+        TemplateRLS[User Templates:<br/>owner CRUD]
+    end
+
+    subgraph "Service Role Bypass"
+        ServiceClient[createServiceClient()]
+        SearchInsert[Search Article Insert]
+        TriggerFunc[DB Trigger Functions]
+    end
+
+    subgraph "API Layer"
+        Middleware[Next.js Middleware]
+        RouteAuth[Route-level Auth Checks]
+    end
+
+    SupabaseAuth --> JWT
+    JWT --> Session
+    Session --> Middleware
+
+    Middleware --> RouteAuth
+    RouteAuth --> PublisherRLS
+    RouteAuth --> LensRLS
+    RouteAuth --> RunsRLS
+    RouteAuth --> NewsRLS
+    RouteAuth --> TemplateRLS
+
+    ServiceClient --> SearchInsert
+    ServiceClient --> TriggerFunc
+```
+
+### RLS Policies
+
+| Table | SELECT | INSERT | UPDATE | DELETE |
+|-------|--------|--------|--------|--------|
+| `publishers` | Self only | Self only | Self only | Self only |
+| `lenses` | Self only | Self only | Self only | Self only |
+| `news` | Editorial=all, user_search=self | Self only | Self only | Self only |
+| `runs` | Self only | Self only | Self only | Self only |
+| `artifacts` | Via run owner | Via run owner | Via run owner | Via run owner |
+| `content_outputs` | Via run owner | Via run owner | Via run owner | Via run owner |
+| `format_specs` | All | None | None | None |
+| `templates` | All | None | None | None |
+| `user_templates` | Self only | Self only | Self only | Self only |
+| `brand_kits` | Self only | Self only | Self only | Self only |
+| `automations` | Self only | Self only | Self only | Self only |
+
+### Service Role Usage
+
+`createServiceClient()` bypasses RLS for:
+- **Keyword search**: Insert user-searched articles into `news` table
+- **DB Triggers**: Auto-populate `generated_image_urls` from storage events
+- **Admin operations**: Internal data migrations (rare)
+
+---
+
+## File Structure
+
+```
+/src
+├── app/
+│   ├── api/                           # API Routes
+│   │   ├── runs/[id]/                # Content generation
+│   │   │   ├── angles/route.ts
+│   │   │   ├── storyboard/route.ts
+│   │   │   └── content/
+│   │   │       ├── route.ts
+│   │   │       ├── refine/route.ts
+│   │   │       └── images/route.ts
+│   │   ├── lens/                     # Lens generation
+│   │   ├── search/                   # Keyword search
+│   │   │   ├── keyword/route.ts     # Grok live search
+│   │   │   └── process/route.ts     # Deep research + store
+│   │   ├── figma/                    # Figma integration
+│   │   ├── webhook/                  # n8n webhooks
+│   │   ├── brand-kit/               # Brand Kit CRUD
+│   │   ├── automations/             # Automation CRUD
+│   │   └── notifications/           # Notifications
+│   ├── dashboard/                    # Dashboard pages
+│   │   ├── page.tsx                 # Dashboard home
+│   │   ├── create/page.tsx          # Content wizard
+│   │   ├── library/page.tsx         # Articles + History
+│   │   ├── lens/                    # Lens management
+│   │   ├── templates/               # Template management
+│   │   ├── brand-kit/page.tsx      # Brand Kit
+│   │   ├── automations/            # Automations
+│   │   ├── settings/page.tsx       # Settings
+│   │   └── help/page.tsx           # Help
+│   ├── auth/                        # Auth pages
+│   └── page.tsx                     # Landing page
+├── components/
+│   ├── wizard/                      # Content wizard (6 steps)
+│   │   ├── ContentWizard.tsx       # Main orchestrator
+│   │   ├── Step1SelectArticle.tsx  # Article + search
+│   │   ├── Step2SelectLens.tsx
+│   │   ├── Step3SelectFormat.tsx
+│   │   ├── Step4GenerateAngles.tsx
+│   │   ├── Step6ReviewStoryboard.tsx  # (was Step 5)
+│   │   ├── Step7GenerateContent.tsx   # (was Step 6)
+│   │   ├── KeywordSearchPanel.tsx
+│   │   ├── SearchResultCard.tsx
+│   │   └── ProcessingOverlay.tsx
+│   ├── dashboard/                   # Dashboard components
+│   ├── lens/                        # Lens components
+│   ├── figma/                       # Figma components
+│   ├── history/                     # History display
+│   ├── brand-kit/                   # Brand Kit form
+│   ├── automations/                 # Automation components
+│   ├── notifications/               # Notification bell
+│   └── ui/                          # Reusable UI
+├── lib/
+│   ├── ai/                          # AI integration
+│   │   ├── openrouter.ts           # callOpenRouter()
+│   │   ├── wizard-prompts.ts
+│   │   ├── carousel-prompts.ts
+│   │   ├── infographic-prompts.ts
+│   │   ├── lens-prompts.ts
+│   │   ├── search-prompts.ts
+│   │   └── index.ts                # Barrel exports
+│   ├── supabase/
+│   │   ├── client.ts               # Browser client
+│   │   └── server.ts               # Server client + service role
+│   ├── templates/
+│   │   ├── getTemplatesForCarousel.ts
+│   │   └── formatTemplatesForPrompt.ts
+│   ├── figma/                       # Figma integration
+│   ├── lens/                        # Lens utilities
+│   ├── webhooks/                    # n8n webhooks
+│   └── utils/
+│       ├── logger.ts                # Logging utility
+│       └── cn.ts                    # Class name merge
+└── types/
+    ├── database.ts                  # DB types
+    ├── brand-kit.ts                 # Brand Kit types
+    └── index.ts                     # Barrel exports
+```
+
+---
+
+## Integration Endpoints
+
+### External Services
+
+| Service | Endpoint | Purpose |
+|---------|----------|---------|
+| Supabase | `cfsktcwxalknmohpuocg.supabase.co` | Database + Auth + Storage |
+| OpenRouter | `openrouter.ai/api/v1/chat/completions` | Claude API |
+| Figma Backend | `http://72.62.254.27:8200` | Template engine |
+| n8n Webhook | `n8n.srv1078519.hstgr.cloud/webhook/...` | Graphic generation |
+| Image Scraper | `http://72.60.237.157:5002/scrape-images` | Beautiful Soup scraper |
+
+### Storage Buckets
+
+| Bucket | Path Structure | RLS | Max Size |
+|--------|---------------|-----|----------|
+| `avatars` | `{user_id}/avatar.{ext}` | User-owned | 10MB |
+| `figma_templates` | `{publisher_id}/{template_id}/...` | User-owned | 50MB |
+| `A47` | `Graphic/{run_id}-slide-{N}.png` | Public read | 10MB/file |
+
+---
+
+## Environment Variables
+
+```bash
+# Supabase
+NEXT_PUBLIC_SUPABASE_URL=https://cfsktcwxalknmohpuocg.supabase.co
+NEXT_PUBLIC_SUPABASE_ANON_KEY=[configured]
+SUPABASE_SERVICE_ROLE_KEY=[configured]
+
+# AI Services
+OPENROUTER_API_KEY=[configured]                    # Claude + Grok
+NEXT_PUBLIC_GEMINI_API_KEY=[configured]           # Infographics
+
+# n8n Automation
+N8N_GRAPHIC_WEBHOOK_URL=[configured]              # Image generation
+N8N_CALLBACK_SECRET=[configured]                  # Webhook auth
+
+# Figma Integration
+FIGMA_API_URL=http://72.62.254.27:8200           # Template backend
+
+# App Config
+NEXT_PUBLIC_SITE_URL=https://a47.app             # Production URL
+```
+
+---
+
+## Development Workflow
+
+### Local Development
+
+```bash
+# Install dependencies
+npm install
+
+# Start dev server
+npm run dev
+
+# Start local Supabase (optional)
+npx supabase start
+
+# Build for production
+npm run build
+
+# Type check
+npm run type-check
+```
+
+### Content Creation Flow
+
+1. **Dashboard** → Click "Create Content"
+2. **Step 1** → Select article (browse A47 feed OR search web)
+3. **Step 2** → Select House Lens (brand voice filter)
+4. **Step 3** → Select Format (video/audio/text/graphic)
+5. **Step 4** → AI generates 4-6 angles → select one
+6. **Step 5** → Review storyboard → inline edit if needed
+7. **Step 6** → Generate content → refine if needed → download
+
+### Keyword Search Flow
+
+1. Enter keyword (e.g., "renewable energy")
+2. Grok live search (web + X/Twitter)
+3. URL verification (filter fakes)
+4. Select 1-5 articles
+5. Processing: scrape → deep research → summarize
+6. Articles appear in wizard (Step 1)
+
+---
+
+## Performance Considerations
+
+### Frontend Optimizations
+
+- **Code Splitting**: Next.js automatic route-based splitting
+- **Image Optimization**: Next.js Image component with lazy loading
+- **Caching**: React Query for server state with stale-while-revalidate
+- **Progressive Enhancement**: Core functionality works without JS
+
+### Backend Optimizations
+
+- **Connection Pooling**: Supabase connection management
+- **Database Indexes**: On `publisher_id`, `news_id`, `run_id`, `artifact_type`
+- **RLS Performance**: Indexed foreign keys for fast policy evaluation
+- **AI Rate Limiting**: Retry logic with exponential backoff
+
+### AI Cost Management
+
+| Operation | Model | Tokens (avg) | Cost per Run |
+|-----------|-------|--------------|--------------|
+| Angles | Claude Sonnet 4.5 | ~2K | $0.02 |
+| Storyboard | Claude Sonnet 4.5 | ~3K | $0.03 |
+| Content | Claude Sonnet 4.5 | ~4K | $0.04 |
+| Refinement | Claude Sonnet 4.5 | ~2K | $0.02 |
+| Keyword Search | Grok 4.1 Fast | ~1K | $0.005 |
+| Deep Research | Grok 4.1 Fast | ~5K | $0.025 |
+
+**Total per content piece**: ~$0.15-0.20
+
+---
+
+## Error Handling
+
+### API Error Responses
+
+```typescript
+// Success
+{ success: true, data: {...} }
+
+// Error
+{ error: "Detailed error message" }
+```
+
+### Frontend Error Display
+
+- **Banner Errors**: Show error message at top of wizard step
+- **Previous Data Persistence**: Don't hide valid data on error
+- **Retry Logic**: Automatic retry for transient failures (3 attempts)
+- **User Feedback**: Clear error messages, no generic "Something went wrong"
+
+### Database Error Handling
+
+- **PGRST116**: No rows found → handle gracefully with empty state
+- **RLS Violations**: 403 Forbidden → redirect to auth
+- **Constraint Violations**: 409 Conflict → show user-friendly message
+
+---
+
+## Monitoring & Logging
+
+### Application Logging
+
+```typescript
+// Use structured logger from /src/lib/utils/logger.ts
+import { logger } from '@/lib/utils'
+
+logger.info('Step completed', { step: 4, runId })
+logger.error('AI generation failed', { error, attempt: 3 })
+logger.warn('Slow response', { duration: 5000 })
+```
+
+### Key Metrics
+
+- **Content Generation**: Success rate, avg duration per step
+- **AI Performance**: Token usage, response time, error rate
+- **User Engagement**: Wizard completion rate, refinement usage
+- **Search Quality**: URL verification success, articles selected
+
+---
+
+## Future Enhancements
+
+### High Priority
+
+1. **Automation Execution**: Background job scheduler for automated content
+2. **Brand Kit Integration**: Feed brand assets to AI prompts
+3. **Multi-Template Support**: Fix Figma template storage for multiple templates
+4. **End-to-End Testing**: Comprehensive workflow verification
+
+### Medium Priority
+
+- **Video Generation**: Integrate video synthesis API
+- **Audio Generation**: Text-to-speech with brand voice
+- **Batch Processing**: Generate multiple pieces simultaneously
+- **Analytics Dashboard**: Content performance tracking
+
+### Low Priority
+
+- **Mobile App**: React Native companion app
+- **Browser Extension**: Quick content generation from any page
+- **API Webhooks**: Notify external systems on content completion
+
+---
+
+## Reference Documents
+
+- [HISTORY.md](./HISTORY.md) - Version history and session summaries
+- [WORKFLOWS.md](./WORKFLOWS.md) - User journeys and content pipeline
+- [N8N-INTEGRATION.md](./N8N-INTEGRATION.md) - n8n webhook integration details
+- [CLAUDE.md](../CLAUDE.md) - Development guidelines and active priorities
+- [README.md](../README.md) - Quick start and basic setup
+
+---
+
+**Architecture Last Reviewed**: February 12, 2026

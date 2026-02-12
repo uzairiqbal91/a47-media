@@ -6,7 +6,7 @@ AI-powered content automation platform that transforms verified news articles in
 
 **Last Updated**: February 12, 2026
 
-*See [HISTORY.md](HISTORY.md) for full session logs and resolved issues.*
+*See [HISTORY.md](../docs/HISTORY.md) for full session logs and resolved issues.*
 
 ---
 
