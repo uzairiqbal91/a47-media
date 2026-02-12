@@ -5,6 +5,7 @@ import { useRouter, useParams } from 'next/navigation'
 import { Button } from '@/components/ui/Button'
 import { CanvasPreview } from '@/components/figma/CanvasPreview'
 import { LayerList } from '@/components/figma/LayerList'
+import { ErrorBoundary } from '@/components/ErrorBoundary'
 import {
   getTemplate,
   updateTemplate,
@@ -130,7 +131,8 @@ export default function TemplateEditPage() {
   if (!template) return null
 
   return (
-    <div className="p-8">
+    <ErrorBoundary context="TemplateEditPage">
+      <div className="p-8">
       {/* Header */}
       <div className="flex items-center justify-between mb-6">
         <div>
@@ -231,6 +233,7 @@ export default function TemplateEditPage() {
           </div>
         </div>
       )}
-    </div>
+      </div>
+    </ErrorBoundary>
   )
 }

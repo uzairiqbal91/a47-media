@@ -3,5 +3,5 @@
 // Class name utility (for Tailwind CSS)
 export { cn } from './cn'
 
-// Logger will be added in Phase 3
-// export { createLogger, logger } from './logger'
+// Logger utility (environment-aware logging with context)
+export { createLogger, logger } from './logger'
