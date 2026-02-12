@@ -1,1 +1,1 @@
-self.__REACT_LOADABLE_MANIFEST="{\"components/history/FinalContentDisplay.tsx -> jszip\":{\"id\":\"components/history/FinalContentDisplay.tsx -> jszip\",\"files\":[\"static/chunks/_app-pages-browser_node_modules_jszip_dist_jszip_min_js.js\"]}}"
+self.__REACT_LOADABLE_MANIFEST="{}"
