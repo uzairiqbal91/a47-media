@@ -1,6 +1,6 @@
 # A47 Media Workbench - Technical Architecture
 
-**Last Updated: February 12, 2026**
+**Last Updated: February 13, 2026**
 
 ## Overview
 
@@ -249,7 +249,7 @@ erDiagram
     artifacts {
         uuid id PK
         uuid run_id FK
-        text artifact_type "angles | storyboard"
+        text artifact_type "angles | storyboard | styles (legacy)"
         jsonb content
         int version_number
         boolean is_active
@@ -423,7 +423,7 @@ graph TB
     end
 
     subgraph "Infographic AI (Gemini)"
-        GeminiNano[Gemini Nano<br/>Banana Pro]
+        GeminiPro[Gemini 3 Pro<br/>Image Preview]
         GeminiUse[Image Generation<br/>Text Overlays]
     end
 
@@ -437,7 +437,7 @@ graph TB
     GrokOnline --> GrokUse
     GrokOnline --> DeepResearch
     Claude --> Summarize
-    GeminiNano --> GeminiUse
+    GeminiPro --> GeminiUse
 
     ClaudeUse --> System
     GrokUse --> System
@@ -453,7 +453,7 @@ graph TB
 | Keyword Search | Grok 4.1 Fast `:online` | Live web search, X/Twitter integration, real-time data |
 | Deep Research | Grok 4.1 Fast | Multi-turn conversation, detailed analysis |
 | Summarization | Claude Sonnet 4.5 | Quality synthesis, editorial voice |
-| Infographics | Gemini Nano | Image generation, text overlays |
+| Infographics | Gemini 3 Pro Image Preview | Image generation, text overlays |
 
 ### Prompt Organization
 
@@ -465,7 +465,8 @@ graph TB
 ├── carousel-prompts.ts      # GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY
 ├── infographic-prompts.ts   # GENERATE_INFOGRAPHIC_PROMPT
 ├── lens-prompts.ts          # SAMPLE_EXTRACTION_PROMPT, QA_GENERATION_PROMPT
-└── search-prompts.ts        # SEARCH_SYSTEM_PROMPT, DEEP_RESEARCH_SYSTEM
+├── search-prompts.ts        # SEARCH_SYSTEM_PROMPT, DEEP_RESEARCH_SYSTEM
+└── text-prompts.ts          # GENERATE_BLOG_POST_LONG/SHORT, GENERATE_LINKEDIN_POST, GENERATE_NEWSLETTER, GENERATE_TWEET_THREAD
 ```
 
 ---
@@ -857,6 +858,7 @@ graph TB
 │   │   ├── infographic-prompts.ts
 │   │   ├── lens-prompts.ts
 │   │   ├── search-prompts.ts
+│   │   ├── text-prompts.ts         # Text format prompts (blog, LinkedIn, newsletter, tweets)
 │   │   └── index.ts                # Barrel exports
 │   ├── supabase/
 │   │   ├── client.ts               # Browser client
@@ -873,6 +875,7 @@ graph TB
 └── types/
     ├── database.ts                  # DB types
     ├── brand-kit.ts                 # Brand Kit types
+    ├── text-content.ts              # Text format content types
     └── index.ts                     # Barrel exports
 ```
 
@@ -1081,4 +1084,4 @@ logger.warn('Slow response', { duration: 5000 })
 
 ---
 
-**Architecture Last Reviewed**: February 12, 2026
+**Architecture Last Reviewed**: February 13, 2026
