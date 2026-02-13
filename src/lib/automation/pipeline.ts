@@ -1,0 +1,627 @@
+/**
+ * Content generation pipeline for automation runs.
+ * Extracted from the wizard API routes to be callable by both
+ * the wizard (cookie auth) and automation scheduler (service role).
+ */
+
+import type { SupabaseClient } from '@supabase/supabase-js'
+import {
+  callOpenRouter,
+  callOpenRouterImageGen,
+  parseAIResponse,
+  GENERATE_ANGLES,
+  GENERATE_STORYBOARD,
+  GENERATE_CONTENT,
+  GENERATE_CAROUSEL_STRUCTURE_DYNAMIC,
+  GENERATE_CAROUSEL_COPY,
+  GENERATE_INFOGRAPHIC_PROMPT,
+} from '@/lib/ai'
+import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
+import { getTemplatesForCarousel, formatTemplatesForPrompt } from '@/lib/templates'
+
+// Carousel format spec names that trigger two-step generation
+const CAROUSEL_FORMATS = ['Carousel 5', 'Carousel 7', 'Carousel 10', 'Quote Card', 'Single-page carousel']
+
+// Map spec_name to graphic_format identifier for AI
+const GRAPHIC_FORMAT_MAP: Record<string, string> = {
+  'Carousel 5': 'carousel_5',
+  'Carousel 7': 'carousel_7',
+  'Carousel 10': 'carousel_10',
+  'Quote Card': 'quote_card',
+  'Single-page carousel': 'single_page',
+}
+
+export interface PipelineResult {
+  data: any
+  version: number
+}
+
+// ============================================
+// ANGLES GENERATION
+// ============================================
+
+/**
+ * Generate story angles for a run.
+ * Extracted from /api/runs/[id]/angles/route.ts
+ */
+export async function generateAnglesForRun(
+  runId: string,
+  client: SupabaseClient
+): Promise<PipelineResult> {
+  // Fetch run with all related data
+  const { data: run, error: runError } = await client
+    .from('runs')
+    .select(`
+      *,
+      news!runs_news_id_fkey (
+        news_id, title, deep_research_article, sources, date
+      ),
+      lens_versions!runs_lens_version_id_fkey (
+        id, json_payload, is_definitive,
+        lenses!lens_versions_lens_id_fkey ( id, name )
+      ),
+      format_specs!runs_format_spec_id_fkey (
+        id, spec_name, format, spec_details
+      )
+    `)
+    .eq('id', runId)
+    .single()
+
+  if (runError || !run) {
+    throw new Error(`Run not found: ${runError?.message || runId}`)
+  }
+
+  const article = run.news
+  const lensVersion = run.lens_versions
+  const format = run.format_specs
+
+  const lensMarkdown = lensVersion.json_payload
+    ? lensDataToMarkdown(lensVersion.json_payload)
+    : '(No creator lens defined)'
+
+  const userPrompt = `
+Base Article:
+Title: ${article.title}
+Sources: ${JSON.stringify(article.sources)}
+Published: ${new Date(article.date).toLocaleDateString()}
+
+Full Article Content:
+${article.deep_research_article}
+
+---
+
+Creator Lens Document (Full Markdown):
+${lensMarkdown}
+
+---
+
+Output Format Specification:
+Format: ${format.spec_name}
+Category: ${format.format}
+Spec Details: ${JSON.stringify(format.spec_details, null, 2)}
+
+---
+
+Generate 3-5 distinct story angles for this article based on the creator lens and output format.
+`.trim()
+
+  const aiResponse = await callOpenRouter(GENERATE_ANGLES, userPrompt, {
+    temperature: 0.8,
+    maxTokens: 4096,
+  })
+
+  const parsed = parseAIResponse(aiResponse)
+
+  // Version management: always version 1 for automation (first-time generation)
+  const { error: insertError } = await client
+    .from('artifacts')
+    .insert({
+      run_id: runId,
+      artifact_type: 'angles',
+      content: parsed,
+      version_number: 1,
+      is_active: true,
+    })
+
+  if (insertError) {
+    throw new Error(`Failed to save angles: ${insertError.message}`)
+  }
+
+  return { data: parsed, version: 1 }
+}
+
+// ============================================
+// STORYBOARD GENERATION
+// ============================================
+
+/**
+ * Generate storyboard for a run based on selected angle.
+ * Extracted from /api/runs/[id]/storyboard/route.ts
+ */
+export async function generateStoryboardForRun(
+  runId: string,
+  client: SupabaseClient
+): Promise<PipelineResult> {
+  // Fetch run with all related data
+  const { data: run, error: runError } = await client
+    .from('runs')
+    .select(`
+      *,
+      news!runs_news_id_fkey (
+        news_id, title, deep_research_article, sources, date
+      ),
+      lens_versions!runs_lens_version_id_fkey (
+        id, json_payload,
+        lenses!lens_versions_lens_id_fkey ( id, name )
+      ),
+      format_specs!runs_format_spec_id_fkey (
+        id, spec_name, format, spec_details
+      )
+    `)
+    .eq('id', runId)
+    .single()
+
+  if (runError || !run) {
+    throw new Error(`Run not found: ${runError?.message || runId}`)
+  }
+
+  // Fetch angles artifact
+  const { data: anglesArtifact, error: anglesError } = await client
+    .from('artifacts')
+    .select('content')
+    .eq('run_id', runId)
+    .eq('artifact_type', 'angles')
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .single()
+
+  if (anglesError || !anglesArtifact) {
+    throw new Error('Angles not found. Generate angles first.')
+  }
+
+  const angles = anglesArtifact.content as any
+  const selectedAngleIndex = run.selected_angle_index
+
+  if (selectedAngleIndex === null || selectedAngleIndex === undefined) {
+    throw new Error('No angle selected on this run.')
+  }
+
+  const selectedAngle = angles.angle_menu?.[selectedAngleIndex] || angles[selectedAngleIndex]
+
+  const article = run.news
+  const lensVersion = run.lens_versions
+  const format = run.format_specs
+
+  const lensMarkdown = lensVersion.json_payload
+    ? lensDataToMarkdown(lensVersion.json_payload)
+    : '(No creator lens defined)'
+
+  const formatType = format.format.toLowerCase()
+  const specDetails = format.spec_details || {}
+  const targetLength = specDetails.duration || specDetails.length || specDetails.word_count || format.spec_name
+
+  const userPrompt = `
+Base Article:
+Title: ${article.title}
+Sources: ${JSON.stringify(article.sources)}
+Published: ${new Date(article.date).toLocaleDateString()}
+
+Full Article Content:
+${article.deep_research_article}
+
+---
+
+Creator Lens Document (Full Markdown):
+${lensMarkdown}
+
+---
+
+Output Format Specification:
+**FORMAT TYPE: ${formatType.toUpperCase()}** (Generate ${formatType}_structure in your response)
+Format Name: ${format.spec_name}
+Category: ${format.format}
+Target Length: ${targetLength}
+Detailed Specs: ${JSON.stringify(specDetails, null, 2)}
+
+IMPORTANT: Based on the FORMAT TYPE above, generate the appropriate format-specific structure:
+- If VIDEO: Generate "video_structure" with acts/beats, timing, shot descriptions
+- If AUDIO: Generate "audio_structure" with segments, scripts/points, timing
+- If TEXT: Generate "text_structure" with heading hierarchy, word counts
+- If GRAPHIC: Generate "graphic_structure" with slides/sections, visual specs
+
+---
+
+Selected Angle:
+${JSON.stringify(selectedAngle, null, 2)}
+
+---
+
+Generate a production-ready storyboard blueprint for this ${formatType} format.
+First, design the best narrative framework for this story based on the article content, creator lens, selected angle, and format constraints.
+Then follow the ${formatType.toUpperCase()} storyboard structure defined in the system prompt.
+Include all universal elements (narrative_framework, narrative strategy, audience starting point, key facts, pacing notes, quality checks).
+Make it actionable for content creators to execute from.
+`.trim()
+
+  const aiResponse = await callOpenRouter(GENERATE_STORYBOARD, userPrompt, {
+    temperature: 0.7,
+    maxTokens: 6144,
+  })
+
+  const parsed = parseAIResponse(aiResponse)
+
+  // Version 1 for automation (first-time generation)
+  const { error: artifactError } = await client
+    .from('artifacts')
+    .insert({
+      run_id: runId,
+      artifact_type: 'storyboard',
+      content: parsed,
+      version_number: 1,
+      is_active: true,
+    })
+
+  if (artifactError) {
+    throw new Error(`Failed to save storyboard: ${artifactError.message}`)
+  }
+
+  return { data: parsed, version: 1 }
+}
+
+// ============================================
+// CONTENT GENERATION
+// ============================================
+
+export interface ContentResult {
+  data: any
+  version: number
+  format: string
+  isCarousel: boolean
+}
+
+/**
+ * Generate final content for a run based on approved storyboard.
+ * Extracted from /api/runs/[id]/content/route.ts
+ * Handles all format types: infographic, carousel, text/audio/video.
+ */
+export async function generateContentForRun(
+  runId: string,
+  client: SupabaseClient
+): Promise<ContentResult> {
+  // Fetch run with all related data
+  const { data: run, error: runError } = await client
+    .from('runs')
+    .select(`
+      *,
+      lens_versions!runs_lens_version_id_fkey (
+        id, json_payload, is_definitive,
+        lenses!lens_versions_lens_id_fkey ( id, name )
+      ),
+      format_specs!runs_format_spec_id_fkey (
+        id, spec_name, format, spec_details
+      ),
+      news!runs_news_id_fkey (
+        id, title, summary, deep_research_article, image_scrape_url
+      )
+    `)
+    .eq('id', runId)
+    .single()
+
+  if (runError || !run) {
+    throw new Error(`Run not found: ${runError?.message || runId}`)
+  }
+
+  // Fetch storyboard artifact
+  const { data: storyboardArtifact, error: storyboardError } = await client
+    .from('artifacts')
+    .select('id, content')
+    .eq('run_id', runId)
+    .eq('artifact_type', 'storyboard')
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .single()
+
+  if (storyboardError || !storyboardArtifact) {
+    throw new Error('Storyboard not found. Generate storyboard first.')
+  }
+
+  const storyboard = storyboardArtifact.content
+  const lensVersion = run.lens_versions
+  const format = run.format_specs
+  const news = run.news
+
+  const lensMarkdown = lensVersion.json_payload
+    ? lensDataToMarkdown(lensVersion.json_payload)
+    : '(No creator lens defined)'
+
+  const isInfographicFormat = format.spec_name === 'Infographic'
+  const isCarouselFormat = CAROUSEL_FORMATS.includes(format.spec_name)
+
+  let contentData: any
+  let insertPayload: Record<string, any>
+
+  if (isInfographicFormat) {
+    // INFOGRAPHIC: AI image generation
+    const graphicStructure = storyboard.graphic_structure
+    if (!graphicStructure) {
+      throw new Error('Storyboard must have graphic_structure for infographic generation.')
+    }
+
+    const prompt = GENERATE_INFOGRAPHIC_PROMPT(
+      graphicStructure,
+      news?.title || 'Untitled Article',
+      news?.summary || ''
+    )
+
+    const { base64Data, mimeType, textResponse } = await callOpenRouterImageGen(prompt)
+    const imageBuffer = Buffer.from(base64Data, 'base64')
+    const imageBytes = new Uint8Array(imageBuffer)
+
+    const ext = mimeType === 'image/jpeg' ? 'jpg' : 'png'
+    const storagePath = `${runId}/v1.${ext}`
+
+    const { error: uploadError } = await client.storage
+      .from('infographics')
+      .upload(storagePath, imageBytes, {
+        contentType: mimeType,
+        upsert: false,
+      })
+
+    if (uploadError) {
+      throw new Error(`Failed to upload infographic: ${uploadError.message}`)
+    }
+
+    const { data: urlData } = client.storage
+      .from('infographics')
+      .getPublicUrl(storagePath)
+
+    const infographicImage = {
+      image_url: urlData.publicUrl,
+      storage_path: storagePath,
+      prompt_used: prompt,
+      model: 'google/gemini-3-pro-image-preview',
+      mime_type: mimeType,
+      generated_at: new Date().toISOString(),
+      news_id: news?.id || '',
+      artifact_id: storyboardArtifact.id,
+      text_response: textResponse || null,
+    }
+
+    contentData = { infographic_image: infographicImage }
+    insertPayload = {
+      run_id: runId,
+      content: 'INFOGRAPHIC_FORMAT',
+      infographic_image: infographicImage,
+      version_number: 1,
+      is_current: true,
+      status: 'final',
+    }
+  } else if (isCarouselFormat) {
+    // CAROUSEL: Two-step generation (structure + copy)
+    const templates = await getTemplatesForCarousel()
+    const templateContext = formatTemplatesForPrompt(templates)
+    const graphicFormat = GRAPHIC_FORMAT_MAP[format.spec_name] || 'carousel_10'
+
+    // Step 1: Generate carousel structure
+    const structurePrompt = `
+Generate carousel content for this news article.
+
+## INPUTS
+**News Title:** ${news?.title || 'Untitled Article'}
+
+**Graphic Format:** ${graphicFormat}
+
+**News Article:**
+${news?.deep_research_article || news?.summary || '(No article content available)'}
+
+**Storyboard Context:**
+${JSON.stringify(storyboard, null, 2)}
+
+**Creator Lens:**
+${lensMarkdown}
+
+## INSTRUCTIONS
+1. Analyze the article content, tone, and category
+2. Identify content signals (quotes, timeline, explainer content, etc.)
+3. Based on the graphic format, select the most appropriate template for each slide
+4. **COUNT YOUR WORDS! Each template has STRICT word limits.**
+5. Ensure template variety - don't repeat the same content template more than twice
+6. Return the structured JSON response
+
+Generate the carousel content now.
+`.trim()
+
+    const structureResponse = await callOpenRouter(
+      GENERATE_CAROUSEL_STRUCTURE_DYNAMIC(templateContext),
+      structurePrompt,
+      { temperature: 0.7, maxTokens: 4096 }
+    )
+
+    const carouselStructure = parseAIResponse(structureResponse)
+    carouselStructure.news_id = news.id
+    carouselStructure.artifact_id = storyboardArtifact.id
+
+    // Step 2: Generate carousel copy
+    const assignedTemplateIds: string[] = Array.from(new Set(
+      (carouselStructure.slides || []).map((s: any) => s.template_id).filter(Boolean)
+    )) as string[]
+
+    const wordLimitsRef = assignedTemplateIds.map((tid: string) => {
+      const tpl = templates.find(t => t.id === tid)
+      if (!tpl) return `**${tid}**: (template not found in database)`
+      const fields = Object.entries(tpl.text_limits).map(([field, limit]) => {
+        const l = limit as { min: number; max: number; max_characters?: number }
+        const charNote = l.max_characters ? ` (max ${l.max_characters} chars)` : ''
+        return `  - ${field}: ${l.min}-${l.max} words${charNote}`
+      })
+      return `**${tid}**:\n${fields.join('\n')}`
+    }).join('\n\n')
+
+    const copyPrompt = `
+Write copy for each slide based on this news article, storyboard, and template assignments.
+
+## NEWS ARTICLE
+**Title:** ${news?.title || 'Untitled Article'}
+
+**Content:**
+${news?.deep_research_article || news?.summary || '(No article content available)'}
+
+## APPROVED STORYBOARD
+${JSON.stringify(storyboard, null, 2)}
+
+## CAROUSEL STRUCTURE (template assignments per slide)
+${JSON.stringify(carouselStructure, null, 2)}
+
+## EXACT WORD LIMITS PER TEMPLATE (from database — you MUST follow these)
+${wordLimitsRef}
+
+IMPORTANT: The word limits above are the EXACT requirements from the template database.
+Every field MUST hit its minimum word count. Under-filling looks broken on the rendered slide.
+
+## IMAGE URL
+${news?.image_scrape_url || '(No image available)'}
+
+## CREATOR LENS
+${lensMarkdown}
+
+## INSTRUCTIONS
+1. Read the article carefully
+2. Follow the storyboard's narrative strategy and slide direction
+3. For EVERY field in EVERY slide, check the EXACT WORD LIMITS section above and write copy that matches
+4. Tell a coherent story across all slides
+5. Extract actual quotes for quote templates
+6. Include word_counts in your output — verify each count matches the limits above
+
+## NOTES
+Do NOT include filler text like "..." or ".."
+Write complete, polished sentences
+Every piece of text should be publication-ready
+
+Generate the copy now.
+`.trim()
+
+    const copyResponse = await callOpenRouter(GENERATE_CAROUSEL_COPY, copyPrompt, {
+      temperature: 0.7,
+      maxTokens: 4096,
+    })
+
+    const carouselCopy = parseAIResponse(copyResponse)
+    carouselCopy.news_id = news.id
+    carouselCopy.artifact_id = storyboardArtifact.id
+
+    contentData = { carousel_structure: carouselStructure, carousel_copy: carouselCopy }
+    insertPayload = {
+      run_id: runId,
+      carousel_structure: carouselStructure,
+      carousel_copy: carouselCopy,
+      content: 'CAROUSEL_FORMAT',
+      version_number: 1,
+      is_current: true,
+      status: 'final',
+    }
+  } else {
+    // TEXT / AUDIO / VIDEO: Standard generation
+    const userPrompt = `
+Approved Storyboard:
+${JSON.stringify(storyboard, null, 2)}
+
+---
+
+Creator Lens Document (Full Markdown):
+${lensMarkdown}
+
+---
+
+Output Format Specification:
+Format: ${format.spec_name}
+Category: ${format.format}
+Spec Details: ${JSON.stringify(format.spec_details, null, 2)}
+
+---
+
+Transform this storyboard into publish-ready content that matches the creator's voice and the specified format.
+`.trim()
+
+    const aiResponse = await callOpenRouter(GENERATE_CONTENT, userPrompt, {
+      temperature: 0.7,
+      maxTokens: 8192,
+    })
+
+    const parsed = parseAIResponse(aiResponse)
+
+    contentData = parsed
+    insertPayload = {
+      run_id: runId,
+      content: parsed,
+      version_number: 1,
+      is_current: true,
+      status: 'final',
+    }
+  }
+
+  // Insert content output
+  const { error: contentError } = await client
+    .from('content_outputs')
+    .insert(insertPayload)
+
+  if (contentError) {
+    throw new Error(`Failed to save content: ${contentError.message}`)
+  }
+
+  // Mark run as completed
+  await client
+    .from('runs')
+    .update({
+      status: 'completed',
+      completed_at: new Date().toISOString(),
+    })
+    .eq('id', runId)
+
+  return {
+    data: contentData,
+    version: 1,
+    format: format.spec_name,
+    isCarousel: isCarouselFormat,
+  }
+}
+
+// ============================================
+// N8N WEBHOOK (SERVER-SIDE DIRECT)
+// ============================================
+
+/**
+ * Trigger n8n graphic generation webhook directly (server-side).
+ * This bypasses the /api/webhook/n8n-images proxy since we're already on the server.
+ * Fire-and-forget: does not wait for n8n response.
+ */
+export async function triggerN8nImageGeneration(payload: {
+  runId: string
+  newsId: string
+  newsTitle: string
+  formatSpecName: string
+  storyboard: any
+  narrativeStrategy: string[]
+  lensVersion?: any
+}): Promise<void> {
+  const webhookUrl = process.env.N8N_GRAPHIC_WEBHOOK_URL
+  if (!webhookUrl) {
+    console.warn('[Pipeline] N8N_GRAPHIC_WEBHOOK_URL not set, skipping image generation')
+    return
+  }
+
+  const body = {
+    ...payload,
+    triggeredAt: new Date().toISOString(),
+  }
+
+  // Fire-and-forget
+  fetch(webhookUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }).catch((err) => {
+    console.error('[Pipeline] n8n webhook fire-and-forget error:', err instanceof Error ? err.message : err)
+  })
+
+  console.log('[Pipeline] n8n webhook triggered for run:', payload.runId)
+}
