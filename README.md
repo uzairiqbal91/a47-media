@@ -61,8 +61,8 @@ README.md                  # This file (actively maintained)
 
 ## 📚 Documentation
 
-**Actively maintained** (human-written, kept current):
-1. **[CLAUDE.md](CLAUDE.md)** ⭐ - AI assistant context, critical gotchas, project patterns
+**Actively maintained** (kept current with best effort):
+1. **[CLAUDE.md](CLAUDE.md)** - AI assistant context, critical gotchas, project patterns
 2. **[README.md](README.md)** - This file (project overview)
 3. **[docs/HISTORY.md](docs/HISTORY.md)** - Session logs, resolved issues, version history
 

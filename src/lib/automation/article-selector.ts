@@ -79,6 +79,15 @@ export async function selectArticle(
     })
 
     scored.sort((a, b) => b.score - a.score)
+
+    // Only return if at least one keyword matched
+    const topScore = scored[0].score
+    const velocityBonus = VELOCITY_RANK[scored[0].article.trending_velocity] || 0
+    if (topScore <= velocityBonus) {
+      // Score is only from velocity, no keyword matches
+      return null
+    }
+
     return scored[0].article as NewsArticle
   }
 
