@@ -117,6 +117,14 @@ async function executeAutomation(
 
     if (duplicateCount && duplicateCount > 0) {
       console.log(`[AutomationExecute] Skipping "${automation.name}" — duplicate article "${article.title}"`)
+      // Notify user that automation was skipped due to duplicate
+      await createNotification(client, {
+        publisherId: automation.publisher_id,
+        type: 'system',
+        title: `${automation.name} skipped`,
+        message: `Article "${article.title}" was already used in the last 24 hours.`,
+        automationId,
+      })
       await updateAutomationStats(automationId, client)
       return { automationId, success: true, error: 'skipped: duplicate article' }
     }
@@ -263,19 +271,36 @@ async function executeAutomation(
 }
 
 async function updateAutomationStats(automationId: string, client: any): Promise<void> {
-  // Fetch current run_count, then increment
+  // Fetch current automation data
   const { data: automation } = await client
     .from('automations')
-    .select('run_count')
+    .select('run_count, schedule_type, schedule_time, timezone')
     .eq('id', automationId)
     .single()
 
   const currentCount = automation?.run_count || 0
 
+  // Calculate next_run_at based on schedule type
+  let nextRunAt: string | null = null
+  if (automation) {
+    if (automation.schedule_type === 'hourly') {
+      // Next run is 1 hour from now
+      const nextRun = new Date(Date.now() + 60 * 60 * 1000)
+      nextRunAt = nextRun.toISOString()
+    } else if (automation.schedule_type === 'daily') {
+      // Next run is 24 hours from now
+      // Note: This is approximate - actual scheduling uses getCurrentHourInTimezone()
+      // to match the exact hour in the user's timezone
+      const nextRun = new Date(Date.now() + 24 * 60 * 60 * 1000)
+      nextRunAt = nextRun.toISOString()
+    }
+  }
+
   await client
     .from('automations')
     .update({
       last_run_at: new Date().toISOString(),
+      next_run_at: nextRunAt,
       run_count: currentCount + 1,
       updated_at: new Date().toISOString(),
     })
@@ -309,5 +334,11 @@ async function createNotification(
 
   if (error) {
     console.error('[AutomationExecute] Notification insert failed:', error)
+    console.error('[AutomationExecute] Failed notification data:', {
+      publisher_id: params.publisherId,
+      type: params.type,
+      title: params.title,
+    })
+    // Don't throw - notifications are best-effort, don't block automation execution
   }
 }
