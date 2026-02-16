@@ -94,7 +94,14 @@ async function executeAutomation(
 
     if (!article) {
       console.log(`[AutomationExecute] No matching articles for "${automation.name}"`)
-      // No notification — this is expected when criteria are narrow
+      // Notify user that automation was skipped
+      await createNotification(client, {
+        publisherId: automation.publisher_id,
+        type: 'system',
+        title: `${automation.name} skipped`,
+        message: 'No articles matched your keyword criteria in the selected time period.',
+        automationId,
+      })
       await updateAutomationStats(automationId, client)
       return { automationId, success: true, error: 'skipped: no matching articles' }
     }
