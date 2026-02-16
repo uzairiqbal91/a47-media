@@ -48,9 +48,6 @@ OUTPUT JSON:
       },
       "key_focus": ["Point 1", "Point 2", "Point 3"],
       "explicit_support": ["Article quote/section that supports this angle"],
-      "suggested_hook": "A compelling opening line/hook that could start the content for this angle",
-      "key_quote": "The most powerful direct quote from the article for this angle (verbatim from article)",
-      "emotional_arc": "Brief emotional journey description, e.g. 'frustration → insight → empowerment'",
       "is_recommended": true,
       "risk_level": "low|medium|high"
     }

@@ -28,7 +28,7 @@ export interface Layer {
   value?: string
 }
 
-export interface FigmaCanvasTemplate {
+export interface Template {
   id: string
   name: string
   width: number
@@ -45,7 +45,7 @@ export interface FigmaCanvasTemplate {
   userId: string
 }
 
-export interface DraftFigmaTemplate {
+export interface DraftTemplate {
   id: string
   name: string
   width: number

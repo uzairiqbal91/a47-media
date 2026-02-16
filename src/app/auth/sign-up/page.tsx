@@ -3,8 +3,8 @@
 import { useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
+import { Button } from '@/components/ui/Button'
 import { createClient } from '@/lib/supabase/client'
-import { ArrowLeft, Eye, EyeOff, Check } from 'lucide-react'
 
 export default function SignUpPage() {
   const router = useRouter()
@@ -15,20 +15,20 @@ export default function SignUpPage() {
   const [error, setError] = useState('')
   const [success, setSuccess] = useState(false)
   const [loading, setLoading] = useState(false)
-  const [showPassword, setShowPassword] = useState(false)
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false)
 
   const handleSignUp = async (e: React.FormEvent) => {
     e.preventDefault()
     setError('')
     setLoading(true)
 
+    // Validate passwords match
     if (password !== confirmPassword) {
       setError('Passwords do not match')
       setLoading(false)
       return
     }
 
+    // Validate password length
     if (password.length < 6) {
       setError('Password must be at least 6 characters')
       setLoading(false)
@@ -37,6 +37,8 @@ export default function SignUpPage() {
 
     try {
       const supabase = createClient()
+
+      // Sign up user
       const { data, error: signUpError } = await supabase.auth.signUp({
         email,
         password,
@@ -54,15 +56,19 @@ export default function SignUpPage() {
       }
 
       if (data.user) {
+        // Check if email confirmation is required
         if (data.user.identities && data.user.identities.length === 0) {
           setError('An account with this email already exists')
           setLoading(false)
           return
         }
 
+        // Success
         setSuccess(true)
         setLoading(false)
 
+        // If email confirmation is not required, redirect to dashboard
+        // Otherwise, show success message
         if (data.session) {
           setTimeout(() => {
             router.push('/dashboard')
@@ -70,7 +76,7 @@ export default function SignUpPage() {
           }, 2000)
         }
       }
-    } catch {
+    } catch (err) {
       setError('An unexpected error occurred. Please try again.')
       setLoading(false)
     }
@@ -78,186 +84,163 @@ export default function SignUpPage() {
 
   if (success) {
     return (
-      <div className="min-h-screen w-full flex flex-col items-center justify-center bg-gray-50 p-4">
-        <Link
-          href="/"
-          className="mb-8 flex items-center gap-3 hover:opacity-80 transition-opacity"
-        >
-          <div className="flex h-10 w-10 items-center justify-center rounded bg-[#FF3C51]">
-            <span className="font-heading text-base font-bold text-white">A47</span>
-          </div>
-          <span className="font-heading text-xl font-bold text-gray-900">Media Workbench</span>
-        </Link>
-
-        <div className="w-full max-w-[440px] rounded-lg bg-white p-8 shadow-[0_2px_8px_rgba(0,0,0,0.04)] border border-gray-200 sm:p-10 text-center">
-          <div className="w-16 h-16 bg-emerald-50 rounded-full flex items-center justify-center mx-auto mb-6">
-            <Check className="w-8 h-8 text-emerald-500" strokeWidth={2} />
-          </div>
-          <h1 className="font-heading text-2xl font-semibold text-gray-900 mb-2">
-            Account created
-          </h1>
-          <p className="text-gray-500 text-sm mb-6">
-            Check your email to confirm your account, or you&apos;ll be redirected to the dashboard
-            shortly.
-          </p>
-          <Link href="/auth/login">
-            <button className="h-11 w-full rounded-lg bg-[#FF3C51] font-semibold text-white shadow-md shadow-[#FF3C51]/20 hover:bg-[#E7000B] transition-colors text-sm">
-              Go to Login
-            </button>
+      <div className="min-h-screen bg-gradient-to-b from-gray-50 to-gray-100 flex items-center justify-center px-6 py-12">
+        <div className="w-full max-w-md">
+          <Link href="/" className="flex items-center justify-center gap-2.5 mb-8">
+            <div className="w-10 h-10 rounded-xl bg-brand flex items-center justify-center">
+              <span className="text-white font-bold text-sm">A47</span>
+            </div>
+            <span className="text-xl font-semibold tracking-tight">Media Workbench</span>
           </Link>
+
+          <div className="glass-card rounded-2xl p-8 shadow-lg text-center">
+            <div className="w-16 h-16 bg-brand/10 rounded-full flex items-center justify-center mx-auto mb-6">
+              <svg className="w-8 h-8 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+              </svg>
+            </div>
+            <h1 className="text-2xl font-light mb-2">Account created</h1>
+            <p className="text-neutral-500 mb-6">
+              Check your email to confirm your account, or you'll be redirected to the dashboard shortly.
+            </p>
+            <Link href="/auth/login">
+              <Button variant="secondary" size="lg" fullWidth>
+                Go to Login
+              </Button>
+            </Link>
+          </div>
         </div>
       </div>
     )
   }
 
   return (
-    <div className="min-h-screen w-full flex flex-col items-center justify-center bg-gray-50 p-4">
-      {/* Logo */}
-      <Link
-        href="/"
-        className="mb-8 flex items-center gap-3 hover:opacity-80 transition-opacity"
-      >
-        <div className="flex h-10 w-10 items-center justify-center rounded bg-[#FF3C51]">
-          <span className="font-heading text-base font-bold text-white">A47</span>
-        </div>
-        <span className="font-heading text-xl font-bold text-gray-900">Media Workbench</span>
-      </Link>
-
-      {/* Sign Up Card */}
-      <div className="w-full max-w-[440px] rounded-lg bg-white p-8 shadow-[0_2px_8px_rgba(0,0,0,0.04)] border border-gray-200 sm:p-10">
-        <div className="mb-8 text-center space-y-2">
-          <h1 className="font-heading text-2xl font-semibold text-gray-900">
-            Create your account
-          </h1>
-          <p className="text-sm text-gray-500">Start transforming news into your content</p>
-        </div>
-
-        {error && (
-          <div className="bg-rose-50 border border-rose-200 rounded-lg p-4 mb-6">
-            <p className="text-rose-800 text-sm">{error}</p>
+    <div className="min-h-screen bg-gradient-to-b from-gray-50 to-gray-100 flex items-center justify-center px-6 py-12">
+      <div className="w-full max-w-md">
+        {/* Logo */}
+        <Link href="/" className="flex items-center justify-center gap-2.5 mb-8">
+          <div className="w-10 h-10 rounded-xl bg-brand flex items-center justify-center">
+            <span className="text-white font-bold text-sm">A47</span>
           </div>
-        )}
+          <span className="text-xl font-semibold tracking-tight">Media Workbench</span>
+        </Link>
 
-        <form onSubmit={handleSignUp} className="space-y-5">
-          <div className="space-y-2">
-            <label htmlFor="displayName" className="text-sm font-bold text-gray-900">
-              Display Name
-            </label>
-            <input
-              id="displayName"
-              type="text"
-              value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
-              placeholder="Your name"
-              required
-              className="w-full h-11 rounded-lg border border-gray-200 bg-white px-4 text-sm placeholder:text-gray-400 focus:outline-none focus:border-[#FF3C51] focus:ring-2 focus:ring-[#FF3C51]/20 transition-all"
-            />
-          </div>
+        {/* Sign Up Card */}
+        <div className="glass-card rounded-2xl p-8 shadow-lg">
+          <h1 className="text-2xl font-light text-center mb-2">Create your account</h1>
+          <p className="text-neutral-500 text-center mb-8">
+            Start transforming news into your content
+          </p>
 
-          <div className="space-y-2">
-            <label htmlFor="email" className="text-sm font-bold text-gray-900">
-              Email Address
-            </label>
-            <input
-              id="email"
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@company.com"
-              required
-              className="w-full h-11 rounded-lg border border-gray-200 bg-white px-4 text-sm placeholder:text-gray-400 focus:outline-none focus:border-[#FF3C51] focus:ring-2 focus:ring-[#FF3C51]/20 transition-all"
-            />
-          </div>
+          {error && (
+            <div className="bg-rose-50 border border-rose-200 rounded-xl p-4 mb-6">
+              <p className="text-rose-800 text-sm">{error}</p>
+            </div>
+          )}
 
-          <div className="space-y-2">
-            <label htmlFor="password" className="text-sm font-bold text-gray-900">
-              Password
-            </label>
-            <div className="relative">
+          <form onSubmit={handleSignUp} className="space-y-6">
+            {/* Display Name */}
+            <div>
+              <label className="block text-sm font-bold text-neutral-700 mb-2">
+                Display Name
+              </label>
               <input
-                id="password"
-                type={showPassword ? 'text' : 'password'}
+                type="text"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder="Your name"
+                required
+                className="w-full bg-white/60 border border-neutral-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 transition-all"
+              />
+            </div>
+
+            {/* Email */}
+            <div>
+              <label className="block text-sm font-bold text-neutral-700 mb-2">
+                Email Address
+              </label>
+              <input
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@company.com"
+                required
+                className="w-full bg-white/60 border border-neutral-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 transition-all"
+              />
+            </div>
+
+            {/* Password */}
+            <div>
+              <label className="block text-sm font-bold text-neutral-700 mb-2">
+                Password
+              </label>
+              <input
+                type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="At least 6 characters"
                 required
-                className="w-full h-11 rounded-lg border border-gray-200 bg-white px-4 pr-11 text-sm placeholder:text-gray-400 focus:outline-none focus:border-[#FF3C51] focus:ring-2 focus:ring-[#FF3C51]/20 transition-all"
+                className="w-full bg-white/60 border border-neutral-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 transition-all"
               />
-              <button
-                type="button"
-                onClick={() => setShowPassword(!showPassword)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 transition-colors"
-                tabIndex={-1}
-              >
-                {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
-              </button>
             </div>
-          </div>
 
-          <div className="space-y-2">
-            <label htmlFor="confirmPassword" className="text-sm font-bold text-gray-900">
-              Confirm Password
-            </label>
-            <div className="relative">
+            {/* Confirm Password */}
+            <div>
+              <label className="block text-sm font-bold text-neutral-700 mb-2">
+                Confirm Password
+              </label>
               <input
-                id="confirmPassword"
-                type={showConfirmPassword ? 'text' : 'password'}
+                type="password"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="Re-enter password"
                 required
-                className="w-full h-11 rounded-lg border border-gray-200 bg-white px-4 pr-11 text-sm placeholder:text-gray-400 focus:outline-none focus:border-[#FF3C51] focus:ring-2 focus:ring-[#FF3C51]/20 transition-all"
+                className="w-full bg-white/60 border border-neutral-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 transition-all"
               />
-              <button
-                type="button"
-                onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 transition-colors"
-                tabIndex={-1}
-              >
-                {showConfirmPassword ? (
-                  <EyeOff className="w-5 h-5" />
-                ) : (
-                  <Eye className="w-5 h-5" />
-                )}
-              </button>
+            </div>
+
+            {/* Submit Button */}
+            <Button
+              type="submit"
+              variant="secondary"
+              size="lg"
+              fullWidth
+              isLoading={loading}
+            >
+              Create Account
+            </Button>
+          </form>
+
+          {/* Divider */}
+          <div className="relative my-8">
+            <div className="absolute inset-0 flex items-center">
+              <div className="w-full border-t border-neutral-200"></div>
+            </div>
+            <div className="relative flex justify-center text-sm">
+              <span className="px-4 bg-white/40 text-neutral-500">
+                Already have an account?
+              </span>
             </div>
           </div>
 
-          <button
-            type="submit"
-            disabled={loading}
-            className="h-11 w-full rounded-lg bg-[#FF3C51] font-semibold text-white shadow-md shadow-[#FF3C51]/20 hover:bg-[#E7000B] disabled:opacity-70 transition-colors text-sm"
-          >
-            {loading ? (
-              <div className="flex items-center justify-center">
-                <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white" />
-              </div>
-            ) : (
-              'Create Account'
-            )}
-          </button>
-        </form>
-
-        <div className="my-6 flex items-center gap-4">
-          <div className="h-px flex-1 bg-gray-200" />
-          <span className="text-xs text-gray-500">Already have an account?</span>
-          <div className="h-px flex-1 bg-gray-200" />
+          {/* Login Link */}
+          <Link href="/auth/login">
+            <Button variant="outline" size="lg" fullWidth>
+              Sign In
+            </Button>
+          </Link>
         </div>
 
-        <Link href="/auth/login">
-          <button className="h-11 w-full rounded-lg border border-gray-200 bg-white font-semibold text-gray-900 hover:bg-gray-50 transition-colors text-sm">
-            Sign In
-          </button>
-        </Link>
+        {/* Back to Home */}
+        <div className="text-center mt-6">
+          <Link
+            href="/"
+            className="text-sm text-neutral-500 hover:text-brand transition-colors"
+          >
+            ← Back to Homepage
+          </Link>
+        </div>
       </div>
-
-      <Link
-        href="/"
-        className="mt-8 flex items-center gap-2 text-sm font-medium text-gray-500 transition-colors hover:text-gray-900"
-      >
-        <ArrowLeft className="h-4 w-4" />
-        Back to Homepage
-      </Link>
     </div>
   )
 }

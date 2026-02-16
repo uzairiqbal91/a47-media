@@ -1,4 +1,4 @@
-import type { FigmaCanvasTemplate } from './types'
+import type { Template } from './types'
 
 /**
  * Maps wizard-generated content fields to Figma template input variables.
@@ -10,7 +10,7 @@ import type { FigmaCanvasTemplate } from './types'
  */
 export function mapContentToTemplateInputs(
   content: Record<string, any>,
-  template: FigmaCanvasTemplate,
+  template: Template,
 ): Record<string, string> {
   const inputs: Record<string, string> = {}
   const inputLayers = template.layers.filter(l => l.requiresInput)
@@ -44,7 +44,7 @@ export function mapContentToTemplateInputs(
  */
 export function mapSlideToTemplateInputs(
   slide: Record<string, any>,
-  template: FigmaCanvasTemplate,
+  template: Template,
 ): Record<string, string> {
   return mapContentToTemplateInputs(slide, template)
 }

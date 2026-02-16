@@ -1,31 +1,24 @@
 'use client'
 
-import { useState } from 'react'
 import Link from 'next/link'
 import { Button } from '@/components/ui/Button'
 import { ArticleImage } from '@/components/articles/ArticleImage'
-import { KeywordSearchPanel } from './KeywordSearchPanel'
 import type { WizardData } from './ContentWizard'
 
 interface Step1Props {
   wizardData: WizardData
   updateWizardData: (updates: Partial<WizardData>) => void
-  userId: string
   nextStep: () => void
   onCancel: () => void
-  autoOpenSearch?: boolean
 }
 
 export function Step1SelectArticle({
   wizardData,
   updateWizardData,
-  userId,
   nextStep,
-  onCancel,
-  autoOpenSearch
+  onCancel
 }: Step1Props) {
   const article = wizardData.article
-  const [showSearchPanel, setShowSearchPanel] = useState(autoOpenSearch ?? false)
 
   const getViralityLevel = (trendingVelocity: string | null): 'high' | 'medium' | 'low' => {
     if (!trendingVelocity) return 'low'
@@ -137,71 +130,31 @@ export function Step1SelectArticle({
           </div>
         </div>
       ) : (
-        /* Empty State - Two Tiles + Search Panel */
+        /* Empty State - No Article Selected */
         <div className="mb-8">
-          {!showSearchPanel ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {/* Tile 1: Browse A47 Articles */}
-              <Link href="/dashboard/articles">
-                <div className="bg-white/60 backdrop-blur-sm rounded-xl border-2 border-dashed border-neutral-300 p-8 shadow-sm hover:border-brand hover:bg-brand/5 transition-all cursor-pointer group h-full">
-                  <div className="text-center">
-                    <div className="w-16 h-16 bg-brand/10 rounded-full flex items-center justify-center mx-auto mb-4 group-hover:bg-brand/20 transition-colors">
-                      <svg className="w-8 h-8 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z" />
-                      </svg>
-                    </div>
-                    <h4 className="text-lg font-bold text-neutral-900 mb-2 group-hover:text-brand transition-colors">
-                      Browse A47 Articles
-                    </h4>
-                    <p className="text-sm text-neutral-600 mb-4">
-                      Choose from A47&apos;s curated news feed
-                    </p>
-                    <div className="inline-flex items-center gap-2 text-brand font-semibold text-sm group-hover:gap-3 transition-all">
-                      Browse Articles
-                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                      </svg>
-                    </div>
-                  </div>
+          <Link href="/dashboard/articles">
+            <div className="bg-white/60 backdrop-blur-sm rounded-xl border-2 border-dashed border-neutral-300 p-12 shadow-sm hover:border-brand hover:bg-brand/5 transition-all cursor-pointer group">
+              <div className="text-center">
+                <div className="w-20 h-20 bg-brand/10 rounded-full flex items-center justify-center mx-auto mb-6 group-hover:bg-brand/20 transition-colors">
+                  <svg className="w-10 h-10 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z" />
+                  </svg>
                 </div>
-              </Link>
-
-              {/* Tile 2: Search the Web */}
-              <button
-                onClick={() => setShowSearchPanel(true)}
-                className="bg-white/60 backdrop-blur-sm rounded-xl border-2 border-dashed border-neutral-300 p-8 shadow-sm hover:border-brand hover:bg-brand/5 transition-all cursor-pointer group h-full text-left"
-              >
-                <div className="text-center">
-                  <div className="w-16 h-16 bg-brand/10 rounded-full flex items-center justify-center mx-auto mb-4 group-hover:bg-brand/20 transition-colors">
-                    <svg className="w-8 h-8 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-                    </svg>
-                  </div>
-                  <h4 className="text-lg font-bold text-neutral-900 mb-2 group-hover:text-brand transition-colors">
-                    Search the Web
-                  </h4>
-                  <p className="text-sm text-neutral-600 mb-4">
-                    Find trending articles on any topic
-                  </p>
-                  <div className="inline-flex items-center gap-2 text-brand font-semibold text-sm group-hover:gap-3 transition-all mx-auto">
-                    Search
-                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                    </svg>
-                  </div>
+                <h4 className="text-xl font-bold text-neutral-900 mb-2 group-hover:text-brand transition-colors">
+                  Select a news article to tell a story
+                </h4>
+                <p className="text-neutral-600 mb-4">
+                  Browse trending articles and choose one to transform into your brand voice
+                </p>
+                <div className="inline-flex items-center gap-2 text-brand font-semibold group-hover:gap-3 transition-all">
+                  Browse Articles
+                  <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                  </svg>
                 </div>
-              </button>
+              </div>
             </div>
-          ) : (
-            <KeywordSearchPanel
-              onArticleSelected={(article) => {
-                updateWizardData({ article })
-                setShowSearchPanel(false)
-              }}
-              onClose={() => setShowSearchPanel(false)}
-              userId={userId}
-            />
-          )}
+          </Link>
         </div>
       )}
 

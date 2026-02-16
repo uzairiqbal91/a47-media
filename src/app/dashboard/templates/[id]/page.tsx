@@ -5,7 +5,6 @@ import { useRouter, useParams } from 'next/navigation'
 import { Button } from '@/components/ui/Button'
 import { CanvasPreview } from '@/components/figma/CanvasPreview'
 import { LayerList } from '@/components/figma/LayerList'
-import { ErrorBoundary } from '@/components/ErrorBoundary'
 import {
   getTemplate,
   updateTemplate,
@@ -18,7 +17,8 @@ import {
   mergeTemplateWithOverrides,
   clearTemplateOverrides,
 } from '@/lib/figma/template-storage'
-import type { FigmaCanvasTemplate, Layer } from '@/lib/figma/types'
+import type { Template } from '@/lib/figma/types'
+import type { Layer } from '@/lib/figma/types'
 import Link from 'next/link'
 
 export default function TemplateEditPage() {
@@ -26,7 +26,7 @@ export default function TemplateEditPage() {
   const params = useParams()
   const id = params.id as string
 
-  const [template, setTemplate] = useState<FigmaCanvasTemplate | null>(null)
+  const [template, setTemplate] = useState<Template | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [isSaving, setIsSaving] = useState(false)
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null)
@@ -131,8 +131,7 @@ export default function TemplateEditPage() {
   if (!template) return null
 
   return (
-    <ErrorBoundary context="TemplateEditPage">
-      <div className="p-8">
+    <div className="p-8">
       {/* Header */}
       <div className="flex items-center justify-between mb-6">
         <div>
@@ -233,7 +232,6 @@ export default function TemplateEditPage() {
           </div>
         </div>
       )}
-      </div>
-    </ErrorBoundary>
+    </div>
   )
 }

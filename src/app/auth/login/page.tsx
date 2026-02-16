@@ -3,8 +3,8 @@
 import { useState, useEffect, Suspense } from 'react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
+import { Button } from '@/components/ui/Button'
 import { createClient } from '@/lib/supabase/client'
-import { ArrowLeft, Eye, EyeOff } from 'lucide-react'
 
 function LoginForm() {
   const router = useRouter()
@@ -14,11 +14,12 @@ function LoginForm() {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [resetSuccess, setResetSuccess] = useState(false)
-  const [showPassword, setShowPassword] = useState(false)
 
   useEffect(() => {
+    // Check if user just reset their password
     if (searchParams.get('reset') === 'success') {
       setResetSuccess(true)
+      // Clear the URL parameter after showing the message
       setTimeout(() => {
         router.replace('/auth/login')
       }, 100)
@@ -47,143 +48,136 @@ function LoginForm() {
         router.push('/dashboard')
         router.refresh()
       }
-    } catch {
+    } catch (err) {
       setError('An unexpected error occurred. Please try again.')
       setLoading(false)
     }
   }
 
   return (
-    <div className="min-h-screen w-full flex flex-col items-center justify-center bg-gray-50 p-4">
-      {/* Logo */}
-      <Link
-        href="/"
-        className="mb-8 flex items-center gap-3 hover:opacity-80 transition-opacity"
-      >
-        <div className="flex h-10 w-10 items-center justify-center rounded bg-[#FF3C51]">
-          <span className="font-heading text-base font-bold text-white">A47</span>
-        </div>
-        <span className="font-heading text-xl font-bold text-gray-900">Media Workbench</span>
-      </Link>
-
-      {/* Login Card */}
-      <div className="w-full max-w-[440px] rounded-lg bg-white p-8 shadow-[0_2px_8px_rgba(0,0,0,0.04)] border border-gray-200 sm:p-10">
-        <div className="mb-8 text-center space-y-2">
-          <h1 className="font-heading text-2xl font-semibold text-gray-900">Welcome back</h1>
-          <p className="text-sm text-gray-500">Sign in to continue to your workspace</p>
-        </div>
-
-        {resetSuccess && (
-          <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-4 mb-6">
-            <p className="text-emerald-800 text-sm font-semibold">
-              Password reset successful! You can now sign in with your new password.
-            </p>
+    <div className="min-h-screen bg-gradient-to-b from-gray-50 to-gray-100 flex items-center justify-center px-6 py-12">
+      <div className="w-full max-w-md">
+        {/* Logo */}
+        <Link href="/" className="flex items-center justify-center gap-2.5 mb-8">
+          <div className="w-10 h-10 rounded-xl bg-brand flex items-center justify-center">
+            <span className="text-white font-bold text-sm">A47</span>
           </div>
-        )}
+          <span className="text-xl font-semibold tracking-tight">Media Workbench</span>
+        </Link>
 
-        {error && (
-          <div className="bg-rose-50 border border-rose-200 rounded-lg p-4 mb-6">
-            <p className="text-rose-800 text-sm">{error}</p>
-          </div>
-        )}
+        {/* Login Card */}
+        <div className="glass-card rounded-2xl p-8 shadow-lg">
+          <h1 className="text-2xl font-light text-center mb-2">Welcome back</h1>
+          <p className="text-neutral-500 text-center mb-8">
+            Sign in to continue to your workspace
+          </p>
 
-        <form onSubmit={handleLogin} className="space-y-5">
-          <div className="space-y-2">
-            <label htmlFor="email" className="text-sm font-bold text-gray-900">
-              Email Address
-            </label>
-            <input
-              id="email"
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@company.com"
-              required
-              className="w-full h-11 rounded-lg border border-gray-200 bg-white px-4 text-sm placeholder:text-gray-400 focus:outline-none focus:border-[#FF3C51] focus:ring-2 focus:ring-[#FF3C51]/20 transition-all"
-            />
-          </div>
-
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <label htmlFor="password" className="text-sm font-bold text-gray-900">
-                Password
-              </label>
-              <Link
-                href="/auth/forgot-password"
-                className="text-xs font-semibold text-[#1A7F7F] hover:brightness-110 transition-all"
-              >
-                Forgot Password?
-              </Link>
+          {resetSuccess && (
+            <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 mb-6">
+              <p className="text-emerald-800 text-sm font-semibold">
+                Password reset successful! You can now sign in with your new password.
+              </p>
             </div>
-            <div className="relative">
+          )}
+
+          {error && (
+            <div className="bg-rose-50 border border-rose-200 rounded-xl p-4 mb-6">
+              <p className="text-rose-800 text-sm">{error}</p>
+            </div>
+          )}
+
+          <form onSubmit={handleLogin} className="space-y-6">
+            {/* Email */}
+            <div>
+              <label className="block text-sm font-bold text-neutral-700 mb-2">
+                Email Address
+              </label>
               <input
-                id="password"
-                type={showPassword ? 'text' : 'password'}
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@company.com"
+                required
+                className="w-full bg-white/60 border border-neutral-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 transition-all"
+              />
+            </div>
+
+            {/* Password */}
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <label className="block text-sm font-bold text-neutral-700">
+                  Password
+                </label>
+                <Link
+                  href="/auth/forgot-password"
+                  className="text-xs text-brand hover:text-brand/80 font-semibold transition-colors"
+                >
+                  Forgot Password?
+                </Link>
+              </div>
+              <input
+                type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Enter your password"
                 required
-                className="w-full h-11 rounded-lg border border-gray-200 bg-white px-4 pr-11 text-sm placeholder:text-gray-400 focus:outline-none focus:border-[#FF3C51] focus:ring-2 focus:ring-[#FF3C51]/20 transition-all"
+                className="w-full bg-white/60 border border-neutral-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 transition-all"
               />
-              <button
-                type="button"
-                onClick={() => setShowPassword(!showPassword)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 transition-colors"
-                tabIndex={-1}
-              >
-                {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
-              </button>
+            </div>
+
+            {/* Submit Button */}
+            <Button
+              type="submit"
+              variant="secondary"
+              size="lg"
+              fullWidth
+              isLoading={loading}
+            >
+              Sign In
+            </Button>
+          </form>
+
+          {/* Divider */}
+          <div className="relative my-8">
+            <div className="absolute inset-0 flex items-center">
+              <div className="w-full border-t border-neutral-200"></div>
+            </div>
+            <div className="relative flex justify-center text-sm">
+              <span className="px-4 bg-white/40 text-neutral-500">
+                Don't have an account?
+              </span>
             </div>
           </div>
 
-          <button
-            type="submit"
-            disabled={loading}
-            className="h-11 w-full rounded-lg bg-[#FF3C51] font-semibold text-white shadow-md shadow-[#FF3C51]/20 hover:bg-[#E7000B] disabled:opacity-70 transition-colors text-sm"
-          >
-            {loading ? (
-              <div className="flex items-center justify-center">
-                <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white" />
-              </div>
-            ) : (
-              'Sign In'
-            )}
-          </button>
-        </form>
-
-        <div className="my-6 flex items-center gap-4">
-          <div className="h-px flex-1 bg-gray-200" />
-          <span className="text-xs text-gray-500">Don&apos;t have an account?</span>
-          <div className="h-px flex-1 bg-gray-200" />
+          {/* Sign Up Link */}
+          <Link href="/auth/sign-up">
+            <Button variant="outline" size="lg" fullWidth>
+              Create Account
+            </Button>
+          </Link>
         </div>
 
-        <Link href="/auth/sign-up">
-          <button className="h-11 w-full rounded-lg border border-gray-200 bg-white font-semibold text-gray-900 hover:bg-gray-50 transition-colors text-sm">
-            Create Account
-          </button>
-        </Link>
+        {/* Back to Home */}
+        <div className="text-center mt-6">
+          <Link
+            href="/"
+            className="text-sm text-neutral-500 hover:text-brand transition-colors"
+          >
+            ← Back to Homepage
+          </Link>
+        </div>
       </div>
-
-      <Link
-        href="/"
-        className="mt-8 flex items-center gap-2 text-sm font-medium text-gray-500 transition-colors hover:text-gray-900"
-      >
-        <ArrowLeft className="h-4 w-4" />
-        Back to Homepage
-      </Link>
     </div>
   )
 }
 
 export default function LoginPage() {
   return (
-    <Suspense
-      fallback={
-        <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-          <div className="w-10 h-10 border-4 border-[#FF3C51] border-t-transparent rounded-full animate-spin" />
-        </div>
-      }
-    >
+    <Suspense fallback={
+      <div className="min-h-screen bg-gradient-to-b from-gray-50 to-gray-100 flex items-center justify-center">
+        <div className="w-10 h-10 border-4 border-brand border-t-transparent rounded-full animate-spin"></div>
+      </div>
+    }>
       <LoginForm />
     </Suspense>
   )

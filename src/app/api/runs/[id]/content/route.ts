@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { callOpenRouter, callOpenRouterImageGen, parseAIResponse, GENERATE_CONTENT, GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY, GENERATE_INFOGRAPHIC_PROMPT, getTextFormatPrompt, getTextFormatMaxTokens } from '@/lib/ai'
+import { callOpenRouter, callOpenRouterImageGen, parseAIResponse, GENERATE_CONTENT, GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY, GENERATE_INFOGRAPHIC_PROMPT } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { getTemplatesForCarousel, formatTemplatesForPrompt } from '@/lib/templates'
 
@@ -57,49 +57,24 @@ export async function POST(
       )
     }
 
-    const lensVersion = run.lens_versions
-    const format = run.format_specs
-    const news = run.news
-    const isTextFormat = format.format === 'text'
-
-    // Fetch storyboard artifact (optional for text formats which skip storyboard)
-    const { data: storyboardArtifact } = await supabase
+    // Fetch storyboard artifact
+    const { data: storyboardArtifact, error: storyboardError } = await supabase
       .from('artifacts')
       .select('id, content')
       .eq('run_id', runId)
       .eq('artifact_type', 'storyboard')
       .order('created_at', { ascending: false })
       .limit(1)
-      .maybeSingle()
+      .single()
 
-    // For non-text formats, storyboard is required
-    if (!isTextFormat && !storyboardArtifact) {
+    if (storyboardError || !storyboardArtifact) {
       return NextResponse.json(
         { error: 'Storyboard not found. Please generate storyboard first.' },
         { status: 404 }
       )
     }
 
-    // For text formats without storyboard, fetch the angle artifact instead
-    let angleData: any = null
-    if (isTextFormat && !storyboardArtifact) {
-      const { data: angleArtifact } = await supabase
-        .from('artifacts')
-        .select('id, content')
-        .eq('run_id', runId)
-        .eq('artifact_type', 'angles')
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle()
-
-      if (angleArtifact?.content) {
-        const angles = angleArtifact.content.angle_menu || angleArtifact.content
-        const selectedIndex = run.selected_angle_index ?? 0
-        angleData = Array.isArray(angles) ? angles[selectedIndex] : angles
-      }
-    }
-
-    // For first-time generation, ensure previous step is approved
+    // For first-time generation, ensure storyboard is approved
     // For regeneration (content already exists), allow without status check
     const { count: existingContentCount } = await supabase
       .from('content_outputs')
@@ -108,7 +83,7 @@ export async function POST(
 
     const isRegeneration = (existingContentCount || 0) > 0
 
-    if (!isRegeneration && !isTextFormat && run.status !== 'complete') {
+    if (!isRegeneration && run.status !== 'complete') {
       return NextResponse.json(
         { error: 'Storyboard must be approved before generating content.' },
         { status: 400 }
@@ -116,7 +91,10 @@ export async function POST(
     }
 
     // Build user prompt
-    const storyboard = storyboardArtifact?.content || null
+    const storyboard = storyboardArtifact.content
+    const lensVersion = run.lens_versions
+    const format = run.format_specs
+    const news = run.news
 
     // Convert JSON payload to markdown for AI consumption
     const lensMarkdown = lensVersion.json_payload
@@ -202,7 +180,7 @@ export async function POST(
         mime_type: mimeType,
         generated_at: new Date().toISOString(),
         news_id: news?.id || '',
-        artifact_id: storyboardArtifact!.id,
+        artifact_id: storyboardArtifact.id,
         text_response: textResponse || null,
       }
 
@@ -311,26 +289,9 @@ Generate the carousel content now.
       const carouselStructure = parseAIResponse(structureResponse)
       // Inject source IDs for traceability
       carouselStructure.news_id = news.id
-      carouselStructure.artifact_id = storyboardArtifact!.id
+      carouselStructure.artifact_id = storyboardArtifact.id
 
       // Step 2: Generate carousel copy (actual text content)
-
-      // Build per-template word limits reference from the database
-      // This is critical — Step 1's output does NOT include exact word limits
-      const assignedTemplateIds: string[] = Array.from(new Set(
-        (carouselStructure.slides || []).map((s: any) => s.template_id).filter(Boolean)
-      )) as string[]
-      const wordLimitsRef = assignedTemplateIds.map((tid: string) => {
-        const tpl = templates.find(t => t.id === tid)
-        if (!tpl) return `**${tid}**: (template not found in database)`
-        const fields = Object.entries(tpl.text_limits).map(([field, limit]) => {
-          const l = limit as { min: number; max: number; max_characters?: number }
-          const charNote = l.max_characters ? ` (max ${l.max_characters} chars)` : ''
-          return `  - ${field}: ${l.min}-${l.max} words${charNote}`
-        })
-        return `**${tid}**:\n${fields.join('\n')}`
-      }).join('\n\n')
-
       const copyPrompt = `
 Write copy for each slide based on this news article, storyboard, and template assignments.
 
@@ -344,15 +305,8 @@ ${news?.deep_research_article || news?.summary || '(No article content available
 This storyboard was approved by the user. Follow its narrative strategy and key points.
 ${JSON.stringify(storyboard, null, 2)}
 
-## CAROUSEL STRUCTURE (template assignments per slide)
+## ASSIGNED TEMPLATES WITH WORD LIMITS
 ${JSON.stringify(carouselStructure, null, 2)}
-
-## EXACT WORD LIMITS PER TEMPLATE (from database — you MUST follow these)
-${wordLimitsRef}
-
-IMPORTANT: The word limits above are the EXACT requirements from the template database.
-Every field MUST hit its minimum word count. Under-filling looks broken on the rendered slide.
-For example, if a subtitle requires 60-64 words, you MUST write 60-64 words — not 5, not 35.
 
 ## IMAGE URL
 ${news?.image_scrape_url || '(No image available)'}
@@ -363,10 +317,10 @@ ${lensMarkdown}
 ## INSTRUCTIONS
 1. Read the article carefully
 2. Follow the storyboard's narrative strategy and slide direction
-3. For EVERY field in EVERY slide, check the EXACT WORD LIMITS section above and write copy that matches
+3. For each slide, write copy that EXACTLY matches the word limits
 4. Tell a coherent story across all slides
 5. Extract actual quotes for quote templates
-6. Include word_counts in your output — verify each count matches the limits above
+6. Include word_counts in your output
 
 ## NOTES
 Do NOT include filler text like "..." or ".."
@@ -388,7 +342,7 @@ Generate the copy now.
       const carouselCopy = parseAIResponse(copyResponse)
       // Inject source IDs for traceability
       carouselCopy.news_id = news.id
-      carouselCopy.artifact_id = storyboardArtifact!.id
+      carouselCopy.artifact_id = storyboardArtifact.id
 
       // Determine next version number
       const { data: existingCarouselOutputs } = await supabase
@@ -450,68 +404,10 @@ Generate the copy now.
       })
     } else {
       // ========================================
-      // NON-CAROUSEL FORMAT: Text-specific or generic
+      // NON-CAROUSEL FORMAT: Existing behavior
       // ========================================
 
-      // Check for format-specific text prompt
-      const textPrompt = getTextFormatPrompt(format.spec_name)
-      const maxTokens = textPrompt ? getTextFormatMaxTokens(format.spec_name) : 8192
-
-      let userPrompt: string
-      let systemPrompt: string
-
-      if (textPrompt && isTextFormat) {
-        // TEXT FORMAT: Use format-specific prompt with angle data (storyboard optional)
-        systemPrompt = textPrompt
-
-        const articleContent = news?.deep_research_article || news?.summary || '(No article content available)'
-
-        // Build angle context
-        const angleContext = angleData ? `
-## SELECTED ANGLE
-- **Angle Type**: ${angleData.angle_type || 'N/A'}
-- **Title**: ${angleData.angle_title || 'N/A'}
-- **Thesis**: ${angleData.one_sentence_thesis || 'N/A'}
-- **Key Focus**: ${(angleData.key_focus || []).join(', ')}
-- **Suggested Hook**: ${angleData.suggested_hook || 'N/A'}
-- **Key Quote**: ${angleData.key_quote || 'N/A'}
-- **Emotional Arc**: ${angleData.emotional_arc || 'N/A'}
-- **Supporting Evidence**: ${(angleData.explicit_support || []).join('; ')}
-` : ''
-
-        // Include storyboard if available (backward compat for old text runs)
-        const storyboardContext = storyboard ? `
-## STORYBOARD (approved outline)
-${JSON.stringify(storyboard, null, 2)}
-` : ''
-
-        userPrompt = `
-## SOURCE ARTICLE
-**Title:** ${news?.title || 'Untitled Article'}
-
-${articleContent}
-
----
-${angleContext}
-${storyboardContext}
-## CREATOR LENS
-${lensMarkdown}
-
----
-
-## FORMAT SPECIFICATION
-Format: ${format.spec_name}
-${JSON.stringify(format.spec_details, null, 2)}
-
----
-
-Generate publish-ready content following the format structure defined in your system prompt. Use the selected angle as your creative brief. Match the creator's lens voice exactly.
-`.trim()
-      } else {
-        // NON-TEXT FORMAT: Use generic GENERATE_CONTENT (video, audio, etc.)
-        systemPrompt = GENERATE_CONTENT
-
-        userPrompt = `
+      const userPrompt = `
 Approved Storyboard:
 ${JSON.stringify(storyboard, null, 2)}
 
@@ -531,15 +427,14 @@ Spec Details: ${JSON.stringify(format.spec_details, null, 2)}
 
 Transform this storyboard into publish-ready content that matches the creator's voice and the specified format.
 `.trim()
-      }
 
       // Call OpenRouter API (non-streaming)
       const aiResponse = await callOpenRouter(
-        systemPrompt,
+        GENERATE_CONTENT,
         userPrompt,
         {
           temperature: 0.7,
-          maxTokens
+          maxTokens: 8192
         }
       )
 

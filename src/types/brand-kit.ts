@@ -4,7 +4,7 @@
 export type TemplateCategory = 'carousel' | 'story' | 'post' | 'infographic' | 'other'
 
 // Individual template object (Figma link)
-export interface BrandKitTemplate {
+export interface Template {
   id: string           // UUID for unique identification
   name: string         // Display name (e.g., "Instagram Carousel v2")
   figma_url: string    // Publicly accessible Figma link
@@ -37,7 +37,7 @@ export interface BrandKit {
   id: string
   publisher_id: string
   colors: BrandColors
-  templates: BrandKitTemplate[]
+  templates: Template[]
   guidelines?: string  // Optional brand guidelines text
   avatar_url?: string  // AI avatar image URL
   created_at: string
@@ -47,7 +47,7 @@ export interface BrandKit {
 // Form state for editing (client-side)
 export interface BrandKitFormState {
   colors: BrandColors
-  templates: BrandKitTemplate[]
+  templates: Template[]
   guidelines: string
   avatar_url: string
   avatarFile?: File    // For upload handling
@@ -56,7 +56,7 @@ export interface BrandKitFormState {
 // API request/response types
 export interface BrandKitUpdateRequest {
   colors?: BrandColors
-  templates?: BrandKitTemplate[]
+  templates?: Template[]
   guidelines?: string
   avatar_url?: string
 }

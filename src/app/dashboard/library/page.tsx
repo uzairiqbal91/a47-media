@@ -46,7 +46,6 @@ export default function LibraryPage() {
       supabase
         .from('news')
         .select('*')
-        .or(`source_type.eq.editorial,publisher_id.eq.${user.id}`)
         .order('date', { ascending: false }),
       supabase
         .from('runs')
@@ -55,7 +54,6 @@ export default function LibraryPage() {
           status,
           created_at,
           completed_at,
-          automation_id,
           news!runs_news_id_fkey (
             news_id,
             title,
@@ -441,16 +439,9 @@ export default function LibraryPage() {
                         </div>
 
                         <div className="flex flex-col items-end gap-2 flex-shrink-0">
-                          <div className="flex items-center gap-2">
-                            {(run as any).automation_id && (
-                              <span className="px-2 py-0.5 bg-violet-100 text-violet-700 rounded-lg text-xs font-medium">
-                                Automated
-                              </span>
-                            )}
-                            <span className="px-3 py-1 bg-emerald-100 text-emerald-700 rounded-full text-xs font-semibold">
-                              Completed
-                            </span>
-                          </div>
+                          <span className="px-3 py-1 bg-emerald-100 text-emerald-700 rounded-full text-xs font-semibold">
+                            Completed
+                          </span>
                           <span className="text-sm text-neutral-500">
                             {new Date(run.completed_at || run.created_at).toLocaleDateString('en-US', {
                               month: 'short',

@@ -22,13 +22,11 @@ export default function ArticlesPage() {
 
   const fetchArticles = async () => {
     const supabase = createClient()
-    const { data: { user } } = await supabase.auth.getUser()
 
-    // Show editorial articles (visible to all) + user's own searched articles (private)
+    // Fetch ALL articles, sorted by date (most recent first)
     const { data: articles, error } = await supabase
       .from('news')
       .select('*')
-      .or(`source_type.eq.editorial,publisher_id.eq.${user?.id}`)
       .order('date', { ascending: false })
 
     if (!error && articles) {

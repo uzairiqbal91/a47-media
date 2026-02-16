@@ -15,9 +15,6 @@ dist-ssr
 # Next.js build output
 .next
 
-# TypeScript build info
-tsconfig.tsbuildinfo
-
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

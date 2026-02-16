@@ -146,22 +146,15 @@ export default async function HistoryDetailPage({ params }: PageProps) {
         <h1 className="text-3xl font-bold text-neutral-900 mb-2">
           Content Details
         </h1>
-        <div className="flex items-center gap-3">
-          <p className="text-neutral-600">
-            {new Date(run.completed_at || run.created_at).toLocaleDateString('en-US', {
-              month: 'long',
-              day: 'numeric',
-              year: 'numeric',
-              hour: 'numeric',
-              minute: 'numeric',
-            })}
-          </p>
-          {(run as any).automation_id && (
-            <span className="px-2 py-0.5 bg-violet-100 text-violet-700 rounded-lg text-xs font-medium">
-              Automated
-            </span>
-          )}
-        </div>
+        <p className="text-neutral-600">
+          {new Date(run.completed_at || run.created_at).toLocaleDateString('en-US', {
+            month: 'long',
+            day: 'numeric',
+            year: 'numeric',
+            hour: 'numeric',
+            minute: 'numeric',
+          })}
+        </p>
       </div>
 
       {/* Article Information */}

@@ -71,10 +71,6 @@ export interface NewsArticle {
   sources: any[]
   date: string
   editor_approved: boolean
-  source_type?: 'editorial' | 'user_search'
-  publisher_id?: string
-  search_keyword?: string
-  original_url?: string
 }
 
 export interface FormatSpec {
@@ -91,10 +87,9 @@ export interface Run {
   news_id: string
   lens_version_id: string
   format_spec_id: string
-  status: 'pending' | 'generating' | 'complete' | 'completed' | 'failed'
+  status: 'pending' | 'generating' | 'completed' | 'failed'
   selected_angle_index?: number
   selected_style_index?: number
-  automation_id?: string
   created_at: string
   completed_at?: string
 }
@@ -450,7 +445,7 @@ export interface TemplateInputField {
   node_id: string | null
 }
 
-export interface CarouselTemplate {
+export interface Template {
   id: string
   name: string
   category: string

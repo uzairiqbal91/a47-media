@@ -67,11 +67,9 @@ export default function DashboardPage() {
           .order('created_at', { ascending: false })
           .limit(1),
         // Fetch articles (limit for dashboard, full list in Library)
-        // Only show editorial articles — user-searched articles are private to the wizard
         supabase
           .from('news')
           .select('*')
-          .eq('source_type', 'editorial')
           .order('date', { ascending: false })
           .limit(50),
         // In-progress runs
