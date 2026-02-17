@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import type { BrandKit, BrandKitUpdateRequest, BrandColors, Template } from '@/types/brand-kit'
+import type { BrandKit, BrandKitUpdateRequest, BrandColors, BrandKitTemplate } from '@/types/brand-kit'
 import { DEFAULT_BRAND_COLORS, MAX_TEMPLATES, MAX_GUIDELINES_LENGTH } from '@/types/brand-kit'
 
 // GET - Fetch user's brand kit

@@ -58,12 +58,23 @@ export function TrendingSources({ articles, hasLens }: TrendingSourcesProps) {
     <div className="glass-card rounded-2xl p-6 shadow-sm h-full">
       <div className="flex items-center justify-between mb-4">
         <h2 className="text-lg font-semibold text-neutral-900">Trending Sources</h2>
-        <Link
-          href="/dashboard/library"
-          className="text-sm text-brand hover:text-brand/80 font-medium transition-colors"
-        >
-          View all
-        </Link>
+        <div className="flex items-center gap-3">
+          <Link
+            href="/dashboard/create?search=true"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-brand text-white text-xs font-semibold rounded-lg hover:bg-brand/90 transition-colors"
+          >
+            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+            </svg>
+            Search the Web
+          </Link>
+          <Link
+            href="/dashboard/library"
+            className="text-sm text-brand hover:text-brand/80 font-medium transition-colors"
+          >
+            View all
+          </Link>
+        </div>
       </div>
 
       {/* Compact Search & Filter */}

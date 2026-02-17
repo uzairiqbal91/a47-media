@@ -8,6 +8,8 @@ import { triggerGraphicGenerationWebhook } from '@/lib/webhooks/n8n'
 import { renderTemplate, getTemplate as getFigmaTemplate } from '@/lib/figma/api'
 import { mapSlideToTemplateInputs, mapContentToTemplateInputs } from '@/lib/figma/content-mapper'
 import { FinalContentDisplay } from '@/components/history/FinalContentDisplay'
+import { FormatContentDisplay } from '@/components/content-display'
+import { isStructuredTextContent } from '@/types/text-content'
 import type { WizardData } from './ContentWizard'
 
 interface Step7Props {
@@ -252,10 +254,16 @@ export function Step7GenerateContent({
       // Figma auto-rendering: check for linked templates in Brand Kit
       try {
         const supabase = createClient()
-        const { data: brandKit } = await supabase
+        const { data: { user } } = await supabase.auth.getUser()
+        if (!user) return
+
+        const { data: brandKit, error: bkError } = await supabase
           .from('brand_kits')
           .select('templates')
+          .eq('publisher_id', user.id)
           .single()
+
+        if (bkError && bkError.code !== 'PGRST116') throw bkError
 
         if (brandKit?.templates) {
           const linkedTemplates = (brandKit.templates as any[]).filter(
@@ -374,6 +382,37 @@ export function Step7GenerateContent({
         carousel_copy: content.carousel_copy,
         ...(generatedImageUrls ? { generated_image_urls: generatedImageUrls } : {})
       }, null, 2)
+    } else if (isStructuredTextContent(content)) {
+      // Structured text format — extract the relevant text
+      const c = content.content || content
+      if (c.full_text) {
+        // LinkedIn
+        textToCopy = c.full_text
+      } else if (c.tweets) {
+        // Tweet thread
+        textToCopy = c.tweets.map((t: any) => t.text).join('\n\n')
+      } else if (c.subject_line) {
+        // Newsletter
+        const parts = [
+          `Subject: ${c.subject_line}`,
+          c.greeting, '', c.introduction, '',
+          ...(c.sections || []).flatMap((s: any) => [
+            `## ${s.heading}`, s.body, s.key_takeaway ? `> ${s.key_takeaway}` : '', '',
+          ]),
+          c.cta?.text, c.sign_off,
+        ]
+        textToCopy = parts.filter(Boolean).join('\n')
+      } else if (c.title && c.sections) {
+        // Blog post
+        const parts = [
+          `# ${c.title}`, '', c.introduction, '',
+          ...(c.sections || []).flatMap((s: any) => [`## ${s.heading}`, '', s.body, '']),
+          c.conclusion,
+        ]
+        textToCopy = parts.filter(Boolean).join('\n')
+      } else {
+        textToCopy = JSON.stringify(content, null, 2)
+      }
     } else {
       textToCopy = content.body || JSON.stringify(content, null, 2)
     }
@@ -422,12 +461,41 @@ export function Step7GenerateContent({
           setImagePollingState('ready')
           return
         }
-        // Partial images — restart polling for remaining
+        // Partial images — restart polling for remaining (n8n is still working)
+        setPollingElapsed(0)
+        setImagePollingState('polling')
+        return
       }
     } catch (err) {
       console.error('[Step7] Check Again error:', err)
     }
-    // No images yet — restart polling
+
+    // Zero images — retrigger webhook (n8n likely failed or never received it)
+    if (wizardData.storyboard?.graphic_structure && wizardData.format?.spec_name !== 'Infographic') {
+      console.log('[Step7] Check Again: no images found, retriggering webhook for runId:', wizardData.runId)
+      const webhookResult = await triggerGraphicGenerationWebhook({
+        runId: wizardData.runId || '',
+        newsId: wizardData.article?.news_id || '',
+        newsTitle: wizardData.article?.title || '',
+        formatSpecName: wizardData.format?.spec_name || '',
+        storyboard: wizardData.storyboard.graphic_structure,
+        narrativeStrategy: wizardData.storyboard.narrative_strategy || [],
+        triggeredAt: new Date().toISOString(),
+        lensVersion: {
+          id: wizardData.lens?.lens_versions?.[0]?.id || '',
+          versionNumber: wizardData.lens?.lens_versions?.[0]?.version_number || 1,
+          jsonPayload: wizardData.lens?.lens_versions?.[0]?.json_payload,
+          lensName: wizardData.lens?.name || ''
+        }
+      })
+
+      if (webhookResult.success) {
+        console.log('[Step7] Check Again: webhook retriggered successfully — starting polling')
+      } else {
+        console.error('[Step7] Check Again: webhook retrigger failed:', webhookResult.error)
+      }
+    }
+
     setPollingElapsed(0)
     setImagePollingState('polling')
   }
@@ -555,8 +623,8 @@ export function Step7GenerateContent({
       {/* Content Display */}
       {!isGenerating && content && !error && (
         <>
-          {/* Metadata Bar — skip for carousel formats */}
-          {!isCarouselFormat && content.metadata && (
+          {/* Metadata Bar — skip for carousel formats and structured text content */}
+          {!isCarouselFormat && !isStructuredTextContent(content) && content.metadata && (
             <div className="bg-brand/5 rounded-xl p-4 border border-brand/20 mb-6 flex items-center justify-between">
               <div className="flex items-center gap-6 text-sm">
                 {content.metadata.word_count && (
@@ -830,17 +898,11 @@ export function Step7GenerateContent({
 
           {/* Regular Content Display (non-carousel, non-infographic) */}
           {!content.carousel_structure && !content.carousel_copy && !content.infographic_image && (
-            <div className="bg-white/60 rounded-xl p-8 border border-neutral-200 mb-6">
-              {content.title && (
-                <h2 className="text-2xl font-bold text-neutral-900 mb-6">
-                  {content.title}
-                </h2>
-              )}
-              <div className="prose prose-neutral max-w-none">
-                <div className="whitespace-pre-wrap text-neutral-700 leading-relaxed">
-                  {content.body || JSON.stringify(content, null, 2)}
-                </div>
-              </div>
+            <div className="mb-6">
+              <FormatContentDisplay
+                content={content}
+                formatSpecName={wizardData.format?.spec_name || ''}
+              />
             </div>
           )}
 
