@@ -1,11 +1,13 @@
 import { createClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import { ContentWizard } from '@/components/wizard/ContentWizard'
+import { ErrorBoundary } from '@/components/ErrorBoundary'
 
 interface CreatePageProps {
   searchParams: {
     article?: string
     lens?: string
+    search?: string
   }
 }
 
@@ -72,13 +74,16 @@ export default async function CreatePage({ searchParams }: CreatePageProps) {
 
   return (
     <div className="max-w-6xl mx-auto">
-      <ContentWizard
-        userId={user.id}
-        lenses={lenses || []}
-        formats={formats || []}
-        preselectedArticle={preselectedArticle}
-        preselectedLens={preselectedLens}
-      />
+      <ErrorBoundary context="CreatePage">
+        <ContentWizard
+          userId={user.id}
+          lenses={lenses || []}
+          formats={formats || []}
+          preselectedArticle={preselectedArticle}
+          preselectedLens={preselectedLens}
+          autoOpenSearch={searchParams.search === 'true'}
+        />
+      </ErrorBoundary>
     </div>
   )
 }

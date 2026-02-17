@@ -1,4 +1,4 @@
-import { Template, Layer, LayerType } from './types'
+import { FigmaCanvasTemplate, Layer, LayerType } from './types'
 
 const STORAGE_PREFIX = 'figma_template_'
 const MIGRATION_KEY = 'figma_storage_v2'
@@ -64,9 +64,9 @@ export function clearTemplateOverrides(templateId: string): void {
 }
 
 export function mergeTemplateWithOverrides(
-  template: Template,
+  template: FigmaCanvasTemplate,
   overrides: TemplateOverrides,
-): Template {
+): FigmaCanvasTemplate {
   const backendIds = new Set(template.layers.map(l => l.id))
   const overrideIds = new Set(overrides.layers.map(l => l.id))
   const structureChanged =
@@ -115,9 +115,9 @@ export function decodeAutomationConfig(encoded: string): AutomationEntry[] | nul
 }
 
 export function applyAutomationConfig(
-  template: Template,
+  template: FigmaCanvasTemplate,
   config: AutomationEntry[],
-): Template {
+): FigmaCanvasTemplate {
   const configMap = new Map(config.map(c => [c.id, c]))
 
   return {

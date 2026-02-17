@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, useMemo } from 'react'
 import { useRouter } from 'next/navigation'
 import { Step1SelectArticle } from './Step1SelectArticle'
 import { Step2SelectLens } from './Step2SelectLens'
@@ -15,6 +15,7 @@ interface ContentWizardProps {
   formats: any[]
   preselectedArticle?: any
   preselectedLens?: any
+  autoOpenSearch?: boolean
 }
 
 export interface WizardData {
@@ -29,24 +30,36 @@ export interface WizardData {
   generatedImages: string[] | null // Blob URLs from n8n webhook
 }
 
-const STEPS = [
-  { number: 1, title: 'Select Article', description: 'Choose news to transform' },
-  { number: 2, title: 'Select Lens', description: 'Apply your brand voice' },
-  { number: 3, title: 'Select Format', description: 'Choose output format' },
-  { number: 4, title: 'Generate Angles', description: 'Pick story angle' },
-  { number: 5, title: 'Review Storyboard', description: 'Preview outline' },
-  { number: 6, title: 'Generate Content', description: 'Create final output' },
+interface StepDef {
+  id: string
+  title: string
+  description: string
+}
+
+const ALL_STEPS: StepDef[] = [
+  { id: 'article', title: 'Select Article', description: 'Choose news to transform' },
+  { id: 'lens', title: 'Select Lens', description: 'Apply your brand voice' },
+  { id: 'format', title: 'Select Format', description: 'Choose output format' },
+  { id: 'angles', title: 'Generate Angles', description: 'Pick story angle' },
+  { id: 'storyboard', title: 'Review Storyboard', description: 'Preview outline' },
+  { id: 'content', title: 'Generate Content', description: 'Create final output' },
 ]
+
+// Text formats skip the storyboard step (angle → content directly)
+function isTextFormat(format: any): boolean {
+  return format?.format === 'text'
+}
 
 export function ContentWizard({
   userId,
   lenses,
   formats,
   preselectedArticle,
-  preselectedLens
+  preselectedLens,
+  autoOpenSearch
 }: ContentWizardProps) {
   const router = useRouter()
-  const [currentStep, setCurrentStep] = useState(1)
+  const [currentStepIndex, setCurrentStepIndex] = useState(0)
   const [wizardData, setWizardData] = useState<WizardData>({
     article: preselectedArticle || null,
     lens: preselectedLens || null,
@@ -59,23 +72,35 @@ export function ContentWizard({
     generatedImages: null,
   })
 
+  // Compute active steps based on selected format
+  const steps = useMemo(() => {
+    if (isTextFormat(wizardData.format)) {
+      return ALL_STEPS.filter(s => s.id !== 'storyboard')
+    }
+    return ALL_STEPS
+  }, [wizardData.format])
+
+  const currentStep = steps[currentStepIndex]
+
   const updateWizardData = (updates: Partial<WizardData>) => {
     setWizardData(prev => ({ ...prev, ...updates }))
   }
 
-  const goToStep = (step: number) => {
-    setCurrentStep(step)
+  const goToStepIndex = (index: number) => {
+    if (index >= 0 && index < steps.length) {
+      setCurrentStepIndex(index)
+    }
   }
 
   const nextStep = () => {
-    if (currentStep < STEPS.length) {
-      setCurrentStep(currentStep + 1)
+    if (currentStepIndex < steps.length - 1) {
+      setCurrentStepIndex(currentStepIndex + 1)
     }
   }
 
   const prevStep = () => {
-    if (currentStep > 1) {
-      setCurrentStep(currentStep - 1)
+    if (currentStepIndex > 0) {
+      setCurrentStepIndex(currentStepIndex - 1)
     }
   }
 
@@ -98,36 +123,36 @@ export function ContentWizard({
       {/* Progress Indicator */}
       <div className="mb-8 bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 p-6 shadow-lg shadow-black/5">
         <div className="flex items-center justify-between mb-4">
-          {STEPS.map((step, index) => (
-            <div key={step.number} className="flex items-center flex-1">
+          {steps.map((step, index) => (
+            <div key={step.id} className="flex items-center flex-1">
               {/* Step Circle */}
               <button
-                onClick={() => step.number < currentStep && goToStep(step.number)}
-                disabled={step.number > currentStep}
+                onClick={() => index < currentStepIndex && goToStepIndex(index)}
+                disabled={index > currentStepIndex}
                 className={`
                   w-10 h-10 rounded-full flex items-center justify-center font-bold text-sm transition-all
-                  ${step.number === currentStep
+                  ${index === currentStepIndex
                     ? 'bg-brand text-white scale-110 shadow-lg'
-                    : step.number < currentStep
+                    : index < currentStepIndex
                     ? 'bg-emerald-500 text-white hover:scale-105 cursor-pointer'
                     : 'bg-neutral-200 text-neutral-500 cursor-not-allowed'
                   }
                 `}
               >
-                {step.number < currentStep ? (
+                {index < currentStepIndex ? (
                   <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
                     <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
                   </svg>
                 ) : (
-                  step.number
+                  index + 1
                 )}
               </button>
 
               {/* Connector Line */}
-              {index < STEPS.length - 1 && (
+              {index < steps.length - 1 && (
                 <div className={`
                   flex-1 h-1 mx-2 transition-all
-                  ${step.number < currentStep ? 'bg-emerald-500' : 'bg-neutral-200'}
+                  ${index < currentStepIndex ? 'bg-emerald-500' : 'bg-neutral-200'}
                 `} />
               )}
             </div>
@@ -137,28 +162,30 @@ export function ContentWizard({
         {/* Current Step Info */}
         <div className="text-center">
           <p className="text-sm font-semibold text-brand mb-1">
-            Step {currentStep} of {STEPS.length}
+            Step {currentStepIndex + 1} of {steps.length}
           </p>
           <h2 className="text-xl font-bold text-neutral-900 mb-1">
-            {STEPS[currentStep - 1].title}
+            {currentStep.title}
           </h2>
           <p className="text-sm text-neutral-600">
-            {STEPS[currentStep - 1].description}
+            {currentStep.description}
           </p>
         </div>
       </div>
 
       {/* Step Content */}
       <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 overflow-hidden">
-        {currentStep === 1 && (
+        {currentStep.id === 'article' && (
           <Step1SelectArticle
             wizardData={wizardData}
             updateWizardData={updateWizardData}
+            userId={userId}
             nextStep={nextStep}
             onCancel={handleCancel}
+            autoOpenSearch={autoOpenSearch}
           />
         )}
-        {currentStep === 2 && (
+        {currentStep.id === 'lens' && (
           <Step2SelectLens
             wizardData={wizardData}
             updateWizardData={updateWizardData}
@@ -167,7 +194,7 @@ export function ContentWizard({
             prevStep={prevStep}
           />
         )}
-        {currentStep === 3 && (
+        {currentStep.id === 'format' && (
           <Step3SelectFormat
             wizardData={wizardData}
             updateWizardData={updateWizardData}
@@ -177,7 +204,7 @@ export function ContentWizard({
             prevStep={prevStep}
           />
         )}
-        {currentStep === 4 && (
+        {currentStep.id === 'angles' && (
           <Step4GenerateAngles
             wizardData={wizardData}
             updateWizardData={updateWizardData}
@@ -186,7 +213,7 @@ export function ContentWizard({
             prevStep={prevStep}
           />
         )}
-        {currentStep === 5 && (
+        {currentStep.id === 'storyboard' && (
           <Step6ReviewStoryboard
             wizardData={wizardData}
             updateWizardData={updateWizardData}
@@ -194,7 +221,7 @@ export function ContentWizard({
             prevStep={prevStep}
           />
         )}
-        {currentStep === 6 && (
+        {currentStep.id === 'content' && (
           <Step7GenerateContent
             wizardData={wizardData}
             updateWizardData={updateWizardData}

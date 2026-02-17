@@ -76,7 +76,8 @@ function formatSingleTemplate(t: TemplateForAI): string {
   output += `- Fields: `
   const fieldDescriptions = Object.entries(t.text_limits).map(([field, limit]) => {
     const l = limit as TemplateTextLimit
-    return `${field} (${l.min}-${l.max} words)`
+    const charLimit = l.max_characters ? `, max ${l.max_characters} chars` : ''
+    return `${field} (${l.min}-${l.max} words${charLimit})`
   })
   output += fieldDescriptions.join(', ')
   output += '\n'
@@ -106,11 +107,16 @@ export function formatTemplatesAsJSON(templates: TemplateForAI[]): string {
     content_signals: t.selection_criteria?.content_signals || [],
     categories: t.selection_criteria?.categories || [],
     priority: t.selection_criteria?.priority || 99,
-    fields: Object.entries(t.text_limits).map(([name, limit]) => ({
-      name,
-      min_words: (limit as TemplateTextLimit).min,
-      max_words: (limit as TemplateTextLimit).max
-    }))
+    fields: Object.entries(t.text_limits).map(([name, limit]) => {
+      const l = limit as TemplateTextLimit
+      const field: { name: string; min_words: number; max_words: number; max_characters?: number } = {
+        name,
+        min_words: l.min,
+        max_words: l.max
+      }
+      if (l.max_characters) field.max_characters = l.max_characters
+      return field
+    })
   }))
 
   return JSON.stringify(simplified, null, 2)

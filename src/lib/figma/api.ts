@@ -1,4 +1,4 @@
-import { Template, Layer } from './types'
+import { FigmaCanvasTemplate, Layer } from './types'
 
 // --- Backend response types ---
 
@@ -120,7 +120,7 @@ async function handleResponse<T>(response: Response): Promise<T> {
 
 // --- Type mapping ---
 
-export function mapBackendToTemplate(backend: BackendTemplate): Template {
+export function mapBackendToTemplate(backend: BackendTemplate): FigmaCanvasTemplate {
   const layers: Layer[] = []
   const layerOrder = backend.template_data.layer_order || Object.keys(backend.template_data.layers)
 
@@ -184,7 +184,7 @@ export function mapBackendToTemplate(backend: BackendTemplate): Template {
   }
 }
 
-export function mapListItemToTemplate(item: BackendTemplateListItem): Template {
+export function mapListItemToTemplate(item: BackendTemplateListItem): FigmaCanvasTemplate {
   const layers: Layer[] = item.input_fields.map((field) => {
     const wordLimits = item.word_limits?.[field.name]
     return {
@@ -217,7 +217,7 @@ export function mapListItemToTemplate(item: BackendTemplateListItem): Template {
 
 // --- Reverse mapping (frontend → backend) ---
 
-export function mapTemplateToBackend(template: Template): Partial<BackendTemplate> {
+export function mapTemplateToBackend(template: FigmaCanvasTemplate): Partial<BackendTemplate> {
   const layers: Record<string, BackendLayer> = {}
   const layerOrder: string[] = []
   const inputsRequired: Record<string, { type: string; layer: string; required: boolean }> = {}
@@ -323,7 +323,7 @@ export async function getTemplates(): Promise<BackendTemplateListItem[]> {
   return data.templates
 }
 
-export async function getTemplate(id: string): Promise<Template> {
+export async function getTemplate(id: string): Promise<FigmaCanvasTemplate> {
   const response = await fetch(`/api/figma/templates/${encodeURIComponent(id)}`)
   const data = await handleResponse<BackendTemplate>(response)
   return mapBackendToTemplate(data)

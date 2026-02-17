@@ -6,7 +6,7 @@ import { cn } from '@/lib/utils/cn'
 import type {
   BrandKit,
   BrandColors,
-  Template,
+  BrandKitTemplate,
   TemplateCategory
 } from '@/types/brand-kit'
 import {
@@ -33,13 +33,13 @@ export function BrandKitForm({ initialData }: BrandKitFormProps) {
 
   // Form state
   const [colors, setColors] = useState<BrandColors>(initialData?.colors || DEFAULT_BRAND_COLORS)
-  const [templates, setTemplates] = useState<Template[]>(initialData?.templates || [])
+  const [templates, setTemplates] = useState<BrandKitTemplate[]>(initialData?.templates || [])
   const [guidelines, setGuidelines] = useState(initialData?.guidelines || '')
   const [avatarUrl, setAvatarUrl] = useState(initialData?.avatar_url || '')
 
   // Template form state
   const [showTemplateForm, setShowTemplateForm] = useState(false)
-  const [editingTemplate, setEditingTemplate] = useState<Template | null>(null)
+  const [editingTemplate, setEditingTemplate] = useState<BrandKitTemplate | null>(null)
   const [templateForm, setTemplateForm] = useState({
     name: '',
     figma_url: '',
@@ -137,7 +137,7 @@ export function BrandKitForm({ initialData }: BrandKitFormProps) {
       return
     }
 
-    const newTemplate: Template = {
+    const newTemplate: BrandKitTemplate = {
       id: editingTemplate?.id || crypto.randomUUID(),
       name: templateForm.name,
       figma_url: templateForm.figma_url,
@@ -161,7 +161,7 @@ export function BrandKitForm({ initialData }: BrandKitFormProps) {
     setEditingTemplate(null)
   }
 
-  const handleEditTemplate = (template: Template) => {
+  const handleEditTemplate = (template: BrandKitTemplate) => {
     setEditingTemplate(template)
     setTemplateForm({
       name: template.name,

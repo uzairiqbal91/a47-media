@@ -1,5 +1,5 @@
 import { createServiceClient } from '@/lib/supabase/server'
-import type { Template, TemplateSelectionCriteria, TemplateTextLimit, TemplateInputField } from '@/types/database'
+import type { CarouselTemplate, TemplateSelectionCriteria, TemplateTextLimit, TemplateInputField } from '@/types/database'
 
 export interface TemplateForAI {
   id: string

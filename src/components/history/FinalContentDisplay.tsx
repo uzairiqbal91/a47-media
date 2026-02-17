@@ -1,6 +1,8 @@
 'use client'
 
 import { useState, useEffect, useCallback } from 'react'
+import { FormatContentDisplay } from '@/components/content-display'
+import { isStructuredTextContent } from '@/types/text-content'
 
 interface FinalContentDisplayProps {
   contentData: any
@@ -368,6 +370,18 @@ export function FinalContentDisplay({
   }
 
   // ===== D) REGULAR CONTENT (text/video/audio) =====
+
+  // D1) Structured text content — use FormatContentDisplay
+  if (contentData && isStructuredTextContent(contentData)) {
+    return (
+      <FormatContentDisplay
+        content={contentData}
+        formatSpecName={formatSpecName}
+      />
+    )
+  }
+
+  // D2) Legacy and non-text formats (video beats, audio segments, old text, etc.)
   return (
     <div className="bg-neutral-50 rounded-xl p-6 border border-neutral-200">
       {!contentData && (
@@ -453,7 +467,7 @@ export function FinalContentDisplay({
         </div>
       )}
 
-      {/* Text format - sections */}
+      {/* Legacy text format - sections */}
       {contentData && contentData.sections && Array.isArray(contentData.sections) && (
         <div className="space-y-4">
           {contentData.introduction && (

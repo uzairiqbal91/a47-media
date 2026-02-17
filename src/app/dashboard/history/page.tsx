@@ -39,6 +39,7 @@ export default async function HistoryPage() {
         spec_name,
         format
       ),
+      automation_id,
       content_outputs!content_outputs_run_id_fkey (
         id,
         status
@@ -156,9 +157,16 @@ export default async function HistoryPage() {
 
                   {/* Date & Status */}
                   <div className="flex flex-col items-end gap-2 flex-shrink-0">
-                    <span className="px-3 py-1 bg-emerald-100 text-emerald-700 rounded-full text-xs font-semibold">
-                      Completed
-                    </span>
+                    <div className="flex items-center gap-2">
+                      {(run as any).automation_id && (
+                        <span className="px-2 py-0.5 bg-violet-100 text-violet-700 rounded-lg text-xs font-medium">
+                          Automated
+                        </span>
+                      )}
+                      <span className="px-3 py-1 bg-emerald-100 text-emerald-700 rounded-full text-xs font-semibold">
+                        Completed
+                      </span>
+                    </div>
                     <span className="text-sm text-neutral-500">
                       {new Date(run.completed_at || run.created_at).toLocaleDateString('en-US', {
                         month: 'short',
