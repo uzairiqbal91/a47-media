@@ -1,6 +1,83 @@
 # Content Generation Flows — Developer Reference
 
-This document summarizes how each content output format is generated: which API routes are used, which prompts drive the AI, and where final output is stored. Use it to onboard developers and to trace flows when debugging or adding new formats.
+This document summarizes the full content wizard (article → lens → format → storyboard → content) and how each content output format is generated: which API routes are used, which prompts drive the AI, and where final output is stored. Use it to onboard developers and to trace flows when debugging or adding new formats.
+
+---
+
+## Full Wizard: Start to End
+
+End-to-end flow from article selection through to final content (and optional refinement / TTS / n8n images).
+
+```mermaid
+flowchart TB
+  subgraph Step1["Step 1: Select Article"]
+    S1A[Browse A47 feed or Search the Web]
+    S1A --> S1B[User selects article]
+    S1B --> S1C[Optional: POST /api/search/keyword]
+    S1C --> S1D[Optional: POST /api/search/process]
+  end
+
+  subgraph Step2["Step 2: Select House Lens"]
+    S2A[User selects lens]
+    S2A --> S2B[Lens in wizard state only]
+  end
+
+  subgraph Step3["Step 3: Select Format"]
+    S3A[User selects output format]
+    S3A --> S3B[Create run: Supabase insert into runs]
+    S3B --> S3C[runId set in wizard]
+  end
+
+  subgraph Step4["Step 4: Generate Angles"]
+    S4A[POST /api/runs/:id/angles]
+    S4A --> S4B[GENERATE_ANGLES prompt]
+    S4B --> S4C[artifacts table: artifact_type = angles]
+    S4C --> S4D[User selects one angle]
+  end
+
+  subgraph Step5["Step 5: Review Storyboard (skipped for text/audio)"]
+    S5A[POST /api/runs/:id/storyboard]
+    S5A --> S5B[GENERATE_STORYBOARD prompt]
+    S5B --> S5C[artifacts table: artifact_type = storyboard]
+    S5C --> S5D[User approves → run.status = complete]
+  end
+
+  subgraph Step6["Step 6: Generate Content"]
+    S6A[POST /api/runs/:id/content]
+    S6A --> S6B[Format-specific prompt]
+    S6B --> S6C[content_outputs table]
+    S6C --> S6D{Audio?}
+    S6D -->|Yes| S6E[POST /api/runs/:id/audio]
+    S6D -->|No| S6F{Carousel/Graphic?}
+    S6E --> S6G[content_outputs.audio_file + audio-files bucket]
+    S6F -->|Yes| S6H[n8n webhook → n8n-callback]
+    S6H --> S6I[content_outputs.generated_image_urls]
+    S6F -->|No| S6J[Done]
+  end
+
+  Step1 --> Step2
+  Step2 --> Step3
+  Step3 --> Step4
+  Step4 --> Step5
+  Step5 --> Step6
+```
+
+### Step-by-step summary
+
+| Step | Wizard step | User action | API / DB | Prompt / logic | Where output is saved |
+|------|-------------|-------------|----------|----------------|------------------------|
+| **1** | Select Article | Browse A47 feed or use “Search the Web” | Optional: `POST /api/search/keyword`, then `POST /api/search/process` (Grok search → scrape → deep research → summarise → insert into `news`) | Search/research prompts (see search-prompts) | Article in wizard state; new articles in `news` |
+| **2** | Select House Lens | Pick a lens | None (client state) | — | Lens in wizard state; run already has `lens_version_id` from Step 3 |
+| **3** | Select Format | Pick output format (e.g. Newsletter, Carousel 7, Short audio) | **Create run:** Supabase `runs.insert({ publisher_id, lens_version_id, format_spec_id, news_id, status: 'draft' })` | — | `runs` table; `runId` stored in wizard |
+| **4** | Generate Angles | Click “Generate angles”, then select one angle | `POST /api/runs/[id]/angles` | `GENERATE_ANGLES` (wizard-prompts) | `artifacts` (artifact_type `angles`, content = angle menu JSON) |
+| **5** | Review Storyboard | Generate storyboard (if not text/audio), edit if needed, then “Approve” | `POST /api/runs/[id]/storyboard`; Approve = Supabase `runs.update({ status: 'complete' })` | `GENERATE_STORYBOARD` (wizard-prompts) | `artifacts` (artifact_type `storyboard`); run status → `complete` |
+| **6** | Generate Content | Click “Generate”, then optionally refine / TTS / wait for images | `POST /api/runs/[id]/content`; optional `POST /api/runs/[id]/audio`; optional n8n webhook → `POST /api/webhook/n8n-callback` | Format-specific (see tables below) | `content_outputs`; optional `infographics` / `audio-files` storage; `generated_image_urls` for carousel |
+
+**Notes:**
+
+- **Text/audio formats** skip the storyboard step: steps 4 → 6 (angles → content). Storyboard step is hidden and content generation uses the selected angle as the creative brief.
+- **Run creation** happens in Step 3 (Select Format) via Supabase client insert; there is no dedicated “create run” API route.
+- **Storyboard approval** is required for non-text, non-audio formats before content can be generated; the content route checks `run.status === 'complete'` on first-time generation (regeneration is allowed even if status is not complete).
 
 ---
 
