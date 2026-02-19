@@ -45,9 +45,13 @@ const ALL_STEPS: StepDef[] = [
   { id: 'content', title: 'Generate Content', description: 'Create final output' },
 ]
 
-// Text formats skip the storyboard step (angle → content directly)
+// Text and audio formats skip the storyboard step (angle → content directly)
 function isTextFormat(format: any): boolean {
   return format?.format === 'text'
+}
+
+function isAudioFormat(format: any): boolean {
+  return format?.format === 'audio'
 }
 
 export function ContentWizard({
@@ -60,6 +64,7 @@ export function ContentWizard({
 }: ContentWizardProps) {
   const router = useRouter()
   const [currentStepIndex, setCurrentStepIndex] = useState(0)
+  const [maxStepReached, setMaxStepReached] = useState(0)
   const [wizardData, setWizardData] = useState<WizardData>({
     article: preselectedArticle || null,
     lens: preselectedLens || null,
@@ -74,7 +79,7 @@ export function ContentWizard({
 
   // Compute active steps based on selected format
   const steps = useMemo(() => {
-    if (isTextFormat(wizardData.format)) {
+    if (isTextFormat(wizardData.format) || isAudioFormat(wizardData.format)) {
       return ALL_STEPS.filter(s => s.id !== 'storyboard')
     }
     return ALL_STEPS
@@ -94,7 +99,9 @@ export function ContentWizard({
 
   const nextStep = () => {
     if (currentStepIndex < steps.length - 1) {
-      setCurrentStepIndex(currentStepIndex + 1)
+      const next = currentStepIndex + 1
+      setCurrentStepIndex(next)
+      setMaxStepReached(prev => Math.max(prev, next))
     }
   }
 
@@ -127,19 +134,19 @@ export function ContentWizard({
             <div key={step.id} className="flex items-center flex-1">
               {/* Step Circle */}
               <button
-                onClick={() => index < currentStepIndex && goToStepIndex(index)}
-                disabled={index > currentStepIndex}
+                onClick={() => index !== currentStepIndex && index <= maxStepReached && goToStepIndex(index)}
+                disabled={index > maxStepReached}
                 className={`
                   w-10 h-10 rounded-full flex items-center justify-center font-bold text-sm transition-all
                   ${index === currentStepIndex
                     ? 'bg-brand text-white scale-110 shadow-lg'
-                    : index < currentStepIndex
+                    : index <= maxStepReached
                     ? 'bg-emerald-500 text-white hover:scale-105 cursor-pointer'
                     : 'bg-neutral-200 text-neutral-500 cursor-not-allowed'
                   }
                 `}
               >
-                {index < currentStepIndex ? (
+                {index <= maxStepReached && index !== currentStepIndex ? (
                   <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
                     <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
                   </svg>
@@ -152,7 +159,7 @@ export function ContentWizard({
               {index < steps.length - 1 && (
                 <div className={`
                   flex-1 h-1 mx-2 transition-all
-                  ${index < currentStepIndex ? 'bg-emerald-500' : 'bg-neutral-200'}
+                  ${index < maxStepReached ? 'bg-emerald-500' : 'bg-neutral-200'}
                 `} />
               )}
             </div>

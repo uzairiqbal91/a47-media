@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { callOpenRouter, callOpenRouterImageGen, parseAIResponse, GENERATE_CONTENT, GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY, GENERATE_INFOGRAPHIC_PROMPT, getTextFormatPrompt, getTextFormatMaxTokens } from '@/lib/ai'
+import { callOpenRouter, callOpenRouterImageGen, parseAIResponse, GENERATE_CONTENT, GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY, GENERATE_INFOGRAPHIC_PROMPT, getTextFormatPrompt, getTextFormatMaxTokens, getAudioFormatPrompt, getAudioFormatMaxTokens } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { getTemplatesForCarousel, formatTemplatesForPrompt } from '@/lib/templates'
 
@@ -61,8 +61,9 @@ export async function POST(
     const format = run.format_specs
     const news = run.news
     const isTextFormat = format.format === 'text'
+    const isAudioFormat = format.format === 'audio'
 
-    // Fetch storyboard artifact (optional for text formats which skip storyboard)
+    // Fetch storyboard artifact (optional for text/audio formats which skip storyboard)
     const { data: storyboardArtifact } = await supabase
       .from('artifacts')
       .select('id, content')
@@ -72,17 +73,17 @@ export async function POST(
       .limit(1)
       .maybeSingle()
 
-    // For non-text formats, storyboard is required
-    if (!isTextFormat && !storyboardArtifact) {
+    // For non-text, non-audio formats, storyboard is required
+    if (!isTextFormat && !isAudioFormat && !storyboardArtifact) {
       return NextResponse.json(
         { error: 'Storyboard not found. Please generate storyboard first.' },
         { status: 404 }
       )
     }
 
-    // For text formats without storyboard, fetch the angle artifact instead
+    // For text/audio formats without storyboard, fetch the angle artifact instead
     let angleData: any = null
-    if (isTextFormat && !storyboardArtifact) {
+    if ((isTextFormat || isAudioFormat) && !storyboardArtifact) {
       const { data: angleArtifact } = await supabase
         .from('artifacts')
         .select('id, content')
@@ -108,7 +109,7 @@ export async function POST(
 
     const isRegeneration = (existingContentCount || 0) > 0
 
-    if (!isRegeneration && !isTextFormat && run.status !== 'complete') {
+    if (!isRegeneration && !isTextFormat && !isAudioFormat && run.status !== 'complete') {
       return NextResponse.json(
         { error: 'Storyboard must be approved before generating content.' },
         { status: 400 }
@@ -453,16 +454,60 @@ Generate the copy now.
       // NON-CAROUSEL FORMAT: Text-specific or generic
       // ========================================
 
-      // Check for format-specific text prompt
+      // Check for format-specific prompts
+      const audioPrompt = isAudioFormat ? getAudioFormatPrompt(format.spec_name) : null
       const textPrompt = getTextFormatPrompt(format.spec_name)
-      const maxTokens = textPrompt ? getTextFormatMaxTokens(format.spec_name) : 8192
 
       let userPrompt: string
       let systemPrompt: string
+      let maxTokens: number
 
-      if (textPrompt && isTextFormat) {
+      if (audioPrompt && isAudioFormat) {
+        // AUDIO FORMAT: Skip storyboard — use angle as creative brief (mirrors text format path)
+        systemPrompt = audioPrompt
+        maxTokens = getAudioFormatMaxTokens(format.spec_name)
+
+        const articleContent = news?.deep_research_article || news?.summary || '(No article content available)'
+
+        // Build angle context
+        const angleContext = angleData ? `
+## SELECTED ANGLE
+- **Angle Type**: ${angleData.angle_type || 'N/A'}
+- **Title**: ${angleData.angle_title || 'N/A'}
+- **Thesis**: ${angleData.one_sentence_thesis || 'N/A'}
+- **Key Focus**: ${(angleData.key_focus || []).join(', ')}
+- **Suggested Hook**: ${angleData.suggested_hook || 'N/A'}
+- **Key Quote**: ${angleData.key_quote || 'N/A'}
+- **Emotional Arc**: ${angleData.emotional_arc || 'N/A'}
+- **Supporting Evidence**: ${(angleData.explicit_support || []).join('; ')}
+` : ''
+
+        userPrompt = `
+## SOURCE ARTICLE
+**Title:** ${news?.title || 'Untitled Article'}
+
+${articleContent}
+
+---
+${angleContext}
+## CREATOR LENS
+${lensMarkdown}
+
+---
+
+## FORMAT SPECIFICATION
+Format: ${format.spec_name}
+${JSON.stringify(format.spec_details, null, 2)}
+
+---
+
+Using the angle as your creative brief, produce a 3–5 segment word-for-word broadcast script with embedded NL pacing cues. Return structured JSON matching the schema defined in your system prompt.
+`.trim()
+
+      } else if (textPrompt && isTextFormat) {
         // TEXT FORMAT: Use format-specific prompt with angle data (storyboard optional)
         systemPrompt = textPrompt
+        maxTokens = getTextFormatMaxTokens(format.spec_name)
 
         const articleContent = news?.deep_research_article || news?.summary || '(No article content available)'
 
@@ -508,8 +553,9 @@ ${JSON.stringify(format.spec_details, null, 2)}
 Generate publish-ready content following the format structure defined in your system prompt. Use the selected angle as your creative brief. Match the creator's lens voice exactly.
 `.trim()
       } else {
-        // NON-TEXT FORMAT: Use generic GENERATE_CONTENT (video, audio, etc.)
+        // NON-TEXT, NON-AUDIO FORMAT: Use generic GENERATE_CONTENT (video, etc.)
         systemPrompt = GENERATE_CONTENT
+        maxTokens = 8192
 
         userPrompt = `
 Approved Storyboard:

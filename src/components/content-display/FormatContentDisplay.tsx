@@ -6,6 +6,8 @@ import {
   isNewsletterOutput,
   isTweetThreadOutput,
 } from '@/types/text-content'
+import { isAudioScriptOutput } from '@/types/audio-content'
+import { AudioScriptDisplay } from './AudioScriptDisplay'
 import { BlogPostDisplay } from './BlogPostDisplay'
 import { LinkedInPostDisplay } from './LinkedInPostDisplay'
 import { NewsletterDisplay } from './NewsletterDisplay'
@@ -30,6 +32,10 @@ export function FormatContentDisplay({ content, formatSpecName }: FormatContentD
   }
 
   // Try structured format detection (type guards)
+  if (isAudioScriptOutput(content)) {
+    return <AudioScriptDisplay data={content} />
+  }
+
   if (isTweetThreadOutput(content)) {
     return <TweetThreadDisplay data={content} />
   }

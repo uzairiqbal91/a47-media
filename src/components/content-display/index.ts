@@ -1,4 +1,5 @@
 export { FormatContentDisplay } from './FormatContentDisplay'
+export { AudioScriptDisplay } from './AudioScriptDisplay'
 export { BlogPostDisplay } from './BlogPostDisplay'
 export { LinkedInPostDisplay } from './LinkedInPostDisplay'
 export { NewsletterDisplay } from './NewsletterDisplay'
