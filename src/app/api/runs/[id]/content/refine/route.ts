@@ -20,6 +20,11 @@ function getFormatConstraints(specName: string): string {
     return '\nFORMAT CONSTRAINTS: Keep the same JSON structure with generation_meta, script.segments[], script.sound_design[], and quality_checks. Each segment must have segment_name, timing, duration_minutes, script (TTS-ready text), and optional article_anchor. Control pacing through punctuation: "..." for pauses, short sentences for emphasis, em dashes for beats. NO parenthetical cues like (PAUSE) — the TTS engine reads them literally. Total duration 1.5-3 minutes.'
   }
 
+  // Podcast format match
+  if (specName.toLowerCase().includes('podcast')) {
+    return '\nFORMAT CONSTRAINTS: Keep the same JSON structure with generation_meta (including speakers[]), script.segments[] with dialogue[] turns, script.sound_design[], and quality_checks. Each dialogue turn must have speaker (HOST/GUEST) and text (TTS-ready). Keep the same speaker names and personalities. Control pacing through punctuation — NO parenthetical cues. Total duration 5-10 minutes.'
+  }
+
   return constraints[specName] || ''
 }
 

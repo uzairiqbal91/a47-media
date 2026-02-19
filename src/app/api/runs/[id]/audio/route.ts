@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { synthesizeSpeech, chunkTextForTTS, stripPacingCues, concatenateWavBuffers } from '@/lib/ai/dashscope-tts'
-import { isAudioScriptOutput } from '@/types/audio-content'
+import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import type { AudioFileMetadata } from '@/types/database'
 
@@ -17,8 +17,9 @@ export async function POST(
   try {
     const { id: runId } = await params
     const body = await request.json()
-    const { voice = 'Cherry', instructions } = body as {
+    const { voice = 'Cherry', guestVoice, instructions } = body as {
       voice?: QwenTTSVoice
+      guestVoice?: QwenTTSVoice
       instructions?: string
     }
 
@@ -48,16 +49,16 @@ export async function POST(
       )
     }
 
-    // Validate that content is an audio script
-    if (!isAudioScriptOutput(contentOutput.content)) {
+    // Validate that content is an audio script or podcast script
+    const isPodcast = isPodcastScriptOutput(contentOutput.content)
+    const isAudio = isAudioScriptOutput(contentOutput.content)
+
+    if (!isPodcast && !isAudio) {
       return NextResponse.json(
         { error: 'Content is not an audio script format.' },
         { status: 400 }
       )
     }
-
-    const audioScript = contentOutput.content
-    const segments = audioScript.script.segments
 
     // Fetch run to get news_id
     const { data: run } = await supabase
@@ -71,28 +72,61 @@ export async function POST(
     // Synthesize all segments, collecting WAV buffers
     const allSegmentBuffers: ArrayBuffer[] = []
 
-    for (let i = 0; i < segments.length; i++) {
-      const segment = segments[i]
-      const cleanText = stripPacingCues(segment.script)
-      const textChunks = chunkTextForTTS(cleanText)
+    if (isPodcast) {
+      // Podcast: iterate segments → dialogue turns, alternate voices per speaker
+      const podcastScript = contentOutput.content as import('@/types/audio-content').PodcastScriptOutput
+      const hostVoice: QwenTTSVoice = voice
+      const guestVoiceId: QwenTTSVoice = guestVoice || 'Neil'
 
-      // Synthesize all chunks for this segment
-      const chunkBuffers: ArrayBuffer[] = []
-      for (const chunk of textChunks) {
-        const result = await synthesizeSpeech({
-          text: chunk,
-          voice,
-          instructions: finalInstructions,
-        })
-        chunkBuffers.push(result.audioBuffer)
+      for (const segment of podcastScript.script.segments) {
+        for (const turn of segment.dialogue) {
+          const turnVoice = turn.speaker === 'HOST' ? hostVoice : guestVoiceId
+          const cleanText = stripPacingCues(turn.text)
+          const textChunks = chunkTextForTTS(cleanText)
+
+          const chunkBuffers: ArrayBuffer[] = []
+          for (const chunk of textChunks) {
+            const result = await synthesizeSpeech({
+              text: chunk,
+              voice: turnVoice,
+              instructions: finalInstructions,
+            })
+            chunkBuffers.push(result.audioBuffer)
+          }
+
+          const turnBuffer = chunkBuffers.length === 1
+            ? chunkBuffers[0]
+            : concatenateWavBuffers(chunkBuffers)
+
+          allSegmentBuffers.push(turnBuffer)
+        }
       }
+    } else {
+      // Single-narrator audio: iterate segments → script text
+      const audioScript = contentOutput.content as import('@/types/audio-content').AudioScriptOutput
+      const segments = audioScript.script.segments
 
-      // Combine chunks for this segment into one buffer
-      const segmentBuffer = chunkBuffers.length === 1
-        ? chunkBuffers[0]
-        : concatenateWavBuffers(chunkBuffers)
+      for (let i = 0; i < segments.length; i++) {
+        const segment = segments[i]
+        const cleanText = stripPacingCues(segment.script)
+        const textChunks = chunkTextForTTS(cleanText)
 
-      allSegmentBuffers.push(segmentBuffer)
+        const chunkBuffers: ArrayBuffer[] = []
+        for (const chunk of textChunks) {
+          const result = await synthesizeSpeech({
+            text: chunk,
+            voice,
+            instructions: finalInstructions,
+          })
+          chunkBuffers.push(result.audioBuffer)
+        }
+
+        const segmentBuffer = chunkBuffers.length === 1
+          ? chunkBuffers[0]
+          : concatenateWavBuffers(chunkBuffers)
+
+        allSegmentBuffers.push(segmentBuffer)
+      }
     }
 
     // Stitch all segment buffers into one final WAV
@@ -126,13 +160,20 @@ export async function POST(
     }
 
     // Build metadata
+    const totalSegments = isPodcast
+      ? (contentOutput.content as import('@/types/audio-content').PodcastScriptOutput).script.segments.reduce(
+          (acc: number, seg: import('@/types/audio-content').PodcastSegment) => acc + seg.dialogue.length, 0
+        )
+      : (contentOutput.content as import('@/types/audio-content').AudioScriptOutput).script.segments.length
+
     const audioFileMetadata: AudioFileMetadata = {
       file_url: signedUrlData.signedUrl,
       storage_path: storagePath,
       voice_id: voice,
+      guest_voice_id: isPodcast ? (guestVoice || 'Neil') : undefined,
       model: 'qwen3-tts-instruct-flash',
       generated_at: new Date().toISOString(),
-      total_segments: segments.length,
+      total_segments: totalSegments,
       news_id: run?.news_id || '',
       content_version: contentOutput.version_number,
     }

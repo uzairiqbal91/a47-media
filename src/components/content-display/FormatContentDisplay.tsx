@@ -6,8 +6,9 @@ import {
   isNewsletterOutput,
   isTweetThreadOutput,
 } from '@/types/text-content'
-import { isAudioScriptOutput } from '@/types/audio-content'
+import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
 import { AudioScriptDisplay } from './AudioScriptDisplay'
+import { PodcastScriptDisplay } from './PodcastScriptDisplay'
 import { BlogPostDisplay } from './BlogPostDisplay'
 import { LinkedInPostDisplay } from './LinkedInPostDisplay'
 import { NewsletterDisplay } from './NewsletterDisplay'
@@ -32,6 +33,11 @@ export function FormatContentDisplay({ content, formatSpecName }: FormatContentD
   }
 
   // Try structured format detection (type guards)
+  // Podcast check must come before audio — podcast also has script.segments
+  if (isPodcastScriptOutput(content)) {
+    return <PodcastScriptDisplay data={content} />
+  }
+
   if (isAudioScriptOutput(content)) {
     return <AudioScriptDisplay data={content} />
   }

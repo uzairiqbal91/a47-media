@@ -133,6 +133,7 @@ export interface AudioFileMetadata {
   file_url: string            // Signed URL for playback
   storage_path: string        // e.g. "user123/run456/v1/audio.wav"
   voice_id: string            // e.g. "Cherry"
+  guest_voice_id?: string     // e.g. "Neil" — only for podcast (2-person) format
   model: string               // "qwen3-tts-instruct-flash"
   generated_at: string
   total_segments: number      // How many script segments were stitched
