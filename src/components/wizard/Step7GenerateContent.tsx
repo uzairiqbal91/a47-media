@@ -59,7 +59,7 @@ export function Step7GenerateContent({
   const elapsedRef = useRef<NodeJS.Timeout | null>(null)
 
   // Audio TTS state
-  const isAudioFormat = wizardData.format?.format === 'audio'
+  const isAudioFormat = (wizardData.format?.format || '').toLowerCase() === 'audio'
   const [selectedVoice, setSelectedVoice] = useState<QwenTTSVoice>('Cherry')
   const [isGeneratingAudio, setIsGeneratingAudio] = useState(false)
   const [audioFile, setAudioFile] = useState<AudioFileMetadata | null>(null)
@@ -1007,13 +1007,6 @@ export function Step7GenerateContent({
                 </div>
               )}
 
-              {/* Character limit warning */}
-              {content.script.segments.some((s) => s.script.length > 1900) && (
-                <div className="mb-4 px-3 py-2 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700">
-                  Some segments exceed the 1900 character TTS limit. Please refine the script before generating audio.
-                </div>
-              )}
-
               {/* Audio error */}
               {audioError && (
                 <div className="mb-4 px-3 py-2 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700">
@@ -1027,7 +1020,7 @@ export function Step7GenerateContent({
                   variant="primary"
                   size="lg"
                   onClick={handleGenerateAudio}
-                  disabled={isGeneratingAudio || content.script.segments.some((s) => s.script.length > 1900)}
+                  disabled={isGeneratingAudio}
                   className="w-full"
                 >
                   {isGeneratingAudio ? (
@@ -1052,7 +1045,7 @@ export function Step7GenerateContent({
               {/* Audio Player — shown after synthesis */}
               {audioFile && (
                 <div className="space-y-3">
-                  <AudioPlayer segments={audioFile.segments} voiceId={audioFile.voice_id} />
+                  <AudioPlayer audioFile={audioFile} />
                   <button
                     onClick={() => { setAudioFile(null); setAudioError(null) }}
                     className="text-xs text-brand hover:text-brand/80 font-semibold"

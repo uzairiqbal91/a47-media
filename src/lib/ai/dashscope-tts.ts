@@ -4,7 +4,7 @@
  * Endpoint: POST https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation
  * Model: qwen3-tts-instruct-flash
  * Response: WAV URL (signed, 24h TTL) — downloaded immediately before returning
- * Limit: instruction control max 1,600 tokens
+ * Limit: input text max 600 characters per request
  */
 
 const DASHSCOPE_ENDPOINT = 'https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation'
@@ -120,10 +120,83 @@ export async function synthesizeSpeech(options: SynthesizeOptions): Promise<Synt
 }
 
 /**
+ * Concatenate multiple WAV buffers into a single valid WAV file.
+ * Strips headers from subsequent files and rewrites the combined header.
+ * Assumes all WAV files share the same format (sample rate, bit depth, channels).
+ */
+export function concatenateWavBuffers(buffers: ArrayBuffer[]): ArrayBuffer {
+  if (buffers.length === 0) throw new Error('No WAV buffers to concatenate')
+  if (buffers.length === 1) return buffers[0]
+
+  const WAV_HEADER_SIZE = 44
+
+  // Extract raw audio data (skip 44-byte header) from each buffer
+  const audioChunks = buffers.map(buf => {
+    const view = new Uint8Array(buf)
+    // Verify it's a WAV file (starts with "RIFF")
+    if (view[0] !== 0x52 || view[1] !== 0x49 || view[2] !== 0x46 || view[3] !== 0x46) {
+      // Not a standard WAV — return entire buffer as-is
+      return view
+    }
+    return view.slice(WAV_HEADER_SIZE)
+  })
+
+  const totalDataSize = audioChunks.reduce((sum, chunk) => sum + chunk.byteLength, 0)
+
+  // Copy the header from the first WAV file and update sizes
+  const firstHeader = new Uint8Array(buffers[0]).slice(0, WAV_HEADER_SIZE)
+  const result = new Uint8Array(WAV_HEADER_SIZE + totalDataSize)
+
+  // Copy header
+  result.set(firstHeader, 0)
+
+  // Update RIFF chunk size (bytes 4-7): total file size - 8
+  const riffSize = WAV_HEADER_SIZE + totalDataSize - 8
+  result[4] = riffSize & 0xff
+  result[5] = (riffSize >> 8) & 0xff
+  result[6] = (riffSize >> 16) & 0xff
+  result[7] = (riffSize >> 24) & 0xff
+
+  // Update data sub-chunk size (bytes 40-43): total audio data size
+  result[40] = totalDataSize & 0xff
+  result[41] = (totalDataSize >> 8) & 0xff
+  result[42] = (totalDataSize >> 16) & 0xff
+  result[43] = (totalDataSize >> 24) & 0xff
+
+  // Copy all audio data chunks after the header
+  let offset = WAV_HEADER_SIZE
+  for (const chunk of audioChunks) {
+    result.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+
+  return result.buffer
+}
+
+/**
+ * Convert inline pacing cues to TTS-friendly text before synthesis.
+ * - (PAUSE) / (LONGER PAUSE) / (BEAT) → "..." (ellipsis triggers natural TTS pause)
+ * - (SLOWER), (FASTER), (SOFTER), (LOUDER), (EMPHASIZE: "...") → removed (no text-level equivalent)
+ * Also collapses any resulting double spaces.
+ */
+export function stripPacingCues(text: string): string {
+  return text
+    // Convert pause cues to ellipsis (TTS engines naturally pause on "...")
+    .replace(/\((?:PAUSE|LONGER\s+PAUSE|BEAT)\)/gi, '...')
+    // Remove cues that have no text-level equivalent
+    .replace(/\((?:SLOWER|FASTER|SOFTER|LOUDER|EMPHASIZE(?::\s*(?:"[^"]*"|'[^']*'))?)\)/gi, '')
+    // Collapse multiple consecutive ellipses
+    .replace(/(?:\.{3}\s*){2,}/g, '... ')
+    // Collapse multiple spaces into one
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+}
+
+/**
  * Split text into chunks that fit within DashScope's character limit.
  * Splits at sentence boundaries when possible.
  */
-export function chunkTextForTTS(text: string, maxChars = 1900): string[] {
+export function chunkTextForTTS(text: string, maxChars = 500): string[] {
   if (text.length <= maxChars) return [text]
 
   const chunks: string[] = []

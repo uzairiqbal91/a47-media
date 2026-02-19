@@ -394,7 +394,7 @@ export function FinalContentDisplay({
           formatSpecName={formatSpecName}
         />
         {audioFile && (
-          <AudioPlayer segments={audioFile.segments} voiceId={audioFile.voice_id} />
+          <AudioPlayer audioFile={audioFile} />
         )}
       </div>
     )

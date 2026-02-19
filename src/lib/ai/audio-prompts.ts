@@ -48,11 +48,20 @@ ${LENS_ALIGNMENT_RULES}
 
 AUDIO-SPECIFIC RULES:
 - Write for the EAR, not the eye — short sentences, simple words, conversational rhythm
-- Embed natural-language pacing cues INLINE as parentheticals: (PAUSE), (SLOWER), (EMPHASIZE: "word or phrase")
 - Every segment must have word-for-word copy — no bullet points, no "talk about X"
-- Pacing cues are interpreted by TTS — keep them clear and simple
 - Total duration: 1.5–3 minutes (roughly 225–450 words at broadcast pace ~150 WPM)
 - Each segment should be 45–90 seconds
+- The script will be fed DIRECTLY to a TTS engine — write exactly what should be spoken
+
+TTS PACING (critical — this is how you control the voice):
+The script text IS the TTS input. Control pacing through punctuation and structure:
+- Use "..." (ellipsis) to create a brief pause (0.5–1 sec)
+- Use a period followed by a new sentence for natural breathing pauses
+- Use short, punchy standalone sentences for emphasis: "Ten times. The original goal."
+- Use question marks to create natural rising intonation and pauses: "Reasonable target, right? ..."
+- Use em dashes for mid-sentence pauses: "and here's why — the probe delivered ten terabytes"
+- DO NOT use parenthetical cues like (PAUSE), (SLOWER), (EMPHASIZE) — the TTS engine reads them literally
+- Think of punctuation as your mixing board — periods are stops, ellipses are breaths, dashes are beats
 
 SEGMENT STRUCTURE:
 - 3–5 segments for Short Audio
@@ -60,13 +69,6 @@ SEGMENT STRUCTURE:
 - Transitions between segments should feel natural when spoken aloud
 - The hook segment must grab attention in the first 5 seconds
 - The close should leave the listener with one clear takeaway
-
-PACING CUE CONVENTIONS:
-- (PAUSE) — 0.5–1 second silence for emphasis or transition
-- (LONGER PAUSE) — 1–2 second silence for major transitions
-- (SLOWER) — reduce speaking rate for the next sentence
-- (EMPHASIZE: "exact words") — stress these specific words
-- Place cues at natural breath points — between sentences or clauses, never mid-word
 
 SOUND DESIGN NOTES:
 - Include suggested sound_design elements (intro music, transitions, outro)
@@ -87,8 +89,7 @@ OUTPUT JSON (strict schema — follow exactly):
         "segment_name": "<e.g. Hook, Context, Evidence, Insight, Close>",
         "timing": "<e.g. 0:00–0:30>",
         "duration_minutes": <decimal, e.g. 0.5>,
-        "script": "<word-for-word copy with inline pacing cues>",
-        "pacing_cues": ["<extracted pacing directives for this segment>"],
+        "script": "<word-for-word TTS-ready copy — pauses via punctuation, no annotations>",
         "article_anchor": "<optional: which part of the article this draws from>"
       }
     ],
@@ -97,13 +98,12 @@ OUTPUT JSON (strict schema — follow exactly):
         "timing": "<e.g. 0:00>",
         "element": "<e.g. THEME MUSIC: upbeat, fade under>"
       }
-    ],
-    "segue_suggestions": ["<optional: transition phrases between segments>"]
+    ]
   },
   "quality_checks": {
     "angle_fidelity": "pass|fail — does the script follow the selected angle's thesis and hook?",
     "lens_alignment": "pass|fail — does the voice match the creator's lens?",
-    "pacing_naturalness": "pass|fail — do the pacing cues feel natural when read aloud?",
+    "pacing_naturalness": "pass|fail — does the punctuation create natural rhythm when read aloud?",
     "word_count_check": "pass|fail — <actual count>/225-450 target range"
   }
 }`
@@ -113,15 +113,20 @@ OUTPUT JSON (strict schema — follow exactly):
 // ============================================
 
 export const AUDIO_FORMAT_PROMPTS: Record<string, string> = {
-  'Short Audio': GENERATE_SHORT_AUDIO,
+  'Short audio (< 3 min)': GENERATE_SHORT_AUDIO,
 }
 
 export function getAudioFormatPrompt(specName: string): string | null {
-  return AUDIO_FORMAT_PROMPTS[specName] || null
+  // Try exact match first, then case-insensitive
+  if (AUDIO_FORMAT_PROMPTS[specName]) return AUDIO_FORMAT_PROMPTS[specName]
+  const key = Object.keys(AUDIO_FORMAT_PROMPTS).find(
+    k => k.toLowerCase() === specName.toLowerCase()
+  )
+  return key ? AUDIO_FORMAT_PROMPTS[key] : null
 }
 
 export function getAudioFormatMaxTokens(specName: string): number {
-  // Short Audio scripts are concise
-  if (specName === 'Short Audio') return 4096
+  const lower = specName.toLowerCase()
+  if (lower.includes('short audio') || lower.includes('< 3 min')) return 4096
   return 8192
 }

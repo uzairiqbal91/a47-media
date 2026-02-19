@@ -45,13 +45,9 @@ const ALL_STEPS: StepDef[] = [
   { id: 'content', title: 'Generate Content', description: 'Create final output' },
 ]
 
-// Text and audio formats skip the storyboard step (angle → content directly)
+// Text formats skip the storyboard step (angle → content directly)
 function isTextFormat(format: any): boolean {
-  return format?.format === 'text'
-}
-
-function isAudioFormat(format: any): boolean {
-  return format?.format === 'audio'
+  return (format?.format || '').toLowerCase() === 'text'
 }
 
 export function ContentWizard({
@@ -79,7 +75,7 @@ export function ContentWizard({
 
   // Compute active steps based on selected format
   const steps = useMemo(() => {
-    if (isTextFormat(wizardData.format) || isAudioFormat(wizardData.format)) {
+    if (isTextFormat(wizardData.format)) {
       return ALL_STEPS.filter(s => s.id !== 'storyboard')
     }
     return ALL_STEPS

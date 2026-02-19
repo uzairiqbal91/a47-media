@@ -65,7 +65,6 @@ export function AudioScriptDisplay({ data }: AudioScriptDisplayProps) {
       <div className="space-y-4 mb-6">
         {script.segments.map((segment, idx) => {
           const charCount = segment.script.length
-          const isOverLimit = charCount > 1900
           return (
             <div
               key={idx}
@@ -83,7 +82,7 @@ export function AudioScriptDisplay({ data }: AudioScriptDisplayProps) {
                 <span className="text-xs text-neutral-500">
                   ~{segment.duration_minutes} min
                 </span>
-                <span className={`ml-auto text-xs font-semibold ${isOverLimit ? 'text-red-600' : 'text-neutral-400'}`}>
+                <span className="ml-auto text-xs font-semibold text-neutral-400">
                   {charCount} chars
                 </span>
               </div>
@@ -93,12 +92,6 @@ export function AudioScriptDisplay({ data }: AudioScriptDisplayProps) {
                 <div className="text-neutral-700 leading-relaxed text-sm whitespace-pre-wrap">
                   <HighlightedScript text={segment.script} />
                 </div>
-
-                {isOverLimit && (
-                  <div className="mt-2 px-3 py-1.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700">
-                    Segment exceeds 1900 character TTS limit ({charCount} chars). Refine to shorten before generating audio.
-                  </div>
-                )}
               </div>
 
               {/* Pacing cues panel */}

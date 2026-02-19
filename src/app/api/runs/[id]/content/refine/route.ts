@@ -16,8 +16,8 @@ function getFormatConstraints(specName: string): string {
   }
 
   // Audio format match
-  if (specName === 'Short Audio') {
-    return '\nFORMAT CONSTRAINTS: Keep the same JSON structure with generation_meta, script.segments[], script.sound_design[], and quality_checks. Each segment must have segment_name, timing, duration_minutes, script (word-for-word), pacing_cues[], and optional article_anchor. Keep inline pacing cues as parentheticals: (PAUSE), (SLOWER), (EMPHASIZE: "..."). Total duration 1.5-3 minutes.'
+  if (specName.toLowerCase().includes('short audio')) {
+    return '\nFORMAT CONSTRAINTS: Keep the same JSON structure with generation_meta, script.segments[], script.sound_design[], and quality_checks. Each segment must have segment_name, timing, duration_minutes, script (TTS-ready text), and optional article_anchor. Control pacing through punctuation: "..." for pauses, short sentences for emphasis, em dashes for beats. NO parenthetical cues like (PAUSE) — the TTS engine reads them literally. Total duration 1.5-3 minutes.'
   }
 
   return constraints[specName] || ''

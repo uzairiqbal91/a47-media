@@ -6,8 +6,8 @@ export interface AudioScriptSegment {
   segment_name: string
   timing: string
   duration_minutes: number
-  script: string           // Word-for-word with inline NL pacing: "(PAUSE) The numbers..."
-  pacing_cues: string[]    // Extracted pacing directives for DashScope instructions field
+  script: string           // TTS-ready text — pacing via punctuation (ellipses, dashes, short sentences)
+  pacing_cues?: string[]   // Legacy — kept for backward compat with older scripts
   article_anchor?: string
 }
 
@@ -26,7 +26,7 @@ export interface AudioScriptOutput {
   script: {
     segments: AudioScriptSegment[]
     sound_design: AudioSoundDesignElement[]
-    segue_suggestions?: string[]
+    segue_suggestions?: string[]  // Legacy — removed from new prompt
   }
   quality_checks: {
     angle_fidelity: string

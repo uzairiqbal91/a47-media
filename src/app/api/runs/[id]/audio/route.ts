@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
-import { synthesizeSpeech, chunkTextForTTS } from '@/lib/ai/dashscope-tts'
-import { isAudioScriptOutput, type AudioScriptSegment } from '@/types/audio-content'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { synthesizeSpeech, chunkTextForTTS, stripPacingCues, concatenateWavBuffers } from '@/lib/ai/dashscope-tts'
+import { isAudioScriptOutput } from '@/types/audio-content'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
-import type { AudioFileMetadata, AudioFileSegment } from '@/types/database'
+import type { AudioFileMetadata } from '@/types/database'
 
 /**
- * TTS synthesis endpoint — generates WAV audio from structured audio script
+ * TTS synthesis endpoint — generates a single combined WAV from all script segments
  * POST /api/runs/[id]/audio
  * Body: { voice: QwenTTSVoice, instructions?: string }
  */
@@ -29,6 +29,9 @@ export async function POST(
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
+
+    // Service client for storage operations (bypasses RLS)
+    const serviceClient = await createServiceClient()
 
     // Fetch current content output
     const { data: contentOutput, error: contentError } = await supabase
@@ -56,17 +59,6 @@ export async function POST(
     const audioScript = contentOutput.content
     const segments = audioScript.script.segments
 
-    // Pre-flight validation: check character limits
-    const overLimitSegments = segments
-      .map((s: AudioScriptSegment, i: number) => ({ index: i, name: s.segment_name, chars: s.script.length }))
-      .filter((s: { chars: number }) => s.chars > 1900)
-
-    if (overLimitSegments.length > 0) {
-      return NextResponse.json({
-        error: `Segments exceed character limit: ${overLimitSegments.map((s: { name: string; chars: number }) => `${s.name} (${s.chars} chars)`).join(', ')}. Max 1900 chars per segment.`,
-      }, { status: 400 })
-    }
-
     // Fetch run to get news_id
     const { data: run } = await supabase
       .from('runs')
@@ -74,97 +66,73 @@ export async function POST(
       .eq('id', runId)
       .single()
 
-    const synthesizedSegments: AudioFileSegment[] = []
+    const finalInstructions = instructions || undefined
 
-    // Sequential synthesis with per-segment progress
+    // Synthesize all segments, collecting WAV buffers
+    const allSegmentBuffers: ArrayBuffer[] = []
+
     for (let i = 0; i < segments.length; i++) {
       const segment = segments[i]
+      const cleanText = stripPacingCues(segment.script)
+      const textChunks = chunkTextForTTS(cleanText)
 
-      // Build DashScope instructions from pacing cues
-      const pacingInstructions = segment.pacing_cues && segment.pacing_cues.length > 0
-        ? segment.pacing_cues.join('. ') + '.'
-        : undefined
-
-      const finalInstructions = [instructions, pacingInstructions]
-        .filter(Boolean)
-        .join(' ')
-        || undefined
-
-      // Handle segments that might need chunking (secondary guard)
-      const textChunks = chunkTextForTTS(segment.script)
-
-      let combinedBuffer: ArrayBuffer
-
-      if (textChunks.length === 1) {
-        // Single chunk — direct synthesis
+      // Synthesize all chunks for this segment
+      const chunkBuffers: ArrayBuffer[] = []
+      for (const chunk of textChunks) {
         const result = await synthesizeSpeech({
-          text: segment.script,
+          text: chunk,
           voice,
           instructions: finalInstructions,
         })
-        combinedBuffer = result.audioBuffer
-      } else {
-        // Multiple chunks — synthesize each and concatenate
-        const buffers: ArrayBuffer[] = []
-        for (const chunk of textChunks) {
-          const result = await synthesizeSpeech({
-            text: chunk,
-            voice,
-            instructions: finalInstructions,
-          })
-          buffers.push(result.audioBuffer)
-        }
-        // Simple concatenation (WAV headers will need to be handled by the player)
-        const totalSize = buffers.reduce((sum, b) => sum + b.byteLength, 0)
-        const combined = new Uint8Array(totalSize)
-        let offset = 0
-        for (const buf of buffers) {
-          combined.set(new Uint8Array(buf), offset)
-          offset += buf.byteLength
-        }
-        combinedBuffer = combined.buffer
+        chunkBuffers.push(result.audioBuffer)
       }
 
-      // Upload WAV to Supabase storage
-      const storagePath = `${user.id}/${runId}/v${contentOutput.version_number}/segment-${i}.wav`
+      // Combine chunks for this segment into one buffer
+      const segmentBuffer = chunkBuffers.length === 1
+        ? chunkBuffers[0]
+        : concatenateWavBuffers(chunkBuffers)
 
-      const { error: uploadError } = await supabase.storage
-        .from('audio-files')
-        .upload(storagePath, new Uint8Array(combinedBuffer), {
-          contentType: 'audio/wav',
-          upsert: true,
-        })
+      allSegmentBuffers.push(segmentBuffer)
+    }
 
-      if (uploadError) {
-        console.error(`[Audio TTS] Failed to upload segment ${i}:`, uploadError)
-        throw new Error(`Failed to upload audio segment ${i + 1}: ${uploadError.message}`)
-      }
+    // Stitch all segment buffers into one final WAV
+    const finalBuffer = allSegmentBuffers.length === 1
+      ? allSegmentBuffers[0]
+      : concatenateWavBuffers(allSegmentBuffers)
 
-      // Create signed URL for playback (1 hour expiry)
-      const { data: signedUrlData, error: signedUrlError } = await supabase.storage
-        .from('audio-files')
-        .createSignedUrl(storagePath, 3600)
+    // Upload single WAV to Supabase storage
+    const storagePath = `${user.id}/${runId}/v${contentOutput.version_number}/audio.wav`
 
-      if (signedUrlError || !signedUrlData?.signedUrl) {
-        console.error(`[Audio TTS] Failed to create signed URL for segment ${i}:`, signedUrlError)
-        throw new Error(`Failed to create playback URL for segment ${i + 1}`)
-      }
-
-      synthesizedSegments.push({
-        segment_index: i,
-        segment_name: segment.segment_name,
-        file_url: signedUrlData.signedUrl,
-        storage_path: storagePath,
+    const { error: uploadError } = await serviceClient.storage
+      .from('audio-files')
+      .upload(storagePath, new Uint8Array(finalBuffer), {
+        contentType: 'audio/wav',
+        upsert: true,
       })
+
+    if (uploadError) {
+      console.error('[Audio TTS] Failed to upload audio:', uploadError)
+      throw new Error(`Failed to upload audio: ${uploadError.message}`)
+    }
+
+    // Create signed URL for playback (1 hour expiry)
+    const { data: signedUrlData, error: signedUrlError } = await serviceClient.storage
+      .from('audio-files')
+      .createSignedUrl(storagePath, 3600)
+
+    if (signedUrlError || !signedUrlData?.signedUrl) {
+      console.error('[Audio TTS] Failed to create signed URL:', signedUrlError)
+      throw new Error('Failed to create playback URL')
     }
 
     // Build metadata
     const audioFileMetadata: AudioFileMetadata = {
-      segments: synthesizedSegments,
+      file_url: signedUrlData.signedUrl,
+      storage_path: storagePath,
       voice_id: voice,
       model: 'qwen3-tts-instruct-flash',
       generated_at: new Date().toISOString(),
-      total_segments: synthesizedSegments.length,
+      total_segments: segments.length,
       news_id: run?.news_id || '',
       content_version: contentOutput.version_number,
     }
@@ -178,7 +146,7 @@ export async function POST(
     if (updateError) {
       console.error('[Audio TTS] Failed to save audio metadata:', updateError)
       return NextResponse.json(
-        { error: 'Failed to save audio metadata. Audio files are uploaded.' },
+        { error: 'Failed to save audio metadata. Audio file is uploaded.' },
         { status: 500 }
       )
     }

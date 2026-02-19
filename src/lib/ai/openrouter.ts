@@ -60,6 +60,7 @@ export async function callOpenRouter(
           'X-Title': 'Publisher Lens',
         },
         body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(60_000), // 60s timeout
       })
 
       if (!response.ok) {
@@ -130,6 +131,7 @@ export async function callOpenRouterStream(
           'X-Title': 'Publisher Lens',
         },
         body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(120_000), // 120s timeout for streaming
       })
 
       if (!response.ok) {
@@ -229,6 +231,7 @@ export async function callOpenRouterImageGen(prompt: string): Promise<{
           'X-Title': 'Publisher Lens',
         },
         body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(60_000), // 60s timeout
       })
 
       if (!response.ok) {

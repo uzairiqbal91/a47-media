@@ -60,10 +60,20 @@ export async function POST(
     const lensVersion = run.lens_versions
     const format = run.format_specs
     const news = run.news
-    const isTextFormat = format.format === 'text'
-    const isAudioFormat = format.format === 'audio'
+    const formatCategory = (format.format || '').toLowerCase()
+    const isTextFormat = formatCategory === 'text'
+    const isAudioFormat = formatCategory === 'audio'
 
-    // Fetch storyboard artifact (optional for text/audio formats which skip storyboard)
+    // Debug logging for format detection
+    console.log('[Content Route] Format detection:', {
+      spec_name: format.spec_name,
+      format: format.format,
+      formatCategory,
+      isTextFormat,
+      isAudioFormat,
+    })
+
+    // Fetch storyboard artifact (optional for text formats which skip storyboard)
     const { data: storyboardArtifact } = await supabase
       .from('artifacts')
       .select('id, content')
@@ -73,17 +83,17 @@ export async function POST(
       .limit(1)
       .maybeSingle()
 
-    // For non-text, non-audio formats, storyboard is required
-    if (!isTextFormat && !isAudioFormat && !storyboardArtifact) {
+    // For non-text formats, storyboard is required
+    if (!isTextFormat && !storyboardArtifact) {
       return NextResponse.json(
         { error: 'Storyboard not found. Please generate storyboard first.' },
         { status: 404 }
       )
     }
 
-    // For text/audio formats without storyboard, fetch the angle artifact instead
+    // For text formats without storyboard, fetch the angle artifact instead
     let angleData: any = null
-    if ((isTextFormat || isAudioFormat) && !storyboardArtifact) {
+    if (isTextFormat && !storyboardArtifact) {
       const { data: angleArtifact } = await supabase
         .from('artifacts')
         .select('id, content')
@@ -109,7 +119,7 @@ export async function POST(
 
     const isRegeneration = (existingContentCount || 0) > 0
 
-    if (!isRegeneration && !isTextFormat && !isAudioFormat && run.status !== 'complete') {
+    if (!isRegeneration && !isTextFormat && run.status !== 'complete') {
       return NextResponse.json(
         { error: 'Storyboard must be approved before generating content.' },
         { status: 400 }
@@ -462,25 +472,20 @@ Generate the copy now.
       let systemPrompt: string
       let maxTokens: number
 
+      console.log('[Content Route] Branch decision:', {
+        isAudioFormat,
+        isTextFormat,
+        hasAudioPrompt: !!audioPrompt,
+        hasTextPrompt: !!textPrompt,
+        spec_name: format.spec_name,
+      })
+
       if (audioPrompt && isAudioFormat) {
-        // AUDIO FORMAT: Skip storyboard — use angle as creative brief (mirrors text format path)
+        // AUDIO FORMAT: Use storyboard as narrative outline
         systemPrompt = audioPrompt
         maxTokens = getAudioFormatMaxTokens(format.spec_name)
 
         const articleContent = news?.deep_research_article || news?.summary || '(No article content available)'
-
-        // Build angle context
-        const angleContext = angleData ? `
-## SELECTED ANGLE
-- **Angle Type**: ${angleData.angle_type || 'N/A'}
-- **Title**: ${angleData.angle_title || 'N/A'}
-- **Thesis**: ${angleData.one_sentence_thesis || 'N/A'}
-- **Key Focus**: ${(angleData.key_focus || []).join(', ')}
-- **Suggested Hook**: ${angleData.suggested_hook || 'N/A'}
-- **Key Quote**: ${angleData.key_quote || 'N/A'}
-- **Emotional Arc**: ${angleData.emotional_arc || 'N/A'}
-- **Supporting Evidence**: ${(angleData.explicit_support || []).join('; ')}
-` : ''
 
         userPrompt = `
 ## SOURCE ARTICLE
@@ -489,7 +494,12 @@ Generate the copy now.
 ${articleContent}
 
 ---
-${angleContext}
+
+## APPROVED STORYBOARD
+${JSON.stringify(storyboard, null, 2)}
+
+---
+
 ## CREATOR LENS
 ${lensMarkdown}
 
@@ -501,7 +511,7 @@ ${JSON.stringify(format.spec_details, null, 2)}
 
 ---
 
-Using the angle as your creative brief, produce a 3–5 segment word-for-word broadcast script with embedded NL pacing cues. Return structured JSON matching the schema defined in your system prompt.
+Using the storyboard as your narrative outline, produce a 3–5 segment word-for-word broadcast script. Return structured JSON matching the schema defined in your system prompt.
 `.trim()
 
       } else if (textPrompt && isTextFormat) {
