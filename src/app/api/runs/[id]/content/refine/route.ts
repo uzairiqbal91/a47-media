@@ -15,6 +15,11 @@ function getFormatConstraints(specName: string): string {
     return '\nFORMAT CONSTRAINTS: 280 characters MAX per tweet (HARD LIMIT). Keep the tweets[] array structure with position, text, character_count, tweet_type. Recount characters after any text change.'
   }
 
+  // Audio format match
+  if (specName === 'Short Audio') {
+    return '\nFORMAT CONSTRAINTS: Keep the same JSON structure with generation_meta, script.segments[], script.sound_design[], and quality_checks. Each segment must have segment_name, timing, duration_minutes, script (word-for-word), pacing_cues[], and optional article_anchor. Keep inline pacing cues as parentheticals: (PAUSE), (SLOWER), (EMPHASIZE: "..."). Total duration 1.5-3 minutes.'
+  }
+
   return constraints[specName] || ''
 }
 
@@ -268,12 +273,13 @@ Apply this refinement to the content. Return the complete refined content in the
       )
     }
 
-    // Insert new refined version
+    // Insert new refined version (audio_file explicitly null — stale audio not carried over)
     const { error: insertError } = await supabase
       .from('content_outputs')
       .insert({
         run_id: runId,
         content: refined,
+        audio_file: null,
         version_number: nextVersion,
         is_current: true,
         status: 'final'

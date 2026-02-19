@@ -122,6 +122,29 @@ export interface ContentOutput {
   carousel_structure?: CarouselStructure | null
   carousel_copy?: CarouselCopy | null
   generated_image_urls?: string[] | null
+  audio_file?: AudioFileMetadata | null
+}
+
+// ============================================
+// AUDIO FILE TYPE DEFINITIONS (TTS output)
+// ============================================
+
+export interface AudioFileSegment {
+  segment_index: number
+  segment_name: string
+  file_url: string          // Signed URL for playback
+  storage_path: string      // e.g. "user123/run456/v1/segment-0.wav"
+  duration_seconds?: number
+}
+
+export interface AudioFileMetadata {
+  segments: AudioFileSegment[]
+  voice_id: string           // e.g. "Cherry"
+  model: string              // "qwen3-tts-instruct-flash"
+  generated_at: string
+  total_segments: number
+  news_id: string
+  content_version: number   // Which content_outputs version this was synthesised from
 }
 
 // ============================================

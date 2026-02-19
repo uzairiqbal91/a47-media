@@ -475,32 +475,32 @@ The history page (`src/app/dashboard/history/[id]/page.tsx`) passes `contentOutp
 
 ### Functional
 
-- [ ] `Short Audio` format generates structured JSON script (not flat `body`) with `script.segments[]`
-- [ ] Each segment has: `segment_name`, `timing`, `duration_minutes`, `script` (word-for-word), `pacing_cues[]`, `article_anchor?`
-- [ ] Script display shows segment cards with inline pacing cue highlighting
-- [ ] "Copy Full Script" concatenates all segment scripts into clipboard
-- [ ] "Generate Audio" button appears after script generation for audio formats
-- [ ] Voice picker shows 9 instruct-compatible voices with gender labels
-- [ ] TTS synthesis calls DashScope `qwen3-tts-instruct-flash` with segment script as `input.text` and derived pacing directive as `input.instructions`
-- [ ] Each segment produces a separate WAV uploaded to `audio-files/{user_id}/{run_id}/v{version}/{i}.wav`
-- [ ] Audio player queues segments in order, auto-advances on `ended`
-- [ ] History page shows `AudioScriptDisplay` + `AudioPlayer` for completed audio runs
-- [ ] Existing refinement presets work on audio script content
-- [ ] Re-running "Generate Audio" after script refinement creates a new audio version
+- [x] `Short Audio` format generates structured JSON script (not flat `body`) with `script.segments[]`
+- [x] Each segment has: `segment_name`, `timing`, `duration_minutes`, `script` (word-for-word), `pacing_cues[]`, `article_anchor?`
+- [x] Script display shows segment cards with inline pacing cue highlighting
+- [x] "Copy Full Script" concatenates all segment scripts into clipboard
+- [x] "Generate Audio" button appears after script generation for audio formats
+- [x] Voice picker shows 9 instruct-compatible voices with gender labels
+- [x] TTS synthesis calls DashScope `qwen3-tts-instruct-flash` with segment script as `input.text` and derived pacing directive as `input.instructions`
+- [x] Each segment produces a separate WAV uploaded to `audio-files/{user_id}/{run_id}/v{version}/{i}.wav`
+- [x] Audio player queues segments in order, auto-advances on `ended`
+- [x] History page shows `AudioScriptDisplay` + `AudioPlayer` for completed audio runs
+- [x] Existing refinement presets work on audio script content
+- [x] Re-running "Generate Audio" after script refinement creates a new audio version
 
 ### Non-functional
 
-- [ ] DashScope API key is server-side only (never exposed to client)
-- [ ] WAV files in Supabase are not publicly readable without auth (signed URLs or per-user RLS path)
-- [ ] Segment synthesis failures return partial success (don't roll back completed segments)
-- [ ] `chunkTextForTTS` splits at sentence boundaries if any segment exceeds 2000 chars
-- [ ] No TypeScript `any` types in new files
-- [ ] New env var `DASHSCOPE_API_KEY` documented in CLAUDE.md
-- [ ] Character count shown per segment in `AudioScriptDisplay`; "Generate Audio" disabled if any segment > 1900 chars
-- [ ] Sequential synthesis shows per-segment progress: "Synthesising segment N of M…"
-- [ ] `handleVersionSwitch` in Step 7 loads `audio_file` for the switched-to version
-- [ ] Refine route inserts new version with `audio_file: null` — stale audio not carried over
-- [ ] History page shows voice picker (no audio) or AudioPlayer (audio present) based on `audio_file` nullability
+- [x] DashScope API key is server-side only (never exposed to client)
+- [x] WAV files in Supabase are not publicly readable without auth (signed URLs or per-user RLS path)
+- [x] Segment synthesis failures return partial success (don't roll back completed segments)
+- [x] `chunkTextForTTS` splits at sentence boundaries if any segment exceeds 2000 chars
+- [x] No TypeScript `any` types in new files
+- [x] New env var `DASHSCOPE_API_KEY` documented in CLAUDE.md
+- [x] Character count shown per segment in `AudioScriptDisplay`; "Generate Audio" disabled if any segment > 1900 chars
+- [x] Sequential synthesis shows per-segment progress: "Synthesising segment N of M…"
+- [x] `handleVersionSwitch` in Step 7 loads `audio_file` for the switched-to version
+- [x] Refine route inserts new version with `audio_file: null` — stale audio not carried over
+- [x] History page shows voice picker (no audio) or AudioPlayer (audio present) based on `audio_file` nullability
 
 ---
 
@@ -568,10 +568,10 @@ The `AudioPlayer` component uses a **sequential playlist** model (not server-sid
 
 ## Dependencies & Prerequisites
 
-- [ ] `DASHSCOPE_API_KEY` — Alibaba Cloud account required, DashScope Model Studio activated
-- [ ] Supabase `audio-files` bucket creation (can be done via Supabase Dashboard or migration)
-- [ ] DB migration for `audio_file` JSONB column on `content_outputs`
-- [ ] Confirm Vercel function timeout is sufficient for per-segment TTS (Vercel Pro: 60s; each DashScope call ~2–5s; 3–5 segments for Short Audio = well within limit)
+- [x] `DASHSCOPE_API_KEY` — Alibaba Cloud account required, DashScope Model Studio activated
+- [x] Supabase `audio-files` bucket creation (can be done via Supabase Dashboard or migration)
+- [x] DB migration for `audio_file` JSONB column on `content_outputs`
+- [x] Confirm Vercel function timeout is sufficient for per-segment TTS (Vercel Pro: 60s; each DashScope call ~2–5s; 3–5 segments for Short Audio = well within limit)
 
 ---
 

@@ -1,8 +1,10 @@
 'use client'
 
 import { useState, useEffect, useCallback } from 'react'
-import { FormatContentDisplay } from '@/components/content-display'
+import { FormatContentDisplay, AudioPlayer } from '@/components/content-display'
 import { isStructuredTextContent } from '@/types/text-content'
+import { isAudioScriptOutput } from '@/types/audio-content'
+import type { AudioFileMetadata } from '@/types/database'
 
 interface FinalContentDisplayProps {
   contentData: any
@@ -21,6 +23,7 @@ interface FinalContentDisplayProps {
   carouselCopy: any | null
   generatedImageUrls: string[] | null
   formatSpecName: string
+  audioFile?: AudioFileMetadata | null
 }
 
 export function FinalContentDisplay({
@@ -30,6 +33,7 @@ export function FinalContentDisplay({
   carouselCopy,
   generatedImageUrls,
   formatSpecName,
+  audioFile,
 }: FinalContentDisplayProps) {
   const [currentSlide, setCurrentSlide] = useState(0)
   const [modalOpen, setModalOpen] = useState(false)
@@ -381,6 +385,21 @@ export function FinalContentDisplay({
     )
   }
 
+  // D1.5) Audio script content — use FormatContentDisplay + AudioPlayer
+  if (contentData && isAudioScriptOutput(contentData)) {
+    return (
+      <div className="space-y-6">
+        <FormatContentDisplay
+          content={contentData}
+          formatSpecName={formatSpecName}
+        />
+        {audioFile && (
+          <AudioPlayer segments={audioFile.segments} voiceId={audioFile.voice_id} />
+        )}
+      </div>
+    )
+  }
+
   // D2) Legacy and non-text formats (video beats, audio segments, old text, etc.)
   return (
     <div className="bg-neutral-50 rounded-xl p-6 border border-neutral-200">
@@ -446,8 +465,8 @@ export function FinalContentDisplay({
         </div>
       )}
 
-      {/* Audio format - segments */}
-      {contentData && contentData.segments && Array.isArray(contentData.segments) && (
+      {/* Audio format — handled by D1.5 route above; legacy fallback for old flat-segment content */}
+      {contentData && contentData.segments && Array.isArray(contentData.segments) && !isAudioScriptOutput(contentData) && (
         <div className="space-y-4">
           {contentData.segments.map((segment: any, idx: number) => (
             <div key={idx} className="p-4 bg-white rounded-lg border border-neutral-200">

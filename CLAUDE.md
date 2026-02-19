@@ -84,6 +84,7 @@ npx supabase start         # Local Supabase (optional)
 - **Search**: Grok 4.1 Fast (`:online` for live web)
 - **Deep research**: Grok 4.1 Fast (multi-turn)
 - **Summarization**: Claude Sonnet 4.5
+- **TTS**: Qwen3-TTS-Instruct-Flash via DashScope (audio synthesis)
 
 ### Prompt Structure
 All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
@@ -91,6 +92,7 @@ All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 **Prompt Files**:
 - `wizard-prompts.ts` — GENERATE_ANGLES, GENERATE_STORYBOARD, GENERATE_CONTENT
 - `carousel-prompts.ts` — GENERATE_CAROUSEL_STRUCTURE_DYNAMIC (function), GENERATE_CAROUSEL_COPY
+- `audio-prompts.ts` — GENERATE_SHORT_AUDIO, getAudioFormatPrompt(), getAudioFormatMaxTokens()
 - `infographic-prompts.ts` — GENERATE_INFOGRAPHIC_PROMPT
 - `lens-prompts.ts` — SAMPLE_EXTRACTION_PROMPT, QA_GENERATION_PROMPT, TEST_TRANSFORM_PROMPT
 - `search-prompts.ts` — SEARCH_SYSTEM_PROMPT, DEEP_RESEARCH_SYSTEM, buildDeepResearchUser, SUMMARY_AGENT_SYSTEM
@@ -166,6 +168,7 @@ All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 
 All server-side only:
 - `OPENROUTER_API_KEY` — OpenRouter API access
+- `DASHSCOPE_API_KEY` — Alibaba DashScope API key for Qwen3-TTS audio synthesis
 - `FIGMA_API_URL=http://72.62.254.27:8200` — Figma backend proxy
 - `N8N_GRAPHIC_WEBHOOK_URL` — n8n graphic generation webhook
 - `createServiceClient()` — Uses service role key to bypass RLS
@@ -199,6 +202,7 @@ Verify complete workflow and edge cases:
 - Verify n8n image generation (download individual/all, different formats)
 
 **Recently Completed**:
+- Audio content generation pipeline: Short Audio format with structured JSON script + Qwen3-TTS synthesis (Feb 19, 2026)
 - Search card UX: expandable cards with executive summary (Feb 11, 2026)
 - Smart retrigger: "Check Again" button now retriggers n8n webhook when zero images (Feb 11, 2026)
 - Keyword web search (Feb 10, 2026)
