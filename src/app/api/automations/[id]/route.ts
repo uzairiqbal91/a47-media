@@ -23,6 +23,10 @@ export async function GET(
           id,
           format,
           spec_name
+        ),
+        lenses (
+          id,
+          name
         )
       `)
       .eq('id', id)
@@ -116,6 +120,21 @@ export async function PATCH(
       updates.format_spec_id = body.format_spec_id
     }
 
+    if (body.lens_id !== undefined) {
+      // Validate lens exists and belongs to user
+      const { data: lens } = await supabase
+        .from('lenses')
+        .select('id')
+        .eq('id', body.lens_id)
+        .eq('publisher_id', user.id)
+        .single()
+
+      if (!lens) {
+        return NextResponse.json({ error: 'Invalid House Lens' }, { status: 400 })
+      }
+      updates.lens_id = body.lens_id
+    }
+
     const { data: automation, error } = await supabase
       .from('automations')
       .update(updates)
@@ -127,6 +146,10 @@ export async function PATCH(
           id,
           format,
           spec_name
+        ),
+        lenses (
+          id,
+          name
         )
       `)
       .single()

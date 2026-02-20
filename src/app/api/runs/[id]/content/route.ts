@@ -423,7 +423,6 @@ Generate the copy now.
       // NON-CAROUSEL FORMAT: Existing behavior
       // ========================================
 
-<<<<<<< HEAD
       // Check for format-specific prompts
       const audioPrompt = isAudioFormat ? getAudioFormatPrompt(format.spec_name) : null
       const textPrompt = getTextFormatPrompt(format.spec_name)

@@ -5,6 +5,7 @@ export {
   generateAnglesForRun,
   generateStoryboardForRun,
   generateContentForRun,
+  synthesizeAudioForRun,
   triggerN8nImageGeneration,
 } from './pipeline'
 export type { PipelineResult, ContentResult } from './pipeline'

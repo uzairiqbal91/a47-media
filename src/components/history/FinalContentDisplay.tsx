@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { FormatContentDisplay, AudioPlayer } from '@/components/content-display'
 import { isStructuredTextContent } from '@/types/text-content'
-import { isAudioScriptOutput } from '@/types/audio-content'
+import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
 import type { AudioFileMetadata } from '@/types/database'
 
 interface FinalContentDisplayProps {
@@ -385,7 +385,22 @@ export function FinalContentDisplay({
     )
   }
 
-  // D1.5) Audio script content — use FormatContentDisplay + AudioPlayer
+  // D1.5) Podcast script content — use FormatContentDisplay + AudioPlayer
+  if (contentData && isPodcastScriptOutput(contentData)) {
+    return (
+      <div className="space-y-6">
+        <FormatContentDisplay
+          content={contentData}
+          formatSpecName={formatSpecName}
+        />
+        {audioFile && (
+          <AudioPlayer audioFile={audioFile} />
+        )}
+      </div>
+    )
+  }
+
+  // D1.6) Audio script content — use FormatContentDisplay + AudioPlayer
   if (contentData && isAudioScriptOutput(contentData)) {
     return (
       <div className="space-y-6">
