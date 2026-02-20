@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import { Button } from '@/components/ui/LegacyButton'
+import { Button } from '@/components/ui/button'
 import { getAllTestArticles, type TestArticle } from '@/lib/lens/test-articles'
 import type { LensData } from './StructuredLensEditor'
 
@@ -97,13 +97,13 @@ export function LensTestFlow({
                 className={`
                   text-left p-5 rounded-xl border-2 transition-all
                   ${selectedArticle?.id === article.id
-                    ? 'border-brand bg-brand/5 shadow-lg'
+                    ? 'border-primary bg-primary/5 shadow-lg'
                     : 'border-neutral-200 hover:border-neutral-300 bg-white/60'
                   }
                 `}
               >
                 <div className="flex items-start justify-between mb-2">
-                  <span className="inline-flex items-center px-2 py-1 rounded text-xs font-semibold bg-brand/10 text-brand">
+                  <span className="inline-flex items-center px-2 py-1 rounded text-xs font-semibold bg-primary/10 text-primary">
                     {article.category}
                   </span>
                   <span className="text-xs text-neutral-500">{article.wordCount} words</span>
@@ -112,7 +112,7 @@ export function LensTestFlow({
                 <p className="text-sm text-neutral-600">{article.summary}</p>
 
                 {selectedArticle?.id === article.id && (
-                  <div className="mt-3 pt-3 border-t border-brand/20 flex items-center gap-2 text-brand">
+                  <div className="mt-3 pt-3 border-t border-primary/20 flex items-center gap-2 text-primary">
                     <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
                       <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
                     </svg>
@@ -125,7 +125,7 @@ export function LensTestFlow({
 
           {/* Generate Button */}
           <Button
-            variant="primary"
+            variant="default"
             size="lg"
             onClick={handleGenerateTest}
             disabled={!selectedArticle || isTransforming}
@@ -160,7 +160,7 @@ export function LensTestFlow({
             </h4>
             <button
               onClick={handleRegenerate}
-              className="text-sm text-brand hover:text-brand/80 font-semibold transition-colors"
+              className="text-sm text-primary hover:text-primary/80 font-semibold transition-colors"
             >
               Try Different Article
             </button>
@@ -185,10 +185,10 @@ export function LensTestFlow({
             </div>
 
             {/* Transformed */}
-            <div className="bg-brand/5 rounded-xl border-2 border-brand p-6">
+            <div className="bg-primary/5 rounded-xl border-2 border-primary p-6">
               <div className="flex items-center gap-2 mb-4">
-                <div className="w-2 h-2 rounded-full bg-brand animate-pulse" />
-                <h5 className="text-sm font-bold text-brand uppercase tracking-wide">
+                <div className="w-2 h-2 rounded-full bg-primary animate-pulse" />
+                <h5 className="text-sm font-bold text-primary uppercase tracking-wide">
                   Your Voice
                 </h5>
               </div>
@@ -208,7 +208,7 @@ export function LensTestFlow({
               </p>
               <div className="flex items-center gap-3">
                 <Button
-                  variant="primary"
+                  variant="default"
                   size="lg"
                   onClick={onApprove}
                   className="flex-1"

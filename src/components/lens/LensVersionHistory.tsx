@@ -40,7 +40,7 @@ export function LensVersionHistory({ versions, lensId }: LensVersionHistoryProps
               className={cn(
                 'w-full text-left p-4 rounded-xl border-2 transition-all',
                 selectedVersionId === version.id
-                  ? 'border-brand bg-brand/5'
+                  ? 'border-primary bg-primary/5'
                   : 'border-neutral-200 hover:border-neutral-300 bg-white/60'
               )}
             >
@@ -50,7 +50,7 @@ export function LensVersionHistory({ versions, lensId }: LensVersionHistoryProps
                   <div className={cn(
                     'w-10 h-10 rounded-full flex items-center justify-center font-bold',
                     version.is_current
-                      ? 'bg-brand text-white'
+                      ? 'bg-primary text-white'
                       : 'bg-neutral-100 text-neutral-600'
                   )}>
                     {version.version_number}

@@ -1,6 +1,6 @@
 import { createClient } from '@/lib/supabase/server'
 import Link from 'next/link'
-import { Button } from '@/components/ui/LegacyButton'
+import { Button } from '@/components/ui/button'
 
 export default async function LensPage() {
   const supabase = await createClient()
@@ -77,7 +77,7 @@ export default async function LensPage() {
         {/* Create New Lens Dropdown */}
         <div className="flex gap-3">
           <Link href="/dashboard/lens/create/qa">
-            <Button variant="primary" size="lg">
+            <Button variant="default" size="lg">
               <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6v6m0 0v6m0-6h6m-6 0H6" />
               </svg>
@@ -99,8 +99,8 @@ export default async function LensPage() {
       {lensesWithVersions.length === 0 ? (
         <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 p-12 shadow-lg shadow-black/5 text-center">
           <div className="max-w-md mx-auto">
-            <div className="w-20 h-20 bg-brand/10 rounded-full flex items-center justify-center mx-auto mb-6">
-              <svg className="w-10 h-10 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <div className="w-20 h-20 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-6">
+              <svg className="w-10 h-10 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
               </svg>
             </div>
@@ -113,7 +113,7 @@ export default async function LensPage() {
             </p>
             <div className="flex gap-3 justify-center">
               <Link href="/dashboard/lens/create/qa">
-                <Button variant="primary" size="lg">
+                <Button variant="default" size="lg">
                   Start Q&A Wizard
                 </Button>
               </Link>
@@ -195,7 +195,7 @@ export default async function LensPage() {
                   </Button>
                 </Link>
                 <Link href={`/dashboard/lens/${lens.id}/edit`} className="flex-1">
-                  <Button variant="primary" size="sm" className="w-full">
+                  <Button variant="default" size="sm" className="w-full">
                     <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
                     </svg>
@@ -209,9 +209,9 @@ export default async function LensPage() {
       )}
 
       {/* Help Section */}
-      <div className="mt-12 bg-gradient-to-r from-brand/5 to-brand/10 rounded-2xl border border-brand/20 p-6">
+      <div className="mt-12 bg-gradient-to-r from-brand/5 to-brand/10 rounded-2xl border border-primary/20 p-6">
         <div className="flex items-start gap-4">
-          <div className="w-10 h-10 bg-brand rounded-xl flex items-center justify-center flex-shrink-0">
+          <div className="w-10 h-10 bg-primary rounded-xl flex items-center justify-center flex-shrink-0">
             <svg className="w-5 h-5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
             </svg>

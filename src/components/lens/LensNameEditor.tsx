@@ -67,7 +67,7 @@ export function LensNameEditor({ lensId, initialName }: LensNameEditorProps) {
           value={name}
           onChange={(e) => setName(e.target.value)}
           onKeyDown={handleKeyDown}
-          className="text-3xl font-bold text-neutral-900 bg-white border-2 border-brand rounded-lg px-3 py-1 focus:outline-none focus:ring-2 focus:ring-brand/20"
+          className="text-3xl font-bold text-neutral-900 bg-white border-2 border-primary rounded-lg px-3 py-1 focus:outline-none focus:ring-2 focus:ring-primary/20"
           autoFocus
           disabled={isSaving}
         />
@@ -103,7 +103,7 @@ export function LensNameEditor({ lensId, initialName }: LensNameEditorProps) {
       </h1>
       <button
         onClick={() => setIsEditing(true)}
-        className="p-2 text-neutral-400 hover:text-brand hover:bg-brand/10 rounded-lg transition-colors opacity-0 group-hover:opacity-100"
+        className="p-2 text-neutral-400 hover:text-primary hover:bg-primary/10 rounded-lg transition-colors opacity-0 group-hover:opacity-100"
         title="Rename lens"
       >
         <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">

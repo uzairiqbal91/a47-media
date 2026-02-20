@@ -1,7 +1,7 @@
 import { createClient } from '@/lib/supabase/server'
 import { notFound } from 'next/navigation'
 import Link from 'next/link'
-import { Button } from '@/components/ui/LegacyButton'
+import { Button } from '@/components/ui/button'
 import { LensVersionHistory } from '@/components/lens/LensVersionHistory'
 import { DeleteLensButton } from '@/components/lens/DeleteLensButton'
 import { LensNameEditor } from '@/components/lens/LensNameEditor'
@@ -61,7 +61,7 @@ export default async function LensDetailPage({ params }: LensDetailPageProps) {
       {/* Back Button */}
       <Link
         href="/dashboard/lens"
-        className="inline-flex items-center gap-2 text-neutral-600 hover:text-brand mb-6 transition-colors"
+        className="inline-flex items-center gap-2 text-neutral-600 hover:text-primary mb-6 transition-colors"
       >
         <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
@@ -122,7 +122,7 @@ export default async function LensDetailPage({ params }: LensDetailPageProps) {
         {/* Action Buttons */}
         <div className="flex items-center gap-3">
           <Link href={`/dashboard/lens/${lens.id}/edit`} className="flex-1">
-            <Button variant="primary" size="lg" className="w-full">
+            <Button variant="default" size="lg" className="w-full">
               <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
               </svg>

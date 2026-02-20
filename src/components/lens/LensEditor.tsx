@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
-import { Button } from '@/components/ui/LegacyButton'
+import { Button } from '@/components/ui/button'
 import { StructuredLensEditor, type LensData } from './StructuredLensEditor'
 import { LensTestFlow } from './LensTestFlow'
 import { validateLensData } from '@/lib/lens/lens-validation'
@@ -141,7 +141,7 @@ export function LensEditor({
       <div className="mb-8">
         <Link
           href={`/dashboard/lens/${lensId}`}
-          className="inline-flex items-center gap-2 text-neutral-600 hover:text-brand mb-4 transition-colors"
+          className="inline-flex items-center gap-2 text-neutral-600 hover:text-primary mb-4 transition-colors"
         >
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
@@ -189,7 +189,7 @@ export function LensEditor({
           Save Version
         </Button>
         <Button
-          variant="primary"
+          variant="default"
           size="lg"
           onClick={handleMarkDefinitive}
           disabled={isSaving}

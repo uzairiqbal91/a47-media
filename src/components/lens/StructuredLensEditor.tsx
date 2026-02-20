@@ -103,7 +103,7 @@ export function StructuredLensEditor({ lensData, onChange, disabled = false }: S
               <div className="flex items-center gap-4 flex-1 text-left">
                 <div className="flex-shrink-0">
                   {isExpanded ? (
-                    <svg className="w-5 h-5 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <svg className="w-5 h-5 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
                     </svg>
                   ) : (
@@ -141,7 +141,7 @@ export function StructuredLensEditor({ lensData, onChange, disabled = false }: S
                   onChange={(e) => handleFieldChange(section.key, e.target.value)}
                   disabled={disabled}
                   rows={8}
-                  className="mt-4 w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-brand focus:outline-none transition-colors resize-none disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="mt-4 w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-primary focus:outline-none transition-colors resize-none disabled:opacity-50 disabled:cursor-not-allowed"
                   placeholder={section.placeholder}
                 />
                 <div className="mt-2 flex items-center justify-between text-xs text-neutral-500">

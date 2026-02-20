@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
-import { Button } from '@/components/ui/LegacyButton'
+import { Button } from '@/components/ui/button'
 import { StructuredLensEditor, type LensData } from './StructuredLensEditor'
 import { LensTestFlow } from './LensTestFlow'
 import { parseMarkdownToLensData } from '@/lib/lens/lens-parser'
@@ -245,7 +245,7 @@ export function LensSamplesWizard() {
             Save Version
           </Button>
           <Button
-            variant="primary"
+            variant="default"
             size="lg"
             onClick={handleMarkDefinitive}
             disabled={isSaving}
@@ -293,7 +293,7 @@ export function LensSamplesWizard() {
           type="text"
           value={lensName}
           onChange={(e) => setLensName(e.target.value)}
-          className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-brand focus:outline-none transition-colors"
+          className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-primary focus:outline-none transition-colors"
           placeholder="e.g., Tech Trends Lens, Climate Action Voice, etc."
         />
       </div>
@@ -321,7 +321,7 @@ export function LensSamplesWizard() {
               value={sample}
               onChange={(e) => updateSample(index, e.target.value)}
               rows={8}
-              className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-brand focus:outline-none transition-colors resize-none"
+              className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-primary focus:outline-none transition-colors resize-none"
               placeholder="Paste a complete piece of your content here (min. 100 characters). This could be an article, newsletter, social post, or any writing that represents your voice..."
             />
             <div className="mt-2 flex items-center justify-between text-xs">
@@ -350,9 +350,9 @@ export function LensSamplesWizard() {
         </div>
       )}
 
-      <div className="bg-gradient-to-r from-brand/5 to-brand/10 rounded-2xl border border-brand/20 p-6 mb-8">
+      <div className="bg-gradient-to-r from-brand/5 to-brand/10 rounded-2xl border border-primary/20 p-6 mb-8">
         <div className="flex items-start gap-3">
-          <svg className="w-6 h-6 text-brand flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <svg className="w-6 h-6 text-primary flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
           </svg>
           <div>
@@ -379,7 +379,7 @@ export function LensSamplesWizard() {
         </Button>
 
         <Button
-          variant="primary"
+          variant="default"
           size="lg"
           onClick={handleGenerate}
           disabled={!canGenerate() || isGenerating}

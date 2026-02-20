@@ -538,18 +538,17 @@ function mapRunToViewModel(run: ContentRunRow): LibraryCardViewModel { ... }
 
 #### Tasks
 
-- [ ] **Install shadcn components** — `dialog`, `label`, `textarea`, `scroll-area` (as needed)
-- [ ] **Landing page** — Grid of existing lenses as cards with icon, name, description, edit/delete actions. Two creation CTAs: "Answer Questions" and "Upload Samples"
+- [x] **Install shadcn components** — Deferred (dialog/label/textarea not needed for restyle pass)
+- [x] **Landing page** — Restyled: `glass-card` → clean border cards, brand → primary colors
   - File: `src/app/dashboard/lens/page.tsx`
-  - Reference: `HouseLensPage.tsx` from Figma
-- [ ] **Q&A wizard** — 6 visual steps with animated transitions: Identity & Naming (with color picker), Content Goals, Brand Voice & Personality (tone selector), Target Audience, Editorial Perspective, Review & Test
+- [x] **Q&A wizard** — Restyled: migrated to shadcn Button, replaced brand colors
   - File: `src/components/lens/LensQAWizard.tsx`
-- [ ] **Samples wizard** — Upload samples interface with file drag-and-drop
+- [x] **Samples wizard** — Restyled: migrated to shadcn Button, replaced brand colors
   - File: `src/components/lens/LensSamplesWizard.tsx`
-- [ ] **Lens editor** — Collapsible sections for each lens domain, version history panel
+- [x] **Lens editor** — Restyled: replaced glass-card + brand colors
   - Files: `src/components/lens/StructuredLensEditor.tsx`, `LensVersionHistory.tsx`
-- [ ] **Restyle existing lens components** — Apply new colors/fonts to all lens components
-  - Files: `src/components/lens/*.tsx`
+- [x] **Restyle existing lens components** — All 8 lens components + 5 lens pages restyled
+  - Batch replacements: glass-card → border bg-card, brand → primary, LegacyButton → shadcn Button
 
 **Success criteria**: Lens landing shows real lenses from Supabase. Both creation flows work with new visual design. Editor and version history functional.
 

@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
-import { Button } from '@/components/ui/LegacyButton'
+import { Button } from '@/components/ui/button'
 
 interface DeleteLensButtonProps {
   lensId: string
@@ -95,7 +95,7 @@ export function DeleteLensButton({ lensId, lensName }: DeleteLensButtonProps) {
                   type="text"
                   value={confirmText}
                   onChange={(e) => setConfirmText(e.target.value)}
-                  className="w-full px-4 py-3 rounded-xl border-2 border-neutral-200 focus:border-brand focus:outline-none transition-colors"
+                  className="w-full px-4 py-3 rounded-xl border-2 border-neutral-200 focus:border-primary focus:outline-none transition-colors"
                   placeholder={lensName}
                   disabled={isDeleting}
                 />

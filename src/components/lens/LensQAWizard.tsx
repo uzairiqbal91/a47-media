@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
-import { Button } from '@/components/ui/LegacyButton'
+import { Button } from '@/components/ui/button'
 import { StructuredLensEditor, type LensData } from './StructuredLensEditor'
 import { LensTestFlow } from './LensTestFlow'
 import { parseMarkdownToLensData } from '@/lib/lens/lens-parser'
@@ -233,7 +233,7 @@ export function LensQAWizard() {
                 type="text"
                 value={formData.lensName}
                 onChange={(e) => updateFormData('lensName', e.target.value)}
-                className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-brand focus:outline-none transition-colors"
+                className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-primary focus:outline-none transition-colors"
                 placeholder="e.g., Tech Trends Lens, Climate Action Voice, etc."
               />
               <p className="mt-2 text-xs text-neutral-500">
@@ -254,7 +254,7 @@ export function LensQAWizard() {
                 value={formData.brandVoice}
                 onChange={(e) => updateFormData('brandVoice', e.target.value)}
                 rows={6}
-                className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-brand focus:outline-none transition-colors resize-none"
+                className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-primary focus:outline-none transition-colors resize-none"
                 placeholder="Describe your brand's personality, values, and how you want to sound. Are you authoritative, playful, analytical, empathetic? What makes your voice unique?"
               />
               <p className="mt-2 text-xs text-neutral-500">
@@ -275,7 +275,7 @@ export function LensQAWizard() {
                 value={formData.audience}
                 onChange={(e) => updateFormData('audience', e.target.value)}
                 rows={6}
-                className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-brand focus:outline-none transition-colors resize-none"
+                className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-primary focus:outline-none transition-colors resize-none"
                 placeholder="Describe your ideal readers. What are their interests, demographics, knowledge level, and pain points? What do they care about?"
               />
               <p className="mt-2 text-xs text-neutral-500">
@@ -296,7 +296,7 @@ export function LensQAWizard() {
                 value={formData.topics}
                 onChange={(e) => updateFormData('topics', e.target.value)}
                 rows={4}
-                className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-brand focus:outline-none transition-colors resize-none"
+                className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-primary focus:outline-none transition-colors resize-none"
                 placeholder="e.g., Technology trends, startup ecosystems, AI developments, sustainable tech..."
               />
             </div>
@@ -307,7 +307,7 @@ export function LensQAWizard() {
               <select
                 value={formData.tone}
                 onChange={(e) => updateFormData('tone', e.target.value)}
-                className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-brand focus:outline-none transition-colors"
+                className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-primary focus:outline-none transition-colors"
               >
                 <option value="">Select a tone...</option>
                 <option value="professional">Professional & Authoritative</option>
@@ -332,7 +332,7 @@ export function LensQAWizard() {
                 value={formData.perspective}
                 onChange={(e) => updateFormData('perspective', e.target.value)}
                 rows={6}
-                className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-brand focus:outline-none transition-colors resize-none"
+                className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-primary focus:outline-none transition-colors resize-none"
                 placeholder="How do you approach stories? Do you focus on human impact, business implications, technical deep-dives, future trends? What unique angle do you bring?"
               />
               <p className="mt-2 text-xs text-neutral-500">
@@ -353,7 +353,7 @@ export function LensQAWizard() {
                 value={formData.contentGoals}
                 onChange={(e) => updateFormData('contentGoals', e.target.value)}
                 rows={6}
-                className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-brand focus:outline-none transition-colors resize-none"
+                className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-primary focus:outline-none transition-colors resize-none"
                 placeholder="What do you want your content to achieve? Educate, inspire action, drive decisions, build community? How do you measure success?"
               />
               <p className="mt-2 text-xs text-neutral-500">
@@ -409,7 +409,7 @@ export function LensQAWizard() {
             Save Version
           </Button>
           <Button
-            variant="primary"
+            variant="default"
             size="lg"
             onClick={handleMarkDefinitive}
             disabled={isSaving}
@@ -461,7 +461,7 @@ export function LensQAWizard() {
         </div>
         <div className="h-2 bg-neutral-200 rounded-full overflow-hidden">
           <div
-            className="h-full bg-brand transition-all duration-300"
+            className="h-full bg-primary transition-all duration-300"
             style={{ width: `${(step / 6) * 100}%` }}
           />
         </div>
@@ -488,7 +488,7 @@ export function LensQAWizard() {
 
         {step < 6 ? (
           <Button
-            variant="primary"
+            variant="default"
             size="lg"
             onClick={handleNext}
             disabled={!canProceed()}
@@ -500,7 +500,7 @@ export function LensQAWizard() {
           </Button>
         ) : (
           <Button
-            variant="primary"
+            variant="default"
             size="lg"
             onClick={handleGenerate}
             disabled={!canProceed() || isGenerating}
