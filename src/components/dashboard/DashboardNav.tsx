@@ -13,6 +13,7 @@ import {
   Library,
   Eye,
   LayoutTemplate,
+  Wand2,
   HelpCircle,
   Menu,
 } from 'lucide-react'
@@ -23,6 +24,7 @@ const navItems = [
   { label: 'My Library', href: '/dashboard/library', icon: Library },
   { label: 'House Lens', href: '/dashboard/lens', icon: Eye },
   { label: 'Templates', href: '/dashboard/templates', icon: LayoutTemplate },
+  { label: 'Automations', href: '/dashboard/automations', icon: Wand2 },
 ]
 
 function isRouteActive(pathname: string | null, href: string): boolean {
