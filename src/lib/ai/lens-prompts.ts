@@ -120,27 +120,27 @@ Transform the neutral article into the creator's voice. Output ONLY the transfor
 The output should feel like the creator sat down and wrote this article themselves from scratch.`
 
 /**
- * Tag Extraction Prompt
- * Generates 2-3 concise keyword tags per lens section for at-a-glance display
+ * Card Summary Prompt
+ * Generates a concise card summary (audience, tone, topics, summary) from all 6 lens sections.
+ * Used for at-a-glance lens cards on the home page and wizard right panels.
  */
-export const TAG_EXTRACTION_PROMPT = `You are a tag extraction specialist. Given a House Lens with 6 content sections, extract 2-3 short, descriptive keyword tags for each section.
+export const CARD_SUMMARY_PROMPT = `You are a content strategist. Given a House Lens with 6 content sections, produce a concise card summary that lets a publisher identify this lens at a glance.
 
-Rules:
-- Each tag must be 1-4 words (max 30 characters)
-- Tags should capture the essence of the section — the most distinctive, identifying aspects
-- Use concrete, specific labels (not generic words like "good" or "important")
-- For tone/style sections, use descriptive adjectives (e.g. "Conversational", "Data-Driven")
-- For audience sections, describe WHO they are (e.g. "Tech Executives", "Startup Founders")
-- For topics, name the actual subject areas (e.g. "AI Regulation", "Climate Policy")
-- For goals, describe the intended outcome (e.g. "Thought Leadership", "Drive Decisions")
+Generate exactly four fields:
 
-Return ONLY a valid JSON object with this exact structure — no markdown, no explanation:
+1. **audience** — A short label (max 50 characters) describing who this lens speaks to. Be specific: "Parents & Young Families", "Tech Startup Founders", "Climate Policy Advocates". NOT generic labels like "General readers".
+
+2. **tone** — A short label (max 50 characters) capturing the writing style. Use descriptive pairs: "Warm & Educational", "Sharp & Analytical", "Bold & Conversational". NOT single vague words like "Professional".
+
+3. **topics** — 2-3 topic tags (max 30 characters each). Name the actual subject areas: "AI Ethics", "Urban Planning", "Early Childhood". NOT process words like "Content creation".
+
+4. **summary** — 1-2 sentences (max 200 characters total) that capture the lens identity. What makes this lens distinctive? What kind of content does it produce? Be specific and vivid.
+
+Return ONLY a valid JSON object — no markdown, no explanation:
 {
-  "brand_voice": ["tag1", "tag2"],
-  "target_audience": ["tag1", "tag2"],
-  "topics_covered": ["tag1", "tag2"],
-  "tone_style": ["tag1", "tag2"],
-  "editorial_perspective": ["tag1", "tag2"],
-  "content_goals": ["tag1", "tag2"]
+  "audience": "concise audience label",
+  "tone": "concise tone descriptor",
+  "topics": ["Topic 1", "Topic 2", "Topic 3"],
+  "summary": "One to two sentences capturing the lens identity."
 }`
 

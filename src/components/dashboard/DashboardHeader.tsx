@@ -11,11 +11,14 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
-import { Bell, Settings, User, LogOut, Zap, Eye, Menu } from 'lucide-react'
+import { Settings, User, LogOut, Zap, Eye } from 'lucide-react'
+import { NotificationBell } from '@/components/notifications/NotificationBell'
 import type { User as SupabaseUser } from '@supabase/supabase-js'
 
 interface DashboardHeaderProps {
   user: SupabaseUser
+  creditBalance?: number | null
+  lensCount?: number | null
 }
 
 const PAGE_TITLES: Record<string, string> = {
@@ -39,7 +42,7 @@ function getPageTitle(pathname: string | null): string {
   return match ? match[1] : 'Dashboard'
 }
 
-export function DashboardHeader({ user }: DashboardHeaderProps) {
+export function DashboardHeader({ user, creditBalance, lensCount }: DashboardHeaderProps) {
   const router = useRouter()
   const pathname = usePathname()
   const pageTitle = getPageTitle(pathname)
@@ -67,11 +70,11 @@ export function DashboardHeader({ user }: DashboardHeaderProps) {
           {/* Header Metrics */}
           <div className="hidden sm:flex items-center gap-3 lg:gap-4">
             <button
-              onClick={() => router.push('/dashboard/settings')}
+              onClick={() => router.push('/dashboard/settings?tab=billing')}
               className="flex items-center gap-1.5 text-gray-500 hover:text-primary transition-colors cursor-pointer"
             >
               <Zap className="h-3.5 w-3.5" />
-              <span className="text-xs font-semibold tabular-nums">50</span>
+              <span className="text-xs font-semibold tabular-nums">{creditBalance ?? '—'}</span>
               <span className="hidden md:inline text-[11px] text-gray-400 font-medium">Credits</span>
             </button>
             <button
@@ -79,7 +82,7 @@ export function DashboardHeader({ user }: DashboardHeaderProps) {
               className="flex items-center gap-1.5 text-gray-500 hover:text-primary transition-colors cursor-pointer"
             >
               <Eye className="h-3.5 w-3.5" />
-              <span className="text-xs font-semibold tabular-nums">0</span>
+              <span className="text-xs font-semibold tabular-nums">{lensCount ?? 0}</span>
               <span className="hidden md:inline text-[11px] text-gray-400 font-medium">Lenses</span>
             </button>
           </div>
@@ -88,15 +91,7 @@ export function DashboardHeader({ user }: DashboardHeaderProps) {
           <div className="hidden sm:block h-5 w-px bg-gray-200" />
 
           {/* Notification Bell */}
-          <Button
-            variant="ghost"
-            size="icon"
-            className="relative text-gray-700 hover:bg-primary hover:text-white transition-colors group"
-            aria-label="Notifications"
-          >
-            <Bell className="h-5 w-5" />
-            <span className="absolute top-1 right-1 h-2 w-2 bg-primary rounded-full border-2 border-white group-hover:bg-white group-hover:border-primary" />
-          </Button>
+          <NotificationBell />
 
           {/* Avatar Dropdown */}
           <DropdownMenu>

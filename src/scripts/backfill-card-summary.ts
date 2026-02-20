@@ -1,7 +1,7 @@
 /**
- * Backfill script: Generate AI-polished section tags for existing definitive lenses.
+ * Backfill script: Generate AI card summaries for existing definitive lenses.
  *
- * Usage: npx tsx src/scripts/backfill-lens-tags.ts
+ * Usage: npx tsx src/scripts/backfill-card-summary.ts
  *
  * Requires OPENROUTER_API_KEY and SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY
  * environment variables (or a .env.local file).
@@ -22,29 +22,35 @@ if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY || !OPENROUTER_API_KEY) {
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY)
 
-const TAG_EXTRACTION_PROMPT = `You are a tag extraction specialist. Given a House Lens with 6 content sections, extract 2-3 short, descriptive keyword tags for each section.
+const CARD_SUMMARY_PROMPT = `You are a content strategist. Given a House Lens with 6 content sections, produce a concise card summary that lets a publisher identify this lens at a glance.
 
-Rules:
-- Each tag must be 1-4 words (max 30 characters)
-- Tags should capture the essence of the section — the most distinctive, identifying aspects
-- Use concrete, specific labels (not generic words like "good" or "important")
-- For tone/style sections, use descriptive adjectives (e.g. "Conversational", "Data-Driven")
-- For audience sections, describe WHO they are (e.g. "Tech Executives", "Startup Founders")
-- For topics, name the actual subject areas (e.g. "AI Regulation", "Climate Policy")
-- For goals, describe the intended outcome (e.g. "Thought Leadership", "Drive Decisions")
+Generate exactly four fields:
 
-Return ONLY a valid JSON object with this exact structure — no markdown, no explanation:
+1. **audience** — A short label (max 50 characters) describing who this lens speaks to. Be specific: "Parents & Young Families", "Tech Startup Founders", "Climate Policy Advocates". NOT generic labels like "General readers".
+
+2. **tone** — A short label (max 50 characters) capturing the writing style. Use descriptive pairs: "Warm & Educational", "Sharp & Analytical", "Bold & Conversational". NOT single vague words like "Professional".
+
+3. **topics** — 2-3 topic tags (max 30 characters each). Name the actual subject areas: "AI Ethics", "Urban Planning", "Early Childhood". NOT process words like "Content creation".
+
+4. **summary** — 1-2 sentences (max 200 characters total) that capture the lens identity. What makes this lens distinctive? What kind of content does it produce? Be specific and vivid.
+
+Return ONLY a valid JSON object — no markdown, no explanation:
 {
-  "brand_voice": ["tag1", "tag2"],
-  "target_audience": ["tag1", "tag2"],
-  "topics_covered": ["tag1", "tag2"],
-  "tone_style": ["tag1", "tag2"],
-  "editorial_perspective": ["tag1", "tag2"],
-  "content_goals": ["tag1", "tag2"]
+  "audience": "concise audience label",
+  "tone": "concise tone descriptor",
+  "topics": ["Topic 1", "Topic 2", "Topic 3"],
+  "summary": "One to two sentences capturing the lens identity."
 }`
 
-async function generateTags(payload: any): Promise<Record<string, string[]> | null> {
-  const userPrompt = `Extract tags from this House Lens:
+interface CardSummary {
+  audience: string
+  tone: string
+  topics: string[]
+  summary: string
+}
+
+async function generateCardSummary(payload: any): Promise<CardSummary | null> {
+  const userPrompt = `Generate a card summary for this House Lens:
 
 # Brand Voice & Personality
 ${payload.brand_voice || '(empty)'}
@@ -70,16 +76,16 @@ ${payload.content_goals || '(empty)'}`
       'Authorization': `Bearer ${OPENROUTER_API_KEY}`,
       'Content-Type': 'application/json',
       'HTTP-Referer': APP_URL,
-      'X-Title': 'Lens Tag Backfill',
+      'X-Title': 'Lens Card Summary Backfill',
     },
     body: JSON.stringify({
       model: 'anthropic/claude-sonnet-4.5',
       messages: [
-        { role: 'system', content: TAG_EXTRACTION_PROMPT },
+        { role: 'system', content: CARD_SUMMARY_PROMPT },
         { role: 'user', content: userPrompt },
       ],
       temperature: 0.3,
-      max_tokens: 512,
+      max_tokens: 256,
     }),
   })
 
@@ -94,24 +100,27 @@ ${payload.content_goals || '(empty)'}`
   if (!jsonMatch) return null
 
   try {
-    const tags = JSON.parse(jsonMatch[0])
-    // Validate and sanitize
-    const validKeys = ['brand_voice', 'target_audience', 'topics_covered', 'tone_style', 'editorial_perspective', 'content_goals']
-    for (const key of validKeys) {
-      if (!Array.isArray(tags[key])) {
-        tags[key] = []
-      } else {
-        tags[key] = tags[key].slice(0, 3).map((t: any) => String(t).substring(0, 30))
-      }
+    const parsed = JSON.parse(jsonMatch[0])
+
+    // Validate and truncate fields
+    if (typeof parsed.audience !== 'string' || typeof parsed.tone !== 'string' ||
+        !Array.isArray(parsed.topics) || typeof parsed.summary !== 'string') {
+      return null
     }
-    return tags
+
+    return {
+      audience: parsed.audience.substring(0, 50),
+      tone: parsed.tone.substring(0, 50),
+      topics: parsed.topics.slice(0, 3).map((t: any) => String(t).substring(0, 30)),
+      summary: parsed.summary.substring(0, 200),
+    }
   } catch {
     return null
   }
 }
 
 async function main() {
-  console.log('Fetching definitive lens versions without tags...')
+  console.log('Fetching definitive lens versions without card_summary...')
 
   const { data: versions, error } = await supabase
     .from('lens_versions')
@@ -124,8 +133,8 @@ async function main() {
     process.exit(1)
   }
 
-  // Filter to only those without section_tags
-  const toBackfill = versions?.filter(v => v.json_payload && !v.json_payload.section_tags) || []
+  // Filter to only those without card_summary
+  const toBackfill = versions?.filter(v => v.json_payload && !v.json_payload.card_summary) || []
 
   console.log(`Found ${toBackfill.length} versions to backfill (out of ${versions?.length || 0} total definitive versions)`)
 
@@ -141,15 +150,15 @@ async function main() {
     const payload = version.json_payload
     console.log(`  Processing version ${version.id}...`)
 
-    const tags = await generateTags(payload)
-    if (!tags) {
+    const summary = await generateCardSummary(payload)
+    if (!summary) {
       console.log(`    FAILED — skipping`)
       failed++
       continue
     }
 
-    // Merge section_tags into existing json_payload
-    const updatedPayload = { ...payload, section_tags: tags }
+    // Merge card_summary into existing json_payload
+    const updatedPayload = { ...payload, card_summary: summary }
 
     const { error: updateError } = await supabase
       .from('lens_versions')
@@ -160,7 +169,7 @@ async function main() {
       console.log(`    UPDATE FAILED: ${updateError.message}`)
       failed++
     } else {
-      console.log(`    OK — ${Object.values(tags).flat().length} tags generated`)
+      console.log(`    OK — "${summary.audience}" / "${summary.tone}" / ${summary.topics.length} topics`)
       success++
     }
 

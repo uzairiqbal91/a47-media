@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { TAG_EXTRACTION_PROMPT, parseAIResponse } from '@/lib/ai'
+import { CARD_SUMMARY_PROMPT, parseAIResponse } from '@/lib/ai'
+import { validateCardSummary } from '@/lib/lens/types'
 
 /**
- * Generate polished section tags for a House Lens
- * POST /api/lens/generate-tags
+ * Generate a card summary for a House Lens
+ * POST /api/lens/generate-card-summary
  */
 export async function POST(request: NextRequest) {
   try {
@@ -23,12 +24,12 @@ export async function POST(request: NextRequest) {
 
     // At least some sections should have content
     const sections = [brand_voice, target_audience, topics_covered, tone_style, editorial_perspective, content_goals]
-    const filledSections = sections.filter(s => s && s.trim().length > 0)
+    const filledSections = sections.filter(s => typeof s === 'string' && s.trim().length > 0)
     if (filledSections.length < 2) {
       return NextResponse.json({ error: 'At least 2 lens sections required' }, { status: 400 })
     }
 
-    const userPrompt = `Extract tags from this House Lens:
+    const userPrompt = `Generate a card summary for this House Lens:
 
 # Brand Voice & Personality
 ${brand_voice || '(empty)'}
@@ -59,18 +60,18 @@ ${content_goals || '(empty)'}`
       body: JSON.stringify({
         model: 'anthropic/claude-sonnet-4.5',
         messages: [
-          { role: 'system', content: TAG_EXTRACTION_PROMPT },
+          { role: 'system', content: CARD_SUMMARY_PROMPT },
           { role: 'user', content: userPrompt }
         ],
         temperature: 0.3,
-        max_tokens: 512
+        max_tokens: 256
       })
     })
 
     if (!response.ok) {
       const error = await response.json().catch(() => ({}))
       console.error('OpenRouter API error:', error)
-      throw new Error('Failed to generate tags')
+      throw new Error('Failed to generate card summary')
     }
 
     const data = await response.json()
@@ -80,26 +81,19 @@ ${content_goals || '(empty)'}`
       throw new Error('No content generated')
     }
 
-    const section_tags = parseAIResponse(content)
+    const parsed = parseAIResponse(content)
+    const card_summary = validateCardSummary(parsed)
 
-    // Validate structure: ensure each key has an array of strings
-    const validKeys = ['brand_voice', 'target_audience', 'topics_covered', 'tone_style', 'editorial_perspective', 'content_goals']
-    for (const key of validKeys) {
-      if (!Array.isArray(section_tags[key])) {
-        section_tags[key] = []
-      } else {
-        // Enforce max 3 tags per section, max 30 chars each
-        section_tags[key] = section_tags[key]
-          .slice(0, 3)
-          .map((tag: any) => String(tag).substring(0, 30))
-      }
+    if (!card_summary) {
+      console.error('Card summary validation failed:', parsed)
+      throw new Error('Invalid card summary generated')
     }
 
-    return NextResponse.json({ section_tags })
+    return NextResponse.json({ card_summary })
   } catch (error) {
-    console.error('Tag generation error:', error)
+    console.error('Card summary generation error:', error)
     return NextResponse.json(
-      { error: 'Failed to generate tags' },
+      { error: 'Failed to generate card summary' },
       { status: 500 }
     )
   }

@@ -1,9 +1,9 @@
 import { createClient } from '@/lib/supabase/server'
 import Link from 'next/link'
 import { Button } from '@/components/ui/button'
-import { Badge } from '@/components/ui/badge'
-import { Dna, Plus, FileText, Clock, Eye, Pencil } from 'lucide-react'
-import { getSectionTags } from '@/lib/lens/extract-tags'
+import { Dna, Plus, FileText, Eye, Pencil } from 'lucide-react'
+import { LensSummaryCard } from '@/components/lens/LensSummaryCard'
+import { getCardSummary } from '@/lib/lens/types'
 
 export default async function LensPage() {
   const supabase = await createClient()
@@ -36,16 +36,6 @@ export default async function LensPage() {
     ...lens,
     currentVersion: lens.lens_versions[0]
   })) || []
-
-  // Section labels for tag display
-  const SECTION_LABELS: { key: string; label: string }[] = [
-    { key: 'brand_voice', label: 'Voice' },
-    { key: 'target_audience', label: 'Audience' },
-    { key: 'topics_covered', label: 'Topics' },
-    { key: 'tone_style', label: 'Tone' },
-    { key: 'editorial_perspective', label: 'Perspective' },
-    { key: 'content_goals', label: 'Goals' },
-  ]
 
   // Icon colors for lens cards
   const iconColors = ['#FF3C51', '#1A7F7F', '#7B3FF2', '#FFD600', '#12122E', '#0D9B9E']
@@ -136,86 +126,16 @@ export default async function LensPage() {
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {lensesWithVersions.map((lens, index) => {
-              const color = getIconColor(index)
-              return (
-                <div
-                  key={lens.id}
-                  className="group rounded-lg border bg-card p-5 hover:shadow-xl transition-all duration-300 flex flex-col"
-                >
-                  {/* Card Header */}
-                  <div className="flex items-start justify-between mb-4">
-                    <div
-                      className="p-3 rounded-xl group-hover:bg-primary/10 transition-colors"
-                      style={{ backgroundColor: `${color}10` }}
-                    >
-                      <Dna className="w-6 h-6" style={{ color }} />
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <Badge className="bg-secondary/8 text-secondary-foreground text-[9px] font-bold border-0">
-                        v{lens.currentVersion?.version_number || 1}
-                      </Badge>
-                      {lens.currentVersion?.is_definitive && (
-                        <Badge className="bg-[#1A7F7F] text-white text-[10px] font-bold uppercase tracking-wider border-0">
-                          Active
-                        </Badge>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Name & Date */}
-                  <h3 className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-lg text-foreground mb-1 group-hover:text-primary transition-colors">
-                    {lens.name}
-                  </h3>
-                  <p className="text-[11px] text-muted-foreground flex items-center gap-1.5 mb-3">
-                    <Clock className="w-3 h-3" />
-                    {new Date(lens.created_at).toLocaleDateString('en-US', {
-                      month: 'short', day: 'numeric', year: 'numeric'
-                    })}
-                  </p>
-
-                  {/* Section Tags */}
-                  <div className="flex-1 mb-4 space-y-2">
-                    {(() => {
-                      const tags = getSectionTags(lens.currentVersion?.json_payload)
-                      if (!tags) return (
-                        <p className="text-xs text-muted-foreground italic">No content available</p>
-                      )
-                      // Show up to 5 sections that have tags
-                      const visibleSections = SECTION_LABELS
-                        .filter(s => tags[s.key as keyof typeof tags]?.length > 0)
-                        .slice(0, 5)
-                      if (visibleSections.length === 0) return (
-                        <p className="text-xs text-muted-foreground italic">No content available</p>
-                      )
-                      const totalSectionsWithTags = SECTION_LABELS.filter(s => tags[s.key as keyof typeof tags]?.length > 0).length
-                      return (
-                        <>
-                          <div className="flex flex-wrap gap-1.5">
-                            {visibleSections.map((section) => {
-                              const sectionTags = tags[section.key as keyof typeof tags]
-                              return sectionTags.map((tag, ti) => (
-                                <span
-                                  key={`${section.key}-${ti}`}
-                                  className="inline-block px-2 py-0.5 text-[10px] font-medium text-muted-foreground bg-muted rounded-full font-['Montserrat',sans-serif]"
-                                >
-                                  {tag}
-                                </span>
-                              ))
-                            })}
-                          </div>
-                          {totalSectionsWithTags > 5 && (
-                            <p className="text-[10px] text-muted-foreground">
-                              +{totalSectionsWithTags - 5} more sections
-                            </p>
-                          )}
-                        </>
-                      )
-                    })()}
-                  </div>
-
-                  {/* Actions */}
-                  <div className="flex items-center gap-2 pt-3 border-t border-border">
+            {lensesWithVersions.map((lens, index) => (
+              <LensSummaryCard
+                key={lens.id}
+                lensName={lens.name}
+                cardSummary={getCardSummary(lens.currentVersion?.json_payload)}
+                variant="listing"
+                iconColor={getIconColor(index)}
+                isActive={lens.currentVersion?.is_definitive ?? false}
+                actions={
+                  <div className="flex items-center gap-2">
                     <Link href={`/dashboard/lens/${lens.id}`} className="flex-1">
                       <Button variant="outline" size="sm" className="w-full text-xs gap-1.5">
                         <Eye className="w-3.5 h-3.5" />
@@ -229,9 +149,9 @@ export default async function LensPage() {
                       </Button>
                     </Link>
                   </div>
-                </div>
-              )
-            })}
+                }
+              />
+            ))}
           </div>
         )}
       </div>

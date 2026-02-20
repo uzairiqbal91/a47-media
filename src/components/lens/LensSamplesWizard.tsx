@@ -1,18 +1,18 @@
 'use client'
 
-import { useState, useCallback, useMemo } from 'react'
+import { useState, useCallback, useMemo, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { AnimatePresence, motion } from 'motion/react'
-import { ChevronLeft, Dna, Loader2, Check, FileText, Plus, Sparkles, X, MessageSquare, Users, Target, Compass } from 'lucide-react'
+import { ChevronLeft, Dna, Loader2, Check, Plus, Sparkles, X } from 'lucide-react'
 import { sectionCardStagger, sectionCardItem } from '@/lib/animations'
 import { Button } from '@/components/ui/button'
 import { WizardAccordion } from '@/components/ui/wizard-accordion'
 import { StructuredLensEditor, type LensData } from './StructuredLensEditor'
 import { LensTestFlow } from './LensTestFlow'
 import { parseMarkdownToLensData } from '@/lib/lens/lens-parser'
-import { LensSectionCard } from './LensSectionCard'
-import { extractAllSectionTags, type SectionTags } from '@/lib/lens/extract-tags'
+import { LensSummaryCard } from './LensSummaryCard'
+import type { CardSummary } from '@/lib/lens/types'
 
 const STEPS = [
   { id: 'naming', title: 'Lens Name', description: 'Name your lens' },
@@ -35,6 +35,12 @@ export function LensSamplesWizard() {
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
 
+  // Card summary for right panel preview
+  const [cardSummary, setCardSummary] = useState<CardSummary | null>(null)
+  const [testOutput, setTestOutput] = useState<string | null>(null)
+  const [isFlipped, setIsFlipped] = useState(false)
+  const cardSummaryAbortRef = useRef<AbortController | null>(null)
+
   const updateSample = (index: number, value: string) => {
     const newSamples = [...samples]
     newSamples[index] = value
@@ -56,6 +62,29 @@ export function LensSamplesWizard() {
   const validSampleCount = useMemo(() => {
     return samples.filter(s => s.trim().length >= 100).length
   }, [samples])
+
+  const generateCardSummary = useCallback(async (data: LensData, signal?: AbortSignal): Promise<CardSummary | null> => {
+    try {
+      const response = await fetch('/api/lens/generate-card-summary', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          brand_voice: data.brand_voice,
+          target_audience: data.target_audience,
+          topics_covered: data.topics_covered,
+          tone_style: data.tone_style,
+          editorial_perspective: data.editorial_perspective,
+          content_goals: data.content_goals,
+        }),
+        signal,
+      })
+      if (!response.ok) return null
+      const { card_summary } = await response.json()
+      return card_summary
+    } catch {
+      return null
+    }
+  }, [])
 
   const canProceed = useCallback((stepId: string): boolean => {
     switch (stepId) {
@@ -91,6 +120,7 @@ export function LensSamplesWizard() {
   const handleGenerate = async () => {
     setIsGenerating(true)
     setError(null)
+    setCardSummary(null)
 
     try {
       const validSamples = samples.filter(s => s.trim().length >= 100)
@@ -109,6 +139,16 @@ export function LensSamplesWizard() {
       const parsedData = parseMarkdownToLensData(lens_content)
       setLensData(parsedData)
       setHasUnsavedChanges(false)
+
+      // Generate card summary in background (non-blocking)
+      cardSummaryAbortRef.current?.abort()
+      const abortController = new AbortController()
+      cardSummaryAbortRef.current = abortController
+      generateCardSummary(parsedData, abortController.signal).then(summary => {
+        if (summary && !abortController.signal.aborted) {
+          setCardSummary(summary)
+        }
+      })
     } catch (error: any) {
       console.error('Error generating lens:', error)
       setError(error.message || 'Failed to generate lens. Please try again.')
@@ -220,27 +260,14 @@ export function LensSamplesWizard() {
         return sum + sample.trim().split(/\s+/).length
       }, 0)
 
-      // Generate AI-polished tags (synchronous — 1-2s overhead)
-      let aiTags: SectionTags | null = null
-      try {
-        const tagResponse = await fetch('/api/lens/generate-tags', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            brand_voice: lensData.brand_voice,
-            target_audience: lensData.target_audience,
-            topics_covered: lensData.topics_covered,
-            tone_style: lensData.tone_style,
-            editorial_perspective: lensData.editorial_perspective,
-            content_goals: lensData.content_goals,
-          }),
-        })
-        if (tagResponse.ok) {
-          const { section_tags } = await tagResponse.json()
-          aiTags = section_tags
+      // Use existing card summary or generate fresh one
+      let summaryData = cardSummary
+      if (!summaryData) {
+        try {
+          summaryData = await generateCardSummary(lensData)
+        } catch {
+          // Card summary generation failed — save proceeds without it
         }
-      } catch {
-        // Tag generation failed — save proceeds without tags
       }
 
       const metadata = {
@@ -251,7 +278,7 @@ export function LensSamplesWizard() {
         avg_words_per_sample: Math.round(totalWords / validSamples.length),
         extracted_at: new Date().toISOString(),
         is_definitive: true,
-        ...(aiTags ? { section_tags: aiTags } : {}),
+        ...(summaryData ? { card_summary: summaryData } : {}),
       }
 
       const { error: versionError } = await supabase
@@ -459,11 +486,15 @@ export function LensSamplesWizard() {
                   <LensTestFlow
                     lensData={lensData}
                     showActions={false}
+                    onTransformComplete={(snippet) => {
+                      setTestOutput(snippet)
+                      setIsFlipped(true)
+                    }}
                   />
                 </div>
 
                 <button
-                  onClick={() => { setLensData(null); setError(null); setSuccessMessage(null) }}
+                  onClick={() => { cardSummaryAbortRef.current?.abort(); setLensData(null); setCardSummary(null); setTestOutput(null); setIsFlipped(false); setError(null); setSuccessMessage(null) }}
                   className="text-sm text-primary hover:text-primary/80 font-semibold transition-colors font-['Montserrat',sans-serif]"
                 >
                   Regenerate from scratch
@@ -538,211 +569,135 @@ export function LensSamplesWizard() {
 
         {/* Right Panel — Navy Preview */}
         <div className="hidden lg:flex lg:w-[40%] bg-secondary overflow-y-auto">
-          <SamplesPreviewHub
-            currentStepId={currentStep.id}
-            lensName={lensName}
-            samples={samples}
-            validSampleCount={validSampleCount}
-            lensData={lensData}
-            isGenerating={isGenerating}
-          />
+          <div className="w-full p-6 relative">
+            <Dna className="absolute -right-8 -bottom-8 h-64 w-64 text-white opacity-[0.03]" />
+            <div className="relative z-10 space-y-4">
+              {/* Summary Card */}
+              <LensSummaryCard
+                lensName={lensName}
+                cardSummary={cardSummary}
+                testOutput={testOutput}
+                variant="wizard"
+                isFlipped={isFlipped}
+                onFlipBack={() => setIsFlipped(false)}
+                isAnimated
+              />
+
+              {/* Pre-generation: Sample progress cards */}
+              {!lensData && !isGenerating && (
+                <motion.div
+                  variants={sectionCardStagger}
+                  initial="hidden"
+                  animate="visible"
+                  className="space-y-2"
+                >
+                  {samples.map((sample, i) => {
+                    const wordCount = sample.trim() ? sample.trim().split(/\s+/).length : 0
+                    const isValid = sample.trim().length >= 100
+                    return (
+                      <motion.div
+                        key={i}
+                        variants={sectionCardItem}
+                        className="rounded-xl bg-white/5 border border-white/10 px-4 py-3 flex items-center gap-3"
+                      >
+                        <div className={`w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 ${
+                          isValid ? 'bg-emerald-500' : 'bg-white/10'
+                        }`}>
+                          {isValid ? <Check className="w-3 h-3 text-white" /> : <span className="text-[10px] text-white/40">{i + 1}</span>}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <span className="text-xs font-semibold text-white/60 uppercase tracking-wider font-['Montserrat',sans-serif]">
+                            Sample {i + 1}
+                          </span>
+                          {wordCount > 0 && (
+                            <div className="flex gap-1.5 mt-1">
+                              <span className={`inline-block px-2 py-0.5 text-[11px] font-medium rounded-full font-['Montserrat',sans-serif] ${
+                                isValid ? 'text-emerald-400 bg-emerald-500/10 border border-emerald-500/20' : 'text-white/50 bg-white/10 border border-white/5'
+                              }`}>
+                                {wordCount} words
+                              </span>
+                              {isValid && (
+                                <span className="inline-block px-2 py-0.5 text-[11px] font-medium text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 rounded-full font-['Montserrat',sans-serif]">
+                                  Valid
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </motion.div>
+                    )
+                  })}
+
+                  {/* Status text */}
+                  <div className="pt-2">
+                    <p className="text-xs text-white/40 font-['Montserrat',sans-serif]">
+                      {validSampleCount >= 3
+                        ? `${validSampleCount} samples ready — you can proceed`
+                        : `${3 - validSampleCount} more sample${3 - validSampleCount === 1 ? '' : 's'} needed`
+                      }
+                    </p>
+                  </div>
+                </motion.div>
+              )}
+
+              {/* Progress bar */}
+              {!lensData && (
+                <div className="pt-2">
+                  <div className="h-1 bg-white/10 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-primary rounded-full transition-all duration-500"
+                      style={{ width: `${(validSampleCount / Math.max(samples.length, 3)) * 100}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Status cards — generating or complete */}
+              <AnimatePresence mode="wait">
+                {isGenerating && (
+                  <motion.div
+                    key="generating"
+                    initial={{ opacity: 0, y: 12 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -12 }}
+                    transition={{ duration: 0.3, ease: [0.23, 1, 0.32, 1] }}
+                    className="rounded-xl bg-white/5 border border-white/10 p-5 text-center"
+                  >
+                    <Loader2 className="w-6 h-6 text-primary animate-spin mx-auto mb-3" />
+                    <h4 className="text-sm font-bold font-['Saira_Semi_Condensed',sans-serif] text-white mb-1">
+                      Analyzing Samples
+                    </h4>
+                    <p className="text-xs text-white/50 font-['Montserrat',sans-serif]">
+                      Extracting voice patterns from {validSampleCount} samples...
+                    </p>
+                  </motion.div>
+                )}
+                {!isGenerating && lensData && currentStep.id === 'review' && (
+                  <motion.div
+                    key="complete"
+                    initial={{ opacity: 0, y: 12 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -12 }}
+                    transition={{ duration: 0.3, ease: [0.23, 1, 0.32, 1] }}
+                    className="rounded-xl bg-emerald-500/10 border border-emerald-500/20 p-5 text-center"
+                  >
+                    <div className="w-8 h-8 rounded-lg bg-emerald-500/20 flex items-center justify-center mx-auto mb-3">
+                      <Check className="w-4 h-4 text-emerald-400" />
+                    </div>
+                    <h4 className="text-sm font-bold font-['Saira_Semi_Condensed',sans-serif] text-white mb-1">
+                      Lens Ready
+                    </h4>
+                    <p className="text-xs text-white/50 font-['Montserrat',sans-serif]">
+                      Review on the left, then approve when satisfied.
+                    </p>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+          </div>
         </div>
       </div>
     </div>
   )
 }
 
-/* ─── Right Panel Preview Hub ─── */
-
-const LENS_SECTION_CARDS = [
-  { key: 'brand_voice' as const, title: 'Brand Voice', icon: <MessageSquare className="w-4 h-4 text-primary" /> },
-  { key: 'target_audience' as const, title: 'Target Audience', icon: <Users className="w-4 h-4 text-primary" /> },
-  { key: 'topics_covered' as const, title: 'Topics Covered', icon: <Target className="w-4 h-4 text-primary" /> },
-  { key: 'tone_style' as const, title: 'Tone & Style', icon: <Sparkles className="w-4 h-4 text-primary" /> },
-  { key: 'editorial_perspective' as const, title: 'Editorial Perspective', icon: <Compass className="w-4 h-4 text-primary" /> },
-  { key: 'content_goals' as const, title: 'Content Goals', icon: <FileText className="w-4 h-4 text-primary" /> },
-]
-
-function SamplesPreviewHub({
-  currentStepId,
-  lensName,
-  samples,
-  validSampleCount,
-  lensData,
-  isGenerating,
-}: {
-  currentStepId: string
-  lensName: string
-  samples: string[]
-  validSampleCount: number
-  lensData: LensData | null
-  isGenerating: boolean
-}) {
-  // Extract tags from generated lens data for the reveal
-  const sectionTags = useMemo(() => {
-    if (!lensData) return null
-    return extractAllSectionTags(lensData)
-  }, [lensData])
-
-  return (
-    <div className="w-full p-6 relative">
-      {/* Background DNA decoration */}
-      <Dna className="absolute -right-8 -bottom-8 h-64 w-64 text-white opacity-[0.03]" />
-
-      <div className="relative z-10 space-y-4">
-        {/* Lens name header */}
-        {lensName.trim() && (
-          <div className="flex items-center gap-3 mb-2">
-            <div className="w-8 h-8 rounded-lg bg-primary/10 flex items-center justify-center flex-shrink-0">
-              <Dna className="w-4 h-4 text-primary" />
-            </div>
-            <div>
-              <h3 className="text-base font-bold font-['Saira_Semi_Condensed',sans-serif] text-white leading-tight">
-                {lensName}
-              </h3>
-              <p className="text-[11px] text-white/40 font-['Montserrat',sans-serif]">
-                {lensData ? 'Lens generated' : `${validSampleCount} of ${samples.length} samples valid`}
-              </p>
-            </div>
-          </div>
-        )}
-
-        {/* Pre-generation: Sample progress cards */}
-        {!lensData && !isGenerating && (
-          <motion.div
-            variants={sectionCardStagger}
-            initial="hidden"
-            animate="visible"
-            className="space-y-2"
-          >
-            {samples.map((sample, i) => {
-              const wordCount = sample.trim() ? sample.trim().split(/\s+/).length : 0
-              const isValid = sample.trim().length >= 100
-              return (
-                <motion.div
-                  key={i}
-                  variants={sectionCardItem}
-                  className="rounded-xl bg-white/5 border border-white/10 px-4 py-3 flex items-center gap-3"
-                >
-                  <div className={`w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 ${
-                    isValid ? 'bg-emerald-500' : 'bg-white/10'
-                  }`}>
-                    {isValid ? <Check className="w-3 h-3 text-white" /> : <span className="text-[10px] text-white/40">{i + 1}</span>}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <span className="text-xs font-semibold text-white/60 uppercase tracking-wider font-['Montserrat',sans-serif]">
-                      Sample {i + 1}
-                    </span>
-                    {wordCount > 0 && (
-                      <div className="flex gap-1.5 mt-1">
-                        <span className={`inline-block px-2 py-0.5 text-[11px] font-medium rounded-full font-['Montserrat',sans-serif] ${
-                          isValid ? 'text-emerald-400 bg-emerald-500/10 border border-emerald-500/20' : 'text-white/50 bg-white/10 border border-white/5'
-                        }`}>
-                          {wordCount} words
-                        </span>
-                        {isValid && (
-                          <span className="inline-block px-2 py-0.5 text-[11px] font-medium text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 rounded-full font-['Montserrat',sans-serif]">
-                            Valid
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </motion.div>
-              )
-            })}
-
-            {/* Status text */}
-            <div className="pt-2">
-              <p className="text-xs text-white/40 font-['Montserrat',sans-serif]">
-                {validSampleCount >= 3
-                  ? `${validSampleCount} samples ready — you can proceed`
-                  : `${3 - validSampleCount} more sample${3 - validSampleCount === 1 ? '' : 's'} needed`
-                }
-              </p>
-            </div>
-          </motion.div>
-        )}
-
-        {/* Post-generation: Section tag cards — the "reveal" */}
-        {lensData && sectionTags && !isGenerating && (
-          <motion.div
-            variants={sectionCardStagger}
-            initial="hidden"
-            animate="visible"
-            className="space-y-2.5"
-          >
-            {LENS_SECTION_CARDS.map((section) => {
-              const tags = sectionTags[section.key]
-              const content = lensData[section.key]
-              return (
-                <motion.div key={section.key} variants={sectionCardItem}>
-                  <LensSectionCard
-                    icon={section.icon}
-                    title={section.title}
-                    tags={tags.slice(0, 3)}
-                    content={content}
-                  />
-                </motion.div>
-              )
-            })}
-          </motion.div>
-        )}
-
-        {/* Progress bar */}
-        {!lensData && (
-          <div className="pt-2">
-            <div className="h-1 bg-white/10 rounded-full overflow-hidden">
-              <div
-                className="h-full bg-primary rounded-full transition-all duration-500"
-                style={{ width: `${(validSampleCount / Math.max(samples.length, 3)) * 100}%` }}
-              />
-            </div>
-          </div>
-        )}
-
-        {/* Status cards — generating or complete */}
-        <AnimatePresence mode="wait">
-          {isGenerating && (
-            <motion.div
-              key="generating"
-              initial={{ opacity: 0, y: 12 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -12 }}
-              transition={{ duration: 0.3, ease: [0.23, 1, 0.32, 1] }}
-              className="rounded-xl bg-white/5 border border-white/10 p-5 text-center"
-            >
-              <Loader2 className="w-6 h-6 text-primary animate-spin mx-auto mb-3" />
-              <h4 className="text-sm font-bold font-['Saira_Semi_Condensed',sans-serif] text-white mb-1">
-                Analyzing Samples
-              </h4>
-              <p className="text-xs text-white/50 font-['Montserrat',sans-serif]">
-                Extracting voice patterns from {validSampleCount} samples...
-              </p>
-            </motion.div>
-          )}
-          {!isGenerating && lensData && currentStepId === 'review' && (
-            <motion.div
-              key="complete"
-              initial={{ opacity: 0, y: 12 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -12 }}
-              transition={{ duration: 0.3, ease: [0.23, 1, 0.32, 1] }}
-              className="rounded-xl bg-emerald-500/10 border border-emerald-500/20 p-5 text-center"
-            >
-              <div className="w-8 h-8 rounded-lg bg-emerald-500/20 flex items-center justify-center mx-auto mb-3">
-                <Check className="w-4 h-4 text-emerald-400" />
-              </div>
-              <h4 className="text-sm font-bold font-['Saira_Semi_Condensed',sans-serif] text-white mb-1">
-                Lens Ready
-              </h4>
-              <p className="text-xs text-white/50 font-['Montserrat',sans-serif]">
-                Review on the left, then approve when satisfied.
-              </p>
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
-    </div>
-  )
-}
