@@ -40,6 +40,7 @@ npx supabase start         # Local Supabase (optional)
 
 ### TypeScript Constraints
 - Use `Array.from(new Set())` instead of `[...new Set()]` to avoid iteration errors.
+- `design-ref/` directory is excluded in `tsconfig.json` — it's Figma reference code, not part of the app build.
 
 ### AI Integration
 - **All AI calls use OpenRouter**: Use `callOpenRouter()` from `@/lib/ai` — no direct OpenAI SDK usage in the project.
@@ -141,6 +142,12 @@ All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 - `/src/app/api/runs/[id]/content/refine/route.ts` — Content refinement (6 presets)
 - `/src/app/api/webhook/n8n-images/route.ts` — n8n image generation proxy
 - `/src/app/api/video-generation/heygen/script/route.ts` — HeyGen video script generation
+- `/src/app/api/saved-articles/route.ts` — GET saved list, POST save article
+- `/src/app/api/saved-articles/[articleId]/route.ts` — GET check saved, DELETE unsave
+
+### Automations
+- `/src/components/automations/ScheduleAutomationWizard.tsx` — 8-step wizard (schedule → format → topics → notifications → preview → platforms → confirm → complete)
+- `/src/app/dashboard/automations/wizard/page.tsx` — Wizard page wrapper
 
 ---
 
@@ -162,10 +169,16 @@ All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 ### Design System (Redesign Feb 2026)
 - **Brand Colors**: Red (#FF3C51) + Navy (#12122E), mapped to shadcn semantic tokens
 - **Fonts**: Saira Semi Condensed (headings, 500/600/700 weights) + Montserrat (body, 400/500/600)
-- **Components**: shadcn/ui (Button, Input, Tabs, Separator) — no more LegacyButton
+- **Font classes**: Use `font-['Saira_Semi_Condensed',sans-serif]` for headings, `font-['Montserrat',sans-serif]` for body
+- **Components**: shadcn/ui (Button, Input, Tabs, Separator, Accordion, Badge, Switch, Label) — no more LegacyButton
 - **Color tokens**: Use `bg-primary`, `text-primary`, `bg-secondary`, `text-foreground`, `text-muted-foreground`, `bg-muted`, `bg-card`, `border` (no raw `bg-brand`/`text-brand`)
+- **NEVER use**: `text-neutral-*`, `bg-neutral-*`, `border-neutral-*` hardcoded colors — always use semantic tokens
+- **NEVER use**: Glassmorphism (`bg-white/40 backdrop-blur-xl`, `bg-white/60`, `bg-white/80`) — use `bg-card`, `bg-muted/50`, `bg-background`
+- **Dark surfaces**: Inside dark backgrounds (e.g. AudioPlayer), use `bg-white/10`, `bg-white/20` instead of `bg-muted`
 - **Error states**: `bg-destructive/5 border-destructive/20 text-destructive`
 - **Sidebar**: Navy sidebar with `--sidebar-*` CSS tokens, collapsible icon-only mode
+- **Sidebar nav**: Exactly 5 items (Dashboard, Create, Library, House Lens, Templates) — no Sources/Automations in sidebar
+- **Card radius**: Dashboard/Sources cards use `rounded-[4px]`, most other cards use default `rounded-lg`
 
 ### CSS Utilities
 - `.text-selection-brand` — Brand-colored text selection
@@ -215,6 +228,7 @@ Verify complete workflow and edge cases:
 - Verify n8n image generation (download individual/all, different formats)
 
 **Recently Completed**:
+- Platform redesign Phases 11-22: full Figma design parity, semantic tokens, glassmorphism removal, sidebar/header/landing/auth/settings/lens/library/automations (Feb 20, 2026)
 - Audio content generation pipeline: Short Audio format with structured JSON script + Qwen3-TTS synthesis (Feb 19, 2026)
 - Video script route migrated from OpenAI to OpenRouter (Feb 19, 2026)
 - Search card UX: expandable cards with executive summary (Feb 11, 2026)
