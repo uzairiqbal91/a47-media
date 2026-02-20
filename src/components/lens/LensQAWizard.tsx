@@ -57,7 +57,6 @@ export function LensQAWizard() {
   // Card summary for right panel preview
   const [cardSummary, setCardSummary] = useState<CardSummary | null>(null)
   const [testOutput, setTestOutput] = useState<string | null>(null)
-  const [isFlipped, setIsFlipped] = useState(false)
   const cardSummaryAbortRef = useRef<AbortController | null>(null)
 
   const updateFormData = (field: keyof QAFormData, value: string) => {
@@ -562,14 +561,13 @@ export function LensQAWizard() {
                     showActions={false}
                     onTransformComplete={(snippet) => {
                       setTestOutput(snippet)
-                      setIsFlipped(true)
                     }}
                   />
                 </div>
 
                 {/* Regenerate */}
                 <button
-                  onClick={() => { cardSummaryAbortRef.current?.abort(); setLensData(null); setCardSummary(null); setTestOutput(null); setIsFlipped(false); setError(null); setSuccessMessage(null) }}
+                  onClick={() => { cardSummaryAbortRef.current?.abort(); setLensData(null); setCardSummary(null); setTestOutput(null); setError(null); setSuccessMessage(null) }}
                   className="text-sm text-primary hover:text-primary/80 font-semibold transition-colors font-['Montserrat',sans-serif]"
                 >
                   Regenerate from scratch
@@ -653,12 +651,21 @@ export function LensQAWizard() {
               <LensSummaryCard
                 lensName={formData.lensName}
                 cardSummary={cardSummary}
-                testOutput={testOutput}
                 variant="wizard"
-                isFlipped={isFlipped}
-                onFlipBack={() => setIsFlipped(false)}
                 isAnimated
               />
+
+              {/* Sample Output (shown after test transform) */}
+              {testOutput && (
+                <div className="rounded-lg bg-white/5 border border-white/10 p-4">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-white/50 font-['Montserrat',sans-serif]">
+                    Sample Output
+                  </span>
+                  <p className="mt-2 text-sm leading-relaxed font-['Montserrat',sans-serif] italic text-white/90">
+                    &ldquo;{testOutput}&rdquo;
+                  </p>
+                </div>
+              )}
 
               {/* Progress bar */}
               <div className="pt-2">
