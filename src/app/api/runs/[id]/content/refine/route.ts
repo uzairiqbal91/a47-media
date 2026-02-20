@@ -193,9 +193,6 @@ export async function POST(
           .join('\n\n')
       : '(No creator lens defined)'
 
-    // Format-specific constraints for text formats
-    const formatConstraints = getFormatConstraints(format.spec_name)
-
     const systemPrompt = `You are a content refinement specialist.
 
 Your job: Apply the user's refinement instruction to existing content while maintaining:
@@ -210,14 +207,6 @@ Rules:
 - Maintain the creator's authentic voice
 - Keep format constraints (word count targets, structure, platform specs)
 - Preserve all factual accuracy
-${formatConstraints}
-
-WRITING QUALITY RULES (preserve these in refined output):
-- NEVER use AI vocabulary: delve, tapestry, landscape (abstract), pivotal, crucial, testament, underscore, foster, garner, vibrant, nestled, groundbreaking, renowned, showcase, interplay, intricate
-- NEVER use: "serves as," "stands as," "boasts" — use "is," "are," "has"
-- NEVER use: "It's not just X, it's Y" parallelisms
-- Write at 10th grade reading level or below
-- Sound like a human wrote it
 
 Output the same JSON structure as the original content with the refinement applied.`
 

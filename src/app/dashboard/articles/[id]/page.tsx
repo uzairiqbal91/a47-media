@@ -6,13 +6,13 @@ import { ArticleTabs } from '@/components/articles/ArticleTabs'
 import { ArticleImage } from '@/components/articles/ArticleImage'
 
 interface ArticlePageProps {
-  params: {
-    id: string
-  }
+  params: { id: string }
+  searchParams: { from?: string }
 }
 
-export default async function ArticlePage({ params }: ArticlePageProps) {
-  const supabase = await createClient()
+// Change the function signature to include searchParams
+export default async function ArticlePage({ params, searchParams }: ArticlePageProps) {
+    const supabase = await createClient()
 
   const { data: article, error } = await supabase
     .from('news')
@@ -38,15 +38,16 @@ export default async function ArticlePage({ params }: ArticlePageProps) {
   return (
     <div className="max-w-5xl mx-auto">
       {/* Back Button */}
+     {/* Back Button */}
       <Link
-        href="/dashboard/articles"
-        className="inline-flex items-center gap-2 text-neutral-600 hover:text-brand mb-6 transition-colors"
-      >
-        <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-        </svg>
-        Back to Articles
-      </Link>
+  href={searchParams?.from === 'video' ? '/dashboard/video' : '/dashboard/library?tab=sources'}
+  className="inline-flex items-center gap-2 text-neutral-600 hover:text-brand mb-6 transition-colors"
+>
+  <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+  </svg>
+  {searchParams?.from === 'video' ? 'Back to Video' : 'Back to Library'}
+</Link>
 
       {/* Article Header Card */}
       <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 p-8 shadow-lg shadow-black/5 mb-6">

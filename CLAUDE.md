@@ -42,6 +42,7 @@ npx supabase start         # Local Supabase (optional)
 - Use `Array.from(new Set())` instead of `[...new Set()]` to avoid iteration errors.
 
 ### AI Integration
+- **All AI calls use OpenRouter**: Use `callOpenRouter()` from `@/lib/ai` — no direct OpenAI SDK usage in the project.
 - **Grok online search**: Model MUST be `x-ai/grok-4.1-fast:online` (`:online` suffix enables live web + X/Twitter search).
 - **JSON extraction**: `parseAIResponse()` has fallback regex to extract first `{...}` or `[...]` from responses with surrounding text.
 - **Template limits**: `text_limits.max_characters` enforced alongside word counts — character limits take priority.
@@ -139,6 +140,7 @@ All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 ### Key API Routes
 - `/src/app/api/runs/[id]/content/refine/route.ts` — Content refinement (6 presets)
 - `/src/app/api/webhook/n8n-images/route.ts` — n8n image generation proxy
+- `/src/app/api/video-generation/heygen/script/route.ts` — HeyGen video script generation
 
 ---
 
@@ -203,6 +205,7 @@ Verify complete workflow and edge cases:
 
 **Recently Completed**:
 - Audio content generation pipeline: Short Audio format with structured JSON script + Qwen3-TTS synthesis (Feb 19, 2026)
+- Video script route migrated from OpenAI to OpenRouter (Feb 19, 2026)
 - Search card UX: expandable cards with executive summary (Feb 11, 2026)
 - Smart retrigger: "Check Again" button now retriggers n8n webhook when zero images (Feb 11, 2026)
 - Keyword web search (Feb 10, 2026)
