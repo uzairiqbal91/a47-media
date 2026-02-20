@@ -4,7 +4,7 @@ AI-powered content automation platform that transforms verified news articles in
 
 **Stack**: Next.js 14 + React 18 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
 
-**Last Updated**: February 12, 2026
+**Last Updated**: February 20, 2026
 
 *See [HISTORY.md](../docs/HISTORY.md) for full session logs and resolved issues.*
 
@@ -159,10 +159,21 @@ All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 - "X of Y" progress display for image generation.
 - Three-way polling logic: all present → ready; partial → poll (skip webhook); zero → trigger webhook + poll.
 
+### Design System (Redesign Feb 2026)
+- **Brand Colors**: Red (#FF3C51) + Navy (#12122E), mapped to shadcn semantic tokens
+- **Fonts**: Saira Semi Condensed (headings, 500/600/700 weights) + Montserrat (body, 400/500/600)
+- **Components**: shadcn/ui (Button, Input, Tabs, Separator) — no more LegacyButton
+- **Color tokens**: Use `bg-primary`, `text-primary`, `bg-secondary`, `text-foreground`, `text-muted-foreground`, `bg-muted`, `bg-card`, `border` (no raw `bg-brand`/`text-brand`)
+- **Error states**: `bg-destructive/5 border-destructive/20 text-destructive`
+- **Sidebar**: Navy sidebar with `--sidebar-*` CSS tokens, collapsible icon-only mode
+
 ### CSS Utilities
-- `.card-lift` — Hover elevation
-- `.status-dot-pulse` — Animated status indicator
-- `.glass-card` — Glassmorphism effect
+- `.text-selection-brand` — Brand-colored text selection
+- `.scrollbar-thin` — Thin custom scrollbar
+- `.no-scrollbar` — Hidden scrollbar
+- `.focus-ring` — Consistent focus ring styling
+- `.transition-smooth` — Standard 300ms ease-out transition
+- `.border-glow-hover` — Subtle border glow on hover
 
 ---
 

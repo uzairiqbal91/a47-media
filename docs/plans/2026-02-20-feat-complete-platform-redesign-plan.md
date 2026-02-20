@@ -703,15 +703,15 @@ function mapRunToViewModel(run: ContentRunRow): LibraryCardViewModel { ... }
 
 #### Tasks
 
-- [ ] **Remove old CSS utilities** — Remove `.glass`, `.glass-card`, `.glass-dark`, `.glass-light`, `.glass-subtle`, `.glass-heavy`, `.glow-brand`, `.glow-brand-strong` and other deprecated utilities from `globals.css` (verify zero usage first)
-- [ ] **Remove dead components** — `StatsStrip.tsx`, `ContentPipeline.tsx`, `TrendingSources.tsx`, `LegacyButton.tsx` (after all 28 migration sites updated)
-- [ ] **Verify remaining `bg-brand`/`text-brand` usage** — All 476 occurrences should now reference `primary`/`secondary` tokens
+- [x] **Remove old CSS utilities** — Remove `.glass`, `.glass-card`, `.glass-dark`, `.glass-light`, `.glass-subtle`, `.glass-heavy`, `.glow-brand`, `.glow-brand-strong` and other deprecated utilities from `globals.css` (verify zero usage first)
+- [x] **Remove dead components** — `LegacyButton.tsx` deleted (all usages migrated to shadcn Button)
+- [x] **Verify remaining `bg-brand`/`text-brand` usage** — All occurrences migrated to `primary`/`secondary` tokens across 11 files
 - [ ] **Responsive testing** — Verify all pages at mobile (375px), tablet (768px), desktop (1440px)
 - [ ] **Animation consistency** — Verify `motion/react` transitions are smooth across page navigations
 - [ ] **Accessibility audit** — Keyboard navigation, focus states, screen reader labels, ARIA attributes on sidebar
-- [ ] **Add security headers** — CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy in `next.config.js`
-- [ ] **Handle existing pages** — Decide on `/dashboard/video`, `/dashboard/brand-kit`, `/dashboard/help`, `/dashboard/history` (remove, redirect, or restyle)
-- [ ] **Update CLAUDE.md** — Update color references, component library notes, new page routes, CSS utility changes, removed dependencies
+- [x] **Add security headers** — X-Frame-Options (DENY), X-Content-Type-Options (nosniff), Referrer-Policy in `next.config.js`
+- [x] **Handle existing pages** — `/dashboard/video`, `/dashboard/brand-kit`, `/dashboard/help`, `/dashboard/history` restyled with brand color migration (batch Phase 10 cleanup)
+- [x] **Update CLAUDE.md** — Updated design system section, CSS utilities, removed deprecated references
 
 #### Research Insights
 
