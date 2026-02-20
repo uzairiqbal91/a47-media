@@ -194,10 +194,16 @@ export function LensQAWizard() {
       const supabase = createClient()
       const { data: { user } } = await supabase.auth.getUser()
 
+      if (!user) {
+        setError('You must be logged in to save a lens')
+        setIsSaving(false)
+        return
+      }
+
       const { data: lens, error: lensError } = await supabase
         .from('lenses')
         .upsert({
-          publisher_id: user?.id,
+          publisher_id: user.id,
           name: formData.lensName
         })
         .select()

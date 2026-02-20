@@ -22,7 +22,8 @@ export async function GET(
     .maybeSingle()
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 })
+    console.error('[saved-articles] GET error:', error)
+    return NextResponse.json({ error: 'Failed to check saved status' }, { status: 500 })
   }
 
   return NextResponse.json({ saved: !!data })
@@ -48,7 +49,8 @@ export async function DELETE(
     .eq('article_id', articleId)
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 })
+    console.error('[saved-articles] DELETE error:', error)
+    return NextResponse.json({ error: 'Failed to unsave article' }, { status: 500 })
   }
 
   return NextResponse.json({ success: true })

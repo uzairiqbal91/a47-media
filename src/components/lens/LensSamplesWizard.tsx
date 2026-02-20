@@ -192,11 +192,18 @@ export function LensSamplesWizard() {
     try {
       const supabase = createClient()
       const { data: { user } } = await supabase.auth.getUser()
+
+      if (!user) {
+        setError('You must be logged in to save a lens')
+        setIsSaving(false)
+        return
+      }
+
       const validSamples = samples.filter(s => s.trim().length >= 100)
 
       const { data: lens, error: lensError } = await supabase
         .from('lenses')
-        .upsert({ publisher_id: user?.id, name: lensName })
+        .upsert({ publisher_id: user.id, name: lensName })
         .select()
         .single()
 
