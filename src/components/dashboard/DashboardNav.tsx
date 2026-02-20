@@ -12,6 +12,8 @@ import {
   Library,
   Lightbulb,
   LayoutTemplate,
+  Newspaper,
+  RefreshCw,
   HelpCircle,
   Menu,
 } from 'lucide-react'
@@ -22,6 +24,11 @@ const navItems = [
   { label: 'My Library', href: '/dashboard/library', icon: Library },
   { label: 'House Lens', href: '/dashboard/lens', icon: Lightbulb },
   { label: 'Templates', href: '/dashboard/templates', icon: LayoutTemplate },
+]
+
+const secondaryNavItems = [
+  { label: 'Sources', href: '/dashboard/articles', icon: Newspaper },
+  { label: 'Automations', href: '/dashboard/automations', icon: RefreshCw },
 ]
 
 function isRouteActive(pathname: string | null, href: string): boolean {
@@ -70,6 +77,40 @@ export function DashboardNav() {
       {/* Nav Items */}
       <ul className="flex flex-col gap-1 flex-1">
         {navItems.map((item) => {
+          const active = isRouteActive(pathname, item.href)
+          const Icon = item.icon
+          return (
+            <li key={item.href}>
+              <Link
+                href={item.href}
+                onClick={() => mobile && setMobileOpen(false)}
+                className={cn(
+                  'flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors',
+                  active
+                    ? 'bg-a47-red text-white shadow-lg shadow-a47-red/25'
+                    : 'text-white/70 hover:bg-white/10 hover:text-white'
+                )}
+                title={!expanded && !mobile ? item.label : undefined}
+              >
+                <Icon className="w-5 h-5 flex-shrink-0" />
+                <span
+                  className={cn(
+                    'whitespace-nowrap transition-opacity duration-200',
+                    expanded || mobile ? 'opacity-100' : 'opacity-0 w-0 overflow-hidden'
+                  )}
+                >
+                  {item.label}
+                </span>
+              </Link>
+            </li>
+          )
+        })}
+
+        {/* Divider */}
+        <li className="my-2 mx-3 border-t border-white/10" />
+
+        {/* Secondary Nav */}
+        {secondaryNavItems.map((item) => {
           const active = isRouteActive(pathname, item.href)
           const Icon = item.icon
           return (

@@ -2,6 +2,7 @@
 
 import Link from 'next/link'
 import type { AutomationWithRelations } from '@/types/database'
+import { Pencil, Trash2, Clock } from 'lucide-react'
 
 interface AutomationCardProps {
   automation: AutomationWithRelations
@@ -62,66 +63,60 @@ export function AutomationCard({ automation, onToggle, onDelete }: AutomationCar
   }
 
   return (
-    <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 overflow-hidden hover:shadow-xl transition-all duration-300">
+    <div className="rounded-lg border bg-card overflow-hidden hover:shadow-xl transition-all duration-300">
       {/* Header */}
       <div className="p-6 pb-4">
         <div className="flex items-start justify-between mb-3">
           <div className="flex items-center gap-3">
             {/* Status Indicator */}
-            <div className={`w-3 h-3 rounded-full ${isActive ? 'bg-emerald-500' : 'bg-neutral-300'}`} />
-            <h3 className="font-bold text-lg text-neutral-900">{automation.name}</h3>
+            <div className={`w-3 h-3 rounded-full ${isActive ? 'bg-emerald-500' : 'bg-muted-foreground/30'}`} />
+            <h3 className="font-bold text-lg text-foreground">{automation.name}</h3>
           </div>
 
           {/* Actions */}
           <div className="flex items-center gap-2">
             <Link
               href={`/dashboard/automations/${automation.id}`}
-              className="p-2 text-neutral-500 hover:text-brand transition-colors"
+              className="p-2 text-muted-foreground hover:text-primary transition-colors"
               title="Edit"
             >
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-              </svg>
+              <Pencil className="w-4 h-4" />
             </Link>
             <button
               onClick={() => onDelete(automation.id)}
-              className="p-2 text-neutral-500 hover:text-red-500 transition-colors"
+              className="p-2 text-muted-foreground hover:text-destructive transition-colors"
               title="Delete"
             >
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-              </svg>
+              <Trash2 className="w-4 h-4" />
             </button>
           </div>
         </div>
 
         {/* Format Badge */}
         <div className="flex items-center gap-2 mb-4">
-          <span className="px-3 py-1 bg-brand/10 text-brand text-xs font-semibold rounded-full">
+          <span className="px-3 py-1 bg-primary/10 text-primary text-xs font-semibold rounded-full">
             {automation.format_specs?.spec_name || 'Unknown Format'}
           </span>
-          <span className="px-3 py-1 bg-neutral-100 text-neutral-600 text-xs font-semibold rounded-full">
+          <span className="px-3 py-1 bg-muted text-muted-foreground text-xs font-semibold rounded-full">
             {automation.format_specs?.format || 'unknown'}
           </span>
         </div>
 
         {/* Schedule */}
-        <div className="flex items-center gap-2 text-sm text-neutral-600 mb-2">
-          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>
+        <div className="flex items-center gap-2 text-sm text-muted-foreground mb-2">
+          <Clock className="w-4 h-4" />
           {getScheduleText()}
         </div>
 
         {/* Criteria Summary */}
-        <p className="text-sm text-neutral-500 line-clamp-2">
+        <p className="text-sm text-muted-foreground line-clamp-2">
           {getCriteriaSummary()}
         </p>
       </div>
 
       {/* Footer */}
-      <div className="px-6 py-4 bg-neutral-50 border-t border-neutral-200 flex items-center justify-between">
-        <div className="flex items-center gap-4 text-sm text-neutral-500">
+      <div className="px-6 py-4 bg-muted/50 border-t border flex items-center justify-between">
+        <div className="flex items-center gap-4 text-sm text-muted-foreground">
           <span>Last: {getLastRunText()}</span>
           <span>•</span>
           <span>{automation.run_count || 0} runs</span>
@@ -131,7 +126,7 @@ export function AutomationCard({ automation, onToggle, onDelete }: AutomationCar
         <button
           onClick={() => onToggle(automation.id)}
           className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-            isActive ? 'bg-emerald-500' : 'bg-neutral-300'
+            isActive ? 'bg-emerald-500' : 'bg-muted-foreground/30'
           }`}
         >
           <span
