@@ -1,4 +1,5 @@
 import type { Config } from 'tailwindcss'
+import tailwindcssAnimate from 'tailwindcss-animate'
 
 const config: Config = {
   content: [
@@ -9,12 +10,65 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
-        brand: {
-          DEFAULT: '#007367',
-          light: '#008c7d',
-          dark: '#005a51',
-          surface: '#e6f1f0',
+        // shadcn semantic tokens (CSS variable based)
+        background: 'hsl(var(--background))',
+        foreground: 'hsl(var(--foreground))',
+        card: {
+          DEFAULT: 'hsl(var(--card))',
+          foreground: 'hsl(var(--card-foreground))',
         },
+        popover: {
+          DEFAULT: 'hsl(var(--popover))',
+          foreground: 'hsl(var(--popover-foreground))',
+        },
+        primary: {
+          DEFAULT: 'hsl(var(--primary))',
+          foreground: 'hsl(var(--primary-foreground))',
+        },
+        secondary: {
+          DEFAULT: 'hsl(var(--secondary))',
+          foreground: 'hsl(var(--secondary-foreground))',
+        },
+        muted: {
+          DEFAULT: 'hsl(var(--muted))',
+          foreground: 'hsl(var(--muted-foreground))',
+        },
+        accent: {
+          DEFAULT: 'hsl(var(--accent))',
+          foreground: 'hsl(var(--accent-foreground))',
+        },
+        destructive: {
+          DEFAULT: 'hsl(var(--destructive))',
+          foreground: 'hsl(var(--destructive-foreground))',
+        },
+        border: 'hsl(var(--border))',
+        input: 'hsl(var(--input))',
+        ring: 'hsl(var(--ring))',
+        // Sidebar tokens
+        sidebar: {
+          DEFAULT: 'hsl(var(--sidebar-background))',
+          foreground: 'hsl(var(--sidebar-foreground))',
+          primary: 'hsl(var(--sidebar-primary))',
+          accent: 'hsl(var(--sidebar-accent))',
+        },
+        // Legacy brand alias (for migration period — maps to primary)
+        brand: {
+          DEFAULT: 'hsl(var(--primary))',
+          light: 'hsl(var(--primary) / 0.8)',
+          dark: 'hsl(var(--primary-dark))',
+          surface: 'hsl(var(--muted))',
+        },
+        // A47 brand colors (direct access)
+        a47: {
+          red: '#FF3C51',
+          'red-hover': '#E7000B',
+          navy: '#12122E',
+          'navy-light': '#1C1C47',
+          'navy-dark': '#0A0A1F',
+          white: '#F5F6FC',
+          gray: '#DDE0E3',
+        },
+        // Neutral scale (preserved)
         neutral: {
           50: '#F9FAFB',
           100: '#F3F4F6',
@@ -30,8 +84,15 @@ const config: Config = {
         },
       },
       fontFamily: {
-        sans: ['Inter', 'system-ui', 'sans-serif'],
-        heading: ['Inter', 'system-ui', 'sans-serif'],
+        sans: ['var(--font-montserrat)', 'system-ui', 'sans-serif'],
+        display: ['var(--font-saira-sc)', 'system-ui', 'sans-serif'],
+        // Legacy alias during migration
+        heading: ['var(--font-saira-sc)', 'system-ui', 'sans-serif'],
+      },
+      borderRadius: {
+        lg: 'var(--radius)',
+        md: 'calc(var(--radius) - 2px)',
+        sm: 'calc(var(--radius) - 4px)',
       },
       animation: {
         'float': 'float 6s ease-in-out infinite',
@@ -90,7 +151,7 @@ const config: Config = {
       },
     },
   },
-  plugins: [],
+  plugins: [tailwindcssAnimate],
 }
 
 export default config
