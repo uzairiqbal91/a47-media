@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/ui/button'
 
 interface DeleteLensButtonProps {
   lensId: string
@@ -78,24 +78,24 @@ export function DeleteLensButton({ lensId, lensName }: DeleteLensButtonProps) {
               </div>
 
               {/* Content */}
-              <h3 className="text-2xl font-bold text-neutral-900 text-center mb-3">
+              <h3 className="text-2xl font-bold text-foreground text-center mb-3">
                 Delete House Lens?
               </h3>
-              <p className="text-neutral-600 text-center mb-6">
+              <p className="text-muted-foreground text-center mb-6">
                 This action cannot be undone. This will permanently delete the lens
                 <span className="font-semibold"> "{lensName}"</span> and all its version history.
               </p>
 
               {/* Confirmation Input */}
               <div className="mb-6">
-                <label className="block text-sm font-semibold text-neutral-700 mb-2">
+                <label className="block text-sm font-semibold text-foreground mb-2">
                   Type <span className="text-rose-600">{lensName}</span> to confirm:
                 </label>
                 <input
                   type="text"
                   value={confirmText}
                   onChange={(e) => setConfirmText(e.target.value)}
-                  className="w-full px-4 py-3 rounded-xl border-2 border-neutral-200 focus:border-brand focus:outline-none transition-colors"
+                  className="w-full px-4 py-3 rounded-xl border-2 border focus:border-primary focus:outline-none transition-colors"
                   placeholder={lensName}
                   disabled={isDeleting}
                 />
@@ -106,7 +106,7 @@ export function DeleteLensButton({ lensId, lensName }: DeleteLensButtonProps) {
                 <button
                   onClick={() => setIsConfirmOpen(false)}
                   disabled={isDeleting}
-                  className="flex-1 px-6 py-3 rounded-xl font-semibold text-neutral-700 bg-neutral-100 hover:bg-neutral-200 transition-colors disabled:opacity-50"
+                  className="flex-1 px-6 py-3 rounded-xl font-semibold text-foreground bg-muted hover:bg-muted/80 transition-colors disabled:opacity-50"
                 >
                   Cancel
                 </button>

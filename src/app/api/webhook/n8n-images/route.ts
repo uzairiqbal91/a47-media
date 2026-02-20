@@ -5,12 +5,43 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
+import { createClient } from '@/lib/supabase/server'
 
-const N8N_GRAPHIC_WEBHOOK_URL = process.env.N8N_GRAPHIC_WEBHOOK_URL || 'https://n8n.srv1078519.hstgr.cloud/webhook/deb5bb8a-66b8-4cf0-98f9-7e0527bf0d27'
+const N8N_GRAPHIC_WEBHOOK_URL = process.env.N8N_GRAPHIC_WEBHOOK_URL
 
 export async function POST(request: NextRequest) {
   try {
+    if (!N8N_GRAPHIC_WEBHOOK_URL) {
+      console.error('[n8n API] N8N_GRAPHIC_WEBHOOK_URL not configured')
+      return NextResponse.json({ success: false, error: 'Webhook not configured' }, { status: 500 })
+    }
+
+    // Auth check
+    const supabase = await createClient()
+    const { data: { user }, error: authError } = await supabase.auth.getUser()
+    if (authError || !user) {
+      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 })
+    }
+
     const payload = await request.json()
+
+    // Validate required fields
+    if (!payload.runId || !payload.newsId) {
+      return NextResponse.json({ success: false, error: 'Missing runId or newsId' }, { status: 400 })
+    }
+
+    // Verify the user owns this run
+    const { data: run } = await supabase
+      .from('content_runs')
+      .select('id')
+      .eq('id', payload.runId)
+      .eq('publisher_id', user.id)
+      .single()
+
+    if (!run) {
+      return NextResponse.json({ success: false, error: 'Run not found' }, { status: 404 })
+    }
+
     console.log('[n8n API] Triggering graphic generation for run:', payload.runId, 'newsId:', payload.newsId)
 
     // Build the callback URL from the request origin
@@ -46,7 +77,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     console.error('[n8n API] Error:', error)
     return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : 'Unknown error' },
+      { success: false, error: 'Internal server error' },
       { status: 500 }
     )
   }

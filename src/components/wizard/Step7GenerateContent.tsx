@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/ui/button'
 import { triggerGraphicGenerationWebhook } from '@/lib/webhooks/n8n'
 import { renderTemplate, getTemplate as getFigmaTemplate } from '@/lib/figma/api'
 import { mapSlideToTemplateInputs, mapContentToTemplateInputs } from '@/lib/figma/content-mapper'
@@ -650,24 +650,24 @@ export function Step7GenerateContent({
   return (
     <div className="p-8">
       <div className="mb-6">
-        <h3 className="text-lg font-bold text-neutral-900 mb-2">
+        <h3 className="text-lg font-bold text-foreground mb-2">
           Generated Content
         </h3>
-        <p className="text-neutral-600">
+        <p className="text-muted-foreground">
           Your final content is ready. Copy it to your clipboard or refine further.
         </p>
       </div>
 
       {/* Error State */}
       {error && (
-        <div className="bg-red-50 border border-red-200 rounded-xl p-6 mb-6">
+        <div className="bg-destructive/5 border border-destructive/20 rounded-xl p-6 mb-6">
           <div className="flex items-start gap-3">
-            <svg className="w-6 h-6 text-red-600 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <svg className="w-6 h-6 text-destructive flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
             </svg>
             <div className="flex-1">
-              <p className="font-semibold text-red-900 mb-1">Generation Failed</p>
-              <p className="text-sm text-red-700">{error}</p>
+              <p className="font-semibold text-destructive mb-1">Generation Failed</p>
+              <p className="text-sm text-destructive/80">{error}</p>
               <Button
                 variant="outline"
                 size="sm"
@@ -684,14 +684,14 @@ export function Step7GenerateContent({
       {/* Generating State */}
       {isGenerating && (
         <div className="flex flex-col items-center justify-center py-20">
-          <svg className="animate-spin h-16 w-16 text-brand mb-6" fill="none" viewBox="0 0 24 24">
+          <svg className="animate-spin h-16 w-16 text-primary mb-6" fill="none" viewBox="0 0 24 24">
             <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
             <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
           </svg>
-          <p className="text-xl font-bold text-neutral-900 mb-3">
+          <p className="text-xl font-bold text-foreground mb-3">
             {isInfographicFormat ? 'Generating Your Infographic...' : 'Generating Your Content...'}
           </p>
-          <p className="text-neutral-600 text-center max-w-md">
+          <p className="text-muted-foreground text-center max-w-md">
             {isInfographicFormat
               ? 'AI is creating your infographic image based on the approved storyboard. This may take 30-90 seconds.'
               : 'AI is crafting your content using your House Lens, selected angle, and narrative style. This may take 30-60 seconds.'}
@@ -704,36 +704,36 @@ export function Step7GenerateContent({
         <>
           {/* Metadata Bar — skip for carousel formats and structured text content */}
           {!isCarouselFormat && !isStructuredTextContent(content) && content.metadata && (
-            <div className="bg-brand/5 rounded-xl p-4 border border-brand/20 mb-6 flex items-center justify-between">
+            <div className="bg-primary/5 rounded-xl p-4 border border-primary/20 mb-6 flex items-center justify-between">
               <div className="flex items-center gap-6 text-sm">
                 {content.metadata.word_count && (
                   <div className="flex items-center gap-2">
-                    <svg className="w-4 h-4 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <svg className="w-4 h-4 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                     </svg>
-                    <span className="font-semibold text-neutral-700">{content.metadata.word_count} words</span>
+                    <span className="font-semibold text-foreground">{content.metadata.word_count} words</span>
                   </div>
                 )}
                 {content.metadata.reading_time && (
                   <div className="flex items-center gap-2">
-                    <svg className="w-4 h-4 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <svg className="w-4 h-4 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
                     </svg>
-                    <span className="font-semibold text-neutral-700">{content.metadata.reading_time} read</span>
+                    <span className="font-semibold text-foreground">{content.metadata.reading_time} read</span>
                   </div>
                 )}
                 {content.metadata.format && (
                   <div className="flex items-center gap-2">
-                    <svg className="w-4 h-4 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <svg className="w-4 h-4 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z" />
                     </svg>
-                    <span className="font-semibold text-neutral-700">{content.metadata.format}</span>
+                    <span className="font-semibold text-foreground">{content.metadata.format}</span>
                   </div>
                 )}
               </div>
 
               <Button
-                variant="primary"
+                variant="default"
                 size="sm"
                 onClick={handleCopy}
                 className="flex-shrink-0"
@@ -765,18 +765,18 @@ export function Step7GenerateContent({
                   <svg className="w-5 h-5 text-purple-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
                   </svg>
-                  <h4 className="font-bold text-neutral-900">Infographic</h4>
+                  <h4 className="font-bold text-foreground">Infographic</h4>
                   <span className="text-xs bg-purple-200 text-purple-700 px-2 py-0.5 rounded-full font-semibold">
                     1080 x 1920
                   </span>
                 </div>
-                <p className="text-sm text-neutral-600">
+                <p className="text-sm text-muted-foreground">
                   AI-generated infographic ready for Instagram Story.
                 </p>
               </div>
 
               <div className="flex justify-center">
-                <div className="relative group max-w-sm w-full rounded-xl overflow-hidden border border-neutral-200 bg-white shadow-sm">
+                <div className="relative group max-w-sm w-full rounded-xl overflow-hidden border bg-white shadow-sm">
                   <img
                     src={content.infographic_image.image_url}
                     alt="Generated infographic"
@@ -785,7 +785,7 @@ export function Step7GenerateContent({
                   />
                   <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-3">
                     <Button
-                      variant="primary"
+                      variant="default"
                       size="sm"
                       onClick={handleDownloadInfographic}
                     >
@@ -873,7 +873,7 @@ export function Step7GenerateContent({
                         </Button>
                         <button
                           onClick={() => router.push(`/dashboard/history/${wizardData.runId}`)}
-                          className="text-xs text-brand hover:text-brand/80 font-semibold"
+                          className="text-xs text-primary hover:text-primary/80 font-semibold"
                         >
                           View in History
                         </button>
@@ -894,14 +894,14 @@ export function Step7GenerateContent({
                   formatSpecName={wizardData.format?.spec_name || ''}
                 />
               ) : (
-                <div className="bg-white/60 rounded-xl border border-neutral-200 overflow-hidden">
+                <div className="bg-muted/50 rounded-xl border overflow-hidden">
                   {/* Header */}
-                  <div className="bg-gradient-to-r from-brand/5 to-brand/10 px-5 py-3 border-b border-neutral-200 flex items-center gap-2">
-                    <svg className="w-5 h-5 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <div className="bg-primary/5 px-5 py-3 border-b flex items-center gap-2">
+                    <svg className="w-5 h-5 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
                     </svg>
-                    <h4 className="font-bold text-neutral-900">Carousel Preview</h4>
-                    <span className="text-xs bg-brand/20 text-brand px-2 py-0.5 rounded-full font-semibold">
+                    <h4 className="font-bold text-foreground">Carousel Preview</h4>
+                    <span className="text-xs bg-primary/20 text-primary px-2 py-0.5 rounded-full font-semibold">
                       {content.carousel_structure?.total_slides || content.carousel_copy?.slides?.length || 0} slides
                     </span>
                   </div>
@@ -914,14 +914,14 @@ export function Step7GenerateContent({
                         const copy = copySlides[idx]
                         const slideImageUrl = generatedImageUrls?.[idx]
                         return (
-                          <div key={idx} className="flex gap-4 p-3 bg-neutral-50 rounded-lg border border-neutral-100">
+                          <div key={idx} className="flex gap-4 p-3 bg-muted/50 rounded-lg border border">
                             {/* Thumbnail or pending indicator */}
                             {slideImageUrl ? (
                               <div className="flex-shrink-0 relative">
                                 <img
                                   src={slideImageUrl}
                                   alt={`Slide ${idx + 1}`}
-                                  className="w-12 h-12 rounded-lg object-cover border border-neutral-200"
+                                  className="w-12 h-12 rounded-lg object-cover border"
                                 />
                                 <div className="absolute -top-1 -right-1 w-4 h-4 bg-green-500 rounded-full flex items-center justify-center">
                                   <svg className="w-2.5 h-2.5 text-white" fill="currentColor" viewBox="0 0 20 20">
@@ -930,34 +930,34 @@ export function Step7GenerateContent({
                                 </div>
                               </div>
                             ) : imagePollingState === 'polling' ? (
-                              <div className="flex-shrink-0 w-12 h-12 rounded-lg bg-neutral-200 flex items-center justify-center">
-                                <svg className="animate-spin w-4 h-4 text-neutral-400" fill="none" viewBox="0 0 24 24">
+                              <div className="flex-shrink-0 w-12 h-12 rounded-lg bg-muted flex items-center justify-center">
+                                <svg className="animate-spin w-4 h-4 text-muted-foreground/60" fill="none" viewBox="0 0 24 24">
                                   <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                                   <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
                                 </svg>
                               </div>
                             ) : (
-                              <div className="flex-shrink-0 w-8 h-8 rounded-full bg-brand/10 text-brand flex items-center justify-center text-sm font-bold">
+                              <div className="flex-shrink-0 w-8 h-8 rounded-full bg-primary/10 text-primary flex items-center justify-center text-sm font-bold">
                                 {idx + 1}
                               </div>
                             )}
                             <div className="flex-1 min-w-0">
                               <div className="flex items-center gap-2 mb-1">
-                                <span className="text-xs font-semibold text-neutral-500 uppercase">{slide.slide_type || 'Slide'}</span>
-                                <span className="text-xs text-neutral-400">·</span>
-                                <span className="text-xs text-neutral-400 truncate">{slide.template_id}</span>
+                                <span className="text-xs font-semibold text-muted-foreground uppercase">{slide.slide_type || 'Slide'}</span>
+                                <span className="text-xs text-muted-foreground/60">·</span>
+                                <span className="text-xs text-muted-foreground/60 truncate">{slide.template_id}</span>
                               </div>
                               {copy?.headline && (
-                                <p className="text-sm font-semibold text-neutral-900 mb-0.5">{copy.headline}</p>
+                                <p className="text-sm font-semibold text-foreground mb-0.5">{copy.headline}</p>
                               )}
                               {copy?.body && (
-                                <p className="text-xs text-neutral-600 line-clamp-2">{copy.body}</p>
+                                <p className="text-xs text-muted-foreground line-clamp-2">{copy.body}</p>
                               )}
                               {copy?.cta && (
-                                <p className="text-xs text-brand font-semibold mt-1">{copy.cta}</p>
+                                <p className="text-xs text-primary font-semibold mt-1">{copy.cta}</p>
                               )}
                               {!copy?.headline && !copy?.body && slide.purpose && (
-                                <p className="text-xs text-neutral-500 italic">{slide.purpose}</p>
+                                <p className="text-xs text-muted-foreground italic">{slide.purpose}</p>
                               )}
                             </div>
                           </div>
@@ -965,7 +965,7 @@ export function Step7GenerateContent({
                       })
                     })()}
                     {content.carousel_copy?.story_summary && (
-                      <p className="text-xs text-neutral-500 mt-2 pt-2 border-t border-neutral-100">
+                      <p className="text-xs text-muted-foreground mt-2 pt-2 border-t border">
                         {content.carousel_copy.story_summary}
                       </p>
                     )}
@@ -993,8 +993,8 @@ export function Step7GenerateContent({
               : content.script.segments.length
 
             return (
-              <div className="mt-6 mb-6 p-5 bg-neutral-50 rounded-xl border border-neutral-200">
-                <h4 className="font-bold text-neutral-900 mb-4 flex items-center gap-2">
+              <div className="mt-6 mb-6 p-5 bg-muted/50 rounded-xl border">
+                <h4 className="font-bold text-foreground mb-4 flex items-center gap-2">
                   <svg className="w-5 h-5 text-green-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
                   </svg>
@@ -1024,12 +1024,12 @@ export function Step7GenerateContent({
                                 className={`w-full p-2.5 rounded-lg border text-left transition-all ${
                                   selectedVoice === v.id
                                     ? 'border-blue-500 bg-blue-50 ring-1 ring-blue-500'
-                                    : 'border-neutral-200 hover:border-neutral-300'
+                                    : 'border hover:border'
                                 }`}
                               >
-                                <div className="text-sm font-semibold text-neutral-900">{v.label}</div>
-                                <div className="text-xs text-neutral-500">{v.description}</div>
-                                <div className="text-[10px] text-neutral-400 mt-0.5 capitalize">{v.gender}</div>
+                                <div className="text-sm font-semibold text-foreground">{v.label}</div>
+                                <div className="text-xs text-muted-foreground">{v.description}</div>
+                                <div className="text-[10px] text-muted-foreground/60 mt-0.5 capitalize">{v.gender}</div>
                               </button>
                             ))}
                           </div>
@@ -1047,12 +1047,12 @@ export function Step7GenerateContent({
                                 className={`w-full p-2.5 rounded-lg border text-left transition-all ${
                                   selectedGuestVoice === v.id
                                     ? 'border-emerald-500 bg-emerald-50 ring-1 ring-emerald-500'
-                                    : 'border-neutral-200 hover:border-neutral-300'
+                                    : 'border hover:border'
                                 }`}
                               >
-                                <div className="text-sm font-semibold text-neutral-900">{v.label}</div>
-                                <div className="text-xs text-neutral-500">{v.description}</div>
-                                <div className="text-[10px] text-neutral-400 mt-0.5 capitalize">{v.gender}</div>
+                                <div className="text-sm font-semibold text-foreground">{v.label}</div>
+                                <div className="text-xs text-muted-foreground">{v.description}</div>
+                                <div className="text-[10px] text-muted-foreground/60 mt-0.5 capitalize">{v.gender}</div>
                               </button>
                             ))}
                           </div>
@@ -1060,7 +1060,7 @@ export function Step7GenerateContent({
                       </div>
                     ) : (
                       <>
-                        <label className="block text-sm font-semibold text-neutral-700 mb-2">
+                        <label className="block text-sm font-semibold text-foreground mb-2">
                           Select Voice
                         </label>
                         <div className="grid grid-cols-3 gap-2">
@@ -1070,13 +1070,13 @@ export function Step7GenerateContent({
                               onClick={() => setSelectedVoice(v.id)}
                               className={`p-2.5 rounded-lg border text-left transition-all ${
                                 selectedVoice === v.id
-                                  ? 'border-brand bg-brand/5 ring-1 ring-brand'
-                                  : 'border-neutral-200 hover:border-neutral-300'
+                                  ? 'border-primary bg-primary/5 ring-1 ring-primary'
+                                  : 'border hover:border'
                               }`}
                             >
-                              <div className="text-sm font-semibold text-neutral-900">{v.label}</div>
-                              <div className="text-xs text-neutral-500">{v.description}</div>
-                              <div className="text-[10px] text-neutral-400 mt-0.5 capitalize">{v.gender}</div>
+                              <div className="text-sm font-semibold text-foreground">{v.label}</div>
+                              <div className="text-xs text-muted-foreground">{v.description}</div>
+                              <div className="text-[10px] text-muted-foreground/60 mt-0.5 capitalize">{v.gender}</div>
                             </button>
                           ))}
                         </div>
@@ -1087,7 +1087,7 @@ export function Step7GenerateContent({
 
                 {/* Audio error */}
                 {audioError && (
-                  <div className="mb-4 px-3 py-2 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700">
+                  <div className="mb-4 px-3 py-2 bg-destructive/5 border border-destructive/20 rounded-lg text-xs text-destructive">
                     {audioError}
                   </div>
                 )}
@@ -1095,7 +1095,7 @@ export function Step7GenerateContent({
                 {/* Generate button */}
                 {!audioFile && (
                   <Button
-                    variant="primary"
+                    variant="default"
                     size="lg"
                     onClick={handleGenerateAudio}
                     disabled={isGeneratingAudio}
@@ -1126,7 +1126,7 @@ export function Step7GenerateContent({
                     <AudioPlayer audioFile={audioFile} />
                     <button
                       onClick={() => { setAudioFile(null); setAudioError(null) }}
-                      className="text-xs text-brand hover:text-brand/80 font-semibold"
+                      className="text-xs text-primary hover:text-primary/80 font-semibold"
                     >
                       Re-generate with different voice{isPodcast ? 's' : ''}
                     </button>
@@ -1138,14 +1138,14 @@ export function Step7GenerateContent({
 
           {/* Version Controls */}
           {allVersions.length > 1 && (
-            <div className="mb-6 p-4 bg-neutral-50 rounded-xl border border-neutral-200">
+            <div className="mb-6 p-4 bg-muted/50 rounded-xl border">
               <div className="flex items-center justify-between mb-3">
-                <h4 className="text-sm font-bold text-neutral-900">
+                <h4 className="text-sm font-bold text-foreground">
                   Version {currentVersion} of {allVersions.length}
                 </h4>
                 <button
                   onClick={() => setShowVersionComparison(!showVersionComparison)}
-                  className="text-xs text-brand hover:text-brand/80 font-semibold"
+                  className="text-xs text-primary hover:text-primary/80 font-semibold"
                 >
                   {showVersionComparison ? 'Hide' : 'Compare'} Versions
                 </button>
@@ -1175,7 +1175,7 @@ export function Step7GenerateContent({
                 </Button>
                 {!allVersions.find(v => v.version_number === currentVersion)?.is_current && (
                   <Button
-                    variant="primary"
+                    variant="default"
                     size="sm"
                     onClick={() => handleMakeCurrentVersion(currentVersion)}
                     className="ml-auto"
@@ -1190,9 +1190,9 @@ export function Step7GenerateContent({
           {/* Refinement Presets */}
           {isInfographicFormat ? (
             <div className="mb-8">
-              <h4 className="text-sm font-bold text-neutral-900 mb-4">
+              <h4 className="text-sm font-bold text-foreground mb-4">
                 Refine Infographic
-                {isRefining && <span className="ml-2 text-brand">(Regenerating...)</span>}
+                {isRefining && <span className="ml-2 text-primary">(Regenerating...)</span>}
               </h4>
               <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
                 {[
@@ -1225,21 +1225,21 @@ export function Step7GenerateContent({
                   )
                 })}
               </div>
-              <p className="text-xs text-neutral-500 mt-3">
+              <p className="text-xs text-muted-foreground mt-3">
                 Each refinement regenerates the infographic as a new version.
               </p>
             </div>
           ) : isCarouselFormat ? (
             <div className="mb-8">
-              <p className="text-sm text-neutral-500">
+              <p className="text-sm text-muted-foreground">
                 To regenerate carousel content with different templates or copy, use the Regenerate button below.
               </p>
             </div>
           ) : (
             <div className="mb-8">
-              <h4 className="text-sm font-bold text-neutral-900 mb-4">
+              <h4 className="text-sm font-bold text-foreground mb-4">
                 Quick Refinements
-                {isRefining && <span className="ml-2 text-brand">(Refining...)</span>}
+                {isRefining && <span className="ml-2 text-primary">(Refining...)</span>}
               </h4>
               <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
                 {REFINEMENT_PRESETS.map((preset) => {
@@ -1268,7 +1268,7 @@ export function Step7GenerateContent({
                   )
                 })}
               </div>
-              <p className="text-xs text-neutral-500 mt-3">
+              <p className="text-xs text-muted-foreground mt-3">
                 Each refinement creates a new version. You can switch between versions and compare them.
               </p>
             </div>
@@ -1276,38 +1276,38 @@ export function Step7GenerateContent({
 
           {/* Version Comparison */}
           {showVersionComparison && allVersions.length > 1 && (
-            <div className="mb-8 p-6 bg-white/80 rounded-xl border border-neutral-200">
-              <h4 className="text-sm font-bold text-neutral-900 mb-4">Version Comparison</h4>
+            <div className="mb-8 p-6 bg-background rounded-xl border">
+              <h4 className="text-sm font-bold text-foreground mb-4">Version Comparison</h4>
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 {allVersions.map((version) => (
                   <div
                     key={version.version_number}
                     className={`p-4 rounded-lg border-2 transition-all cursor-pointer ${
                       version.version_number === currentVersion
-                        ? 'bg-brand/5 border-brand'
-                        : 'bg-neutral-50 border-neutral-200 hover:border-brand/50'
+                        ? 'bg-primary/5 border-primary'
+                        : 'bg-muted/50 border hover:border-primary/50'
                     }`}
                     onClick={() => handleVersionSwitch(version.version_number)}
                   >
                     <div className="flex items-center justify-between mb-2">
-                      <span className="font-semibold text-neutral-900">
+                      <span className="font-semibold text-foreground">
                         Version {version.version_number}
                       </span>
                       {version.is_current && (
-                        <span className="px-2 py-0.5 bg-brand text-white rounded text-xs font-semibold">
+                        <span className="px-2 py-0.5 bg-primary text-white rounded text-xs font-semibold">
                           Current
                         </span>
                       )}
                     </div>
-                    <div className="text-xs text-neutral-600 mb-3">
+                    <div className="text-xs text-muted-foreground mb-3">
                       {new Date(version.created_at).toLocaleString()}
                     </div>
-                    <div className="text-sm text-neutral-700 line-clamp-3">
+                    <div className="text-sm text-foreground line-clamp-3">
                       {version.infographic_image ? (
                         <img
                           src={version.infographic_image.image_url}
                           alt={`Infographic V${version.version_number}`}
-                          className="w-full max-w-[120px] h-auto rounded border border-neutral-200"
+                          className="w-full max-w-[120px] h-auto rounded border"
                         />
                       ) : (
                         <>
@@ -1337,7 +1337,7 @@ export function Step7GenerateContent({
           {/* Action Buttons */}
           <div className="flex items-center gap-4">
             <Button
-              variant="primary"
+              variant="default"
               size="lg"
               onClick={handleSaveAndExit}
               className="flex-1"

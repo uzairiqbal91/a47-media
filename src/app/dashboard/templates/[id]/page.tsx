@@ -2,10 +2,11 @@
 
 import { useState, useEffect, useCallback } from 'react'
 import { useRouter, useParams } from 'next/navigation'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/ui/button'
 import { CanvasPreview } from '@/components/figma/CanvasPreview'
 import { LayerList } from '@/components/figma/LayerList'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
+import { ArrowLeft, ImageIcon, Trash2, Loader2, AlertCircle } from 'lucide-react'
 import {
   getTemplate,
   updateTemplate,
@@ -106,10 +107,7 @@ export default function TemplateEditPage() {
   if (isLoading) {
     return (
       <div className="p-8 flex items-center justify-center min-h-[400px]">
-        <svg className="animate-spin h-8 w-8 text-brand" fill="none" viewBox="0 0 24 24">
-          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-        </svg>
+        <Loader2 className="w-8 h-8 animate-spin text-primary" />
       </div>
     )
   }
@@ -138,29 +136,20 @@ export default function TemplateEditPage() {
         <div>
           <Link
             href="/dashboard/templates"
-            className="text-sm text-neutral-500 hover:text-brand transition-colors mb-2 inline-flex items-center gap-1"
+            className="text-sm text-muted-foreground hover:text-primary transition-colors mb-2 inline-flex items-center gap-1"
           >
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
-            </svg>
+            <ArrowLeft className="w-4 h-4" />
             Back to Templates
           </Link>
-          <h1 className="text-2xl font-bold text-neutral-900 mt-1">{template.name}</h1>
-          <p className="text-neutral-500 text-sm mt-1">
+          <h1 className="text-2xl font-display font-bold text-foreground mt-1">{template.name}</h1>
+          <p className="text-muted-foreground text-sm mt-1">
             {template.width} × {template.height}px · {template.layers.length} layers
           </p>
         </div>
         <div className="flex items-center gap-3">
           <Link href={`/dashboard/templates/${id}/render`}>
-            <Button
-              variant="secondary"
-              size="sm"
-              leftIcon={
-                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
-                </svg>
-              }
-            >
+            <Button size="sm" className="gap-2">
+              <ImageIcon className="w-4 h-4" />
               Render
             </Button>
           </Link>
@@ -169,20 +158,16 @@ export default function TemplateEditPage() {
             size="sm"
             onClick={() => setShowDeleteConfirm(true)}
           >
-            <svg className="w-4 h-4 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-            </svg>
+            <Trash2 className="w-4 h-4 text-destructive" />
           </Button>
         </div>
       </div>
 
       {/* Error banner */}
       {error && (
-        <div className="bg-red-50 border border-red-200 rounded-xl p-4 mb-6 flex items-center gap-3">
-          <svg className="w-5 h-5 text-red-600 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>
-          <p className="text-sm text-red-700">{error}</p>
+        <div className="rounded-lg border border-destructive/20 bg-destructive/5 p-4 mb-6 flex items-center gap-3">
+          <AlertCircle className="w-5 h-5 text-destructive shrink-0" />
+          <p className="text-sm text-muted-foreground">{error}</p>
         </div>
       )}
 
@@ -211,21 +196,20 @@ export default function TemplateEditPage() {
       {/* Delete Confirmation */}
       {showDeleteConfirm && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-2xl p-6 max-w-md w-full mx-4 shadow-xl">
-            <h3 className="text-lg font-bold text-neutral-900 mb-2">Delete Template?</h3>
-            <p className="text-neutral-600 text-sm mb-6">
+          <div className="rounded-lg border bg-card p-6 max-w-md w-full mx-4 shadow-xl">
+            <h3 className="text-lg font-display font-bold text-foreground mb-2">Delete Template?</h3>
+            <p className="text-muted-foreground text-sm mb-6">
               This action cannot be undone. The template will be permanently removed.
             </p>
             <div className="flex gap-3">
-              <Button variant="outline" size="sm" onClick={() => setShowDeleteConfirm(false)} fullWidth>
+              <Button variant="outline" size="sm" onClick={() => setShowDeleteConfirm(false)} className="flex-1">
                 Cancel
               </Button>
               <Button
-                variant="primary"
+                variant="destructive"
                 size="sm"
                 onClick={handleDelete}
-                fullWidth
-                className="!bg-red-600 hover:!bg-red-700"
+                className="flex-1"
               >
                 Delete
               </Button>

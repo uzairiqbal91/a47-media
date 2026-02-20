@@ -2,7 +2,7 @@ import { LensSamplesWizard } from '@/components/lens/LensSamplesWizard'
 
 export default function LensSamplesPage() {
   return (
-    <div className="max-w-5xl mx-auto">
+    <div className="-mx-4 lg:-mx-8 -my-8">
       <LensSamplesWizard />
     </div>
   )

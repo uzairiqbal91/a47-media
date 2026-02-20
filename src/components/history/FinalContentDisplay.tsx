@@ -118,7 +118,7 @@ export function FinalContentDisplay({
             <svg className="w-5 h-5 text-purple-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
             </svg>
-            <span className="font-bold text-neutral-900">Infographic</span>
+            <span className="font-bold text-foreground">Infographic</span>
             <span className="text-xs bg-purple-200 text-purple-700 px-2 py-0.5 rounded-full font-semibold">
               1080 x 1920
             </span>
@@ -127,7 +127,7 @@ export function FinalContentDisplay({
 
         <div className="flex justify-center">
           <div
-            className="relative group max-w-sm w-full rounded-xl overflow-hidden border border-neutral-200 bg-white shadow-sm cursor-pointer"
+            className="relative group max-w-sm w-full rounded-xl overflow-hidden border border bg-white shadow-sm cursor-pointer"
             onClick={() => openModal(0)}
           >
             <img
@@ -142,7 +142,7 @@ export function FinalContentDisplay({
                   e.stopPropagation()
                   handleDownloadSingle(infographicImage.image_url, 'infographic.png')
                 }}
-                className="px-4 py-2 bg-white text-neutral-900 rounded-lg text-sm font-semibold hover:bg-neutral-100 transition-colors flex items-center gap-2"
+                className="px-4 py-2 bg-white text-foreground rounded-lg text-sm font-semibold hover:bg-muted transition-colors flex items-center gap-2"
               >
                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
@@ -154,7 +154,7 @@ export function FinalContentDisplay({
                   e.stopPropagation()
                   openModal(0)
                 }}
-                className="px-4 py-2 bg-white/90 text-neutral-900 rounded-lg text-sm font-semibold hover:bg-white transition-colors flex items-center gap-2"
+                className="px-4 py-2 bg-white/90 text-foreground rounded-lg text-sm font-semibold hover:bg-white transition-colors flex items-center gap-2"
               >
                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0zM10 7v3m0 0v3m0-3h3m-3 0H7" />
@@ -187,7 +187,7 @@ export function FinalContentDisplay({
               />
               <button
                 onClick={() => handleDownloadSingle(infographicImage.image_url, 'infographic.png')}
-                className="px-4 py-2 bg-white text-neutral-900 rounded-lg text-sm font-semibold hover:bg-neutral-100 transition-colors flex items-center gap-2"
+                className="px-4 py-2 bg-white text-foreground rounded-lg text-sm font-semibold hover:bg-muted transition-colors flex items-center gap-2"
               >
                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
@@ -205,21 +205,21 @@ export function FinalContentDisplay({
   if (generatedImageUrls && generatedImageUrls.length > 0) {
     return (
       <>
-        <div className="bg-gradient-to-br from-brand/5 to-brand/10 rounded-xl p-4 border border-brand/20 mb-4">
+        <div className="bg-gradient-to-br from-primary/5 to-primary/10 rounded-xl p-4 border border-primary/20 mb-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <svg className="w-5 h-5 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <svg className="w-5 h-5 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
               </svg>
-              <span className="font-bold text-neutral-900">Carousel</span>
-              <span className="text-xs bg-brand/20 text-brand px-2 py-0.5 rounded-full font-semibold">
+              <span className="font-bold text-foreground">Carousel</span>
+              <span className="text-xs bg-primary/20 text-primary px-2 py-0.5 rounded-full font-semibold">
                 {totalSlides} slides
               </span>
             </div>
             <button
               onClick={handleDownloadZip}
               disabled={isDownloadingZip}
-              className="px-3 py-1.5 bg-brand text-white rounded-lg text-sm font-semibold hover:bg-brand/90 transition-colors flex items-center gap-2 disabled:opacity-50"
+              className="px-3 py-1.5 bg-primary text-white rounded-lg text-sm font-semibold hover:bg-primary/90 transition-colors flex items-center gap-2 disabled:opacity-50"
             >
               {isDownloadingZip ? (
                 <svg className="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24">
@@ -241,7 +241,7 @@ export function FinalContentDisplay({
           <div className="relative w-full max-w-md">
             {/* Current slide */}
             <div
-              className="rounded-xl overflow-hidden border border-neutral-200 bg-white shadow-sm cursor-pointer"
+              className="rounded-xl overflow-hidden border border bg-white shadow-sm cursor-pointer"
               onClick={() => openModal(currentSlide)}
             >
               <img
@@ -276,7 +276,7 @@ export function FinalContentDisplay({
 
           {/* Slide counter */}
           <div className="mt-3 flex items-center gap-3">
-            <span className="text-sm font-semibold text-neutral-700">
+            <span className="text-sm font-semibold text-foreground">
               {currentSlide + 1} / {totalSlides}
             </span>
           </div>
@@ -290,8 +290,8 @@ export function FinalContentDisplay({
                   onClick={() => setCurrentSlide(i)}
                   className={`flex-shrink-0 w-14 h-14 rounded-lg overflow-hidden border-2 transition-all ${
                     i === currentSlide
-                      ? 'border-brand shadow-md'
-                      : 'border-neutral-200 hover:border-neutral-400'
+                      ? 'border-primary shadow-md'
+                      : 'border hover:border-foreground/20'
                   }`}
                 >
                   <img src={url} alt={`Slide ${i + 1}`} className="w-full h-full object-cover" />
@@ -353,7 +353,7 @@ export function FinalContentDisplay({
                     generatedImageUrls[modalImageIndex],
                     `slide-${modalImageIndex + 1}.png`
                   )}
-                  className="px-4 py-2 bg-white text-neutral-900 rounded-lg text-sm font-semibold hover:bg-neutral-100 transition-colors flex items-center gap-2"
+                  className="px-4 py-2 bg-white text-foreground rounded-lg text-sm font-semibold hover:bg-muted transition-colors flex items-center gap-2"
                 >
                   <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
@@ -417,14 +417,14 @@ export function FinalContentDisplay({
 
   // D2) Legacy and non-text formats (video beats, audio segments, old text, etc.)
   return (
-    <div className="bg-neutral-50 rounded-xl p-6 border border-neutral-200">
+    <div className="bg-muted/50 rounded-xl p-6 border">
       {!contentData && (
-        <p className="text-neutral-500">No content available</p>
+        <p className="text-muted-foreground">No content available</p>
       )}
 
       {/* String content or body property */}
       {contentData && (typeof contentData === 'string' || contentData.body) && (
-        <pre className="whitespace-pre-wrap font-sans text-neutral-800 leading-relaxed">
+        <pre className="whitespace-pre-wrap font-sans text-foreground leading-relaxed">
           {typeof contentData === 'string' ? contentData : contentData.body}
         </pre>
       )}
@@ -433,23 +433,23 @@ export function FinalContentDisplay({
       {contentData && contentData.slides && Array.isArray(contentData.slides) && (
         <div className="space-y-4">
           {contentData.title && (
-            <h3 className="text-lg font-bold text-neutral-900 mb-4">{contentData.title}</h3>
+            <h3 className="text-lg font-bold text-foreground mb-4">{contentData.title}</h3>
           )}
           {contentData.slides.map((slide: any, idx: number) => (
-            <div key={idx} className="p-4 bg-white rounded-lg border border-neutral-200">
+            <div key={idx} className="p-4 bg-white rounded-lg border border">
               <div className="flex items-center gap-2 mb-2">
-                <span className="px-2 py-1 bg-brand/10 text-brand rounded text-xs font-semibold">
+                <span className="px-2 py-1 bg-primary/10 text-primary rounded text-xs font-semibold">
                   Slide {idx + 1}
                 </span>
               </div>
               {slide.headline && (
-                <h4 className="font-bold text-neutral-900 mb-2">{slide.headline}</h4>
+                <h4 className="font-bold text-foreground mb-2">{slide.headline}</h4>
               )}
               {slide.body_text && (
-                <p className="text-neutral-700 mb-2">{slide.body_text}</p>
+                <p className="text-foreground mb-2">{slide.body_text}</p>
               )}
               {slide.visual_description && (
-                <p className="text-sm text-neutral-500 italic">Visual: {slide.visual_description}</p>
+                <p className="text-sm text-muted-foreground italic">Visual: {slide.visual_description}</p>
               )}
             </div>
           ))}
@@ -460,20 +460,20 @@ export function FinalContentDisplay({
       {contentData && contentData.beats && Array.isArray(contentData.beats) && (
         <div className="space-y-4">
           {contentData.beats.map((beat: any, idx: number) => (
-            <div key={idx} className="p-4 bg-white rounded-lg border border-neutral-200">
+            <div key={idx} className="p-4 bg-white rounded-lg border border">
               <div className="flex items-center gap-2 mb-2">
                 <span className="px-2 py-1 bg-purple-100 text-purple-700 rounded text-xs font-semibold">
                   Beat {idx + 1}
                 </span>
                 {beat.timing && (
-                  <span className="text-xs text-neutral-500">{beat.timing}</span>
+                  <span className="text-xs text-muted-foreground">{beat.timing}</span>
                 )}
               </div>
               {beat.narration && (
-                <p className="text-neutral-800 mb-2">{beat.narration}</p>
+                <p className="text-foreground mb-2">{beat.narration}</p>
               )}
               {beat.visuals && (
-                <p className="text-sm text-neutral-500 italic">Visuals: {beat.visuals}</p>
+                <p className="text-sm text-muted-foreground italic">Visuals: {beat.visuals}</p>
               )}
             </div>
           ))}
@@ -484,17 +484,17 @@ export function FinalContentDisplay({
       {contentData && contentData.segments && Array.isArray(contentData.segments) && !isAudioScriptOutput(contentData) && (
         <div className="space-y-4">
           {contentData.segments.map((segment: any, idx: number) => (
-            <div key={idx} className="p-4 bg-white rounded-lg border border-neutral-200">
+            <div key={idx} className="p-4 bg-white rounded-lg border border">
               <div className="flex items-center gap-2 mb-2">
                 <span className="px-2 py-1 bg-green-100 text-green-700 rounded text-xs font-semibold">
                   Segment {idx + 1}
                 </span>
                 {segment.duration && (
-                  <span className="text-xs text-neutral-500">{segment.duration}</span>
+                  <span className="text-xs text-muted-foreground">{segment.duration}</span>
                 )}
               </div>
               {segment.script && (
-                <p className="text-neutral-800">{segment.script}</p>
+                <p className="text-foreground">{segment.script}</p>
               )}
             </div>
           ))}
@@ -506,20 +506,20 @@ export function FinalContentDisplay({
         <div className="space-y-4">
           {contentData.introduction && (
             <div className="mb-4">
-              <h4 className="font-bold text-neutral-900 mb-2">Introduction</h4>
-              <p className="text-neutral-700">{contentData.introduction.hook || contentData.introduction}</p>
+              <h4 className="font-bold text-foreground mb-2">Introduction</h4>
+              <p className="text-foreground">{contentData.introduction.hook || contentData.introduction}</p>
             </div>
           )}
           {contentData.sections.map((section: any, idx: number) => (
-            <div key={idx} className="p-4 bg-white rounded-lg border border-neutral-200">
-              <h4 className="font-bold text-neutral-900 mb-2">{section.heading || `Section ${idx + 1}`}</h4>
-              <p className="text-neutral-700">{section.content || section.body}</p>
+            <div key={idx} className="p-4 bg-white rounded-lg border border">
+              <h4 className="font-bold text-foreground mb-2">{section.heading || `Section ${idx + 1}`}</h4>
+              <p className="text-foreground">{section.content || section.body}</p>
             </div>
           ))}
           {contentData.conclusion && (
             <div className="mt-4">
-              <h4 className="font-bold text-neutral-900 mb-2">Conclusion</h4>
-              <p className="text-neutral-700">{contentData.conclusion.summary || contentData.conclusion}</p>
+              <h4 className="font-bold text-foreground mb-2">Conclusion</h4>
+              <p className="text-foreground">{contentData.conclusion.summary || contentData.conclusion}</p>
             </div>
           )}
         </div>
@@ -533,7 +533,7 @@ export function FinalContentDisplay({
        !contentData.beats &&
        !contentData.segments &&
        !contentData.sections && (
-        <pre className="whitespace-pre-wrap font-sans text-neutral-800 leading-relaxed text-sm">
+        <pre className="whitespace-pre-wrap font-sans text-foreground leading-relaxed text-sm">
           {JSON.stringify(contentData, null, 2)}
         </pre>
       )}

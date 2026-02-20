@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/ui/button'
 import { StructuredLensEditor, type LensData } from './StructuredLensEditor'
 import { LensTestFlow } from './LensTestFlow'
 import { validateLensData } from '@/lib/lens/lens-validation'
@@ -141,30 +141,30 @@ export function LensEditor({
       <div className="mb-8">
         <Link
           href={`/dashboard/lens/${lensId}`}
-          className="inline-flex items-center gap-2 text-neutral-600 hover:text-brand mb-4 transition-colors"
+          className="inline-flex items-center gap-2 text-muted-foreground hover:text-primary mb-4 transition-colors"
         >
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
           </svg>
           Back to Lens
         </Link>
-        <h1 className="text-3xl font-bold text-neutral-900 mb-2">
+        <h1 className="text-3xl font-bold text-foreground mb-2">
           Edit: {lensName}
         </h1>
-        <p className="text-neutral-600">
+        <p className="text-muted-foreground">
           Refine your lens, test it, and save when you're satisfied
         </p>
       </div>
 
       {error && (
-        <div className="mb-6 bg-red-50 border border-red-200 rounded-xl p-4">
-          <p className="text-sm text-red-700">{error}</p>
+        <div className="mb-6 bg-destructive/5 border border-destructive/20 rounded-xl p-4">
+          <p className="text-sm text-destructive">{error}</p>
         </div>
       )}
 
       {/* Lens Editor */}
       <div className="mb-8">
-        <h2 className="text-xl font-bold text-neutral-900 mb-4">Your Lens</h2>
+        <h2 className="text-xl font-bold text-foreground mb-4">Your Lens</h2>
         <StructuredLensEditor
           lensData={lensData}
           onChange={handleLensDataChange}
@@ -184,24 +184,22 @@ export function LensEditor({
           size="lg"
           onClick={handleSave}
           disabled={!hasUnsavedChanges || isSaving}
-          isLoading={isSaving}
         >
-          Save Version
+          {isSaving ? 'Saving...' : 'Save Version'}
         </Button>
         <Button
-          variant="primary"
+          variant="default"
           size="lg"
           onClick={handleMarkDefinitive}
           disabled={isSaving}
-          isLoading={isSaving}
         >
-          Save as Definitive & Finish
+          {isSaving ? 'Saving...' : 'Save as Definitive & Finish'}
         </Button>
       </div>
 
       {/* Test Section */}
-      <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 p-8">
-        <h2 className="text-xl font-bold text-neutral-900 mb-4">Test Your Lens</h2>
+      <div className="rounded-lg border bg-card p-8">
+        <h2 className="text-xl font-bold text-foreground mb-4">Test Your Lens</h2>
         <LensTestFlow
           lensData={lensData}
           showActions={false}
