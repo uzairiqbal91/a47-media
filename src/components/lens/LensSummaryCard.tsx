@@ -2,7 +2,7 @@
 
 import { memo, useRef, useEffect } from 'react'
 import { motion, useReducedMotion } from 'motion/react'
-import { Dna } from 'lucide-react'
+import { Dna, X } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { cardFieldStagger, cardFieldItem, tagStaggerContainer, tagStaggerChip } from '@/lib/animations'
 import type { CardSummary } from '@/lib/lens/types'
@@ -10,13 +10,11 @@ import type { CardSummary } from '@/lib/lens/types'
 interface LensSummaryCardProps {
   lensName: string
   cardSummary?: CardSummary | null
-  testOutput?: string | null
   variant: 'wizard' | 'listing' | 'selection'
-  isFlipped?: boolean
-  onFlipBack?: () => void
   isAnimated?: boolean
   isSelected?: boolean
   onSelect?: () => void
+  onDelete?: () => void
   actions?: React.ReactNode
   iconColor?: string
   isActive?: boolean
@@ -25,13 +23,11 @@ interface LensSummaryCardProps {
 export const LensSummaryCard = memo(function LensSummaryCard({
   lensName,
   cardSummary,
-  testOutput,
   variant,
-  isFlipped = false,
-  onFlipBack,
   isAnimated = false,
   isSelected = false,
   onSelect,
+  onDelete,
   actions,
   iconColor = '#FF3C51',
   isActive = true,
@@ -56,21 +52,9 @@ export const LensSummaryCard = memo(function LensSummaryCard({
   }, [cardSummary])
 
   const isWizard = variant === 'wizard'
-  const showFlip = isWizard && testOutput
 
   // For wizard variant on dark (navy) background
   const isDark = isWizard
-
-  const handleFlip = () => {
-    if (isFlipped && onFlipBack) onFlipBack()
-  }
-
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (isWizard && isFlipped && (e.key === 'Enter' || e.key === ' ')) {
-      e.preventDefault()
-      onFlipBack?.()
-    }
-  }
 
   const handleSelect = () => {
     if (variant === 'selection' && onSelect) onSelect()
@@ -115,118 +99,69 @@ export const LensSummaryCard = memo(function LensSummaryCard({
 
   // --- Full card with summary ---
 
-  const frontFace = (
-    <div className={`${showFlip ? 'absolute inset-0' : ''}`} style={showFlip ? {
-      backfaceVisibility: 'hidden',
-      WebkitBackfaceVisibility: 'hidden',
-      transform: 'translateZ(0)',
-    } : undefined}>
-      <div className={`rounded-lg border p-5 h-full flex flex-col ${
-        isDark
-          ? 'bg-white/5 border-white/10'
-          : isSelected
-            ? 'border-primary bg-primary/5 shadow-lg'
-            : 'bg-card border-border hover:shadow-xl transition-shadow'
-      } ${variant === 'selection' ? 'cursor-pointer' : ''}`}
-        onClick={handleSelect}
-      >
-        {/* Header: Icon + Name + Badge */}
-        <div className="flex items-start justify-between mb-3">
-          <div className="flex items-center gap-3">
-            <div
-              className="p-2.5 rounded-xl"
-              style={{ backgroundColor: `${iconColor}10` }}
-            >
-              <Dna className="w-5 h-5" style={{ color: iconColor }} />
-            </div>
-            <h3 className={`font-['Saira_Semi_Condensed',sans-serif] font-bold text-base leading-tight ${
-              isDark ? 'text-white' : 'text-foreground'
-            }`}>
-              {lensName}
-            </h3>
+  return (
+    <div className={`rounded-lg border p-5 flex flex-col ${
+      isDark
+        ? 'bg-white/5 border-white/10'
+        : isSelected
+          ? 'border-primary bg-primary/5 shadow-lg'
+          : 'bg-card border-border hover:shadow-xl transition-shadow'
+    } ${variant === 'selection' ? 'cursor-pointer' : ''}`}
+      onClick={handleSelect}
+    >
+      {/* Header: Icon + Name + Badge */}
+      <div className="flex items-start justify-between mb-3">
+        <div className="flex items-center gap-3">
+          <div
+            className="p-2.5 rounded-xl"
+            style={{ backgroundColor: `${iconColor}10` }}
+          >
+            <Dna className="w-5 h-5" style={{ color: iconColor }} />
           </div>
+          <h3 className={`font-['Saira_Semi_Condensed',sans-serif] font-bold text-base leading-tight ${
+            isDark ? 'text-white' : 'text-foreground'
+          }`}>
+            {lensName}
+          </h3>
+        </div>
+        <div className="flex items-center gap-2 flex-shrink-0">
           {isActive && variant === 'listing' && (
             <Badge className="bg-[#1A7F7F] text-white text-[9px] font-bold uppercase tracking-wider border-0">
               Active
             </Badge>
           )}
-          {variant === 'selection' && isSelected && (
-            <svg className="w-6 h-6 text-primary flex-shrink-0" fill="currentColor" viewBox="0 0 20 20">
-              <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
-            </svg>
+          {onDelete && variant === 'listing' && (
+            <button
+              onClick={(e) => { e.stopPropagation(); e.preventDefault(); onDelete() }}
+              className="w-6 h-6 flex items-center justify-center rounded-md text-muted-foreground/60 hover:text-destructive hover:bg-destructive/10 transition-colors"
+              title="Delete lens"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           )}
         </div>
-
-        {/* Summary fields with optional stagger animation */}
-        <div className="flex-1">
-          <FieldsContent
-            cardSummary={cardSummary}
-            isDark={isDark}
-            shouldAnimate={shouldAnimate && isNewPopulate.current}
-          />
-        </div>
-
-        {/* Actions (listing variant) */}
-        {actions && (
-          <div className="pt-3 mt-3 border-t border-border">
-            {actions}
-          </div>
+        {variant === 'selection' && isSelected && (
+          <svg className="w-6 h-6 text-primary flex-shrink-0" fill="currentColor" viewBox="0 0 20 20">
+            <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
+          </svg>
         )}
       </div>
-    </div>
-  )
 
-  const backFace = showFlip ? (
-    <div
-      className="absolute inset-0"
-      style={{
-        backfaceVisibility: 'hidden',
-        WebkitBackfaceVisibility: 'hidden',
-        transform: 'rotateY(180deg) translateZ(0)',
-      }}
-    >
-      <div
-        className={`rounded-lg border p-5 h-full flex flex-col justify-center ${
-          isDark ? 'bg-white/5 border-white/10' : 'bg-card border-border'
-        } cursor-pointer`}
-        onClick={handleFlip}
-        onKeyDown={handleKeyDown}
-        tabIndex={0}
-        role="button"
-        aria-label="Flip card back to summary"
-      >
-        <p className={`text-sm leading-relaxed font-['Montserrat',sans-serif] italic ${
-          isDark ? 'text-white/90' : 'text-foreground'
-        }`}>
-          &ldquo;{testOutput}&rdquo;
-        </p>
-        <p className={`text-[10px] mt-4 text-center ${
-          isDark ? 'text-white/30' : 'text-muted-foreground'
-        } font-['Montserrat',sans-serif]`}>
-          (click to flip back)
-        </p>
+      {/* Summary fields with optional stagger animation */}
+      <div className="flex-1">
+        <FieldsContent
+          cardSummary={cardSummary}
+          isDark={isDark}
+          shouldAnimate={shouldAnimate && isNewPopulate.current}
+        />
       </div>
-    </div>
-  ) : null
 
-  // Non-flippable variants
-  if (!showFlip) {
-    return frontFace
-  }
-
-  // Flippable wizard variant with 3D transform
-  const flipDuration = prefersReducedMotion ? 0 : 0.5
-
-  return (
-    <div style={{ perspective: 1000 }}>
-      <motion.div
-        animate={{ rotateY: isFlipped ? 180 : 0 }}
-        transition={{ duration: flipDuration, ease: [0.23, 1, 0.32, 1] }}
-        style={{ transformStyle: 'preserve-3d', position: 'relative' }}
-      >
-        {frontFace}
-        {backFace}
-      </motion.div>
+      {/* Actions (listing variant) */}
+      {actions && (
+        <div className="pt-3 mt-3 border-t border-border">
+          {actions}
+        </div>
+      )}
     </div>
   )
 })
