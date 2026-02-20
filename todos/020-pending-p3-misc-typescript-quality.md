@@ -31,13 +31,15 @@ Collection of smaller TypeScript quality issues found across the codebase:
 ## Acceptance Criteria
 
 - [ ] `catch (error: any)` replaced with `catch (error)` + `instanceof Error`
-- [ ] `user?.id` guarded with null check before DB operations
-- [ ] Duplicate import combined
-- [ ] Useless `useCallback` removed from lens wizards
+- [x] `user?.id` guarded with null check before DB operations
+- [x] Duplicate import combined (done in P2-011)
+- [x] Useless `useCallback` removed from lens wizards
 - [ ] Font utility classes created and used
+- [x] `bg-white` replaced with `bg-card` in DynamicHub.tsx
 
 ## Work Log
 
 | Date | Action | Learnings |
 |------|--------|-----------|
 | 2026-02-20 | Created from PR #24 code review | |
+| 2026-02-21 | Fixed user?.id null check, removed useless useCallback, bg-white→bg-card, duplicate import (P2) | Remaining: catch(error:any) + font utility classes are low-value/high-churn changes |

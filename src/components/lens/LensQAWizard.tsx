@@ -74,25 +74,25 @@ export function LensQAWizard() {
     }
   }, [formData])
 
-  const nextStep = useCallback(() => {
+  const nextStep = () => {
     if (currentStepIndex < STEPS.length - 1) {
       const next = currentStepIndex + 1
       setCurrentStepIndex(next)
       setMaxStepReached(prev => Math.max(prev, next))
     }
-  }, [currentStepIndex])
+  }
 
-  const prevStep = useCallback(() => {
+  const prevStep = () => {
     if (currentStepIndex > 0) {
       setCurrentStepIndex(currentStepIndex - 1)
     }
-  }, [currentStepIndex])
+  }
 
-  const goToStepIndex = useCallback((index: number) => {
+  const goToStepIndex = (index: number) => {
     if (index >= 0 && index < STEPS.length) {
       setCurrentStepIndex(index)
     }
-  }, [])
+  }
 
   const handleGenerate = async () => {
     setIsGenerating(true)
@@ -138,10 +138,15 @@ export function LensQAWizard() {
       const supabase = createClient()
       const { data: { user } } = await supabase.auth.getUser()
 
+      if (!user) {
+        setError('You must be logged in to save a lens')
+        return
+      }
+
       const { data: lens, error: lensError } = await supabase
         .from('lenses')
         .insert({
-          publisher_id: user?.id,
+          publisher_id: user.id,
           name: formData.lensName
         })
         .select()

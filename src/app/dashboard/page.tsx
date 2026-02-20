@@ -17,7 +17,6 @@ import {
   X,
   Loader2,
   Calendar,
-  Check,
 } from 'lucide-react'
 
 const ARTICLES_PER_PAGE = 9
@@ -32,7 +31,6 @@ export default function DashboardPage() {
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedCategories, setSelectedCategories] = useState<Set<string>>(new Set())
   const [selectedRegions, setSelectedRegions] = useState<Set<string>>(new Set())
-  const [selectedSources, setSelectedSources] = useState<Set<string>>(new Set(['Trending', 'Recent']))
   const [showFilters, setShowFilters] = useState(false)
   const [visibleCount, setVisibleCount] = useState(ARTICLES_PER_PAGE)
 
@@ -93,7 +91,7 @@ export default function DashboardPage() {
 
   const visibleArticles = filteredArticles.slice(0, visibleCount)
   const hasMore = visibleCount < filteredArticles.length
-  const activeFilterCount = selectedCategories.size + selectedRegions.size + selectedSources.size
+  const activeFilterCount = selectedCategories.size + selectedRegions.size
 
   const toggleCategory = useCallback((cat: string) => {
     setSelectedCategories(prev => {
@@ -115,20 +113,9 @@ export default function DashboardPage() {
     setVisibleCount(ARTICLES_PER_PAGE)
   }, [])
 
-  const toggleSource = useCallback((src: string) => {
-    setSelectedSources(prev => {
-      const next = new Set(prev)
-      if (next.has(src)) next.delete(src)
-      else next.add(src)
-      return next
-    })
-    setVisibleCount(ARTICLES_PER_PAGE)
-  }, [])
-
   const clearFilters = useCallback(() => {
     setSelectedCategories(new Set())
     setSelectedRegions(new Set())
-    setSelectedSources(new Set(['Trending', 'Recent']))
     setVisibleCount(ARTICLES_PER_PAGE)
   }, [])
 
@@ -253,29 +240,6 @@ export default function DashboardPage() {
                   </div>
 
                   <div className="flex divide-x divide-border overflow-x-auto">
-                    {/* Source Types */}
-                    <div className="flex-1 p-3 min-w-[140px]">
-                      <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider mb-2">Source Types</p>
-                      <div className="flex flex-col gap-1">
-                        {['Trending', 'Recent', 'Archives'].map(type => {
-                          const isActive = selectedSources.has(type)
-                          return (
-                            <button
-                              key={type}
-                              className={cn(
-                                'flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-left text-xs transition-colors',
-                                isActive ? 'bg-primary/10 text-primary font-semibold' : 'text-foreground hover:bg-muted'
-                              )}
-                              onClick={() => toggleSource(type)}
-                            >
-                              <span className="truncate">{type}</span>
-                              {isActive && <Check className="h-3 w-3 text-primary/70" />}
-                            </button>
-                          )
-                        })}
-                      </div>
-                    </div>
-
                     {/* Categories */}
                     {categories.length > 0 && (
                       <div className="flex-1 p-3 min-w-[160px]">

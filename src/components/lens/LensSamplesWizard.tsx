@@ -66,25 +66,25 @@ export function LensSamplesWizard() {
     }
   }, [lensName, validSampleCount])
 
-  const nextStep = useCallback(() => {
+  const nextStep = () => {
     if (currentStepIndex < STEPS.length - 1) {
       const next = currentStepIndex + 1
       setCurrentStepIndex(next)
       setMaxStepReached(prev => Math.max(prev, next))
     }
-  }, [currentStepIndex])
+  }
 
-  const prevStep = useCallback(() => {
+  const prevStep = () => {
     if (currentStepIndex > 0) {
       setCurrentStepIndex(currentStepIndex - 1)
     }
-  }, [currentStepIndex])
+  }
 
-  const goToStepIndex = useCallback((index: number) => {
+  const goToStepIndex = (index: number) => {
     if (index >= 0 && index < STEPS.length) {
       setCurrentStepIndex(index)
     }
-  }, [])
+  }
 
   const handleGenerate = async () => {
     setIsGenerating(true)
@@ -130,11 +130,17 @@ export function LensSamplesWizard() {
     try {
       const supabase = createClient()
       const { data: { user } } = await supabase.auth.getUser()
+
+      if (!user) {
+        setError('You must be logged in to save a lens')
+        return
+      }
+
       const validSamples = samples.filter(s => s.trim().length >= 100)
 
       const { data: lens, error: lensError } = await supabase
         .from('lenses')
-        .insert({ publisher_id: user?.id, name: lensName })
+        .insert({ publisher_id: user.id, name: lensName })
         .select()
         .single()
 

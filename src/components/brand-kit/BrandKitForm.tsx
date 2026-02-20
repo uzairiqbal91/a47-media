@@ -2,7 +2,7 @@
 
 import { useState, useRef, useEffect } from 'react'
 import { createClient } from '@/lib/supabase/client'
-import { cn } from '@/lib/utils/cn'
+import { cn } from '@/lib/utils'
 import type {
   BrandKit,
   BrandColors,

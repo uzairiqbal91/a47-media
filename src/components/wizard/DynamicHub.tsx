@@ -72,7 +72,7 @@ function renderPreview(stepId: string, wizardData: WizardData) {
       if (wizardData.angles && wizardData.selectedAngle !== null) {
         const angle = wizardData.angles[wizardData.selectedAngle]
         return (
-          <div className="rounded-[40px] bg-white shadow-2xl p-8">
+          <div className="rounded-[40px] bg-card shadow-2xl p-8">
             <div className="w-12 h-12 rounded-xl bg-primary/10 flex items-center justify-center mb-5">
               <Target className="w-6 h-6 text-primary" />
             </div>
@@ -126,7 +126,7 @@ function PlaceholderCard({
   description: string
 }) {
   return (
-    <div className="rounded-[40px] bg-white shadow-2xl p-10 text-center">
+    <div className="rounded-[40px] bg-card shadow-2xl p-10 text-center">
       <div className="w-16 h-16 rounded-2xl bg-primary/10 flex items-center justify-center mx-auto mb-6 text-primary">
         {icon}
       </div>
@@ -142,7 +142,7 @@ function PlaceholderCard({
 
 function ArticlePreview({ article }: { article: any }) {
   return (
-    <div className="rounded-[40px] bg-white shadow-2xl overflow-hidden">
+    <div className="rounded-[40px] bg-card shadow-2xl overflow-hidden">
       {article.image_scrape_url && (
         <div className="relative h-48 bg-muted">
           <Image
@@ -183,7 +183,7 @@ function ArticlePreview({ article }: { article: any }) {
 
 function FormatPreview({ format }: { format: any }) {
   return (
-    <div className="rounded-[40px] bg-white shadow-2xl p-8 text-center">
+    <div className="rounded-[40px] bg-card shadow-2xl p-8 text-center">
       <div className="w-16 h-16 rounded-2xl bg-secondary flex items-center justify-center mx-auto mb-6">
         <Layout className="w-7 h-7 text-white" />
       </div>
@@ -213,7 +213,7 @@ function FormatPreview({ format }: { format: any }) {
 function LensPreview({ lens }: { lens: any }) {
   const payload = lens.lens_versions?.[0]?.json_payload
   return (
-    <div className="rounded-[40px] bg-white shadow-2xl p-8">
+    <div className="rounded-[40px] bg-card shadow-2xl p-8">
       <div className="w-16 h-16 rounded-2xl bg-secondary flex items-center justify-center mx-auto mb-6">
         <Eye className="w-7 h-7 text-white" />
       </div>
