@@ -1,6 +1,7 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -9,25 +10,39 @@ import { Badge } from '@/components/ui/badge'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { InterestsModal } from './InterestsModal'
+import { HybridInterestsSelector } from './HybridInterestsSelector'
+import { ChangePasswordModal } from './ChangePasswordModal'
+import { SocialConnectModal } from './SocialConnectModal'
+import { BillingTab } from './BillingTab'
 import type { User } from '@supabase/supabase-js'
+import type { Publisher, UserPreferences, SocialConnection } from '@/types/database'
 import {
   User as UserIcon,
   Bell,
   Share2,
+  CreditCard,
   RefreshCw,
   CheckCircle,
   AlertCircle,
-  X,
   Shield,
-  Zap,
-  ArrowRight,
-  Plus,
+  Camera,
+  Trash2,
+  Link as LinkIcon,
+  Facebook,
+  Twitter,
+  Linkedin,
+  Instagram,
+  Youtube,
 } from 'lucide-react'
 
 interface SettingsFormProps {
   user: User
-  publisher: any
+  publisher: Publisher | null
+  preferences: UserPreferences | null
+  lenses: { id: string; name: string; publisher_id: string; created_at: string }[]
+  formats: { id: string; format: string; spec_name: string; is_active: boolean }[]
+  socialConnections: SocialConnection[]
+  creditBalance: number | null
 }
 
 const AVATAR_BG_COLORS = ['#FF3C51', '#1A7F7F', '#7B3FF2', '#FFD600', '#12122E', '#0D9B9E', '#E7000B', '#4A90D9', '#F97316', '#10B981']
@@ -40,31 +55,144 @@ function getInitials(name: string, email: string) {
   return (email || 'U')[0].toUpperCase()
 }
 
-export function SettingsForm({ user, publisher }: SettingsFormProps) {
-  const [isLoading, setIsLoading] = useState(false)
-  const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
+// Timezone list using Intl API
+function getTimezones(): string[] {
+  try {
+    return Intl.supportedValuesOf('timeZone')
+  } catch {
+    // Fallback for older browsers
+    return [
+      'America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles',
+      'America/Anchorage', 'Pacific/Honolulu', 'Europe/London', 'Europe/Paris',
+      'Asia/Tokyo', 'Asia/Singapore', 'Australia/Sydney',
+    ]
+  }
+}
+
+const TIMEZONES = getTimezones()
+
+// Social platform definitions
+const SOCIAL_PLATFORMS = [
+  { id: 'facebook' as const, name: 'Facebook', icon: <Facebook className="w-5 h-5" />, color: '#1877F2' },
+  { id: 'x' as const, name: 'X (Twitter)', icon: <Twitter className="w-5 h-5" />, color: '#000000' },
+  { id: 'linkedin' as const, name: 'LinkedIn', icon: <Linkedin className="w-5 h-5" />, color: '#0A66C2' },
+  { id: 'instagram' as const, name: 'Instagram', icon: <Instagram className="w-5 h-5" />, color: '#E4405F' },
+  { id: 'youtube' as const, name: 'YouTube', icon: <Youtube className="w-5 h-5" />, color: '#FF0000' },
+  {
+    id: 'tiktok' as const,
+    name: 'TikTok',
+    icon: (
+      <svg className="w-5 h-5" viewBox="0 0 24 24" fill="currentColor">
+        <path d="M19.59 6.69a4.83 4.83 0 01-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 01-2.88 2.5 2.89 2.89 0 01-2.88-2.88 2.89 2.89 0 012.88-2.88c.28 0 .54.04.79.1v-3.5a6.37 6.37 0 00-.79-.05A6.34 6.34 0 003.15 15.3a6.34 6.34 0 0010.86 4.46 6.3 6.3 0 001.86-4.49V8.74a8.18 8.18 0 004.72 1.5V6.79a4.84 4.84 0 01-1-.1z" />
+      </svg>
+    ),
+    color: '#000000',
+  },
+]
+
+export function SettingsForm({
+  user,
+  publisher,
+  preferences,
+  lenses,
+  formats,
+  socialConnections,
+  creditBalance,
+}: SettingsFormProps) {
+  const router = useRouter()
+  const searchParams = useSearchParams()
+  const defaultTab = searchParams.get('tab') || 'profile'
 
   // Profile state
   const [name, setName] = useState(publisher?.name || '')
   const [bio, setBio] = useState(publisher?.bio || '')
   const [phone, setPhone] = useState(publisher?.phone || '')
-
-  // Password state
-  const [newPassword, setNewPassword] = useState('')
-  const [confirmPassword, setConfirmPassword] = useState('')
+  const [timezone, setTimezone] = useState(
+    publisher?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Los_Angeles'
+  )
+  const [timezoneSearch, setTimezoneSearch] = useState('')
+  const [showTimezoneDropdown, setShowTimezoneDropdown] = useState(false)
+  const timezoneRef = useRef<HTMLDivElement>(null)
 
   // Avatar state
-  const [avatarColorIndex, setAvatarColorIndex] = useState(0)
+  const [avatarColorIndex, setAvatarColorIndex] = useState(publisher?.avatar_color_index ?? 0)
+  const [avatarUrl, setAvatarUrl] = useState(publisher?.avatar_url || null)
+  const [isUploadingAvatar, setIsUploadingAvatar] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
   // Interests
   const [interests, setInterests] = useState<string[]>(publisher?.interests || [])
-  const [showInterestsModal, setShowInterestsModal] = useState(false)
 
-  // Preferences
-  const [emailNotifications, setEmailNotifications] = useState(true)
-  const [contentAlerts, setContentAlerts] = useState(true)
-  const [weeklyDigest, setWeeklyDigest] = useState(false)
-  const [automationRule, setAutomationRule] = useState('Ask Every-time')
+  // Password modal
+  const [showPasswordModal, setShowPasswordModal] = useState(false)
+
+  // Profile save state
+  const [profileLoading, setProfileLoading] = useState(false)
+  const [profileMessage, setProfileMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
+
+  // Preferences state
+  const [emailNotifications, setEmailNotifications] = useState(preferences?.email_notifications ?? true)
+  const [contentAlerts, setContentAlerts] = useState(preferences?.content_alerts ?? true)
+  const [weeklyDigest, setWeeklyDigest] = useState(preferences?.weekly_digest ?? false)
+  const [automationRule, setAutomationRule] = useState(preferences?.automation_rule || 'ask_everytime')
+  const [defaultLensId, setDefaultLensId] = useState(publisher?.default_lens_id || '')
+  const [defaultFormat, setDefaultFormat] = useState(publisher?.default_format || '')
+  const [prefSaving, setPrefSaving] = useState(false)
+  const prefDebounce = useRef<NodeJS.Timeout | null>(null)
+
+  // Social connect modal
+  const [connectModal, setConnectModal] = useState<{ open: boolean; platform: typeof SOCIAL_PLATFORMS[0] | null }>({
+    open: false,
+    platform: null,
+  })
+
+  // Close timezone dropdown on outside click
+  useEffect(() => {
+    const handleClick = (e: MouseEvent) => {
+      if (timezoneRef.current && !timezoneRef.current.contains(e.target as Node)) {
+        setShowTimezoneDropdown(false)
+      }
+    }
+    document.addEventListener('mousedown', handleClick)
+    return () => document.removeEventListener('mousedown', handleClick)
+  }, [])
+
+  // Tab change handler — update URL
+  const handleTabChange = (value: string) => {
+    router.replace(`/dashboard/settings?tab=${value}`, { scroll: false })
+  }
+
+  // ========== PROFILE HANDLERS ==========
+
+  const handleUpdateProfile = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setProfileLoading(true)
+    setProfileMessage(null)
+
+    try {
+      const supabase = createClient()
+      const { error } = await supabase
+        .from('publishers')
+        .update({
+          name,
+          bio,
+          phone,
+          timezone,
+          avatar_color_index: avatarColorIndex,
+          interests,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('publisher_id', user.id)
+
+      if (error) throw error
+      setProfileMessage({ type: 'success', text: 'Profile updated successfully' })
+    } catch (error) {
+      console.error('[SettingsForm] Profile update error:', error)
+      setProfileMessage({ type: 'error', text: 'Failed to update profile' })
+    } finally {
+      setProfileLoading(false)
+    }
+  }
 
   const randomizeAvatar = () => {
     setAvatarColorIndex(prev => {
@@ -74,242 +202,244 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
     })
   }
 
-  const handleUpdateProfile = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setIsLoading(true)
-    setMessage(null)
+  const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
 
+    setIsUploadingAvatar(true)
+    try {
+      const formData = new FormData()
+      formData.append('file', file)
+
+      const res = await fetch('/api/settings/avatar', { method: 'POST', body: formData })
+      const data = await res.json()
+
+      if (!res.ok) throw new Error(data.error)
+      setAvatarUrl(data.avatar_url)
+    } catch (error: any) {
+      console.error('[SettingsForm] Avatar upload error:', error)
+      setProfileMessage({ type: 'error', text: error.message || 'Failed to upload photo' })
+    } finally {
+      setIsUploadingAvatar(false)
+      if (fileInputRef.current) fileInputRef.current.value = ''
+    }
+  }
+
+  const handleAvatarDelete = async () => {
+    setIsUploadingAvatar(true)
+    try {
+      const res = await fetch('/api/settings/avatar', { method: 'DELETE' })
+      if (!res.ok) throw new Error('Failed to remove photo')
+      setAvatarUrl(null)
+    } catch (error) {
+      console.error('[SettingsForm] Avatar delete error:', error)
+      setProfileMessage({ type: 'error', text: 'Failed to remove photo' })
+    } finally {
+      setIsUploadingAvatar(false)
+    }
+  }
+
+  // ========== PREFERENCES HANDLERS ==========
+
+  const savePreferences = useCallback(async (updates: Partial<{
+    email_notifications: boolean
+    content_alerts: boolean
+    weekly_digest: boolean
+    automation_rule: string
+  }>) => {
+    setPrefSaving(true)
     try {
       const supabase = createClient()
+      const prefData = {
+        publisher_id: user.id,
+        email_notifications: updates.email_notifications ?? emailNotifications,
+        content_alerts: updates.content_alerts ?? contentAlerts,
+        weekly_digest: updates.weekly_digest ?? weeklyDigest,
+        automation_rule: updates.automation_rule ?? automationRule,
+        updated_at: new Date().toISOString(),
+      }
+
       const { error } = await supabase
+        .from('user_preferences')
+        .upsert(prefData, { onConflict: 'publisher_id' })
+
+      if (error) throw error
+    } catch (error) {
+      console.error('[SettingsForm] Preferences save error:', error)
+    } finally {
+      setPrefSaving(false)
+    }
+  }, [user.id, emailNotifications, contentAlerts, weeklyDigest, automationRule])
+
+  const debouncedSavePreferences = useCallback((updates: Parameters<typeof savePreferences>[0]) => {
+    if (prefDebounce.current) clearTimeout(prefDebounce.current)
+    prefDebounce.current = setTimeout(() => savePreferences(updates), 500)
+  }, [savePreferences])
+
+  const handleDefaultLensChange = async (value: string) => {
+    setDefaultLensId(value)
+    try {
+      const supabase = createClient()
+      await supabase
         .from('publishers')
         .update({
-          name,
-          bio,
-          interests,
-          updated_at: new Date().toISOString()
+          default_lens_id: value || null,
+          updated_at: new Date().toISOString(),
         })
         .eq('publisher_id', user.id)
-
-      if (error) throw error
-      setMessage({ type: 'success', text: 'Profile updated successfully' })
-    } catch (error: any) {
-      console.error('Error updating profile:', error)
-      setMessage({ type: 'error', text: error.message || 'Failed to update profile' })
-    } finally {
-      setIsLoading(false)
+    } catch (error) {
+      console.error('[SettingsForm] Default lens save error:', error)
     }
   }
 
-  const handleChangePassword = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setIsLoading(true)
-    setMessage(null)
-
-    if (newPassword !== confirmPassword) {
-      setMessage({ type: 'error', text: 'Passwords do not match' })
-      setIsLoading(false)
-      return
-    }
-    if (newPassword.length < 6) {
-      setMessage({ type: 'error', text: 'Password must be at least 6 characters' })
-      setIsLoading(false)
-      return
-    }
-
+  const handleDefaultFormatChange = async (value: string) => {
+    setDefaultFormat(value)
     try {
       const supabase = createClient()
-      const { error } = await supabase.auth.updateUser({ password: newPassword })
-      if (error) throw error
-      setMessage({ type: 'success', text: 'Password changed successfully' })
-      setNewPassword('')
-      setConfirmPassword('')
-    } catch (error: any) {
-      console.error('Error changing password:', error)
-      setMessage({ type: 'error', text: error.message || 'Failed to change password' })
-    } finally {
-      setIsLoading(false)
-    }
-  }
-
-  // Save interests to DB when modal closes
-  const handleInterestsChange = (newInterests: string[]) => {
-    setInterests(newInterests)
-  }
-
-  useEffect(() => {
-    if (!showInterestsModal && interests !== (publisher?.interests || [])) {
-      const supabase = createClient()
-      supabase
+      await supabase
         .from('publishers')
-        .update({ interests })
-        .eq('publisher_id', user.id)
-        .then(({ error }) => {
-          if (error) console.error('Failed to save interests:', error)
+        .update({
+          default_format: value || null,
+          updated_at: new Date().toISOString(),
         })
+        .eq('publisher_id', user.id)
+    } catch (error) {
+      console.error('[SettingsForm] Default format save error:', error)
     }
-  }, [showInterestsModal])
+  }
 
-  const integrations = [
-    {
-      name: 'Figma',
-      description: 'Import templates directly from Figma',
-      icon: (
-        <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none">
-          <path d="M8 24c2.2 0 4-1.8 4-4v-4H8c-2.2 0-4 1.8-4 4s1.8 4 4 4z" fill="#0ACF83"/>
-          <path d="M4 12c0-2.2 1.8-4 4-4h4v8H8c-2.2 0-4-1.8-4-4z" fill="#A259FF"/>
-          <path d="M4 4c0-2.2 1.8-4 4-4h4v8H8C5.8 8 4 6.2 4 4z" fill="#F24E1E"/>
-          <path d="M12 0h4c2.2 0 4 1.8 4 4s-1.8 4-4 4h-4V0z" fill="#FF7262"/>
-          <path d="M20 12c0 2.2-1.8 4-4 4s-4-1.8-4-4 1.8-4 4-4 4 1.8 4 4z" fill="#1ABCFE"/>
-        </svg>
-      ),
-      connected: false,
-    },
-    {
-      name: 'Twitter / X',
-      description: 'Publish content directly to X',
-      icon: (
-        <svg className="w-5 h-5" viewBox="0 0 24 24" fill="currentColor">
-          <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/>
-        </svg>
-      ),
-      connected: false,
-    },
-    {
-      name: 'LinkedIn',
-      description: 'Share articles to your LinkedIn network',
-      icon: (
-        <svg className="w-5 h-5" viewBox="0 0 24 24" fill="#0A66C2">
-          <path d="M20.447 20.452h-3.554v-5.569c0-1.328-.027-3.037-1.852-3.037-1.853 0-2.136 1.445-2.136 2.939v5.667H9.351V9h3.414v1.561h.046c.477-.9 1.637-1.85 3.37-1.85 3.601 0 4.267 2.37 4.267 5.455v6.286zM5.337 7.433c-1.144 0-2.063-.926-2.063-2.065 0-1.138.92-2.063 2.063-2.063 1.14 0 2.064.925 2.064 2.063 0 1.139-.925 2.065-2.064 2.065zm1.782 13.019H3.555V9h3.564v11.452zM22.225 0H1.771C.792 0 0 .774 0 1.729v20.542C0 23.227.792 24 1.771 24h20.451C23.2 24 24 23.227 24 22.271V1.729C24 .774 23.2 0 22.222 0h.003z"/>
-        </svg>
-      ),
-      connected: false,
-    },
-    {
-      name: 'n8n',
-      description: 'Workflow automation and content pipelines',
-      icon: (
-        <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none">
-          <rect width="24" height="24" rx="4" fill="#EA4B71"/>
-          <text x="12" y="16" textAnchor="middle" fill="white" fontSize="10" fontWeight="bold">n8n</text>
-        </svg>
-      ),
-      connected: true,
-    },
-  ]
+  // Filtered timezones
+  const filteredTimezones = timezoneSearch
+    ? TIMEZONES.filter(tz => tz.toLowerCase().includes(timezoneSearch.toLowerCase()))
+    : TIMEZONES
 
   return (
     <div className="space-y-6">
-      <Tabs defaultValue="profile" className="space-y-6">
-        <TabsList className="bg-gray-100 p-1 rounded-lg w-full grid grid-cols-3 h-auto">
-          <TabsTrigger
-            value="profile"
-            onClick={() => setMessage(null)}
-            className="font-['Montserrat',sans-serif] font-semibold px-2 py-2.5 rounded-md data-[state=active]:bg-primary data-[state=active]:text-white data-[state=active]:shadow-sm flex items-center justify-center gap-2 transition-all"
-          >
-            <UserIcon className="h-4 w-4" />
-            <span className="hidden sm:inline">Profile</span>
-          </TabsTrigger>
-          <TabsTrigger
-            value="preferences"
-            onClick={() => setMessage(null)}
-            className="font-['Montserrat',sans-serif] font-semibold px-2 py-2.5 rounded-md data-[state=active]:bg-primary data-[state=active]:text-white data-[state=active]:shadow-sm flex items-center justify-center gap-2 transition-all"
-          >
-            <Bell className="h-4 w-4" />
-            <span className="hidden sm:inline">Preferences</span>
-          </TabsTrigger>
-          <TabsTrigger
-            value="integrations"
-            onClick={() => setMessage(null)}
-            className="font-['Montserrat',sans-serif] font-semibold px-2 py-2.5 rounded-md data-[state=active]:bg-primary data-[state=active]:text-white data-[state=active]:shadow-sm flex items-center justify-center gap-2 transition-all"
-          >
-            <Share2 className="h-4 w-4" />
-            <span className="hidden sm:inline">Integrations</span>
-          </TabsTrigger>
+      <Tabs defaultValue={defaultTab} onValueChange={handleTabChange} className="space-y-6">
+        <TabsList className="bg-muted p-1 rounded-lg w-full grid grid-cols-4 h-auto">
+          {[
+            { value: 'profile', icon: UserIcon, label: 'Profile' },
+            { value: 'preferences', icon: Bell, label: 'Preferences' },
+            { value: 'integrations', icon: Share2, label: 'Integrations' },
+            { value: 'billing', icon: CreditCard, label: 'Billing' },
+          ].map(tab => (
+            <TabsTrigger
+              key={tab.value}
+              value={tab.value}
+              className="font-['Montserrat',sans-serif] font-semibold px-2 py-2.5 rounded-md data-[state=active]:bg-primary data-[state=active]:text-white data-[state=active]:shadow-sm flex items-center justify-center gap-2 transition-all"
+            >
+              <tab.icon className="h-4 w-4" />
+              <span className="hidden sm:inline">{tab.label}</span>
+            </TabsTrigger>
+          ))}
         </TabsList>
 
-        {/* Message Display */}
-        {message && (
-          <div className={`p-4 rounded-lg ${
-            message.type === 'success'
-              ? 'bg-emerald-50 border border-emerald-200 text-emerald-800'
-              : 'bg-destructive/5 border border-destructive/20 text-destructive'
-          }`}>
-            <div className="flex items-start gap-3">
-              {message.type === 'success' ? (
-                <CheckCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
-              ) : (
-                <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
-              )}
-              <p className="text-sm font-medium">{message.text}</p>
-            </div>
-          </div>
-        )}
-
-        {/* Profile Tab */}
+        {/* ==================== PROFILE TAB ==================== */}
         <TabsContent value="profile" className="space-y-6">
+          {/* Message */}
+          {profileMessage && (
+            <div className={`p-4 rounded-lg ${
+              profileMessage.type === 'success'
+                ? 'bg-emerald-50 border border-emerald-200 text-emerald-800'
+                : 'bg-destructive/5 border border-destructive/20 text-destructive'
+            }`} role="alert" aria-live="polite">
+              <div className="flex items-start gap-3">
+                {profileMessage.type === 'success' ? (
+                  <CheckCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
+                ) : (
+                  <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
+                )}
+                <p className="text-sm font-medium">{profileMessage.text}</p>
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             {/* Left Column */}
             <div className="lg:col-span-1 space-y-6">
               {/* Avatar */}
               <div className="rounded-lg border bg-card p-6 flex flex-col items-center">
                 <div className="relative mb-4">
-                  <div
-                    className="h-32 w-32 rounded-full border-4 border-white shadow-xl flex items-center justify-center"
-                    style={{ backgroundColor: AVATAR_BG_COLORS[avatarColorIndex] }}
-                  >
-                    <span
-                      className="font-['Saira_Semi_Condensed',sans-serif] text-4xl font-bold"
-                      style={{ color: AVATAR_TEXT_COLORS[avatarColorIndex] }}
+                  {avatarUrl ? (
+                    <div className="h-32 w-32 rounded-full border-4 border-white shadow-xl overflow-hidden">
+                      <img
+                        src={avatarUrl}
+                        alt="Profile"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  ) : (
+                    <div
+                      className="h-32 w-32 rounded-full border-4 border-white shadow-xl flex items-center justify-center"
+                      style={{ backgroundColor: AVATAR_BG_COLORS[avatarColorIndex] }}
                     >
-                      {getInitials(name, user.email || '')}
-                    </span>
-                  </div>
-                  <button
-                    onClick={randomizeAvatar}
-                    className="absolute bottom-1 right-1 bg-primary text-white p-2 rounded-full hover:bg-primary/85 transition-colors shadow-lg"
-                    title="Randomize color"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                  </button>
+                      <span
+                        className="font-['Saira_Semi_Condensed',sans-serif] text-4xl font-bold"
+                        style={{ color: AVATAR_TEXT_COLORS[avatarColorIndex] }}
+                      >
+                        {getInitials(name, user.email || '')}
+                      </span>
+                    </div>
+                  )}
+                  {!avatarUrl && (
+                    <button
+                      onClick={randomizeAvatar}
+                      className="absolute bottom-1 right-1 bg-primary text-white p-2 rounded-full hover:bg-primary/85 transition-colors shadow-lg"
+                      title="Randomize color"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
+
                 <h3 className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-lg text-foreground">
                   {name || 'Your Name'}
                 </h3>
-                <p className="text-xs text-muted-foreground">{user.email}</p>
+                <p className="text-xs text-muted-foreground mb-4">{user.email}</p>
+
+                {/* Upload / Remove buttons */}
+                <div className="flex gap-2">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={handleAvatarUpload}
+                    className="hidden"
+                  />
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={isUploadingAvatar}
+                    className="text-xs"
+                  >
+                    <Camera className="w-3.5 h-3.5 mr-1.5" />
+                    {isUploadingAvatar ? 'Uploading...' : 'Upload Photo'}
+                  </Button>
+                  {avatarUrl && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={handleAvatarDelete}
+                      disabled={isUploadingAvatar}
+                      className="text-xs text-muted-foreground hover:text-destructive"
+                    >
+                      <Trash2 className="w-3.5 h-3.5 mr-1.5" />
+                      Remove
+                    </Button>
+                  )}
+                </div>
               </div>
 
               {/* Interests */}
               <div className="rounded-lg border bg-card p-6">
-                <div className="flex items-center justify-between mb-3">
-                  <label className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-lg text-foreground">
-                    Interests
-                  </label>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setShowInterestsModal(true)}
-                    className="text-primary hover:text-primary hover:bg-primary/10 h-8 px-2"
-                  >
-                    <Plus className="h-4 w-4 mr-1" /> Manage
-                  </Button>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {interests.length === 0 ? (
-                    <p className="text-xs text-muted-foreground italic">No interests selected yet.</p>
-                  ) : (
-                    interests.map((interest) => (
-                      <Badge
-                        key={interest}
-                        className="px-3 py-1.5 rounded-full text-xs font-['Montserrat',sans-serif] font-semibold bg-primary text-white shadow-md hover:bg-primary/85 cursor-pointer transition-all"
-                        onClick={() => setInterests(interests.filter(i => i !== interest))}
-                      >
-                        {interest}
-                        <X className="w-3 h-3 ml-1.5" />
-                      </Badge>
-                    ))
-                  )}
-                </div>
+                <label className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-lg text-foreground block mb-3">
+                  Interests
+                </label>
+                <HybridInterestsSelector
+                  interests={interests}
+                  onInterestsChange={setInterests}
+                />
               </div>
             </div>
 
@@ -324,32 +454,69 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
                 <form onSubmit={handleUpdateProfile} className="space-y-4">
                   <div className="grid md:grid-cols-2 gap-4">
                     <div className="space-y-2">
-                      <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-gray-500">
+                      <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
                         Full Name
                       </Label>
                       <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Your name" className="h-11" />
                     </div>
                     <div className="space-y-2">
-                      <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-gray-500">
+                      <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
                         Email
                       </Label>
-                      <Input type="email" value={user.email} disabled className="h-11 bg-gray-50 text-gray-500 cursor-not-allowed" />
+                      <Input type="email" value={user.email || ''} disabled className="h-11 bg-muted text-muted-foreground cursor-not-allowed" />
                     </div>
                     <div className="space-y-2">
-                      <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-gray-500">
+                      <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
                         Phone Number
                       </Label>
                       <Input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+1 (555) 000-0000" className="h-11" />
                     </div>
-                    <div className="space-y-2">
-                      <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-gray-500">
+                    <div className="space-y-2" ref={timezoneRef}>
+                      <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
                         Timezone
                       </Label>
-                      <Input defaultValue="PST (UTC -8:00)" className="h-11" />
+                      <div className="relative">
+                        <Input
+                          value={showTimezoneDropdown ? timezoneSearch : timezone}
+                          onChange={(e) => {
+                            setTimezoneSearch(e.target.value)
+                            if (!showTimezoneDropdown) setShowTimezoneDropdown(true)
+                          }}
+                          onFocus={() => {
+                            setShowTimezoneDropdown(true)
+                            setTimezoneSearch('')
+                          }}
+                          placeholder="Search timezone..."
+                          className="h-11"
+                        />
+                        {showTimezoneDropdown && (
+                          <div className="absolute z-50 w-full mt-1 bg-card border rounded-md shadow-lg max-h-48 overflow-y-auto">
+                            {filteredTimezones.slice(0, 50).map(tz => (
+                              <button
+                                key={tz}
+                                type="button"
+                                onClick={() => {
+                                  setTimezone(tz)
+                                  setShowTimezoneDropdown(false)
+                                  setTimezoneSearch('')
+                                }}
+                                className={`w-full text-left px-3 py-2 text-sm hover:bg-muted transition-colors ${
+                                  timezone === tz ? 'bg-primary/10 text-primary font-medium' : 'text-foreground'
+                                }`}
+                              >
+                                {tz}
+                              </button>
+                            ))}
+                            {filteredTimezones.length === 0 && (
+                              <p className="px-3 py-2 text-sm text-muted-foreground">No matching timezone</p>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
                   <div className="space-y-2">
-                    <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-gray-500">
+                    <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
                       Short Bio
                     </Label>
                     <textarea
@@ -360,20 +527,20 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
                       className="flex w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 resize-none min-h-[100px] font-['Montserrat',sans-serif]"
                     />
                   </div>
-                  <div className="flex justify-end pt-4 border-t border-gray-100">
+                  <div className="flex justify-end pt-4 border-t">
                     <Button
                       type="submit"
-                      disabled={isLoading}
+                      disabled={profileLoading}
                       className="bg-primary hover:bg-primary/85 text-white font-['Montserrat',sans-serif] font-bold px-8 shadow-lg shadow-red-200"
                     >
-                      {isLoading ? 'Saving...' : 'Save Profile Changes'}
+                      {profileLoading ? 'Saving...' : 'Save Profile Changes'}
                     </Button>
                   </div>
                 </form>
               </div>
 
               {/* Security Card */}
-              <div className="rounded-lg border bg-gray-50/50 p-4 flex items-center justify-between">
+              <div className="rounded-lg border bg-muted/30 p-4 flex items-center justify-between">
                 <div className="flex items-center gap-3">
                   <div className="bg-secondary p-2 rounded-lg text-white">
                     <Shield className="h-5 w-5" />
@@ -383,7 +550,12 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
                     <p className="text-xs text-muted-foreground">Manage your password and account security</p>
                   </div>
                 </div>
-                <Button variant="outline" size="sm" className="bg-white font-bold text-xs">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setShowPasswordModal(true)}
+                  className="bg-white font-bold text-xs"
+                >
                   Change Password
                 </Button>
               </div>
@@ -391,48 +563,77 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
           </div>
         </TabsContent>
 
-        {/* Preferences Tab */}
-        <TabsContent value="preferences">
+        {/* ==================== PREFERENCES TAB ==================== */}
+        <TabsContent value="preferences" className="space-y-6">
+          {/* Notification Preferences */}
           <div className="rounded-lg border bg-card p-6 space-y-6">
-            <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold text-foreground">
-              Notification Preferences
-            </h3>
+            <div>
+              <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold text-foreground">
+                Notification Preferences
+              </h3>
+              {prefSaving && (
+                <p className="text-xs text-primary font-['Montserrat',sans-serif] mt-1">Saving...</p>
+              )}
+            </div>
 
             <div className="space-y-0">
               {/* Automation Rules */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 py-4 border-b border-gray-100">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 py-4 border-b">
                 <div className="max-w-md">
                   <h4 className="font-['Montserrat',sans-serif] font-bold text-foreground">Automation Rules</h4>
                   <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
                     Define how the AI handles automated content generation.
                   </p>
                 </div>
-                <Select value={automationRule} onValueChange={setAutomationRule}>
+                <Select
+                  value={automationRule}
+                  onValueChange={(value: 'ask_everytime' | 'notify_everytime' | 'dont_ask') => {
+                    setAutomationRule(value)
+                    debouncedSavePreferences({ automation_rule: value })
+                  }}
+                >
                   <SelectTrigger className="w-[180px] font-['Montserrat',sans-serif] font-semibold">
                     <SelectValue placeholder="Select rule" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="Ask Every-time">Ask Every-time</SelectItem>
-                    <SelectItem value="Notify Every-time">Notify Every-time</SelectItem>
-                    <SelectItem value="Don't Ask">Don&apos;t Ask</SelectItem>
+                    <SelectItem value="ask_everytime">Ask Every-time</SelectItem>
+                    <SelectItem value="notify_everytime">Notify Every-time</SelectItem>
+                    <SelectItem value="dont_ask">Don&apos;t Ask</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
 
-              <div className="flex items-center justify-between py-4 border-b border-gray-100">
+              <div className="flex items-center justify-between py-4 border-b">
                 <div>
                   <p className="text-sm font-semibold text-foreground font-['Montserrat',sans-serif]">Email Notifications</p>
-                  <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">Receive email updates about your content</p>
+                  <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                    Receive email updates about your content
+                  </p>
+                  <p className="text-[10px] text-primary/70 font-['Montserrat',sans-serif] mt-0.5">
+                    Email delivery coming soon — in-app notifications are active now
+                  </p>
                 </div>
-                <Switch checked={emailNotifications} onCheckedChange={setEmailNotifications} />
+                <Switch
+                  checked={emailNotifications}
+                  onCheckedChange={(checked) => {
+                    setEmailNotifications(checked)
+                    debouncedSavePreferences({ email_notifications: checked })
+                  }}
+                />
               </div>
 
-              <div className="flex items-center justify-between py-4 border-b border-gray-100">
+              <div className="flex items-center justify-between py-4 border-b">
                 <div>
                   <p className="text-sm font-semibold text-foreground font-['Montserrat',sans-serif]">Content Alerts</p>
                   <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">Get notified when automated content is ready</p>
                 </div>
-                <Switch checked={contentAlerts} onCheckedChange={setContentAlerts} />
+                <Switch
+                  checked={contentAlerts}
+                  onCheckedChange={(checked) => {
+                    setContentAlerts(checked)
+                    debouncedSavePreferences({ content_alerts: checked })
+                  }}
+                />
               </div>
 
               <div className="flex items-center justify-between py-4">
@@ -440,83 +641,169 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
                   <p className="text-sm font-semibold text-foreground font-['Montserrat',sans-serif]">Weekly Digest</p>
                   <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">Weekly summary of trending topics and content performance</p>
                 </div>
-                <Switch checked={weeklyDigest} onCheckedChange={setWeeklyDigest} />
+                <Switch
+                  checked={weeklyDigest}
+                  onCheckedChange={(checked) => {
+                    setWeeklyDigest(checked)
+                    debouncedSavePreferences({ weekly_digest: checked })
+                  }}
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Content Defaults */}
+          <div className="rounded-lg border bg-card p-6 space-y-6">
+            <div>
+              <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold text-foreground">
+                Content Defaults
+              </h3>
+              <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+                Set defaults to speed up your content creation workflow.
+              </p>
+            </div>
+
+            <div className="grid md:grid-cols-2 gap-6">
+              {/* Default Lens */}
+              <div className="space-y-2">
+                <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
+                  Default House Lens
+                </Label>
+                {lenses.length === 0 ? (
+                  <div className="bg-muted/50 rounded-lg p-4 text-center">
+                    <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif] mb-2">
+                      No lenses created yet
+                    </p>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => router.push('/dashboard/lens')}
+                      className="text-xs"
+                    >
+                      Create Your First Lens
+                    </Button>
+                  </div>
+                ) : (
+                  <Select value={defaultLensId} onValueChange={handleDefaultLensChange}>
+                    <SelectTrigger className="font-['Montserrat',sans-serif]">
+                      <SelectValue placeholder="No default (select each time)" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="">No default</SelectItem>
+                      {lenses.map(lens => (
+                        <SelectItem key={lens.id} value={lens.id}>{lens.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+                <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                  Auto-selects this lens when creating new content
+                </p>
+              </div>
+
+              {/* Default Format */}
+              <div className="space-y-2">
+                <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
+                  Default Content Format
+                </Label>
+                <Select value={defaultFormat} onValueChange={handleDefaultFormatChange}>
+                  <SelectTrigger className="font-['Montserrat',sans-serif]">
+                    <SelectValue placeholder="No default (select each time)" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="">No default</SelectItem>
+                    {formats.map(f => (
+                      <SelectItem key={f.id} value={f.spec_name}>{f.spec_name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                  Auto-selects this format when creating new content
+                </p>
               </div>
             </div>
           </div>
         </TabsContent>
 
-        {/* Integrations Tab */}
+        {/* ==================== INTEGRATIONS TAB ==================== */}
         <TabsContent value="integrations">
           <div className="rounded-lg border bg-card p-6 space-y-6">
             <div>
               <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold text-foreground">
-                Connected Integrations
+                Social Media Integrations
               </h3>
               <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
-                Connect your social media accounts and other services to enable direct publishing.
+                Connect your social media accounts to publish content directly from Media Workbench.
               </p>
             </div>
 
-            <div className="space-y-0">
-              {integrations.map((integration) => (
-                <div key={integration.name} className="flex items-center justify-between py-4 border-b border-gray-100 last:border-0">
-                  <div className="flex items-center gap-3">
-                    <div className={`w-10 h-10 rounded-full flex items-center justify-center ${
-                      integration.connected ? 'bg-secondary text-white' : 'bg-gray-100 text-gray-400'
-                    }`}>
-                      {integration.icon}
-                    </div>
-                    <div>
-                      <h4 className="font-['Montserrat',sans-serif] font-bold text-sm text-foreground">{integration.name}</h4>
-                      <p className="text-xs text-muted-foreground">{integration.description}</p>
-                    </div>
-                  </div>
-                  {integration.connected ? (
-                    <Badge variant="outline" className="border-emerald-200 text-emerald-600 font-semibold">Connected</Badge>
-                  ) : (
-                    <Button size="sm" className="bg-primary hover:bg-primary/85 text-white text-xs">
-                      Connect
-                    </Button>
-                  )}
-                </div>
-              ))}
-            </div>
+            <div className="grid md:grid-cols-2 gap-4">
+              {SOCIAL_PLATFORMS.map(platform => {
+                const connection = socialConnections.find(c => c.platform === platform.id)
+                const isConnected = connection?.connected ?? false
 
-            {/* Navy promo card */}
-            <div className="bg-secondary rounded-2xl p-8 text-white relative overflow-hidden group mt-8">
-              <div className="absolute top-0 right-0 p-8 opacity-10 group-hover:scale-110 transition-transform duration-500">
-                <Zap className="h-24 w-24" />
-              </div>
-              <div className="relative z-10 space-y-4 max-w-xl">
-                <div className="inline-flex items-center gap-2 px-3 py-1 bg-primary rounded-full text-[10px] font-bold uppercase tracking-wider">
-                  New Feature
-                </div>
-                <h4 className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-3xl leading-tight">
-                  Automated Content Plan
-                </h4>
-                <p className="text-gray-300 font-['Montserrat',sans-serif] leading-relaxed">
-                  Take full control of your news distribution. Automatically create, refine, and schedule content.
-                </p>
-                <div className="pt-4">
-                  <Button className="bg-primary hover:bg-primary/85 text-white font-['Montserrat',sans-serif] font-bold h-12 px-8 text-lg shadow-xl shadow-red-900/20 group/btn transition-all">
-                    Configure Automation Rules
-                    <ArrowRight className="ml-2 h-5 w-5 group-hover/btn:translate-x-1 transition-transform" />
-                  </Button>
-                </div>
-              </div>
+                return (
+                  <div
+                    key={platform.id}
+                    className="rounded-lg border p-4 flex items-center justify-between hover:border-primary/30 transition-colors"
+                  >
+                    <div className="flex items-center gap-3">
+                      <div
+                        className="w-10 h-10 rounded-full flex items-center justify-center text-white"
+                        style={{ backgroundColor: isConnected ? platform.color : '#E5E7EB' }}
+                      >
+                        <span className={isConnected ? '' : 'text-gray-400'}>
+                          {platform.icon}
+                        </span>
+                      </div>
+                      <div>
+                        <h4 className="font-['Montserrat',sans-serif] font-bold text-sm text-foreground">{platform.name}</h4>
+                        <p className="text-xs text-muted-foreground">
+                          {isConnected ? 'Connected' : 'Not connected'}
+                        </p>
+                      </div>
+                    </div>
+                    {isConnected ? (
+                      <Badge variant="outline" className="border-emerald-200 text-emerald-600 font-semibold">
+                        Connected
+                      </Badge>
+                    ) : (
+                      <Button
+                        size="sm"
+                        onClick={() => setConnectModal({ open: true, platform })}
+                        className="bg-primary hover:bg-primary/85 text-white text-xs"
+                      >
+                        <LinkIcon className="w-3.5 h-3.5 mr-1.5" />
+                        Connect
+                      </Button>
+                    )}
+                  </div>
+                )
+              })}
             </div>
           </div>
         </TabsContent>
+
+        {/* ==================== BILLING TAB ==================== */}
+        <TabsContent value="billing">
+          <BillingTab initialBalance={creditBalance} />
+        </TabsContent>
       </Tabs>
 
-      {/* Interests Modal */}
-      <InterestsModal
-        open={showInterestsModal}
-        onOpenChange={setShowInterestsModal}
-        interests={interests}
-        onInterestsChange={handleInterestsChange}
+      {/* Modals */}
+      <ChangePasswordModal
+        open={showPasswordModal}
+        onOpenChange={setShowPasswordModal}
       />
+
+      {connectModal.platform && (
+        <SocialConnectModal
+          open={connectModal.open}
+          onOpenChange={(open) => setConnectModal({ ...connectModal, open })}
+          platform={connectModal.platform.name}
+          icon={connectModal.platform.icon}
+        />
+      )}
     </div>
   )
 }

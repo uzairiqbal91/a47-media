@@ -1,8 +1,62 @@
 export interface Publisher {
   id: string
-  display_name: string
+  publisher_id: string
+  name: string | null
+  display_name: string | null
+  bio: string | null
+  phone: string | null
+  timezone: string | null
+  avatar_url: string | null
+  avatar_color_index: number
+  default_lens_id: string | null
+  default_format: string | null
+  interests: string[]
   created_at: string
   updated_at: string
+}
+
+export interface UserPreferences {
+  id: string
+  publisher_id: string
+  email_notifications: boolean
+  content_alerts: boolean
+  weekly_digest: boolean
+  automation_rule: 'ask_everytime' | 'notify_everytime' | 'dont_ask'
+  created_at: string
+  updated_at: string
+}
+
+export interface SocialConnection {
+  id: string
+  publisher_id: string
+  platform: 'facebook' | 'x' | 'linkedin' | 'instagram' | 'youtube' | 'tiktok'
+  connected: boolean
+  platform_user_id: string | null
+  platform_username: string | null
+  connected_at: string | null
+  expires_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface Credits {
+  id: string
+  publisher_id: string
+  balance: number
+  created_at: string
+  updated_at: string
+}
+
+export interface CreditTransaction {
+  id: string
+  publisher_id: string
+  type: 'purchase' | 'deduction' | 'bonus' | 'refund'
+  amount: number
+  description: string | null
+  related_run_id: string | null
+  stripe_payment_id: string | null
+  balance_after: number
+  created_at: string
 }
 
 export interface Lens {

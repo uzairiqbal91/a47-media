@@ -21,7 +21,7 @@ npx supabase start         # Local Supabase (optional)
 **Key URLs**:
 - Dashboard: `/dashboard`
 - Create content: `/dashboard/create`
-- Templates: `/dashboard/templates`
+- Templates & Brand Kit: `/dashboard/templates` (use `?tab=brand-kit` for brand assets)
 - Library (Articles + History): `/dashboard/library`
 
 **Key Commands**:
@@ -177,7 +177,7 @@ All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 - **Dark surfaces**: Inside dark backgrounds (e.g. AudioPlayer), use `bg-white/10`, `bg-white/20` instead of `bg-muted`
 - **Error states**: `bg-destructive/5 border-destructive/20 text-destructive`
 - **Sidebar**: Navy sidebar with `--sidebar-*` CSS tokens, collapsible icon-only mode
-- **Sidebar nav**: Exactly 5 items (Dashboard, Create, Library, House Lens, Templates) — no Sources/Automations in sidebar
+- **Sidebar nav**: Exactly 6 items (Dashboard, Create, Library, House Lens, Templates, Automations) — no Sources in sidebar
 - **Card radius**: Dashboard/Sources cards use `rounded-[4px]`, most other cards use default `rounded-lg`
 
 ### CSS Utilities

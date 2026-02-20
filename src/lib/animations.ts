@@ -44,3 +44,20 @@ export const sectionCardItem: Variants = {
     transition: { duration: 0.3, ease: [0.23, 1, 0.32, 1] },
   },
 }
+
+/** Stagger cascade for card summary fields (audience → tone → topics → summary) */
+export const cardFieldStagger: Variants = {
+  hidden: {},
+  visible: {
+    transition: { staggerChildren: 0.15 },
+  },
+}
+
+export const cardFieldItem: Variants = {
+  hidden: { opacity: 0, y: 8 },
+  visible: {
+    opacity: 1,
+    y: 0,
+    transition: { duration: 0.25, ease: [0.23, 1, 0.32, 1] },
+  },
+}
