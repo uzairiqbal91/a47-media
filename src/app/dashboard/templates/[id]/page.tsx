@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react'
 import { useRouter, useParams } from 'next/navigation'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/ui/LegacyButton'
 import { CanvasPreview } from '@/components/figma/CanvasPreview'
 import { LayerList } from '@/components/figma/LayerList'
 import { ErrorBoundary } from '@/components/ErrorBoundary'

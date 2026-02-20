@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react'
 import { useParams, useSearchParams } from 'next/navigation'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/ui/LegacyButton'
 import { CanvasPreview } from '@/components/figma/CanvasPreview'
 import { DynamicForm } from '@/components/figma/DynamicForm'
 import { RenderPreview } from '@/components/figma/RenderPreview'

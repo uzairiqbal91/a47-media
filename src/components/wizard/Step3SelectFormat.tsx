@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/ui/LegacyButton'
 import type { WizardData } from './ContentWizard'
 
 interface Step3Props {

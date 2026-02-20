@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/ui/LegacyButton'
 import { StructuredLensEditor, type LensData } from './StructuredLensEditor'
 import { LensTestFlow } from './LensTestFlow'
 import { parseMarkdownToLensData } from '@/lib/lens/lens-parser'

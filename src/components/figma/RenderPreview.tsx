@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef } from 'react'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/ui/LegacyButton'
 
 interface RenderPreviewProps {
   isOpen: boolean

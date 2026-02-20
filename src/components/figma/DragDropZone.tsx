@@ -2,7 +2,7 @@
 
 import { useCallback, useState } from 'react'
 import { cn } from '@/lib/utils/cn'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/ui/LegacyButton'
 
 interface DragDropZoneProps {
   onFileSelect: (file: File, content: Record<string, unknown>) => void

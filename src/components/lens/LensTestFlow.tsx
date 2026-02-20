@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/ui/LegacyButton'
 import { getAllTestArticles, type TestArticle } from '@/lib/lens/test-articles'
 import type { LensData } from './StructuredLensEditor'
 

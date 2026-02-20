@@ -1,7 +1,7 @@
 import { createClient } from '@/lib/supabase/server'
 import { notFound } from 'next/navigation'
 import Link from 'next/link'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/ui/LegacyButton'
 import { ArticleTabs } from '@/components/articles/ArticleTabs'
 import { ArticleImage } from '@/components/articles/ArticleImage'
 

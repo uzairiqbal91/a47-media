@@ -108,9 +108,6 @@ export async function POST(
 
     // Build user prompt
     const storyboard = storyboardArtifact.content
-    const lensVersion = run.lens_versions
-    const format = run.format_specs
-    const news = run.news
 
     // Convert JSON payload to markdown for AI consumption
     const lensMarkdown = lensVersion.json_payload
@@ -423,7 +420,6 @@ Generate the copy now.
       // NON-CAROUSEL FORMAT: Existing behavior
       // ========================================
 
-<<<<<<< HEAD
       // Check for format-specific prompts
       const audioPrompt = isAudioFormat ? getAudioFormatPrompt(format.spec_name) : null
       const textPrompt = getTextFormatPrompt(format.spec_name)

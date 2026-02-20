@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/ui/LegacyButton'
 import { triggerGraphicGenerationWebhook } from '@/lib/webhooks/n8n'
 import { renderTemplate, getTemplate as getFigmaTemplate } from '@/lib/figma/api'
 import { mapSlideToTemplateInputs, mapContentToTemplateInputs } from '@/lib/figma/content-mapper'

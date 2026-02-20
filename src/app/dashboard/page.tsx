@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import Link from 'next/link'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/ui/LegacyButton'
 import { StatsStrip } from '@/components/dashboard/StatsStrip'
 import { TrendingSources } from '@/components/dashboard/TrendingSources'
 import { ContentPipeline } from '@/components/dashboard/ContentPipeline'

@@ -1,7 +1,7 @@
 import { createClient } from '@/lib/supabase/server'
 import { notFound } from 'next/navigation'
 import Link from 'next/link'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/ui/LegacyButton'
 import { LensVersionHistory } from '@/components/lens/LensVersionHistory'
 import { DeleteLensButton } from '@/components/lens/DeleteLensButton'
 import { LensNameEditor } from '@/components/lens/LensNameEditor'

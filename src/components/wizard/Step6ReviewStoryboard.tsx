@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react'
 import { createClient } from '@/lib/supabase/client'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/ui/LegacyButton'
 import type { WizardData } from './ContentWizard'
 import type { Storyboard, VideoStructure, AudioStructure, TextStructure, GraphicStructure } from '@/types/database'
 

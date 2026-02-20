@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useEffect } from 'react'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/ui/LegacyButton'
 import { TemplateCard } from '@/components/figma/TemplateCard'
 import { getTemplates, mapListItemToTemplate } from '@/lib/figma/api'
 import type { BackendTemplateListItem } from '@/lib/figma/api'

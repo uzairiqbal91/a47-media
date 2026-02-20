@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import Link from 'next/link'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/ui/LegacyButton'
 import { ArticleImage } from '@/components/articles/ArticleImage'
 import { KeywordSearchPanel } from './KeywordSearchPanel'
 import type { WizardData } from './ContentWizard'

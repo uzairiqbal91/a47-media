@@ -3,7 +3,7 @@
 import { useCallback } from 'react'
 import { Layer } from '@/lib/figma/types'
 import { LayerRow } from './LayerRow'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/ui/LegacyButton'
 
 interface LayerListProps {
   layers: Layer[]

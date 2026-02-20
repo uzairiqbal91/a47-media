@@ -2,7 +2,7 @@
 
 import { useState, useMemo } from 'react'
 import Link from 'next/link'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/ui/LegacyButton'
 import type { WizardData } from './ContentWizard'
 import { isLensUsable } from '@/lib/lens/lens-validation'
 
