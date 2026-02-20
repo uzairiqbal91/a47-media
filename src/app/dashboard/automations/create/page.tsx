@@ -81,21 +81,21 @@ export default function CreateAutomationPage() {
       <div className="mb-8">
         <Link
           href="/dashboard/automations"
-          className="inline-flex items-center text-sm text-neutral-500 hover:text-primary mb-4"
+          className="inline-flex items-center text-sm text-muted-foreground hover:text-primary mb-4"
         >
           <svg className="w-4 h-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
           </svg>
           Back to Automations
         </Link>
-        <h1 className="text-3xl font-bold text-neutral-900 mb-2">Create Automation</h1>
-        <p className="text-neutral-600">
+        <h1 className="text-3xl lg:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-2">Create Automation</h1>
+        <p className="text-sm text-muted-foreground">
           Set up a new automatic content generation workflow
         </p>
       </div>
 
       {error && (
-        <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-xl text-red-800">
+        <div className="mb-6 p-4 bg-destructive/5 border border-destructive/20 rounded-lg text-destructive">
           <p className="text-sm font-medium">{error}</p>
         </div>
       )}

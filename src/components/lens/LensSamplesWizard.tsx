@@ -209,10 +209,10 @@ export function LensSamplesWizard() {
     return (
       <div className="max-w-5xl mx-auto">
         <div className="mb-8">
-          <h1 className="text-3xl font-bold text-neutral-900 mb-2">
+          <h1 className="text-3xl font-bold text-foreground mb-2">
             {lensName}
           </h1>
-          <p className="text-neutral-600">
+          <p className="text-muted-foreground">
             Review and refine your lens, then test it with sample articles below
           </p>
         </div>
@@ -225,7 +225,7 @@ export function LensSamplesWizard() {
 
         {/* Lens Editor */}
         <div className="mb-8">
-          <h2 className="text-xl font-bold text-neutral-900 mb-4">Your Lens</h2>
+          <h2 className="text-xl font-bold text-foreground mb-4">Your Lens</h2>
           <StructuredLensEditor
             lensData={lensData}
             onChange={handleLensDataChange}
@@ -254,8 +254,8 @@ export function LensSamplesWizard() {
         </div>
 
         {/* Test Section */}
-        <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 p-8">
-          <h2 className="text-xl font-bold text-neutral-900 mb-4">Test Your Lens</h2>
+        <div className="rounded-lg border bg-card p-8">
+          <h2 className="text-xl font-bold text-foreground mb-4">Test Your Lens</h2>
           <LensTestFlow
             lensData={lensData}
             showActions={false}
@@ -269,10 +269,10 @@ export function LensSamplesWizard() {
   return (
     <div className="max-w-4xl mx-auto">
       <div className="mb-8">
-        <h1 className="text-3xl font-bold text-neutral-900 mb-2">
+        <h1 className="text-3xl font-bold text-foreground mb-2">
           Create Lens from Samples
         </h1>
-        <p className="text-neutral-600">
+        <p className="text-muted-foreground">
           Provide 3-5 examples of your best content, and we'll analyze your unique voice and style
         </p>
       </div>
@@ -283,15 +283,15 @@ export function LensSamplesWizard() {
         </div>
       )}
 
-      <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 p-6 mb-6">
-        <label className="block text-sm font-semibold text-neutral-900 mb-2">
+      <div className="rounded-lg border bg-card p-6 mb-6">
+        <label className="block text-sm font-semibold text-foreground mb-2">
           Lens Name
         </label>
         <input
           type="text"
           value={lensName}
           onChange={(e) => setLensName(e.target.value)}
-          className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-primary focus:outline-none transition-colors"
+          className="w-full px-4 py-3 bg-background border-2 border rounded-xl focus:border-primary focus:outline-none transition-colors"
           placeholder="e.g., Tech Trends Lens, Climate Action Voice, etc."
         />
       </div>
@@ -300,10 +300,10 @@ export function LensSamplesWizard() {
         {samples.map((sample, index) => (
           <div
             key={index}
-            className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 p-6"
+            className="rounded-lg border bg-card p-6"
           >
             <div className="flex items-center justify-between mb-3">
-              <label className="text-sm font-semibold text-neutral-900">
+              <label className="text-sm font-semibold text-foreground">
                 Sample {index + 1} {index < 3 && <span className="text-red-500">*</span>}
               </label>
               {index >= 3 && (
@@ -319,11 +319,11 @@ export function LensSamplesWizard() {
               value={sample}
               onChange={(e) => updateSample(index, e.target.value)}
               rows={8}
-              className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-primary focus:outline-none transition-colors resize-none"
+              className="w-full px-4 py-3 bg-background border-2 border rounded-xl focus:border-primary focus:outline-none transition-colors resize-none"
               placeholder="Paste a complete piece of your content here (min. 100 characters). This could be an article, newsletter, social post, or any writing that represents your voice..."
             />
             <div className="mt-2 flex items-center justify-between text-xs">
-              <span className={sample.trim().length >= 100 ? 'text-emerald-600' : 'text-neutral-500'}>
+              <span className={sample.trim().length >= 100 ? 'text-emerald-600' : 'text-muted-foreground'}>
                 {sample.trim().length} / 100 characters minimum
               </span>
               {sample.trim().length >= 100 && (
@@ -342,20 +342,20 @@ export function LensSamplesWizard() {
             </svg>
             Add Another Sample (Optional)
           </Button>
-          <p className="mt-2 text-xs text-neutral-500">
+          <p className="mt-2 text-xs text-muted-foreground">
             You can provide up to 5 samples. More samples = better accuracy.
           </p>
         </div>
       )}
 
-      <div className="bg-gradient-to-r from-brand/5 to-brand/10 rounded-2xl border border-primary/20 p-6 mb-8">
+      <div className="bg-primary/5 rounded-lg border border-primary/20 p-6 mb-8">
         <div className="flex items-start gap-3">
           <svg className="w-6 h-6 text-primary flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
           </svg>
           <div>
-            <h3 className="font-semibold text-neutral-900 mb-1">Tips for Best Results</h3>
-            <ul className="text-sm text-neutral-700 space-y-1">
+            <h3 className="font-semibold text-foreground mb-1">Tips for Best Results</h3>
+            <ul className="text-sm text-foreground space-y-1">
               <li>• Provide complete, finished pieces (not drafts or fragments)</li>
               <li>• Choose content that best represents your brand voice</li>
               <li>• Include variety in topics and formats if possible</li>

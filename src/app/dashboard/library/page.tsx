@@ -5,7 +5,6 @@ import { useSearchParams } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import Link from 'next/link'
 import Image from 'next/image'
-import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
@@ -17,11 +16,12 @@ import {
   Calendar,
   Globe,
   Lightbulb,
-  Film,
   Zap,
   Clock,
   Plus,
   ArrowRight,
+  Bookmark,
+  BookmarkX,
 } from 'lucide-react'
 
 const ITEMS_PER_PAGE = 9
@@ -38,19 +38,20 @@ function getViralityBadge(trendingVelocity: string | null | undefined): { level:
 
 export default function LibraryPage() {
   const searchParams = useSearchParams()
-  const initialTab = searchParams.get('tab') === 'generated' ? 'generated' : 'sources'
+  const initialTab = searchParams.get('tab') === 'saved' ? 'saved' : 'generated'
 
   const [loading, setLoading] = useState(true)
-
-  // Sources (Articles) state
-  const [articles, setArticles] = useState<any[]>([])
-  const [articleSearch, setArticleSearch] = useState('')
-  const [articleVisibleCount, setArticleVisibleCount] = useState(ITEMS_PER_PAGE)
 
   // Generated (History) state
   const [runs, setRuns] = useState<any[]>([])
   const [runSearch, setRunSearch] = useState('')
   const [runVisibleCount, setRunVisibleCount] = useState(ITEMS_PER_PAGE)
+
+  // Saved Articles state
+  const [savedArticles, setSavedArticles] = useState<any[]>([])
+  const [savedSearch, setSavedSearch] = useState('')
+  const [savedVisibleCount, setSavedVisibleCount] = useState(ITEMS_PER_PAGE)
+  const [unsavingId, setUnsavingId] = useState<string | null>(null)
 
   useEffect(() => {
     fetchData()
@@ -64,12 +65,7 @@ export default function LibraryPage() {
       return
     }
 
-    const [articlesResult, runsResult] = await Promise.all([
-      supabase
-        .from('news')
-        .select('*')
-        .or(`source_type.eq.editorial,publisher_id.eq.${user.id}`)
-        .order('date', { ascending: false }),
+    const [runsResult, savedResult] = await Promise.all([
       supabase
         .from('runs')
         .select(`
@@ -103,25 +99,14 @@ export default function LibraryPage() {
         .eq('publisher_id', user.id)
         .eq('status', 'completed')
         .not('content_outputs', 'is', null)
-        .order('created_at', { ascending: false })
+        .order('created_at', { ascending: false }),
+      fetch('/api/saved-articles').then(r => r.ok ? r.json() : [])
     ])
 
-    if (articlesResult.data) setArticles(articlesResult.data)
     if (runsResult.data) setRuns(runsResult.data)
+    if (Array.isArray(savedResult)) setSavedArticles(savedResult)
     setLoading(false)
   }
-
-  // Article filters
-  const filteredArticles = useMemo(() => {
-    return articles.filter(article => {
-      return articleSearch === '' ||
-        article.title?.toLowerCase().includes(articleSearch.toLowerCase()) ||
-        article.summary?.toLowerCase().includes(articleSearch.toLowerCase())
-    })
-  }, [articles, articleSearch])
-
-  const visibleArticles = filteredArticles.slice(0, articleVisibleCount)
-  const hasMoreArticles = articleVisibleCount < filteredArticles.length
 
   // Run filters
   const filteredRuns = useMemo(() => {
@@ -134,6 +119,30 @@ export default function LibraryPage() {
 
   const visibleRuns = filteredRuns.slice(0, runVisibleCount)
   const hasMoreRuns = runVisibleCount < filteredRuns.length
+
+  // Saved filters
+  const filteredSaved = useMemo(() => {
+    return savedArticles.filter(saved => {
+      const article = saved.news as any
+      return savedSearch === '' ||
+        article?.title?.toLowerCase().includes(savedSearch.toLowerCase())
+    })
+  }, [savedArticles, savedSearch])
+
+  const visibleSaved = filteredSaved.slice(0, savedVisibleCount)
+  const hasMoreSaved = savedVisibleCount < filteredSaved.length
+
+  const handleUnsave = async (articleId: string) => {
+    setUnsavingId(articleId)
+    try {
+      const res = await fetch(`/api/saved-articles/${articleId}`, { method: 'DELETE' })
+      if (res.ok) {
+        setSavedArticles(prev => prev.filter(s => (s.news as any)?.news_id !== articleId))
+      }
+    } finally {
+      setUnsavingId(null)
+    }
+  }
 
   if (loading) {
     return (
@@ -149,130 +158,34 @@ export default function LibraryPage() {
     <div className="max-w-7xl mx-auto space-y-6">
       {/* Header */}
       <div>
-        <h1 className="text-2xl font-display font-bold text-foreground mb-1">My Library</h1>
-        <p className="text-sm text-muted-foreground">Your source articles and generated content</p>
+        <h1 className="text-3xl lg:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-1">
+          My Library
+        </h1>
+        <p className="text-sm text-muted-foreground">Your generated content and saved articles</p>
       </div>
 
       {/* Tabs */}
       <Tabs defaultValue={initialTab} className="space-y-6">
-        <TabsList>
-          <TabsTrigger value="sources">
-            Sources
-            <Badge variant="secondary" className="ml-2 h-5 px-1.5 text-[10px]">
-              {articles.length}
-            </Badge>
-          </TabsTrigger>
-          <TabsTrigger value="generated">
+        <TabsList className="bg-white p-1 rounded-lg border border-gray-200 grid grid-cols-2 w-full max-w-sm">
+          <TabsTrigger
+            value="generated"
+            className="data-[state=active]:bg-[#FF3C51] data-[state=active]:text-white rounded-md"
+          >
             Generated
-            <Badge variant="secondary" className="ml-2 h-5 px-1.5 text-[10px]">
+            <Badge variant="secondary" className="ml-2 h-5 px-1.5 text-[10px] data-[state=active]:bg-white/20 data-[state=active]:text-white">
               {runs.length}
             </Badge>
           </TabsTrigger>
+          <TabsTrigger
+            value="saved"
+            className="data-[state=active]:bg-[#FF3C51] data-[state=active]:text-white rounded-md"
+          >
+            Saved
+            <Badge variant="secondary" className="ml-2 h-5 px-1.5 text-[10px]">
+              {savedArticles.length}
+            </Badge>
+          </TabsTrigger>
         </TabsList>
-
-        {/* Sources Tab */}
-        <TabsContent value="sources" className="space-y-5">
-          {/* Search */}
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-            <Input
-              value={articleSearch}
-              onChange={(e) => {
-                setArticleSearch(e.target.value)
-                setArticleVisibleCount(ITEMS_PER_PAGE)
-              }}
-              placeholder="Search articles..."
-              className="pl-9"
-            />
-          </div>
-
-          {/* Count */}
-          <p className="text-xs text-muted-foreground">
-            Showing <span className="font-semibold text-foreground">{filteredArticles.length}</span> articles
-          </p>
-
-          {/* Articles Grid */}
-          {filteredArticles.length === 0 ? (
-            <div className="py-16 text-center">
-              <p className="text-muted-foreground">No articles found</p>
-            </div>
-          ) : (
-            <>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-                {visibleArticles.map((article) => {
-                  const { level: viralityLevel, variant: viralityVariant } = getViralityBadge(article.trending_velocity)
-                  return (
-                    <Link
-                      key={article.news_id}
-                      href={`/dashboard/articles/${article.news_id}`}
-                      className="group flex flex-col rounded-lg border bg-card overflow-hidden hover:shadow-md transition-shadow"
-                    >
-                      <div className="relative aspect-[16/9] bg-muted overflow-hidden">
-                        {article.image_scrape_url ? (
-                          <Image
-                            src={article.image_scrape_url}
-                            alt=""
-                            fill
-                            className="object-cover group-hover:scale-105 transition-transform duration-300"
-                            sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
-                            unoptimized
-                          />
-                        ) : (
-                          <div className="w-full h-full flex items-center justify-center">
-                            <Calendar className="w-8 h-8 text-muted-foreground/40" />
-                          </div>
-                        )}
-                        {article.category && (
-                          <div className="absolute top-2 left-2">
-                            <Badge variant="secondary" className="bg-white/90 backdrop-blur-sm text-foreground text-[10px] font-semibold">
-                              {article.category}
-                            </Badge>
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="flex-1 p-4 flex flex-col gap-2">
-                        <h3 className="font-display font-semibold text-foreground text-sm leading-tight line-clamp-2 group-hover:text-primary transition-colors">
-                          {article.title}
-                        </h3>
-                        <div className="flex items-center gap-2 mt-auto pt-2">
-                          <Badge variant={viralityVariant} className="text-[10px]">
-                            {viralityLevel}
-                          </Badge>
-                          <span className="text-xs text-muted-foreground">
-                            {new Date(article.date || article.created_at).toLocaleDateString('en-US', {
-                              month: 'short',
-                              day: 'numeric',
-                            })}
-                          </span>
-                          {article['Geo region'] && (
-                            <span className="text-xs text-muted-foreground ml-auto flex items-center gap-1">
-                              <Globe className="w-3 h-3" />
-                              {article['Geo region']}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </Link>
-                  )
-                })}
-              </div>
-
-              {hasMoreArticles && (
-                <div className="flex justify-center py-4">
-                  <Button
-                    variant="outline"
-                    onClick={() => setArticleVisibleCount(prev => prev + ITEMS_PER_PAGE)}
-                    className="gap-2"
-                  >
-                    Load More
-                    <ChevronDown className="w-4 h-4" />
-                  </Button>
-                </div>
-              )}
-            </>
-          )}
-        </TabsContent>
 
         {/* Generated Tab */}
         <TabsContent value="generated" className="space-y-5">
@@ -299,14 +212,14 @@ export default function LibraryPage() {
           {filteredRuns.length === 0 ? (
             <div className="py-16 text-center">
               <Clock className="w-12 h-12 text-muted-foreground/40 mx-auto mb-3" />
-              <h3 className="text-lg font-display font-semibold text-foreground mb-2">
+              <h3 className="text-lg font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-2">
                 No completed content yet
               </h3>
               <p className="text-sm text-muted-foreground mb-6">
                 Start creating content to see your history here
               </p>
               <Link href="/dashboard/create">
-                <Button className="gap-2">
+                <Button className="gap-2 bg-[#FF3C51] hover:bg-[#E7000B]">
                   <Plus className="w-4 h-4" />
                   Create Content
                 </Button>
@@ -328,7 +241,7 @@ export default function LibraryPage() {
                       className="group flex items-start gap-4 rounded-lg border bg-card p-4 hover:shadow-md transition-shadow"
                     >
                       <div className="flex-1 min-w-0">
-                        <h3 className="font-display font-semibold text-foreground mb-1.5 line-clamp-1 group-hover:text-primary transition-colors">
+                        <h3 className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-1.5 line-clamp-1 group-hover:text-primary transition-colors">
                           {article?.title || 'Untitled Article'}
                         </h3>
 
@@ -355,7 +268,7 @@ export default function LibraryPage() {
                       </div>
 
                       <div className="flex flex-col items-end gap-1.5 flex-shrink-0">
-                        <Badge variant="outline" className="text-[10px] text-emerald-600 border-emerald-200 bg-emerald-50">
+                        <Badge className="text-[10px] text-emerald-600 border-emerald-200 bg-emerald-50 border font-semibold">
                           Completed
                         </Badge>
                         <span className="text-xs text-muted-foreground">
@@ -377,6 +290,133 @@ export default function LibraryPage() {
                   <Button
                     variant="outline"
                     onClick={() => setRunVisibleCount(prev => prev + ITEMS_PER_PAGE)}
+                    className="gap-2"
+                  >
+                    Load More
+                    <ChevronDown className="w-4 h-4" />
+                  </Button>
+                </div>
+              )}
+            </>
+          )}
+        </TabsContent>
+
+        {/* Saved Tab */}
+        <TabsContent value="saved" className="space-y-5">
+          {/* Search */}
+          <div className="relative">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+            <Input
+              value={savedSearch}
+              onChange={(e) => {
+                setSavedSearch(e.target.value)
+                setSavedVisibleCount(ITEMS_PER_PAGE)
+              }}
+              placeholder="Search saved articles..."
+              className="pl-9"
+            />
+          </div>
+
+          <p className="text-xs text-muted-foreground">
+            Showing <span className="font-semibold text-foreground">{filteredSaved.length}</span> saved articles
+          </p>
+
+          {filteredSaved.length === 0 ? (
+            <div className="py-16 text-center">
+              <Bookmark className="w-12 h-12 text-muted-foreground/40 mx-auto mb-3" />
+              <h3 className="text-lg font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-2">
+                No saved articles yet
+              </h3>
+              <p className="text-sm text-muted-foreground mb-6">
+                Save articles from the Sources page to find them here later
+              </p>
+              <Link href="/dashboard/articles">
+                <Button variant="outline" className="gap-2">
+                  Browse Sources
+                </Button>
+              </Link>
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                {visibleSaved.map((saved) => {
+                  const article = saved.news as any
+                  if (!article) return null
+                  const { level: viralityLevel, variant: viralityVariant } = getViralityBadge(article.trending_velocity)
+
+                  return (
+                    <div
+                      key={saved.id}
+                      className="group flex flex-col rounded-[4px] border bg-card overflow-hidden hover:shadow-xl transition-all duration-300"
+                    >
+                      <Link href={`/dashboard/articles/${article.news_id}`}>
+                        <div className="relative aspect-[16/9] bg-muted overflow-hidden">
+                          {article.image_scrape_url ? (
+                            <Image
+                              src={article.image_scrape_url}
+                              alt=""
+                              fill
+                              className="object-cover group-hover:scale-105 transition-transform duration-700"
+                              sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
+                              unoptimized
+                            />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center">
+                              <Calendar className="w-8 h-8 text-muted-foreground/40" />
+                            </div>
+                          )}
+                          {article.category && (
+                            <div className="absolute top-2 left-2">
+                              <Badge variant="secondary" className="bg-card/90 backdrop-blur-sm text-foreground text-[10px] font-semibold rounded-[16px]">
+                                {article.category}
+                              </Badge>
+                            </div>
+                          )}
+                        </div>
+                      </Link>
+
+                      <div className="flex-1 p-4 flex flex-col gap-2">
+                        <Link href={`/dashboard/articles/${article.news_id}`}>
+                          <h3 className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground text-lg leading-tight line-clamp-2 group-hover:text-primary transition-colors">
+                            {article.title}
+                          </h3>
+                        </Link>
+                        <div className="flex items-center gap-2 mt-auto pt-2 border-t border-border">
+                          <Badge variant={viralityVariant} className="text-[10px]">
+                            {viralityLevel}
+                          </Badge>
+                          <span className="text-[10px] text-muted-foreground">
+                            {new Date(article.date || article.created_at).toLocaleDateString('en-US', {
+                              month: 'short',
+                              day: 'numeric',
+                            })}
+                          </span>
+                          {article['Geo region'] && (
+                            <span className="text-[10px] text-muted-foreground ml-auto flex items-center gap-1">
+                              <Globe className="w-3 h-3" />
+                              {article['Geo region']}
+                            </span>
+                          )}
+                          <button
+                            onClick={() => handleUnsave(article.news_id)}
+                            disabled={unsavingId === article.news_id}
+                            className="ml-auto p-1 text-[#FF3C51] hover:text-[#E7000B] transition-colors disabled:opacity-50"
+                            title="Remove from saved"
+                          >
+                            <BookmarkX className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+
+              {hasMoreSaved && (
+                <div className="flex justify-center py-4">
+                  <Button
+                    variant="outline"
+                    onClick={() => setSavedVisibleCount(prev => prev + ITEMS_PER_PAGE)}
                     className="gap-2"
                   >
                     Load More

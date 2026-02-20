@@ -61,7 +61,7 @@ export default async function LensDetailPage({ params }: LensDetailPageProps) {
       {/* Back Button */}
       <Link
         href="/dashboard/lens"
-        className="inline-flex items-center gap-2 text-neutral-600 hover:text-primary mb-6 transition-colors"
+        className="inline-flex items-center gap-2 text-muted-foreground hover:text-primary mb-6 transition-colors"
       >
         <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
@@ -70,13 +70,13 @@ export default async function LensDetailPage({ params }: LensDetailPageProps) {
       </Link>
 
       {/* Header */}
-      <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 p-8 shadow-lg shadow-black/5 mb-6">
+      <div className="rounded-lg border bg-card p-8 mb-6">
         <div className="flex items-start justify-between mb-6">
           <div className="flex-1">
             <div className="mb-2">
               <LensNameEditor lensId={lens.id} initialName={lens.name} />
             </div>
-            <div className="flex items-center gap-4 text-sm text-neutral-600">
+            <div className="flex items-center gap-4 text-sm text-muted-foreground">
               <span className="flex items-center gap-1">
                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
@@ -142,21 +142,21 @@ export default async function LensDetailPage({ params }: LensDetailPageProps) {
       </div>
 
       {/* Lens Content - Structured Display */}
-      <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 overflow-hidden mb-6">
-        <div className="bg-white/60 border-b border-neutral-200 px-6 py-4">
-          <h2 className="text-lg font-bold text-neutral-900">Lens Content</h2>
+      <div className="rounded-lg border bg-card overflow-hidden mb-6">
+        <div className="bg-muted/50 border-b px-6 py-4">
+          <h2 className="text-lg font-bold text-foreground">Lens Content</h2>
         </div>
         <div className="p-8">
           {lensData ? (
             <div className="space-y-6">
               {(Object.keys(SECTION_TITLES) as Array<keyof LensData>).map((key) => (
-                <div key={key} className="border-b border-neutral-200 pb-6 last:border-0 last:pb-0">
-                  <h3 className="text-lg font-bold text-neutral-900 mb-3">
+                <div key={key} className="border-b pb-6 last:border-0 last:pb-0">
+                  <h3 className="text-lg font-bold text-foreground mb-3">
                     {SECTION_TITLES[key]}
                   </h3>
                   <div className="prose prose-sm prose-neutral max-w-none">
-                    <p className="text-neutral-700 whitespace-pre-wrap leading-relaxed">
-                      {lensData[key] || <span className="text-neutral-400 italic">Not defined</span>}
+                    <p className="text-foreground whitespace-pre-wrap leading-relaxed">
+                      {lensData[key] || <span className="text-muted-foreground/60 italic">Not defined</span>}
                     </p>
                   </div>
                 </div>
@@ -164,12 +164,12 @@ export default async function LensDetailPage({ params }: LensDetailPageProps) {
             </div>
           ) : (
             <div className="text-center py-12">
-              <div className="w-16 h-16 bg-neutral-100 rounded-full flex items-center justify-center mx-auto mb-4">
-                <svg className="w-8 h-8 text-neutral-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <div className="w-16 h-16 bg-muted rounded-full flex items-center justify-center mx-auto mb-4">
+                <svg className="w-8 h-8 text-muted-foreground/60" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                 </svg>
               </div>
-              <p className="text-neutral-600">No content available for this lens</p>
+              <p className="text-muted-foreground">No content available for this lens</p>
             </div>
           )}
         </div>

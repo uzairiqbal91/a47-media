@@ -1,14 +1,15 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 
 interface ArticleImageProps {
   src: string
   alt: string
   className?: string
+  children?: ReactNode
 }
 
-export function ArticleImage({ src, alt, className }: ArticleImageProps) {
+export function ArticleImage({ src, alt, className, children }: ArticleImageProps) {
   const [imageError, setImageError] = useState(false)
 
   if (imageError || !src) {
@@ -23,6 +24,7 @@ export function ArticleImage({ src, alt, className }: ArticleImageProps) {
         className="w-full h-full object-cover"
         onError={() => setImageError(true)}
       />
+      {children}
     </div>
   )
 }

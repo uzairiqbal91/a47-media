@@ -92,8 +92,8 @@ export default function AutomationsPage() {
       {/* Header */}
       <div className="flex items-center justify-between mb-8">
         <div>
-          <h1 className="text-2xl font-display font-bold text-foreground mb-1">Automations</h1>
-          <p className="text-muted-foreground">
+          <h1 className="text-3xl lg:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-1">Automations</h1>
+          <p className="text-sm text-muted-foreground">
             Set up automatic content generation workflows
           </p>
         </div>
@@ -111,6 +111,16 @@ export default function AutomationsPage() {
           <Link href="/dashboard/automations/create">
             <Plus className="w-4 h-4" />
             Create Automation
+          </Link>
+        </Button>
+        <Button
+          asChild
+          variant="outline"
+          className="gap-2 ml-2"
+        >
+          <Link href="/dashboard/automations/wizard">
+            <RefreshCw className="w-4 h-4" />
+            Schedule & Automate
           </Link>
         </Button>
       </div>

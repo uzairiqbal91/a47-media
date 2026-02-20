@@ -70,7 +70,7 @@ export function AudioPlayer({ audioFile }: AudioPlayerProps) {
   }
 
   return (
-    <div className="bg-neutral-900 rounded-xl overflow-hidden">
+    <div className="bg-foreground rounded-xl overflow-hidden">
       {/* Hidden audio element */}
       <audio
         ref={audioRef}
@@ -86,14 +86,14 @@ export function AudioPlayer({ audioFile }: AudioPlayerProps) {
           {/* Play/Pause */}
           <button
             onClick={isPlaying ? handlePause : handlePlay}
-            className="w-10 h-10 rounded-full bg-white flex items-center justify-center hover:bg-neutral-100 transition-colors flex-shrink-0"
+            className="w-10 h-10 rounded-full bg-white flex items-center justify-center hover:bg-muted transition-colors flex-shrink-0"
           >
             {isPlaying ? (
-              <svg className="w-5 h-5 text-neutral-900" fill="currentColor" viewBox="0 0 20 20">
+              <svg className="w-5 h-5 text-foreground" fill="currentColor" viewBox="0 0 20 20">
                 <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zM7 8a1 1 0 012 0v4a1 1 0 11-2 0V8zm5-1a1 1 0 00-1 1v4a1 1 0 102 0V8a1 1 0 00-1-1z" clipRule="evenodd" />
               </svg>
             ) : (
-              <svg className="w-5 h-5 text-neutral-900 ml-0.5" fill="currentColor" viewBox="0 0 20 20">
+              <svg className="w-5 h-5 text-foreground ml-0.5" fill="currentColor" viewBox="0 0 20 20">
                 <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM9.555 7.168A1 1 0 008 8v4a1 1 0 001.555.832l3-2a1 1 0 000-1.664l-3-2z" clipRule="evenodd" />
               </svg>
             )}
@@ -102,7 +102,7 @@ export function AudioPlayer({ audioFile }: AudioPlayerProps) {
           {/* Progress */}
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2">
-              <span className="text-xs text-neutral-400 font-mono">{formatTime(currentTime)}</span>
+              <span className="text-xs text-muted-foreground/60 font-mono">{formatTime(currentTime)}</span>
               <input
                 type="range"
                 min={0}
@@ -110,16 +110,16 @@ export function AudioPlayer({ audioFile }: AudioPlayerProps) {
                 step={0.1}
                 value={currentTime}
                 onChange={handleSeek}
-                className="flex-1 h-1 bg-neutral-700 rounded-full appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-white"
+                className="flex-1 h-1 bg-white/20 rounded-full appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-white"
               />
-              <span className="text-xs text-neutral-400 font-mono">{formatTime(duration)}</span>
+              <span className="text-xs text-muted-foreground/60 font-mono">{formatTime(duration)}</span>
             </div>
           </div>
 
           {/* Download */}
           <button
             onClick={handleDownload}
-            className="text-neutral-400 hover:text-white transition-colors p-2"
+            className="text-muted-foreground/60 hover:text-white transition-colors p-2"
             title="Download WAV"
           >
             <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -130,13 +130,13 @@ export function AudioPlayer({ audioFile }: AudioPlayerProps) {
 
         {/* Meta info */}
         <div className="flex items-center gap-2 mt-2">
-          <span className="text-[10px] text-neutral-500 px-2 py-0.5 bg-neutral-800 rounded-full">
+          <span className="text-[10px] text-muted-foreground px-2 py-0.5 bg-white/10 rounded-full">
             Voice: {audioFile.voice_id}
           </span>
-          <span className="text-[10px] text-neutral-500 px-2 py-0.5 bg-neutral-800 rounded-full">
+          <span className="text-[10px] text-muted-foreground px-2 py-0.5 bg-white/10 rounded-full">
             {audioFile.total_segments} segments
           </span>
-          <span className="text-[10px] text-neutral-600">
+          <span className="text-[10px] text-muted-foreground">
             qwen3-tts-instruct-flash
           </span>
         </div>

@@ -68,10 +68,10 @@ export function LensTestFlow({
     <div className="space-y-6">
       {/* Header */}
       <div>
-        <h3 className="text-lg font-bold text-neutral-900 mb-2">
+        <h3 className="text-lg font-bold text-foreground mb-2">
           Test Your Lens
         </h3>
-        <p className="text-neutral-600">
+        <p className="text-muted-foreground">
           See how your lens transforms a neutral article into your voice. Choose a test article that's closest to your niche.
         </p>
       </div>
@@ -86,7 +86,7 @@ export function LensTestFlow({
       {/* Step 1: Select Test Article */}
       {!showComparison && (
         <div className="space-y-4">
-          <h4 className="text-sm font-semibold text-neutral-900">
+          <h4 className="text-sm font-semibold text-foreground">
             Step 1: Choose a Test Article
           </h4>
           <div className="grid grid-cols-1 gap-4">
@@ -98,7 +98,7 @@ export function LensTestFlow({
                   text-left p-5 rounded-xl border-2 transition-all
                   ${selectedArticle?.id === article.id
                     ? 'border-primary bg-primary/5 shadow-lg'
-                    : 'border-neutral-200 hover:border-neutral-300 bg-white/60'
+                    : 'border hover:border-foreground/20 bg-muted/50'
                   }
                 `}
               >
@@ -106,10 +106,10 @@ export function LensTestFlow({
                   <span className="inline-flex items-center px-2 py-1 rounded text-xs font-semibold bg-primary/10 text-primary">
                     {article.category}
                   </span>
-                  <span className="text-xs text-neutral-500">{article.wordCount} words</span>
+                  <span className="text-xs text-muted-foreground">{article.wordCount} words</span>
                 </div>
-                <h5 className="font-bold text-neutral-900 mb-2">{article.title}</h5>
-                <p className="text-sm text-neutral-600">{article.summary}</p>
+                <h5 className="font-bold text-foreground mb-2">{article.title}</h5>
+                <p className="text-sm text-muted-foreground">{article.summary}</p>
 
                 {selectedArticle?.id === article.id && (
                   <div className="mt-3 pt-3 border-t border-primary/20 flex items-center gap-2 text-primary">
@@ -155,7 +155,7 @@ export function LensTestFlow({
       {showComparison && selectedArticle && transformedContent && (
         <div className="space-y-4">
           <div className="flex items-center justify-between">
-            <h4 className="text-sm font-semibold text-neutral-900">
+            <h4 className="text-sm font-semibold text-foreground">
               Step 2: Review the Transformation
             </h4>
             <button
@@ -169,16 +169,16 @@ export function LensTestFlow({
           {/* Side-by-Side Comparison */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {/* Original */}
-            <div className="bg-neutral-50 rounded-xl border border-neutral-200 p-6">
+            <div className="bg-muted/50 rounded-xl border p-6">
               <div className="flex items-center gap-2 mb-4">
-                <div className="w-2 h-2 rounded-full bg-neutral-400" />
-                <h5 className="text-sm font-bold text-neutral-700 uppercase tracking-wide">
+                <div className="w-2 h-2 rounded-full bg-muted-foreground/60" />
+                <h5 className="text-sm font-bold text-foreground uppercase tracking-wide">
                   Original (Neutral)
                 </h5>
               </div>
-              <h6 className="font-bold text-neutral-900 mb-3">{selectedArticle.title}</h6>
+              <h6 className="font-bold text-foreground mb-3">{selectedArticle.title}</h6>
               <div className="prose prose-sm prose-neutral max-w-none">
-                <div className="text-neutral-700 leading-relaxed whitespace-pre-wrap">
+                <div className="text-foreground leading-relaxed whitespace-pre-wrap">
                   {selectedArticle.neutralContent}
                 </div>
               </div>
@@ -193,7 +193,7 @@ export function LensTestFlow({
                 </h5>
               </div>
               <div className="prose prose-sm prose-neutral max-w-none">
-                <div className="text-neutral-900 leading-relaxed whitespace-pre-wrap">
+                <div className="text-foreground leading-relaxed whitespace-pre-wrap">
                   {transformedContent}
                 </div>
               </div>
@@ -202,8 +202,8 @@ export function LensTestFlow({
 
           {/* Actions */}
           {showActions && onApprove && onReject && (
-            <div className="bg-white/60 rounded-xl border border-neutral-200 p-6">
-              <p className="text-sm text-neutral-700 mb-4">
+            <div className="bg-muted/50 rounded-xl border p-6">
+              <p className="text-sm text-foreground mb-4">
                 Does the transformed article sound like you? If yes, save this lens. If not, you can go back and refine it.
               </p>
               <div className="flex items-center gap-3">

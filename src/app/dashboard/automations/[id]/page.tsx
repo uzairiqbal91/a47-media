@@ -109,15 +109,15 @@ export default function EditAutomationPage({ params }: { params: Promise<{ id: s
       <div className="mb-8">
         <Link
           href="/dashboard/automations"
-          className="inline-flex items-center text-sm text-neutral-500 hover:text-primary mb-4"
+          className="inline-flex items-center text-sm text-muted-foreground hover:text-primary mb-4"
         >
           <svg className="w-4 h-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
           </svg>
           Back to Automations
         </Link>
-        <h1 className="text-3xl font-bold text-neutral-900 mb-2">Edit Automation</h1>
-        <p className="text-neutral-600">
+        <h1 className="text-3xl font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif] mb-2">Edit Automation</h1>
+        <p className="text-muted-foreground">
           Update your automation settings
         </p>
       </div>

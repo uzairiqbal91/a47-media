@@ -39,12 +39,12 @@ export function ProcessingOverlay({
   const progressPercent = total > 0 ? Math.round(((completed + failed) / total) * 100) : 0
 
   return (
-    <div className="bg-white/80 backdrop-blur-xl rounded-2xl border border-white/80 p-6 shadow-xl">
+    <div className="rounded-lg border bg-card p-6 shadow-xl">
       {/* Header */}
       <div className="flex items-center justify-between mb-5">
         <div>
-          <h4 className="text-lg font-bold text-neutral-900">Processing Articles</h4>
-          <p className="text-sm text-neutral-500 mt-0.5">
+          <h4 className="text-lg font-bold text-foreground">Processing Articles</h4>
+          <p className="text-sm text-muted-foreground mt-0.5">
             {completed} of {total} complete{failed > 0 ? ` · ${failed} failed` : ''}
           </p>
         </div>
@@ -52,7 +52,7 @@ export function ProcessingOverlay({
         {!isAllDone && (
           <button
             onClick={onCancel}
-            className="text-sm text-neutral-500 hover:text-neutral-700 transition-colors"
+            className="text-sm text-muted-foreground hover:text-foreground transition-colors"
           >
             Cancel
           </button>
@@ -60,7 +60,7 @@ export function ProcessingOverlay({
       </div>
 
       {/* Progress bar */}
-      <div className="w-full h-2 bg-neutral-100 rounded-full mb-6 overflow-hidden">
+      <div className="w-full h-2 bg-muted rounded-full mb-6 overflow-hidden">
         <div
           className="h-full bg-primary rounded-full transition-all duration-500 ease-out"
           style={{ width: `${progressPercent}%` }}
@@ -96,8 +96,8 @@ export function ProcessingOverlay({
                 </div>
               )}
               {article.stage === 'queued' && (
-                <div className="w-6 h-6 rounded-full bg-neutral-200 flex items-center justify-center">
-                  <span className="text-xs font-bold text-neutral-500">{i + 1}</span>
+                <div className="w-6 h-6 rounded-full bg-muted flex items-center justify-center">
+                  <span className="text-xs font-bold text-muted-foreground">{i + 1}</span>
                 </div>
               )}
               {article.stage !== 'done' && article.stage !== 'failed' && article.stage !== 'queued' && (
@@ -112,11 +112,11 @@ export function ProcessingOverlay({
 
             {/* Article info */}
             <div className="flex-1 min-w-0">
-              <p className="text-sm font-medium text-neutral-900 truncate">{article.title}</p>
+              <p className="text-sm font-medium text-foreground truncate">{article.title}</p>
               <p className={`text-xs mt-0.5 ${
                 article.stage === 'failed' ? 'text-red-600' :
                 article.stage === 'done' ? 'text-emerald-600' :
-                'text-neutral-500'
+                'text-muted-foreground'
               }`}>
                 {article.stage === 'failed' && article.error
                   ? article.error

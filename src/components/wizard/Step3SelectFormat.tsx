@@ -133,27 +133,27 @@ export function Step3SelectFormat({
   return (
     <div className="p-8">
       <div className="mb-6">
-        <h3 className="text-lg font-bold text-neutral-900 mb-2">
+        <h3 className="text-lg font-bold text-foreground mb-2">
           Select Output Format
         </h3>
-        <p className="text-neutral-600">
+        <p className="text-muted-foreground">
           Choose the type of content you want to create
         </p>
       </div>
 
       {/* Context Preview */}
       {wizardData.article && wizardData.lens && (
-        <div className="bg-neutral-50 rounded-xl p-4 mb-6 border border-neutral-200">
+        <div className="bg-muted/50 rounded-xl p-4 mb-6 border">
           <div className="grid grid-cols-2 gap-4 text-sm">
             <div>
-              <p className="text-xs font-semibold text-neutral-500 mb-1">Article:</p>
-              <p className="font-bold text-neutral-900 line-clamp-1">
+              <p className="text-xs font-semibold text-muted-foreground mb-1">Article:</p>
+              <p className="font-bold text-foreground line-clamp-1">
                 {wizardData.article.title}
               </p>
             </div>
             <div>
-              <p className="text-xs font-semibold text-neutral-500 mb-1">Lens:</p>
-              <p className="font-bold text-neutral-900">
+              <p className="text-xs font-semibold text-muted-foreground mb-1">Lens:</p>
+              <p className="font-bold text-foreground">
                 {wizardData.lens.name}
               </p>
             </div>
@@ -169,7 +169,7 @@ export function Step3SelectFormat({
               <div className="w-10 h-10 bg-primary/10 rounded-xl flex items-center justify-center text-primary">
                 {FORMAT_ICONS[category] || FORMAT_ICONS['text']}
               </div>
-              <h4 className="text-sm font-bold text-neutral-900 uppercase tracking-wide">
+              <h4 className="text-sm font-bold text-foreground uppercase tracking-wide">
                 {category}
               </h4>
             </div>
@@ -187,12 +187,12 @@ export function Step3SelectFormat({
                       text-left p-4 rounded-xl border-2 transition-all
                       ${isSelected
                         ? 'border-primary bg-primary/5 shadow-lg'
-                        : 'border-neutral-200 hover:border-neutral-300 bg-white/60'
+                        : 'border hover:border-muted-foreground/30 bg-muted/50'
                       }
                     `}
                   >
                     <div className="flex items-start justify-between mb-2">
-                      <h5 className="font-semibold text-neutral-900 text-sm">
+                      <h5 className="font-semibold text-foreground text-sm">
                         {format.spec_name}
                       </h5>
                       {isSelected ? (
@@ -200,21 +200,21 @@ export function Step3SelectFormat({
                           <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
                         </svg>
                       ) : (
-                        <div className="w-5 h-5 rounded-full border-2 border-neutral-300 flex-shrink-0" />
+                        <div className="w-5 h-5 rounded-full border-2 border flex-shrink-0" />
                       )}
                     </div>
 
                     {/* Spec Notes */}
                     {details.notes && (
-                      <p className="text-xs text-neutral-600 mb-2">
+                      <p className="text-xs text-muted-foreground mb-2">
                         {details.notes}
                       </p>
                     )}
 
                     {/* Metadata chips */}
-                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-neutral-500">
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                       {details.duration_min != null && details.duration_max != null && (
-                        <span className="inline-flex items-center gap-1 bg-neutral-100 rounded-full px-2 py-0.5">
+                        <span className="inline-flex items-center gap-1 bg-muted rounded-full px-2 py-0.5">
                           <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
                           </svg>
@@ -222,7 +222,7 @@ export function Step3SelectFormat({
                         </span>
                       )}
                       {details.duration_range && (
-                        <span className="inline-flex items-center gap-1 bg-neutral-100 rounded-full px-2 py-0.5">
+                        <span className="inline-flex items-center gap-1 bg-muted rounded-full px-2 py-0.5">
                           <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
                           </svg>
@@ -230,32 +230,32 @@ export function Step3SelectFormat({
                         </span>
                       )}
                       {details.word_count_min != null && details.word_count_max != null && (
-                        <span className="inline-flex items-center gap-1 bg-neutral-100 rounded-full px-2 py-0.5">
+                        <span className="inline-flex items-center gap-1 bg-muted rounded-full px-2 py-0.5">
                           {details.word_count_min}–{details.word_count_max} words
                         </span>
                       )}
                       {details.chars_max && (
-                        <span className="inline-flex items-center gap-1 bg-neutral-100 rounded-full px-2 py-0.5">
+                        <span className="inline-flex items-center gap-1 bg-muted rounded-full px-2 py-0.5">
                           max {details.chars_max} chars
                         </span>
                       )}
                       {details.slide_count && (
-                        <span className="inline-flex items-center gap-1 bg-neutral-100 rounded-full px-2 py-0.5">
+                        <span className="inline-flex items-center gap-1 bg-muted rounded-full px-2 py-0.5">
                           {details.slide_count} {details.slide_count === 1 ? 'slide' : 'slides'}
                         </span>
                       )}
                       {details.tweet_count && (
-                        <span className="inline-flex items-center gap-1 bg-neutral-100 rounded-full px-2 py-0.5">
+                        <span className="inline-flex items-center gap-1 bg-muted rounded-full px-2 py-0.5">
                           {details.tweet_count} tweets
                         </span>
                       )}
                       {details.aspect_ratio && (
-                        <span className="inline-flex items-center gap-1 bg-neutral-100 rounded-full px-2 py-0.5">
+                        <span className="inline-flex items-center gap-1 bg-muted rounded-full px-2 py-0.5">
                           {details.aspect_ratio}
                         </span>
                       )}
                       {details.speakers && (
-                        <span className="inline-flex items-center gap-1 bg-neutral-100 rounded-full px-2 py-0.5">
+                        <span className="inline-flex items-center gap-1 bg-muted rounded-full px-2 py-0.5">
                           {details.speakers} {details.speakers === 1 ? 'speaker' : 'speakers'}
                         </span>
                       )}
@@ -269,7 +269,7 @@ export function Step3SelectFormat({
       </div>
 
       {/* Navigation Buttons */}
-      <div className="flex items-center justify-between pt-6 border-t border-neutral-200">
+      <div className="flex items-center justify-between pt-6 border-t">
         <Button variant="ghost" size="lg" onClick={prevStep}>
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />

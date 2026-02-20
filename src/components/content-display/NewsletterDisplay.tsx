@@ -40,30 +40,30 @@ export function NewsletterDisplay({ data }: NewsletterDisplayProps) {
   return (
     <div className="max-w-xl mx-auto">
       {/* Email envelope header */}
-      <div className="bg-neutral-50 rounded-t-xl border border-neutral-200 border-b-0 px-4 py-3 space-y-2">
+      <div className="bg-muted/50 rounded-t-xl border border border-b-0 px-4 py-3 space-y-2">
         <div className="flex items-center gap-2">
-          <span className="text-[10px] font-semibold text-neutral-400 uppercase w-16">Subject</span>
-          <span className="text-sm font-bold text-neutral-900">{content.subject_line}</span>
+          <span className="text-[10px] font-semibold text-muted-foreground/60 uppercase w-16">Subject</span>
+          <span className="text-sm font-bold text-foreground">{content.subject_line}</span>
         </div>
         <div className="flex items-center gap-2">
-          <span className="text-[10px] font-semibold text-neutral-400 uppercase w-16">Preview</span>
-          <span className="text-xs text-neutral-500">{content.preview_text}</span>
+          <span className="text-[10px] font-semibold text-muted-foreground/60 uppercase w-16">Preview</span>
+          <span className="text-xs text-muted-foreground">{content.preview_text}</span>
         </div>
       </div>
 
       {/* Email body */}
-      <div className="bg-white rounded-b-xl border border-neutral-200 px-6 py-5 space-y-4">
+      <div className="bg-white rounded-b-xl border border px-6 py-5 space-y-4">
         {/* Greeting */}
-        <p className="text-sm text-neutral-700">{content.greeting}</p>
+        <p className="text-sm text-foreground">{content.greeting}</p>
 
         {/* Introduction */}
-        <p className="text-sm text-neutral-800 leading-relaxed">{content.introduction}</p>
+        <p className="text-sm text-foreground leading-relaxed">{content.introduction}</p>
 
         {/* Sections */}
         {content.sections.map((section, idx) => (
           <div key={idx} className="border-l-3 border-primary/30 pl-4 space-y-2">
-            <h3 className="font-bold text-neutral-900 text-sm">{section.heading}</h3>
-            <p className="text-sm text-neutral-700 leading-relaxed">{section.body}</p>
+            <h3 className="font-bold text-foreground text-sm">{section.heading}</h3>
+            <p className="text-sm text-foreground leading-relaxed">{section.body}</p>
             {section.key_takeaway && (
               <div className="bg-primary/5 rounded-lg px-3 py-2 border border-primary/10">
                 <p className="text-xs font-semibold text-primary">
@@ -76,22 +76,22 @@ export function NewsletterDisplay({ data }: NewsletterDisplayProps) {
 
         {/* CTA */}
         <div className="pt-2">
-          <p className="text-sm text-neutral-700 mb-3">{content.cta.text}</p>
+          <p className="text-sm text-foreground mb-3">{content.cta.text}</p>
           <div className="inline-block px-5 py-2.5 bg-primary text-white rounded-lg text-sm font-semibold">
             {content.cta.button_text}
           </div>
         </div>
 
         {/* Sign-off */}
-        <div className="pt-2 border-t border-neutral-100">
-          <p className="text-sm text-neutral-600 whitespace-pre-wrap">{content.sign_off}</p>
+        <div className="pt-2 border-t border">
+          <p className="text-sm text-muted-foreground whitespace-pre-wrap">{content.sign_off}</p>
         </div>
       </div>
 
       {/* Meta bar */}
       <div className="mt-3 flex items-center justify-between">
-        <div className="flex items-center gap-3 text-xs text-neutral-500">
-          <span className="font-semibold text-neutral-600">
+        <div className="flex items-center gap-3 text-xs text-muted-foreground">
+          <span className="font-semibold text-muted-foreground">
             {generation_meta.word_count || '?'} words
           </span>
           <span>{content.sections.length} sections</span>

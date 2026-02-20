@@ -1,6 +1,12 @@
 'use client'
 
-import { useState } from 'react'
+import { Badge } from '@/components/ui/badge'
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from '@/components/ui/accordion'
 
 export interface LensData {
   brand_voice: string
@@ -64,18 +70,6 @@ const SECTIONS: Section[] = [
 ]
 
 export function StructuredLensEditor({ lensData, onChange, disabled = false }: StructuredLensEditorProps) {
-  const [expandedSections, setExpandedSections] = useState<Set<string>>(new Set(['brand_voice']))
-
-  const toggleSection = (key: string) => {
-    const newExpanded = new Set(expandedSections)
-    if (newExpanded.has(key)) {
-      newExpanded.delete(key)
-    } else {
-      newExpanded.add(key)
-    }
-    setExpandedSections(newExpanded)
-  }
-
   const handleFieldChange = (key: keyof LensData, value: string) => {
     onChange({
       ...lensData,
@@ -84,77 +78,58 @@ export function StructuredLensEditor({ lensData, onChange, disabled = false }: S
   }
 
   return (
-    <div className="space-y-4">
+    <Accordion type="multiple" defaultValue={['brand_voice']} className="space-y-3">
       {SECTIONS.map((section) => {
-        const isExpanded = expandedSections.has(section.key)
         const hasContent = lensData[section.key]?.trim().length > 0
 
         return (
-          <div
+          <AccordionItem
             key={section.key}
-            className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 overflow-hidden"
+            value={section.key}
+            className="rounded-lg border bg-card overflow-hidden"
           >
-            {/* Section Header */}
-            <button
-              onClick={() => toggleSection(section.key)}
+            <AccordionTrigger
               disabled={disabled}
-              className="w-full px-6 py-4 flex items-center justify-between hover:bg-white/60 transition-colors disabled:opacity-50"
+              className="px-6 py-4 hover:bg-muted/50 hover:no-underline [&[data-state=open]]:border-b"
             >
               <div className="flex items-center gap-4 flex-1 text-left">
-                <div className="flex-shrink-0">
-                  {isExpanded ? (
-                    <svg className="w-5 h-5 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                    </svg>
+                <div className="flex-1">
+                  <h3 className="text-base font-bold text-foreground">{section.title}</h3>
+                  <p className="text-sm text-muted-foreground mt-0.5">{section.description}</p>
+                </div>
+                <div className="flex-shrink-0 mr-2">
+                  {hasContent ? (
+                    <Badge className="bg-emerald-50 text-emerald-600 border-0 font-semibold text-xs">
+                      Complete
+                    </Badge>
                   ) : (
-                    <svg className="w-5 h-5 text-neutral-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                    </svg>
+                    <Badge variant="secondary" className="font-semibold text-xs">
+                      Empty
+                    </Badge>
                   )}
                 </div>
-                <div className="flex-1">
-                  <h3 className="text-lg font-bold text-neutral-900">{section.title}</h3>
-                  <p className="text-sm text-neutral-600 mt-0.5">{section.description}</p>
-                </div>
               </div>
-              <div className="flex-shrink-0 ml-4">
-                {hasContent ? (
-                  <span className="inline-flex items-center gap-1 px-2 py-1 rounded text-xs font-semibold bg-emerald-50 text-emerald-600">
-                    <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 20 20">
-                      <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
-                    </svg>
-                    Complete
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center px-2 py-1 rounded text-xs font-semibold bg-neutral-100 text-neutral-500">
-                    Empty
-                  </span>
+            </AccordionTrigger>
+
+            <AccordionContent className="px-6 pb-6 pt-4">
+              <textarea
+                value={lensData[section.key]}
+                onChange={(e) => handleFieldChange(section.key, e.target.value)}
+                disabled={disabled}
+                rows={8}
+                className="w-full px-4 py-3 bg-background border-2 border rounded-xl focus:border-primary focus:outline-none transition-colors resize-none disabled:opacity-50 disabled:cursor-not-allowed text-sm"
+                placeholder={section.placeholder}
+              />
+              <div className="mt-2 flex items-center justify-between text-xs text-muted-foreground">
+                <span>{lensData[section.key]?.length || 0} characters</span>
+                {lensData[section.key]?.trim().length === 0 && (
+                  <span className="text-amber-600">This section is required</span>
                 )}
               </div>
-            </button>
-
-            {/* Section Content */}
-            {isExpanded && (
-              <div className="px-6 pb-6 border-t border-neutral-200">
-                <textarea
-                  value={lensData[section.key]}
-                  onChange={(e) => handleFieldChange(section.key, e.target.value)}
-                  disabled={disabled}
-                  rows={8}
-                  className="mt-4 w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-primary focus:outline-none transition-colors resize-none disabled:opacity-50 disabled:cursor-not-allowed"
-                  placeholder={section.placeholder}
-                />
-                <div className="mt-2 flex items-center justify-between text-xs text-neutral-500">
-                  <span>{lensData[section.key]?.length || 0} characters</span>
-                  {lensData[section.key]?.trim().length === 0 && (
-                    <span className="text-amber-600">This section is required</span>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
+            </AccordionContent>
+          </AccordionItem>
         )
       })}
-    </div>
+    </Accordion>
   )
 }

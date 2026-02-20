@@ -35,14 +35,14 @@ export function BlogPostDisplay({ data }: BlogPostDisplayProps) {
   return (
     <div className="max-w-2xl mx-auto">
       {/* Metadata bar */}
-      <div className="flex items-center justify-between mb-4 pb-3 border-b border-neutral-100">
-        <div className="flex items-center gap-4 text-xs text-neutral-500">
+      <div className="flex items-center justify-between mb-4 pb-3 border-b border">
+        <div className="flex items-center gap-4 text-xs text-muted-foreground">
           {generation_meta.structural_framework && (
             <span className="px-2 py-1 bg-primary/10 text-primary rounded-full font-semibold">
               {generation_meta.structural_framework}
             </span>
           )}
-          <span className="font-semibold text-neutral-600">
+          <span className="font-semibold text-muted-foreground">
             {generation_meta.word_count || '?'} words
           </span>
           {generation_meta.reading_time && (
@@ -74,30 +74,30 @@ export function BlogPostDisplay({ data }: BlogPostDisplayProps) {
       {/* Article content */}
       <article className="prose prose-neutral prose-sm max-w-none">
         {/* Title */}
-        <h1 className="text-2xl font-bold text-neutral-900 mb-4 leading-tight">
+        <h1 className="text-2xl font-bold text-foreground mb-4 leading-tight">
           {content.title}
         </h1>
 
         {/* Introduction */}
-        <p className="text-neutral-700 leading-relaxed text-base mb-6">
+        <p className="text-foreground leading-relaxed text-base mb-6">
           {content.introduction}
         </p>
 
         {/* Sections */}
         {content.sections.map((section, idx) => (
           <div key={idx} className="mb-6">
-            <h2 className="text-lg font-bold text-neutral-900 mb-2">
+            <h2 className="text-lg font-bold text-foreground mb-2">
               {section.heading}
             </h2>
-            <div className="text-neutral-700 leading-relaxed whitespace-pre-wrap">
+            <div className="text-foreground leading-relaxed whitespace-pre-wrap">
               {section.body}
             </div>
           </div>
         ))}
 
         {/* Conclusion */}
-        <div className="mt-6 pt-4 border-t border-neutral-100">
-          <p className="text-neutral-700 leading-relaxed whitespace-pre-wrap">
+        <div className="mt-6 pt-4 border-t border">
+          <p className="text-foreground leading-relaxed whitespace-pre-wrap">
             {content.conclusion}
           </p>
         </div>
@@ -108,7 +108,7 @@ export function BlogPostDisplay({ data }: BlogPostDisplayProps) {
         <div className="mt-6">
           <button
             onClick={() => setShowMeta(!showMeta)}
-            className="text-xs text-neutral-400 hover:text-neutral-600 font-semibold flex items-center gap-1"
+            className="text-xs text-muted-foreground/60 hover:text-muted-foreground font-semibold flex items-center gap-1"
           >
             <svg className={`w-3 h-3 transition-transform ${showMeta ? 'rotate-90' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
@@ -116,19 +116,19 @@ export function BlogPostDisplay({ data }: BlogPostDisplayProps) {
             SEO Metadata
           </button>
           {showMeta && (
-            <div className="mt-2 p-3 bg-neutral-50 rounded-lg border border-neutral-100 space-y-2">
+            <div className="mt-2 p-3 bg-muted/50 rounded-lg border border space-y-2">
               {content.meta_description && (
                 <div>
-                  <span className="text-[10px] font-semibold text-neutral-400 uppercase">Meta Description</span>
-                  <p className="text-xs text-neutral-600">{content.meta_description}</p>
+                  <span className="text-[10px] font-semibold text-muted-foreground/60 uppercase">Meta Description</span>
+                  <p className="text-xs text-muted-foreground">{content.meta_description}</p>
                 </div>
               )}
               {content.tags?.length > 0 && (
                 <div>
-                  <span className="text-[10px] font-semibold text-neutral-400 uppercase">Tags</span>
+                  <span className="text-[10px] font-semibold text-muted-foreground/60 uppercase">Tags</span>
                   <div className="flex flex-wrap gap-1 mt-1">
                     {content.tags.map((tag, i) => (
-                      <span key={i} className="px-2 py-0.5 bg-neutral-200 text-neutral-600 rounded text-[10px] font-medium">
+                      <span key={i} className="px-2 py-0.5 bg-muted text-muted-foreground rounded text-[10px] font-medium">
                         {tag}
                       </span>
                     ))}

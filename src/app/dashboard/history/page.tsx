@@ -60,17 +60,17 @@ export default async function HistoryPage() {
     <div className="max-w-6xl mx-auto">
       {/* Header */}
       <div className="mb-8">
-        <h1 className="text-3xl font-bold text-neutral-900 mb-2">
+        <h1 className="text-3xl font-bold text-foreground mb-2">
           History
         </h1>
-        <p className="text-neutral-600">
+        <p className="text-muted-foreground">
           View all your completed content generations
         </p>
       </div>
 
       {/* Stats */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
-        <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 p-6">
+        <div className="rounded-lg border bg-card p-6">
           <div className="flex items-center gap-3">
             <div className="w-12 h-12 rounded-xl bg-primary/10 flex items-center justify-center">
               <svg className="w-6 h-6 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -78,8 +78,8 @@ export default async function HistoryPage() {
               </svg>
             </div>
             <div>
-              <p className="text-sm text-neutral-600">Total Completed</p>
-              <p className="text-2xl font-bold text-neutral-900">{completedRuns.length}</p>
+              <p className="text-sm text-muted-foreground">Total Completed</p>
+              <p className="text-2xl font-bold text-foreground">{completedRuns.length}</p>
             </div>
           </div>
         </div>
@@ -87,14 +87,14 @@ export default async function HistoryPage() {
 
       {/* Runs List */}
       {completedRuns.length === 0 ? (
-        <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 p-12 text-center">
-          <svg className="w-16 h-16 text-neutral-300 mx-auto mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+        <div className="rounded-lg border bg-card p-12 text-center">
+          <svg className="w-16 h-16 text-muted-foreground/60 mx-auto mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
           </svg>
-          <h3 className="text-xl font-semibold text-neutral-900 mb-2">
+          <h3 className="text-xl font-semibold text-foreground mb-2">
             No completed runs yet
           </h3>
-          <p className="text-neutral-600 mb-6">
+          <p className="text-muted-foreground mb-6">
             Start creating content to see your history here
           </p>
           <Link
@@ -119,17 +119,17 @@ export default async function HistoryPage() {
               <Link
                 key={run.id}
                 href={`/dashboard/history/${run.id}`}
-                className="block bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 hover:shadow-xl hover:border-primary/30 transition-all p-6 group"
+                className="block rounded-lg border bg-card hover:shadow-xl hover:border-primary/30 transition-all p-6 group"
               >
                 <div className="flex items-start justify-between gap-4">
                   <div className="flex-1 min-w-0">
                     {/* Article Title */}
-                    <h3 className="text-lg font-semibold text-neutral-900 mb-2 group-hover:text-primary transition-colors line-clamp-2">
+                    <h3 className="text-lg font-semibold text-foreground mb-2 group-hover:text-primary transition-colors line-clamp-2">
                       {article?.title || 'Untitled Article'}
                     </h3>
 
                     {/* Metadata */}
-                    <div className="flex flex-wrap items-center gap-3 text-sm text-neutral-600">
+                    <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
                       {/* Lens */}
                       <div className="flex items-center gap-1.5">
                         <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -148,7 +148,7 @@ export default async function HistoryPage() {
 
                       {/* Category */}
                       {article?.category && (
-                        <span className="px-2 py-1 bg-neutral-100 text-neutral-700 rounded-lg text-xs font-medium">
+                        <span className="px-2 py-1 bg-muted text-foreground rounded-lg text-xs font-medium">
                           {article.category}
                         </span>
                       )}
@@ -167,7 +167,7 @@ export default async function HistoryPage() {
                         Completed
                       </span>
                     </div>
-                    <span className="text-sm text-neutral-500">
+                    <span className="text-sm text-muted-foreground">
                       {new Date(run.completed_at || run.created_at).toLocaleDateString('en-US', {
                         month: 'short',
                         day: 'numeric',

@@ -143,9 +143,9 @@ export function CanvasPreview({
   }, [isDragging, scale, onUpdateLayer])
 
   return (
-    <div className="flex-1 flex items-center justify-center p-6 bg-neutral-100 rounded-xl border border-neutral-200">
+    <div className="flex-1 flex items-center justify-center p-6 bg-muted rounded-xl border border">
       <div
-        className="relative overflow-hidden rounded-lg border border-neutral-300 transition-all duration-300"
+        className="relative overflow-hidden rounded-lg border border transition-all duration-300"
         style={{
           width: scaledWidth,
           height: scaledHeight,

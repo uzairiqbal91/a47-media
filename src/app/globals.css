@@ -4,7 +4,7 @@
 
 @layer base {
   :root {
-    /* A47 Brand Colors (new) */
+    /* A47 Brand Colors */
     --a47-red: #FF3C51;
     --a47-red-hover: #E7000B;
     --a47-navy: #12122E;
@@ -12,40 +12,101 @@
     --a47-navy-dark: #0A0A1F;
     --a47-white: #F5F6FC;
     --a47-gray: #DDE0E3;
+    --a47-gray-dark: #6A7282;
+    --a47-green: #1A7F7F;
+    --a47-purple: #7B3FF2;
+    --a47-yellow: #FFD600;
 
-    /* shadcn semantic tokens (HSL values without wrapper) */
-    --background: 240 20% 97%;
-    --foreground: 240 44% 13%;
+    /* shadcn semantic tokens */
+    --background: 210 20% 98%;
+    --foreground: 0 0% 4%;
     --card: 0 0% 100%;
-    --card-foreground: 240 44% 13%;
+    --card-foreground: 0 0% 4%;
     --popover: 0 0% 100%;
-    --popover-foreground: 240 44% 13%;
-    --primary: 346 100% 62%;
+    --popover-foreground: 0 0% 4%;
+    --primary: 353 100% 62%;
     --primary-foreground: 0 0% 100%;
     --primary-dark: 346 100% 45%;
     --secondary: 240 44% 13%;
     --secondary-foreground: 0 0% 100%;
-    --muted: 220 13% 91%;
-    --muted-foreground: 220 9% 46%;
-    --accent: 220 14% 96%;
-    --accent-foreground: 240 44% 13%;
-    --destructive: 0 84% 60%;
-    --destructive-foreground: 0 0% 98%;
-    --border: 220 13% 91%;
-    --input: 220 13% 91%;
-    --ring: 346 100% 62%;
-    --radius: 0.5rem;
+    --muted: 240 6% 93%;
+    --muted-foreground: 240 5% 47%;
+    --accent: 353 100% 62%;
+    --accent-foreground: 0 0% 100%;
+    --destructive: 348 85% 46%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 0 0% 0% / 0.1;
+    --input: 0 0% 0% / 0;
+    --input-background: 240 5% 95%;
+    --switch-background: 220 6% 80%;
+    --ring: 353 100% 62%;
+    --radius: 0.625rem;
+
+    /* Chart colors */
+    --chart-1: 353 100% 62%;
+    --chart-2: 180 65% 31%;
+    --chart-3: 262 87% 60%;
+    --chart-4: 50 100% 50%;
+    --chart-5: 177 85% 33%;
 
     /* Sidebar tokens */
     --sidebar-background: 240 44% 13%;
     --sidebar-foreground: 0 0% 100%;
-    --sidebar-primary: 346 100% 62%;
+    --sidebar-primary: 353 100% 62%;
     --sidebar-accent: 240 50% 19%;
+    --sidebar-border: 240 20% 28%;
+    --sidebar-ring: 353 100% 62%;
+  }
 
+  .dark {
+    --background: 240 50% 6%;
+    --foreground: 240 20% 97%;
+    --card: 240 44% 13%;
+    --card-foreground: 240 20% 97%;
+    --popover: 240 44% 13%;
+    --popover-foreground: 240 20% 97%;
+    --primary: 353 100% 62%;
+    --primary-foreground: 240 20% 97%;
+    --secondary: 240 50% 19%;
+    --secondary-foreground: 240 20% 97%;
+    --muted: 243 21% 24%;
+    --muted-foreground: 220 13% 87%;
+    --accent: 353 100% 62%;
+    --accent-foreground: 240 20% 97%;
+    --destructive: 346 100% 45%;
+    --destructive-foreground: 240 20% 97%;
+    --border: 240 20% 28%;
+    --input: 243 21% 24%;
+    --ring: 353 100% 62%;
   }
 
   * {
     @apply border-border;
+    scrollbar-width: thin;
+    scrollbar-color: var(--a47-navy-light) transparent;
+  }
+
+  /* Webkit scrollbar */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--a47-navy-light);
+    border-radius: 9999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--a47-red);
+  }
+
+  ::-webkit-scrollbar-corner {
+    background: transparent;
   }
 
   body {
@@ -65,7 +126,7 @@
     color: hsl(var(--primary-dark));
   }
 
-  /* Custom scrollbar */
+  /* Custom scrollbar utility */
   .scrollbar-thin::-webkit-scrollbar {
     width: 6px;
     height: 6px;
@@ -76,12 +137,12 @@
   }
 
   .scrollbar-thin::-webkit-scrollbar-thumb {
-    background: #e5e7eb;
-    border-radius: 10px;
+    background: var(--a47-navy-light);
+    border-radius: 9999px;
   }
 
   .scrollbar-thin::-webkit-scrollbar-thumb:hover {
-    background: #d1d5db;
+    background: var(--a47-red);
   }
 
   /* Hide scrollbar utility */

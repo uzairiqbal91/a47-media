@@ -115,16 +115,16 @@ export function ContentWizard({
     <div>
       {/* Header */}
       <div className="mb-8">
-        <h1 className="text-3xl font-bold text-neutral-900 mb-2">
+        <h1 className="text-3xl lg:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-2">
           Create Content
         </h1>
-        <p className="text-neutral-600">
+        <p className="text-sm font-['Montserrat',sans-serif] text-muted-foreground">
           Transform news articles into your brand voice
         </p>
       </div>
 
       {/* Progress Indicator */}
-      <div className="mb-8 bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 p-6 shadow-lg shadow-black/5">
+      <div className="mb-8 rounded-lg border bg-card p-6">
         <div className="flex items-center justify-between mb-4">
           {steps.map((step, index) => (
             <div key={step.id} className="flex items-center flex-1">
@@ -138,7 +138,7 @@ export function ContentWizard({
                     ? 'bg-primary text-white scale-110 shadow-lg'
                     : index <= maxStepReached
                     ? 'bg-emerald-500 text-white hover:scale-105 cursor-pointer'
-                    : 'bg-neutral-200 text-neutral-500 cursor-not-allowed'
+                    : 'bg-muted text-muted-foreground cursor-not-allowed'
                   }
                 `}
               >
@@ -155,7 +155,7 @@ export function ContentWizard({
               {index < steps.length - 1 && (
                 <div className={`
                   flex-1 h-1 mx-2 transition-all
-                  ${index < maxStepReached ? 'bg-emerald-500' : 'bg-neutral-200'}
+                  ${index < maxStepReached ? 'bg-emerald-500' : 'bg-muted'}
                 `} />
               )}
             </div>
@@ -167,17 +167,17 @@ export function ContentWizard({
           <p className="text-sm font-semibold text-primary mb-1">
             Step {currentStepIndex + 1} of {steps.length}
           </p>
-          <h2 className="text-xl font-bold text-neutral-900 mb-1">
+          <h2 className="text-xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-1">
             {currentStep.title}
           </h2>
-          <p className="text-sm text-neutral-600">
+          <p className="text-sm text-muted-foreground">
             {currentStep.description}
           </p>
         </div>
       </div>
 
       {/* Step Content */}
-      <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 overflow-hidden">
+      <div className="rounded-lg border bg-card overflow-hidden">
         {currentStep.id === 'article' && (
           <Step1SelectArticle
             wizardData={wizardData}

@@ -5,30 +5,24 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { cn } from '@/lib/utils'
 import { A47Logo } from '@/components/brand/A47Logo'
+import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetTrigger } from '@/components/ui/sheet'
 import {
   Home,
-  PenSquare,
+  Plus,
   Library,
-  Lightbulb,
+  Eye,
   LayoutTemplate,
-  Newspaper,
-  RefreshCw,
   HelpCircle,
   Menu,
 } from 'lucide-react'
 
 const navItems = [
   { label: 'Dashboard', href: '/dashboard', icon: Home },
-  { label: 'Create', href: '/dashboard/create', icon: PenSquare },
+  { label: 'Create', href: '/dashboard/create', icon: Plus },
   { label: 'My Library', href: '/dashboard/library', icon: Library },
-  { label: 'House Lens', href: '/dashboard/lens', icon: Lightbulb },
+  { label: 'House Lens', href: '/dashboard/lens', icon: Eye },
   { label: 'Templates', href: '/dashboard/templates', icon: LayoutTemplate },
-]
-
-const secondaryNavItems = [
-  { label: 'Sources', href: '/dashboard/articles', icon: Newspaper },
-  { label: 'Automations', href: '/dashboard/automations', icon: RefreshCw },
 ]
 
 function isRouteActive(pathname: string | null, href: string): boolean {
@@ -59,127 +53,103 @@ export function DashboardNav() {
       role="navigation"
       aria-label="Main navigation"
       className={cn(
-        'flex flex-col h-full',
-        mobile ? 'p-4' : 'px-3 py-6'
+        'flex flex-col h-full w-full',
+        mobile ? '' : ''
       )}
     >
-      {/* Logo */}
-      <div className={cn('mb-8', mobile ? 'px-2' : 'px-2')}>
-        <Link href="/dashboard" className="block">
-          <A47Logo
-            variant={expanded || mobile ? 'full' : 'icon'}
-            size="md"
-            className="text-white"
-          />
-        </Link>
+      {/* Logo Header */}
+      <div className={cn(
+        'flex items-center border-b border-[#393B54] min-h-[73px]',
+        mobile ? 'px-6 py-5' : 'px-6 py-5'
+      )}>
+        {expanded || mobile ? (
+          <Link href="/dashboard" className="flex items-center gap-3">
+            <A47Logo variant="icon" className="text-[#F5F6FC] flex-shrink-0" />
+            <div className="overflow-hidden">
+              <h1 className="text-[#F5F6FC] font-['Saira_Semi_Condensed',sans-serif] text-lg font-bold leading-tight whitespace-nowrap">
+                Media Workbench
+              </h1>
+              <p className="text-[#DDE0E3] text-xs font-['Montserrat',sans-serif] whitespace-nowrap">
+                Content Studio
+              </p>
+            </div>
+          </Link>
+        ) : (
+          <Link href="/dashboard" className="flex justify-center w-full">
+            <A47Logo variant="icon" className="text-[#F5F6FC]" />
+          </Link>
+        )}
       </div>
 
       {/* Nav Items */}
-      <ul className="flex flex-col gap-1 flex-1">
+      <div className="flex-1 px-4 py-6 space-y-2">
         {navItems.map((item) => {
           const active = isRouteActive(pathname, item.href)
           const Icon = item.icon
           return (
-            <li key={item.href}>
-              <Link
-                href={item.href}
-                onClick={() => mobile && setMobileOpen(false)}
-                className={cn(
-                  'flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors',
-                  active
-                    ? 'bg-a47-red text-white shadow-lg shadow-a47-red/25'
-                    : 'text-white/70 hover:bg-white/10 hover:text-white'
-                )}
-                title={!expanded && !mobile ? item.label : undefined}
-              >
-                <Icon className="w-5 h-5 flex-shrink-0" />
-                <span
-                  className={cn(
-                    'whitespace-nowrap transition-opacity duration-200',
-                    expanded || mobile ? 'opacity-100' : 'opacity-0 w-0 overflow-hidden'
-                  )}
-                >
-                  {item.label}
-                </span>
-              </Link>
-            </li>
+            <Link
+              key={item.href}
+              href={item.href}
+              onClick={() => mobile && setMobileOpen(false)}
+              className={cn(
+                'w-full flex items-center gap-3 px-4 py-3 rounded-lg transition-all font-medium text-sm',
+                active
+                  ? 'bg-[#FF3C51] text-white shadow-lg shadow-[#FF3C51]/20'
+                  : 'text-[#DDE0E3] hover:bg-[#1C1C47] hover:text-[#F5F6FC]',
+                expanded || mobile ? 'justify-start' : 'justify-center'
+              )}
+              title={!expanded && !mobile ? item.label : undefined}
+            >
+              <Icon className="h-5 w-5 flex-shrink-0" />
+              {(expanded || mobile) && (
+                <span className="whitespace-nowrap">{item.label}</span>
+              )}
+            </Link>
           )
         })}
-
-        {/* Divider */}
-        <li className="my-2 mx-3 border-t border-white/10" />
-
-        {/* Secondary Nav */}
-        {secondaryNavItems.map((item) => {
-          const active = isRouteActive(pathname, item.href)
-          const Icon = item.icon
-          return (
-            <li key={item.href}>
-              <Link
-                href={item.href}
-                onClick={() => mobile && setMobileOpen(false)}
-                className={cn(
-                  'flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors',
-                  active
-                    ? 'bg-a47-red text-white shadow-lg shadow-a47-red/25'
-                    : 'text-white/70 hover:bg-white/10 hover:text-white'
-                )}
-                title={!expanded && !mobile ? item.label : undefined}
-              >
-                <Icon className="w-5 h-5 flex-shrink-0" />
-                <span
-                  className={cn(
-                    'whitespace-nowrap transition-opacity duration-200',
-                    expanded || mobile ? 'opacity-100' : 'opacity-0 w-0 overflow-hidden'
-                  )}
-                >
-                  {item.label}
-                </span>
-              </Link>
-            </li>
-          )
-        })}
-      </ul>
-
-      {/* Need Help Card */}
-      <div
-        className={cn(
-          'mt-auto transition-opacity duration-200',
-          expanded || mobile ? 'opacity-100' : 'opacity-0 pointer-events-none'
-        )}
-      >
-        <div className="bg-white/10 rounded-lg p-3">
-          <div className="flex items-center gap-2 mb-1">
-            <HelpCircle className="w-4 h-4 text-white/80" />
-            <span className="text-xs font-semibold text-white">Need Help?</span>
-          </div>
-          <p className="text-[11px] text-white/60 leading-tight">
-            Check our guides or contact support
-          </p>
-        </div>
       </div>
+
+      {/* Need Help Card — only when expanded */}
+      {(expanded || mobile) && (
+        <div className="px-4 py-4 border-t border-[#393B54]">
+          <div className="bg-[#1C1C47] rounded-lg p-4">
+            <p className="text-[#F5F6FC] text-sm font-semibold mb-1">
+              Need Help?
+            </p>
+            <p className="text-[#DDE0E3] text-xs mb-3">
+              Check our documentation
+            </p>
+            <Button
+              size="sm"
+              className="w-full bg-[#FF3C51] hover:bg-[#E7000B] text-white font-semibold"
+            >
+              View Docs
+            </Button>
+          </div>
+        </div>
+      )}
     </nav>
   )
 
   return (
     <>
-      {/* Desktop Sidebar — overlay pattern */}
+      {/* Desktop Sidebar — hover to expand */}
       <aside
         aria-expanded={expanded}
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}
         className={cn(
-          'hidden md:fixed md:inset-y-0 md:left-0 md:z-40 md:flex md:flex-col',
-          'bg-a47-navy transition-[width] duration-200 ease-out',
-          expanded ? 'md:w-[240px]' : 'md:w-20'
+          'hidden lg:flex fixed inset-y-0 left-0 z-40 flex-col',
+          'bg-[#12122E] border-r border-[#393B54] transition-[width] duration-300 ease-in-out',
+          expanded ? 'w-[280px]' : 'w-20'
         )}
       >
         {sidebarContent()}
       </aside>
 
       {/* Mobile Header + Sheet */}
-      <div className="md:hidden">
-        <div className="bg-a47-navy px-4 py-3 sticky top-0 z-40 flex items-center justify-between">
+      <div className="lg:hidden">
+        <div className="bg-[#12122E] px-4 py-3 sticky top-0 z-40 flex items-center justify-between">
           <Link href="/dashboard">
             <A47Logo variant="full" size="sm" className="text-white" />
           </Link>
@@ -194,7 +164,7 @@ export function DashboardNav() {
             </SheetTrigger>
             <SheetContent
               side="left"
-              className="w-[280px] bg-a47-navy border-none p-0"
+              className="w-[280px] bg-[#12122E] border-none p-0"
             >
               {sidebarContent(true)}
             </SheetContent>

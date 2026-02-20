@@ -27,7 +27,7 @@ export function LinkedInPostDisplay({ data }: LinkedInPostDisplayProps) {
   return (
     <div className="max-w-lg mx-auto">
       {/* LinkedIn-style card */}
-      <div className="bg-white rounded-xl border border-neutral-200 shadow-sm overflow-hidden">
+      <div className="bg-white rounded-xl border border shadow-sm overflow-hidden">
         {/* Author header */}
         <div className="px-4 pt-4 pb-2 flex items-center gap-3">
           <div className="w-10 h-10 rounded-full bg-gradient-to-br from-blue-500 to-blue-700 flex items-center justify-center">
@@ -36,20 +36,20 @@ export function LinkedInPostDisplay({ data }: LinkedInPostDisplayProps) {
             </svg>
           </div>
           <div>
-            <p className="font-semibold text-neutral-900 text-sm">Your Post</p>
-            <p className="text-xs text-neutral-500">LinkedIn Preview</p>
+            <p className="font-semibold text-foreground text-sm">Your Post</p>
+            <p className="text-xs text-muted-foreground">LinkedIn Preview</p>
           </div>
         </div>
 
         {/* Post content */}
         <div className="px-4 pb-3">
-          <div className="text-sm text-neutral-800 leading-relaxed whitespace-pre-wrap">
+          <div className="text-sm text-foreground leading-relaxed whitespace-pre-wrap">
             {expanded ? fullText : previewText}
           </div>
           {!expanded && fullText.length > previewText.length && (
             <button
               onClick={() => setExpanded(true)}
-              className="text-neutral-500 text-sm font-semibold hover:text-neutral-700 mt-1"
+              className="text-muted-foreground text-sm font-semibold hover:text-foreground mt-1"
             >
               ...see more
             </button>
@@ -57,10 +57,10 @@ export function LinkedInPostDisplay({ data }: LinkedInPostDisplayProps) {
         </div>
 
         {/* Fold line separator */}
-        <div className="mx-4 border-t border-neutral-100" />
+        <div className="mx-4 border-t border" />
 
         {/* Engagement bar (decorative) */}
-        <div className="px-4 py-2 flex items-center justify-between text-xs text-neutral-500">
+        <div className="px-4 py-2 flex items-center justify-between text-xs text-muted-foreground">
           <div className="flex items-center gap-4">
             <span className="flex items-center gap-1">
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -80,8 +80,8 @@ export function LinkedInPostDisplay({ data }: LinkedInPostDisplayProps) {
 
       {/* Meta bar below card */}
       <div className="mt-3 flex items-center justify-between">
-        <div className="flex items-center gap-3 text-xs text-neutral-500">
-          <span className={`font-semibold ${wordCount > 150 ? 'text-red-600' : 'text-neutral-600'}`}>
+        <div className="flex items-center gap-3 text-xs text-muted-foreground">
+          <span className={`font-semibold ${wordCount > 150 ? 'text-red-600' : 'text-muted-foreground'}`}>
             {wordCount} / 150 words
           </span>
         </div>

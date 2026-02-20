@@ -279,10 +279,10 @@ export function Step4GenerateAngles({
   return (
     <div className="p-8">
       <div className="mb-6">
-        <h3 className="text-lg font-bold text-neutral-900 mb-2">
+        <h3 className="text-lg font-bold text-foreground mb-2">
           Select Story Angle
         </h3>
-        <p className="text-neutral-600">
+        <p className="text-muted-foreground">
           Choose the perspective and narrative approach for your content
         </p>
       </div>
@@ -324,29 +324,29 @@ export function Step4GenerateAngles({
               <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 1 ? 'bg-green-500 text-white' : 'bg-primary text-white'}`}>
                 {loadingStep > 1 ? '✓' : '1'}
               </div>
-              <p className="text-sm font-medium text-neutral-800">Analyzing article & creator lens</p>
+              <p className="text-sm font-medium text-foreground">Analyzing article & creator lens</p>
             </div>
             <div className={`flex items-center gap-3 ${loadingStep >= 2 ? 'opacity-100' : 'opacity-30'}`}>
-              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 2 ? 'bg-green-500 text-white' : loadingStep === 2 ? 'bg-primary text-white' : 'bg-neutral-300 text-neutral-600'}`}>
+              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 2 ? 'bg-green-500 text-white' : loadingStep === 2 ? 'bg-primary text-white' : 'bg-muted text-muted-foreground'}`}>
                 {loadingStep > 2 ? '✓' : '2'}
               </div>
-              <p className="text-sm font-medium text-neutral-800">Generating angle options</p>
+              <p className="text-sm font-medium text-foreground">Generating angle options</p>
             </div>
             <div className={`flex items-center gap-3 ${loadingStep >= 3 ? 'opacity-100' : 'opacity-30'}`}>
-              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 3 ? 'bg-green-500 text-white' : loadingStep === 3 ? 'bg-primary text-white' : 'bg-neutral-300 text-neutral-600'}`}>
+              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 3 ? 'bg-green-500 text-white' : loadingStep === 3 ? 'bg-primary text-white' : 'bg-muted text-muted-foreground'}`}>
                 {loadingStep > 3 ? '✓' : '3'}
               </div>
-              <p className="text-sm font-medium text-neutral-800">Scoring engagement potential</p>
+              <p className="text-sm font-medium text-foreground">Scoring engagement potential</p>
             </div>
             <div className={`flex items-center gap-3 ${loadingStep >= 4 ? 'opacity-100' : 'opacity-30'}`}>
-              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep === 4 ? 'bg-primary text-white' : 'bg-neutral-300 text-neutral-600'}`}>
+              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep === 4 ? 'bg-primary text-white' : 'bg-muted text-muted-foreground'}`}>
                 4
               </div>
-              <p className="text-sm font-medium text-neutral-800">Finalizing recommendations</p>
+              <p className="text-sm font-medium text-foreground">Finalizing recommendations</p>
             </div>
           </div>
 
-          <p className="text-sm text-neutral-500 mt-4">
+          <p className="text-sm text-muted-foreground mt-4">
             This usually takes 20-40 seconds
           </p>
         </div>
@@ -367,7 +367,7 @@ export function Step4GenerateAngles({
                     w-full text-left p-6 rounded-xl border-2 transition-all
                     ${isSelected
                       ? 'border-primary bg-primary/5 shadow-lg'
-                      : 'border-neutral-200 hover:border-neutral-300 bg-white/60'
+                      : 'border hover:border-muted-foreground/30 bg-muted/50'
                     }
                   `}
                 >
@@ -381,14 +381,14 @@ export function Step4GenerateAngles({
                           </svg>
                         </div>
                       ) : (
-                        <div className="w-6 h-6 rounded-full border-2 border-neutral-300" />
+                        <div className="w-6 h-6 rounded-full border-2 border" />
                       )}
                     </div>
 
                     {/* Content */}
                     <div className="flex-1">
                       <div className="flex items-start justify-between gap-3 mb-3">
-                        <h4 className="text-lg font-bold text-neutral-900 flex-1">
+                        <h4 className="text-lg font-bold text-foreground flex-1">
                           {angle.angle_title || angle.title}
                         </h4>
                         <div className="flex items-center gap-2 flex-shrink-0">
@@ -403,7 +403,7 @@ export function Step4GenerateAngles({
                         </div>
                       </div>
 
-                      <p className="text-neutral-700 mb-3 leading-relaxed">
+                      <p className="text-foreground mb-3 leading-relaxed">
                         {angle.one_sentence_thesis || angle.description}
                       </p>
 
@@ -417,7 +417,7 @@ export function Step4GenerateAngles({
                               ? 'bg-green-50 border-green-200 text-green-900'
                               : angle.engagement_potential.level === 'medium'
                               ? 'bg-yellow-50 border-yellow-200 text-yellow-900'
-                              : 'bg-neutral-50 border-neutral-200 text-neutral-700'
+                              : 'bg-muted/50 border text-foreground'
                             }
                           `}>
                             <span className="font-bold mt-0.5">
@@ -439,7 +439,7 @@ export function Step4GenerateAngles({
                               ? 'bg-teal-50 border-teal-200 text-teal-900'
                               : angle.lens_alignment.score === 'moderate'
                               ? 'bg-blue-50 border-blue-200 text-blue-900'
-                              : 'bg-neutral-50 border-neutral-200 text-neutral-700'
+                              : 'bg-muted/50 border text-foreground'
                             }
                           `}>
                             <span className="font-bold mt-0.5">
@@ -455,13 +455,13 @@ export function Step4GenerateAngles({
                       </div>
 
                       {angle.key_focus && angle.key_focus.length > 0 && (
-                        <div className="bg-neutral-50 rounded-lg p-3 border border-neutral-200 mb-3">
-                          <p className="text-xs font-semibold text-neutral-500 mb-2">
+                        <div className="bg-muted/50 rounded-lg p-3 border mb-3">
+                          <p className="text-xs font-semibold text-muted-foreground mb-2">
                             Key Focus Areas:
                           </p>
                           <ul className="space-y-1">
                             {angle.key_focus.map((focus: string, i: number) => (
-                              <li key={i} className="text-sm text-neutral-600 flex items-start gap-2">
+                              <li key={i} className="text-sm text-muted-foreground flex items-start gap-2">
                                 <span className="text-primary mt-1">•</span>
                                 <span>{focus}</span>
                               </li>
@@ -471,11 +471,11 @@ export function Step4GenerateAngles({
                       )}
 
                       {(angle.rationale || angle.creator_voice_frame) && (
-                        <div className="bg-neutral-50 rounded-lg p-3 border border-neutral-200">
-                          <p className="text-xs font-semibold text-neutral-500 mb-1">
+                        <div className="bg-muted/50 rounded-lg p-3 border">
+                          <p className="text-xs font-semibold text-muted-foreground mb-1">
                             Why this works:
                           </p>
-                          <p className="text-sm text-neutral-600">
+                          <p className="text-sm text-muted-foreground">
                             {angle.rationale || angle.creator_voice_frame?.stance_flavor}
                           </p>
                         </div>
@@ -511,20 +511,20 @@ export function Step4GenerateAngles({
           <button
             onClick={handlePreviousVersion}
             disabled={currentVersionNumber === 1}
-            className="flex items-center gap-1 px-3 py-2 rounded-lg text-sm font-medium text-neutral-600 hover:bg-neutral-100 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+            className="flex items-center gap-1 px-3 py-2 rounded-lg text-sm font-medium text-muted-foreground hover:bg-muted disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
           >
             <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
             </svg>
             Previous
           </button>
-          <span className="text-sm font-semibold text-neutral-900">
+          <span className="text-sm font-semibold text-foreground">
             Version {currentVersionNumber} of {totalVersions}
           </span>
           <button
             onClick={handleNextVersion}
             disabled={currentVersionNumber === totalVersions}
-            className="flex items-center gap-1 px-3 py-2 rounded-lg text-sm font-medium text-neutral-600 hover:bg-neutral-100 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+            className="flex items-center gap-1 px-3 py-2 rounded-lg text-sm font-medium text-muted-foreground hover:bg-muted disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
           >
             Next
             <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -535,7 +535,7 @@ export function Step4GenerateAngles({
       )}
 
       {/* Navigation Buttons */}
-      <div className="flex items-center justify-between pt-6 border-t border-neutral-200">
+      <div className="flex items-center justify-between pt-6 border-t">
         <Button variant="ghost" size="lg" onClick={prevStep}>
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
@@ -566,14 +566,14 @@ export function Step4GenerateAngles({
                 </svg>
               </div>
               <div className="flex-1">
-                <h3 className="text-lg font-bold text-neutral-900 mb-2">
+                <h3 className="text-lg font-bold text-foreground mb-2">
                   Switch to Version {pendingVersionSwitch}?
                 </h3>
-                <p className="text-sm text-neutral-600 mb-4">
+                <p className="text-sm text-muted-foreground mb-4">
                   You have already generated styles or storyboard based on the current active version.
                   Switching versions will require you to regenerate those steps.
                 </p>
-                <p className="text-sm font-semibold text-neutral-900">
+                <p className="text-sm font-semibold text-foreground">
                   Are you sure you want to continue?
                 </p>
               </div>

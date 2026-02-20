@@ -226,17 +226,17 @@ export function LensQAWizard() {
         return (
           <div className="space-y-4">
             <div>
-              <label className="block text-sm font-semibold text-neutral-900 mb-2">
+              <label className="block text-sm font-semibold text-foreground mb-2">
                 What would you like to name this lens?
               </label>
               <input
                 type="text"
                 value={formData.lensName}
                 onChange={(e) => updateFormData('lensName', e.target.value)}
-                className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-primary focus:outline-none transition-colors"
+                className="w-full px-4 py-3 bg-background border-2 border rounded-xl focus:border-primary focus:outline-none transition-colors"
                 placeholder="e.g., Tech Trends Lens, Climate Action Voice, etc."
               />
-              <p className="mt-2 text-xs text-neutral-500">
+              <p className="mt-2 text-xs text-muted-foreground">
                 Choose a descriptive name that reflects this lens's purpose
               </p>
             </div>
@@ -247,17 +247,17 @@ export function LensQAWizard() {
         return (
           <div className="space-y-4">
             <div>
-              <label className="block text-sm font-semibold text-neutral-900 mb-2">
+              <label className="block text-sm font-semibold text-foreground mb-2">
                 How would you describe your brand voice and personality?
               </label>
               <textarea
                 value={formData.brandVoice}
                 onChange={(e) => updateFormData('brandVoice', e.target.value)}
                 rows={6}
-                className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-primary focus:outline-none transition-colors resize-none"
+                className="w-full px-4 py-3 bg-background border-2 border rounded-xl focus:border-primary focus:outline-none transition-colors resize-none"
                 placeholder="Describe your brand's personality, values, and how you want to sound. Are you authoritative, playful, analytical, empathetic? What makes your voice unique?"
               />
-              <p className="mt-2 text-xs text-neutral-500">
+              <p className="mt-2 text-xs text-muted-foreground">
                 Be specific about tone, personality traits, and core values (min. 20 characters)
               </p>
             </div>
@@ -268,17 +268,17 @@ export function LensQAWizard() {
         return (
           <div className="space-y-4">
             <div>
-              <label className="block text-sm font-semibold text-neutral-900 mb-2">
+              <label className="block text-sm font-semibold text-foreground mb-2">
                 Who is your target audience?
               </label>
               <textarea
                 value={formData.audience}
                 onChange={(e) => updateFormData('audience', e.target.value)}
                 rows={6}
-                className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-primary focus:outline-none transition-colors resize-none"
+                className="w-full px-4 py-3 bg-background border-2 border rounded-xl focus:border-primary focus:outline-none transition-colors resize-none"
                 placeholder="Describe your ideal readers. What are their interests, demographics, knowledge level, and pain points? What do they care about?"
               />
-              <p className="mt-2 text-xs text-neutral-500">
+              <p className="mt-2 text-xs text-muted-foreground">
                 Help us understand who you're writing for (min. 20 characters)
               </p>
             </div>
@@ -289,25 +289,25 @@ export function LensQAWizard() {
         return (
           <div className="space-y-4">
             <div>
-              <label className="block text-sm font-semibold text-neutral-900 mb-2">
+              <label className="block text-sm font-semibold text-foreground mb-2">
                 What topics do you typically cover?
               </label>
               <textarea
                 value={formData.topics}
                 onChange={(e) => updateFormData('topics', e.target.value)}
                 rows={4}
-                className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-primary focus:outline-none transition-colors resize-none"
+                className="w-full px-4 py-3 bg-background border-2 border rounded-xl focus:border-primary focus:outline-none transition-colors resize-none"
                 placeholder="e.g., Technology trends, startup ecosystems, AI developments, sustainable tech..."
               />
             </div>
             <div>
-              <label className="block text-sm font-semibold text-neutral-900 mb-2">
+              <label className="block text-sm font-semibold text-foreground mb-2">
                 What's your preferred tone?
               </label>
               <select
                 value={formData.tone}
                 onChange={(e) => updateFormData('tone', e.target.value)}
-                className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-primary focus:outline-none transition-colors"
+                className="w-full px-4 py-3 bg-background border-2 border rounded-xl focus:border-primary focus:outline-none transition-colors"
               >
                 <option value="">Select a tone...</option>
                 <option value="professional">Professional & Authoritative</option>
@@ -325,17 +325,17 @@ export function LensQAWizard() {
         return (
           <div className="space-y-4">
             <div>
-              <label className="block text-sm font-semibold text-neutral-900 mb-2">
+              <label className="block text-sm font-semibold text-foreground mb-2">
                 What's your editorial perspective or angle?
               </label>
               <textarea
                 value={formData.perspective}
                 onChange={(e) => updateFormData('perspective', e.target.value)}
                 rows={6}
-                className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-primary focus:outline-none transition-colors resize-none"
+                className="w-full px-4 py-3 bg-background border-2 border rounded-xl focus:border-primary focus:outline-none transition-colors resize-none"
                 placeholder="How do you approach stories? Do you focus on human impact, business implications, technical deep-dives, future trends? What unique angle do you bring?"
               />
-              <p className="mt-2 text-xs text-neutral-500">
+              <p className="mt-2 text-xs text-muted-foreground">
                 Explain your unique take on news and stories (min. 20 characters)
               </p>
             </div>
@@ -346,17 +346,17 @@ export function LensQAWizard() {
         return (
           <div className="space-y-4">
             <div>
-              <label className="block text-sm font-semibold text-neutral-900 mb-2">
+              <label className="block text-sm font-semibold text-foreground mb-2">
                 What are your content goals?
               </label>
               <textarea
                 value={formData.contentGoals}
                 onChange={(e) => updateFormData('contentGoals', e.target.value)}
                 rows={6}
-                className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-primary focus:outline-none transition-colors resize-none"
+                className="w-full px-4 py-3 bg-background border-2 border rounded-xl focus:border-primary focus:outline-none transition-colors resize-none"
                 placeholder="What do you want your content to achieve? Educate, inspire action, drive decisions, build community? How do you measure success?"
               />
-              <p className="mt-2 text-xs text-neutral-500">
+              <p className="mt-2 text-xs text-muted-foreground">
                 Define what you want readers to think, feel, or do (min. 20 characters)
               </p>
             </div>
@@ -373,10 +373,10 @@ export function LensQAWizard() {
     return (
       <div className="max-w-5xl mx-auto">
         <div className="mb-8">
-          <h1 className="text-3xl font-bold text-neutral-900 mb-2">
+          <h1 className="text-3xl font-bold text-foreground mb-2">
             {formData.lensName}
           </h1>
-          <p className="text-neutral-600">
+          <p className="text-muted-foreground">
             Review and refine your lens, then test it with sample articles below
           </p>
         </div>
@@ -389,7 +389,7 @@ export function LensQAWizard() {
 
         {/* Lens Editor */}
         <div className="mb-8">
-          <h2 className="text-xl font-bold text-neutral-900 mb-4">Your Lens</h2>
+          <h2 className="text-xl font-bold text-foreground mb-4">Your Lens</h2>
           <StructuredLensEditor
             lensData={lensData}
             onChange={handleLensDataChange}
@@ -418,8 +418,8 @@ export function LensQAWizard() {
         </div>
 
         {/* Test Section */}
-        <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 p-8">
-          <h2 className="text-xl font-bold text-neutral-900 mb-4">Test Your Lens</h2>
+        <div className="rounded-lg border bg-card p-8">
+          <h2 className="text-xl font-bold text-foreground mb-4">Test Your Lens</h2>
           <LensTestFlow
             lensData={lensData}
             showActions={false}
@@ -433,10 +433,10 @@ export function LensQAWizard() {
   return (
     <div className="max-w-3xl mx-auto">
       <div className="mb-8">
-        <h1 className="text-3xl font-bold text-neutral-900 mb-2">
+        <h1 className="text-3xl font-bold text-foreground mb-2">
           Create Lens via Q&A
         </h1>
-        <p className="text-neutral-600">
+        <p className="text-muted-foreground">
           Answer a few questions to help us understand your unique voice and perspective
         </p>
       </div>
@@ -450,14 +450,14 @@ export function LensQAWizard() {
       {/* Progress Bar */}
       <div className="mb-8">
         <div className="flex items-center justify-between mb-2">
-          <span className="text-sm font-semibold text-neutral-700">
+          <span className="text-sm font-semibold text-foreground">
             Step {step} of 6
           </span>
-          <span className="text-sm text-neutral-500">
+          <span className="text-sm text-muted-foreground">
             {Math.round((step / 6) * 100)}% Complete
           </span>
         </div>
-        <div className="h-2 bg-neutral-200 rounded-full overflow-hidden">
+        <div className="h-2 bg-muted rounded-full overflow-hidden">
           <div
             className="h-full bg-primary transition-all duration-300"
             style={{ width: `${(step / 6) * 100}%` }}
@@ -466,7 +466,7 @@ export function LensQAWizard() {
       </div>
 
       {/* Form */}
-      <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 p-8 mb-6">
+      <div className="rounded-lg border bg-card p-8 mb-6">
         {renderStep()}
       </div>
 

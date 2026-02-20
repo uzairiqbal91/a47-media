@@ -49,10 +49,10 @@ export function Step1SelectArticle({
   return (
     <div className="p-8">
       <div className="mb-6">
-        <h3 className="text-lg font-bold text-neutral-900 mb-2">
+        <h3 className="text-lg font-bold text-foreground mb-2">
           Select a News Article
         </h3>
-        <p className="text-neutral-600">
+        <p className="text-muted-foreground">
           Choose the article you want to transform into your brand voice
         </p>
       </div>
@@ -61,7 +61,7 @@ export function Step1SelectArticle({
       {article ? (
         /* Pre-selected Article Card */
         <div className="mb-8">
-          <div className="bg-white/60 backdrop-blur-sm rounded-xl border-2 border-primary p-6 shadow-lg">
+          <div className="bg-muted/50 rounded-xl border-2 border-primary p-6">
             {/* Meta Info */}
             <div className="flex items-center gap-3 mb-4 flex-wrap">
               <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-primary/10 text-primary">
@@ -69,7 +69,7 @@ export function Step1SelectArticle({
               </span>
 
               {article['Geo region'] && (
-                <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-semibold bg-neutral-100 text-neutral-700">
+                <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-semibold bg-muted text-foreground">
                   <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3.055 11H5a2 2 0 012 2v1a2 2 0 002 2 2 2 0 012 2v2.945M8 3.935V5.5A2.5 2.5 0 0010.5 8h.5a2 2 0 012 2 2 2 0 104 0 2 2 0 012-2h1.064M15 20.488V18a2 2 0 012-2h3.064M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                   </svg>
@@ -83,7 +83,7 @@ export function Step1SelectArticle({
                     ? 'bg-rose-50 text-rose-600'
                     : getViralityLevel(article.trending_velocity) === 'medium'
                     ? 'bg-amber-50 text-amber-600'
-                    : 'bg-neutral-50 text-neutral-600'
+                    : 'bg-muted/50 text-muted-foreground'
                 }`}>
                   <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 20 20">
                     <path d="M2 10.5a1.5 1.5 0 113 0v6a1.5 1.5 0 01-3 0v-6zM6 10.333v5.43a2 2 0 001.106 1.79l.05.025A4 4 0 008.943 18h5.416a2 2 0 001.962-1.608l1.2-6A2 2 0 0015.56 8H12V4a2 2 0 00-2-2 1 1 0 00-1 1v.667a4 4 0 01-.8 2.4L6.8 7.933a4 4 0 00-.8 2.4z" />
@@ -92,7 +92,7 @@ export function Step1SelectArticle({
                 </span>
               )}
 
-              <span className="text-xs text-neutral-500 ml-auto">
+              <span className="text-xs text-muted-foreground ml-auto">
                 {new Date(article.date || article.created_at).toLocaleDateString('en-US', {
                   year: 'numeric',
                   month: 'long',
@@ -102,7 +102,7 @@ export function Step1SelectArticle({
             </div>
 
             {/* Title */}
-            <h4 className="text-xl font-bold text-neutral-900 mb-4">
+            <h4 className="text-xl font-bold text-foreground mb-4">
               {article.title}
             </h4>
 
@@ -116,7 +116,7 @@ export function Step1SelectArticle({
             )}
 
             {/* Summary */}
-            <p className="text-neutral-700 leading-relaxed mb-4">
+            <p className="text-foreground leading-relaxed mb-4">
               {article.summary || article.blurb}
             </p>
 
@@ -143,17 +143,17 @@ export function Step1SelectArticle({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {/* Tile 1: Browse A47 Articles */}
               <Link href="/dashboard/articles">
-                <div className="bg-white/60 backdrop-blur-sm rounded-xl border-2 border-dashed border-neutral-300 p-8 shadow-sm hover:border-primary hover:bg-primary/5 transition-all cursor-pointer group h-full">
+                <div className="bg-muted/50 rounded-xl border-2 border-dashed border p-8 hover:border-primary hover:bg-primary/5 transition-all cursor-pointer group h-full">
                   <div className="text-center">
                     <div className="w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-4 group-hover:bg-primary/20 transition-colors">
                       <svg className="w-8 h-8 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z" />
                       </svg>
                     </div>
-                    <h4 className="text-lg font-bold text-neutral-900 mb-2 group-hover:text-primary transition-colors">
+                    <h4 className="text-lg font-bold text-foreground mb-2 group-hover:text-primary transition-colors">
                       Browse A47 Articles
                     </h4>
-                    <p className="text-sm text-neutral-600 mb-4">
+                    <p className="text-sm text-muted-foreground mb-4">
                       Choose from A47&apos;s curated news feed
                     </p>
                     <div className="inline-flex items-center gap-2 text-primary font-semibold text-sm group-hover:gap-3 transition-all">
@@ -169,7 +169,7 @@ export function Step1SelectArticle({
               {/* Tile 2: Search the Web */}
               <button
                 onClick={() => setShowSearchPanel(true)}
-                className="bg-white/60 backdrop-blur-sm rounded-xl border-2 border-dashed border-neutral-300 p-8 shadow-sm hover:border-primary hover:bg-primary/5 transition-all cursor-pointer group h-full text-left"
+                className="bg-muted/50 rounded-xl border-2 border-dashed border p-8 hover:border-primary hover:bg-primary/5 transition-all cursor-pointer group h-full text-left"
               >
                 <div className="text-center">
                   <div className="w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-4 group-hover:bg-primary/20 transition-colors">
@@ -177,10 +177,10 @@ export function Step1SelectArticle({
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                     </svg>
                   </div>
-                  <h4 className="text-lg font-bold text-neutral-900 mb-2 group-hover:text-primary transition-colors">
+                  <h4 className="text-lg font-bold text-foreground mb-2 group-hover:text-primary transition-colors">
                     Search the Web
                   </h4>
-                  <p className="text-sm text-neutral-600 mb-4">
+                  <p className="text-sm text-muted-foreground mb-4">
                     Find trending articles on any topic
                   </p>
                   <div className="inline-flex items-center gap-2 text-primary font-semibold text-sm group-hover:gap-3 transition-all mx-auto">
@@ -206,7 +206,7 @@ export function Step1SelectArticle({
       )}
 
       {/* Navigation Buttons */}
-      <div className="flex items-center justify-between pt-6 border-t border-neutral-200">
+      <div className="flex items-center justify-between pt-6 border-t">
         <Button variant="ghost" size="lg" onClick={onCancel}>
           Cancel
         </Button>

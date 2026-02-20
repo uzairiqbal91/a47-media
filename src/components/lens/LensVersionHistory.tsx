@@ -23,9 +23,9 @@ export function LensVersionHistory({ versions, lensId }: LensVersionHistoryProps
   const selectedVersion = versions.find(v => v.id === selectedVersionId)
 
   return (
-    <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 overflow-hidden">
-      <div className="bg-white/60 border-b border-neutral-200 px-6 py-4">
-        <h2 className="text-lg font-bold text-neutral-900">Version History</h2>
+    <div className="rounded-lg border bg-card overflow-hidden">
+      <div className="bg-muted/50 border-b px-6 py-4">
+        <h2 className="text-lg font-bold text-foreground">Version History</h2>
       </div>
 
       <div className="p-6">
@@ -41,7 +41,7 @@ export function LensVersionHistory({ versions, lensId }: LensVersionHistoryProps
                 'w-full text-left p-4 rounded-xl border-2 transition-all',
                 selectedVersionId === version.id
                   ? 'border-primary bg-primary/5'
-                  : 'border-neutral-200 hover:border-neutral-300 bg-white/60'
+                  : 'border hover:border-foreground/20 bg-muted/50'
               )}
             >
               <div className="flex items-center justify-between">
@@ -51,14 +51,14 @@ export function LensVersionHistory({ versions, lensId }: LensVersionHistoryProps
                     'w-10 h-10 rounded-full flex items-center justify-center font-bold',
                     version.is_current
                       ? 'bg-primary text-white'
-                      : 'bg-neutral-100 text-neutral-600'
+                      : 'bg-muted text-muted-foreground'
                   )}>
                     {version.version_number}
                   </div>
 
                   <div>
                     <div className="flex items-center gap-2">
-                      <span className="font-semibold text-neutral-900">
+                      <span className="font-semibold text-foreground">
                         Version {version.version_number}
                       </span>
                       {version.is_current && (
@@ -72,7 +72,7 @@ export function LensVersionHistory({ versions, lensId }: LensVersionHistoryProps
                         </span>
                       )}
                     </div>
-                    <p className="text-sm text-neutral-500 mt-1">
+                    <p className="text-sm text-muted-foreground mt-1">
                       {new Date(version.created_at).toLocaleString('en-US', {
                         month: 'short',
                         day: 'numeric',
@@ -87,7 +87,7 @@ export function LensVersionHistory({ versions, lensId }: LensVersionHistoryProps
                 {/* Expand Icon */}
                 <svg
                   className={cn(
-                    'w-5 h-5 text-neutral-400 transition-transform',
+                    'w-5 h-5 text-muted-foreground/60 transition-transform',
                     selectedVersionId === version.id && 'rotate-180'
                   )}
                   fill="none"
@@ -100,14 +100,14 @@ export function LensVersionHistory({ versions, lensId }: LensVersionHistoryProps
 
               {/* Expanded Content */}
               {selectedVersionId === version.id && (
-                <div className="mt-4 pt-4 border-t border-neutral-200">
+                <div className="mt-4 pt-4 border-t">
                   <div className="prose prose-sm prose-neutral max-w-none">
                     {version.json_payload ? (
-                      <div className="whitespace-pre-wrap font-mono text-xs bg-neutral-50 rounded-lg p-4 border border-neutral-200 max-h-96 overflow-y-auto">
+                      <div className="whitespace-pre-wrap font-mono text-xs bg-muted/50 rounded-lg p-4 border max-h-96 overflow-y-auto">
                         {JSON.stringify(version.json_payload, null, 2)}
                       </div>
                     ) : (
-                      <p className="text-neutral-500 text-sm italic">No content available</p>
+                      <p className="text-muted-foreground text-sm italic">No content available</p>
                     )}
                   </div>
                 </div>
@@ -119,12 +119,12 @@ export function LensVersionHistory({ versions, lensId }: LensVersionHistoryProps
         {/* Empty State */}
         {versions.length === 0 && (
           <div className="text-center py-12">
-            <div className="w-16 h-16 bg-neutral-100 rounded-full flex items-center justify-center mx-auto mb-4">
-              <svg className="w-8 h-8 text-neutral-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <div className="w-16 h-16 bg-muted rounded-full flex items-center justify-center mx-auto mb-4">
+              <svg className="w-8 h-8 text-muted-foreground/60" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
               </svg>
             </div>
-            <p className="text-neutral-600">No version history available</p>
+            <p className="text-muted-foreground">No version history available</p>
           </div>
         )}
       </div>

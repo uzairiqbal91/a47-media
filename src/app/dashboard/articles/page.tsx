@@ -10,7 +10,7 @@ import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import {
   Search,
-  SlidersHorizontal,
+  Filter,
   ChevronDown,
   Loader2,
   Calendar,
@@ -103,7 +103,7 @@ export default function ArticlesPage() {
     <div className="max-w-7xl mx-auto space-y-6">
       {/* Header */}
       <div>
-        <h1 className="text-2xl font-display font-bold text-foreground mb-1">
+        <h1 className="text-3xl lg:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-1">
           Browse Sources
         </h1>
         <p className="text-sm text-muted-foreground">
@@ -119,7 +119,7 @@ export default function ArticlesPage() {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search by title or summary..."
-            className="pl-9"
+            className="pl-9 bg-card"
           />
         </div>
         <Button
@@ -127,7 +127,7 @@ export default function ArticlesPage() {
           onClick={() => setShowFilters(!showFilters)}
           className="gap-2"
         >
-          <SlidersHorizontal className="w-4 h-4" />
+          <Filter className="w-4 h-4" />
           Filters
         </Button>
       </div>
@@ -193,7 +193,7 @@ export default function ArticlesPage() {
                 <Link
                   key={article.news_id}
                   href={`/dashboard/articles/${article.news_id}`}
-                  className="group flex flex-col rounded-lg border bg-card overflow-hidden hover:shadow-md transition-shadow"
+                  className="group flex flex-col rounded-[4px] border bg-card overflow-hidden hover:shadow-xl transition-all duration-300"
                 >
                   {/* Image */}
                   <div className="relative aspect-[16/9] bg-muted overflow-hidden">
@@ -202,7 +202,7 @@ export default function ArticlesPage() {
                         src={article.image_scrape_url}
                         alt=""
                         fill
-                        className="object-cover group-hover:scale-105 transition-transform duration-300"
+                        className="object-cover group-hover:scale-105 transition-transform duration-700"
                         sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
                         unoptimized
                       />
@@ -213,7 +213,7 @@ export default function ArticlesPage() {
                     )}
                     {article.category && (
                       <div className="absolute top-2 left-2">
-                        <Badge variant="secondary" className="bg-white/90 backdrop-blur-sm text-foreground text-[10px] font-semibold">
+                        <Badge variant="secondary" className="bg-card/90 backdrop-blur-sm rounded-[16px] text-foreground text-[10px] font-semibold">
                           {article.category}
                         </Badge>
                       </div>
@@ -222,7 +222,7 @@ export default function ArticlesPage() {
 
                   {/* Content */}
                   <div className="flex-1 p-4 flex flex-col gap-2">
-                    <h3 className="font-display font-semibold text-foreground text-sm leading-tight line-clamp-2 group-hover:text-primary transition-colors">
+                    <h3 className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground text-lg leading-tight line-clamp-2 group-hover:text-primary transition-colors">
                       {article.title}
                     </h3>
                     {(article.blurb || article.summary) && (
@@ -230,18 +230,18 @@ export default function ArticlesPage() {
                         {article.blurb || article.summary}
                       </p>
                     )}
-                    <div className="flex items-center gap-2 mt-auto pt-2">
+                    <div className="flex items-center gap-2 mt-auto pt-2 border-t border-border">
                       <Badge variant={viralityVariant} className="text-[10px]">
                         {viralityLevel}
                       </Badge>
-                      <span className="text-xs text-muted-foreground">
+                      <span className="text-[10px] text-muted-foreground">
                         {new Date(article.date || article.created_at).toLocaleDateString('en-US', {
                           month: 'short',
                           day: 'numeric',
                         })}
                       </span>
                       {article['Geo region'] && (
-                        <span className="text-xs text-muted-foreground ml-auto flex items-center gap-1">
+                        <span className="text-[10px] text-muted-foreground ml-auto flex items-center gap-1">
                           <Globe className="w-3 h-3" />
                           {article['Geo region']}
                         </span>
