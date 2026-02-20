@@ -18,6 +18,15 @@ interface ArticleDetailClientProps {
   cachedData: ArticleDetailJson | null
 }
 
+function isValidUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url)
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:'
+  } catch {
+    return false
+  }
+}
+
 function SectionHeading({ title }: { title: string }) {
   return (
     <div className="flex items-center gap-2.5 mb-4">
@@ -201,7 +210,7 @@ export function ArticleDetailClient({ articleId, cachedData }: ArticleDetailClie
               </h3>
             </div>
             <div className="flex flex-wrap gap-3">
-              {data.verified_sources.map((source, i) => (
+              {data.verified_sources.filter(source => isValidUrl(source.url)).map((source, i) => (
                 <a
                   key={i}
                   href={source.url}

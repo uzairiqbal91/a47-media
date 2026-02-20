@@ -65,7 +65,7 @@ export default function DashboardPage() {
           .eq('publisher_id', currentUser.id),
         supabase
           .from('news')
-          .select('*')
+          .select('news_id, title, summary, category, date, created_at, trending_velocity, image_scrape_url, "Geo region", sonar_vs_grok')
           .eq('source_type', 'editorial')
           .order('date', { ascending: false })
           .limit(50),

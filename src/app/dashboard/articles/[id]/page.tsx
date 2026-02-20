@@ -58,11 +58,22 @@ function getReadingTime(text: string | null): number {
 export default async function ArticlePage({ params, searchParams }: ArticlePageProps) {
   const supabase = await createClient()
 
-  const { data: article, error } = await supabase
+  // Auth check for privacy filter
+  const { data: { user } } = await supabase.auth.getUser()
+
+  let query = supabase
     .from('news')
-    .select('*')
+    .select('news_id, title, summary, category, date, created_at, trending_velocity, image_scrape_url, "Geo region", news_origin, original_url, deep_research_article, article_detail_json, source_type, publisher_id')
     .eq('news_id', params.id)
-    .single()
+
+  // Privacy filter: only show editorial articles or user's own articles
+  if (user) {
+    query = query.or(`source_type.eq.editorial,publisher_id.eq.${user.id}`)
+  } else {
+    query = query.eq('source_type', 'editorial')
+  }
+
+  const { data: article, error } = await query.single()
 
   if (error || !article) {
     notFound()

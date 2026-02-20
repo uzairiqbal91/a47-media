@@ -50,9 +50,10 @@ export default function ArticlesPage() {
 
     const { data: articles, error } = await supabase
       .from('news')
-      .select('*')
+      .select('news_id, title, summary, blurb, category, date, created_at, trending_velocity, image_scrape_url, "Geo region", sonar_vs_grok')
       .or(`source_type.eq.editorial,publisher_id.eq.${user?.id}`)
       .order('date', { ascending: false })
+      .limit(200)
 
     if (!error && articles) {
       setAllArticles(articles)

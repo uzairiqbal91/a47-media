@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
-import { createServiceClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse, ARTICLE_EXTRACTION_PROMPT } from '@/lib/ai'
 
 export async function GET(
@@ -18,11 +17,12 @@ export async function GET(
 
     const articleId = params.id
 
-    // Fetch article
+    // Fetch article with privacy filter
     const { data: article, error: fetchError } = await supabase
       .from('news')
       .select('news_id, title, summary, context, explainer, signal, deep_research_article, article_detail_json')
       .eq('news_id', articleId)
+      .or(`source_type.eq.editorial,publisher_id.eq.${user.id}`)
       .single()
 
     if (fetchError || !article) {
@@ -76,7 +76,7 @@ export async function GET(
   } catch (error) {
     console.error('Article extraction error:', error)
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Extraction failed' },
+      { error: 'Extraction failed' },
       { status: 500 }
     )
   }
