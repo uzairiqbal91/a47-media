@@ -22,6 +22,10 @@ export async function GET() {
           id,
           format,
           spec_name
+        ),
+        lenses (
+          id,
+          name
         )
       `)
       .eq('publisher_id', user.id)
@@ -83,6 +87,10 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Format specification is required' }, { status: 400 })
     }
 
+    if (!body.lens_id) {
+      return NextResponse.json({ error: 'House Lens is required' }, { status: 400 })
+    }
+
     // Validate format_spec exists
     const { data: formatSpec } = await supabase
       .from('format_specs')
@@ -92,6 +100,18 @@ export async function POST(request: NextRequest) {
 
     if (!formatSpec) {
       return NextResponse.json({ error: 'Invalid format specification' }, { status: 400 })
+    }
+
+    // Validate lens exists and belongs to user
+    const { data: lens } = await supabase
+      .from('lenses')
+      .select('id')
+      .eq('id', body.lens_id)
+      .eq('publisher_id', user.id)
+      .single()
+
+    if (!lens) {
+      return NextResponse.json({ error: 'Invalid House Lens' }, { status: 400 })
     }
 
     // Create automation
@@ -106,6 +126,7 @@ export async function POST(request: NextRequest) {
         timezone: body.timezone || 'UTC',
         selection_criteria: body.selection_criteria || {},
         format_spec_id: body.format_spec_id,
+        lens_id: body.lens_id,
       })
       .select(`
         *,
@@ -113,6 +134,10 @@ export async function POST(request: NextRequest) {
           id,
           format,
           spec_name
+        ),
+        lenses (
+          id,
+          name
         )
       `)
       .single()

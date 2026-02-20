@@ -18,6 +18,20 @@ import {
 } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { getTemplatesForCarousel, formatTemplatesForPrompt } from '@/lib/templates'
+import {
+  synthesizeSpeech,
+  chunkTextForTTS,
+  stripPacingCues,
+  concatenateWavBuffers,
+  interleaveWithSilence,
+} from '@/lib/ai/dashscope-tts'
+import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
+import {
+  isAudioScriptOutput,
+  isPodcastScriptOutput,
+} from '@/types/audio-content'
+import type { AudioFileMetadata } from '@/types/database'
+import type { AudioScriptOutput, PodcastScriptOutput, PodcastSegment } from '@/types/audio-content'
 
 // Carousel format spec names that trigger two-step generation
 const CAROUSEL_FORMATS = ['Carousel 5', 'Carousel 7', 'Carousel 10', 'Quote Card', 'Single-page carousel']
@@ -277,6 +291,7 @@ export interface ContentResult {
   version: number
   format: string
   isCarousel: boolean
+  isAudio: boolean
 }
 
 /**
@@ -336,6 +351,7 @@ export async function generateContentForRun(
 
   const isInfographicFormat = format.spec_name === 'Infographic'
   const isCarouselFormat = CAROUSEL_FORMATS.includes(format.spec_name)
+  const isAudioFormat = format.format === 'audio'
 
   let contentData: any
   let insertPayload: Record<string, any>
@@ -582,7 +598,160 @@ Transform this storyboard into publish-ready content that matches the creator's 
     version: 1,
     format: format.spec_name,
     isCarousel: isCarouselFormat,
+    isAudio: isAudioFormat,
   }
+}
+
+// ============================================
+// AUDIO TTS SYNTHESIS
+// ============================================
+
+/** Default voices for automated TTS when no user is present to choose */
+const DEFAULT_VOICE: QwenTTSVoice = 'Cherry'
+const DEFAULT_GUEST_VOICE: QwenTTSVoice = 'Neil'
+
+/**
+ * Synthesize audio (TTS) for a completed audio run.
+ * Mirrors the logic in /api/runs/[id]/audio/route.ts but runs server-side
+ * with service client (no cookie auth needed).
+ */
+export async function synthesizeAudioForRun(
+  runId: string,
+  publisherId: string,
+  client: SupabaseClient
+): Promise<AudioFileMetadata> {
+  // Fetch current content output
+  const { data: contentOutput, error: contentError } = await client
+    .from('content_outputs')
+    .select('*')
+    .eq('run_id', runId)
+    .eq('is_current', true)
+    .single()
+
+  if (contentError || !contentOutput) {
+    throw new Error('Content output not found for audio synthesis')
+  }
+
+  const isPodcast = isPodcastScriptOutput(contentOutput.content)
+  const isAudio = isAudioScriptOutput(contentOutput.content)
+
+  if (!isPodcast && !isAudio) {
+    throw new Error('Content is not an audio script format — cannot synthesize')
+  }
+
+  // Fetch run to get news_id
+  const { data: run } = await client
+    .from('runs')
+    .select('news_id')
+    .eq('id', runId)
+    .single()
+
+  // Synthesize all segments
+  const allSegmentBuffers: ArrayBuffer[] = []
+
+  if (isPodcast) {
+    const podcastScript = contentOutput.content as PodcastScriptOutput
+    for (const segment of podcastScript.script.segments) {
+      for (const turn of segment.dialogue) {
+        const turnVoice = turn.speaker === 'HOST' ? DEFAULT_VOICE : DEFAULT_GUEST_VOICE
+        const cleanText = stripPacingCues(turn.text)
+        const textChunks = chunkTextForTTS(cleanText)
+
+        const chunkBuffers: ArrayBuffer[] = []
+        for (const chunk of textChunks) {
+          const result = await synthesizeSpeech({ text: chunk, voice: turnVoice })
+          chunkBuffers.push(result.audioBuffer)
+        }
+
+        const turnBuffer = chunkBuffers.length === 1
+          ? chunkBuffers[0]
+          : concatenateWavBuffers(chunkBuffers)
+
+        allSegmentBuffers.push(turnBuffer)
+      }
+    }
+  } else {
+    const audioScript = contentOutput.content as AudioScriptOutput
+    for (const segment of audioScript.script.segments) {
+      const cleanText = stripPacingCues(segment.script)
+      const textChunks = chunkTextForTTS(cleanText)
+
+      const chunkBuffers: ArrayBuffer[] = []
+      for (const chunk of textChunks) {
+        const result = await synthesizeSpeech({ text: chunk, voice: DEFAULT_VOICE })
+        chunkBuffers.push(result.audioBuffer)
+      }
+
+      const segmentBuffer = chunkBuffers.length === 1
+        ? chunkBuffers[0]
+        : concatenateWavBuffers(chunkBuffers)
+
+      allSegmentBuffers.push(segmentBuffer)
+    }
+  }
+
+  // Interleave silence between segments
+  const contentMeta = (contentOutput.content as Record<string, unknown>)?.generation_meta as Record<string, unknown> | undefined
+  const isLongAudio = contentMeta?.format === 'Audio Essay'
+  const silenceDuration = isPodcast ? 0.5 : isLongAudio ? 1.0 : 0.75
+  const withSilence = interleaveWithSilence(allSegmentBuffers, silenceDuration)
+  const finalBuffer = withSilence.length === 1
+    ? withSilence[0]
+    : concatenateWavBuffers(withSilence)
+
+  // Upload WAV to Supabase storage
+  const storagePath = `${publisherId}/${runId}/v${contentOutput.version_number}/audio.wav`
+
+  const { error: uploadError } = await client.storage
+    .from('audio-files')
+    .upload(storagePath, new Uint8Array(finalBuffer), {
+      contentType: 'audio/wav',
+      upsert: true,
+    })
+
+  if (uploadError) {
+    throw new Error(`Failed to upload audio: ${uploadError.message}`)
+  }
+
+  // Create signed URL for playback (1 hour)
+  const { data: signedUrlData, error: signedUrlError } = await client.storage
+    .from('audio-files')
+    .createSignedUrl(storagePath, 3600)
+
+  if (signedUrlError || !signedUrlData?.signedUrl) {
+    throw new Error('Failed to create audio playback URL')
+  }
+
+  // Build metadata
+  const totalSegments = isPodcast
+    ? (contentOutput.content as PodcastScriptOutput).script.segments.reduce(
+        (acc: number, seg: PodcastSegment) => acc + seg.dialogue.length, 0
+      )
+    : (contentOutput.content as AudioScriptOutput).script.segments.length
+
+  const audioFileMetadata: AudioFileMetadata = {
+    file_url: signedUrlData.signedUrl,
+    storage_path: storagePath,
+    voice_id: DEFAULT_VOICE,
+    guest_voice_id: isPodcast ? DEFAULT_GUEST_VOICE : undefined,
+    model: 'qwen3-tts-instruct-flash',
+    generated_at: new Date().toISOString(),
+    total_segments: totalSegments,
+    news_id: run?.news_id || '',
+    content_version: contentOutput.version_number,
+  }
+
+  // Store in content_outputs.audio_file
+  const { error: updateError } = await client
+    .from('content_outputs')
+    .update({ audio_file: audioFileMetadata })
+    .eq('id', contentOutput.id)
+
+  if (updateError) {
+    throw new Error(`Failed to save audio metadata: ${updateError.message}`)
+  }
+
+  return audioFileMetadata
 }
 
 // ============================================

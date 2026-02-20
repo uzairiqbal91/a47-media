@@ -10,6 +10,7 @@ import type { FormatSpec } from '@/types/database'
 export default function CreateAutomationPage() {
   const router = useRouter()
   const [formatSpecs, setFormatSpecs] = useState<FormatSpec[]>([])
+  const [lenses, setLenses] = useState<Array<{ id: string; name: string }>>([])
   const [categories, setCategories] = useState<string[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -27,6 +28,18 @@ export default function CreateAutomationPage() {
           .order('format')
 
         setFormatSpecs(specs || [])
+
+        // Fetch user's definitive lenses
+        const { data: { user } } = await supabase.auth.getUser()
+        if (user) {
+          const { data: lensData } = await supabase
+            .from('lenses')
+            .select('id, name, lens_versions!inner(id)')
+            .eq('publisher_id', user.id)
+            .eq('lens_versions.is_current', true)
+            .eq('lens_versions.is_definitive', true)
+          setLenses(lensData?.map(l => ({ id: l.id, name: l.name })) || [])
+        }
 
         // Fetch unique categories from news
         const { data: news } = await supabase
@@ -102,6 +115,7 @@ export default function CreateAutomationPage() {
 
       <AutomationForm
         formatSpecs={formatSpecs}
+        lenses={lenses}
         categories={categories}
         onSubmit={handleSubmit}
         onCancel={() => router.push('/dashboard/automations')}

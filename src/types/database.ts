@@ -341,6 +341,7 @@ export interface Automation {
   timezone: string
   selection_criteria: SelectionCriteria
   format_spec_id: string
+  lens_id: string
   created_at: string
   updated_at: string
   last_run_at?: string
@@ -350,6 +351,7 @@ export interface Automation {
 
 export interface AutomationWithRelations extends Automation {
   format_specs?: FormatSpec
+  lenses?: Lens
 }
 
 // ============================================
