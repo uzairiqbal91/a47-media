@@ -4,13 +4,15 @@ import { useState, useCallback, useMemo } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { AnimatePresence, motion } from 'motion/react'
-import { ChevronLeft, Dna, Loader2, Check, FileText, Plus, Sparkles, X } from 'lucide-react'
-import { panelSwap } from '@/lib/animations'
+import { ChevronLeft, Dna, Loader2, Check, FileText, Plus, Sparkles, X, MessageSquare, Users, Target, Compass } from 'lucide-react'
+import { sectionCardStagger, sectionCardItem } from '@/lib/animations'
 import { Button } from '@/components/ui/button'
 import { WizardAccordion } from '@/components/ui/wizard-accordion'
 import { StructuredLensEditor, type LensData } from './StructuredLensEditor'
 import { LensTestFlow } from './LensTestFlow'
 import { parseMarkdownToLensData } from '@/lib/lens/lens-parser'
+import { LensSectionCard } from './LensSectionCard'
+import { extractAllSectionTags, type SectionTags } from '@/lib/lens/extract-tags'
 
 const STEPS = [
   { id: 'naming', title: 'Lens Name', description: 'Name your lens' },
@@ -218,6 +220,29 @@ export function LensSamplesWizard() {
         return sum + sample.trim().split(/\s+/).length
       }, 0)
 
+      // Generate AI-polished tags (synchronous — 1-2s overhead)
+      let aiTags: SectionTags | null = null
+      try {
+        const tagResponse = await fetch('/api/lens/generate-tags', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            brand_voice: lensData.brand_voice,
+            target_audience: lensData.target_audience,
+            topics_covered: lensData.topics_covered,
+            tone_style: lensData.tone_style,
+            editorial_perspective: lensData.editorial_perspective,
+            content_goals: lensData.content_goals,
+          }),
+        })
+        if (tagResponse.ok) {
+          const { section_tags } = await tagResponse.json()
+          aiTags = section_tags
+        }
+      } catch {
+        // Tag generation failed — save proceeds without tags
+      }
+
       const metadata = {
         ...lensData,
         extraction_method: 'samples',
@@ -225,7 +250,8 @@ export function LensSamplesWizard() {
         total_words_analyzed: totalWords,
         avg_words_per_sample: Math.round(totalWords / validSamples.length),
         extracted_at: new Date().toISOString(),
-        is_definitive: true
+        is_definitive: true,
+        ...(aiTags ? { section_tags: aiTags } : {}),
       }
 
       const { error: versionError } = await supabase
@@ -515,8 +541,8 @@ export function LensSamplesWizard() {
           <SamplesPreviewHub
             currentStepId={currentStep.id}
             lensName={lensName}
+            samples={samples}
             validSampleCount={validSampleCount}
-            totalSamples={samples.length}
             lensData={lensData}
             isGenerating={isGenerating}
           />
@@ -528,107 +554,195 @@ export function LensSamplesWizard() {
 
 /* ─── Right Panel Preview Hub ─── */
 
+const LENS_SECTION_CARDS = [
+  { key: 'brand_voice' as const, title: 'Brand Voice', icon: <MessageSquare className="w-4 h-4 text-primary" /> },
+  { key: 'target_audience' as const, title: 'Target Audience', icon: <Users className="w-4 h-4 text-primary" /> },
+  { key: 'topics_covered' as const, title: 'Topics Covered', icon: <Target className="w-4 h-4 text-primary" /> },
+  { key: 'tone_style' as const, title: 'Tone & Style', icon: <Sparkles className="w-4 h-4 text-primary" /> },
+  { key: 'editorial_perspective' as const, title: 'Editorial Perspective', icon: <Compass className="w-4 h-4 text-primary" /> },
+  { key: 'content_goals' as const, title: 'Content Goals', icon: <FileText className="w-4 h-4 text-primary" /> },
+]
+
 function SamplesPreviewHub({
   currentStepId,
   lensName,
+  samples,
   validSampleCount,
-  totalSamples,
   lensData,
   isGenerating,
 }: {
   currentStepId: string
   lensName: string
+  samples: string[]
   validSampleCount: number
-  totalSamples: number
   lensData: LensData | null
   isGenerating: boolean
 }) {
+  // Extract tags from generated lens data for the reveal
+  const sectionTags = useMemo(() => {
+    if (!lensData) return null
+    return extractAllSectionTags(lensData)
+  }, [lensData])
+
   return (
-    <div className="h-full flex items-center justify-center p-8 relative">
+    <div className="w-full p-6 relative">
+      {/* Background DNA decoration */}
       <Dna className="absolute -right-8 -bottom-8 h-64 w-64 text-white opacity-[0.03]" />
 
-      <AnimatePresence mode="wait">
-        <motion.div
-          key={currentStepId + (lensData ? 'generated' : 'building') + (isGenerating ? 'gen' : '')}
-          initial={{ opacity: 0, x: 20 }}
-          animate={{ opacity: 1, x: 0 }}
-          exit={{ opacity: 0, x: -20 }}
-          transition={panelSwap}
-          className="w-full max-w-sm relative z-10"
-        >
-          {isGenerating ? (
-            <div className="rounded-[32px] bg-white/5 backdrop-blur-sm border border-white/10 p-8 text-center">
-              <div className="w-16 h-16 rounded-2xl bg-primary/20 flex items-center justify-center mx-auto mb-6">
-                <Loader2 className="w-8 h-8 text-primary animate-spin" />
-              </div>
-              <h3 className="text-lg font-bold font-['Saira_Semi_Condensed',sans-serif] text-white mb-2">
-                Analyzing Samples
+      <div className="relative z-10 space-y-4">
+        {/* Lens name header */}
+        {lensName.trim() && (
+          <div className="flex items-center gap-3 mb-2">
+            <div className="w-8 h-8 rounded-lg bg-primary/10 flex items-center justify-center flex-shrink-0">
+              <Dna className="w-4 h-4 text-primary" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold font-['Saira_Semi_Condensed',sans-serif] text-white leading-tight">
+                {lensName}
               </h3>
-              <p className="text-sm text-[#DDE0E3] font-['Montserrat',sans-serif]">
-                AI is extracting your unique voice patterns from {validSampleCount} samples...
+              <p className="text-[11px] text-white/40 font-['Montserrat',sans-serif]">
+                {lensData ? 'Lens generated' : `${validSampleCount} of ${samples.length} samples valid`}
               </p>
             </div>
-          ) : lensData ? (
-            <div className="rounded-[32px] bg-white/5 backdrop-blur-sm border border-white/10 p-8 text-center">
-              <div className="w-16 h-16 rounded-2xl bg-emerald-500/20 flex items-center justify-center mx-auto mb-6">
-                <Check className="w-8 h-8 text-emerald-400" />
-              </div>
-              <h3 className="text-lg font-bold font-['Saira_Semi_Condensed',sans-serif] text-white mb-2">
-                {lensName || 'Your Lens'}
-              </h3>
-              <p className="text-sm text-[#DDE0E3] font-['Montserrat',sans-serif] mb-4">
-                Lens generated from {validSampleCount} content samples. Review and test on the left.
-              </p>
-              <div className="flex items-center gap-2 justify-center">
-                <div className="w-2 h-2 rounded-full bg-emerald-400" />
-                <span className="text-xs font-semibold text-emerald-400 font-['Montserrat',sans-serif]">
-                  Ready for Review
-                </span>
-              </div>
-            </div>
-          ) : (
-            <div className="rounded-[32px] bg-white/5 backdrop-blur-sm border border-white/10 p-8">
-              <div className="w-14 h-14 rounded-2xl bg-primary/10 flex items-center justify-center mb-6">
-                <FileText className="w-6 h-6 text-primary" />
-              </div>
+          </div>
+        )}
 
-              <h3 className="text-lg font-bold font-['Saira_Semi_Condensed',sans-serif] text-white mb-1">
-                {lensName || 'Create from Samples'}
-              </h3>
-              <p className="text-sm text-[#DDE0E3] font-['Montserrat',sans-serif] mb-6">
-                Paste your best writing and we'll extract your unique voice
-              </p>
-
-              {/* Sample progress */}
-              <div className="space-y-3">
-                {Array.from({ length: totalSamples }).map((_, i) => (
-                  <div key={i} className="flex items-center gap-3 px-3 py-2 rounded-lg">
-                    <div className={`w-5 h-5 rounded-full flex items-center justify-center flex-shrink-0 ${
-                      i < validSampleCount ? 'bg-emerald-500' : 'bg-white/10'
-                    }`}>
-                      {i < validSampleCount && <Check className="w-3 h-3 text-white" />}
-                    </div>
-                    <span className={`text-sm font-['Montserrat',sans-serif] ${
-                      i < validSampleCount ? 'text-white' : 'text-white/40'
-                    }`}>
+        {/* Pre-generation: Sample progress cards */}
+        {!lensData && !isGenerating && (
+          <motion.div
+            variants={sectionCardStagger}
+            initial="hidden"
+            animate="visible"
+            className="space-y-2"
+          >
+            {samples.map((sample, i) => {
+              const wordCount = sample.trim() ? sample.trim().split(/\s+/).length : 0
+              const isValid = sample.trim().length >= 100
+              return (
+                <motion.div
+                  key={i}
+                  variants={sectionCardItem}
+                  className="rounded-xl bg-white/5 border border-white/10 px-4 py-3 flex items-center gap-3"
+                >
+                  <div className={`w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 ${
+                    isValid ? 'bg-emerald-500' : 'bg-white/10'
+                  }`}>
+                    {isValid ? <Check className="w-3 h-3 text-white" /> : <span className="text-[10px] text-white/40">{i + 1}</span>}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <span className="text-xs font-semibold text-white/60 uppercase tracking-wider font-['Montserrat',sans-serif]">
                       Sample {i + 1}
                     </span>
+                    {wordCount > 0 && (
+                      <div className="flex gap-1.5 mt-1">
+                        <span className={`inline-block px-2 py-0.5 text-[11px] font-medium rounded-full font-['Montserrat',sans-serif] ${
+                          isValid ? 'text-emerald-400 bg-emerald-500/10 border border-emerald-500/20' : 'text-white/50 bg-white/10 border border-white/5'
+                        }`}>
+                          {wordCount} words
+                        </span>
+                        {isValid && (
+                          <span className="inline-block px-2 py-0.5 text-[11px] font-medium text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 rounded-full font-['Montserrat',sans-serif]">
+                            Valid
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
-                ))}
-              </div>
+                </motion.div>
+              )
+            })}
 
-              <div className="mt-6 pt-4 border-t border-white/10">
-                <p className="text-xs text-white/40 font-['Montserrat',sans-serif]">
-                  {validSampleCount >= 3
-                    ? `${validSampleCount} samples ready — you can proceed`
-                    : `${3 - validSampleCount} more sample${3 - validSampleCount === 1 ? '' : 's'} needed`
-                  }
-                </p>
-              </div>
+            {/* Status text */}
+            <div className="pt-2">
+              <p className="text-xs text-white/40 font-['Montserrat',sans-serif]">
+                {validSampleCount >= 3
+                  ? `${validSampleCount} samples ready — you can proceed`
+                  : `${3 - validSampleCount} more sample${3 - validSampleCount === 1 ? '' : 's'} needed`
+                }
+              </p>
             </div>
+          </motion.div>
+        )}
+
+        {/* Post-generation: Section tag cards — the "reveal" */}
+        {lensData && sectionTags && !isGenerating && (
+          <motion.div
+            variants={sectionCardStagger}
+            initial="hidden"
+            animate="visible"
+            className="space-y-2.5"
+          >
+            {LENS_SECTION_CARDS.map((section) => {
+              const tags = sectionTags[section.key]
+              const content = lensData[section.key]
+              return (
+                <motion.div key={section.key} variants={sectionCardItem}>
+                  <LensSectionCard
+                    icon={section.icon}
+                    title={section.title}
+                    tags={tags.slice(0, 3)}
+                    content={content}
+                  />
+                </motion.div>
+              )
+            })}
+          </motion.div>
+        )}
+
+        {/* Progress bar */}
+        {!lensData && (
+          <div className="pt-2">
+            <div className="h-1 bg-white/10 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-primary rounded-full transition-all duration-500"
+                style={{ width: `${(validSampleCount / Math.max(samples.length, 3)) * 100}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Status cards — generating or complete */}
+        <AnimatePresence mode="wait">
+          {isGenerating && (
+            <motion.div
+              key="generating"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -12 }}
+              transition={{ duration: 0.3, ease: [0.23, 1, 0.32, 1] }}
+              className="rounded-xl bg-white/5 border border-white/10 p-5 text-center"
+            >
+              <Loader2 className="w-6 h-6 text-primary animate-spin mx-auto mb-3" />
+              <h4 className="text-sm font-bold font-['Saira_Semi_Condensed',sans-serif] text-white mb-1">
+                Analyzing Samples
+              </h4>
+              <p className="text-xs text-white/50 font-['Montserrat',sans-serif]">
+                Extracting voice patterns from {validSampleCount} samples...
+              </p>
+            </motion.div>
           )}
-        </motion.div>
-      </AnimatePresence>
+          {!isGenerating && lensData && currentStepId === 'review' && (
+            <motion.div
+              key="complete"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -12 }}
+              transition={{ duration: 0.3, ease: [0.23, 1, 0.32, 1] }}
+              className="rounded-xl bg-emerald-500/10 border border-emerald-500/20 p-5 text-center"
+            >
+              <div className="w-8 h-8 rounded-lg bg-emerald-500/20 flex items-center justify-center mx-auto mb-3">
+                <Check className="w-4 h-4 text-emerald-400" />
+              </div>
+              <h4 className="text-sm font-bold font-['Saira_Semi_Condensed',sans-serif] text-white mb-1">
+                Lens Ready
+              </h4>
+              <p className="text-xs text-white/50 font-['Montserrat',sans-serif]">
+                Review on the left, then approve when satisfied.
+              </p>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
     </div>
   )
 }
