@@ -460,16 +460,14 @@ z-50: Modals, sheets
 
 #### Tasks
 
-- [ ] **Install shadcn components** — `tabs`, `switch`, `progress` (if needed for relevance bars)
-- [ ] **Tab structure** — Two tabs: "Generated (N)" and "Saved (N)" with red active state, using shadcn Tabs
+- [x] **Install shadcn components** — `tabs` (switch/progress deferred — not needed for current design)
+- [x] **Tab structure** — Two tabs: "Sources (N)" and "Generated (N)" with shadcn Tabs, count badges
   - File: `src/app/dashboard/library/page.tsx`
-- [ ] **Generated cards** — Title (font-display), format badge (Article/Social Post/Newsletter with Zap icon), Published/Draft status badge, date, lens name, relevance %, trending score
-  - Reference: `LibraryPage.tsx` generated section from Figma
-- [ ] **Saved cards** — Title (font-sans bold), category + region badges, saved date, arrow on hover
-- [ ] **Search + filter** — Search input + filter icon button
-- [ ] **Detail view** — Split layout: content preview left (format badge, title, relevance/trending stats, generated content prose, Export button), quick info panel right (format, lens, status)
-  - Reference: `LibraryPage.tsx` DetailView from Figma
-- [ ] **Wire to Supabase** — Map existing `content_runs` / `artifacts` data to the new card format. Create explicit view model types.
+- [x] **Generated cards** — Title (font-display), format badge (Zap icon), lens badge (Lightbulb icon), category badge, Completed status, date, Automated badge, hover arrow
+- [x] **Saved cards** — Sources tab: article cards with image, category badge, virality level, date, region
+- [x] **Search + filter** — shadcn Input with Search icon on both tabs
+- [ ] **Detail view** — Deferred: existing `/dashboard/history/[id]` page serves as detail view (will restyle in Phase 5)
+- [x] **Wire to Supabase** — Using existing Supabase queries, mapped to card format with lucide icons and shadcn Badge
 
 #### Research Insights
 
