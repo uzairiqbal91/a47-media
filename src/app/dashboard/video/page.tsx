@@ -4,7 +4,7 @@ import { useState, useEffect, useMemo } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import Link from 'next/link'
-import { cn } from '@/lib/utils/cn'
+import { cn } from '@/lib/utils'
 
 const ITEMS_PER_PAGE = 9
 

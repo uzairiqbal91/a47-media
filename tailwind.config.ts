@@ -50,12 +50,6 @@ const config: Config = {
   				primary: 'hsl(var(--sidebar-primary))',
   				accent: 'hsl(var(--sidebar-accent))'
   			},
-  			brand: {
-  				DEFAULT: 'hsl(var(--primary))',
-  				light: 'hsl(var(--primary) / 0.8)',
-  				dark: 'hsl(var(--primary-dark))',
-  				surface: 'hsl(var(--muted))'
-  			},
   			a47: {
   				red: '#FF3C51',
   				'red-hover': '#E7000B',
@@ -68,19 +62,6 @@ const config: Config = {
   				purple: '#7B3FF2',
   				yellow: '#FFD600'
   			},
-  			neutral: {
-  				'50': '#F9FAFB',
-  				'100': '#F3F4F6',
-  				'200': '#E5E7EB',
-  				'300': '#D1D5DB',
-  				'400': '#9CA3AF',
-  				'500': '#6B7280',
-  				'600': '#4B5563',
-  				'700': '#374151',
-  				'800': '#1F2937',
-  				'900': '#111827',
-  				'950': '#0a0a0a'
-  			}
   		},
   		fontFamily: {
   			sans: [
@@ -93,11 +74,6 @@ const config: Config = {
   				'system-ui',
   				'sans-serif'
   			],
-  			heading: [
-  				'var(--font-saira-sc)',
-  				'system-ui',
-  				'sans-serif'
-  			]
   		},
   		borderRadius: {
   			lg: 'var(--radius)',

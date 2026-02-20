@@ -142,7 +142,7 @@ export async function POST(request: NextRequest) {
     if (insertError) {
       console.error('[Process] Insert failed:', insertError)
       return NextResponse.json(
-        { error: `Failed to save article: ${insertError.message}` },
+        { error: 'Failed to save article' },
         { status: 500 }
       )
     }
@@ -162,7 +162,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     console.error('[Process] Error:', error)
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Processing failed' },
+      { error: 'Processing failed' },
       { status: 500 }
     )
   }

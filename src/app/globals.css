@@ -42,13 +42,6 @@
     --ring: 353 100% 62%;
     --radius: 0.625rem;
 
-    /* Chart colors */
-    --chart-1: 353 100% 62%;
-    --chart-2: 180 65% 31%;
-    --chart-3: 262 87% 60%;
-    --chart-4: 50 100% 50%;
-    --chart-5: 177 85% 33%;
-
     /* Sidebar tokens */
     --sidebar-background: 240 44% 13%;
     --sidebar-foreground: 0 0% 100%;
@@ -120,47 +113,6 @@
 }
 
 @layer utilities {
-  /* Text selection */
-  .text-selection-brand ::selection {
-    background-color: hsl(var(--muted));
-    color: hsl(var(--primary-dark));
-  }
-
-  /* Custom scrollbar utility */
-  .scrollbar-thin::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
-  }
-
-  .scrollbar-thin::-webkit-scrollbar-track {
-    background: transparent;
-  }
-
-  .scrollbar-thin::-webkit-scrollbar-thumb {
-    background: var(--a47-navy-light);
-    border-radius: 9999px;
-  }
-
-  .scrollbar-thin::-webkit-scrollbar-thumb:hover {
-    background: var(--a47-red);
-  }
-
-  /* Hide scrollbar utility */
-  .no-scrollbar::-webkit-scrollbar {
-    display: none;
-  }
-
-  .no-scrollbar {
-    -ms-overflow-style: none;
-    scrollbar-width: none;
-  }
-
-  /* Animation stagger delays */
-  .animate-stagger-1 { animation-delay: 100ms; }
-  .animate-stagger-2 { animation-delay: 200ms; }
-  .animate-stagger-3 { animation-delay: 300ms; }
-  .animate-stagger-4 { animation-delay: 400ms; }
-
   /* Reduced motion support */
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
@@ -169,11 +121,6 @@
       animation-iteration-count: 1 !important;
       scroll-behavior: auto !important;
     }
-  }
-
-  /* Focus rings */
-  .focus-ring {
-    @apply focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2;
   }
 
   /* Smooth transitions default */

@@ -6,14 +6,13 @@ import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
 import { ArticleImage } from '@/components/articles/ArticleImage'
 import { ArticleDetailClient } from '@/components/articles/ArticleDetailClient'
+import { ArticleDetailActions } from '@/components/articles/ArticleDetailActions'
 import {
   ArrowLeft,
   Globe,
   TrendingUp,
   Clock,
   Zap,
-  Share2,
-  Star,
   Building2,
   BookOpen,
   MapPin,
@@ -236,14 +235,7 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
 
             {/* Metadata Card */}
             <Card className="p-4 border-border bg-card">
-              <div className="grid grid-cols-2 gap-3 mb-6">
-                <Button variant="outline" className="w-full shadow-none border-border hover:bg-primary hover:text-white hover:border-primary text-muted-foreground transition-all duration-300">
-                  <Share2 className="mr-2 h-4 w-4" /> Share
-                </Button>
-                <Button variant="outline" className="w-full shadow-none border-border hover:bg-primary hover:text-white hover:border-primary text-muted-foreground transition-all duration-300">
-                  <Star className="mr-2 h-4 w-4" /> Save
-                </Button>
-              </div>
+              <ArticleDetailActions articleId={article.news_id} articleTitle={article.title} />
 
               <div className="space-y-4 pt-4 border-t border-border">
                 {/* Trending */}

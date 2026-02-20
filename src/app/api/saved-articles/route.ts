@@ -31,7 +31,8 @@ export async function GET() {
     .order('saved_at', { ascending: false })
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 })
+    console.error('[saved-articles] GET error:', error)
+    return NextResponse.json({ error: 'Failed to fetch saved articles' }, { status: 500 })
   }
 
   return NextResponse.json(data)
@@ -61,7 +62,8 @@ export async function POST(request: Request) {
     if (error.code === '23505') {
       return NextResponse.json({ error: 'Article already saved' }, { status: 409 })
     }
-    return NextResponse.json({ error: error.message }, { status: 500 })
+    console.error('[saved-articles] POST error:', error)
+    return NextResponse.json({ error: 'Failed to save article' }, { status: 500 })
   }
 
   return NextResponse.json(data)
