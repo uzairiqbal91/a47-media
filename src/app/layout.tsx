@@ -1,19 +1,12 @@
 import type { Metadata } from 'next'
-import { Montserrat, Saira_Semi_Condensed } from 'next/font/google'
+import { Inter } from 'next/font/google'
 import { Analytics } from '@vercel/analytics/next'
 import './globals.css'
 
-const montserrat = Montserrat({
+const inter = Inter({
   subsets: ['latin'],
   display: 'swap',
-  variable: '--font-montserrat',
-})
-
-const sairaSemiCondensed = Saira_Semi_Condensed({
-  subsets: ['latin'],
-  display: 'swap',
-  weight: ['100', '200', '300', '400', '500', '600', '700', '800', '900'],
-  variable: '--font-saira',
+  variable: '--font-inter',
 })
 
 export const metadata: Metadata = {
@@ -52,8 +45,8 @@ export default function RootLayout({
   children: React.ReactNode
 }) {
   return (
-    <html lang="en" className={`${montserrat.variable} ${sairaSemiCondensed.variable}`}>
-      <body className={`${montserrat.className} antialiased`}>
+    <html lang="en" className={inter.variable}>
+      <body className={`${inter.className} antialiased`}>
         {children}
         <Analytics />
       </body>
