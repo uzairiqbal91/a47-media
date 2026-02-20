@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
-import { Button } from '@/components/ui/LegacyButton'
+import { Button } from '@/components/ui/button'
 import { triggerGraphicGenerationWebhook } from '@/lib/webhooks/n8n'
 import { renderTemplate, getTemplate as getFigmaTemplate } from '@/lib/figma/api'
 import { mapSlideToTemplateInputs, mapContentToTemplateInputs } from '@/lib/figma/content-mapper'
@@ -684,7 +684,7 @@ export function Step7GenerateContent({
       {/* Generating State */}
       {isGenerating && (
         <div className="flex flex-col items-center justify-center py-20">
-          <svg className="animate-spin h-16 w-16 text-brand mb-6" fill="none" viewBox="0 0 24 24">
+          <svg className="animate-spin h-16 w-16 text-primary mb-6" fill="none" viewBox="0 0 24 24">
             <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
             <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
           </svg>
@@ -704,11 +704,11 @@ export function Step7GenerateContent({
         <>
           {/* Metadata Bar — skip for carousel formats and structured text content */}
           {!isCarouselFormat && !isStructuredTextContent(content) && content.metadata && (
-            <div className="bg-brand/5 rounded-xl p-4 border border-brand/20 mb-6 flex items-center justify-between">
+            <div className="bg-primary/5 rounded-xl p-4 border border-primary/20 mb-6 flex items-center justify-between">
               <div className="flex items-center gap-6 text-sm">
                 {content.metadata.word_count && (
                   <div className="flex items-center gap-2">
-                    <svg className="w-4 h-4 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <svg className="w-4 h-4 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                     </svg>
                     <span className="font-semibold text-neutral-700">{content.metadata.word_count} words</span>
@@ -716,7 +716,7 @@ export function Step7GenerateContent({
                 )}
                 {content.metadata.reading_time && (
                   <div className="flex items-center gap-2">
-                    <svg className="w-4 h-4 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <svg className="w-4 h-4 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
                     </svg>
                     <span className="font-semibold text-neutral-700">{content.metadata.reading_time} read</span>
@@ -724,7 +724,7 @@ export function Step7GenerateContent({
                 )}
                 {content.metadata.format && (
                   <div className="flex items-center gap-2">
-                    <svg className="w-4 h-4 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <svg className="w-4 h-4 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z" />
                     </svg>
                     <span className="font-semibold text-neutral-700">{content.metadata.format}</span>
@@ -733,7 +733,7 @@ export function Step7GenerateContent({
               </div>
 
               <Button
-                variant="primary"
+                variant="default"
                 size="sm"
                 onClick={handleCopy}
                 className="flex-shrink-0"
@@ -785,7 +785,7 @@ export function Step7GenerateContent({
                   />
                   <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-3">
                     <Button
-                      variant="primary"
+                      variant="default"
                       size="sm"
                       onClick={handleDownloadInfographic}
                     >
@@ -873,7 +873,7 @@ export function Step7GenerateContent({
                         </Button>
                         <button
                           onClick={() => router.push(`/dashboard/history/${wizardData.runId}`)}
-                          className="text-xs text-brand hover:text-brand/80 font-semibold"
+                          className="text-xs text-primary hover:text-primary/80 font-semibold"
                         >
                           View in History
                         </button>
@@ -897,11 +897,11 @@ export function Step7GenerateContent({
                 <div className="bg-white/60 rounded-xl border border-neutral-200 overflow-hidden">
                   {/* Header */}
                   <div className="bg-gradient-to-r from-brand/5 to-brand/10 px-5 py-3 border-b border-neutral-200 flex items-center gap-2">
-                    <svg className="w-5 h-5 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <svg className="w-5 h-5 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
                     </svg>
                     <h4 className="font-bold text-neutral-900">Carousel Preview</h4>
-                    <span className="text-xs bg-brand/20 text-brand px-2 py-0.5 rounded-full font-semibold">
+                    <span className="text-xs bg-primary/20 text-primary px-2 py-0.5 rounded-full font-semibold">
                       {content.carousel_structure?.total_slides || content.carousel_copy?.slides?.length || 0} slides
                     </span>
                   </div>
@@ -937,7 +937,7 @@ export function Step7GenerateContent({
                                 </svg>
                               </div>
                             ) : (
-                              <div className="flex-shrink-0 w-8 h-8 rounded-full bg-brand/10 text-brand flex items-center justify-center text-sm font-bold">
+                              <div className="flex-shrink-0 w-8 h-8 rounded-full bg-primary/10 text-primary flex items-center justify-center text-sm font-bold">
                                 {idx + 1}
                               </div>
                             )}
@@ -954,7 +954,7 @@ export function Step7GenerateContent({
                                 <p className="text-xs text-neutral-600 line-clamp-2">{copy.body}</p>
                               )}
                               {copy?.cta && (
-                                <p className="text-xs text-brand font-semibold mt-1">{copy.cta}</p>
+                                <p className="text-xs text-primary font-semibold mt-1">{copy.cta}</p>
                               )}
                               {!copy?.headline && !copy?.body && slide.purpose && (
                                 <p className="text-xs text-neutral-500 italic">{slide.purpose}</p>
@@ -1070,7 +1070,7 @@ export function Step7GenerateContent({
                               onClick={() => setSelectedVoice(v.id)}
                               className={`p-2.5 rounded-lg border text-left transition-all ${
                                 selectedVoice === v.id
-                                  ? 'border-brand bg-brand/5 ring-1 ring-brand'
+                                  ? 'border-primary bg-primary/5 ring-1 ring-brand'
                                   : 'border-neutral-200 hover:border-neutral-300'
                               }`}
                             >
@@ -1095,7 +1095,7 @@ export function Step7GenerateContent({
                 {/* Generate button */}
                 {!audioFile && (
                   <Button
-                    variant="primary"
+                    variant="default"
                     size="lg"
                     onClick={handleGenerateAudio}
                     disabled={isGeneratingAudio}
@@ -1126,7 +1126,7 @@ export function Step7GenerateContent({
                     <AudioPlayer audioFile={audioFile} />
                     <button
                       onClick={() => { setAudioFile(null); setAudioError(null) }}
-                      className="text-xs text-brand hover:text-brand/80 font-semibold"
+                      className="text-xs text-primary hover:text-primary/80 font-semibold"
                     >
                       Re-generate with different voice{isPodcast ? 's' : ''}
                     </button>
@@ -1145,7 +1145,7 @@ export function Step7GenerateContent({
                 </h4>
                 <button
                   onClick={() => setShowVersionComparison(!showVersionComparison)}
-                  className="text-xs text-brand hover:text-brand/80 font-semibold"
+                  className="text-xs text-primary hover:text-primary/80 font-semibold"
                 >
                   {showVersionComparison ? 'Hide' : 'Compare'} Versions
                 </button>
@@ -1175,7 +1175,7 @@ export function Step7GenerateContent({
                 </Button>
                 {!allVersions.find(v => v.version_number === currentVersion)?.is_current && (
                   <Button
-                    variant="primary"
+                    variant="default"
                     size="sm"
                     onClick={() => handleMakeCurrentVersion(currentVersion)}
                     className="ml-auto"
@@ -1192,7 +1192,7 @@ export function Step7GenerateContent({
             <div className="mb-8">
               <h4 className="text-sm font-bold text-neutral-900 mb-4">
                 Refine Infographic
-                {isRefining && <span className="ml-2 text-brand">(Regenerating...)</span>}
+                {isRefining && <span className="ml-2 text-primary">(Regenerating...)</span>}
               </h4>
               <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
                 {[
@@ -1239,7 +1239,7 @@ export function Step7GenerateContent({
             <div className="mb-8">
               <h4 className="text-sm font-bold text-neutral-900 mb-4">
                 Quick Refinements
-                {isRefining && <span className="ml-2 text-brand">(Refining...)</span>}
+                {isRefining && <span className="ml-2 text-primary">(Refining...)</span>}
               </h4>
               <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
                 {REFINEMENT_PRESETS.map((preset) => {
@@ -1284,8 +1284,8 @@ export function Step7GenerateContent({
                     key={version.version_number}
                     className={`p-4 rounded-lg border-2 transition-all cursor-pointer ${
                       version.version_number === currentVersion
-                        ? 'bg-brand/5 border-brand'
-                        : 'bg-neutral-50 border-neutral-200 hover:border-brand/50'
+                        ? 'bg-primary/5 border-primary'
+                        : 'bg-neutral-50 border-neutral-200 hover:border-primary/50'
                     }`}
                     onClick={() => handleVersionSwitch(version.version_number)}
                   >
@@ -1294,7 +1294,7 @@ export function Step7GenerateContent({
                         Version {version.version_number}
                       </span>
                       {version.is_current && (
-                        <span className="px-2 py-0.5 bg-brand text-white rounded text-xs font-semibold">
+                        <span className="px-2 py-0.5 bg-primary text-white rounded text-xs font-semibold">
                           Current
                         </span>
                       )}
@@ -1337,7 +1337,7 @@ export function Step7GenerateContent({
           {/* Action Buttons */}
           <div className="flex items-center gap-4">
             <Button
-              variant="primary"
+              variant="default"
               size="lg"
               onClick={handleSaveAndExit}
               className="flex-1"

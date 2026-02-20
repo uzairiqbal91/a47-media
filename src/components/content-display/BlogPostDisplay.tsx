@@ -38,7 +38,7 @@ export function BlogPostDisplay({ data }: BlogPostDisplayProps) {
       <div className="flex items-center justify-between mb-4 pb-3 border-b border-neutral-100">
         <div className="flex items-center gap-4 text-xs text-neutral-500">
           {generation_meta.structural_framework && (
-            <span className="px-2 py-1 bg-brand/10 text-brand rounded-full font-semibold">
+            <span className="px-2 py-1 bg-primary/10 text-primary rounded-full font-semibold">
               {generation_meta.structural_framework}
             </span>
           )}
@@ -51,7 +51,7 @@ export function BlogPostDisplay({ data }: BlogPostDisplayProps) {
         </div>
         <button
           onClick={handleCopy}
-          className="px-3 py-1.5 text-xs font-semibold text-brand hover:bg-brand/5 rounded-lg transition-colors flex items-center gap-1.5"
+          className="px-3 py-1.5 text-xs font-semibold text-primary hover:bg-primary/5 rounded-lg transition-colors flex items-center gap-1.5"
         >
           {copied ? (
             <>

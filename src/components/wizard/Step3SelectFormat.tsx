@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
-import { Button } from '@/components/ui/LegacyButton'
+import { Button } from '@/components/ui/button'
 import type { WizardData } from './ContentWizard'
 
 interface Step3Props {
@@ -166,7 +166,7 @@ export function Step3SelectFormat({
         {(Object.entries(groupedFormats) as [string, any[]][]).map(([category, categoryFormats]) => (
           <div key={category}>
             <div className="flex items-center gap-3 mb-3">
-              <div className="w-10 h-10 bg-brand/10 rounded-xl flex items-center justify-center text-brand">
+              <div className="w-10 h-10 bg-primary/10 rounded-xl flex items-center justify-center text-primary">
                 {FORMAT_ICONS[category] || FORMAT_ICONS['text']}
               </div>
               <h4 className="text-sm font-bold text-neutral-900 uppercase tracking-wide">
@@ -186,7 +186,7 @@ export function Step3SelectFormat({
                     className={`
                       text-left p-4 rounded-xl border-2 transition-all
                       ${isSelected
-                        ? 'border-brand bg-brand/5 shadow-lg'
+                        ? 'border-primary bg-primary/5 shadow-lg'
                         : 'border-neutral-200 hover:border-neutral-300 bg-white/60'
                       }
                     `}
@@ -196,7 +196,7 @@ export function Step3SelectFormat({
                         {format.spec_name}
                       </h5>
                       {isSelected ? (
-                        <svg className="w-5 h-5 text-brand flex-shrink-0" fill="currentColor" viewBox="0 0 20 20">
+                        <svg className="w-5 h-5 text-primary flex-shrink-0" fill="currentColor" viewBox="0 0 20 20">
                           <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
                         </svg>
                       ) : (
@@ -277,7 +277,7 @@ export function Step3SelectFormat({
           Back
         </Button>
         <Button
-          variant="primary"
+          variant="default"
           size="lg"
           onClick={handleContinue}
           disabled={!selectedFormatId || isCreatingRun}

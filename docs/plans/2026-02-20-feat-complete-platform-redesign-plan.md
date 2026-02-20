@@ -503,16 +503,13 @@ function mapRunToViewModel(run: ContentRunRow): LibraryCardViewModel { ... }
 
 #### Tasks
 
-- [ ] **Typography update** — Replace all Inter references with font-display (headings) + font-sans (body) across all wizard steps
-  - Files: `src/components/wizard/ContentWizard.tsx`, `Step1SelectArticle.tsx`, `Step2SelectLens.tsx`, `Step3SelectFormat.tsx` (if exists), `Step4GenerateAngles.tsx`, `Step6ReviewStoryboard.tsx`, `Step7GenerateContent.tsx`
-- [ ] **Color update** — Replace teal brand colors with red `#FF3C51` for CTAs, active states, accents. Navy `#12122E` for secondary elements
-- [ ] **Button styles** — Use shadcn Button with new color variants
-- [ ] **Card styles** — Use shadcn Card for content sections
-- [ ] **Remove glassmorphism** — Replace `.glass`, `.glass-card` classes with clean white cards + subtle borders
-- [ ] **Keyword Search panel** — Restyle search results, processing overlay
-  - Files: `src/components/wizard/KeywordSearchPanel.tsx`, `SearchResultCard.tsx`, `ProcessingOverlay.tsx`
-- [ ] **Content display components** — Restyle all format displays (Blog, Tweet, LinkedIn, Newsletter, Audio, Podcast)
-  - Files: `src/components/content-display/*.tsx`
+- [x] **Typography update** — Font-display/font-sans inherited from globals.css heading rules and body font
+- [x] **Color update** — Batch-replaced `bg-brand` → `bg-primary`, `text-brand` → `text-primary`, etc. across all 10 wizard files
+- [x] **Button styles** — Migrated from LegacyButton to shadcn Button, `variant="primary"` → `variant="default"`, `size="md"` → `size="default"`
+- [x] **Card styles** — `glass-card` replaced with `rounded-lg border bg-card` across all wizard files
+- [x] **Remove glassmorphism** — All `glass-card` references removed from wizard + content-display (102 brand + 11 content-display occurrences)
+- [x] **Keyword Search panel** — Restyled: `glass-card` → clean border cards, brand → primary colors
+- [x] **Content display components** — Restyled all 6 format displays (Blog, Tweet, LinkedIn, Newsletter, Audio, Podcast)
 
 #### Research Insights
 

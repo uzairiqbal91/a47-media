@@ -135,7 +135,7 @@ export function ContentWizard({
                 className={`
                   w-10 h-10 rounded-full flex items-center justify-center font-bold text-sm transition-all
                   ${index === currentStepIndex
-                    ? 'bg-brand text-white scale-110 shadow-lg'
+                    ? 'bg-primary text-white scale-110 shadow-lg'
                     : index <= maxStepReached
                     ? 'bg-emerald-500 text-white hover:scale-105 cursor-pointer'
                     : 'bg-neutral-200 text-neutral-500 cursor-not-allowed'
@@ -164,7 +164,7 @@ export function ContentWizard({
 
         {/* Current Step Info */}
         <div className="text-center">
-          <p className="text-sm font-semibold text-brand mb-1">
+          <p className="text-sm font-semibold text-primary mb-1">
             Step {currentStepIndex + 1} of {steps.length}
           </p>
           <h2 className="text-xl font-bold text-neutral-900 mb-1">

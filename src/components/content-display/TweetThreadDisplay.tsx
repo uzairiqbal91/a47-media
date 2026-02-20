@@ -55,7 +55,7 @@ export function TweetThreadDisplay({ data }: TweetThreadDisplayProps) {
         </div>
         <button
           onClick={handleCopyAll}
-          className="px-3 py-1.5 text-xs font-semibold text-brand hover:bg-brand/5 rounded-lg transition-colors"
+          className="px-3 py-1.5 text-xs font-semibold text-primary hover:bg-primary/5 rounded-lg transition-colors"
         >
           {copiedIndex === -1 ? 'Copied!' : 'Copy All'}
         </button>

@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import Link from 'next/link'
-import { Button } from '@/components/ui/LegacyButton'
+import { Button } from '@/components/ui/button'
 import { ArticleImage } from '@/components/articles/ArticleImage'
 import { KeywordSearchPanel } from './KeywordSearchPanel'
 import type { WizardData } from './ContentWizard'
@@ -61,10 +61,10 @@ export function Step1SelectArticle({
       {article ? (
         /* Pre-selected Article Card */
         <div className="mb-8">
-          <div className="bg-white/60 backdrop-blur-sm rounded-xl border-2 border-brand p-6 shadow-lg">
+          <div className="bg-white/60 backdrop-blur-sm rounded-xl border-2 border-primary p-6 shadow-lg">
             {/* Meta Info */}
             <div className="flex items-center gap-3 mb-4 flex-wrap">
-              <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-brand/10 text-brand">
+              <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-primary/10 text-primary">
                 {article.category || 'Uncategorized'}
               </span>
 
@@ -124,7 +124,7 @@ export function Step1SelectArticle({
             <Link href="/dashboard/articles">
               <Button
                 variant="ghost"
-                size="md"
+                size="default"
                 className="w-full sm:w-auto"
                 onClick={handleChangeArticle}
               >
@@ -143,20 +143,20 @@ export function Step1SelectArticle({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {/* Tile 1: Browse A47 Articles */}
               <Link href="/dashboard/articles">
-                <div className="bg-white/60 backdrop-blur-sm rounded-xl border-2 border-dashed border-neutral-300 p-8 shadow-sm hover:border-brand hover:bg-brand/5 transition-all cursor-pointer group h-full">
+                <div className="bg-white/60 backdrop-blur-sm rounded-xl border-2 border-dashed border-neutral-300 p-8 shadow-sm hover:border-primary hover:bg-primary/5 transition-all cursor-pointer group h-full">
                   <div className="text-center">
-                    <div className="w-16 h-16 bg-brand/10 rounded-full flex items-center justify-center mx-auto mb-4 group-hover:bg-brand/20 transition-colors">
-                      <svg className="w-8 h-8 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <div className="w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-4 group-hover:bg-primary/20 transition-colors">
+                      <svg className="w-8 h-8 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z" />
                       </svg>
                     </div>
-                    <h4 className="text-lg font-bold text-neutral-900 mb-2 group-hover:text-brand transition-colors">
+                    <h4 className="text-lg font-bold text-neutral-900 mb-2 group-hover:text-primary transition-colors">
                       Browse A47 Articles
                     </h4>
                     <p className="text-sm text-neutral-600 mb-4">
                       Choose from A47&apos;s curated news feed
                     </p>
-                    <div className="inline-flex items-center gap-2 text-brand font-semibold text-sm group-hover:gap-3 transition-all">
+                    <div className="inline-flex items-center gap-2 text-primary font-semibold text-sm group-hover:gap-3 transition-all">
                       Browse Articles
                       <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
@@ -169,21 +169,21 @@ export function Step1SelectArticle({
               {/* Tile 2: Search the Web */}
               <button
                 onClick={() => setShowSearchPanel(true)}
-                className="bg-white/60 backdrop-blur-sm rounded-xl border-2 border-dashed border-neutral-300 p-8 shadow-sm hover:border-brand hover:bg-brand/5 transition-all cursor-pointer group h-full text-left"
+                className="bg-white/60 backdrop-blur-sm rounded-xl border-2 border-dashed border-neutral-300 p-8 shadow-sm hover:border-primary hover:bg-primary/5 transition-all cursor-pointer group h-full text-left"
               >
                 <div className="text-center">
-                  <div className="w-16 h-16 bg-brand/10 rounded-full flex items-center justify-center mx-auto mb-4 group-hover:bg-brand/20 transition-colors">
-                    <svg className="w-8 h-8 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <div className="w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-4 group-hover:bg-primary/20 transition-colors">
+                    <svg className="w-8 h-8 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                     </svg>
                   </div>
-                  <h4 className="text-lg font-bold text-neutral-900 mb-2 group-hover:text-brand transition-colors">
+                  <h4 className="text-lg font-bold text-neutral-900 mb-2 group-hover:text-primary transition-colors">
                     Search the Web
                   </h4>
                   <p className="text-sm text-neutral-600 mb-4">
                     Find trending articles on any topic
                   </p>
-                  <div className="inline-flex items-center gap-2 text-brand font-semibold text-sm group-hover:gap-3 transition-all mx-auto">
+                  <div className="inline-flex items-center gap-2 text-primary font-semibold text-sm group-hover:gap-3 transition-all mx-auto">
                     Search
                     <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
@@ -211,7 +211,7 @@ export function Step1SelectArticle({
           Cancel
         </Button>
         <Button
-          variant="primary"
+          variant="default"
           size="lg"
           onClick={handleContinue}
           disabled={!article}

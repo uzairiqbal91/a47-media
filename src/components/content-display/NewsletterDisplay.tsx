@@ -61,12 +61,12 @@ export function NewsletterDisplay({ data }: NewsletterDisplayProps) {
 
         {/* Sections */}
         {content.sections.map((section, idx) => (
-          <div key={idx} className="border-l-3 border-brand/30 pl-4 space-y-2">
+          <div key={idx} className="border-l-3 border-primary/30 pl-4 space-y-2">
             <h3 className="font-bold text-neutral-900 text-sm">{section.heading}</h3>
             <p className="text-sm text-neutral-700 leading-relaxed">{section.body}</p>
             {section.key_takeaway && (
-              <div className="bg-brand/5 rounded-lg px-3 py-2 border border-brand/10">
-                <p className="text-xs font-semibold text-brand">
+              <div className="bg-primary/5 rounded-lg px-3 py-2 border border-primary/10">
+                <p className="text-xs font-semibold text-primary">
                   {section.key_takeaway}
                 </p>
               </div>
@@ -77,7 +77,7 @@ export function NewsletterDisplay({ data }: NewsletterDisplayProps) {
         {/* CTA */}
         <div className="pt-2">
           <p className="text-sm text-neutral-700 mb-3">{content.cta.text}</p>
-          <div className="inline-block px-5 py-2.5 bg-brand text-white rounded-lg text-sm font-semibold">
+          <div className="inline-block px-5 py-2.5 bg-primary text-white rounded-lg text-sm font-semibold">
             {content.cta.button_text}
           </div>
         </div>
@@ -98,7 +98,7 @@ export function NewsletterDisplay({ data }: NewsletterDisplayProps) {
         </div>
         <button
           onClick={handleCopy}
-          className="px-3 py-1.5 text-xs font-semibold text-brand hover:bg-brand/5 rounded-lg transition-colors flex items-center gap-1.5"
+          className="px-3 py-1.5 text-xs font-semibold text-primary hover:bg-primary/5 rounded-lg transition-colors flex items-center gap-1.5"
         >
           {copied ? (
             <>

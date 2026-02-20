@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react'
 import { createClient } from '@/lib/supabase/client'
-import { Button } from '@/components/ui/LegacyButton'
+import { Button } from '@/components/ui/button'
 import type { WizardData } from './ContentWizard'
 
 interface Step4Props {
@@ -313,7 +313,7 @@ export function Step4GenerateAngles({
       {/* Generating State with Progress Steps */}
       {isGenerating && (
         <div className="flex flex-col items-center justify-center py-20">
-          <svg className="animate-spin h-12 w-12 text-brand mb-6" fill="none" viewBox="0 0 24 24">
+          <svg className="animate-spin h-12 w-12 text-primary mb-6" fill="none" viewBox="0 0 24 24">
             <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
             <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
           </svg>
@@ -321,25 +321,25 @@ export function Step4GenerateAngles({
           {/* Progress Steps */}
           <div className="space-y-3 mb-4">
             <div className={`flex items-center gap-3 ${loadingStep >= 1 ? 'opacity-100' : 'opacity-30'}`}>
-              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 1 ? 'bg-green-500 text-white' : 'bg-brand text-white'}`}>
+              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 1 ? 'bg-green-500 text-white' : 'bg-primary text-white'}`}>
                 {loadingStep > 1 ? '✓' : '1'}
               </div>
               <p className="text-sm font-medium text-neutral-800">Analyzing article & creator lens</p>
             </div>
             <div className={`flex items-center gap-3 ${loadingStep >= 2 ? 'opacity-100' : 'opacity-30'}`}>
-              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 2 ? 'bg-green-500 text-white' : loadingStep === 2 ? 'bg-brand text-white' : 'bg-neutral-300 text-neutral-600'}`}>
+              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 2 ? 'bg-green-500 text-white' : loadingStep === 2 ? 'bg-primary text-white' : 'bg-neutral-300 text-neutral-600'}`}>
                 {loadingStep > 2 ? '✓' : '2'}
               </div>
               <p className="text-sm font-medium text-neutral-800">Generating angle options</p>
             </div>
             <div className={`flex items-center gap-3 ${loadingStep >= 3 ? 'opacity-100' : 'opacity-30'}`}>
-              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 3 ? 'bg-green-500 text-white' : loadingStep === 3 ? 'bg-brand text-white' : 'bg-neutral-300 text-neutral-600'}`}>
+              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 3 ? 'bg-green-500 text-white' : loadingStep === 3 ? 'bg-primary text-white' : 'bg-neutral-300 text-neutral-600'}`}>
                 {loadingStep > 3 ? '✓' : '3'}
               </div>
               <p className="text-sm font-medium text-neutral-800">Scoring engagement potential</p>
             </div>
             <div className={`flex items-center gap-3 ${loadingStep >= 4 ? 'opacity-100' : 'opacity-30'}`}>
-              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep === 4 ? 'bg-brand text-white' : 'bg-neutral-300 text-neutral-600'}`}>
+              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep === 4 ? 'bg-primary text-white' : 'bg-neutral-300 text-neutral-600'}`}>
                 4
               </div>
               <p className="text-sm font-medium text-neutral-800">Finalizing recommendations</p>
@@ -366,7 +366,7 @@ export function Step4GenerateAngles({
                   className={`
                     w-full text-left p-6 rounded-xl border-2 transition-all
                     ${isSelected
-                      ? 'border-brand bg-brand/5 shadow-lg'
+                      ? 'border-primary bg-primary/5 shadow-lg'
                       : 'border-neutral-200 hover:border-neutral-300 bg-white/60'
                     }
                   `}
@@ -375,7 +375,7 @@ export function Step4GenerateAngles({
                     {/* Selection Indicator */}
                     <div className="flex-shrink-0 mt-1">
                       {isSelected ? (
-                        <div className="w-6 h-6 rounded-full bg-brand flex items-center justify-center">
+                        <div className="w-6 h-6 rounded-full bg-primary flex items-center justify-center">
                           <svg className="w-4 h-4 text-white" fill="currentColor" viewBox="0 0 20 20">
                             <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
                           </svg>
@@ -462,7 +462,7 @@ export function Step4GenerateAngles({
                           <ul className="space-y-1">
                             {angle.key_focus.map((focus: string, i: number) => (
                               <li key={i} className="text-sm text-neutral-600 flex items-start gap-2">
-                                <span className="text-brand mt-1">•</span>
+                                <span className="text-primary mt-1">•</span>
                                 <span>{focus}</span>
                               </li>
                             ))}
@@ -543,7 +543,7 @@ export function Step4GenerateAngles({
           Back
         </Button>
         <Button
-          variant="primary"
+          variant="default"
           size="lg"
           onClick={handleContinue}
           disabled={selectedAngleIndex === null || isGenerating}
@@ -582,14 +582,14 @@ export function Step4GenerateAngles({
             <div className="flex items-center gap-3 justify-end">
               <Button
                 variant="ghost"
-                size="md"
+                size="default"
                 onClick={cancelSwitchVersion}
               >
                 Cancel
               </Button>
               <Button
-                variant="primary"
-                size="md"
+                variant="default"
+                size="default"
                 onClick={() => confirmSwitchVersion(pendingVersionSwitch!)}
               >
                 Yes, Switch Version

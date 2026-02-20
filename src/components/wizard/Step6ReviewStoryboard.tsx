@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react'
 import { createClient } from '@/lib/supabase/client'
-import { Button } from '@/components/ui/LegacyButton'
+import { Button } from '@/components/ui/button'
 import type { WizardData } from './ContentWizard'
 import type { Storyboard, VideoStructure, AudioStructure, TextStructure, GraphicStructure } from '@/types/database'
 
@@ -30,7 +30,7 @@ function CollapsibleSection({
   const [isOpen, setIsOpen] = useState(defaultOpen)
 
   return (
-    <div className={`border rounded-xl mb-4 overflow-hidden ${isEditing ? 'border-brand ring-2 ring-brand/20' : 'border-neutral-200'}`}>
+    <div className={`border rounded-xl mb-4 overflow-hidden ${isEditing ? 'border-primary ring-2 ring-brand/20' : 'border-neutral-200'}`}>
       <div className="w-full flex items-center justify-between p-4 bg-neutral-50">
         <button
           onClick={() => setIsOpen(!isOpen)}
@@ -55,7 +55,7 @@ function CollapsibleSection({
             }}
             className={`ml-2 px-3 py-1.5 text-xs font-semibold rounded transition-colors ${
               isEditing
-                ? 'bg-brand text-white'
+                ? 'bg-primary text-white'
                 : 'bg-white border border-neutral-300 text-neutral-700 hover:bg-neutral-50'
             }`}
           >
@@ -109,10 +109,10 @@ function VideoStoryboardDisplay({
         >
           <div className="space-y-6">
             {act.beats.map((beat, beatIndex) => (
-              <div key={beatIndex} className="border-l-4 border-brand pl-4">
+              <div key={beatIndex} className="border-l-4 border-primary pl-4">
                 <div className="flex items-start justify-between mb-2">
-                  <h5 className="font-bold text-brand">Beat {beat.beat_number}</h5>
-                  <span className="text-xs font-mono bg-brand/10 text-brand px-2 py-1 rounded">{beat.timing}</span>
+                  <h5 className="font-bold text-primary">Beat {beat.beat_number}</h5>
+                  <span className="text-xs font-mono bg-primary/10 text-primary px-2 py-1 rounded">{beat.timing}</span>
                 </div>
 
                 <div className="space-y-2 text-sm">
@@ -122,7 +122,7 @@ function VideoStoryboardDisplay({
                       <select
                         value={beat.shot_type}
                         onChange={(e) => onUpdateBeat(actIndex, beatIndex, 'shot_type', e.target.value)}
-                        className="ml-2 px-2 py-1 border border-brand/30 rounded focus:outline-brand text-sm"
+                        className="ml-2 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
                       >
                         <option value="extreme close-up">Extreme Close-up</option>
                         <option value="close-up">Close-up</option>
@@ -141,7 +141,7 @@ function VideoStoryboardDisplay({
                       <textarea
                         value={beat.visual_description}
                         onChange={(e) => onUpdateBeat(actIndex, beatIndex, 'visual_description', e.target.value)}
-                        className="w-full mt-1 px-2 py-1 border border-brand/30 rounded focus:outline-brand text-sm"
+                        className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
                         rows={2}
                       />
                     ) : (
@@ -155,7 +155,7 @@ function VideoStoryboardDisplay({
                       <textarea
                         value={beat.narration}
                         onChange={(e) => onUpdateBeat(actIndex, beatIndex, 'narration', e.target.value)}
-                        className="w-full mt-1 px-2 py-1 border border-brand/30 rounded focus:outline-brand text-sm"
+                        className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
                         rows={2}
                       />
                     ) : (
@@ -171,7 +171,7 @@ function VideoStoryboardDisplay({
                           type="text"
                           value={beat.audio_notes || ''}
                           onChange={(e) => onUpdateBeat(actIndex, beatIndex, 'audio_notes', e.target.value)}
-                          className="w-full mt-1 px-2 py-1 border border-brand/30 rounded focus:outline-brand text-sm"
+                          className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
                           placeholder="Music/SFX cues (optional)"
                         />
                       ) : (
@@ -188,7 +188,7 @@ function VideoStoryboardDisplay({
                           type="text"
                           value={beat.on_screen_text || ''}
                           onChange={(e) => onUpdateBeat(actIndex, beatIndex, 'on_screen_text', e.target.value)}
-                          className="w-full mt-1 px-2 py-1 border border-brand/30 rounded focus:outline-brand text-sm"
+                          className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
                           placeholder="Graphics, captions (optional)"
                         />
                       ) : (
@@ -205,7 +205,7 @@ function VideoStoryboardDisplay({
                           type="text"
                           value={beat.article_anchor || ''}
                           onChange={(e) => onUpdateBeat(actIndex, beatIndex, 'article_anchor', e.target.value)}
-                          className="w-full mt-1 px-2 py-1 border border-brand/30 rounded focus:outline-brand text-xs"
+                          className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-xs"
                           placeholder="Article quote/reference (optional)"
                         />
                       ) : (
@@ -222,7 +222,7 @@ function VideoStoryboardDisplay({
             {/* Save/Cancel Buttons for Editing Act */}
             {editingActIndex === actIndex && (
               <div className="flex items-center gap-3 pt-4 border-t border-neutral-200">
-                <Button variant="primary" size="sm" onClick={onSaveEdit}>
+                <Button variant="default" size="sm" onClick={onSaveEdit}>
                   Save Changes
                 </Button>
                 <Button variant="ghost" size="sm" onClick={onCancelEdit}>
@@ -299,7 +299,7 @@ function AudioStoryboardDisplay({
                   type="text"
                   value={segment.segment_name}
                   onChange={(e) => onUpdateSegment(index, 'segment_name', e.target.value)}
-                  className="w-full px-2 py-1 border border-brand/30 rounded focus:outline-brand text-sm"
+                  className="w-full px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
                 />
               ) : (
                 <span className="text-neutral-800">{segment.segment_name}</span>
@@ -314,14 +314,14 @@ function AudioStoryboardDisplay({
                     type="text"
                     value={segment.timing}
                     onChange={(e) => onUpdateSegment(index, 'timing', e.target.value)}
-                    className="flex-1 px-2 py-1 border border-brand/30 rounded focus:outline-brand text-sm"
+                    className="flex-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
                     placeholder="0:00-2:00"
                   />
                   <input
                     type="number"
                     value={segment.duration_minutes}
                     onChange={(e) => onUpdateSegment(index, 'duration_minutes', parseFloat(e.target.value))}
-                    className="w-24 px-2 py-1 border border-brand/30 rounded focus:outline-brand text-sm"
+                    className="w-24 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
                     placeholder="Minutes"
                   />
                 </div>
@@ -336,7 +336,7 @@ function AudioStoryboardDisplay({
                 <textarea
                   value={Array.isArray(segment.script_or_points) ? segment.script_or_points.join('\n') : segment.script_or_points}
                   onChange={(e) => onUpdateSegment(index, 'script_or_points', e.target.value)}
-                  className="w-full px-2 py-1 border border-brand/30 rounded focus:outline-brand text-sm"
+                  className="w-full px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
                   rows={6}
                   placeholder="Script or talking points"
                 />
@@ -346,7 +346,7 @@ function AudioStoryboardDisplay({
                     <ul className="space-y-1">
                       {segment.script_or_points.map((point, i) => (
                         <li key={i} className="flex items-start gap-2 text-sm text-neutral-800">
-                          <span className="text-brand mt-1">•</span>
+                          <span className="text-primary mt-1">•</span>
                           <span>{point}</span>
                         </li>
                       ))}
@@ -377,7 +377,7 @@ function AudioStoryboardDisplay({
                     type="text"
                     value={segment.article_anchor || ''}
                     onChange={(e) => onUpdateSegment(index, 'article_anchor', e.target.value)}
-                    className="w-full px-2 py-1 border border-brand/30 rounded focus:outline-brand text-xs"
+                    className="w-full px-2 py-1 border border-primary/30 rounded focus:outline-brand text-xs"
                     placeholder="Article quote/reference (optional)"
                   />
                 ) : (
@@ -391,7 +391,7 @@ function AudioStoryboardDisplay({
             {/* Save/Cancel Buttons */}
             {editingSegmentIndex === index && (
               <div className="flex items-center gap-3 pt-4 border-t border-neutral-200">
-                <Button variant="primary" size="sm" onClick={onSaveEdit}>
+                <Button variant="default" size="sm" onClick={onSaveEdit}>
                   Save Changes
                 </Button>
                 <Button variant="ghost" size="sm" onClick={onCancelEdit}>
@@ -454,7 +454,7 @@ function TextStoryboardDisplay({
 
   return (
     <div className="space-y-4">
-      <div className="bg-brand/5 rounded-lg p-4 border border-brand/20">
+      <div className="bg-primary/5 rounded-lg p-4 border border-primary/20">
         <div className="flex items-start justify-between">
           <div className="flex-1">
             <h4 className="text-xl font-bold text-neutral-900 mb-1">{text.title.text}</h4>
@@ -480,7 +480,7 @@ function TextStoryboardDisplay({
               <textarea
                 value={text.introduction.hook}
                 onChange={(e) => onUpdateTextSection(-1, 'introduction.hook', e.target.value)}
-                className="w-full mt-1 px-2 py-1 border border-brand/30 rounded focus:outline-brand text-sm"
+                className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
                 rows={2}
               />
             ) : (
@@ -493,7 +493,7 @@ function TextStoryboardDisplay({
               <textarea
                 value={text.introduction.stakes}
                 onChange={(e) => onUpdateTextSection(-1, 'introduction.stakes', e.target.value)}
-                className="w-full mt-1 px-2 py-1 border border-brand/30 rounded focus:outline-brand text-sm"
+                className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
                 rows={2}
               />
             ) : (
@@ -506,7 +506,7 @@ function TextStoryboardDisplay({
               <textarea
                 value={text.introduction.preview}
                 onChange={(e) => onUpdateTextSection(-1, 'introduction.preview', e.target.value)}
-                className="w-full mt-1 px-2 py-1 border border-brand/30 rounded focus:outline-brand text-sm"
+                className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
                 rows={2}
               />
             ) : (
@@ -516,7 +516,7 @@ function TextStoryboardDisplay({
 
           {isEditingIntro && (
             <div className="flex items-center gap-3 pt-4 border-t border-neutral-200">
-              <Button variant="primary" size="sm" onClick={onSaveEdit}>
+              <Button variant="default" size="sm" onClick={onSaveEdit}>
                 Save Changes
               </Button>
               <Button variant="ghost" size="sm" onClick={onCancelEdit}>
@@ -542,7 +542,7 @@ function TextStoryboardDisplay({
                   type="text"
                   value={section.title}
                   onChange={(e) => onUpdateTextSection(index, 'title', e.target.value)}
-                  className="w-full mt-1 px-2 py-1 border border-brand/30 rounded focus:outline-brand text-sm"
+                  className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
                 />
               ) : null}
             </div>
@@ -554,7 +554,7 @@ function TextStoryboardDisplay({
                   <textarea
                     value={section.content_outline.join('\n')}
                     onChange={(e) => onUpdateTextSection(index, 'content_outline', e.target.value.split('\n'))}
-                    className="w-full mt-1 px-2 py-1 border border-brand/30 rounded focus:outline-brand text-sm"
+                    className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
                     rows={4}
                     placeholder="One point per line"
                   />
@@ -562,7 +562,7 @@ function TextStoryboardDisplay({
                   <ul className="space-y-1 mt-1">
                     {section.content_outline.map((point, i) => (
                       <li key={i} className="flex items-start gap-2 text-sm text-neutral-700">
-                        <span className="text-brand mt-1">•</span>
+                        <span className="text-primary mt-1">•</span>
                         <span>{point}</span>
                       </li>
                     ))}
@@ -579,7 +579,7 @@ function TextStoryboardDisplay({
                     type="text"
                     value={section.article_anchor || ''}
                     onChange={(e) => onUpdateTextSection(index, 'article_anchor', e.target.value)}
-                    className="w-full mt-1 px-2 py-1 border border-brand/30 rounded focus:outline-brand text-xs"
+                    className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-xs"
                     placeholder="Article quote/reference (optional)"
                   />
                 ) : (
@@ -592,7 +592,7 @@ function TextStoryboardDisplay({
 
             {editingSectionIndex === index && (
               <div className="flex items-center gap-3 pt-4 border-t border-neutral-200">
-                <Button variant="primary" size="sm" onClick={onSaveEdit}>
+                <Button variant="default" size="sm" onClick={onSaveEdit}>
                   Save Changes
                 </Button>
                 <Button variant="ghost" size="sm" onClick={onCancelEdit}>
@@ -616,7 +616,7 @@ function TextStoryboardDisplay({
               <textarea
                 value={text.conclusion.summary}
                 onChange={(e) => onUpdateTextSection(text.sections.length, 'conclusion.summary', e.target.value)}
-                className="w-full mt-1 px-2 py-1 border border-brand/30 rounded focus:outline-brand text-sm"
+                className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
                 rows={2}
               />
             ) : (
@@ -629,7 +629,7 @@ function TextStoryboardDisplay({
               <textarea
                 value={text.conclusion.cta}
                 onChange={(e) => onUpdateTextSection(text.sections.length, 'conclusion.cta', e.target.value)}
-                className="w-full mt-1 px-2 py-1 border border-brand/30 rounded focus:outline-brand text-sm"
+                className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
                 rows={2}
               />
             ) : (
@@ -639,7 +639,7 @@ function TextStoryboardDisplay({
 
           {isEditingConclusion && (
             <div className="flex items-center gap-3 pt-4 border-t border-neutral-200">
-              <Button variant="primary" size="sm" onClick={onSaveEdit}>
+              <Button variant="default" size="sm" onClick={onSaveEdit}>
                 Save Changes
               </Button>
               <Button variant="ghost" size="sm" onClick={onCancelEdit}>
@@ -717,7 +717,7 @@ function GraphicStoryboardDisplay({
                     type="text"
                     value={slide.headline}
                     onChange={(e) => onUpdateSlide(index, 'headline', e.target.value)}
-                    className="w-full mt-1 px-2 py-1 border border-brand/30 rounded focus:outline-brand text-sm font-bold"
+                    className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm font-bold"
                   />
                 ) : (
                   <h5 className="text-lg font-bold text-neutral-900 mt-1">{slide.headline}</h5>
@@ -730,7 +730,7 @@ function GraphicStoryboardDisplay({
                   <textarea
                     value={slide.body_text}
                     onChange={(e) => onUpdateSlide(index, 'body_text', e.target.value)}
-                    className="w-full mt-1 px-2 py-1 border border-brand/30 rounded focus:outline-brand text-sm"
+                    className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
                     rows={2}
                     placeholder="Max 20 words for slides"
                   />
@@ -745,7 +745,7 @@ function GraphicStoryboardDisplay({
                   <textarea
                     value={slide.visual_description}
                     onChange={(e) => onUpdateSlide(index, 'visual_description', e.target.value)}
-                    className="w-full mt-1 px-2 py-1 border border-brand/30 rounded focus:outline-brand text-sm"
+                    className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
                     rows={2}
                   />
                 ) : (
@@ -761,7 +761,7 @@ function GraphicStoryboardDisplay({
                       type="text"
                       value={slide.layout_notes || ''}
                       onChange={(e) => onUpdateSlide(index, 'layout_notes', e.target.value)}
-                      className="w-full mt-1 px-2 py-1 border border-brand/30 rounded focus:outline-brand text-sm"
+                      className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
                       placeholder="Layout notes (optional)"
                     />
                   ) : (
@@ -778,7 +778,7 @@ function GraphicStoryboardDisplay({
                       type="text"
                       value={slide.article_anchor || ''}
                       onChange={(e) => onUpdateSlide(index, 'article_anchor', e.target.value)}
-                      className="w-full mt-1 px-2 py-1 border border-brand/30 rounded focus:outline-brand text-xs"
+                      className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-xs"
                       placeholder="Article quote/reference (optional)"
                     />
                   ) : (
@@ -792,7 +792,7 @@ function GraphicStoryboardDisplay({
 
             {editingSlideIndex === index && (
               <div className="flex items-center gap-3 pt-4 border-t border-neutral-200">
-                <Button variant="primary" size="sm" onClick={onSaveEdit}>
+                <Button variant="default" size="sm" onClick={onSaveEdit}>
                   Save Changes
                 </Button>
                 <Button variant="ghost" size="sm" onClick={onCancelEdit}>
@@ -1178,7 +1178,7 @@ export function Step6ReviewStoryboard({
       {/* Enhanced Loading State */}
       {isGenerating && (
         <div className="flex flex-col items-center justify-center py-20">
-          <svg className="animate-spin h-12 w-12 text-brand mb-6" fill="none" viewBox="0 0 24 24">
+          <svg className="animate-spin h-12 w-12 text-primary mb-6" fill="none" viewBox="0 0 24 24">
             <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
             <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
           </svg>
@@ -1186,25 +1186,25 @@ export function Step6ReviewStoryboard({
           {/* Progress Steps */}
           <div className="space-y-3 mb-4">
             <div className={`flex items-center gap-3 ${loadingStep >= 1 ? 'opacity-100' : 'opacity-30'}`}>
-              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 1 ? 'bg-green-500 text-white' : 'bg-brand text-white'}`}>
+              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 1 ? 'bg-green-500 text-white' : 'bg-primary text-white'}`}>
                 {loadingStep > 1 ? '✓' : '1'}
               </div>
               <p className="text-sm font-medium text-neutral-800">Designing narrative approach</p>
             </div>
             <div className={`flex items-center gap-3 ${loadingStep >= 2 ? 'opacity-100' : 'opacity-30'}`}>
-              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 2 ? 'bg-green-500 text-white' : loadingStep === 2 ? 'bg-brand text-white' : 'bg-neutral-300 text-neutral-600'}`}>
+              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 2 ? 'bg-green-500 text-white' : loadingStep === 2 ? 'bg-primary text-white' : 'bg-neutral-300 text-neutral-600'}`}>
                 {loadingStep > 2 ? '✓' : '2'}
               </div>
               <p className="text-sm font-medium text-neutral-800">Structuring narrative beats</p>
             </div>
             <div className={`flex items-center gap-3 ${loadingStep >= 3 ? 'opacity-100' : 'opacity-30'}`}>
-              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 3 ? 'bg-green-500 text-white' : loadingStep === 3 ? 'bg-brand text-white' : 'bg-neutral-300 text-neutral-600'}`}>
+              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 3 ? 'bg-green-500 text-white' : loadingStep === 3 ? 'bg-primary text-white' : 'bg-neutral-300 text-neutral-600'}`}>
                 {loadingStep > 3 ? '✓' : '3'}
               </div>
               <p className="text-sm font-medium text-neutral-800">Anchoring to article facts</p>
             </div>
             <div className={`flex items-center gap-3 ${loadingStep >= 4 ? 'opacity-100' : 'opacity-30'}`}>
-              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep === 4 ? 'bg-brand text-white' : 'bg-neutral-300 text-neutral-600'}`}>
+              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep === 4 ? 'bg-primary text-white' : 'bg-neutral-300 text-neutral-600'}`}>
                 4
               </div>
               <p className="text-sm font-medium text-neutral-800">Generating {formatType || 'format'}-specific blueprint</p>
@@ -1221,28 +1221,28 @@ export function Step6ReviewStoryboard({
       {!isGenerating && storyboard && (
         <>
           {/* Summary Card */}
-          <div className="bg-brand/5 rounded-xl p-6 border border-brand/20 mb-6">
+          <div className="bg-primary/5 rounded-xl p-6 border border-primary/20 mb-6">
             <div className="grid grid-cols-2 md:grid-cols-4 gap-6 text-sm">
               <div>
-                <p className="text-xs font-semibold text-brand mb-2">Angle:</p>
+                <p className="text-xs font-semibold text-primary mb-2">Angle:</p>
                 <p className="font-bold text-neutral-900">
                   {wizardData.angles?.[wizardData.selectedAngle!]?.angle_title || wizardData.angles?.[wizardData.selectedAngle!]?.title}
                 </p>
               </div>
               <div>
-                <p className="text-xs font-semibold text-brand mb-2">Narrative Framework:</p>
+                <p className="text-xs font-semibold text-primary mb-2">Narrative Framework:</p>
                 <p className="font-bold text-neutral-900">
                   {storyboard?.narrative_framework?.name || 'Auto-selected'}
                 </p>
               </div>
               <div>
-                <p className="text-xs font-semibold text-brand mb-2">Format:</p>
+                <p className="text-xs font-semibold text-primary mb-2">Format:</p>
                 <p className="font-bold text-neutral-900">
                   {wizardData.format?.spec_name}
                 </p>
               </div>
               <div>
-                <p className="text-xs font-semibold text-brand mb-2">Type:</p>
+                <p className="text-xs font-semibold text-primary mb-2">Type:</p>
                 <p className="font-bold text-neutral-900 uppercase">
                   {formatType}
                 </p>
@@ -1263,7 +1263,7 @@ export function Step6ReviewStoryboard({
             <ul className="space-y-2">
               {displayStoryboard?.narrative_strategy?.map((strategy, i) => (
                 <li key={i} className="flex items-start gap-2 text-sm text-neutral-800">
-                  <span className="text-brand mt-1">•</span>
+                  <span className="text-primary mt-1">•</span>
                   <span>{strategy}</span>
                 </li>
               ))}
@@ -1274,7 +1274,7 @@ export function Step6ReviewStoryboard({
             <ul className="space-y-2">
               {displayStoryboard?.audience_starting_point?.map((point, i) => (
                 <li key={i} className="flex items-start gap-2 text-sm text-neutral-800">
-                  <span className="text-brand mt-1">•</span>
+                  <span className="text-primary mt-1">•</span>
                   <span>{point}</span>
                 </li>
               ))}
@@ -1400,7 +1400,7 @@ export function Step6ReviewStoryboard({
           Back
         </Button>
         <Button
-          variant="primary"
+          variant="default"
           size="lg"
           onClick={handleContinue}
           disabled={!storyboard || isGenerating}

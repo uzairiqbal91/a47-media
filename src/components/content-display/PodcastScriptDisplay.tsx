@@ -45,7 +45,7 @@ export function PodcastScriptDisplay({ data }: PodcastScriptDisplayProps) {
         </div>
         <button
           onClick={handleCopyFullScript}
-          className="px-3 py-1.5 text-xs font-semibold text-brand hover:bg-brand/5 rounded-lg transition-colors flex items-center gap-1.5"
+          className="px-3 py-1.5 text-xs font-semibold text-primary hover:bg-primary/5 rounded-lg transition-colors flex items-center gap-1.5"
         >
           {copied ? (
             <>

@@ -2,7 +2,7 @@
 
 import { useState, useMemo } from 'react'
 import Link from 'next/link'
-import { Button } from '@/components/ui/LegacyButton'
+import { Button } from '@/components/ui/button'
 import type { WizardData } from './ContentWizard'
 import { isLensUsable } from '@/lib/lens/lens-validation'
 
@@ -99,7 +99,7 @@ export function Step2SelectLens({
             You need to create a complete lens before generating content. A lens should have at least 3 sections filled with meaningful content.
           </p>
           <Link href="/dashboard/lens/create/qa">
-            <Button variant="primary">
+            <Button variant="default">
               Create Your First Lens
             </Button>
           </Link>
@@ -120,7 +120,7 @@ export function Step2SelectLens({
               className={`
                 text-left p-6 rounded-xl border-2 transition-all
                 ${isSelected
-                  ? 'border-brand bg-brand/5 shadow-lg'
+                  ? 'border-primary bg-primary/5 shadow-lg'
                   : 'border-neutral-200 hover:border-neutral-300 bg-white/60'
                 }
               `}
@@ -142,7 +142,7 @@ export function Step2SelectLens({
                 </div>
 
                 {isSelected ? (
-                  <svg className="w-6 h-6 text-brand" fill="currentColor" viewBox="0 0 20 20">
+                  <svg className="w-6 h-6 text-primary" fill="currentColor" viewBox="0 0 20 20">
                     <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
                   </svg>
                 ) : (
@@ -176,7 +176,7 @@ export function Step2SelectLens({
           Back
         </Button>
         <Button
-          variant="primary"
+          variant="default"
           size="lg"
           onClick={handleContinue}
           disabled={!selectedLensId}
