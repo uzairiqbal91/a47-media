@@ -3,7 +3,7 @@
 import { useState, useEffect, Suspense } from 'react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { Button } from '@/components/ui/LegacyButton'
+import { Button } from '@/components/ui/button'
 import { createClient } from '@/lib/supabase/client'
 
 function LoginForm() {
@@ -148,12 +148,11 @@ function LoginForm() {
             {/* Submit Button */}
             <Button
               type="submit"
-              variant="secondary"
               size="lg"
-              fullWidth
-              isLoading={loading}
+              disabled={loading}
+              className="w-full"
             >
-              Sign In
+              {loading ? 'Signing in...' : 'Sign In'}
             </Button>
           </form>
 
@@ -171,7 +170,7 @@ function LoginForm() {
 
           {/* Sign Up Link */}
           <Link href="/auth/sign-up">
-            <Button variant="outline" size="lg" fullWidth>
+            <Button variant="outline" size="lg" className="w-full">
               Create Account
             </Button>
           </Link>

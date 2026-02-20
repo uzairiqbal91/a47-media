@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { Button } from '@/components/ui/LegacyButton'
+import { Button } from '@/components/ui/button'
 import { createClient } from '@/lib/supabase/client'
 
 export default function SignUpPage() {
@@ -106,7 +106,7 @@ export default function SignUpPage() {
               Check your email to confirm your account, or you'll be redirected to the dashboard shortly.
             </p>
             <Link href="/auth/login">
-              <Button variant="secondary" size="lg" fullWidth>
+              <Button size="lg" className="w-full">
                 Go to Login
               </Button>
             </Link>
@@ -242,12 +242,11 @@ export default function SignUpPage() {
             {/* Submit Button */}
             <Button
               type="submit"
-              variant="secondary"
               size="lg"
-              fullWidth
-              isLoading={loading}
+              disabled={loading}
+              className="w-full"
             >
-              Create Account
+              {loading ? 'Creating account...' : 'Create Account'}
             </Button>
           </form>
 
@@ -265,7 +264,7 @@ export default function SignUpPage() {
 
           {/* Login Link */}
           <Link href="/auth/login">
-            <Button variant="outline" size="lg" fullWidth>
+            <Button variant="outline" size="lg" className="w-full">
               Sign In
             </Button>
           </Link>

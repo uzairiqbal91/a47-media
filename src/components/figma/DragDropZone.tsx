@@ -1,8 +1,8 @@
 'use client'
 
 import { useCallback, useState } from 'react'
-import { cn } from '@/lib/utils/cn'
-import { Button } from '@/components/ui/LegacyButton'
+import { cn } from '@/lib/utils'
+import { Button } from '@/components/ui/button'
 
 interface DragDropZoneProps {
   onFileSelect: (file: File, content: Record<string, unknown>) => void
@@ -70,7 +70,7 @@ export function DragDropZone({ onFileSelect, isLoading }: DragDropZoneProps) {
         className={cn(
           'relative border-2 border-dashed rounded-2xl p-12 text-center transition-all duration-300',
           isDragging
-            ? 'border-brand bg-brand-surface'
+            ? 'border-primary bg-primary/5'
             : 'border-neutral-300 bg-white hover:border-neutral-400'
         )}
       >
@@ -85,9 +85,9 @@ export function DragDropZone({ onFileSelect, isLoading }: DragDropZoneProps) {
         <div className="flex flex-col items-center">
           <div className={cn(
             'w-16 h-16 rounded-2xl flex items-center justify-center mb-6 transition-colors',
-            isDragging ? 'bg-brand/20' : 'bg-neutral-100'
+            isDragging ? 'bg-primary/20' : 'bg-neutral-100'
           )}>
-            <svg className={cn('w-8 h-8', isDragging ? 'text-brand' : 'text-neutral-400')} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <svg className={cn('w-8 h-8', isDragging ? 'text-primary' : 'text-neutral-400')} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
             </svg>
           </div>
@@ -115,8 +115,8 @@ export function DragDropZone({ onFileSelect, isLoading }: DragDropZoneProps) {
 
       {selectedFile && !error && (
         <div className="flex items-center gap-4 p-4 rounded-xl bg-white border border-neutral-200 transition-all duration-300">
-          <div className="w-10 h-10 rounded-lg bg-brand/10 flex items-center justify-center">
-            <svg className="w-5 h-5 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+          <div className="w-10 h-10 rounded-lg bg-primary/10 flex items-center justify-center">
+            <svg className="w-5 h-5 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
             </svg>
           </div>

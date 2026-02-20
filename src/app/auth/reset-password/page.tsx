@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { Button } from '@/components/ui/LegacyButton'
+import { Button } from '@/components/ui/button'
 import { createClient } from '@/lib/supabase/client'
 
 export default function ResetPasswordPage() {
@@ -96,13 +96,13 @@ export default function ResetPasswordPage() {
             </p>
 
             <Link href="/auth/forgot-password">
-              <Button variant="secondary" size="lg" fullWidth>
+              <Button size="lg" className="w-full">
                 Request New Reset Link
               </Button>
             </Link>
 
             <Link href="/auth/login" className="block mt-4">
-              <Button variant="outline" size="lg" fullWidth>
+              <Button variant="outline" size="lg" className="w-full">
                 Back to Login
               </Button>
             </Link>
@@ -175,13 +175,11 @@ export default function ResetPasswordPage() {
             {/* Submit Button */}
             <Button
               type="submit"
-              variant="secondary"
               size="lg"
-              fullWidth
-              isLoading={loading}
-              disabled={!validSession}
+              disabled={loading || !validSession}
+              className="w-full"
             >
-              Reset Password
+              {loading ? 'Resetting...' : 'Reset Password'}
             </Button>
           </form>
 

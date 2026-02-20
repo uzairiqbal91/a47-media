@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { Layer, LayerType } from '@/lib/figma/types'
-import { cn } from '@/lib/utils/cn'
+import { cn } from '@/lib/utils'
 
 interface LayerRowProps {
   layer: Layer
@@ -29,7 +29,7 @@ export function LayerRow({
 
   const getTypeColor = (type: LayerType) => {
     switch (type) {
-      case 'text': return 'bg-brand'
+      case 'text': return 'bg-primary'
       case 'image': return 'bg-green-500'
       case 'decorative': return 'bg-neutral-400'
     }
@@ -37,7 +37,7 @@ export function LayerRow({
 
   const getTypeBadgeStyle = (type: LayerType) => {
     switch (type) {
-      case 'text': return 'bg-brand/10 text-brand'
+      case 'text': return 'bg-primary/10 text-primary'
       case 'image': return 'bg-green-50 text-green-700'
       case 'decorative': return 'bg-neutral-100 text-neutral-600'
     }
@@ -56,7 +56,7 @@ export function LayerRow({
       className={cn(
         'border rounded-xl transition-all duration-200',
         isSelected
-          ? 'border-brand bg-brand-surface'
+          ? 'border-primary bg-primary/5'
           : 'border-neutral-200 bg-white hover:border-neutral-300'
       )}
     >
@@ -143,7 +143,7 @@ export function LayerRow({
               className={cn(
                 'h-7 px-2 text-xs gap-1 flex items-center rounded-lg transition-colors',
                 layer.requiresInput
-                  ? 'bg-brand/10 text-brand hover:bg-brand/20'
+                  ? 'bg-primary/10 text-primary hover:bg-primary/20'
                   : 'text-neutral-500 hover:text-neutral-700 hover:bg-neutral-100'
               )}
             >
@@ -165,7 +165,7 @@ export function LayerRow({
             <select
               value={layer.type}
               onChange={(e) => onUpdate({ type: e.target.value as LayerType })}
-              className="w-full px-4 py-3 border border-neutral-300 rounded-xl text-neutral-900 focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent text-sm"
+              className="w-full px-4 py-3 border border-neutral-300 rounded-xl text-neutral-900 focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent text-sm"
             >
               <option value="text">Text Input</option>
               <option value="image">Image Placeholder</option>
@@ -187,7 +187,7 @@ export function LayerRow({
                     inputName: e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, '_')
                   })}
                   placeholder="variable_name"
-                  className="w-full px-8 py-3 border border-neutral-300 rounded-xl text-neutral-900 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
+                  className="w-full px-8 py-3 border border-neutral-300 rounded-xl text-neutral-900 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent"
                 />
                 <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-neutral-400 font-mono">
                   {'}}'}
@@ -210,7 +210,7 @@ export function LayerRow({
                 onChange={(e) => onUpdate({ textContent: e.target.value })}
                 placeholder="Enter text content..."
                 rows={2}
-                className="w-full px-4 py-3 border border-neutral-300 rounded-xl text-neutral-900 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
+                className="w-full px-4 py-3 border border-neutral-300 rounded-xl text-neutral-900 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent"
               />
               <p className="text-[10px] text-neutral-500">
                 The text displayed on this layer. Edit here to preview changes on the canvas.
@@ -236,7 +236,7 @@ export function LayerRow({
                     min={0}
                     value={layer.minWords || 0}
                     onChange={(e) => onUpdate({ minWords: parseInt(e.target.value) || 0 })}
-                    className="w-full px-3 py-2 border border-neutral-300 rounded-xl text-neutral-900 text-xs focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
+                    className="w-full px-3 py-2 border border-neutral-300 rounded-xl text-neutral-900 text-xs focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent"
                   />
                 </div>
                 <div className="space-y-2">
@@ -246,7 +246,7 @@ export function LayerRow({
                     min={0}
                     value={layer.maxWords || 0}
                     onChange={(e) => onUpdate({ maxWords: parseInt(e.target.value) || 0 })}
-                    className="w-full px-3 py-2 border border-neutral-300 rounded-xl text-neutral-900 text-xs focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
+                    className="w-full px-3 py-2 border border-neutral-300 rounded-xl text-neutral-900 text-xs focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent"
                   />
                 </div>
                 <div className="space-y-2">
@@ -256,7 +256,7 @@ export function LayerRow({
                     min={0}
                     value={layer.maxCharacters || 0}
                     onChange={(e) => onUpdate({ maxCharacters: parseInt(e.target.value) || 0 })}
-                    className="w-full px-3 py-2 border border-neutral-300 rounded-xl text-neutral-900 text-xs focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
+                    className="w-full px-3 py-2 border border-neutral-300 rounded-xl text-neutral-900 text-xs focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent"
                   />
                 </div>
               </div>
@@ -273,7 +273,7 @@ export function LayerRow({
                   type="number"
                   value={layer.x}
                   onChange={(e) => onUpdate({ x: parseInt(e.target.value) || 0 })}
-                  className="w-full px-2 py-2 border border-neutral-300 rounded-lg text-neutral-900 text-xs focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
+                  className="w-full px-2 py-2 border border-neutral-300 rounded-lg text-neutral-900 text-xs focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent"
                 />
               </div>
               <div>
@@ -282,7 +282,7 @@ export function LayerRow({
                   type="number"
                   value={layer.y}
                   onChange={(e) => onUpdate({ y: parseInt(e.target.value) || 0 })}
-                  className="w-full px-2 py-2 border border-neutral-300 rounded-lg text-neutral-900 text-xs focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
+                  className="w-full px-2 py-2 border border-neutral-300 rounded-lg text-neutral-900 text-xs focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent"
                 />
               </div>
               <div>
@@ -291,7 +291,7 @@ export function LayerRow({
                   type="number"
                   value={layer.width}
                   onChange={(e) => onUpdate({ width: parseInt(e.target.value) || 0 })}
-                  className="w-full px-2 py-2 border border-neutral-300 rounded-lg text-neutral-900 text-xs focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
+                  className="w-full px-2 py-2 border border-neutral-300 rounded-lg text-neutral-900 text-xs focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent"
                 />
               </div>
               <div>
@@ -300,7 +300,7 @@ export function LayerRow({
                   type="number"
                   value={layer.height}
                   onChange={(e) => onUpdate({ height: parseInt(e.target.value) || 0 })}
-                  className="w-full px-2 py-2 border border-neutral-300 rounded-lg text-neutral-900 text-xs focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
+                  className="w-full px-2 py-2 border border-neutral-300 rounded-lg text-neutral-900 text-xs focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent"
                 />
               </div>
             </div>

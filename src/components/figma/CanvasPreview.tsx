@@ -227,7 +227,7 @@ export function CanvasPreview({
               )}
               {layer.requiresInput && (
                 <span
-                  className="absolute -top-5 right-0 text-[10px] font-medium px-1.5 py-0.5 rounded whitespace-nowrap flex items-center gap-0.5 bg-brand text-white"
+                  className="absolute -top-5 right-0 text-[10px] font-medium px-1.5 py-0.5 rounded whitespace-nowrap flex items-center gap-0.5 bg-primary text-white"
                 >
                   <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
                     <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />

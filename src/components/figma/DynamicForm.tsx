@@ -1,7 +1,7 @@
 'use client'
 
 import { Layer } from '@/lib/figma/types'
-import { cn } from '@/lib/utils/cn'
+import { cn } from '@/lib/utils'
 
 interface DynamicFormProps {
   layers: Layer[]
@@ -66,7 +66,7 @@ export function DynamicForm({ layers, values, onChange }: DynamicFormProps) {
                     onChange={(e) => onChange(layer.id, e.target.value)}
                     placeholder={`Enter ${layer.inputName || layer.name.toLowerCase()}...`}
                     className={cn(
-                      'w-full px-4 py-3 border rounded-xl text-neutral-900 placeholder:text-neutral-400 resize-none focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent',
+                      'w-full px-4 py-3 border rounded-xl text-neutral-900 placeholder:text-neutral-400 resize-none focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent',
                       isOverCharLimit || isOverWordLimit ? 'border-red-400' : 'border-neutral-300'
                     )}
                     rows={3}
@@ -77,7 +77,7 @@ export function DynamicForm({ layers, values, onChange }: DynamicFormProps) {
                     onChange={(e) => onChange(layer.id, e.target.value)}
                     placeholder={`Enter ${layer.inputName || layer.name.toLowerCase()}...`}
                     className={cn(
-                      'w-full px-4 py-3 border rounded-xl text-neutral-900 placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent',
+                      'w-full px-4 py-3 border rounded-xl text-neutral-900 placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent',
                       isOverCharLimit || isOverWordLimit ? 'border-red-400' : 'border-neutral-300'
                     )}
                   />
@@ -88,7 +88,7 @@ export function DynamicForm({ layers, values, onChange }: DynamicFormProps) {
                     value={value}
                     onChange={(e) => onChange(layer.id, e.target.value)}
                     placeholder="Enter image URL..."
-                    className="w-full px-4 py-3 border border-neutral-300 rounded-xl text-neutral-900 placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
+                    className="w-full px-4 py-3 border border-neutral-300 rounded-xl text-neutral-900 placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent"
                   />
                   {value && (
                     <div className="relative aspect-video rounded-xl overflow-hidden bg-neutral-100 border border-neutral-200">

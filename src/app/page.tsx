@@ -1,5 +1,5 @@
 import Link from 'next/link'
-import { Button } from '@/components/ui/LegacyButton'
+import { Button } from '@/components/ui/button'
 
 export default function HomePage() {
   return (
@@ -20,7 +20,7 @@ export default function HomePage() {
               </Button>
             </Link>
             <Link href="/auth/sign-up">
-              <Button variant="secondary" size="sm">
+              <Button size="sm">
                 Get Started
               </Button>
             </Link>
@@ -43,7 +43,7 @@ export default function HomePage() {
             </p>
             <div className="flex items-center justify-center gap-4">
               <Link href="/auth/sign-up">
-                <Button variant="secondary" size="lg">
+                <Button size="lg">
                   Start Creating
                 </Button>
               </Link>
@@ -282,7 +282,7 @@ export default function HomePage() {
             Join publishers who've simplified their content workflow
           </p>
           <Link href="/auth/sign-up">
-            <Button variant="secondary" size="lg">
+            <Button size="lg">
               Get Started
             </Button>
           </Link>

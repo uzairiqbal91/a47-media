@@ -240,18 +240,16 @@ export function LensSamplesWizard() {
             size="lg"
             onClick={handleSave}
             disabled={!hasUnsavedChanges || isSaving}
-            isLoading={isSaving}
           >
-            Save Version
+            {isSaving ? 'Saving...' : 'Save Version'}
           </Button>
           <Button
             variant="default"
             size="lg"
             onClick={handleMarkDefinitive}
             disabled={isSaving}
-            isLoading={isSaving}
           >
-            Save as Definitive & Finish
+            {isSaving ? 'Saving...' : 'Save as Definitive & Finish'}
           </Button>
         </div>
 
@@ -383,7 +381,6 @@ export function LensSamplesWizard() {
           size="lg"
           onClick={handleGenerate}
           disabled={!canGenerate() || isGenerating}
-          isLoading={isGenerating}
         >
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />

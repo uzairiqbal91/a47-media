@@ -3,7 +3,7 @@
 import { useCallback } from 'react'
 import { Layer } from '@/lib/figma/types'
 import { LayerRow } from './LayerRow'
-import { Button } from '@/components/ui/LegacyButton'
+import { Button } from '@/components/ui/button'
 
 interface LayerListProps {
   layers: Layer[]
@@ -47,7 +47,7 @@ export function LayerList({
       <div className="p-4 border-b border-neutral-200 flex items-center justify-between">
         <div className="flex items-center gap-2">
           <h2 className="font-semibold text-neutral-900">Layers</h2>
-          <span className="px-2 py-0.5 bg-brand/10 text-brand text-xs font-semibold rounded-full">
+          <span className="px-2 py-0.5 bg-primary/10 text-primary text-xs font-semibold rounded-full">
             {layers.length}
           </span>
         </div>
@@ -76,11 +76,9 @@ export function LayerList({
           {textInputCount} text input{textInputCount !== 1 ? 's' : ''}, {imageCount} image placeholder{imageCount !== 1 ? 's' : ''}, {decorativeCount} decorative
         </p>
         <Button
-          variant="secondary"
-          size="md"
           onClick={onSave}
           disabled={isSaving}
-          fullWidth
+          className="w-full"
         >
           {isSaving ? 'Saving...' : 'Save Template'}
         </Button>

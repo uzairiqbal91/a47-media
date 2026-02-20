@@ -3,8 +3,10 @@
 import { useState } from 'react'
 import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
-import { Button } from '@/components/ui/LegacyButton'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import type { User } from '@supabase/supabase-js'
+import { User as UserIcon, Lock, Settings, Palette, RefreshCw, ChevronRight, Info, CheckCircle, AlertCircle, LogOut } from 'lucide-react'
 
 interface SettingsFormProps {
   user: User
@@ -98,27 +100,15 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
   }
 
   const tabs = [
-    { id: 'profile' as const, label: 'Profile', icon: (
-      <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-      </svg>
-    )},
-    { id: 'account' as const, label: 'Account', icon: (
-      <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-      </svg>
-    )},
-    { id: 'preferences' as const, label: 'Preferences', icon: (
-      <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" />
-      </svg>
-    )},
+    { id: 'profile' as const, label: 'Profile', icon: <UserIcon className="w-4 h-4" /> },
+    { id: 'account' as const, label: 'Account', icon: <Lock className="w-4 h-4" /> },
+    { id: 'preferences' as const, label: 'Preferences', icon: <Settings className="w-4 h-4" /> },
   ]
 
   return (
-    <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 overflow-hidden">
+    <div className="rounded-lg border bg-card overflow-hidden">
       {/* Tabs */}
-      <div className="border-b border-neutral-200 bg-white/60">
+      <div className="border-b bg-muted/50">
         <div className="flex">
           {tabs.map((tab) => (
             <button
@@ -126,8 +116,8 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
               onClick={() => setActiveTab(tab.id)}
               className={`flex-1 flex items-center justify-center gap-2 px-6 py-4 text-sm font-semibold transition-all ${
                 activeTab === tab.id
-                  ? 'text-brand border-b-2 border-brand bg-white/80'
-                  : 'text-neutral-600 hover:text-brand hover:bg-white/40'
+                  ? 'text-primary border-b-2 border-primary bg-background'
+                  : 'text-muted-foreground hover:text-primary hover:bg-background/50'
               }`}
             >
               {tab.icon}
@@ -139,20 +129,16 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
 
       {/* Message Display */}
       {message && (
-        <div className={`mx-6 mt-6 p-4 rounded-xl ${
+        <div className={`mx-6 mt-6 p-4 rounded-lg ${
           message.type === 'success'
-            ? 'bg-green-50 border border-green-200 text-green-800'
-            : 'bg-red-50 border border-red-200 text-red-800'
+            ? 'bg-emerald-50 border border-emerald-200 text-emerald-800'
+            : 'bg-destructive/5 border border-destructive/20 text-destructive'
         }`}>
           <div className="flex items-start gap-3">
             {message.type === 'success' ? (
-              <svg className="w-5 h-5 flex-shrink-0 mt-0.5" fill="currentColor" viewBox="0 0 20 20">
-                <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
-              </svg>
+              <CheckCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
             ) : (
-              <svg className="w-5 h-5 flex-shrink-0 mt-0.5" fill="currentColor" viewBox="0 0 20 20">
-                <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
-              </svg>
+              <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
             )}
             <p className="text-sm font-medium">{message.text}</p>
           </div>
@@ -165,38 +151,37 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
         {activeTab === 'profile' && (
           <form onSubmit={handleUpdateProfile} className="space-y-6">
             <div>
-              <h3 className="text-lg font-bold text-neutral-900 mb-4">Profile Information</h3>
+              <h3 className="text-lg font-display font-bold text-foreground mb-4">Profile Information</h3>
 
               <div className="space-y-4">
                 <div>
-                  <label className="block text-sm font-semibold text-neutral-700 mb-2">
+                  <label className="block text-sm font-semibold text-foreground mb-2">
                     Email
                   </label>
-                  <input
+                  <Input
                     type="email"
                     value={user.email}
                     disabled
-                    className="w-full px-4 py-3 bg-neutral-100 border border-neutral-300 rounded-xl text-neutral-500 cursor-not-allowed"
+                    className="bg-muted cursor-not-allowed"
                   />
-                  <p className="text-xs text-neutral-500 mt-1">Email cannot be changed</p>
+                  <p className="text-xs text-muted-foreground mt-1">Email cannot be changed</p>
                 </div>
 
                 <div>
-                  <label htmlFor="name" className="block text-sm font-semibold text-neutral-700 mb-2">
+                  <label htmlFor="name" className="block text-sm font-semibold text-foreground mb-2">
                     Name
                   </label>
-                  <input
+                  <Input
                     id="name"
                     type="text"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="Your name"
-                    className="w-full px-4 py-3 border border-neutral-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
                   />
                 </div>
 
                 <div>
-                  <label htmlFor="bio" className="block text-sm font-semibold text-neutral-700 mb-2">
+                  <label htmlFor="bio" className="block text-sm font-semibold text-foreground mb-2">
                     Bio
                   </label>
                   <textarea
@@ -205,17 +190,15 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
                     onChange={(e) => setBio(e.target.value)}
                     placeholder="Tell us about yourself"
                     rows={4}
-                    className="w-full px-4 py-3 border border-neutral-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent resize-none"
+                    className="flex w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 resize-none"
                   />
                 </div>
               </div>
             </div>
 
-            <div className="pt-4 border-t border-neutral-200">
+            <div className="pt-4 border-t">
               <Button
                 type="submit"
-                variant="primary"
-                size="lg"
                 disabled={isLoading}
                 className="w-full sm:w-auto"
               >
@@ -230,40 +213,36 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
           <div className="space-y-8">
             {/* Change Password */}
             <div>
-              <h3 className="text-lg font-bold text-neutral-900 mb-4">Change Password</h3>
+              <h3 className="text-lg font-display font-bold text-foreground mb-4">Change Password</h3>
               <form onSubmit={handleChangePassword} className="space-y-4">
                 <div>
-                  <label htmlFor="new-password" className="block text-sm font-semibold text-neutral-700 mb-2">
+                  <label htmlFor="new-password" className="block text-sm font-semibold text-foreground mb-2">
                     New Password
                   </label>
-                  <input
+                  <Input
                     id="new-password"
                     type="password"
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
                     placeholder="Enter new password"
-                    className="w-full px-4 py-3 border border-neutral-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
                   />
                 </div>
 
                 <div>
-                  <label htmlFor="confirm-password" className="block text-sm font-semibold text-neutral-700 mb-2">
+                  <label htmlFor="confirm-password" className="block text-sm font-semibold text-foreground mb-2">
                     Confirm New Password
                   </label>
-                  <input
+                  <Input
                     id="confirm-password"
                     type="password"
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     placeholder="Confirm new password"
-                    className="w-full px-4 py-3 border border-neutral-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
                   />
                 </div>
 
                 <Button
                   type="submit"
-                  variant="primary"
-                  size="lg"
                   disabled={isLoading || !newPassword || !confirmPassword}
                   className="w-full sm:w-auto"
                 >
@@ -273,17 +252,14 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
             </div>
 
             {/* Account Actions */}
-            <div className="pt-8 border-t border-neutral-200">
-              <h3 className="text-lg font-bold text-neutral-900 mb-4">Account Actions</h3>
+            <div className="pt-8 border-t">
+              <h3 className="text-lg font-display font-bold text-foreground mb-4">Account Actions</h3>
               <Button
                 variant="outline"
-                size="lg"
                 onClick={handleSignOut}
-                className="w-full sm:w-auto"
+                className="w-full sm:w-auto gap-2"
               >
-                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
-                </svg>
+                <LogOut className="w-4 h-4" />
                 Sign Out
               </Button>
             </div>
@@ -295,8 +271,8 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
           <div className="space-y-8">
             {/* Advanced Tools Section */}
             <div>
-              <h3 className="text-lg font-bold text-neutral-900 mb-2">Advanced Tools</h3>
-              <p className="text-neutral-600 mb-4">
+              <h3 className="text-lg font-display font-bold text-foreground mb-2">Advanced Tools</h3>
+              <p className="text-muted-foreground mb-4">
                 Configure your brand assets and automation workflows.
               </p>
 
@@ -304,58 +280,48 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
                 {/* Brand Kit */}
                 <Link
                   href="/dashboard/brand-kit"
-                  className="group flex items-center gap-4 p-4 rounded-xl border border-neutral-200 hover:border-brand/30 hover:bg-brand/5 transition-all"
+                  className="group flex items-center gap-4 p-4 rounded-lg border hover:border-primary/30 hover:bg-primary/5 transition-all"
                 >
-                  <div className="w-12 h-12 rounded-xl bg-purple-100 flex items-center justify-center flex-shrink-0 group-hover:bg-purple-200 transition-colors">
-                    <svg className="w-6 h-6 text-purple-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 21a4 4 0 01-4-4V5a2 2 0 012-2h4a2 2 0 012 2v12a4 4 0 01-4 4zm0 0h12a2 2 0 002-2v-4a2 2 0 00-2-2h-2.343M11 7.343l1.657-1.657a2 2 0 012.828 0l2.829 2.829a2 2 0 010 2.828l-8.486 8.485M7 17h.01" />
-                    </svg>
+                  <div className="w-12 h-12 rounded-lg bg-purple-100 flex items-center justify-center flex-shrink-0 group-hover:bg-purple-200 transition-colors">
+                    <Palette className="w-6 h-6 text-purple-600" />
                   </div>
                   <div className="flex-1">
-                    <h4 className="font-semibold text-neutral-900 group-hover:text-brand transition-colors">Brand Kit</h4>
-                    <p className="text-sm text-neutral-500">Colors, templates, guidelines, and AI avatar</p>
+                    <h4 className="font-semibold text-foreground group-hover:text-primary transition-colors">Brand Kit</h4>
+                    <p className="text-sm text-muted-foreground">Colors, templates, guidelines, and AI avatar</p>
                   </div>
-                  <svg className="w-5 h-5 text-neutral-400 group-hover:text-brand group-hover:translate-x-1 transition-all" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                  </svg>
+                  <ChevronRight className="w-5 h-5 text-muted-foreground group-hover:text-primary group-hover:translate-x-1 transition-all" />
                 </Link>
 
                 {/* Automations */}
                 <Link
                   href="/dashboard/automations"
-                  className="group flex items-center gap-4 p-4 rounded-xl border border-neutral-200 hover:border-brand/30 hover:bg-brand/5 transition-all"
+                  className="group flex items-center gap-4 p-4 rounded-lg border hover:border-primary/30 hover:bg-primary/5 transition-all"
                 >
-                  <div className="w-12 h-12 rounded-xl bg-blue-100 flex items-center justify-center flex-shrink-0 group-hover:bg-blue-200 transition-colors">
-                    <svg className="w-6 h-6 text-blue-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                    </svg>
+                  <div className="w-12 h-12 rounded-lg bg-blue-100 flex items-center justify-center flex-shrink-0 group-hover:bg-blue-200 transition-colors">
+                    <RefreshCw className="w-6 h-6 text-blue-600" />
                   </div>
                   <div className="flex-1">
-                    <h4 className="font-semibold text-neutral-900 group-hover:text-brand transition-colors">Automations</h4>
-                    <p className="text-sm text-neutral-500">Schedule automatic content generation</p>
+                    <h4 className="font-semibold text-foreground group-hover:text-primary transition-colors">Automations</h4>
+                    <p className="text-sm text-muted-foreground">Schedule automatic content generation</p>
                   </div>
-                  <svg className="w-5 h-5 text-neutral-400 group-hover:text-brand group-hover:translate-x-1 transition-all" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                  </svg>
+                  <ChevronRight className="w-5 h-5 text-muted-foreground group-hover:text-primary group-hover:translate-x-1 transition-all" />
                 </Link>
               </div>
             </div>
 
             {/* Default Preferences Section */}
-            <div className="pt-6 border-t border-neutral-200">
-              <h3 className="text-lg font-bold text-neutral-900 mb-2">Default Preferences</h3>
-              <p className="text-neutral-600 mb-4">
+            <div className="pt-6 border-t">
+              <h3 className="text-lg font-display font-bold text-foreground mb-2">Default Preferences</h3>
+              <p className="text-muted-foreground mb-4">
                 Set your default content generation settings.
               </p>
 
-              <div className="bg-brand/5 border border-brand/20 rounded-xl p-6">
+              <div className="bg-primary/5 border border-primary/20 rounded-lg p-6">
                 <div className="flex items-start gap-3">
-                  <svg className="w-6 h-6 text-brand flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                  </svg>
+                  <Info className="w-5 h-5 text-primary flex-shrink-0 mt-0.5" />
                   <div>
-                    <p className="font-semibold text-neutral-900 mb-2">Coming Soon</p>
-                    <p className="text-sm text-neutral-600">
+                    <p className="font-semibold text-foreground mb-2">Coming Soon</p>
+                    <p className="text-sm text-muted-foreground">
                       Default House Lens selection, favorite output formats, and content generation settings will be available in a future update.
                     </p>
                   </div>

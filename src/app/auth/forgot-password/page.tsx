@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import Link from 'next/link'
-import { Button } from '@/components/ui/LegacyButton'
+import { Button } from '@/components/ui/button'
 import { createClient } from '@/lib/supabase/client'
 
 export default function ForgotPasswordPage() {
@@ -69,7 +69,7 @@ export default function ForgotPasswordPage() {
             </p>
 
             <Link href="/auth/login">
-              <Button variant="secondary" size="lg" fullWidth>
+              <Button size="lg" className="w-full">
                 Back to Login
               </Button>
             </Link>
@@ -126,12 +126,11 @@ export default function ForgotPasswordPage() {
             {/* Submit Button */}
             <Button
               type="submit"
-              variant="secondary"
               size="lg"
-              fullWidth
-              isLoading={loading}
+              disabled={loading}
+              className="w-full"
             >
-              Send Reset Link
+              {loading ? 'Sending...' : 'Send Reset Link'}
             </Button>
           </form>
 
@@ -148,7 +147,7 @@ export default function ForgotPasswordPage() {
           </div>
 
           <Link href="/auth/login">
-            <Button variant="outline" size="lg" fullWidth>
+            <Button variant="outline" size="lg" className="w-full">
               Back to Login
             </Button>
           </Link>
