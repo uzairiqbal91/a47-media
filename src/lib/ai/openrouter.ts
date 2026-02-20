@@ -60,7 +60,7 @@ export async function callOpenRouter(
           'X-Title': 'Publisher Lens',
         },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(60_000), // 60s timeout
+        signal: AbortSignal.timeout(120_000), // 120s timeout
       })
 
       if (!response.ok) {

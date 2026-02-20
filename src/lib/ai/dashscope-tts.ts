@@ -174,6 +174,63 @@ export function concatenateWavBuffers(buffers: ArrayBuffer[]): ArrayBuffer {
 }
 
 /**
+ * Generate a WAV-compatible silence buffer of a given duration.
+ * Reads format info (sample rate, channels, bit depth) from a reference WAV buffer
+ * so the silence matches the TTS output format exactly.
+ */
+export function generateSilence(referenceWav: ArrayBuffer, durationSeconds: number): ArrayBuffer {
+  const view = new DataView(referenceWav)
+
+  // Read format from WAV header
+  const numChannels = view.getUint16(22, true)
+  const sampleRate = view.getUint32(24, true)
+  const bitsPerSample = view.getUint16(34, true)
+
+  const bytesPerSample = bitsPerSample / 8
+  const dataSize = Math.round(sampleRate * numChannels * bytesPerSample * durationSeconds)
+
+  // Build a minimal WAV file with silence (zero-filled data)
+  const WAV_HEADER_SIZE = 44
+  const buffer = new ArrayBuffer(WAV_HEADER_SIZE + dataSize)
+  const out = new DataView(buffer)
+  const bytes = new Uint8Array(buffer)
+
+  // Copy the 44-byte header from the reference WAV (preserves format fields)
+  bytes.set(new Uint8Array(referenceWav, 0, WAV_HEADER_SIZE))
+
+  // Fix RIFF chunk size
+  out.setUint32(4, WAV_HEADER_SIZE + dataSize - 8, true)
+  // Fix data sub-chunk size
+  out.setUint32(40, dataSize, true)
+
+  // Data portion is already zero-filled (silence)
+  return buffer
+}
+
+/**
+ * Interleave silence buffers between segment buffers.
+ * Returns a new array with silence inserted between each pair of segments.
+ */
+export function interleaveWithSilence(
+  segmentBuffers: ArrayBuffer[],
+  silenceDurationSeconds = 0.75
+): ArrayBuffer[] {
+  if (segmentBuffers.length <= 1) return segmentBuffers
+
+  const silence = generateSilence(segmentBuffers[0], silenceDurationSeconds)
+  const result: ArrayBuffer[] = []
+
+  for (let i = 0; i < segmentBuffers.length; i++) {
+    result.push(segmentBuffers[i])
+    if (i < segmentBuffers.length - 1) {
+      result.push(silence)
+    }
+  }
+
+  return result
+}
+
+/**
  * Convert inline pacing cues to TTS-friendly text before synthesis.
  * - (PAUSE) / (LONGER PAUSE) / (BEAT) → "..." (ellipsis triggers natural TTS pause)
  * - (SLOWER), (FASTER), (SOFTER), (LOUDER), (EMPHASIZE: "...") → removed (no text-level equivalent)

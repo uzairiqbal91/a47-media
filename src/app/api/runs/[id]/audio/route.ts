@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { synthesizeSpeech, chunkTextForTTS, stripPacingCues, concatenateWavBuffers } from '@/lib/ai/dashscope-tts'
+import { synthesizeSpeech, chunkTextForTTS, stripPacingCues, concatenateWavBuffers, interleaveWithSilence } from '@/lib/ai/dashscope-tts'
 import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import type { AudioFileMetadata } from '@/types/database'
@@ -129,10 +129,12 @@ export async function POST(
       }
     }
 
-    // Stitch all segment buffers into one final WAV
-    const finalBuffer = allSegmentBuffers.length === 1
-      ? allSegmentBuffers[0]
-      : concatenateWavBuffers(allSegmentBuffers)
+    // Insert silence gaps between segments, then stitch into one final WAV
+    const silenceDuration = isPodcast ? 0.5 : 0.75 // shorter gaps for podcast dialogue
+    const withSilence = interleaveWithSilence(allSegmentBuffers, silenceDuration)
+    const finalBuffer = withSilence.length === 1
+      ? withSilence[0]
+      : concatenateWavBuffers(withSilence)
 
     // Upload single WAV to Supabase storage
     const storagePath = `${user.id}/${runId}/v${contentOutput.version_number}/audio.wav`
