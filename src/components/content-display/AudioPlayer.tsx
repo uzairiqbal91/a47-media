@@ -55,12 +55,20 @@ export function AudioPlayer({ audioFile }: AudioPlayerProps) {
     }
   }
 
-  const handleDownload = () => {
-    const link = document.createElement('a')
-    link.href = audioFile.file_url
-    link.download = 'audio.wav'
-    link.target = '_blank'
-    link.click()
+  const handleDownload = async () => {
+    try {
+      const response = await fetch(audioFile.file_url)
+      const blob = await response.blob()
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = 'audio.wav'
+      link.click()
+      URL.revokeObjectURL(url)
+    } catch {
+      // Fallback: open in new tab if fetch fails
+      window.open(audioFile.file_url, '_blank')
+    }
   }
 
   const formatTime = (seconds: number) => {

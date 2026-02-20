@@ -1,4 +1,4 @@
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { redirect, notFound } from 'next/navigation'
 import Link from 'next/link'
 import { CopyButton } from '@/components/ui/CopyButton'
@@ -72,6 +72,18 @@ export default async function HistoryDetailPage({ params }: PageProps) {
     .eq('run_id', runId)
     .eq('is_current', true)
     .single()
+
+  // Refresh audio signed URL if present (signed URLs expire after 1 hour)
+  let audioFile = contentOutputs?.audio_file || null
+  if (audioFile?.storage_path) {
+    const serviceClient = await createServiceClient()
+    const { data: signedUrlData } = await serviceClient.storage
+      .from('audio-files')
+      .createSignedUrl(audioFile.storage_path, 3600)
+    if (signedUrlData?.signedUrl) {
+      audioFile = { ...audioFile, file_url: signedUrlData.signedUrl }
+    }
+  }
 
   // Extract artifacts by type
   const anglesArtifact = artifacts?.find(a => a.artifact_type === 'angles')
@@ -597,7 +609,7 @@ export default async function HistoryDetailPage({ params }: PageProps) {
             carouselCopy={contentOutputs?.carousel_copy || null}
             generatedImageUrls={contentOutputs?.generated_image_urls || null}
             formatSpecName={format?.spec_name || ''}
-            audioFile={contentOutputs?.audio_file || null}
+            audioFile={audioFile}
           />
         </div>
       </details>

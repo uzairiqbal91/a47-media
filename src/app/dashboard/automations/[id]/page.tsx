@@ -12,6 +12,7 @@ export default function EditAutomationPage({ params }: { params: Promise<{ id: s
   const router = useRouter()
   const [automation, setAutomation] = useState<AutomationWithRelations | null>(null)
   const [formatSpecs, setFormatSpecs] = useState<FormatSpec[]>([])
+  const [lenses, setLenses] = useState<Array<{ id: string; name: string }>>([])
   const [categories, setCategories] = useState<string[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -39,6 +40,18 @@ export default function EditAutomationPage({ params }: { params: Promise<{ id: s
           .order('format')
 
         setFormatSpecs(specs || [])
+
+        // Fetch user's definitive lenses
+        const { data: { user } } = await supabase.auth.getUser()
+        if (user) {
+          const { data: lensData } = await supabase
+            .from('lenses')
+            .select('id, name, lens_versions!inner(id)')
+            .eq('publisher_id', user.id)
+            .eq('lens_versions.is_current', true)
+            .eq('lens_versions.is_definitive', true)
+          setLenses(lensData?.map(l => ({ id: l.id, name: l.name })) || [])
+        }
 
         // Fetch unique categories from news
         const { data: news } = await supabase
@@ -130,8 +143,10 @@ export default function EditAutomationPage({ params }: { params: Promise<{ id: s
           timezone: automation.timezone,
           selection_criteria: automation.selection_criteria,
           format_spec_id: automation.format_spec_id,
+          lens_id: automation.lens_id,
         }}
         formatSpecs={formatSpecs}
+        lenses={lenses}
         categories={categories}
         onSubmit={handleSubmit}
         onCancel={() => router.push('/dashboard/automations')}

@@ -17,6 +17,7 @@ import {
   generateAnglesForRun,
   generateStoryboardForRun,
   generateContentForRun,
+  synthesizeAudioForRun,
   triggerN8nImageGeneration,
 } from '@/lib/automation'
 
@@ -129,7 +130,19 @@ async function executeAutomation(
       return { automationId, success: true, error: 'skipped: duplicate article' }
     }
 
-    // Step 2: Load user's House Lens
+    // Step 2: Load the automation's House Lens
+    if (!automation.lens_id) {
+      console.log(`[AutomationExecute] No lens_id set for "${automation.name}"`)
+      await createNotification(client, {
+        publisherId: automation.publisher_id,
+        type: 'automation_failed',
+        title: `${automation.name}: No House Lens`,
+        message: 'Edit this automation to select a House Lens.',
+        automationId,
+      })
+      return { automationId, success: false, error: 'no House Lens configured' }
+    }
+
     const { data: lensData, error: lensError } = await client
       .from('lenses')
       .select(`
@@ -138,22 +151,21 @@ async function executeAutomation(
           id, version_number, json_payload
         )
       `)
-      .eq('publisher_id', automation.publisher_id)
+      .eq('id', automation.lens_id)
       .eq('lens_versions.is_current', true)
       .eq('lens_versions.is_definitive', true)
-      .limit(1)
       .single()
 
     if (lensError || !lensData) {
-      console.log(`[AutomationExecute] No House Lens for "${automation.name}"`)
+      console.log(`[AutomationExecute] House Lens not found for "${automation.name}" (lens_id: ${automation.lens_id})`)
       await createNotification(client, {
         publisherId: automation.publisher_id,
         type: 'automation_failed',
-        title: `${automation.name}: No House Lens`,
-        message: 'Set up your House Lens to enable automated content generation.',
+        title: `${automation.name}: House Lens not found`,
+        message: 'The selected House Lens may have been deleted. Edit this automation to select a new one.',
         automationId,
       })
-      return { automationId, success: false, error: 'no House Lens configured' }
+      return { automationId, success: false, error: 'House Lens not found' }
     }
 
     const lensVersion = lensData.lens_versions[0]
@@ -229,6 +241,17 @@ async function executeAutomation(
         },
       })
       console.log(`[AutomationExecute] n8n image generation triggered`)
+    }
+
+    // Step 9b: Synthesize audio (TTS) for audio formats
+    if (contentResult.isAudio) {
+      try {
+        const audioMeta = await synthesizeAudioForRun(run.id, automation.publisher_id, client)
+        console.log(`[AutomationExecute] Audio synthesized (${audioMeta.total_segments} segments, voice: ${audioMeta.voice_id})`)
+      } catch (ttsError) {
+        // TTS failure is non-fatal — the script content is still usable
+        console.error(`[AutomationExecute] TTS synthesis failed (non-fatal):`, ttsError instanceof Error ? ttsError.message : ttsError)
+      }
     }
 
     // Step 10: Create success notification

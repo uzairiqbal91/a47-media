@@ -14,8 +14,10 @@ interface AutomationFormProps {
     timezone: string
     selection_criteria: SelectionCriteria
     format_spec_id: string
+    lens_id?: string
   }
   formatSpecs: FormatSpec[]
+  lenses: Array<{ id: string; name: string }>
   categories: string[]
   onSubmit: (data: any) => Promise<void>
   onCancel: () => void
@@ -34,9 +36,42 @@ const RECENCY_OPTIONS: { value: RecencyHours; label: string }[] = [
   { value: 48, label: 'Last 48 hours' },
 ]
 
+const TIMEZONE_OPTIONS = [
+  { value: 'Pacific/Auckland', label: '(UTC+13) Auckland' },
+  { value: 'Asia/Tokyo', label: '(UTC+9) Tokyo' },
+  { value: 'Asia/Shanghai', label: '(UTC+8) Shanghai' },
+  { value: 'Asia/Singapore', label: '(UTC+8) Singapore' },
+  { value: 'Asia/Kolkata', label: '(UTC+5:30) India' },
+  { value: 'Asia/Dubai', label: '(UTC+4) Dubai' },
+  { value: 'Europe/Moscow', label: '(UTC+3) Moscow' },
+  { value: 'Europe/Istanbul', label: '(UTC+3) Istanbul' },
+  { value: 'Europe/Berlin', label: '(UTC+1) Berlin' },
+  { value: 'Europe/Paris', label: '(UTC+1) Paris' },
+  { value: 'Europe/London', label: '(UTC+0) London' },
+  { value: 'UTC', label: '(UTC+0) UTC' },
+  { value: 'America/Sao_Paulo', label: '(UTC-3) São Paulo' },
+  { value: 'America/New_York', label: '(UTC-5) New York' },
+  { value: 'America/Chicago', label: '(UTC-6) Chicago' },
+  { value: 'America/Denver', label: '(UTC-7) Denver' },
+  { value: 'America/Los_Angeles', label: '(UTC-8) Los Angeles' },
+  { value: 'Pacific/Honolulu', label: '(UTC-10) Honolulu' },
+]
+
+/** Detect user's IANA timezone, falling back to UTC */
+function getBrowserTimezone(): string {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
+    // Use it if it's in our list, otherwise fall back to UTC
+    return TIMEZONE_OPTIONS.some(o => o.value === tz) ? tz : 'UTC'
+  } catch {
+    return 'UTC'
+  }
+}
+
 export function AutomationForm({
   automation,
   formatSpecs,
+  lenses,
   categories,
   onSubmit,
   onCancel,
@@ -48,7 +83,9 @@ export function AutomationForm({
   const [name, setName] = useState(automation?.name || '')
   const [scheduleType, setScheduleType] = useState<ScheduleType>(automation?.schedule_type || 'daily')
   const [scheduleTime, setScheduleTime] = useState(automation?.schedule_time?.slice(0, 5) || '09:00')
+  const [timezone, setTimezone] = useState(automation?.timezone || getBrowserTimezone())
   const [formatSpecId, setFormatSpecId] = useState(automation?.format_spec_id || '')
+  const [lensId, setLensId] = useState(automation?.lens_id || '')
 
   // Selection criteria state
   const [selectedCategories, setSelectedCategories] = useState<string[]>(
@@ -98,12 +135,15 @@ export function AutomationForm({
       if (!formatSpecId) {
         throw new Error('Please select an output format')
       }
+      if (!lensId) {
+        throw new Error('Please select a House Lens')
+      }
 
       const data = {
         name: name.trim(),
         schedule_type: scheduleType,
         schedule_time: scheduleType === 'daily' ? `${scheduleTime}:00` : null,
-        timezone: 'UTC',
+        timezone,
         selection_criteria: {
           categories: selectedCategories.length > 0 ? selectedCategories : undefined,
           keywords: keywords.length > 0 ? keywords : undefined,
@@ -111,6 +151,7 @@ export function AutomationForm({
           recency_hours: recencyHours,
         },
         format_spec_id: formatSpecId,
+        lens_id: lensId,
       }
 
       await onSubmit(data)
@@ -188,17 +229,33 @@ export function AutomationForm({
           </div>
 
           {scheduleType === 'daily' && (
-            <div>
-              <label className="block text-sm font-semibold text-foreground mb-2">
-                Run Time (UTC)
-              </label>
-              <input
-                type="time"
-                value={scheduleTime}
-                onChange={(e) => setScheduleTime(e.target.value)}
-                className="w-full px-4 py-3 border border-input rounded-lg focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent"
-              />
-            </div>
+            <>
+              <div>
+                <label className="block text-sm font-semibold text-foreground mb-2">
+                  Run Time
+                </label>
+                <input
+                  type="time"
+                  value={scheduleTime}
+                  onChange={(e) => setScheduleTime(e.target.value)}
+                  className="w-full px-4 py-3 border border-input rounded-lg focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-semibold text-foreground mb-2">
+                  Timezone
+                </label>
+                <select
+                  value={timezone}
+                  onChange={(e) => setTimezone(e.target.value)}
+                  className="w-full px-4 py-3 border border-input rounded-lg focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent"
+                >
+                  {TIMEZONE_OPTIONS.map((tz) => (
+                    <option key={tz.value} value={tz.value}>{tz.label}</option>
+                  ))}
+                </select>
+              </div>
+            </>
           )}
         </div>
       </div>
@@ -309,6 +366,34 @@ export function AutomationForm({
               <option key={opt.value} value={opt.value}>{opt.label}</option>
             ))}
           </select>
+        </div>
+      </div>
+
+      {/* House Lens */}
+      <div className="rounded-lg border bg-card p-6">
+        <h2 className="text-lg font-bold text-foreground mb-4">House Lens</h2>
+
+        <div>
+          <label className="block text-sm font-semibold text-foreground mb-2">
+            Brand Voice
+          </label>
+          <select
+            value={lensId}
+            onChange={(e) => setLensId(e.target.value)}
+            className="w-full px-4 py-3 border border-input rounded-lg focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent"
+          >
+            <option value="">Select a lens...</option>
+            {lenses.map((lens) => (
+              <option key={lens.id} value={lens.id}>
+                {lens.name}
+              </option>
+            ))}
+          </select>
+          {lenses.length === 0 && (
+            <p className="mt-2 text-sm text-muted-foreground italic">
+              No House Lenses found. Create one in the Lens Builder first.
+            </p>
+          )}
         </div>
       </div>
 
