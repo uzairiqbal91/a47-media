@@ -89,20 +89,20 @@ export default function SignUpPage() {
       <div className="min-h-screen bg-gradient-to-b from-gray-50 to-gray-100 flex items-center justify-center px-6 py-12">
         <div className="w-full max-w-md">
           <Link href="/" className="flex items-center justify-center gap-2.5 mb-8">
-            <div className="w-10 h-10 rounded-xl bg-brand flex items-center justify-center">
+            <div className="w-10 h-10 rounded-lg bg-primary flex items-center justify-center">
               <span className="text-white font-bold text-sm">A47</span>
             </div>
             <span className="text-xl font-semibold tracking-tight">Media Workbench</span>
           </Link>
 
-          <div className="glass-card rounded-2xl p-8 shadow-lg text-center">
-            <div className="w-16 h-16 bg-brand/10 rounded-full flex items-center justify-center mx-auto mb-6">
-              <svg className="w-8 h-8 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <div className="rounded-lg border bg-card p-8 shadow-lg text-center">
+            <div className="w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-6">
+              <svg className="w-8 h-8 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
               </svg>
             </div>
             <h1 className="text-2xl font-light mb-2">Account created</h1>
-            <p className="text-neutral-500 mb-6">
+            <p className="text-muted-foreground mb-6">
               Check your email to confirm your account, or you'll be redirected to the dashboard shortly.
             </p>
             <Link href="/auth/login">
@@ -121,21 +121,21 @@ export default function SignUpPage() {
       <div className="w-full max-w-md">
         {/* Logo */}
         <Link href="/" className="flex items-center justify-center gap-2.5 mb-8">
-          <div className="w-10 h-10 rounded-xl bg-brand flex items-center justify-center">
+          <div className="w-10 h-10 rounded-lg bg-primary flex items-center justify-center">
             <span className="text-white font-bold text-sm">A47</span>
           </div>
           <span className="text-xl font-semibold tracking-tight">Media Workbench</span>
         </Link>
 
         {/* Sign Up Card */}
-        <div className="glass-card rounded-2xl p-8 shadow-lg">
+        <div className="rounded-lg border bg-card p-8 shadow-lg">
           <h1 className="text-2xl font-light text-center mb-2">Create your account</h1>
-          <p className="text-neutral-500 text-center mb-8">
+          <p className="text-muted-foreground text-center mb-8">
             Start transforming news into your content
           </p>
 
           {error && (
-            <div className="bg-rose-50 border border-rose-200 rounded-xl p-4 mb-6">
+            <div className="bg-rose-50 border border-rose-200 rounded-lg p-4 mb-6">
               <p className="text-rose-800 text-sm">{error}</p>
             </div>
           )}
@@ -143,7 +143,7 @@ export default function SignUpPage() {
           <form onSubmit={handleSignUp} className="space-y-6">
             {/* Display Name */}
             <div>
-              <label className="block text-sm font-bold text-neutral-700 mb-2">
+              <label className="block text-sm font-bold text-foreground mb-2">
                 Display Name
               </label>
               <input
@@ -152,13 +152,13 @@ export default function SignUpPage() {
                 onChange={(e) => setDisplayName(e.target.value)}
                 placeholder="Your name"
                 required
-                className="w-full bg-white/60 border border-neutral-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 transition-all"
+                className="w-full bg-background border rounded-lg px-4 py-3 text-sm focus:outline-none focus:border-primary focus:ring-2 focus:ring-ring/20 transition-all"
               />
             </div>
 
             {/* Email */}
             <div>
-              <label className="block text-sm font-bold text-neutral-700 mb-2">
+              <label className="block text-sm font-bold text-foreground mb-2">
                 Email Address
               </label>
               <input
@@ -167,13 +167,13 @@ export default function SignUpPage() {
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@company.com"
                 required
-                className="w-full bg-white/60 border border-neutral-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 transition-all"
+                className="w-full bg-background border rounded-lg px-4 py-3 text-sm focus:outline-none focus:border-primary focus:ring-2 focus:ring-ring/20 transition-all"
               />
             </div>
 
             {/* Password */}
             <div>
-              <label className="block text-sm font-bold text-neutral-700 mb-2">
+              <label className="block text-sm font-bold text-foreground mb-2">
                 Password
               </label>
               <div className="relative">
@@ -183,12 +183,12 @@ export default function SignUpPage() {
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="At least 6 characters"
                   required
-                  className="w-full bg-white/60 border border-neutral-200 rounded-xl px-4 py-3 pr-11 text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 transition-all"
+                  className="w-full bg-background border rounded-lg px-4 py-3 pr-11 text-sm focus:outline-none focus:border-primary focus:ring-2 focus:ring-ring/20 transition-all"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-600 transition-colors"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground/60 hover:text-muted-foreground transition-colors"
                   tabIndex={-1}
                 >
                   {showPassword ? (
@@ -207,7 +207,7 @@ export default function SignUpPage() {
 
             {/* Confirm Password */}
             <div>
-              <label className="block text-sm font-bold text-neutral-700 mb-2">
+              <label className="block text-sm font-bold text-foreground mb-2">
                 Confirm Password
               </label>
               <div className="relative">
@@ -217,12 +217,12 @@ export default function SignUpPage() {
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   placeholder="Re-enter password"
                   required
-                  className="w-full bg-white/60 border border-neutral-200 rounded-xl px-4 py-3 pr-11 text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 transition-all"
+                  className="w-full bg-background border rounded-lg px-4 py-3 pr-11 text-sm focus:outline-none focus:border-primary focus:ring-2 focus:ring-ring/20 transition-all"
                 />
                 <button
                   type="button"
                   onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-600 transition-colors"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground/60 hover:text-muted-foreground transition-colors"
                   tabIndex={-1}
                 >
                   {showConfirmPassword ? (
@@ -253,10 +253,10 @@ export default function SignUpPage() {
           {/* Divider */}
           <div className="relative my-8">
             <div className="absolute inset-0 flex items-center">
-              <div className="w-full border-t border-neutral-200"></div>
+              <div className="w-full border-t border"></div>
             </div>
             <div className="relative flex justify-center text-sm">
-              <span className="px-4 bg-white/40 text-neutral-500">
+              <span className="px-4 bg-card text-muted-foreground">
                 Already have an account?
               </span>
             </div>
@@ -274,7 +274,7 @@ export default function SignUpPage() {
         <div className="text-center mt-6">
           <Link
             href="/"
-            className="text-sm text-neutral-500 hover:text-brand transition-colors"
+            className="text-sm text-muted-foreground hover:text-primary transition-colors"
           >
             ← Back to Homepage
           </Link>

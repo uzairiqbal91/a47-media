@@ -60,21 +60,21 @@ function LoginForm() {
       <div className="w-full max-w-md">
         {/* Logo */}
         <Link href="/" className="flex items-center justify-center gap-2.5 mb-8">
-          <div className="w-10 h-10 rounded-xl bg-brand flex items-center justify-center">
+          <div className="w-10 h-10 rounded-lg bg-primary flex items-center justify-center">
             <span className="text-white font-bold text-sm">A47</span>
           </div>
           <span className="text-xl font-semibold tracking-tight">Media Workbench</span>
         </Link>
 
         {/* Login Card */}
-        <div className="glass-card rounded-2xl p-8 shadow-lg">
+        <div className="rounded-lg border bg-card p-8 shadow-lg">
           <h1 className="text-2xl font-light text-center mb-2">Welcome back</h1>
-          <p className="text-neutral-500 text-center mb-8">
+          <p className="text-muted-foreground text-center mb-8">
             Sign in to continue to your workspace
           </p>
 
           {resetSuccess && (
-            <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 mb-6">
+            <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-4 mb-6">
               <p className="text-emerald-800 text-sm font-semibold">
                 Password reset successful! You can now sign in with your new password.
               </p>
@@ -82,7 +82,7 @@ function LoginForm() {
           )}
 
           {error && (
-            <div className="bg-rose-50 border border-rose-200 rounded-xl p-4 mb-6">
+            <div className="bg-rose-50 border border-rose-200 rounded-lg p-4 mb-6">
               <p className="text-rose-800 text-sm">{error}</p>
             </div>
           )}
@@ -90,7 +90,7 @@ function LoginForm() {
           <form onSubmit={handleLogin} className="space-y-6">
             {/* Email */}
             <div>
-              <label className="block text-sm font-bold text-neutral-700 mb-2">
+              <label className="block text-sm font-bold text-foreground mb-2">
                 Email Address
               </label>
               <input
@@ -99,19 +99,19 @@ function LoginForm() {
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@company.com"
                 required
-                className="w-full bg-white/60 border border-neutral-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 transition-all"
+                className="w-full bg-background border rounded-lg px-4 py-3 text-sm focus:outline-none focus:border-primary focus:ring-2 focus:ring-ring/20 transition-all"
               />
             </div>
 
             {/* Password */}
             <div>
               <div className="flex items-center justify-between mb-2">
-                <label className="block text-sm font-bold text-neutral-700">
+                <label className="block text-sm font-bold text-foreground">
                   Password
                 </label>
                 <Link
                   href="/auth/forgot-password"
-                  className="text-xs text-brand hover:text-brand/80 font-semibold transition-colors"
+                  className="text-xs text-primary hover:text-primary/80 font-semibold transition-colors"
                 >
                   Forgot Password?
                 </Link>
@@ -123,12 +123,12 @@ function LoginForm() {
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Enter your password"
                   required
-                  className="w-full bg-white/60 border border-neutral-200 rounded-xl px-4 py-3 pr-11 text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 transition-all"
+                  className="w-full bg-background border rounded-lg px-4 py-3 pr-11 text-sm focus:outline-none focus:border-primary focus:ring-2 focus:ring-ring/20 transition-all"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-600 transition-colors"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground/60 hover:text-muted-foreground transition-colors"
                   tabIndex={-1}
                 >
                   {showPassword ? (
@@ -159,10 +159,10 @@ function LoginForm() {
           {/* Divider */}
           <div className="relative my-8">
             <div className="absolute inset-0 flex items-center">
-              <div className="w-full border-t border-neutral-200"></div>
+              <div className="w-full border-t border"></div>
             </div>
             <div className="relative flex justify-center text-sm">
-              <span className="px-4 bg-white/40 text-neutral-500">
+              <span className="px-4 bg-card text-muted-foreground">
                 Don't have an account?
               </span>
             </div>
@@ -180,7 +180,7 @@ function LoginForm() {
         <div className="text-center mt-6">
           <Link
             href="/"
-            className="text-sm text-neutral-500 hover:text-brand transition-colors"
+            className="text-sm text-muted-foreground hover:text-primary transition-colors"
           >
             ← Back to Homepage
           </Link>
@@ -194,7 +194,7 @@ export default function LoginPage() {
   return (
     <Suspense fallback={
       <div className="min-h-screen bg-gradient-to-b from-gray-50 to-gray-100 flex items-center justify-center">
-        <div className="w-10 h-10 border-4 border-brand border-t-transparent rounded-full animate-spin"></div>
+        <div className="w-10 h-10 border-4 border-primary border-t-transparent rounded-full animate-spin"></div>
       </div>
     }>
       <LoginForm />

@@ -46,24 +46,24 @@ export default function ForgotPasswordPage() {
         <div className="w-full max-w-md">
           {/* Logo */}
           <Link href="/" className="flex items-center justify-center gap-2.5 mb-8">
-            <div className="w-10 h-10 rounded-xl bg-brand flex items-center justify-center">
+            <div className="w-10 h-10 rounded-lg bg-primary flex items-center justify-center">
               <span className="text-white font-bold text-sm">A47</span>
             </div>
             <span className="text-xl font-semibold tracking-tight">Media Workbench</span>
           </Link>
 
           {/* Success Card */}
-          <div className="glass-card rounded-2xl p-8 shadow-lg text-center">
+          <div className="rounded-lg border bg-card p-8 shadow-lg text-center">
             <div className="w-16 h-16 bg-emerald-50 rounded-full flex items-center justify-center mx-auto mb-4">
               <svg className="w-8 h-8 text-emerald-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 19v-8.93a2 2 0 01.89-1.664l7-4.666a2 2 0 012.22 0l7 4.666A2 2 0 0121 10.07V19M3 19a2 2 0 002 2h14a2 2 0 002-2M3 19l6.75-4.5M21 19l-6.75-4.5M3 10l6.75 4.5M21 10l-6.75 4.5m0 0l-1.14.76a2 2 0 01-2.22 0l-1.14-.76" />
               </svg>
             </div>
 
-            <h1 className="text-2xl font-light text-neutral-900 mb-2">
+            <h1 className="text-2xl font-light text-foreground mb-2">
               Check your email
             </h1>
-            <p className="text-neutral-600 mb-6">
+            <p className="text-muted-foreground mb-6">
               We've sent a password reset link to <strong>{email}</strong>.
               Click the link in the email to reset your password.
             </p>
@@ -74,7 +74,7 @@ export default function ForgotPasswordPage() {
               </Button>
             </Link>
 
-            <p className="text-xs text-neutral-500 mt-4">
+            <p className="text-xs text-muted-foreground mt-4">
               Didn't receive the email? Check your spam folder or try again.
             </p>
           </div>
@@ -88,21 +88,21 @@ export default function ForgotPasswordPage() {
       <div className="w-full max-w-md">
         {/* Logo */}
         <Link href="/" className="flex items-center justify-center gap-2.5 mb-8">
-          <div className="w-10 h-10 rounded-xl bg-brand flex items-center justify-center">
+          <div className="w-10 h-10 rounded-lg bg-primary flex items-center justify-center">
             <span className="text-white font-bold text-sm">A47</span>
           </div>
           <span className="text-xl font-semibold tracking-tight">Media Workbench</span>
         </Link>
 
         {/* Forgot Password Card */}
-        <div className="glass-card rounded-2xl p-8 shadow-lg">
+        <div className="rounded-lg border bg-card p-8 shadow-lg">
           <h1 className="text-2xl font-light text-center mb-2">Reset password</h1>
-          <p className="text-neutral-500 text-center mb-8">
+          <p className="text-muted-foreground text-center mb-8">
             Enter your email and we'll send you a reset link
           </p>
 
           {error && (
-            <div className="bg-rose-50 border border-rose-200 rounded-xl p-4 mb-6">
+            <div className="bg-rose-50 border border-rose-200 rounded-lg p-4 mb-6">
               <p className="text-rose-800 text-sm">{error}</p>
             </div>
           )}
@@ -110,7 +110,7 @@ export default function ForgotPasswordPage() {
           <form onSubmit={handleResetRequest} className="space-y-6">
             {/* Email */}
             <div>
-              <label className="block text-sm font-bold text-neutral-700 mb-2">
+              <label className="block text-sm font-bold text-foreground mb-2">
                 Email Address
               </label>
               <input
@@ -119,7 +119,7 @@ export default function ForgotPasswordPage() {
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@company.com"
                 required
-                className="w-full bg-white/60 border border-neutral-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 transition-all"
+                className="w-full bg-background border rounded-lg px-4 py-3 text-sm focus:outline-none focus:border-primary focus:ring-2 focus:ring-ring/20 transition-all"
               />
             </div>
 
@@ -137,10 +137,10 @@ export default function ForgotPasswordPage() {
           {/* Back to Login */}
           <div className="relative my-6">
             <div className="absolute inset-0 flex items-center">
-              <div className="w-full border-t border-neutral-200"></div>
+              <div className="w-full border-t border"></div>
             </div>
             <div className="relative flex justify-center text-sm">
-              <span className="px-4 bg-white/40 text-neutral-500">
+              <span className="px-4 bg-card text-muted-foreground">
                 Remember your password?
               </span>
             </div>
@@ -157,7 +157,7 @@ export default function ForgotPasswordPage() {
         <div className="text-center mt-6">
           <Link
             href="/"
-            className="text-sm text-neutral-500 hover:text-brand transition-colors"
+            className="text-sm text-muted-foreground hover:text-primary transition-colors"
           >
             ← Back to Homepage
           </Link>
