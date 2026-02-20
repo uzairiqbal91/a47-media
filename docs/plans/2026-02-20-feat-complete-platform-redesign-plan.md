@@ -155,17 +155,17 @@ The Figma Make source files serve as **design reference** — we extract the vis
 
 #### Tasks
 
-- [ ] **Remove dead dependencies** — `gsap`, `@gsap/react`, `lenis` (zero imports, ~200KB savings). Verify `express`, `openai`, `@google/genai` usage and remove if dead.
+- [x] **Remove dead dependencies** — `gsap`, `@gsap/react`, `lenis` (zero imports, ~200KB savings). Verify `express`, `openai`, `@google/genai` usage and remove if dead.
   - File: `package.json`
-- [ ] **Rename existing Button.tsx** — Rename `src/components/ui/Button.tsx` to `src/components/ui/LegacyButton.tsx`. Update all 28 import sites. This prevents a case-insensitive collision when shadcn generates `button.tsx`.
+- [x] **Rename existing Button.tsx** — Rename `src/components/ui/Button.tsx` to `src/components/ui/LegacyButton.tsx`. Update all 28 import sites. This prevents a case-insensitive collision when shadcn generates `button.tsx`.
   - File: `src/components/ui/Button.tsx` → `src/components/ui/LegacyButton.tsx`
   - Update imports in 28 files
-- [ ] **Fix CRITICAL open redirect** — `src/app/auth/callback/route.ts` accepts unvalidated `next` parameter. Sanitize to only allow relative paths starting with `/`.
+- [x] **Fix CRITICAL open redirect** — `src/app/auth/callback/route.ts` accepts unvalidated `next` parameter. Sanitize to only allow relative paths starting with `/`.
   ```typescript
   const next = requestUrl.searchParams.get('next') ?? '/dashboard'
   const safeNext = next.startsWith('/') && !next.startsWith('//') ? next : '/dashboard'
   ```
-- [ ] **Remove exposed API key** — `NEXT_PUBLIC_GEMINI_API_KEY` in `next.config.js`. Move to server-side only or remove if unused.
+- [x] **Remove exposed API key** — `NEXT_PUBLIC_GEMINI_API_KEY` in `next.config.js`. Move to server-side only or remove if unused.
 - [ ] **Audit `any` types in critical paths** — `parseAIResponse()` returns `any` (should be `unknown`), `PipelineResult.data` is `any`, `database.ts` has `json_payload: LensJson | any`. Fix the most egregious ones.
   - Files: `src/lib/ai/openrouter.ts`, `src/types/database.ts`
 
@@ -193,22 +193,22 @@ The Figma Make source files serve as **design reference** — we extract the vis
 
 #### Tasks
 
-- [ ] **Install shadcn/ui** — Run `npx shadcn@latest init` with components.json config above. Install only `button` and `card` initially (more components installed per-phase as needed).
+- [x] **Install shadcn/ui** — Run `npx shadcn@latest init` with components.json config above. Install only `button` and `card` initially (more components installed per-phase as needed).
   - Files: `package.json`, `components.json`, `src/components/ui/button.tsx`, `src/components/ui/card.tsx`
-- [ ] **Update Tailwind config** — Replace teal brand colors with new palette, add shadcn color mappings
+- [x] **Update Tailwind config** — Replace teal brand colors with new palette, add shadcn color mappings
   - `--a47-navy-dark: #0A0A1F`, `--a47-navy: #12122E`, `--a47-navy-light: #1C1C47`
   - `--a47-red: #FF3C51`, `--a47-red-hover: #E7000B`
   - `--a47-white: #F5F6FC`, `--a47-gray: #DDE0E3`
   - Add: `background: "hsl(var(--background))"`, `foreground: "hsl(var(--foreground))"`, `primary: "hsl(var(--primary))"`, etc.
   - File: `tailwind.config.ts`
-- [ ] **Add CSS theme variables** — Port `theme.css` from Figma using HSL values without wrapper (see CSS Variable Architecture above). Map existing `--brand` → `--primary`, `--brand-surface` → `--muted`.
+- [x] **Add CSS theme variables** — Port `theme.css` from Figma using HSL values without wrapper (see CSS Variable Architecture above). Map existing `--brand` → `--primary`, `--brand-surface` → `--muted`.
   - File: `src/app/globals.css`
-- [ ] **Add fonts via next/font/google** — Saira Semi Condensed (weights: 400, 600, 700, 800) + Montserrat (variable font, single file). Apply as CSS variables on `<html>`.
+- [x] **Add fonts via next/font/google** — Saira Semi Condensed (weights: 400, 600, 700, 800) + Montserrat (variable font, single file). Apply as CSS variables on `<html>`.
   - File: `src/app/fonts.ts` (new) + update `src/app/layout.tsx`
-- [ ] **Create A47Logo component** — Red square badge with "A47" text, `icon` and `full` variants
+- [x] **Create A47Logo component** — Red square badge with "A47" text, `icon` and `full` variants
   - File: `src/components/brand/A47Logo.tsx`
-- [ ] **Verify cn() utility path** — Ensure `src/lib/utils/cn.ts` is accessible at the alias configured in `components.json`
-  - File: `src/lib/utils/cn.ts`
+- [x] **Verify cn() utility path** — Created `src/lib/utils.ts` as shadcn entry point, re-exporting from `./utils/logger`
+  - File: `src/lib/utils.ts`
 - [ ] **Create brand `--brand` → `--primary` migration map** — Document the 476 occurrences of `bg-brand`/`text-brand` across 67 files. These will be migrated page-by-page in subsequent phases (not all at once).
 
 #### Research Insights
@@ -306,18 +306,18 @@ theme: {
 
 #### Tasks
 
-- [ ] **Install shadcn components** — `dropdown-menu`, `avatar`, `tooltip`, `separator`, `sheet` (for mobile sidebar)
-- [ ] **Redesign DashboardNav (Sidebar)** — Dark navy background (`#12122E`), hover-to-expand (80px → 280px), 5 nav items (Dashboard, Create, My Library, House Lens, Templates), red active pill with shadow, "Need Help?" card in expanded state, A47Logo in header
+- [x] **Install shadcn components** — `dropdown-menu`, `avatar`, `tooltip`, `separator`, `sheet` (for mobile sidebar)
+- [x] **Redesign DashboardNav (Sidebar)** — Dark navy background (`#12122E`), hover-to-expand (80px → 240px), 5 nav items (Dashboard, Create, My Library, House Lens, Templates), red active pill with shadow, "Need Help?" card in expanded state, A47Logo in header
   - File: `src/components/dashboard/DashboardNav.tsx`
   - Reference: `WorkbenchLayout.tsx` from Figma
-- [ ] **Redesign DashboardHeader** — White background, page title on left, header metrics (Credits + Lenses counts) in center-right, notification bell with red dot, avatar dropdown (Profile, Settings, Log out with red text)
+- [x] **Redesign DashboardHeader** — White background, dynamic page title on left, notification bell with red dot, shadcn avatar dropdown (Profile, Settings, Log out with destructive color)
   - File: `src/components/dashboard/DashboardHeader.tsx`
   - Reference: `WorkbenchLayout.tsx` header section from Figma
-- [ ] **Update dashboard layout.tsx** — Change `md:pl-64` to `md:pl-20` (80px collapsed). Keep as server component; wrap children with client boundary for AnimatePresence.
+- [x] **Update dashboard layout.tsx** — Changed `md:pl-64` to `md:pl-20` (80px collapsed). Kept as server component. Uses bg-background token.
   - File: `src/app/dashboard/layout.tsx`
-- [ ] **Mobile sidebar** — Use shadcn `Sheet` component for full-screen slide-in overlay on mobile
-- [ ] **Replace inline SVGs** — Migrate the 14 inline SVGs in DashboardNav to `lucide-react` icons
-- [ ] **Remove old nav items** — Remove Video, Settings, Help from sidebar (Settings accessible via header dropdown, Help via sidebar card)
+- [x] **Mobile sidebar** — shadcn `Sheet` component for slide-in nav overlay
+- [x] **Replace inline SVGs** — All nav icons now use `lucide-react` (Home, PenSquare, Library, Lightbulb, LayoutTemplate, HelpCircle, Menu)
+- [x] **Remove old nav items** — Video, Settings, Help removed from sidebar
 
 #### Research Insights
 
@@ -418,20 +418,18 @@ z-50: Modals, sheets
 
 #### Tasks
 
-- [ ] **Install shadcn components** — `badge`, `input`, `select`, `popover` (for filter dropdown)
-- [ ] **Welcome section** — "Welcome back, {userName}" heading (font-display), subtitle, "Schedule & Automate" shortcut link
+- [x] **Install shadcn components** — `badge`, `input` (select/popover deferred — using chip filters + native select instead)
+- [x] **Welcome section** — "Welcome back, {userName}" heading (font-display), subtitle, "Schedule & Automate" shortcut link
   - File: `src/app/dashboard/page.tsx`
-- [ ] **Trending Sources grid** — 2-col mobile / 3-col desktop grid of article cards with images, category badge, title (font-display), excerpt (font-sans), time + verification score
-  - Reference: `Dashboard.tsx` ArticleCard from Figma
-- [ ] **Search bar** — Search input with icon for filtering articles
-- [ ] **Filter dropdown** — Multi-column overlay: Source Types, Categories, Regions with chip selection, count badges, "Clear All", showing "X of Y articles"
-  - Reference: `Dashboard.tsx` filter section from Figma
-- [ ] **Quick-create action** — Red arrow button slides in from right on article card hover
-- [ ] **Article Detail Page** — In-dashboard article viewer when clicking a card (back button, article content, "Create Content" CTA)
-  - File: `src/components/dashboard/ArticleDetailPage.tsx` (new)
-  - Reference: `ArticleDetailPage.tsx` from Figma
-- [ ] **Load More button** — "Load More" with chevron, end state "That's it?" message
-- [ ] **Remove old components** — Remove `StatsStrip.tsx`, `ContentPipeline.tsx`, `TrendingSources.tsx` (functionality absorbed into new dashboard)
+- [x] **Trending Sources grid** — 2-col mobile / 3-col desktop grid of article cards with next/image, category badge overlay, title (font-display), excerpt (font-sans), date + region
+  - Uses `next/image` with `unoptimized` for external URLs, `sizes` attribute for responsive loading
+- [x] **Search bar** — shadcn Input with lucide Search icon
+- [x] **Filter dropdown** — Toggleable panel with chip-select Categories + Regions, count badges, "Clear All", showing "X of Y articles"
+- [x] **Quick-create action** — Red arrow button (ArrowRight) slides in from bottom-right on article card hover (desktop only via `hidden sm:block`)
+- [x] **Article Detail Page** — Restyled existing `/dashboard/articles/[id]` with shadcn Badge, lucide icons, font-display title, "Create Content" CTA
+  - File: `src/app/dashboard/articles/[id]/page.tsx` (restyled existing)
+- [x] **Load More button** — shadcn Button with ChevronDown icon, end state "That's all N articles" message
+- [x] **Remove old components** — Removed `StatsStrip.tsx`, `ContentPipeline.tsx`, `TrendingSources.tsx` (functionality absorbed into new dashboard)
 
 #### Research Insights
 
