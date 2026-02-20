@@ -1,9 +1,12 @@
 import { createClient } from '@/lib/supabase/server'
 import Link from 'next/link'
 import { Button } from '@/components/ui/button'
-import { Dna, Plus, FileText, Eye, Pencil } from 'lucide-react'
-import { LensSummaryCard } from '@/components/lens/LensSummaryCard'
+import { Dna, Plus, FileText } from 'lucide-react'
+import { LensCardGrid } from '@/components/lens/LensCardGrid'
 import { getCardSummary } from '@/lib/lens/types'
+
+// Icon colors for lens cards
+const ICON_COLORS = ['#FF3C51', '#1A7F7F', '#7B3FF2', '#FFD600', '#12122E', '#0D9B9E']
 
 export default async function LensPage() {
   const supabase = await createClient()
@@ -32,14 +35,12 @@ export default async function LensPage() {
     .eq('lens_versions.is_definitive', true)
     .order('created_at', { ascending: false })
 
-  const lensesWithVersions = lenses?.map(lens => ({
-    ...lens,
-    currentVersion: lens.lens_versions[0]
-  })) || []
-
-  // Icon colors for lens cards
-  const iconColors = ['#FF3C51', '#1A7F7F', '#7B3FF2', '#FFD600', '#12122E', '#0D9B9E']
-  const getIconColor = (index: number) => iconColors[index % iconColors.length]
+  const serializedLenses = (lenses || []).map(lens => ({
+    id: lens.id,
+    name: lens.name,
+    isDefinitive: lens.lens_versions[0]?.is_definitive ?? false,
+    cardSummary: getCardSummary(lens.lens_versions[0]?.json_payload),
+  }))
 
   return (
     <div className="max-w-7xl mx-auto space-y-8">
@@ -65,7 +66,7 @@ export default async function LensPage() {
       </div>
 
       {/* Navy Hero Card — onboarding only (zero lenses) */}
-      {lensesWithVersions.length === 0 && (
+      {serializedLenses.length === 0 && (
         <div className="bg-secondary rounded-xl border border-white/5 shadow-xl p-6 lg:p-10 relative overflow-hidden">
           <Dna className="absolute -right-8 -bottom-8 h-48 w-48 text-white opacity-5" />
           <div className="flex items-start gap-6 relative z-10">
@@ -93,12 +94,12 @@ export default async function LensPage() {
           <h2 className="text-xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground">
             My Lenses
           </h2>
-          {lensesWithVersions.length > 0 && (
+          {serializedLenses.length > 0 && (
             <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
           )}
         </div>
 
-        {lensesWithVersions.length === 0 ? (
+        {serializedLenses.length === 0 ? (
           <div className="rounded-lg border border-dashed border-border bg-card p-12 text-center">
             <div className="max-w-md mx-auto">
               <div className="w-20 h-20 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-6">
@@ -125,34 +126,7 @@ export default async function LensPage() {
             </div>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {lensesWithVersions.map((lens, index) => (
-              <LensSummaryCard
-                key={lens.id}
-                lensName={lens.name}
-                cardSummary={getCardSummary(lens.currentVersion?.json_payload)}
-                variant="listing"
-                iconColor={getIconColor(index)}
-                isActive={lens.currentVersion?.is_definitive ?? false}
-                actions={
-                  <div className="flex items-center gap-2">
-                    <Link href={`/dashboard/lens/${lens.id}`} className="flex-1">
-                      <Button variant="outline" size="sm" className="w-full text-xs gap-1.5">
-                        <Eye className="w-3.5 h-3.5" />
-                        View
-                      </Button>
-                    </Link>
-                    <Link href={`/dashboard/lens/${lens.id}/edit`} className="flex-1">
-                      <Button size="sm" className="w-full text-xs gap-1.5 bg-primary hover:bg-primary/85">
-                        <Pencil className="w-3.5 h-3.5" />
-                        Edit
-                      </Button>
-                    </Link>
-                  </div>
-                }
-              />
-            ))}
-          </div>
+          <LensCardGrid lenses={serializedLenses} iconColors={ICON_COLORS} />
         )}
       </div>
     </div>
