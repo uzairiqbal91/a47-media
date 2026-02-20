@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { callOpenRouter, callOpenRouterImageGen, parseAIResponse, GENERATE_CONTENT, GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY, GENERATE_INFOGRAPHIC_PROMPT } from '@/lib/ai'
+import { callOpenRouter, callOpenRouterImageGen, parseAIResponse, GENERATE_CONTENT, GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY, GENERATE_INFOGRAPHIC_PROMPT, getTextFormatPrompt, getTextFormatMaxTokens, getAudioFormatPrompt, getAudioFormatMaxTokens } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { getTemplatesForCarousel, formatTemplatesForPrompt } from '@/lib/templates'
 
@@ -57,7 +57,23 @@ export async function POST(
       )
     }
 
-    // Fetch storyboard artifact
+    const lensVersion = run.lens_versions
+    const format = run.format_specs
+    const news = run.news
+    const formatCategory = (format.format || '').toLowerCase()
+    const isTextFormat = formatCategory === 'text'
+    const isAudioFormat = formatCategory === 'audio'
+
+    // Debug logging for format detection
+    console.log('[Content Route] Format detection:', {
+      spec_name: format.spec_name,
+      format: format.format,
+      formatCategory,
+      isTextFormat,
+      isAudioFormat,
+    })
+
+    // Fetch storyboard artifact (optional for text formats which skip storyboard)
     const { data: storyboardArtifact, error: storyboardError } = await supabase
       .from('artifacts')
       .select('id, content')
@@ -407,7 +423,129 @@ Generate the copy now.
       // NON-CAROUSEL FORMAT: Existing behavior
       // ========================================
 
-      const userPrompt = `
+<<<<<<< HEAD
+      // Check for format-specific prompts
+      const audioPrompt = isAudioFormat ? getAudioFormatPrompt(format.spec_name) : null
+      const textPrompt = getTextFormatPrompt(format.spec_name)
+
+      let userPrompt: string
+      let systemPrompt: string
+      let maxTokens: number
+
+      console.log('[Content Route] Branch decision:', {
+        isAudioFormat,
+        isTextFormat,
+        hasAudioPrompt: !!audioPrompt,
+        hasTextPrompt: !!textPrompt,
+        spec_name: format.spec_name,
+      })
+
+      if (audioPrompt && isAudioFormat) {
+        // AUDIO FORMAT: Use storyboard as narrative outline
+        systemPrompt = audioPrompt
+        maxTokens = getAudioFormatMaxTokens(format.spec_name)
+
+        const articleContent = news?.deep_research_article || news?.summary || '(No article content available)'
+
+        userPrompt = `
+## SOURCE ARTICLE
+**Title:** ${news?.title || 'Untitled Article'}
+
+${articleContent}
+
+---
+
+## APPROVED STORYBOARD
+${JSON.stringify(storyboard, null, 2)}
+
+---
+
+## CREATOR LENS
+${lensMarkdown}
+
+---
+
+## FORMAT SPECIFICATION
+Format: ${format.spec_name}
+${JSON.stringify(format.spec_details, null, 2)}
+
+---
+
+Using the storyboard as your narrative outline, produce a word-for-word broadcast script following the segment count and duration targets specified in your system prompt. Return structured JSON matching the schema defined in your system prompt.
+`.trim()
+
+      } else if (textPrompt && isTextFormat) {
+        // TEXT FORMAT: Use format-specific prompt with angle data (storyboard optional)
+        systemPrompt = textPrompt
+        maxTokens = getTextFormatMaxTokens(format.spec_name)
+
+        const articleContent = news?.deep_research_article || news?.summary || '(No article content available)'
+
+        // Fetch selected angle if available
+        let angleData = null
+        if (run.selected_angle_index !== null && run.selected_angle_index !== undefined) {
+          const { data: anglesArtifact } = await supabase
+            .from('artifacts')
+            .select('content')
+            .eq('run_id', runId)
+            .eq('artifact_type', 'angles')
+            .order('created_at', { ascending: false })
+            .limit(1)
+            .single()
+
+          if (anglesArtifact) {
+            const angles = anglesArtifact.content as any
+            angleData = angles.angle_menu?.[run.selected_angle_index] || angles[run.selected_angle_index]
+          }
+        }
+
+        // Build angle context
+        const angleContext = angleData ? `
+## SELECTED ANGLE
+- **Angle Type**: ${angleData.angle_type || 'N/A'}
+- **Title**: ${angleData.angle_title || 'N/A'}
+- **Thesis**: ${angleData.one_sentence_thesis || 'N/A'}
+- **Key Focus**: ${(angleData.key_focus || []).join(', ')}
+- **Suggested Hook**: ${angleData.suggested_hook || 'N/A'}
+- **Key Quote**: ${angleData.key_quote || 'N/A'}
+- **Emotional Arc**: ${angleData.emotional_arc || 'N/A'}
+- **Supporting Evidence**: ${(angleData.explicit_support || []).join('; ')}
+` : ''
+
+        // Include storyboard if available (backward compat for old text runs)
+        const storyboardContext = storyboard ? `
+## STORYBOARD (approved outline)
+${JSON.stringify(storyboard, null, 2)}
+` : ''
+
+        userPrompt = `
+## SOURCE ARTICLE
+**Title:** ${news?.title || 'Untitled Article'}
+
+${articleContent}
+
+---
+${angleContext}
+${storyboardContext}
+## CREATOR LENS
+${lensMarkdown}
+
+---
+
+## FORMAT SPECIFICATION
+Format: ${format.spec_name}
+${JSON.stringify(format.spec_details, null, 2)}
+
+---
+
+Generate publish-ready content following the format structure defined in your system prompt. Use the selected angle as your creative brief. Match the creator's lens voice exactly.
+`.trim()
+      } else {
+        // NON-TEXT, NON-AUDIO FORMAT: Use generic GENERATE_CONTENT (video, etc.)
+        systemPrompt = GENERATE_CONTENT
+        maxTokens = 8192
+
+        userPrompt = `
 Approved Storyboard:
 ${JSON.stringify(storyboard, null, 2)}
 
@@ -427,14 +565,15 @@ Spec Details: ${JSON.stringify(format.spec_details, null, 2)}
 
 Transform this storyboard into publish-ready content that matches the creator's voice and the specified format.
 `.trim()
+      }
 
       // Call OpenRouter API (non-streaming)
       const aiResponse = await callOpenRouter(
-        GENERATE_CONTENT,
+        systemPrompt,
         userPrompt,
         {
           temperature: 0.7,
-          maxTokens: 8192
+          maxTokens: maxTokens
         }
       )
 

@@ -8,8 +8,11 @@ import { triggerGraphicGenerationWebhook } from '@/lib/webhooks/n8n'
 import { renderTemplate, getTemplate as getFigmaTemplate } from '@/lib/figma/api'
 import { mapSlideToTemplateInputs, mapContentToTemplateInputs } from '@/lib/figma/content-mapper'
 import { FinalContentDisplay } from '@/components/history/FinalContentDisplay'
-import { FormatContentDisplay } from '@/components/content-display'
+import { FormatContentDisplay, AudioPlayer } from '@/components/content-display'
 import { isStructuredTextContent } from '@/types/text-content'
+import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
+import { QWEN_TTS_VOICES, type QwenTTSVoice } from '@/lib/ai/dashscope-tts'
+import type { AudioFileMetadata } from '@/types/database'
 import type { WizardData } from './ContentWizard'
 
 interface Step7Props {
@@ -54,6 +57,15 @@ export function Step7GenerateContent({
   const [pollingElapsed, setPollingElapsed] = useState(0)
   const pollingRef = useRef<NodeJS.Timeout | null>(null)
   const elapsedRef = useRef<NodeJS.Timeout | null>(null)
+
+  // Audio TTS state
+  const isAudioFormat = (wizardData.format?.format || '').toLowerCase() === 'audio'
+  const [selectedVoice, setSelectedVoice] = useState<QwenTTSVoice>('Cherry')
+  const [selectedGuestVoice, setSelectedGuestVoice] = useState<QwenTTSVoice>('Neil')
+  const [isGeneratingAudio, setIsGeneratingAudio] = useState(false)
+  const [audioFile, setAudioFile] = useState<AudioFileMetadata | null>(null)
+  const [audioProgress, setAudioProgress] = useState<string | null>(null)
+  const [audioError, setAudioError] = useState<string | null>(null)
 
   const isCarouselFormat = CAROUSEL_FORMATS.includes(wizardData.format?.spec_name || '')
   const isInfographicFormat = wizardData.format?.spec_name === 'Infographic'
@@ -382,6 +394,18 @@ export function Step7GenerateContent({
         carousel_copy: content.carousel_copy,
         ...(generatedImageUrls ? { generated_image_urls: generatedImageUrls } : {})
       }, null, 2)
+    } else if (isPodcastScriptOutput(content)) {
+      // Podcast script — format as HOST/GUEST dialogue
+      textToCopy = content.script.segments
+        .map((seg: any) =>
+          seg.dialogue
+            .map((turn: any) => `${turn.speaker}: ${turn.text}`)
+            .join('\n')
+        )
+        .join('\n\n')
+    } else if (isAudioScriptOutput(content)) {
+      // Audio script — concatenate all segment scripts
+      textToCopy = content.script.segments.map((s) => s.script).join('\n\n')
     } else if (isStructuredTextContent(content)) {
       // Structured text format — extract the relevant text
       const c = content.content || content
@@ -509,6 +533,55 @@ export function Step7GenerateContent({
     link.click()
   }
 
+  const handleGenerateAudio = async () => {
+    if (!wizardData.runId || !content) return
+
+    setIsGeneratingAudio(true)
+    setAudioError(null)
+    setAudioProgress('Starting synthesis...')
+
+    try {
+      const totalSegments = isAudioScriptOutput(content)
+        ? content.script.segments.length
+        : 0
+
+      setAudioProgress(`Synthesising ${totalSegments} segments...`)
+
+      const isPodcast = isPodcastScriptOutput(content)
+      const response = await fetch(`/api/runs/${wizardData.runId}/audio`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          voice: selectedVoice,
+          ...(isPodcast ? { guestVoice: selectedGuestVoice } : {}),
+        }),
+      })
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}))
+        throw new Error(errorData.error || 'Failed to generate audio')
+      }
+
+      const result = await response.json()
+
+      if (!result.success || !result.audio_file) {
+        throw new Error('No audio generated. Please try again.')
+      }
+
+      setAudioFile(result.audio_file)
+      setAudioProgress(null)
+
+      // Refresh versions to include audio_file
+      await fetchAllVersions()
+    } catch (error: any) {
+      console.error('Error generating audio:', error)
+      setAudioError(error.message || 'Failed to generate audio. Please try again.')
+      setAudioProgress(null)
+    } finally {
+      setIsGeneratingAudio(false)
+    }
+  }
+
   const handleVersionSwitch = (versionNumber: number) => {
     const version = allVersions.find(v => v.version_number === versionNumber)
     if (version) {
@@ -530,6 +603,12 @@ export function Step7GenerateContent({
         }
       } else {
         setContent(version.content)
+      }
+      // Handle audio_file for version switching
+      if (version.audio_file) {
+        setAudioFile(version.audio_file)
+      } else {
+        setAudioFile(null)
       }
       setCurrentVersion(versionNumber)
     }
@@ -905,6 +984,157 @@ export function Step7GenerateContent({
               />
             </div>
           )}
+
+          {/* Audio Generation Section — shown for audio formats after script is ready */}
+          {isAudioFormat && content && (isAudioScriptOutput(content) || isPodcastScriptOutput(content)) && (() => {
+            const isPodcast = isPodcastScriptOutput(content)
+            const totalTurns = isPodcast
+              ? content.script.segments.reduce((acc: number, seg: any) => acc + (seg.dialogue?.length || 0), 0)
+              : content.script.segments.length
+
+            return (
+              <div className="mt-6 mb-6 p-5 bg-neutral-50 rounded-xl border border-neutral-200">
+                <h4 className="font-bold text-neutral-900 mb-4 flex items-center gap-2">
+                  <svg className="w-5 h-5 text-green-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
+                  </svg>
+                  Generate Audio
+                  {isPodcast && (
+                    <span className="text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full font-semibold">
+                      2-person podcast
+                    </span>
+                  )}
+                </h4>
+
+                {/* Voice Picker(s) */}
+                {!audioFile && (
+                  <div className="mb-4">
+                    {isPodcast ? (
+                      <div className="grid grid-cols-2 gap-4">
+                        {/* Host Voice */}
+                        <div>
+                          <label className="block text-sm font-semibold text-blue-700 mb-2">
+                            Host Voice
+                          </label>
+                          <div className="space-y-2">
+                            {QWEN_TTS_VOICES.map((v) => (
+                              <button
+                                key={v.id}
+                                onClick={() => setSelectedVoice(v.id)}
+                                className={`w-full p-2.5 rounded-lg border text-left transition-all ${
+                                  selectedVoice === v.id
+                                    ? 'border-blue-500 bg-blue-50 ring-1 ring-blue-500'
+                                    : 'border-neutral-200 hover:border-neutral-300'
+                                }`}
+                              >
+                                <div className="text-sm font-semibold text-neutral-900">{v.label}</div>
+                                <div className="text-xs text-neutral-500">{v.description}</div>
+                                <div className="text-[10px] text-neutral-400 mt-0.5 capitalize">{v.gender}</div>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        {/* Guest Voice */}
+                        <div>
+                          <label className="block text-sm font-semibold text-emerald-700 mb-2">
+                            Guest Voice
+                          </label>
+                          <div className="space-y-2">
+                            {QWEN_TTS_VOICES.map((v) => (
+                              <button
+                                key={v.id}
+                                onClick={() => setSelectedGuestVoice(v.id)}
+                                className={`w-full p-2.5 rounded-lg border text-left transition-all ${
+                                  selectedGuestVoice === v.id
+                                    ? 'border-emerald-500 bg-emerald-50 ring-1 ring-emerald-500'
+                                    : 'border-neutral-200 hover:border-neutral-300'
+                                }`}
+                              >
+                                <div className="text-sm font-semibold text-neutral-900">{v.label}</div>
+                                <div className="text-xs text-neutral-500">{v.description}</div>
+                                <div className="text-[10px] text-neutral-400 mt-0.5 capitalize">{v.gender}</div>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <label className="block text-sm font-semibold text-neutral-700 mb-2">
+                          Select Voice
+                        </label>
+                        <div className="grid grid-cols-3 gap-2">
+                          {QWEN_TTS_VOICES.map((v) => (
+                            <button
+                              key={v.id}
+                              onClick={() => setSelectedVoice(v.id)}
+                              className={`p-2.5 rounded-lg border text-left transition-all ${
+                                selectedVoice === v.id
+                                  ? 'border-brand bg-brand/5 ring-1 ring-brand'
+                                  : 'border-neutral-200 hover:border-neutral-300'
+                              }`}
+                            >
+                              <div className="text-sm font-semibold text-neutral-900">{v.label}</div>
+                              <div className="text-xs text-neutral-500">{v.description}</div>
+                              <div className="text-[10px] text-neutral-400 mt-0.5 capitalize">{v.gender}</div>
+                            </button>
+                          ))}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {/* Audio error */}
+                {audioError && (
+                  <div className="mb-4 px-3 py-2 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700">
+                    {audioError}
+                  </div>
+                )}
+
+                {/* Generate button */}
+                {!audioFile && (
+                  <Button
+                    variant="primary"
+                    size="lg"
+                    onClick={handleGenerateAudio}
+                    disabled={isGeneratingAudio}
+                    className="w-full"
+                  >
+                    {isGeneratingAudio ? (
+                      <>
+                        <svg className="animate-spin w-5 h-5" fill="none" viewBox="0 0 24 24">
+                          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                        </svg>
+                        {audioProgress || `Synthesising ${totalTurns} ${isPodcast ? 'dialogue turns' : 'segments'}...`}
+                      </>
+                    ) : (
+                      <>
+                        <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
+                        </svg>
+                        Generate Audio
+                      </>
+                    )}
+                  </Button>
+                )}
+
+                {/* Audio Player — shown after synthesis */}
+                {audioFile && (
+                  <div className="space-y-3">
+                    <AudioPlayer audioFile={audioFile} />
+                    <button
+                      onClick={() => { setAudioFile(null); setAudioError(null) }}
+                      className="text-xs text-brand hover:text-brand/80 font-semibold"
+                    >
+                      Re-generate with different voice{isPodcast ? 's' : ''}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )
+          })()}
 
           {/* Version Controls */}
           {allVersions.length > 1 && (

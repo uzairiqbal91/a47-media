@@ -2,6 +2,32 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { callOpenRouter, callOpenRouterImageGen, parseAIResponse } from '@/lib/ai/openrouter'
 
+function getFormatConstraints(specName: string): string {
+  const constraints: Record<string, string> = {
+    'Blog Post Long': '\nFORMAT CONSTRAINTS: 1000 words MAX. Keep the same section structure (title, introduction, sections[], conclusion). Preserve meta_description and tags.',
+    'Blog Post Short': '\nFORMAT CONSTRAINTS: 500 words MAX. Keep the same section structure. Every sentence must earn its spot.',
+    'LinkedIn Post': '\nFORMAT CONSTRAINTS: 150 words MAX. Keep hook/body/closing/full_text structure. Single-sentence paragraphs. No hashtags, no links.',
+    'Newsletter': '\nFORMAT CONSTRAINTS: 500 words MAX. Keep subject_line, preview_text, greeting, sections[], cta, sign_off structure. Subject line max 8 words.',
+  }
+
+  // Tweet thread match
+  if (specName.match(/^Tweet Thread/i)) {
+    return '\nFORMAT CONSTRAINTS: 280 characters MAX per tweet (HARD LIMIT). Keep the tweets[] array structure with position, text, character_count, tweet_type. Recount characters after any text change.'
+  }
+
+  // Audio format match
+  if (specName.toLowerCase().includes('short audio')) {
+    return '\nFORMAT CONSTRAINTS: Keep the same JSON structure with generation_meta, script.segments[], script.sound_design[], and quality_checks. Each segment must have segment_name, timing, duration_minutes, script (TTS-ready text), and optional article_anchor. Control pacing through punctuation: "..." for pauses, short sentences for emphasis, em dashes for beats. NO parenthetical cues like (PAUSE) — the TTS engine reads them literally. Total duration 1.5-3 minutes.'
+  }
+
+  // Podcast format match
+  if (specName.toLowerCase().includes('podcast')) {
+    return '\nFORMAT CONSTRAINTS: Keep the same JSON structure with generation_meta (including speakers[]), script.segments[] with dialogue[] turns, script.sound_design[], and quality_checks. Each dialogue turn must have speaker (HOST/GUEST) and text (TTS-ready). Keep the same speaker names and personalities. Control pacing through punctuation — NO parenthetical cues. Total duration 5-10 minutes.'
+  }
+
+  return constraints[specName] || ''
+}
+
 /**
  * Refine existing content based on user preset
  * POST /api/runs/[id]/content/refine
@@ -241,12 +267,13 @@ Apply this refinement to the content. Return the complete refined content in the
       )
     }
 
-    // Insert new refined version
+    // Insert new refined version (audio_file explicitly null — stale audio not carried over)
     const { error: insertError } = await supabase
       .from('content_outputs')
       .insert({
         run_id: runId,
         content: refined,
+        audio_file: null,
         version_number: nextVersion,
         is_current: true,
         status: 'final'

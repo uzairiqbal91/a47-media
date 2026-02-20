@@ -24,5 +24,14 @@ export {
   getTextFormatMaxTokens,
 } from './text-prompts'
 
+// Audio format-specific prompts
+export {
+  GENERATE_AUDIO_SHORT,
+  GENERATE_AUDIO_ESSAY,
+  GENERATE_PODCAST_SCRIPT,
+  getAudioFormatPrompt,
+  getAudioFormatMaxTokens,
+} from './audio-prompts'
+
 // OpenRouter client
 export { callOpenRouter, callOpenRouterImageGen, parseAIResponse } from './openrouter'

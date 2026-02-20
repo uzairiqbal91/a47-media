@@ -14,6 +14,13 @@ interface Step3Props {
   prevStep: () => void
 }
 
+/** Format seconds into a human-readable duration string (e.g. 60 → "1 min", 90 → "1.5 min") */
+function formatDuration(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`
+  const mins = seconds / 60
+  return Number.isInteger(mins) ? `${mins} min` : `${mins.toFixed(1)} min`
+}
+
 const FORMAT_ICONS: { [key: string]: React.ReactNode } = {
   'video': (
     <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -197,29 +204,59 @@ export function Step3SelectFormat({
                       )}
                     </div>
 
-                    {/* Format Details */}
-                    {details.description && (
-                      <p className="text-xs text-neutral-600 mb-2 line-clamp-2">
-                        {details.description}
+                    {/* Spec Notes */}
+                    {details.notes && (
+                      <p className="text-xs text-neutral-600 mb-2">
+                        {details.notes}
                       </p>
                     )}
 
-                    {/* Metadata */}
-                    <div className="flex items-center gap-2 text-xs text-neutral-500">
-                      {details.duration && (
-                        <span className="flex items-center gap-1">
+                    {/* Metadata chips */}
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-neutral-500">
+                      {details.duration_min != null && details.duration_max != null && (
+                        <span className="inline-flex items-center gap-1 bg-neutral-100 rounded-full px-2 py-0.5">
                           <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
                           </svg>
-                          {details.duration}
+                          {formatDuration(details.duration_min)}–{formatDuration(details.duration_max)}
                         </span>
                       )}
-                      {details.word_count && (
-                        <span className="flex items-center gap-1">
+                      {details.duration_range && (
+                        <span className="inline-flex items-center gap-1 bg-neutral-100 rounded-full px-2 py-0.5">
                           <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
                           </svg>
-                          {details.word_count} words
+                          {details.duration_range}
+                        </span>
+                      )}
+                      {details.word_count_min != null && details.word_count_max != null && (
+                        <span className="inline-flex items-center gap-1 bg-neutral-100 rounded-full px-2 py-0.5">
+                          {details.word_count_min}–{details.word_count_max} words
+                        </span>
+                      )}
+                      {details.chars_max && (
+                        <span className="inline-flex items-center gap-1 bg-neutral-100 rounded-full px-2 py-0.5">
+                          max {details.chars_max} chars
+                        </span>
+                      )}
+                      {details.slide_count && (
+                        <span className="inline-flex items-center gap-1 bg-neutral-100 rounded-full px-2 py-0.5">
+                          {details.slide_count} {details.slide_count === 1 ? 'slide' : 'slides'}
+                        </span>
+                      )}
+                      {details.tweet_count && (
+                        <span className="inline-flex items-center gap-1 bg-neutral-100 rounded-full px-2 py-0.5">
+                          {details.tweet_count} tweets
+                        </span>
+                      )}
+                      {details.aspect_ratio && (
+                        <span className="inline-flex items-center gap-1 bg-neutral-100 rounded-full px-2 py-0.5">
+                          {details.aspect_ratio}
+                        </span>
+                      )}
+                      {details.speakers && (
+                        <span className="inline-flex items-center gap-1 bg-neutral-100 rounded-full px-2 py-0.5">
+                          {details.speakers} {details.speakers === 1 ? 'speaker' : 'speakers'}
                         </span>
                       )}
                     </div>

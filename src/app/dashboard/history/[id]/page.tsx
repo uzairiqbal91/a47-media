@@ -597,6 +597,7 @@ export default async function HistoryDetailPage({ params }: PageProps) {
             carouselCopy={contentOutputs?.carousel_copy || null}
             generatedImageUrls={contentOutputs?.generated_image_urls || null}
             formatSpecName={format?.spec_name || ''}
+            audioFile={contentOutputs?.audio_file || null}
           />
         </div>
       </details>
