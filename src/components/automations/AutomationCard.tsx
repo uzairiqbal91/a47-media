@@ -1,6 +1,7 @@
 'use client'
 
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import type { AutomationWithRelations } from '@/types/database'
 
 interface AutomationCardProps {
@@ -10,6 +11,7 @@ interface AutomationCardProps {
 }
 
 export function AutomationCard({ automation, onToggle, onDelete }: AutomationCardProps) {
+  const router = useRouter()
   const isActive = automation.status === 'active'
 
   // Format schedule display
@@ -62,29 +64,32 @@ export function AutomationCard({ automation, onToggle, onDelete }: AutomationCar
   }
 
   return (
-    <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 overflow-hidden hover:shadow-xl transition-all duration-300">
+    <Link
+      href={`/dashboard/automations/${automation.id}`}
+      className="block bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 overflow-hidden hover:shadow-xl transition-all duration-300 group"
+    >
       {/* Header */}
       <div className="p-6 pb-4">
         <div className="flex items-start justify-between mb-3">
           <div className="flex items-center gap-3">
             {/* Status Indicator */}
             <div className={`w-3 h-3 rounded-full ${isActive ? 'bg-emerald-500' : 'bg-neutral-300'}`} />
-            <h3 className="font-bold text-lg text-neutral-900">{automation.name}</h3>
+            <h3 className="font-bold text-lg text-neutral-900 group-hover:text-brand transition-colors">{automation.name}</h3>
           </div>
 
           {/* Actions */}
           <div className="flex items-center gap-2">
-            <Link
-              href={`/dashboard/automations/${automation.id}`}
-              className="p-2 text-neutral-500 hover:text-brand transition-colors"
+            <span
+              onClick={(e) => { e.preventDefault(); e.stopPropagation(); router.push(`/dashboard/automations/${automation.id}?tab=settings`) }}
+              className="p-2 text-neutral-500 hover:text-brand transition-colors cursor-pointer"
               title="Edit"
             >
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
               </svg>
-            </Link>
+            </span>
             <button
-              onClick={() => onDelete(automation.id)}
+              onClick={(e) => { e.preventDefault(); e.stopPropagation(); onDelete(automation.id) }}
               className="p-2 text-neutral-500 hover:text-red-500 transition-colors"
               title="Delete"
             >
@@ -124,12 +129,12 @@ export function AutomationCard({ automation, onToggle, onDelete }: AutomationCar
         <div className="flex items-center gap-4 text-sm text-neutral-500">
           <span>Last: {getLastRunText()}</span>
           <span>•</span>
-          <span>{automation.run_count || 0} runs</span>
+          <span>{automation.run_count || 0} {(automation.run_count || 0) === 1 ? 'run' : 'runs'}</span>
         </div>
 
         {/* Toggle Switch */}
         <button
-          onClick={() => onToggle(automation.id)}
+          onClick={(e) => { e.preventDefault(); e.stopPropagation(); onToggle(automation.id) }}
           className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
             isActive ? 'bg-emerald-500' : 'bg-neutral-300'
           }`}
@@ -141,6 +146,6 @@ export function AutomationCard({ automation, onToggle, onDelete }: AutomationCar
           />
         </button>
       </div>
-    </div>
+    </Link>
   )
 }

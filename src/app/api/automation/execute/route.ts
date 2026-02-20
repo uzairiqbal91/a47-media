@@ -73,6 +73,8 @@ async function executeAutomation(
   const automationId = automation.id
   console.log(`[AutomationExecute] Running automation "${automation.name}" (${automationId})`)
 
+  let runId: string | null = null
+
   try {
     // Guard: check if a run is already in progress for this automation
     const { count: inProgressCount } = await client
@@ -188,6 +190,7 @@ async function executeAutomation(
       throw new Error(`Failed to create run: ${runError?.message}`)
     }
 
+    runId = run.id
     console.log(`[AutomationExecute] Run created: ${run.id}`)
 
     // Step 4: Generate angles
@@ -277,6 +280,19 @@ async function executeAutomation(
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error'
     console.error(`[AutomationExecute] Automation "${automation.name}" failed:`, errorMessage)
+
+    // Mark the run as failed so it doesn't block future executions
+    if (runId) {
+      await client
+        .from('runs')
+        .update({ status: 'failed' })
+        .eq('id', runId)
+        .then(({ error: updateError }: { error: any }) => {
+          if (updateError) {
+            console.error('[AutomationExecute] Failed to mark run as failed:', updateError)
+          }
+        })
+    }
 
     // Create failure notification
     await createNotification(client, {
