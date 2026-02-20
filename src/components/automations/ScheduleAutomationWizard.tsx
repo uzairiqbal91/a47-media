@@ -27,6 +27,7 @@ import {
   Sparkles,
   ArrowRight,
 } from 'lucide-react'
+import { motion, AnimatePresence } from 'motion/react'
 import { cn } from '@/lib/utils'
 
 // ---------------------------------------------------------------------------
@@ -371,7 +372,7 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
                 className={cn(
                   'flex items-center justify-center w-10 h-10 rounded-full border-2 transition-all duration-300',
                   isCompleted &&
-                    'bg-emerald-500 border-emerald-500 text-white',
+                    'bg-secondary border-secondary text-white',
                   isCurrent &&
                     'bg-[#FF3C51] border-[#FF3C51] text-white scale-110 shadow-lg',
                   !isCompleted &&
@@ -1028,8 +1029,8 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
       )}
 
       <div className="relative z-10">
-        <div className="w-16 h-16 rounded-full bg-emerald-500/10 flex items-center justify-center mx-auto mb-4">
-          <Sparkles className="w-8 h-8 text-emerald-500" />
+        <div className="w-16 h-16 rounded-full bg-primary/10 flex items-center justify-center mx-auto mb-4">
+          <Sparkles className="w-8 h-8 text-primary" />
         </div>
 
         <h2 className="text-2xl font-bold font-['Saira_Semi_Condensed',sans-serif] text-foreground mb-2">
@@ -1172,7 +1173,17 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
       {currentStep < STEPS.length - 1 && renderStepIndicator()}
 
       {/* Step content */}
-      <div className="transition-all duration-300">{renderStepContent()}</div>
+      <AnimatePresence mode="wait">
+        <motion.div
+          key={currentStep}
+          initial={{ opacity: 0, x: 20 }}
+          animate={{ opacity: 1, x: 0 }}
+          exit={{ opacity: 0, x: -20 }}
+          transition={{ duration: 0.25, ease: [0.23, 1, 0.32, 1] }}
+        >
+          {renderStepContent()}
+        </motion.div>
+      </AnimatePresence>
 
       {/* Navigation */}
       {renderNavigation()}

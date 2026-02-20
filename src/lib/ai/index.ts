@@ -33,5 +33,8 @@ export {
   getAudioFormatMaxTokens,
 } from './audio-prompts'
 
+// Article extraction prompts
+export { ARTICLE_EXTRACTION_PROMPT } from './article-prompts'
+
 // OpenRouter client
 export { callOpenRouter, callOpenRouterImageGen, parseAIResponse } from './openrouter'

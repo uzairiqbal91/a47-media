@@ -74,7 +74,7 @@ export function LensNameEditor({ lensId, initialName }: LensNameEditorProps) {
         <button
           onClick={handleSave}
           disabled={isSaving}
-          className="p-2 text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors disabled:opacity-50"
+          className="p-2 text-green-600 hover:bg-green-50 rounded-lg transition-colors disabled:opacity-50"
           title="Save"
         >
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -84,14 +84,14 @@ export function LensNameEditor({ lensId, initialName }: LensNameEditorProps) {
         <button
           onClick={handleCancel}
           disabled={isSaving}
-          className="p-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors disabled:opacity-50"
+          className="p-2 text-destructive hover:bg-destructive/5 rounded-lg transition-colors disabled:opacity-50"
           title="Cancel"
         >
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
           </svg>
         </button>
-        {error && <span className="text-sm text-red-600">{error}</span>}
+        {error && <span className="text-sm text-destructive">{error}</span>}
       </div>
     )
   }

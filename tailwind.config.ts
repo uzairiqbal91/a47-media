@@ -63,7 +63,10 @@ const config: Config = {
   				'navy-light': '#1C1C47',
   				'navy-dark': '#0A0A1F',
   				white: '#F5F6FC',
-  				gray: '#DDE0E3'
+  				gray: '#DDE0E3',
+  				green: '#1A7F7F',
+  				purple: '#7B3FF2',
+  				yellow: '#FFD600'
   			},
   			neutral: {
   				'50': '#F9FAFB',

@@ -252,7 +252,7 @@ export function KeywordSearchPanel({
           </div>
 
           {error && (
-            <p className="mt-3 text-sm text-red-600">{error}</p>
+            <p className="mt-3 text-sm text-destructive">{error}</p>
           )}
         </div>
       )}

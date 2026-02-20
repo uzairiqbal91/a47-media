@@ -30,7 +30,7 @@ function CollapsibleSection({
   const [isOpen, setIsOpen] = useState(defaultOpen)
 
   return (
-    <div className={`border rounded-xl mb-4 overflow-hidden ${isEditing ? 'border-primary ring-2 ring-brand/20' : 'border'}`}>
+    <div className={`border rounded-xl mb-4 overflow-hidden ${isEditing ? 'border-primary ring-2 ring-primary/20' : 'border'}`}>
       <div className="w-full flex items-center justify-between p-4 bg-muted/50">
         <button
           onClick={() => setIsOpen(!isOpen)}
@@ -122,7 +122,7 @@ function VideoStoryboardDisplay({
                       <select
                         value={beat.shot_type}
                         onChange={(e) => onUpdateBeat(actIndex, beatIndex, 'shot_type', e.target.value)}
-                        className="ml-2 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
+                        className="ml-2 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
                       >
                         <option value="extreme close-up">Extreme Close-up</option>
                         <option value="close-up">Close-up</option>
@@ -141,7 +141,7 @@ function VideoStoryboardDisplay({
                       <textarea
                         value={beat.visual_description}
                         onChange={(e) => onUpdateBeat(actIndex, beatIndex, 'visual_description', e.target.value)}
-                        className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
+                        className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
                         rows={2}
                       />
                     ) : (
@@ -155,7 +155,7 @@ function VideoStoryboardDisplay({
                       <textarea
                         value={beat.narration}
                         onChange={(e) => onUpdateBeat(actIndex, beatIndex, 'narration', e.target.value)}
-                        className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
+                        className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
                         rows={2}
                       />
                     ) : (
@@ -171,7 +171,7 @@ function VideoStoryboardDisplay({
                           type="text"
                           value={beat.audio_notes || ''}
                           onChange={(e) => onUpdateBeat(actIndex, beatIndex, 'audio_notes', e.target.value)}
-                          className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
+                          className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
                           placeholder="Music/SFX cues (optional)"
                         />
                       ) : (
@@ -188,7 +188,7 @@ function VideoStoryboardDisplay({
                           type="text"
                           value={beat.on_screen_text || ''}
                           onChange={(e) => onUpdateBeat(actIndex, beatIndex, 'on_screen_text', e.target.value)}
-                          className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
+                          className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
                           placeholder="Graphics, captions (optional)"
                         />
                       ) : (
@@ -205,7 +205,7 @@ function VideoStoryboardDisplay({
                           type="text"
                           value={beat.article_anchor || ''}
                           onChange={(e) => onUpdateBeat(actIndex, beatIndex, 'article_anchor', e.target.value)}
-                          className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-xs"
+                          className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-xs"
                           placeholder="Article quote/reference (optional)"
                         />
                       ) : (
@@ -299,7 +299,7 @@ function AudioStoryboardDisplay({
                   type="text"
                   value={segment.segment_name}
                   onChange={(e) => onUpdateSegment(index, 'segment_name', e.target.value)}
-                  className="w-full px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
+                  className="w-full px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
                 />
               ) : (
                 <span className="text-foreground">{segment.segment_name}</span>
@@ -314,14 +314,14 @@ function AudioStoryboardDisplay({
                     type="text"
                     value={segment.timing}
                     onChange={(e) => onUpdateSegment(index, 'timing', e.target.value)}
-                    className="flex-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
+                    className="flex-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
                     placeholder="0:00-2:00"
                   />
                   <input
                     type="number"
                     value={segment.duration_minutes}
                     onChange={(e) => onUpdateSegment(index, 'duration_minutes', parseFloat(e.target.value))}
-                    className="w-24 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
+                    className="w-24 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
                     placeholder="Minutes"
                   />
                 </div>
@@ -336,7 +336,7 @@ function AudioStoryboardDisplay({
                 <textarea
                   value={Array.isArray(segment.script_or_points) ? segment.script_or_points.join('\n') : segment.script_or_points}
                   onChange={(e) => onUpdateSegment(index, 'script_or_points', e.target.value)}
-                  className="w-full px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
+                  className="w-full px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
                   rows={6}
                   placeholder="Script or talking points"
                 />
@@ -377,7 +377,7 @@ function AudioStoryboardDisplay({
                     type="text"
                     value={segment.article_anchor || ''}
                     onChange={(e) => onUpdateSegment(index, 'article_anchor', e.target.value)}
-                    className="w-full px-2 py-1 border border-primary/30 rounded focus:outline-brand text-xs"
+                    className="w-full px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-xs"
                     placeholder="Article quote/reference (optional)"
                   />
                 ) : (
@@ -480,7 +480,7 @@ function TextStoryboardDisplay({
               <textarea
                 value={text.introduction.hook}
                 onChange={(e) => onUpdateTextSection(-1, 'introduction.hook', e.target.value)}
-                className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
+                className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
                 rows={2}
               />
             ) : (
@@ -493,7 +493,7 @@ function TextStoryboardDisplay({
               <textarea
                 value={text.introduction.stakes}
                 onChange={(e) => onUpdateTextSection(-1, 'introduction.stakes', e.target.value)}
-                className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
+                className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
                 rows={2}
               />
             ) : (
@@ -506,7 +506,7 @@ function TextStoryboardDisplay({
               <textarea
                 value={text.introduction.preview}
                 onChange={(e) => onUpdateTextSection(-1, 'introduction.preview', e.target.value)}
-                className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
+                className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
                 rows={2}
               />
             ) : (
@@ -542,7 +542,7 @@ function TextStoryboardDisplay({
                   type="text"
                   value={section.title}
                   onChange={(e) => onUpdateTextSection(index, 'title', e.target.value)}
-                  className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
+                  className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
                 />
               ) : null}
             </div>
@@ -554,7 +554,7 @@ function TextStoryboardDisplay({
                   <textarea
                     value={section.content_outline.join('\n')}
                     onChange={(e) => onUpdateTextSection(index, 'content_outline', e.target.value.split('\n'))}
-                    className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
+                    className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
                     rows={4}
                     placeholder="One point per line"
                   />
@@ -579,7 +579,7 @@ function TextStoryboardDisplay({
                     type="text"
                     value={section.article_anchor || ''}
                     onChange={(e) => onUpdateTextSection(index, 'article_anchor', e.target.value)}
-                    className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-xs"
+                    className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-xs"
                     placeholder="Article quote/reference (optional)"
                   />
                 ) : (
@@ -616,7 +616,7 @@ function TextStoryboardDisplay({
               <textarea
                 value={text.conclusion.summary}
                 onChange={(e) => onUpdateTextSection(text.sections.length, 'conclusion.summary', e.target.value)}
-                className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
+                className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
                 rows={2}
               />
             ) : (
@@ -629,7 +629,7 @@ function TextStoryboardDisplay({
               <textarea
                 value={text.conclusion.cta}
                 onChange={(e) => onUpdateTextSection(text.sections.length, 'conclusion.cta', e.target.value)}
-                className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
+                className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
                 rows={2}
               />
             ) : (
@@ -717,7 +717,7 @@ function GraphicStoryboardDisplay({
                     type="text"
                     value={slide.headline}
                     onChange={(e) => onUpdateSlide(index, 'headline', e.target.value)}
-                    className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm font-bold"
+                    className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm font-bold"
                   />
                 ) : (
                   <h5 className="text-lg font-bold text-foreground mt-1">{slide.headline}</h5>
@@ -730,7 +730,7 @@ function GraphicStoryboardDisplay({
                   <textarea
                     value={slide.body_text}
                     onChange={(e) => onUpdateSlide(index, 'body_text', e.target.value)}
-                    className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
+                    className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
                     rows={2}
                     placeholder="Max 20 words for slides"
                   />
@@ -745,7 +745,7 @@ function GraphicStoryboardDisplay({
                   <textarea
                     value={slide.visual_description}
                     onChange={(e) => onUpdateSlide(index, 'visual_description', e.target.value)}
-                    className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
+                    className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
                     rows={2}
                   />
                 ) : (
@@ -761,7 +761,7 @@ function GraphicStoryboardDisplay({
                       type="text"
                       value={slide.layout_notes || ''}
                       onChange={(e) => onUpdateSlide(index, 'layout_notes', e.target.value)}
-                      className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-sm"
+                      className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
                       placeholder="Layout notes (optional)"
                     />
                   ) : (
@@ -778,7 +778,7 @@ function GraphicStoryboardDisplay({
                       type="text"
                       value={slide.article_anchor || ''}
                       onChange={(e) => onUpdateSlide(index, 'article_anchor', e.target.value)}
-                      className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-brand text-xs"
+                      className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-xs"
                       placeholder="Article quote/reference (optional)"
                     />
                   ) : (
@@ -1154,14 +1154,14 @@ export function Step6ReviewStoryboard({
 
       {/* Error State */}
       {error && (
-        <div className="bg-red-50 border border-red-200 rounded-xl p-6 mb-6">
+        <div className="bg-destructive/5 border border-destructive/20 rounded-xl p-6 mb-6">
           <div className="flex items-start gap-3">
-            <svg className="w-6 h-6 text-red-600 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <svg className="w-6 h-6 text-destructive flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
             </svg>
             <div className="flex-1">
-              <p className="font-semibold text-red-900 mb-1">Generation Failed</p>
-              <p className="text-sm text-red-700">{error}</p>
+              <p className="font-semibold text-destructive mb-1">Generation Failed</p>
+              <p className="text-sm text-destructive/80">{error}</p>
               <Button
                 variant="outline"
                 size="sm"

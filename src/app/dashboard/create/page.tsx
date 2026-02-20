@@ -73,7 +73,7 @@ export default async function CreatePage({ searchParams }: CreatePageProps) {
   }
 
   return (
-    <div className="max-w-6xl mx-auto">
+    <div className="-mx-4 lg:-mx-8 -my-8">
       <ErrorBoundary context="CreatePage">
         <ContentWizard
           userId={user.id}

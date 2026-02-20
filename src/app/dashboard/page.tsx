@@ -3,11 +3,10 @@
 import { useState, useEffect, useMemo, useCallback } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import Link from 'next/link'
-import Image from 'next/image'
 import { cn } from '@/lib/utils'
-import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
+import { DashboardArticleCard } from '@/components/dashboard/DashboardArticleCard'
 import {
   Search,
   Filter,
@@ -17,8 +16,6 @@ import {
   X,
   Loader2,
   Calendar,
-  Clock,
-  ShieldCheck,
   Check,
 } from 'lucide-react'
 
@@ -37,24 +34,6 @@ interface Article {
 
 const ARTICLES_PER_PAGE = 9
 
-function getViralityBadge(trendingVelocity: string | null | undefined): { level: string; variant: 'default' | 'secondary' | 'destructive' | 'outline' } {
-  if (!trendingVelocity) return { level: 'Low', variant: 'outline' }
-  const lower = trendingVelocity.toLowerCase()
-  if (lower.includes('high') || lower.includes('explosive'))
-    return { level: 'High', variant: 'destructive' }
-  if (lower.includes('medium') || lower.includes('moderate'))
-    return { level: 'Medium', variant: 'default' }
-  return { level: 'Low', variant: 'outline' }
-}
-
-function formatDate(dateStr: string | undefined): string {
-  if (!dateStr) return ''
-  return new Date(dateStr).toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-  })
-}
-
 export default function DashboardPage() {
   const [user, setUser] = useState<{ user_metadata?: { display_name?: string }; email?: string } | null>(null)
   const [hasLens, setHasLens] = useState(false)
@@ -65,6 +44,7 @@ export default function DashboardPage() {
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedCategories, setSelectedCategories] = useState<Set<string>>(new Set())
   const [selectedRegions, setSelectedRegions] = useState<Set<string>>(new Set())
+  const [selectedSources, setSelectedSources] = useState<Set<string>>(new Set(['Trending', 'Recent']))
   const [showFilters, setShowFilters] = useState(false)
   const [visibleCount, setVisibleCount] = useState(ARTICLES_PER_PAGE)
 
@@ -125,7 +105,7 @@ export default function DashboardPage() {
 
   const visibleArticles = filteredArticles.slice(0, visibleCount)
   const hasMore = visibleCount < filteredArticles.length
-  const activeFilterCount = selectedCategories.size + selectedRegions.size
+  const activeFilterCount = selectedCategories.size + selectedRegions.size + selectedSources.size
 
   const toggleCategory = useCallback((cat: string) => {
     setSelectedCategories(prev => {
@@ -147,9 +127,20 @@ export default function DashboardPage() {
     setVisibleCount(ARTICLES_PER_PAGE)
   }, [])
 
+  const toggleSource = useCallback((src: string) => {
+    setSelectedSources(prev => {
+      const next = new Set(prev)
+      if (next.has(src)) next.delete(src)
+      else next.add(src)
+      return next
+    })
+    setVisibleCount(ARTICLES_PER_PAGE)
+  }, [])
+
   const clearFilters = useCallback(() => {
     setSelectedCategories(new Set())
     setSelectedRegions(new Set())
+    setSelectedSources(new Set(['Trending', 'Recent']))
     setVisibleCount(ARTICLES_PER_PAGE)
   }, [])
 
@@ -173,13 +164,13 @@ export default function DashboardPage() {
           <h1 className="text-3xl lg:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground">
             Welcome back{displayName ? `, ${displayName}` : ''}
           </h1>
-          <p className="text-muted-foreground">
+          <p className="text-muted-foreground font-['Montserrat',sans-serif]">
             Here&apos;s what&apos;s happening with your content today
           </p>
         </div>
         <Link
           href="/dashboard/automations"
-          className="flex items-center gap-2 text-sm font-medium text-muted-foreground hover:text-foreground transition-colors shrink-0"
+          className="flex items-center gap-2 text-sm font-['Montserrat',sans-serif] font-medium text-muted-foreground hover:text-foreground transition-colors shrink-0"
         >
           <Calendar className="w-4 h-4" />
           <span className="hidden sm:inline">Schedule &amp; Automate</span>
@@ -215,7 +206,7 @@ export default function DashboardPage() {
           <div className="h-1 w-8 bg-[#FF3C51] rounded-full" />
           <h2 className="text-2xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground">
             Trending Sources
-            <span className="ml-2 text-sm font-normal text-muted-foreground">
+            <span className="ml-2 text-sm font-normal text-muted-foreground font-['Montserrat',sans-serif]">
               ({allArticles.length} articles)
             </span>
           </h2>
@@ -235,7 +226,7 @@ export default function DashboardPage() {
             />
           </div>
 
-          {/* Filter Button */}
+          {/* Filter Button + Dropdown */}
           <div className="relative">
             <Button
               variant="outline"
@@ -253,93 +244,119 @@ export default function DashboardPage() {
                 </span>
               )}
             </Button>
+
+            {/* Filter Dropdown Overlay */}
+            {showFilters && (
+              <>
+                <div className="fixed inset-0 z-40" onClick={() => setShowFilters(false)} />
+                <div className="absolute right-0 top-full mt-2 z-50 bg-card border border-border rounded-lg shadow-xl animate-in fade-in slide-in-from-top-2 duration-200 min-w-[480px] md:min-w-[560px]">
+                  <div className="flex items-center justify-between px-4 pt-3 pb-2 border-b border-border">
+                    <h3 className="text-sm font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground">Filter Articles</h3>
+                    <div className="flex items-center gap-2">
+                      {activeFilterCount > 0 && (
+                        <button className="text-[11px] font-['Montserrat',sans-serif] font-semibold text-[#FF3C51] hover:underline" onClick={clearFilters}>
+                          Clear All
+                        </button>
+                      )}
+                      <button onClick={() => setShowFilters(false)} className="text-muted-foreground hover:text-foreground p-0.5 rounded transition-colors">
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex divide-x divide-border overflow-x-auto">
+                    {/* Source Types */}
+                    <div className="flex-1 p-3 min-w-[140px]">
+                      <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider mb-2">Source Types</p>
+                      <div className="flex flex-col gap-1">
+                        {['Trending', 'Recent', 'Archives'].map(type => {
+                          const isActive = selectedSources.has(type)
+                          return (
+                            <button
+                              key={type}
+                              className={cn(
+                                'flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-left text-xs transition-colors',
+                                isActive ? 'bg-[#FF3C51]/10 text-[#FF3C51] font-semibold' : 'text-foreground hover:bg-muted'
+                              )}
+                              onClick={() => toggleSource(type)}
+                            >
+                              <span className="truncate">{type}</span>
+                              {isActive && <Check className="h-3 w-3 text-[#FF3C51]/70" />}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Categories */}
+                    {categories.length > 0 && (
+                      <div className="flex-1 p-3 min-w-[160px]">
+                        <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider mb-2">Categories</p>
+                        <div className="flex flex-col gap-1 max-h-52 overflow-y-auto pr-1">
+                          {categories.map(cat => {
+                            const isActive = selectedCategories.has(cat)
+                            const count = allArticles.filter(a => a.category === cat).length
+                            return (
+                              <button
+                                key={cat}
+                                className={cn(
+                                  'flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-left text-xs transition-colors',
+                                  isActive ? 'bg-[#FF3C51]/10 text-[#FF3C51] font-semibold' : 'text-foreground hover:bg-muted'
+                                )}
+                                onClick={() => toggleCategory(cat)}
+                              >
+                                <span className="truncate">{cat}</span>
+                                <span className={cn('text-[10px] tabular-nums', isActive ? 'text-[#FF3C51]/70' : 'text-muted-foreground')}>{count}</span>
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Regions */}
+                    {regions.length > 0 && (
+                      <div className="flex-1 p-3 min-w-[140px]">
+                        <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider mb-2">Regions</p>
+                        <div className="flex flex-col gap-1 max-h-52 overflow-y-auto pr-1">
+                          {regions.map(reg => {
+                            const isActive = selectedRegions.has(reg)
+                            const count = allArticles.filter(a => a['Geo region'] === reg).length
+                            return (
+                              <button
+                                key={reg}
+                                className={cn(
+                                  'flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-left text-xs transition-colors',
+                                  isActive ? 'bg-[#FF3C51]/10 text-[#FF3C51] font-semibold' : 'text-foreground hover:bg-muted'
+                                )}
+                                onClick={() => toggleRegion(reg)}
+                              >
+                                <span className="truncate">{reg}</span>
+                                <span className={cn('text-[10px] tabular-nums', isActive ? 'text-[#FF3C51]/70' : 'text-muted-foreground')}>{count}</span>
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="px-4 py-2.5 border-t border-border bg-muted/30 rounded-b-lg">
+                    <p className="text-[11px] text-muted-foreground font-['Montserrat',sans-serif]">
+                      Showing <span className="font-semibold text-foreground">{filteredArticles.length}</span> of {allArticles.length} articles
+                    </p>
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         </div>
       </div>
 
-      {/* Filter Panel — multi-column dropdown */}
-      {showFilters && (
-        <div className="rounded-lg border bg-card shadow-xl">
-          <div className="flex items-center justify-between px-4 pt-3 pb-2 border-b border-border">
-            <h3 className="text-sm font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground">Filter Articles</h3>
-            <div className="flex items-center gap-2">
-              {activeFilterCount > 0 && (
-                <button className="text-[11px] font-semibold text-[#FF3C51] hover:underline" onClick={clearFilters}>
-                  Clear All
-                </button>
-              )}
-              <button onClick={() => setShowFilters(false)} className="text-muted-foreground hover:text-foreground p-0.5 rounded transition-colors">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-
-          <div className="flex divide-x divide-border overflow-x-auto">
-            {/* Categories Column */}
-            {categories.length > 0 && (
-              <div className="flex-1 p-3 min-w-[160px]">
-                <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider mb-2">Categories</p>
-                <div className="flex flex-col gap-1 max-h-52 overflow-y-auto pr-1">
-                  {categories.map(cat => {
-                    const isActive = selectedCategories.has(cat)
-                    const count = allArticles.filter(a => a.category === cat).length
-                    return (
-                      <button
-                        key={cat}
-                        className={cn(
-                          'flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-left text-xs transition-colors',
-                          isActive ? 'bg-[#FF3C51]/10 text-[#FF3C51] font-semibold' : 'text-foreground hover:bg-muted'
-                        )}
-                        onClick={() => toggleCategory(cat)}
-                      >
-                        <span className="truncate">{cat}</span>
-                        <span className={cn('text-[10px] tabular-nums', isActive ? 'text-[#FF3C51]/70' : 'text-muted-foreground')}>{count}</span>
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* Regions Column */}
-            {regions.length > 0 && (
-              <div className="flex-1 p-3 min-w-[140px]">
-                <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider mb-2">Regions</p>
-                <div className="flex flex-col gap-1 max-h-52 overflow-y-auto pr-1">
-                  {regions.map(reg => {
-                    const isActive = selectedRegions.has(reg)
-                    const count = allArticles.filter(a => a['Geo region'] === reg).length
-                    return (
-                      <button
-                        key={reg}
-                        className={cn(
-                          'flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-left text-xs transition-colors',
-                          isActive ? 'bg-[#FF3C51]/10 text-[#FF3C51] font-semibold' : 'text-foreground hover:bg-muted'
-                        )}
-                        onClick={() => toggleRegion(reg)}
-                      >
-                        <span className="truncate">{reg}</span>
-                        <span className={cn('text-[10px] tabular-nums', isActive ? 'text-[#FF3C51]/70' : 'text-muted-foreground')}>{count}</span>
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="px-4 py-2.5 border-t border-border bg-muted/30 rounded-b-lg">
-            <p className="text-[11px] text-muted-foreground">
-              Showing <span className="font-semibold text-foreground">{filteredArticles.length}</span> of {allArticles.length} articles
-            </p>
-          </div>
-        </div>
-      )}
-
       {/* Article Grid */}
       {filteredArticles.length === 0 ? (
         <div className="py-16 text-center">
-          <p className="text-muted-foreground text-sm">No articles found</p>
+          <p className="text-muted-foreground text-sm font-['Montserrat',sans-serif]">No articles found</p>
           {activeFilterCount > 0 && (
             <button
               onClick={clearFilters}
@@ -351,102 +368,25 @@ export default function DashboardPage() {
         </div>
       ) : (
         <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 md:gap-6">
-          {visibleArticles.map((article) => {
-            const { level: viralityLevel, variant: viralityVariant } = getViralityBadge(article.trending_velocity)
-            const linkHref = hasLens
-              ? `/dashboard/create?article=${article.news_id}`
-              : '/dashboard/lens'
-
-            return (
-              <Link
-                key={article.news_id}
-                href={linkHref}
-                className="group relative flex flex-col rounded-[4px] border border-border bg-card overflow-hidden shadow-sm hover:shadow-xl transition-all duration-300 h-full"
-              >
-                {/* Quick-create — slide in from right */}
-                <div className="absolute right-3 top-1/2 -translate-y-1/2 z-30 opacity-0 translate-x-4 pointer-events-none group-hover:pointer-events-auto group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-300 ease-out hidden md:flex">
-                  <div className="bg-[#FF3C51] hover:bg-[#d92b3e] text-white h-9 w-9 rounded-full flex items-center justify-center shadow-lg transition-transform hover:scale-105">
-                    <ChevronRight className="h-5 w-5" />
-                  </div>
-                </div>
-
-                {/* Image */}
-                <div className="relative aspect-video overflow-hidden bg-muted flex-shrink-0">
-                  {article.image_scrape_url ? (
-                    <Image
-                      src={article.image_scrape_url}
-                      alt=""
-                      fill
-                      className="object-cover transition-transform duration-700 group-hover:scale-105"
-                      sizes="(max-width: 640px) 50vw, (max-width: 1024px) 50vw, 33vw"
-                      unoptimized
-                    />
-                  ) : (
-                    <div className="w-full h-full flex items-center justify-center">
-                      <Calendar className="w-8 h-8 text-muted-foreground/40" />
-                    </div>
-                  )}
-
-                  {/* Category badge */}
-                  {article.category && (
-                    <div className="absolute top-2 left-2 z-10">
-                      <div className="bg-card/90 backdrop-blur-sm border border-border px-2 py-0.5 rounded-[16px] shadow-sm">
-                        <p className="text-[10px] font-medium text-card-foreground">{article.category}</p>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Content */}
-                <div className="p-4 flex flex-col gap-3 flex-grow bg-card group-hover:bg-card/95 transition-colors">
-                  <div className="space-y-2 flex-grow">
-                    <h3 className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-lg leading-tight text-foreground group-hover:text-primary transition-colors line-clamp-3">
-                      {article.title}
-                    </h3>
-                    {article.summary && (
-                      <p className="font-['Montserrat',sans-serif] font-medium text-xs text-muted-foreground line-clamp-2 leading-relaxed">
-                        {article.summary}
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Meta Row */}
-                  <div className="pt-2 mt-auto border-t border-border flex items-center justify-between">
-                    <p className="text-[10px] text-muted-foreground flex items-center gap-1.5">
-                      <Clock className="w-3 h-3" />
-                      {formatDate(article.date || article.created_at)}
-                    </p>
-                    <div className="flex items-center gap-2">
-                      {article['Geo region'] && (
-                        <span className="text-[10px] text-muted-foreground">{article['Geo region']}</span>
-                      )}
-                      {article.sonar_vs_grok && (
-                        <span className="text-[10px] font-bold flex items-center gap-1 text-emerald-600">
-                          <ShieldCheck className="w-3 h-3" />
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </Link>
-            )
-          })}
+          {visibleArticles.map((article) => (
+            <DashboardArticleCard key={article.news_id} article={article} />
+          ))}
         </div>
       )}
 
-      {/* Load More / End State */}
+      {/* Load More */}
       <div className="flex justify-center py-4">
         {hasMore ? (
           <Button
             variant="outline"
             onClick={() => setVisibleCount(prev => prev + ARTICLES_PER_PAGE)}
-            className="gap-2"
+            className="gap-2 px-8 border-border text-muted-foreground hover:border-primary"
           >
             Load More
             <ChevronDown className="w-4 h-4" />
           </Button>
         ) : filteredArticles.length > ARTICLES_PER_PAGE ? (
-          <p className="text-sm text-muted-foreground">
+          <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
             That&apos;s all {filteredArticles.length} articles
           </p>
         ) : null}

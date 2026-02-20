@@ -289,14 +289,14 @@ export function Step4GenerateAngles({
 
       {/* Error State */}
       {error && (
-        <div className="bg-red-50 border border-red-200 rounded-xl p-6 mb-6">
+        <div className="bg-destructive/5 border border-destructive/20 rounded-xl p-6 mb-6">
           <div className="flex items-start gap-3">
-            <svg className="w-6 h-6 text-red-600 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <svg className="w-6 h-6 text-destructive flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
             </svg>
             <div className="flex-1">
-              <p className="font-semibold text-red-900 mb-1">Generation Failed</p>
-              <p className="text-sm text-red-700">{error}</p>
+              <p className="font-semibold text-destructive mb-1">Generation Failed</p>
+              <p className="text-sm text-destructive/80">{error}</p>
               <Button
                 variant="outline"
                 size="sm"
@@ -393,7 +393,7 @@ export function Step4GenerateAngles({
                         </h4>
                         <div className="flex items-center gap-2 flex-shrink-0">
                           {angle.is_recommended && (
-                            <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-gradient-to-r from-brand to-teal-600 text-white">
+                            <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-gradient-to-r from-primary to-teal-600 text-white">
                               ⭐ Recommended
                             </span>
                           )}

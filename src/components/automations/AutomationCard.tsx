@@ -69,7 +69,7 @@ export function AutomationCard({ automation, onToggle, onDelete }: AutomationCar
         <div className="flex items-start justify-between mb-3">
           <div className="flex items-center gap-3">
             {/* Status Indicator */}
-            <div className={`w-3 h-3 rounded-full ${isActive ? 'bg-emerald-500' : 'bg-muted-foreground/30'}`} />
+            <div className={`w-3 h-3 rounded-full ${isActive ? 'bg-primary' : 'bg-muted-foreground/30'}`} />
             <h3 className="font-bold text-lg text-foreground">{automation.name}</h3>
           </div>
 
@@ -126,7 +126,7 @@ export function AutomationCard({ automation, onToggle, onDelete }: AutomationCar
         <button
           onClick={() => onToggle(automation.id)}
           className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-            isActive ? 'bg-emerald-500' : 'bg-muted-foreground/30'
+            isActive ? 'bg-primary' : 'bg-muted-foreground/30'
           }`}
         >
           <span

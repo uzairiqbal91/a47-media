@@ -3,13 +3,56 @@ import { notFound } from 'next/navigation'
 import Link from 'next/link'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { ArticleTabs } from '@/components/articles/ArticleTabs'
+import { Card } from '@/components/ui/card'
 import { ArticleImage } from '@/components/articles/ArticleImage'
-import { ArrowLeft, Globe, TrendingUp, Plus, Clock, ShieldCheck } from 'lucide-react'
+import { ArticleDetailClient } from '@/components/articles/ArticleDetailClient'
+import {
+  ArrowLeft,
+  Globe,
+  TrendingUp,
+  Clock,
+  Zap,
+  Share2,
+  Star,
+  Building2,
+  BookOpen,
+  MapPin,
+  ExternalLink,
+  Calendar,
+} from 'lucide-react'
 
 interface ArticlePageProps {
   params: { id: string }
   searchParams: { from?: string }
+}
+
+function getRelativeTime(dateStr: string): string {
+  const date = new Date(dateStr)
+  const now = new Date()
+  const diffMs = now.getTime() - date.getTime()
+  const diffHours = Math.floor(diffMs / (1000 * 60 * 60))
+  const diffDays = Math.floor(diffHours / 24)
+
+  if (diffHours < 1) return 'Just now'
+  if (diffHours < 24) return `${diffHours} hour${diffHours > 1 ? 's' : ''} ago`
+  if (diffDays < 7) return `${diffDays} day${diffDays > 1 ? 's' : ''} ago`
+  if (diffDays < 30) return `${Math.floor(diffDays / 7)} week${Math.floor(diffDays / 7) > 1 ? 's' : ''} ago`
+  return new Date(dateStr).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })
+}
+
+function getTrendingLabel(trendingVelocity: string | null): string | null {
+  if (!trendingVelocity) return null
+  const lower = trendingVelocity.toLowerCase()
+  if (lower.includes('high') || lower.includes('explosive')) return 'High'
+  if (lower.includes('medium') || lower.includes('moderate')) return 'Medium'
+  if (lower.includes('low')) return 'Low'
+  return trendingVelocity.split(' ')[0] || null
+}
+
+function getReadingTime(text: string | null): number {
+  if (!text) return 2
+  const wordCount = text.split(/\s+/).filter(Boolean).length
+  return Math.max(2, Math.ceil(wordCount / 200))
 }
 
 export default async function ArticlePage({ params, searchParams }: ArticlePageProps) {
@@ -25,27 +68,19 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
     notFound()
   }
 
-  const getViralityLevel = (trendingVelocity: string | null): 'high' | 'medium' | 'low' => {
-    if (!trendingVelocity) return 'low'
-    const lower = trendingVelocity.toLowerCase()
-    if (lower.includes('high') || lower.includes('explosive')) return 'high'
-    if (lower.includes('medium') || lower.includes('moderate')) return 'medium'
-    return 'low'
-  }
-
-  const virality = getViralityLevel(article.trending_velocity)
-
   const backHref = searchParams?.from === 'video'
     ? '/dashboard/video'
     : searchParams?.from === 'dashboard'
     ? '/dashboard'
-    : '/dashboard/articles'
+    : '/dashboard'
   const backLabel = searchParams?.from === 'video'
     ? 'Back to Video'
-    : searchParams?.from === 'dashboard'
-    ? 'Back to Dashboard'
-    : 'Back to Sources'
+    : 'Back to Dashboard'
 
+  const relativeTime = getRelativeTime(article.date || article.created_at)
+  const trendingLabel = getTrendingLabel(article.trending_velocity)
+  const readingTime = getReadingTime(article.deep_research_article)
+  const region = article['Geo region'] || null
   const displayDate = new Date(article.date || article.created_at).toLocaleDateString('en-US', {
     year: 'numeric',
     month: 'long',
@@ -53,176 +88,246 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
   })
 
   return (
-    <div className="max-w-5xl mx-auto">
-      {/* Top Action Row: Back Button + Create Content */}
-      <div className="flex items-center justify-between mb-6">
-        <Link
-          href={backHref}
-          className="h-9 w-9 rounded-lg border border-gray-200 bg-white flex items-center justify-center hover:bg-[#FF3C51] hover:text-white hover:border-[#FF3C51] transition-all duration-300 text-muted-foreground"
-          title={backLabel}
-        >
-          <ArrowLeft className="w-4 h-4" />
-        </Link>
-
-        <Link href={`/dashboard/create?article=${article.news_id}`}>
-          <Button size="sm" className="gap-2 bg-[#FF3C51] hover:bg-[#d92b3e] text-white">
-            <Plus className="w-4 h-4" />
-            Create Content
+    <div className="w-full max-w-[1600px] mx-auto animate-in fade-in slide-in-from-bottom-4 duration-500">
+      {/* Top Bar */}
+      <div className="mb-6 flex items-center justify-between">
+        <Link href={backHref}>
+          <Button
+            variant="ghost"
+            className="pl-0 hover:bg-transparent hover:text-[#FF3C51] text-muted-foreground group"
+          >
+            <ArrowLeft className="h-5 w-5 mr-2 group-hover:-translate-x-1 transition-transform" />
+            {backLabel}
           </Button>
         </Link>
       </div>
 
-      {/* Hero Image with Overlaid Title (when image exists) */}
-      {article.image_scrape_url ? (
-        <ArticleImage
-          src={article.image_scrape_url}
-          alt={article.title}
-          className="relative aspect-video rounded-lg overflow-hidden mb-6"
-        >
-          {/* Gradient Overlay */}
-          <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/50 to-transparent" />
-
-          {/* Badges inside hero */}
-          <div className="absolute top-4 left-4 right-4 flex items-start justify-between">
-            <Badge className="bg-[#FF3C51] text-white hover:bg-[#FF3C51] border-none shadow-sm">
-              {article.category || 'Uncategorized'}
-            </Badge>
-
-            <Badge
-              variant={
-                virality === 'high' ? 'destructive' :
-                virality === 'medium' ? 'default' :
-                'outline'
-              }
-              className="gap-1 bg-white/20 backdrop-blur-sm text-white border-white/30"
-            >
-              <TrendingUp className="w-3 h-3" />
-              {virality.charAt(0).toUpperCase() + virality.slice(1)} Virality
-            </Badge>
-          </div>
-
-          {/* Title overlaid at bottom */}
-          <div className="absolute bottom-0 left-0 right-0 p-6 md:p-8">
-            <h1 className="text-2xl md:text-3xl lg:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-white leading-tight mb-3">
-              {article.title}
-            </h1>
-            <div className="flex flex-wrap items-center gap-4 text-white/90 text-sm font-['Montserrat',sans-serif]">
-              <span className="flex items-center gap-1.5">
-                <Clock className="h-4 w-4" />
-                {displayDate}
-              </span>
-              {article['Geo region'] && (
-                <span className="flex items-center gap-1.5">
-                  <Globe className="h-4 w-4" />
-                  {article['Geo region']}
-                </span>
-              )}
-            </div>
-          </div>
-        </ArticleImage>
-      ) : (
-        /* Fallback: No image -- show title in a card header */
-        <div className="rounded-lg border bg-card p-6 md:p-8 mb-6">
-          {/* Meta badges */}
-          <div className="flex items-center gap-2 mb-4 flex-wrap">
-            <Badge variant="default">
-              {article.category || 'Uncategorized'}
-            </Badge>
-
-            {article['Geo region'] && (
-              <Badge variant="secondary" className="gap-1">
-                <Globe className="w-3 h-3" />
-                {article['Geo region']}
-              </Badge>
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+        {/* Main Content */}
+        <div className="lg:col-span-2 space-y-6">
+          <div className="rounded-xl overflow-hidden border border-border bg-card shadow-sm">
+            {/* Hero Image */}
+            {article.image_scrape_url ? (
+              <ArticleImage
+                src={article.image_scrape_url}
+                alt={article.title}
+                className="aspect-video w-full relative"
+              >
+                <div className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/90 via-black/50 to-transparent p-6 md:p-8 pt-24">
+                  <Badge className="bg-[#FF3C51] text-white hover:bg-[#FF3C51] mb-3 border-none shadow-sm">
+                    {article.category || 'Uncategorized'}
+                  </Badge>
+                  <h1 className="text-2xl md:text-3xl lg:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-white leading-tight mb-3">
+                    {article.title}
+                  </h1>
+                  <div className="flex flex-wrap items-center gap-4 text-white/90 text-sm font-['Montserrat',sans-serif]">
+                    <span className="flex items-center gap-1.5">
+                      <Clock className="h-4 w-4" />
+                      {relativeTime}
+                    </span>
+                    {region && (
+                      <span className="flex items-center gap-1.5">
+                        <Globe className="h-4 w-4" />
+                        {region}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </ArticleImage>
+            ) : (
+              <div className="p-6 md:p-8">
+                <div className="flex items-center gap-2 mb-4 flex-wrap">
+                  <Badge className="bg-[#FF3C51] text-white hover:bg-[#FF3C51] border-none">
+                    {article.category || 'Uncategorized'}
+                  </Badge>
+                  {region && (
+                    <Badge variant="secondary" className="gap-1">
+                      <Globe className="w-3 h-3" />
+                      {region}
+                    </Badge>
+                  )}
+                </div>
+                <h1 className="text-2xl md:text-3xl lg:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground leading-tight">
+                  {article.title}
+                </h1>
+                <div className="flex items-center gap-4 mt-3 text-sm text-muted-foreground">
+                  <span className="flex items-center gap-1.5">
+                    <Clock className="h-4 w-4" />
+                    {relativeTime}
+                  </span>
+                </div>
+              </div>
             )}
 
-            <Badge
-              variant={
-                virality === 'high' ? 'destructive' :
-                virality === 'medium' ? 'default' :
-                'outline'
-              }
-              className="gap-1"
-            >
-              <TrendingUp className="w-3 h-3" />
-              {virality.charAt(0).toUpperCase() + virality.slice(1)} Virality
-            </Badge>
+            {/* Article Body */}
+            <div className="bg-card p-6 md:p-8">
+              {/* Summary */}
+              <p className="text-lg md:text-xl font-['Montserrat',sans-serif] font-medium leading-relaxed text-foreground/75 mb-6">
+                {article.summary}
+              </p>
 
-            <span className="text-xs text-muted-foreground ml-auto flex items-center gap-1.5">
-              <Clock className="h-3.5 w-3.5" />
-              {displayDate}
-            </span>
+              {/* Meta Row */}
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm font-['Montserrat',sans-serif] text-muted-foreground mb-6">
+                {article.news_origin && (
+                  <span className="flex items-center gap-1.5">
+                    <Building2 className="h-3.5 w-3.5 text-[#FF3C51]" />
+                    <span className="font-semibold text-foreground">
+                      {article.news_origin.replace(/\s+on\s+\d{4}-\d{2}-\d{2}.*$/i, '').trim() || 'A47 News Wire'}
+                    </span>
+                  </span>
+                )}
+                <span className="hidden sm:inline text-border">|</span>
+                <span className="flex items-center gap-1.5">
+                  <BookOpen className="h-3.5 w-3.5" />
+                  {readingTime} min read
+                </span>
+                <span className="hidden sm:inline text-border">|</span>
+                <span className="flex items-center gap-1.5">
+                  <Calendar className="h-3.5 w-3.5" />
+                  {displayDate}
+                </span>
+              </div>
+
+              <div className="w-full h-px bg-border mb-8" />
+
+              {/* AI-extracted content (client component for loading) */}
+              <ArticleDetailClient
+                articleId={article.news_id}
+                cachedData={article.article_detail_json}
+              />
+            </div>
           </div>
-
-          {/* Title */}
-          <h1 className="text-2xl md:text-3xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground">
-            {article.title}
-          </h1>
         </div>
-      )}
 
-      {/* Article Body Card */}
-      <div className="rounded-lg border bg-card p-6 md:p-8 mb-6">
-        {/* Summary Section */}
-        <div className="mb-8">
-          <div className="flex items-center gap-3 mb-4">
-            <div className="h-1 w-8 bg-[#FF3C51] rounded-full" />
-            <h2 className="text-xl md:text-2xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground">
-              Summary
-            </h2>
+        {/* Right Sidebar */}
+        <div className="space-y-6">
+          <div className="sticky top-6 space-y-6">
+            {/* Create Content CTA */}
+            <Card className="p-6 border-border shadow-md bg-card relative overflow-hidden">
+              <div className="absolute top-0 right-0 p-2 opacity-10">
+                <Zap className="w-24 h-24 text-[#FF3C51]" />
+              </div>
+              <h3 className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-xl mb-2 relative z-10">
+                Ready to Create?
+              </h3>
+              <p className="text-sm text-muted-foreground mb-6 font-['Montserrat',sans-serif] relative z-10">
+                Transform this article into engaging content for your audience.
+              </p>
+              <Link href={`/dashboard/create?article=${article.news_id}`}>
+                <Button className="w-full bg-[#FF3C51] hover:bg-[#d92b3e] text-white h-14 text-lg font-bold shadow-lg shadow-[#FF3C51]/20 group relative z-10 transition-all hover:scale-[1.02]">
+                  <Zap className="mr-2 h-5 w-5 fill-current" />
+                  Create Content
+                </Button>
+              </Link>
+            </Card>
+
+            {/* Metadata Card */}
+            <Card className="p-4 border-border bg-card">
+              <div className="grid grid-cols-2 gap-3 mb-6">
+                <Button variant="outline" className="w-full shadow-none border-border hover:bg-[#FF3C51] hover:text-white hover:border-[#FF3C51] text-muted-foreground transition-all duration-300">
+                  <Share2 className="mr-2 h-4 w-4" /> Share
+                </Button>
+                <Button variant="outline" className="w-full shadow-none border-border hover:bg-[#FF3C51] hover:text-white hover:border-[#FF3C51] text-muted-foreground transition-all duration-300">
+                  <Star className="mr-2 h-4 w-4" /> Save
+                </Button>
+              </div>
+
+              <div className="space-y-4 pt-4 border-t border-border">
+                {/* Trending */}
+                {trendingLabel && (
+                  <div className="flex justify-between items-center text-sm">
+                    <span className="text-muted-foreground font-['Montserrat',sans-serif] flex items-center gap-1.5">
+                      <TrendingUp className="h-3.5 w-3.5" />
+                      Trending
+                    </span>
+                    <Badge
+                      variant="outline"
+                      className={
+                        trendingLabel === 'High'
+                          ? 'border-[#FF3C51] text-[#FF3C51] bg-[#FF3C51]/5'
+                          : trendingLabel === 'Medium'
+                          ? 'border-amber-500 text-amber-600 bg-amber-50'
+                          : 'border-border text-muted-foreground'
+                      }
+                    >
+                      {trendingLabel}
+                    </Badge>
+                  </div>
+                )}
+
+                {/* Origin */}
+                {(article.news_origin || article.original_url) && (
+                  <div className="flex justify-between items-center text-sm">
+                    <span className="text-muted-foreground font-['Montserrat',sans-serif] flex items-center gap-1.5">
+                      <Building2 className="h-3.5 w-3.5" />
+                      Origin
+                    </span>
+                    <span className="font-medium text-foreground text-right max-w-[180px] truncate">
+                      {article.news_origin
+                        ? article.news_origin.replace(/\s+on\s+\d{4}-\d{2}-\d{2}.*$/i, '').trim()
+                        : 'External'}
+                    </span>
+                  </div>
+                )}
+
+                {/* Category */}
+                {article.category && (
+                  <div className="flex justify-between items-center text-sm">
+                    <span className="text-muted-foreground font-['Montserrat',sans-serif]">Category</span>
+                    <span className="font-medium text-foreground">{article.category}</span>
+                  </div>
+                )}
+
+                {/* Region */}
+                {region && (
+                  <div className="flex justify-between items-center text-sm">
+                    <span className="text-muted-foreground font-['Montserrat',sans-serif] flex items-center gap-1.5">
+                      <MapPin className="h-3.5 w-3.5" />
+                      Region
+                    </span>
+                    <span className="font-medium text-foreground">{region}</span>
+                  </div>
+                )}
+
+                {/* Date */}
+                <div className="flex justify-between items-center text-sm">
+                  <span className="text-muted-foreground font-['Montserrat',sans-serif] flex items-center gap-1.5">
+                    <Calendar className="h-3.5 w-3.5" />
+                    Published
+                  </span>
+                  <span className="font-medium text-foreground">{displayDate}</span>
+                </div>
+
+                {/* Reading Time */}
+                <div className="flex justify-between items-center text-sm">
+                  <span className="text-muted-foreground font-['Montserrat',sans-serif] flex items-center gap-1.5">
+                    <BookOpen className="h-3.5 w-3.5" />
+                    Reading Time
+                  </span>
+                  <span className="font-medium text-foreground">{readingTime} min</span>
+                </div>
+              </div>
+            </Card>
+
+            {/* Source Link */}
+            {article.original_url && (
+              <Card className="p-4 border-border bg-card">
+                <h4 className="text-sm font-bold font-['Montserrat',sans-serif] text-foreground mb-3">Original Source</h4>
+                <a
+                  href={article.original_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-xs text-[#FF3C51] hover:underline font-['Montserrat',sans-serif] flex items-center gap-1.5 break-all"
+                >
+                  <ExternalLink className="h-3 w-3 flex-shrink-0" />
+                  {article.original_url.substring(0, 60)}
+                  {article.original_url.length > 60 ? '...' : ''}
+                </a>
+              </Card>
+            )}
           </div>
-          <p className="text-base text-muted-foreground leading-relaxed font-['Montserrat',sans-serif]">
-            {article.summary}
-          </p>
         </div>
-
-        {/* Meta Information Row */}
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm font-['Montserrat',sans-serif] text-muted-foreground mb-8 pb-6 border-b border-border">
-          <span className="flex items-center gap-1.5">
-            <Clock className="h-3.5 w-3.5 text-[#FF3C51]" />
-            <span className="font-medium text-foreground">{displayDate}</span>
-          </span>
-
-          {article['Geo region'] && (
-            <>
-              <span className="hidden sm:inline text-border">|</span>
-              <span className="flex items-center gap-1.5">
-                <Globe className="h-3.5 w-3.5 text-[#FF3C51]" />
-                <span className="font-medium text-foreground">{article['Geo region']}</span>
-              </span>
-            </>
-          )}
-
-          {article.category && (
-            <>
-              <span className="hidden sm:inline text-border">|</span>
-              <span className="flex items-center gap-1.5">
-                <ShieldCheck className="h-3.5 w-3.5 text-[#FF3C51]" />
-                <span className="font-medium text-foreground">{article.category}</span>
-              </span>
-            </>
-          )}
-
-          <span className="hidden sm:inline text-border">|</span>
-          <span className="flex items-center gap-1.5">
-            <TrendingUp className="h-3.5 w-3.5 text-[#FF3C51]" />
-            <span className="font-medium text-foreground">
-              {virality.charAt(0).toUpperCase() + virality.slice(1)} Virality
-            </span>
-          </span>
-        </div>
-
-        {/* Create Content CTA */}
-        <Link href={`/dashboard/create?article=${article.news_id}`}>
-          <Button size="lg" className="gap-2 bg-[#FF3C51] hover:bg-[#d92b3e] text-white shadow-lg shadow-[#FF3C51]/20">
-            <Plus className="w-5 h-5" />
-            Create Content from This Article
-          </Button>
-        </Link>
       </div>
-
-      {/* Tabbed Content */}
-      <ArticleTabs article={article} />
     </div>
   )
 }

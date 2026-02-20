@@ -166,7 +166,7 @@ export default function LibraryPage() {
 
       {/* Tabs */}
       <Tabs defaultValue={initialTab} className="space-y-6">
-        <TabsList className="bg-white p-1 rounded-lg border border-gray-200 grid grid-cols-2 w-full max-w-sm">
+        <TabsList className="bg-card p-1 rounded-lg border grid grid-cols-2 w-full max-w-sm">
           <TabsTrigger
             value="generated"
             className="data-[state=active]:bg-[#FF3C51] data-[state=active]:text-white rounded-md"
@@ -227,7 +227,7 @@ export default function LibraryPage() {
             </div>
           ) : (
             <>
-              <div className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
                 {visibleRuns.map((run) => {
                   const article = run.news as any
                   const lensVersion = run.lens_versions as any
@@ -238,21 +238,28 @@ export default function LibraryPage() {
                     <Link
                       key={run.id}
                       href={`/dashboard/history/${run.id}`}
-                      className="group flex items-start gap-4 rounded-lg border bg-card p-4 hover:shadow-md transition-shadow"
+                      className="group flex flex-col rounded-[4px] border bg-card overflow-hidden hover:shadow-xl transition-all duration-300"
                     >
-                      <div className="flex-1 min-w-0">
-                        <h3 className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-1.5 line-clamp-1 group-hover:text-primary transition-colors">
-                          {article?.title || 'Untitled Article'}
-                        </h3>
-
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <Badge variant="secondary" className="gap-1 text-[10px]">
-                            <Lightbulb className="w-3 h-3" />
-                            {lens?.name || 'Unknown Lens'}
-                          </Badge>
+                      {/* Card Header */}
+                      <div className="p-4 flex-1 flex flex-col gap-3">
+                        <div className="flex items-center justify-between">
                           <Badge variant="secondary" className="gap-1 text-[10px]">
                             <Zap className="w-3 h-3" />
                             {format?.spec_name || 'Unknown Format'}
+                          </Badge>
+                          <Badge variant="outline" className="text-[10px] text-primary border-primary/20 bg-primary/5 font-semibold">
+                            Completed
+                          </Badge>
+                        </div>
+
+                        <h3 className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground text-lg leading-tight line-clamp-2 group-hover:text-primary transition-colors">
+                          {article?.title || 'Untitled Article'}
+                        </h3>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge variant="secondary" className="gap-1 text-[10px]">
+                            <Lightbulb className="w-3 h-3" />
+                            {lens?.name || 'Unknown Lens'}
                           </Badge>
                           {article?.category && (
                             <Badge variant="outline" className="text-[10px]">
@@ -267,19 +274,17 @@ export default function LibraryPage() {
                         </div>
                       </div>
 
-                      <div className="flex flex-col items-end gap-1.5 flex-shrink-0">
-                        <Badge className="text-[10px] text-emerald-600 border-emerald-200 bg-emerald-50 border font-semibold">
-                          Completed
-                        </Badge>
-                        <span className="text-xs text-muted-foreground">
+                      {/* Card Footer */}
+                      <div className="px-4 py-3 bg-muted/50 border-t flex items-center justify-between">
+                        <span className="text-[10px] text-muted-foreground flex items-center gap-1">
+                          <Clock className="w-3 h-3" />
                           {new Date(run.completed_at || run.created_at).toLocaleDateString('en-US', {
                             month: 'short',
                             day: 'numeric',
                           })}
                         </span>
+                        <ArrowRight className="w-3.5 h-3.5 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity" />
                       </div>
-
-                      <ArrowRight className="w-4 h-4 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0 mt-1" />
                     </Link>
                   )
                 })}

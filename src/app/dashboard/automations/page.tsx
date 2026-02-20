@@ -2,7 +2,6 @@
 
 import { useState, useEffect } from 'react'
 import Link from 'next/link'
-import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import type { AutomationWithRelations } from '@/types/database'
 import { AutomationCard } from '@/components/automations/AutomationCard'
@@ -108,19 +107,9 @@ export default function AutomationsPage() {
             }
           }}
         >
-          <Link href="/dashboard/automations/create">
+          <Link href="/dashboard/automations/wizard">
             <Plus className="w-4 h-4" />
             Create Automation
-          </Link>
-        </Button>
-        <Button
-          asChild
-          variant="outline"
-          className="gap-2 ml-2"
-        >
-          <Link href="/dashboard/automations/wizard">
-            <RefreshCw className="w-4 h-4" />
-            Schedule & Automate
           </Link>
         </Button>
       </div>
@@ -146,7 +135,7 @@ export default function AutomationsPage() {
         </div>
         <div className="rounded-lg border bg-card p-4">
           <p className="text-sm text-muted-foreground mb-1">Active</p>
-          <p className="text-2xl font-bold text-emerald-600">{activeCount}</p>
+          <p className="text-2xl font-bold text-primary">{activeCount}</p>
         </div>
         <div className="rounded-lg border bg-card p-4">
           <p className="text-sm text-muted-foreground mb-1">Total Runs</p>
@@ -163,7 +152,7 @@ export default function AutomationsPage() {
           <p className="text-foreground text-lg font-semibold mb-2">No automations yet</p>
           <p className="text-muted-foreground text-sm mb-6">Create your first automation to start generating content automatically</p>
           <Button asChild className="gap-2">
-            <Link href="/dashboard/automations/create">
+            <Link href="/dashboard/automations/wizard">
               <Plus className="w-4 h-4" />
               Create Automation
             </Link>

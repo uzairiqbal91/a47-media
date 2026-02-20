@@ -1,7 +1,6 @@
 'use client'
 
 import { useState } from 'react'
-import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import type { WizardData } from './ContentWizard'
 
@@ -55,69 +54,17 @@ export function Step3SelectFormat({
   const [selectedFormatId, setSelectedFormatId] = useState<string | null>(
     wizardData.format?.id || null
   )
-  const [isCreatingRun, setIsCreatingRun] = useState(false)
 
   const handleSelectFormat = (format: any) => {
     setSelectedFormatId(format.id)
   }
 
-  const handleContinue = async () => {
+  const handleContinue = () => {
     const selectedFormat = formats.find(f => f.id === selectedFormatId)
     if (!selectedFormat) return
 
-    setIsCreatingRun(true)
-
-    try {
-      const supabase = createClient()
-
-      // Check if we already have a run ID in wizardData (navigating back/forward)
-      if (wizardData.runId) {
-        // Reuse existing run - just update format if it changed
-        const { error: updateError } = await supabase
-          .from('runs')
-          .update({
-            format_spec_id: selectedFormat.id
-          })
-          .eq('id', wizardData.runId)
-
-        if (updateError) {
-          console.error('Error updating run format:', updateError)
-          // Continue anyway - format change is not critical
-        }
-
-        updateWizardData({
-          format: selectedFormat
-        })
-        nextStep()
-        return
-      }
-
-      // No existing run - create a new one
-      const { data: run, error: runError } = await supabase
-        .from('runs')
-        .insert({
-          publisher_id: userId,
-          lens_version_id: wizardData.lens?.lens_versions[0]?.id,
-          format_spec_id: selectedFormat.id,
-          news_id: wizardData.article?.news_id,
-          status: 'draft'
-        })
-        .select()
-        .single()
-
-      if (runError) throw runError
-
-      updateWizardData({
-        format: selectedFormat,
-        runId: run.id
-      })
-      nextStep()
-    } catch (error) {
-      console.error('Error creating run:', error)
-      alert('Failed to create run. Please try again.')
-    } finally {
-      setIsCreatingRun(false)
-    }
+    updateWizardData({ format: selectedFormat })
+    nextStep()
   }
 
   // Group formats by category
@@ -280,9 +227,9 @@ export function Step3SelectFormat({
           variant="default"
           size="lg"
           onClick={handleContinue}
-          disabled={!selectedFormatId || isCreatingRun}
+          disabled={!selectedFormatId}
         >
-          {isCreatingRun ? 'Creating...' : 'Continue to Generation'}
+          Continue
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
           </svg>

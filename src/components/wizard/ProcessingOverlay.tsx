@@ -75,7 +75,7 @@ export function ProcessingOverlay({
             className={`
               flex items-center gap-3 p-3 rounded-xl transition-colors
               ${article.stage === 'done' ? 'bg-emerald-50/50' : ''}
-              ${article.stage === 'failed' ? 'bg-red-50/50' : ''}
+              ${article.stage === 'failed' ? 'bg-destructive/5' : ''}
               ${article.stage !== 'done' && article.stage !== 'failed' && article.stage !== 'queued' ? 'bg-primary/5' : ''}
             `}
           >
@@ -89,7 +89,7 @@ export function ProcessingOverlay({
                 </div>
               )}
               {article.stage === 'failed' && (
-                <div className="w-6 h-6 rounded-full bg-red-500 flex items-center justify-center">
+                <div className="w-6 h-6 rounded-full bg-destructive flex items-center justify-center">
                   <svg className="w-3.5 h-3.5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M6 18L18 6M6 6l12 12" />
                   </svg>
@@ -114,7 +114,7 @@ export function ProcessingOverlay({
             <div className="flex-1 min-w-0">
               <p className="text-sm font-medium text-foreground truncate">{article.title}</p>
               <p className={`text-xs mt-0.5 ${
-                article.stage === 'failed' ? 'text-red-600' :
+                article.stage === 'failed' ? 'text-destructive' :
                 article.stage === 'done' ? 'text-emerald-600' :
                 'text-muted-foreground'
               }`}>
@@ -143,7 +143,7 @@ export function ProcessingOverlay({
 
       {isAllDone && completed === 0 && (
         <div className="mt-6 text-center">
-          <p className="text-sm text-red-600 mb-3">All articles failed to process.</p>
+          <p className="text-sm text-destructive mb-3">All articles failed to process.</p>
           <button
             onClick={onCancel}
             className="text-sm font-medium text-primary hover:underline"

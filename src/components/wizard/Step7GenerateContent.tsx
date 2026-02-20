@@ -660,14 +660,14 @@ export function Step7GenerateContent({
 
       {/* Error State */}
       {error && (
-        <div className="bg-red-50 border border-red-200 rounded-xl p-6 mb-6">
+        <div className="bg-destructive/5 border border-destructive/20 rounded-xl p-6 mb-6">
           <div className="flex items-start gap-3">
-            <svg className="w-6 h-6 text-red-600 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <svg className="w-6 h-6 text-destructive flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
             </svg>
             <div className="flex-1">
-              <p className="font-semibold text-red-900 mb-1">Generation Failed</p>
-              <p className="text-sm text-red-700">{error}</p>
+              <p className="font-semibold text-destructive mb-1">Generation Failed</p>
+              <p className="text-sm text-destructive/80">{error}</p>
               <Button
                 variant="outline"
                 size="sm"
@@ -1070,7 +1070,7 @@ export function Step7GenerateContent({
                               onClick={() => setSelectedVoice(v.id)}
                               className={`p-2.5 rounded-lg border text-left transition-all ${
                                 selectedVoice === v.id
-                                  ? 'border-primary bg-primary/5 ring-1 ring-brand'
+                                  ? 'border-primary bg-primary/5 ring-1 ring-primary'
                                   : 'border hover:border'
                               }`}
                             >
@@ -1087,7 +1087,7 @@ export function Step7GenerateContent({
 
                 {/* Audio error */}
                 {audioError && (
-                  <div className="mb-4 px-3 py-2 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700">
+                  <div className="mb-4 px-3 py-2 bg-destructive/5 border border-destructive/20 rounded-lg text-xs text-destructive">
                     {audioError}
                   </div>
                 )}
