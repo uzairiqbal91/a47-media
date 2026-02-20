@@ -42,11 +42,6 @@
     --sidebar-primary: 346 100% 62%;
     --sidebar-accent: 240 50% 19%;
 
-    /* Legacy aliases (for migration period) */
-    --brand: hsl(var(--primary));
-    --brand-light: hsl(var(--primary) / 0.8);
-    --brand-dark: hsl(var(--primary-dark));
-    --brand-surface: hsl(var(--muted));
   }
 
   * {
@@ -64,42 +59,6 @@
 }
 
 @layer utilities {
-  /* Glassmorphism utilities (kept for migration — remove in Phase 10) */
-  .glass {
-    background: rgba(255, 255, 255, 0.7);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
-    border: 1px solid rgba(255, 255, 255, 0.4);
-  }
-
-  .glass-dark {
-    background: rgba(17, 24, 39, 0.85);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-  }
-
-  .glass-light {
-    background: rgba(255, 255, 255, 0.4);
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
-    border: 1px solid rgba(255, 255, 255, 0.6);
-  }
-
-  .glass-subtle {
-    background: rgba(255, 255, 255, 0.3);
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
-    border: 1px solid rgba(255, 255, 255, 0.2);
-  }
-
-  .glass-heavy {
-    background: rgba(255, 255, 255, 0.8);
-    backdrop-filter: blur(24px);
-    -webkit-backdrop-filter: blur(24px);
-    border: 1px solid rgba(255, 255, 255, 0.5);
-  }
-
   /* Text selection */
   .text-selection-brand ::selection {
     background-color: hsl(var(--muted));
@@ -154,45 +113,6 @@
   /* Focus rings */
   .focus-ring {
     @apply focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2;
-  }
-
-  /* Card lift effect on hover */
-  .card-lift {
-    @apply transition-all duration-300 ease-out;
-  }
-
-  .card-lift:hover {
-    transform: translateY(-4px);
-    box-shadow: 0 12px 40px -12px rgba(0, 0, 0, 0.15);
-  }
-
-  /* Status dot pulse for in-progress items */
-  @keyframes status-pulse {
-    0%, 100% {
-      opacity: 1;
-      transform: scale(1);
-    }
-    50% {
-      opacity: 0.6;
-      transform: scale(1.1);
-    }
-  }
-
-  .status-dot-pulse {
-    animation: status-pulse 2s ease-in-out infinite;
-  }
-
-  /* Refined glassmorphism (kept for migration — remove in Phase 10) */
-  .glass-card {
-    background: rgba(255, 255, 255, 0.6);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
-    border: 1px solid rgba(255, 255, 255, 0.8);
-  }
-
-  .glass-card-hover:hover {
-    background: rgba(255, 255, 255, 0.75);
-    border-color: hsl(var(--primary) / 0.2);
   }
 
   /* Smooth transitions default */

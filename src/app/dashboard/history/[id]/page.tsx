@@ -136,7 +136,7 @@ export default async function HistoryDetailPage({ params }: PageProps) {
       <div className="mb-8">
         <Link
           href="/dashboard/history"
-          className="inline-flex items-center gap-2 text-neutral-600 hover:text-brand transition-colors mb-4"
+          className="inline-flex items-center gap-2 text-neutral-600 hover:text-primary transition-colors mb-4"
         >
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
@@ -187,7 +187,7 @@ export default async function HistoryDetailPage({ params }: PageProps) {
         {/* House Lens */}
         <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 p-5">
           <div className="flex items-center gap-2 mb-3">
-            <svg className="w-5 h-5 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <svg className="w-5 h-5 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
             </svg>
             <h2 className="text-sm font-bold text-neutral-900">House Lens</h2>
@@ -199,7 +199,7 @@ export default async function HistoryDetailPage({ params }: PageProps) {
         {/* Format */}
         <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 p-5">
           <div className="flex items-center gap-2 mb-3">
-            <svg className="w-5 h-5 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <svg className="w-5 h-5 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 4v16M17 4v16M3 8h4m10 0h4M3 12h18M3 16h4m10 0h4M4 20h16a1 1 0 001-1V5a1 1 0 00-1-1H4a1 1 0 00-1 1v14a1 1 0 001 1z" />
             </svg>
             <h2 className="text-sm font-bold text-neutral-900">Output Format</h2>
@@ -339,7 +339,7 @@ export default async function HistoryDetailPage({ params }: PageProps) {
         <details className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 mb-6 group">
           <summary className="p-6 cursor-pointer list-none flex items-center justify-between hover:bg-white/20 rounded-2xl transition-colors">
             <div className="flex items-center gap-3">
-              <svg className="w-6 h-6 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <svg className="w-6 h-6 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 17V7m0 10a2 2 0 01-2 2H5a2 2 0 01-2-2V7a2 2 0 012-2h2a2 2 0 012 2m0 10a2 2 0 002 2h2a2 2 0 002-2M9 7a2 2 0 012-2h2a2 2 0 012 2m0 10V7m0 10a2 2 0 002 2h2a2 2 0 002-2V7a2 2 0 00-2-2h-2a2 2 0 00-2 2" />
               </svg>
               <h2 className="text-xl font-bold text-neutral-900">Storyboard</h2>
@@ -351,12 +351,12 @@ export default async function HistoryDetailPage({ params }: PageProps) {
           <div className="px-6 pb-6 pt-2">
             {/* Narrative Strategy */}
             {storyboard.narrative_strategy && Array.isArray(storyboard.narrative_strategy) && (
-              <div className="mb-4 p-4 bg-brand/5 rounded-xl border border-brand/20">
+              <div className="mb-4 p-4 bg-primary/5 rounded-xl border border-primary/20">
                 <h4 className="font-semibold text-neutral-900 mb-2 text-sm">Narrative Strategy</h4>
                 <ul className="text-neutral-700 text-sm space-y-1">
                   {storyboard.narrative_strategy.map((point: string, i: number) => (
                     <li key={i} className="flex items-start gap-2">
-                      <span className="text-brand">•</span>
+                      <span className="text-primary">•</span>
                       <span>{point}</span>
                     </li>
                   ))}
@@ -441,7 +441,7 @@ export default async function HistoryDetailPage({ params }: PageProps) {
                 {storyboard.graphic_structure.slides.map((slide: any, index: number) => (
                   <div key={index} className="p-4 bg-neutral-50 rounded-xl border border-neutral-200">
                     <div className="flex items-start gap-3">
-                      <div className="flex-shrink-0 w-8 h-8 rounded-full bg-brand/10 text-brand flex items-center justify-center font-bold text-sm">
+                      <div className="flex-shrink-0 w-8 h-8 rounded-full bg-primary/10 text-primary flex items-center justify-center font-bold text-sm">
                         {slide.slide_number || index + 1}
                       </div>
                       <div className="flex-1">
@@ -577,7 +577,7 @@ export default async function HistoryDetailPage({ params }: PageProps) {
       <details className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 mb-6 group" open>
         <summary className="p-6 cursor-pointer list-none flex items-center justify-between hover:bg-white/20 rounded-2xl transition-colors">
           <div className="flex items-center gap-3">
-            <svg className="w-6 h-6 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <svg className="w-6 h-6 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
             </svg>
             <h2 className="text-xl font-bold text-neutral-900">Final Content</h2>
@@ -607,7 +607,7 @@ export default async function HistoryDetailPage({ params }: PageProps) {
       <div className="flex items-center justify-between">
         <Link
           href="/dashboard/history"
-          className="inline-flex items-center gap-2 px-6 py-3 bg-white border-2 border-neutral-200 text-neutral-700 rounded-xl font-semibold hover:border-brand hover:text-brand transition-all"
+          className="inline-flex items-center gap-2 px-6 py-3 bg-white border-2 border-neutral-200 text-neutral-700 rounded-xl font-semibold hover:border-primary hover:text-primary transition-all"
         >
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
@@ -617,7 +617,7 @@ export default async function HistoryDetailPage({ params }: PageProps) {
 
         <Link
           href="/dashboard/create"
-          className="inline-flex items-center gap-2 px-6 py-3 bg-brand text-white rounded-xl font-semibold hover:bg-brand/90 transition-all"
+          className="inline-flex items-center gap-2 px-6 py-3 bg-primary text-white rounded-xl font-semibold hover:bg-primary/90 transition-all"
         >
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6v6m0 0v6m0-6h6m-6 0H6" />

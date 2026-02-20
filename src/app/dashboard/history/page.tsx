@@ -72,8 +72,8 @@ export default async function HistoryPage() {
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
         <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 p-6">
           <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-xl bg-brand/10 flex items-center justify-center">
-              <svg className="w-6 h-6 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <div className="w-12 h-12 rounded-xl bg-primary/10 flex items-center justify-center">
+              <svg className="w-6 h-6 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
               </svg>
             </div>
@@ -99,7 +99,7 @@ export default async function HistoryPage() {
           </p>
           <Link
             href="/dashboard/create"
-            className="inline-flex items-center gap-2 px-6 py-3 bg-brand text-white rounded-xl font-semibold hover:bg-brand/90 transition-colors"
+            className="inline-flex items-center gap-2 px-6 py-3 bg-primary text-white rounded-xl font-semibold hover:bg-primary/90 transition-colors"
           >
             <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6v6m0 0v6m0-6h6m-6 0H6" />
@@ -119,12 +119,12 @@ export default async function HistoryPage() {
               <Link
                 key={run.id}
                 href={`/dashboard/history/${run.id}`}
-                className="block bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 hover:shadow-xl hover:border-brand/30 transition-all p-6 group"
+                className="block bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 hover:shadow-xl hover:border-primary/30 transition-all p-6 group"
               >
                 <div className="flex items-start justify-between gap-4">
                   <div className="flex-1 min-w-0">
                     {/* Article Title */}
-                    <h3 className="text-lg font-semibold text-neutral-900 mb-2 group-hover:text-brand transition-colors line-clamp-2">
+                    <h3 className="text-lg font-semibold text-neutral-900 mb-2 group-hover:text-primary transition-colors line-clamp-2">
                       {article?.title || 'Untitled Article'}
                     </h3>
 

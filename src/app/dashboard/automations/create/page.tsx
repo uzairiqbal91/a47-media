@@ -69,7 +69,7 @@ export default function CreateAutomationPage() {
     return (
       <div className="max-w-3xl mx-auto">
         <div className="flex items-center justify-center h-64">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-brand"></div>
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary"></div>
         </div>
       </div>
     )
@@ -81,7 +81,7 @@ export default function CreateAutomationPage() {
       <div className="mb-8">
         <Link
           href="/dashboard/automations"
-          className="inline-flex items-center text-sm text-neutral-500 hover:text-brand mb-4"
+          className="inline-flex items-center text-sm text-neutral-500 hover:text-primary mb-4"
         >
           <svg className="w-4 h-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />

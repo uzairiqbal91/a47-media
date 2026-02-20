@@ -560,11 +560,11 @@ function mapRunToViewModel(run: ContentRunRow): LibraryCardViewModel { ... }
 
 #### Tasks
 
-- [ ] **Install shadcn components** — `switch`, `select` (if not already installed)
-- [ ] **Templates page** — Simple grid of template cards with category icon (Audio/Graphics/Text/Video), image preview, title, description, "Use Template" button, "Browse More" placeholder
+- [x] **Install shadcn components** — `switch`, `select` (if not already installed)
+- [x] **Templates page** — Simple grid of template cards with category icon (Audio/Graphics/Text/Video), image preview, title, description, "Use Template" button, "Browse More" placeholder
   - File: `src/app/dashboard/templates/page.tsx`
   - Reference: `TemplatesPage.tsx` from Figma
-- [ ] **Settings page** — 2 tabs: Profile and Preferences
+- [x] **Settings page** — 2 tabs: Profile and Preferences
   - **Profile**: Avatar display, personal info form (name, email), account security card (change password with current password verification)
   - **Preferences**: Automation rules dropdown, hot news alerts toggle, content generation alerts toggle
   - File: `src/app/dashboard/settings/page.tsx`
@@ -599,16 +599,16 @@ function mapRunToViewModel(run: ContentRunRow): LibraryCardViewModel { ... }
 
 #### Tasks
 
-- [ ] **Sources page** — Restyle existing `/dashboard/articles/` to match Figma Sources design: article cards with image + category + priority + verification score, search + filter panel
+- [x] **Sources page** — Restyle existing `/dashboard/articles/` to match Figma Sources design: article cards with image + category + priority + verification score, search + filter panel
   - File: `src/app/dashboard/articles/page.tsx`
   - Reference: `SourcesPage.tsx` from Figma
   - Keep existing Supabase `news` table queries
   - Decide: rename route to `/dashboard/sources/` or keep `/dashboard/articles/` (recommend keeping existing route to avoid breaking bookmarks)
-- [ ] **Schedule & Automation page** — Restyle existing `/dashboard/automations/` to match Figma: list view of automations with improved cards, creation form with better visual design
+- [x] **Schedule & Automation page** — Restyle existing `/dashboard/automations/` to match Figma: list view of automations with improved cards, creation form with better visual design
   - Files: `src/app/dashboard/automations/page.tsx`, `src/components/automations/AutomationCard.tsx`, `src/components/automations/AutomationForm.tsx`
   - Reference: `ScheduleAutomationWizard.tsx` from Figma
   - Keep existing `/api/automations` backend
-- [ ] **Update sidebar** — Add Sources and Schedule & Automation to the sidebar navigation (currently these pages exist but have no sidebar entry per Spec Flow findings)
+- [x] **Update sidebar** — Add Sources and Schedule & Automation to the sidebar navigation (currently these pages exist but have no sidebar entry per Spec Flow findings)
 
 #### Research Insights
 
@@ -634,11 +634,11 @@ function mapRunToViewModel(run: ContentRunRow): LibraryCardViewModel { ... }
 
 #### Tasks
 
-- [ ] **Landing page** — Full marketing homepage: fixed navbar with scroll effect, hero section ("Transform news into Your Content"), philosophy quote section (navy bg), 4-step workflow section, features split section with pipeline mockup, navigation philosophy section, CTA footer (navy bg), bottom footer bar
+- [x] **Landing page** — Full marketing homepage: fixed navbar with scroll effect, hero section ("Transform news into Your Content"), philosophy quote section (navy bg), 4-step workflow section, features split section with pipeline mockup, navigation philosophy section, CTA footer (navy bg), bottom footer bar
   - File: `src/app/page.tsx`
   - Reference: `LandingPage.tsx` from Figma
   - Uses `motion/react` for scroll-triggered animations
-- [ ] **Login page** — Clean auth form: A47 logo, email/password inputs, Google OAuth button, sign up toggle, "Back to Homepage" link. Wire to existing Supabase auth
+- [x] **Login page** — Clean auth form: A47 logo, email/password inputs, Google OAuth button, sign up toggle, "Back to Homepage" link. Wire to existing Supabase auth
   - Files: `src/app/auth/login/page.tsx`, `src/app/auth/sign-up/page.tsx`
   - Reference: `LoginPage.tsx` from Figma
 - [ ] **Public news site** — Dark navy themed news website:

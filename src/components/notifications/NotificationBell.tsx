@@ -143,7 +143,7 @@ export function NotificationBell() {
               <button
                 onClick={handleMarkAllRead}
                 disabled={isLoading}
-                className="text-xs text-brand hover:underline disabled:opacity-50"
+                className="text-xs text-primary hover:underline disabled:opacity-50"
               >
                 Mark all read
               </button>
@@ -191,7 +191,7 @@ export function NotificationBell() {
                       </p>
                     </div>
                     {!notification.is_read && (
-                      <div className="w-2 h-2 bg-brand rounded-full flex-shrink-0 mt-2" />
+                      <div className="w-2 h-2 bg-primary rounded-full flex-shrink-0 mt-2" />
                     )}
                   </div>
                 </div>
@@ -204,7 +204,7 @@ export function NotificationBell() {
             <div className="px-4 py-3 bg-neutral-50 border-t border-neutral-200">
               <Link
                 href="/dashboard/automations"
-                className="text-sm text-brand hover:underline"
+                className="text-sm text-primary hover:underline"
                 onClick={() => setIsOpen(false)}
               >
                 View all automations

@@ -64,7 +64,7 @@ export function ArticleTabs({ article }: ArticleTabsProps) {
   const MarkdownComponents = {
     // Headings with better visual separation
     h1: ({ children, ...props }: any) => (
-      <h1 className="text-3xl font-bold text-neutral-900 mt-8 mb-4 pb-3 border-b-2 border-brand/20" {...props}>
+      <h1 className="text-3xl font-bold text-neutral-900 mt-8 mb-4 pb-3 border-b-2 border-primary/20" {...props}>
         {children}
       </h1>
     ),
@@ -86,9 +86,9 @@ export function ArticleTabs({ article }: ArticleTabsProps) {
 
     // Blockquotes as callout boxes
     blockquote: ({ children, ...props }: any) => (
-      <div className="my-6 bg-brand/5 border-l-4 border-brand rounded-r-xl p-6 shadow-sm" {...props}>
+      <div className="my-6 bg-primary/5 border-l-4 border-primary rounded-r-xl p-6 shadow-sm" {...props}>
         <div className="flex gap-3">
-          <svg className="w-6 h-6 text-brand flex-shrink-0 mt-1" fill="currentColor" viewBox="0 0 24 24">
+          <svg className="w-6 h-6 text-primary flex-shrink-0 mt-1" fill="currentColor" viewBox="0 0 24 24">
             <path d="M14.017 21v-7.391c0-5.704 3.731-9.57 8.983-10.609l.995 2.151c-2.432.917-3.995 3.638-3.995 5.849h4v10h-9.983zm-14.017 0v-7.391c0-5.704 3.748-9.57 9-10.609l.996 2.151c-2.433.917-3.996 3.638-3.996 5.849h3.983v10h-9.983z" />
           </svg>
           <div className="prose-blockquote:border-none prose-blockquote:pl-0 prose-blockquote:not-italic">
@@ -135,7 +135,7 @@ export function ArticleTabs({ article }: ArticleTabsProps) {
     code: ({ inline, children, ...props }: any) => {
       if (inline) {
         return (
-          <code className="bg-brand/10 text-brand px-1.5 py-0.5 rounded text-sm font-mono" {...props}>
+          <code className="bg-primary/10 text-primary px-1.5 py-0.5 rounded text-sm font-mono" {...props}>
             {children}
           </code>
         )
@@ -149,7 +149,7 @@ export function ArticleTabs({ article }: ArticleTabsProps) {
 
     // Links
     a: ({ children, ...props }: any) => (
-      <a className="text-brand hover:text-brand/80 underline font-medium transition-colors" target="_blank" rel="noopener noreferrer" {...props}>
+      <a className="text-primary hover:text-primary/80 underline font-medium transition-colors" target="_blank" rel="noopener noreferrer" {...props}>
         {children}
       </a>
     ),
@@ -171,7 +171,7 @@ export function ArticleTabs({ article }: ArticleTabsProps) {
             className={cn(
               'flex-1 px-6 py-4 text-sm font-semibold transition-all flex items-center justify-center gap-2',
               activeTab === tab.id
-                ? 'text-brand border-b-2 border-brand bg-brand/5'
+                ? 'text-primary border-b-2 border-primary bg-primary/5'
                 : 'text-neutral-600 hover:text-neutral-900 hover:bg-neutral-50'
             )}
           >
@@ -189,7 +189,7 @@ export function ArticleTabs({ article }: ArticleTabsProps) {
             {article.summary && (
               <div className="bg-white/60 rounded-xl border border-neutral-200 p-6">
                 <h3 className="text-lg font-bold text-neutral-900 mb-4 flex items-center gap-2">
-                  <svg className="w-5 h-5 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <svg className="w-5 h-5 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                   </svg>
                   Summary
@@ -206,7 +206,7 @@ export function ArticleTabs({ article }: ArticleTabsProps) {
             {article.news_origin && (
               <div className="bg-white/60 rounded-xl border border-neutral-200 p-6">
                 <h3 className="text-lg font-bold text-neutral-900 mb-4 flex items-center gap-2">
-                  <svg className="w-5 h-5 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <svg className="w-5 h-5 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
                   </svg>
                   First Reported By
@@ -218,7 +218,7 @@ export function ArticleTabs({ article }: ArticleTabsProps) {
                         href={article.news_origin}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="text-brand hover:text-brand/80 transition-colors font-medium flex items-center gap-2 group"
+                        className="text-primary hover:text-primary/80 transition-colors font-medium flex items-center gap-2 group"
                       >
                         <span>{article.news_origin}</span>
                         <svg className="w-4 h-4 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -239,12 +239,12 @@ export function ArticleTabs({ article }: ArticleTabsProps) {
             {verifiedSources && (
               <div className="bg-white/60 rounded-xl border border-neutral-200 p-6">
                 <h3 className="text-lg font-bold text-neutral-900 mb-4 flex items-center gap-2">
-                  <svg className="w-5 h-5 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <svg className="w-5 h-5 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
                   </svg>
                   Additional Verification Sources
                 </h3>
-                <div className="prose prose-neutral max-w-none prose-p:text-neutral-700 prose-p:leading-relaxed prose-a:text-brand prose-a:hover:text-brand/80 prose-ul:text-neutral-700 prose-li:text-neutral-700">
+                <div className="prose prose-neutral max-w-none prose-p:text-neutral-700 prose-p:leading-relaxed prose-a:text-primary prose-a:hover:text-primary/80 prose-ul:text-neutral-700 prose-li:text-neutral-700">
                   <ReactMarkdown remarkPlugins={[remarkGfm]}>
                     {verifiedSources}
                   </ReactMarkdown>
@@ -256,7 +256,7 @@ export function ArticleTabs({ article }: ArticleTabsProps) {
             {article.trending_velocity && (
               <div className="bg-white/60 rounded-xl border border-neutral-200 p-6">
                 <h3 className="text-lg font-bold text-neutral-900 mb-4 flex items-center gap-2">
-                  <svg className="w-5 h-5 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <svg className="w-5 h-5 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
                   </svg>
                   Trending Velocity
