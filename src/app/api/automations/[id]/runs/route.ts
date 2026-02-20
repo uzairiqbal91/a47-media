@@ -36,14 +36,16 @@ export async function GET(
     const offset = page * ITEMS_PER_PAGE
 
     // Fetch runs with related data
+    // Must filter by publisher_id for RLS, and use explicit FK hints to avoid ambiguity
     const { data: runs, error: runsError, count: totalRuns } = await supabase
       .from('runs')
       .select(`
         id, status, created_at, completed_at, selected_angle_index,
-        news ( news_id, title, category, region ),
-        format_specs ( id, name, format ),
-        content_outputs ( id, status )
+        news!runs_news_id_fkey ( news_id, title, category, region ),
+        format_specs!runs_format_spec_id_fkey ( id, name, format ),
+        content_outputs!content_outputs_run_id_fkey ( id, status )
       `, { count: 'exact' })
+      .eq('publisher_id', user.id)
       .eq('automation_id', automationId)
       .order('created_at', { ascending: false })
       .range(offset, offset + ITEMS_PER_PAGE - 1)
@@ -57,6 +59,7 @@ export async function GET(
     const { data: activityLog, error: activityError } = await supabase
       .from('notifications')
       .select('id, type, title, message, created_at, related_run_id')
+      .eq('publisher_id', user.id)
       .eq('related_automation_id', automationId)
       .in('type', ['system', 'automation_failed'])
       .order('created_at', { ascending: false })
