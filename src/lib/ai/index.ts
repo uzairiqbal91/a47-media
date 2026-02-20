@@ -26,7 +26,8 @@ export {
 
 // Audio format-specific prompts
 export {
-  GENERATE_SHORT_AUDIO,
+  GENERATE_AUDIO_SHORT,
+  GENERATE_AUDIO_ESSAY,
   GENERATE_PODCAST_SCRIPT,
   getAudioFormatPrompt,
   getAudioFormatMaxTokens,

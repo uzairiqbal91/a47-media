@@ -511,7 +511,7 @@ ${JSON.stringify(format.spec_details, null, 2)}
 
 ---
 
-Using the storyboard as your narrative outline, produce a 3–5 segment word-for-word broadcast script. Return structured JSON matching the schema defined in your system prompt.
+Using the storyboard as your narrative outline, produce a word-for-word broadcast script following the segment count and duration targets specified in your system prompt. Return structured JSON matching the schema defined in your system prompt.
 `.trim()
 
       } else if (textPrompt && isTextFormat) {

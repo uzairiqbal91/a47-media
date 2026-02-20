@@ -130,7 +130,10 @@ export async function POST(
     }
 
     // Insert silence gaps between segments, then stitch into one final WAV
-    const silenceDuration = isPodcast ? 0.5 : 0.75 // shorter gaps for podcast dialogue
+    // Long audio gets longer pauses (1s) for documentary pacing; podcast shorter (0.5s) for dialogue flow
+    const contentMeta = (contentOutput.content as Record<string, unknown>)?.generation_meta as Record<string, unknown> | undefined
+    const isLongAudio = contentMeta?.format === 'Audio Essay'
+    const silenceDuration = isPodcast ? 0.5 : isLongAudio ? 1.0 : 0.75
     const withSilence = interleaveWithSilence(allSegmentBuffers, silenceDuration)
     const finalBuffer = withSilence.length === 1
       ? withSilence[0]
