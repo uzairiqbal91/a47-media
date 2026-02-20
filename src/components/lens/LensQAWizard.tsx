@@ -1,16 +1,18 @@
 'use client'
 
-import { useState, useCallback, useMemo } from 'react'
+import { useState, useCallback, useMemo, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { AnimatePresence, motion } from 'motion/react'
-import { ChevronLeft, Dna, Loader2, Check, Eye, Target, MessageSquare, Users, Compass, Sparkles } from 'lucide-react'
-import { panelSwap } from '@/lib/animations'
+import { ChevronLeft, Dna, Loader2, Check, Target, MessageSquare, Users, Compass, Sparkles } from 'lucide-react'
+import { sectionCardStagger, sectionCardItem } from '@/lib/animations'
 import { Button } from '@/components/ui/button'
 import { WizardAccordion } from '@/components/ui/wizard-accordion'
 import { StructuredLensEditor, type LensData } from './StructuredLensEditor'
 import { LensTestFlow } from './LensTestFlow'
 import { parseMarkdownToLensData } from '@/lib/lens/lens-parser'
+import { LensSectionCard } from './LensSectionCard'
+import { extractTagsFromText, extractToneTag, type SectionTags } from '@/lib/lens/extract-tags'
 
 interface QAFormData {
   lensName: string
@@ -52,6 +54,28 @@ export function LensQAWizard() {
   const [lensData, setLensData] = useState<LensData | null>(null)
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
+
+  // Debounced section tags for right panel
+  const [sectionTags, setSectionTags] = useState<SectionTags>({
+    brand_voice: [], target_audience: [], topics_covered: [],
+    tone_style: [], editorial_perspective: [], content_goals: [],
+  })
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    if (debounceRef.current) clearTimeout(debounceRef.current)
+    debounceRef.current = setTimeout(() => {
+      setSectionTags({
+        brand_voice: extractTagsFromText(formData.brandVoice),
+        target_audience: extractTagsFromText(formData.audience),
+        topics_covered: extractTagsFromText(formData.topics),
+        tone_style: extractToneTag(formData.tone),
+        editorial_perspective: extractTagsFromText(formData.perspective),
+        content_goals: extractTagsFromText(formData.contentGoals),
+      })
+    }, 500)
+    return () => { if (debounceRef.current) clearTimeout(debounceRef.current) }
+  }, [formData.brandVoice, formData.audience, formData.topics, formData.tone, formData.perspective, formData.contentGoals])
 
   const updateFormData = (field: keyof QAFormData, value: string) => {
     setFormData(prev => ({ ...prev, [field]: value }))
@@ -216,11 +240,35 @@ export function LensQAWizard() {
         .update({ is_definitive: false, is_current: false })
         .eq('lens_id', lens.id)
 
+      // Generate AI-polished tags (synchronous — 1-2s overhead)
+      let aiTags: SectionTags | null = null
+      try {
+        const tagResponse = await fetch('/api/lens/generate-tags', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            brand_voice: lensData.brand_voice,
+            target_audience: lensData.target_audience,
+            topics_covered: lensData.topics_covered,
+            tone_style: lensData.tone_style,
+            editorial_perspective: lensData.editorial_perspective,
+            content_goals: lensData.content_goals,
+          }),
+        })
+        if (tagResponse.ok) {
+          const { section_tags } = await tagResponse.json()
+          aiTags = section_tags
+        }
+      } catch {
+        // Tag generation failed — save proceeds without tags
+      }
+
       const metadata = {
         ...lensData,
         extraction_method: 'qa',
         extracted_at: new Date().toISOString(),
-        is_definitive: true
+        is_definitive: true,
+        ...(aiTags ? { section_tags: aiTags } : {}),
       }
 
       const { error: versionError } = await supabase
@@ -596,6 +644,7 @@ export function LensQAWizard() {
             filledSections={filledSections}
             lensData={lensData}
             isGenerating={isGenerating}
+            sectionTags={sectionTags}
           />
         </div>
       </div>
@@ -605,159 +654,151 @@ export function LensQAWizard() {
 
 /* ─── Right Panel Preview Hub ─── */
 
+const SECTION_CARDS_CONFIG = [
+  { key: 'brand_voice' as const, title: 'Brand Voice', icon: <MessageSquare className="w-4 h-4 text-primary" />, formField: 'brandVoice' as const, threshold: 20 },
+  { key: 'target_audience' as const, title: 'Target Audience', icon: <Users className="w-4 h-4 text-primary" />, formField: 'audience' as const, threshold: 20 },
+  { key: 'topics_covered' as const, title: 'Topics & Tone', icon: <Target className="w-4 h-4 text-primary" />, formField: 'topics' as const, threshold: 10 },
+  { key: 'editorial_perspective' as const, title: 'Editorial Perspective', icon: <Compass className="w-4 h-4 text-primary" />, formField: 'perspective' as const, threshold: 20 },
+  { key: 'content_goals' as const, title: 'Content Goals', icon: <Sparkles className="w-4 h-4 text-primary" />, formField: 'contentGoals' as const, threshold: 20 },
+]
+
 function LensPreviewHub({
   currentStepId,
   formData,
   filledSections,
   lensData,
   isGenerating,
+  sectionTags,
 }: {
   currentStepId: string
   formData: QAFormData
   filledSections: number
   lensData: LensData | null
   isGenerating: boolean
+  sectionTags: SectionTags
 }) {
+  // Determine which sections have enough content to show
+  const visibleSections = SECTION_CARDS_CONFIG.filter(
+    (s) => formData[s.formField].trim().length > s.threshold
+  )
+
   return (
-    <div className="h-full flex items-center justify-center p-8 relative">
+    <div className="w-full p-6 relative">
       {/* Background DNA decoration */}
       <Dna className="absolute -right-8 -bottom-8 h-64 w-64 text-white opacity-[0.03]" />
 
-      <AnimatePresence mode="wait">
-        <motion.div
-          key={currentStepId + (lensData ? 'generated' : 'building') + (isGenerating ? 'gen' : '')}
-          initial={{ opacity: 0, x: 20 }}
-          animate={{ opacity: 1, x: 0 }}
-          exit={{ opacity: 0, x: -20 }}
-          transition={panelSwap}
-          className="w-full max-w-sm relative z-10"
-        >
-          {isGenerating ? (
-            <GeneratingCard />
-          ) : lensData && currentStepId === 'review' ? (
-            <LensCompleteCard formData={formData} />
-          ) : (
-            <LensBuildingCard
-              currentStepId={currentStepId}
-              formData={formData}
-              filledSections={filledSections}
-            />
-          )}
-        </motion.div>
-      </AnimatePresence>
-    </div>
-  )
-}
-
-function GeneratingCard() {
-  return (
-    <div className="rounded-[32px] bg-white/5 backdrop-blur-sm border border-white/10 p-8 text-center">
-      <div className="w-16 h-16 rounded-2xl bg-primary/20 flex items-center justify-center mx-auto mb-6">
-        <Loader2 className="w-8 h-8 text-primary animate-spin" />
-      </div>
-      <h3 className="text-lg font-bold font-['Saira_Semi_Condensed',sans-serif] text-white mb-2">
-        Generating Your Lens
-      </h3>
-      <p className="text-sm text-[#DDE0E3] font-['Montserrat',sans-serif]">
-        AI is analyzing your answers and crafting a unique brand voice profile...
-      </p>
-    </div>
-  )
-}
-
-function LensCompleteCard({ formData }: { formData: QAFormData }) {
-  return (
-    <div className="rounded-[32px] bg-white/5 backdrop-blur-sm border border-white/10 p-8 text-center">
-      <div className="w-16 h-16 rounded-2xl bg-emerald-500/20 flex items-center justify-center mx-auto mb-6">
-        <Check className="w-8 h-8 text-emerald-400" />
-      </div>
-      <h3 className="text-lg font-bold font-['Saira_Semi_Condensed',sans-serif] text-white mb-2">
-        {formData.lensName || 'Your Lens'}
-      </h3>
-      <p className="text-sm text-[#DDE0E3] font-['Montserrat',sans-serif] mb-4">
-        Lens generated successfully. Review the results on the left, test it with sample articles, then approve when satisfied.
-      </p>
-      <div className="flex items-center gap-2 justify-center">
-        <div className="w-2 h-2 rounded-full bg-emerald-400" />
-        <span className="text-xs font-semibold text-emerald-400 font-['Montserrat',sans-serif]">
-          Ready for Review
-        </span>
-      </div>
-    </div>
-  )
-}
-
-function LensBuildingCard({
-  currentStepId,
-  formData,
-  filledSections,
-}: {
-  currentStepId: string
-  formData: QAFormData
-  filledSections: number
-}) {
-  const stepIcons: Record<string, React.ReactNode> = {
-    'identity': <Dna className="w-6 h-6 text-primary" />,
-    'brand-voice': <MessageSquare className="w-6 h-6 text-primary" />,
-    'audience': <Users className="w-6 h-6 text-primary" />,
-    'topics-tone': <Target className="w-6 h-6 text-primary" />,
-    'perspective': <Compass className="w-6 h-6 text-primary" />,
-    'review': <Eye className="w-6 h-6 text-primary" />,
-  }
-
-  const sections = [
-    { label: 'Lens Name', filled: formData.lensName.trim().length > 0 },
-    { label: 'Brand Voice', filled: formData.brandVoice.trim().length > 20 },
-    { label: 'Audience', filled: formData.audience.trim().length > 20 },
-    { label: 'Topics', filled: formData.topics.trim().length > 10 },
-    { label: 'Perspective', filled: formData.perspective.trim().length > 20 },
-    { label: 'Goals', filled: formData.contentGoals.trim().length > 20 },
-  ]
-
-  return (
-    <div className="rounded-[32px] bg-white/5 backdrop-blur-sm border border-white/10 p-8">
-      {/* Icon */}
-      <div className="w-14 h-14 rounded-2xl bg-primary/10 flex items-center justify-center mb-6">
-        {stepIcons[currentStepId] || <Dna className="w-6 h-6 text-primary" />}
-      </div>
-
-      {/* Title */}
-      <h3 className="text-lg font-bold font-['Saira_Semi_Condensed',sans-serif] text-white mb-1">
-        {formData.lensName || 'Building Your Lens'}
-      </h3>
-      <p className="text-sm text-[#DDE0E3] font-['Montserrat',sans-serif] mb-6">
-        {filledSections} of 6 sections completed
-      </p>
-
-      {/* Progress sections */}
-      <div className="space-y-2">
-        {sections.map(({ label, filled }) => (
-          <div
-            key={label}
-            className="flex items-center gap-3 px-3 py-2 rounded-lg"
-          >
-            <div className={`w-5 h-5 rounded-full flex items-center justify-center flex-shrink-0 ${
-              filled ? 'bg-emerald-500' : 'bg-white/10'
-            }`}>
-              {filled && <Check className="w-3 h-3 text-white" />}
+      <div className="relative z-10 space-y-4">
+        {/* Lens name header (when provided) */}
+        {formData.lensName.trim() && (
+          <div className="flex items-center gap-3 mb-2">
+            <div className="w-8 h-8 rounded-lg bg-primary/10 flex items-center justify-center flex-shrink-0">
+              <Dna className="w-4 h-4 text-primary" />
             </div>
-            <span className={`text-sm font-['Montserrat',sans-serif] ${
-              filled ? 'text-white' : 'text-white/40'
-            }`}>
-              {label}
-            </span>
+            <div>
+              <h3 className="text-base font-bold font-['Saira_Semi_Condensed',sans-serif] text-white leading-tight">
+                {formData.lensName}
+              </h3>
+              <p className="text-[11px] text-white/40 font-['Montserrat',sans-serif]">
+                {filledSections} of 6 sections completed
+              </p>
+            </div>
           </div>
-        ))}
-      </div>
+        )}
 
-      {/* Progress bar */}
-      <div className="mt-6 pt-4 border-t border-white/10">
-        <div className="h-1.5 bg-white/10 rounded-full overflow-hidden">
-          <div
-            className="h-full bg-primary rounded-full transition-all duration-500"
-            style={{ width: `${(filledSections / 6) * 100}%` }}
-          />
+        {/* Section cards — stagger cascade */}
+        {visibleSections.length > 0 ? (
+          <motion.div
+            variants={sectionCardStagger}
+            initial="hidden"
+            animate="visible"
+            className="space-y-2.5"
+          >
+            {visibleSections.map((section) => {
+              // Combine tags for Topics & Tone section
+              const tags = section.key === 'topics_covered'
+                ? [...sectionTags.topics_covered, ...sectionTags.tone_style]
+                : sectionTags[section.key]
+
+              // Get the content text for expandable view
+              const content = section.key === 'topics_covered'
+                ? [formData.topics, formData.tone && `Tone: ${formData.tone}`].filter(Boolean).join('\n\n')
+                : section.key === 'content_goals'
+                  ? formData.contentGoals
+                  : formData[section.formField]
+
+              return (
+                <motion.div key={section.key} variants={sectionCardItem}>
+                  <LensSectionCard
+                    icon={section.icon}
+                    title={section.title}
+                    tags={tags.slice(0, 3)}
+                    content={content}
+                  />
+                </motion.div>
+              )
+            })}
+          </motion.div>
+        ) : (
+          /* Empty state — show when no sections filled */
+          <div className="rounded-xl bg-white/5 border border-white/10 p-6 text-center">
+            <Dna className="w-8 h-8 text-white/20 mx-auto mb-3" />
+            <p className="text-sm text-white/40 font-['Montserrat',sans-serif]">
+              Start filling in your lens details to see your brand DNA take shape here.
+            </p>
+          </div>
+        )}
+
+        {/* Progress bar */}
+        <div className="pt-2">
+          <div className="h-1 bg-white/10 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-primary rounded-full transition-all duration-500"
+              style={{ width: `${(filledSections / 6) * 100}%` }}
+            />
+          </div>
         </div>
+
+        {/* Status cards — generating or complete */}
+        <AnimatePresence mode="wait">
+          {isGenerating && (
+            <motion.div
+              key="generating"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -12 }}
+              transition={{ duration: 0.3, ease: [0.23, 1, 0.32, 1] }}
+              className="rounded-xl bg-white/5 border border-white/10 p-5 text-center"
+            >
+              <Loader2 className="w-6 h-6 text-primary animate-spin mx-auto mb-3" />
+              <h4 className="text-sm font-bold font-['Saira_Semi_Condensed',sans-serif] text-white mb-1">
+                Generating Your Lens
+              </h4>
+              <p className="text-xs text-white/50 font-['Montserrat',sans-serif]">
+                AI is analyzing your answers...
+              </p>
+            </motion.div>
+          )}
+          {!isGenerating && lensData && currentStepId === 'review' && (
+            <motion.div
+              key="complete"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -12 }}
+              transition={{ duration: 0.3, ease: [0.23, 1, 0.32, 1] }}
+              className="rounded-xl bg-emerald-500/10 border border-emerald-500/20 p-5 text-center"
+            >
+              <div className="w-8 h-8 rounded-lg bg-emerald-500/20 flex items-center justify-center mx-auto mb-3">
+                <Check className="w-4 h-4 text-emerald-400" />
+              </div>
+              <h4 className="text-sm font-bold font-['Saira_Semi_Condensed',sans-serif] text-white mb-1">
+                Lens Ready
+              </h4>
+              <p className="text-xs text-white/50 font-['Montserrat',sans-serif]">
+                Review on the left, then approve when satisfied.
+              </p>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
     </div>
   )

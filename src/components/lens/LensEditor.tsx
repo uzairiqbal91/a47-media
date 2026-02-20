@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { StructuredLensEditor, type LensData } from './StructuredLensEditor'
 import { LensTestFlow } from './LensTestFlow'
 import { validateLensData } from '@/lib/lens/lens-validation'
+import type { SectionTags } from '@/lib/lens/extract-tags'
 
 interface LensEditorProps {
   lensId: string
@@ -106,11 +107,35 @@ export function LensEditor({
         .update({ is_definitive: false, is_current: false })
         .eq('lens_id', lensId)
 
+      // Generate AI-polished tags (synchronous — 1-2s overhead)
+      let aiTags: SectionTags | null = null
+      try {
+        const tagResponse = await fetch('/api/lens/generate-tags', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            brand_voice: lensData.brand_voice,
+            target_audience: lensData.target_audience,
+            topics_covered: lensData.topics_covered,
+            tone_style: lensData.tone_style,
+            editorial_perspective: lensData.editorial_perspective,
+            content_goals: lensData.content_goals,
+          }),
+        })
+        if (tagResponse.ok) {
+          const { section_tags } = await tagResponse.json()
+          aiTags = section_tags
+        }
+      } catch {
+        // Tag generation failed — save proceeds without tags
+      }
+
       const metadata = {
         ...lensData,
         ...initialData,
         extracted_at: new Date().toISOString(),
-        is_definitive: true
+        is_definitive: true,
+        ...(aiTags ? { section_tags: aiTags } : {}),
       }
 
       // Create final version

@@ -2,7 +2,8 @@ import { createClient } from '@/lib/supabase/server'
 import Link from 'next/link'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { Dna, Plus, FileText, Clock, Tag, Eye, Pencil } from 'lucide-react'
+import { Dna, Plus, FileText, Clock, Eye, Pencil } from 'lucide-react'
+import { getSectionTags } from '@/lib/lens/extract-tags'
 
 export default async function LensPage() {
   const supabase = await createClient()
@@ -36,23 +37,15 @@ export default async function LensPage() {
     currentVersion: lens.lens_versions[0]
   })) || []
 
-  const getPreview = (jsonPayload: any): string => {
-    if (!jsonPayload) return 'No content available'
-    const sections = [
-      jsonPayload.brand_voice,
-      jsonPayload.target_audience,
-      jsonPayload.topics_covered,
-      jsonPayload.tone_style,
-      jsonPayload.editorial_perspective,
-      jsonPayload.content_goals
-    ]
-    for (const section of sections) {
-      if (section && section.trim().length > 0) {
-        return section.length > 200 ? section.substring(0, 200) + '...' : section
-      }
-    }
-    return 'No content available'
-  }
+  // Section labels for tag display
+  const SECTION_LABELS: { key: string; label: string }[] = [
+    { key: 'brand_voice', label: 'Voice' },
+    { key: 'target_audience', label: 'Audience' },
+    { key: 'topics_covered', label: 'Topics' },
+    { key: 'tone_style', label: 'Tone' },
+    { key: 'editorial_perspective', label: 'Perspective' },
+    { key: 'content_goals', label: 'Goals' },
+  ]
 
   // Icon colors for lens cards
   const iconColors = ['#FF3C51', '#1A7F7F', '#7B3FF2', '#FFD600', '#12122E', '#0D9B9E']
@@ -81,27 +74,27 @@ export default async function LensPage() {
         </div>
       </div>
 
-      {/* Navy Hero Card */}
-      <div className="bg-secondary rounded-xl border border-white/5 shadow-xl p-6 lg:p-10 relative overflow-hidden">
-        {/* Background decoration */}
-        <Dna className="absolute -right-8 -bottom-8 h-48 w-48 text-white opacity-5" />
-
-        <div className="flex items-start gap-6 relative z-10">
-          <div className="bg-white/10 rounded-2xl backdrop-blur-md border border-white/10 p-5 flex-shrink-0">
-            <Dna className="h-10 w-10 text-primary" />
-          </div>
-          <div className="flex-1 min-w-0">
-            <h2 className="text-white font-['Saira_Semi_Condensed',sans-serif] text-2xl font-bold mb-2">
-              Your Brand DNA
-            </h2>
-            <p className="text-[#DDE0E3] text-sm leading-relaxed max-w-2xl">
-              A House Lens captures your unique voice, editorial perspective, audience understanding,
-              and content patterns. It guides the AI in transforming news articles into content that
-              sounds authentically like you.
-            </p>
+      {/* Navy Hero Card — onboarding only (zero lenses) */}
+      {lensesWithVersions.length === 0 && (
+        <div className="bg-secondary rounded-xl border border-white/5 shadow-xl p-6 lg:p-10 relative overflow-hidden">
+          <Dna className="absolute -right-8 -bottom-8 h-48 w-48 text-white opacity-5" />
+          <div className="flex items-start gap-6 relative z-10">
+            <div className="bg-white/10 rounded-2xl border border-white/10 p-5 flex-shrink-0">
+              <Dna className="h-10 w-10 text-primary" />
+            </div>
+            <div className="flex-1 min-w-0">
+              <h2 className="text-white font-['Saira_Semi_Condensed',sans-serif] text-2xl font-bold mb-2">
+                Your Brand DNA
+              </h2>
+              <p className="text-[#DDE0E3] text-sm leading-relaxed max-w-2xl">
+                A House Lens captures your unique voice, editorial perspective, audience understanding,
+                and content patterns. It guides the AI in transforming news articles into content that
+                sounds authentically like you.
+              </p>
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* My Lenses Section */}
       <div className="space-y-6">
@@ -181,10 +174,45 @@ export default async function LensPage() {
                     })}
                   </p>
 
-                  {/* Preview */}
-                  <p className="text-xs text-muted-foreground line-clamp-3 flex-1 mb-4 leading-relaxed">
-                    {getPreview(lens.currentVersion?.json_payload || null)}
-                  </p>
+                  {/* Section Tags */}
+                  <div className="flex-1 mb-4 space-y-2">
+                    {(() => {
+                      const tags = getSectionTags(lens.currentVersion?.json_payload)
+                      if (!tags) return (
+                        <p className="text-xs text-muted-foreground italic">No content available</p>
+                      )
+                      // Show up to 5 sections that have tags
+                      const visibleSections = SECTION_LABELS
+                        .filter(s => tags[s.key as keyof typeof tags]?.length > 0)
+                        .slice(0, 5)
+                      if (visibleSections.length === 0) return (
+                        <p className="text-xs text-muted-foreground italic">No content available</p>
+                      )
+                      const totalSectionsWithTags = SECTION_LABELS.filter(s => tags[s.key as keyof typeof tags]?.length > 0).length
+                      return (
+                        <>
+                          <div className="flex flex-wrap gap-1.5">
+                            {visibleSections.map((section) => {
+                              const sectionTags = tags[section.key as keyof typeof tags]
+                              return sectionTags.map((tag, ti) => (
+                                <span
+                                  key={`${section.key}-${ti}`}
+                                  className="inline-block px-2 py-0.5 text-[10px] font-medium text-muted-foreground bg-muted rounded-full font-['Montserrat',sans-serif]"
+                                >
+                                  {tag}
+                                </span>
+                              ))
+                            })}
+                          </div>
+                          {totalSectionsWithTags > 5 && (
+                            <p className="text-[10px] text-muted-foreground">
+                              +{totalSectionsWithTags - 5} more sections
+                            </p>
+                          )}
+                        </>
+                      )
+                    })()}
+                  </div>
 
                   {/* Actions */}
                   <div className="flex items-center gap-2 pt-3 border-t border-border">

@@ -119,3 +119,28 @@ Transform the neutral article into the creator's voice. Output ONLY the transfor
 
 The output should feel like the creator sat down and wrote this article themselves from scratch.`
 
+/**
+ * Tag Extraction Prompt
+ * Generates 2-3 concise keyword tags per lens section for at-a-glance display
+ */
+export const TAG_EXTRACTION_PROMPT = `You are a tag extraction specialist. Given a House Lens with 6 content sections, extract 2-3 short, descriptive keyword tags for each section.
+
+Rules:
+- Each tag must be 1-4 words (max 30 characters)
+- Tags should capture the essence of the section — the most distinctive, identifying aspects
+- Use concrete, specific labels (not generic words like "good" or "important")
+- For tone/style sections, use descriptive adjectives (e.g. "Conversational", "Data-Driven")
+- For audience sections, describe WHO they are (e.g. "Tech Executives", "Startup Founders")
+- For topics, name the actual subject areas (e.g. "AI Regulation", "Climate Policy")
+- For goals, describe the intended outcome (e.g. "Thought Leadership", "Drive Decisions")
+
+Return ONLY a valid JSON object with this exact structure — no markdown, no explanation:
+{
+  "brand_voice": ["tag1", "tag2"],
+  "target_audience": ["tag1", "tag2"],
+  "topics_covered": ["tag1", "tag2"],
+  "tone_style": ["tag1", "tag2"],
+  "editorial_perspective": ["tag1", "tag2"],
+  "content_goals": ["tag1", "tag2"]
+}`
+
