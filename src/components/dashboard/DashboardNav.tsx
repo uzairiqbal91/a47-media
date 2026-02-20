@@ -94,7 +94,7 @@ export function DashboardNav() {
               className={cn(
                 'w-full flex items-center gap-3 px-4 py-3 rounded-lg transition-all font-medium text-sm',
                 active
-                  ? 'bg-[#FF3C51] text-white shadow-lg shadow-[#FF3C51]/20'
+                  ? 'bg-primary text-white shadow-lg shadow-primary/20'
                   : 'text-[#DDE0E3] hover:bg-[#1C1C47] hover:text-[#F5F6FC]',
                 expanded || mobile ? 'justify-start' : 'justify-center'
               )}
@@ -121,7 +121,7 @@ export function DashboardNav() {
             </p>
             <Button
               size="sm"
-              className="w-full bg-[#FF3C51] hover:bg-[#E7000B] text-white font-semibold"
+              className="w-full bg-primary hover:bg-primary/85 text-white font-semibold"
             >
               View Docs
             </Button>
@@ -140,7 +140,7 @@ export function DashboardNav() {
         onMouseLeave={handleMouseLeave}
         className={cn(
           'hidden lg:flex fixed inset-y-0 left-0 z-40 flex-col',
-          'bg-[#12122E] border-r border-[#393B54] transition-[width] duration-300 ease-in-out',
+          'bg-secondary border-r border-[#393B54] transition-[width] duration-300 ease-in-out',
           expanded ? 'w-[280px]' : 'w-20'
         )}
       >
@@ -149,7 +149,7 @@ export function DashboardNav() {
 
       {/* Mobile Header + Sheet */}
       <div className="lg:hidden">
-        <div className="bg-[#12122E] px-4 py-3 sticky top-0 z-40 flex items-center justify-between">
+        <div className="bg-secondary px-4 py-3 sticky top-0 z-40 flex items-center justify-between">
           <Link href="/dashboard">
             <A47Logo variant="full" size="sm" className="text-white" />
           </Link>
@@ -164,7 +164,7 @@ export function DashboardNav() {
             </SheetTrigger>
             <SheetContent
               side="left"
-              className="w-[280px] bg-[#12122E] border-none p-0"
+              className="w-[280px] bg-secondary border-none p-0"
             >
               {sidebarContent(true)}
             </SheetContent>

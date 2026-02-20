@@ -30,7 +30,7 @@ function isValidUrl(url: string): boolean {
 function SectionHeading({ title }: { title: string }) {
   return (
     <div className="flex items-center gap-2.5 mb-4">
-      <div className="h-1 w-8 bg-[#FF3C51] rounded-full" />
+      <div className="h-1 w-8 bg-primary rounded-full" />
       <h2 className="text-xl md:text-2xl font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
         {title}
       </h2>
@@ -50,7 +50,7 @@ function ExtractionSkeleton() {
   return (
     <div className="space-y-8 animate-pulse">
       <div className="flex items-center gap-3 mb-2">
-        <Loader2 className="h-5 w-5 animate-spin text-[#FF3C51]" />
+        <Loader2 className="h-5 w-5 animate-spin text-primary" />
         <span className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
           Extracting structured content...
         </span>
@@ -148,8 +148,8 @@ export function ArticleDetailClient({ articleId, cachedData }: ArticleDetailClie
 
       {/* Pull Quote */}
       {data.pull_quote && (
-        <blockquote className="relative rounded-lg bg-[#FF3C51]/[0.04] border-l-4 border-[#FF3C51] px-6 py-5 my-8">
-          <Quote className="absolute top-4 right-4 h-8 w-8 text-[#FF3C51]/15" />
+        <blockquote className="relative rounded-lg bg-primary/[0.04] border-l-4 border-primary px-6 py-5 my-8">
+          <Quote className="absolute top-4 right-4 h-8 w-8 text-primary/15" />
           <p className="text-base md:text-lg italic leading-relaxed text-foreground/80 font-['Montserrat',sans-serif] font-medium pr-8">
             {data.pull_quote}
           </p>
@@ -174,7 +174,7 @@ export function ArticleDetailClient({ articleId, cachedData }: ArticleDetailClie
       {data.infobox_summary && data.infobox_summary.length > 0 && (
         <div className="rounded-lg border border-border bg-muted/30 p-5 my-8">
           <div className="flex items-center gap-2 mb-4">
-            <Target className="h-4 w-4 text-[#FF3C51]" />
+            <Target className="h-4 w-4 text-primary" />
             <h3 className="text-sm font-bold font-['Saira_Semi_Condensed',sans-serif] text-foreground uppercase tracking-wide">
               Key Facts
             </h3>
@@ -182,7 +182,7 @@ export function ArticleDetailClient({ articleId, cachedData }: ArticleDetailClie
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3">
             {data.infobox_summary.map((fact, i) => (
               <div key={i} className="flex items-start gap-2">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#FF3C51] mt-[7px] flex-shrink-0" />
+                <span className="w-1.5 h-1.5 rounded-full bg-primary mt-[7px] flex-shrink-0" />
                 <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">{fact}</p>
               </div>
             ))}
@@ -204,7 +204,7 @@ export function ArticleDetailClient({ articleId, cachedData }: ArticleDetailClie
           {/* Verified Sources */}
           <div className="space-y-4">
             <div className="flex items-center gap-2.5 mb-3">
-              <div className="h-1 w-8 bg-[#FF3C51] rounded-full" />
+              <div className="h-1 w-8 bg-primary rounded-full" />
               <h3 className="text-lg font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
                 Verified Sources
               </h3>
@@ -216,11 +216,11 @@ export function ArticleDetailClient({ articleId, cachedData }: ArticleDetailClie
                   href={source.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex items-center gap-2 px-3 py-2 rounded-lg border border-border bg-card hover:border-[#FF3C51] hover:shadow-sm transition-all group/source"
+                  className="flex items-center gap-2 px-3 py-2 rounded-lg border border-border bg-card hover:border-primary hover:shadow-sm transition-all group/source"
                 >
-                  <Globe className="h-3.5 w-3.5 text-[#FF3C51]" />
+                  <Globe className="h-3.5 w-3.5 text-primary" />
                   <span className="text-xs font-bold text-foreground">{source.name}</span>
-                  <ExternalLink className="h-3 w-3 text-muted-foreground group-hover/source:text-[#FF3C51]" />
+                  <ExternalLink className="h-3 w-3 text-muted-foreground group-hover/source:text-primary" />
                 </a>
               ))}
             </div>

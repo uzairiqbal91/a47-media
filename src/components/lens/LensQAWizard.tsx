@@ -578,7 +578,7 @@ export function LensQAWizard() {
         </div>
 
         {/* Right Panel — Navy Preview Hub */}
-        <div className="hidden lg:flex lg:w-[40%] bg-[#12122E] overflow-y-auto">
+        <div className="hidden lg:flex lg:w-[40%] bg-secondary overflow-y-auto">
           <LensPreviewHub
             currentStepId={currentStep.id}
             formData={formData}
@@ -641,8 +641,8 @@ function LensPreviewHub({
 function GeneratingCard() {
   return (
     <div className="rounded-[32px] bg-white/5 backdrop-blur-sm border border-white/10 p-8 text-center">
-      <div className="w-16 h-16 rounded-2xl bg-[#FF3C51]/20 flex items-center justify-center mx-auto mb-6">
-        <Loader2 className="w-8 h-8 text-[#FF3C51] animate-spin" />
+      <div className="w-16 h-16 rounded-2xl bg-primary/20 flex items-center justify-center mx-auto mb-6">
+        <Loader2 className="w-8 h-8 text-primary animate-spin" />
       </div>
       <h3 className="text-lg font-bold font-['Saira_Semi_Condensed',sans-serif] text-white mb-2">
         Generating Your Lens
@@ -686,12 +686,12 @@ function LensBuildingCard({
   filledSections: number
 }) {
   const stepIcons: Record<string, React.ReactNode> = {
-    'identity': <Dna className="w-6 h-6 text-[#FF3C51]" />,
-    'brand-voice': <MessageSquare className="w-6 h-6 text-[#FF3C51]" />,
-    'audience': <Users className="w-6 h-6 text-[#FF3C51]" />,
-    'topics-tone': <Target className="w-6 h-6 text-[#FF3C51]" />,
-    'perspective': <Compass className="w-6 h-6 text-[#FF3C51]" />,
-    'review': <Eye className="w-6 h-6 text-[#FF3C51]" />,
+    'identity': <Dna className="w-6 h-6 text-primary" />,
+    'brand-voice': <MessageSquare className="w-6 h-6 text-primary" />,
+    'audience': <Users className="w-6 h-6 text-primary" />,
+    'topics-tone': <Target className="w-6 h-6 text-primary" />,
+    'perspective': <Compass className="w-6 h-6 text-primary" />,
+    'review': <Eye className="w-6 h-6 text-primary" />,
   }
 
   const sections = [
@@ -706,8 +706,8 @@ function LensBuildingCard({
   return (
     <div className="rounded-[32px] bg-white/5 backdrop-blur-sm border border-white/10 p-8">
       {/* Icon */}
-      <div className="w-14 h-14 rounded-2xl bg-[#FF3C51]/10 flex items-center justify-center mb-6">
-        {stepIcons[currentStepId] || <Dna className="w-6 h-6 text-[#FF3C51]" />}
+      <div className="w-14 h-14 rounded-2xl bg-primary/10 flex items-center justify-center mb-6">
+        {stepIcons[currentStepId] || <Dna className="w-6 h-6 text-primary" />}
       </div>
 
       {/* Title */}
@@ -743,7 +743,7 @@ function LensBuildingCard({
       <div className="mt-6 pt-4 border-t border-white/10">
         <div className="h-1.5 bg-white/10 rounded-full overflow-hidden">
           <div
-            className="h-full bg-[#FF3C51] rounded-full transition-all duration-500"
+            className="h-full bg-primary rounded-full transition-all duration-500"
             style={{ width: `${(filledSections / 6) * 100}%` }}
           />
         </div>

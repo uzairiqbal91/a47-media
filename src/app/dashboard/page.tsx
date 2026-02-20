@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { DashboardArticleCard } from '@/components/dashboard/DashboardArticleCard'
+import type { WizardArticle } from '@/types/wizard'
 import {
   Search,
   Filter,
@@ -19,25 +20,12 @@ import {
   Check,
 } from 'lucide-react'
 
-interface Article {
-  news_id: string
-  title: string
-  summary?: string
-  category?: string
-  date?: string
-  created_at?: string
-  trending_velocity?: string
-  image_scrape_url?: string
-  'Geo region'?: string
-  sonar_vs_grok?: string
-}
-
 const ARTICLES_PER_PAGE = 9
 
 export default function DashboardPage() {
   const [user, setUser] = useState<{ user_metadata?: { display_name?: string }; email?: string } | null>(null)
   const [hasLens, setHasLens] = useState(false)
-  const [allArticles, setAllArticles] = useState<Article[]>([])
+  const [allArticles, setAllArticles] = useState<WizardArticle[]>([])
   const [loading, setLoading] = useState(true)
 
   // Search & filter state
@@ -203,7 +191,7 @@ export default function DashboardPage() {
       {/* Trending Sources Header + Search */}
       <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div className="flex items-center gap-3">
-          <div className="h-1 w-8 bg-[#FF3C51] rounded-full" />
+          <div className="h-1 w-8 bg-primary rounded-full" />
           <h2 className="text-2xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground">
             Trending Sources
             <span className="ml-2 text-sm font-normal text-muted-foreground font-['Montserrat',sans-serif]">
@@ -233,13 +221,13 @@ export default function DashboardPage() {
               onClick={() => setShowFilters(!showFilters)}
               className={cn(
                 'text-muted-foreground border-border',
-                showFilters && 'bg-[#FF3C51]/10 border-[#FF3C51] text-[#FF3C51]'
+                showFilters && 'bg-primary/10 border-primary text-primary'
               )}
             >
               <Filter className="h-4 w-4 mr-2" />
               Filter
               {activeFilterCount > 0 && (
-                <span className="ml-1.5 bg-[#FF3C51] text-white text-[10px] font-bold rounded-full h-4 w-4 flex items-center justify-center">
+                <span className="ml-1.5 bg-primary text-white text-[10px] font-bold rounded-full h-4 w-4 flex items-center justify-center">
                   {activeFilterCount}
                 </span>
               )}
@@ -254,7 +242,7 @@ export default function DashboardPage() {
                     <h3 className="text-sm font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground">Filter Articles</h3>
                     <div className="flex items-center gap-2">
                       {activeFilterCount > 0 && (
-                        <button className="text-[11px] font-['Montserrat',sans-serif] font-semibold text-[#FF3C51] hover:underline" onClick={clearFilters}>
+                        <button className="text-[11px] font-['Montserrat',sans-serif] font-semibold text-primary hover:underline" onClick={clearFilters}>
                           Clear All
                         </button>
                       )}
@@ -276,12 +264,12 @@ export default function DashboardPage() {
                               key={type}
                               className={cn(
                                 'flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-left text-xs transition-colors',
-                                isActive ? 'bg-[#FF3C51]/10 text-[#FF3C51] font-semibold' : 'text-foreground hover:bg-muted'
+                                isActive ? 'bg-primary/10 text-primary font-semibold' : 'text-foreground hover:bg-muted'
                               )}
                               onClick={() => toggleSource(type)}
                             >
                               <span className="truncate">{type}</span>
-                              {isActive && <Check className="h-3 w-3 text-[#FF3C51]/70" />}
+                              {isActive && <Check className="h-3 w-3 text-primary/70" />}
                             </button>
                           )
                         })}
@@ -301,12 +289,12 @@ export default function DashboardPage() {
                                 key={cat}
                                 className={cn(
                                   'flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-left text-xs transition-colors',
-                                  isActive ? 'bg-[#FF3C51]/10 text-[#FF3C51] font-semibold' : 'text-foreground hover:bg-muted'
+                                  isActive ? 'bg-primary/10 text-primary font-semibold' : 'text-foreground hover:bg-muted'
                                 )}
                                 onClick={() => toggleCategory(cat)}
                               >
                                 <span className="truncate">{cat}</span>
-                                <span className={cn('text-[10px] tabular-nums', isActive ? 'text-[#FF3C51]/70' : 'text-muted-foreground')}>{count}</span>
+                                <span className={cn('text-[10px] tabular-nums', isActive ? 'text-primary/70' : 'text-muted-foreground')}>{count}</span>
                               </button>
                             )
                           })}
@@ -327,12 +315,12 @@ export default function DashboardPage() {
                                 key={reg}
                                 className={cn(
                                   'flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-left text-xs transition-colors',
-                                  isActive ? 'bg-[#FF3C51]/10 text-[#FF3C51] font-semibold' : 'text-foreground hover:bg-muted'
+                                  isActive ? 'bg-primary/10 text-primary font-semibold' : 'text-foreground hover:bg-muted'
                                 )}
                                 onClick={() => toggleRegion(reg)}
                               >
                                 <span className="truncate">{reg}</span>
-                                <span className={cn('text-[10px] tabular-nums', isActive ? 'text-[#FF3C51]/70' : 'text-muted-foreground')}>{count}</span>
+                                <span className={cn('text-[10px] tabular-nums', isActive ? 'text-primary/70' : 'text-muted-foreground')}>{count}</span>
                               </button>
                             )
                           })}

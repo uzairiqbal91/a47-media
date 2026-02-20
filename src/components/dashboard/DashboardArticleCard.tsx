@@ -3,21 +3,9 @@
 import Image from 'next/image'
 import { useRouter } from 'next/navigation'
 import { Clock, ChevronRight, Calendar, ShieldCheck } from 'lucide-react'
+import type { WizardArticle } from '@/types/wizard'
 
-interface Article {
-  news_id: string
-  title: string
-  summary?: string
-  category?: string
-  date?: string
-  created_at?: string
-  trending_velocity?: string
-  image_scrape_url?: string
-  'Geo region'?: string
-  sonar_vs_grok?: string
-}
-
-function formatRelativeTime(dateStr: string | undefined): string {
+function formatRelativeTime(dateStr: string | null | undefined): string {
   if (!dateStr) return ''
   const date = new Date(dateStr)
   const now = new Date()
@@ -40,7 +28,7 @@ function getTrendingLabel(velocity: string | null | undefined): string | null {
   return null
 }
 
-export function DashboardArticleCard({ article, compact = false }: { article: Article; compact?: boolean }) {
+export function DashboardArticleCard({ article, compact = false }: { article: WizardArticle; compact?: boolean }) {
   const router = useRouter()
   const trendingLabel = getTrendingLabel(article.trending_velocity)
 
@@ -64,7 +52,7 @@ export function DashboardArticleCard({ article, compact = false }: { article: Ar
         className="absolute right-3 top-1/2 -translate-y-1/2 z-30 opacity-0 translate-x-4 pointer-events-none group-hover:pointer-events-auto group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-300 ease-out hidden md:flex"
         onClick={handleQuickCreate}
       >
-        <div className="bg-[#FF3C51] hover:bg-[#d92b3e] text-white h-9 w-9 rounded-full flex items-center justify-center shadow-lg transition-transform hover:scale-105">
+        <div className="bg-primary hover:bg-primary/85 text-white h-9 w-9 rounded-full flex items-center justify-center shadow-lg transition-transform hover:scale-105">
           <ChevronRight className="h-5 w-5" />
         </div>
       </div>
@@ -78,7 +66,6 @@ export function DashboardArticleCard({ article, compact = false }: { article: Ar
             fill
             className="object-cover transition-transform duration-700 group-hover:scale-105"
             sizes="(max-width: 640px) 50vw, (max-width: 1024px) 50vw, 33vw"
-            unoptimized
           />
         ) : (
           <div className="w-full h-full flex items-center justify-center">
@@ -118,7 +105,7 @@ export function DashboardArticleCard({ article, compact = false }: { article: Ar
           <div className="flex items-center gap-2">
             {trendingLabel && (
               <span className={`text-[10px] font-bold font-['Montserrat',sans-serif] ${
-                trendingLabel === 'High' ? 'text-[#FF3C51]' :
+                trendingLabel === 'High' ? 'text-primary' :
                 trendingLabel === 'Medium' ? 'text-amber-500' :
                 'text-muted-foreground'
               }`}>

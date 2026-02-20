@@ -68,7 +68,7 @@ export function DashboardHeader({ user }: DashboardHeaderProps) {
           <div className="hidden sm:flex items-center gap-3 lg:gap-4">
             <button
               onClick={() => router.push('/dashboard/settings')}
-              className="flex items-center gap-1.5 text-gray-500 hover:text-[#FF3C51] transition-colors cursor-pointer"
+              className="flex items-center gap-1.5 text-gray-500 hover:text-primary transition-colors cursor-pointer"
             >
               <Zap className="h-3.5 w-3.5" />
               <span className="text-xs font-semibold tabular-nums">50</span>
@@ -76,7 +76,7 @@ export function DashboardHeader({ user }: DashboardHeaderProps) {
             </button>
             <button
               onClick={() => router.push('/dashboard/lens')}
-              className="flex items-center gap-1.5 text-gray-500 hover:text-[#FF3C51] transition-colors cursor-pointer"
+              className="flex items-center gap-1.5 text-gray-500 hover:text-primary transition-colors cursor-pointer"
             >
               <Eye className="h-3.5 w-3.5" />
               <span className="text-xs font-semibold tabular-nums">0</span>
@@ -91,11 +91,11 @@ export function DashboardHeader({ user }: DashboardHeaderProps) {
           <Button
             variant="ghost"
             size="icon"
-            className="relative text-gray-700 hover:bg-[#FF3C51] hover:text-white transition-colors group"
+            className="relative text-gray-700 hover:bg-primary hover:text-white transition-colors group"
             aria-label="Notifications"
           >
             <Bell className="h-5 w-5" />
-            <span className="absolute top-1 right-1 h-2 w-2 bg-[#FF3C51] rounded-full border-2 border-white group-hover:bg-white group-hover:border-[#FF3C51]" />
+            <span className="absolute top-1 right-1 h-2 w-2 bg-primary rounded-full border-2 border-white group-hover:bg-white group-hover:border-primary" />
           </Button>
 
           {/* Avatar Dropdown */}
@@ -103,7 +103,7 @@ export function DashboardHeader({ user }: DashboardHeaderProps) {
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" className="relative h-9 w-9 rounded-full p-0">
                 <Avatar className="h-9 w-9 cursor-pointer border border-gray-200">
-                  <AvatarFallback className="bg-[#12122E] text-white text-xs font-bold">
+                  <AvatarFallback className="bg-secondary text-white text-xs font-bold">
                     {initials}
                   </AvatarFallback>
                 </Avatar>
@@ -126,7 +126,7 @@ export function DashboardHeader({ user }: DashboardHeaderProps) {
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 onClick={handleSignOut}
-                className="text-[#FF3C51] focus:text-[#FF3C51] focus:bg-[#FF3C51]/10"
+                className="text-primary focus:text-primary focus:bg-primary/10"
               >
                 <LogOut className="mr-2 h-4 w-4" />
                 Log out

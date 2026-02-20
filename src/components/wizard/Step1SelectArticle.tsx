@@ -93,7 +93,7 @@ export function Step1SelectArticle({
               )}
 
               <span className="text-xs text-muted-foreground ml-auto">
-                {new Date(article.date || article.created_at).toLocaleDateString('en-US', {
+                {new Date(article.date || article.created_at || '').toLocaleDateString('en-US', {
                   year: 'numeric',
                   month: 'long',
                   day: 'numeric'

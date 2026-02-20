@@ -25,13 +25,46 @@ export function NotificationBell() {
     }
   }
 
-  // Initial fetch and polling
+  // Initial fetch and visibility-gated polling
   useEffect(() => {
     fetchNotifications()
 
-    // Poll every 30 seconds
-    const interval = setInterval(fetchNotifications, 30000)
-    return () => clearInterval(interval)
+    // Poll every 60 seconds, but only when tab is visible
+    let interval: ReturnType<typeof setInterval> | null = null
+
+    const startPolling = () => {
+      if (!interval) {
+        interval = setInterval(fetchNotifications, 60000)
+      }
+    }
+
+    const stopPolling = () => {
+      if (interval) {
+        clearInterval(interval)
+        interval = null
+      }
+    }
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        fetchNotifications() // Immediate fetch on tab focus
+        startPolling()
+      } else {
+        stopPolling()
+      }
+    }
+
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+
+    // Only start polling if tab is already visible
+    if (document.visibilityState === 'visible') {
+      startPolling()
+    }
+
+    return () => {
+      stopPolling()
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+    }
   }, [])
 
   // Close dropdown when clicking outside

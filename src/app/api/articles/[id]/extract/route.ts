@@ -4,9 +4,10 @@ import { callOpenRouter, parseAIResponse, ARTICLE_EXTRACTION_PROMPT } from '@/li
 
 export async function GET(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const { id } = await params
     const supabase = await createClient()
 
     // Check auth
@@ -15,7 +16,7 @@ export async function GET(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    const articleId = params.id
+    const articleId = id
 
     // Fetch article with privacy filter
     const { data: article, error: fetchError } = await supabase
@@ -63,7 +64,27 @@ export async function GET(
       { temperature: 0.3, maxTokens: 4096 }
     )
 
-    const extractedData = parseAIResponse(aiResponse)
+    const rawData = parseAIResponse(aiResponse)
+
+    // Validate shape before caching — ensure required fields exist
+    const extractedData = {
+      publication: typeof rawData?.publication === 'string' ? rawData.publication : 'Unknown',
+      background_context: typeof rawData?.background_context === 'string' ? rawData.background_context : null,
+      what_this_involves: typeof rawData?.what_this_involves === 'string' ? rawData.what_this_involves : null,
+      why_this_matters: typeof rawData?.why_this_matters === 'string' ? rawData.why_this_matters : null,
+      infobox_summary: Array.isArray(rawData?.infobox_summary)
+        ? rawData.infobox_summary.filter((s: unknown) => typeof s === 'string')
+        : [],
+      verified_sources: Array.isArray(rawData?.verified_sources)
+        ? rawData.verified_sources.filter(
+            (s: unknown) =>
+              s && typeof s === 'object' && 'name' in s && 'url' in s &&
+              typeof (s as { url: string }).url === 'string' &&
+              /^https?:\/\//.test((s as { url: string }).url)
+          )
+        : [],
+      pull_quote: typeof rawData?.pull_quote === 'string' ? rawData.pull_quote : null,
+    }
 
     // Cache to DB using service client (bypasses RLS)
     const serviceClient = await createServiceClient()

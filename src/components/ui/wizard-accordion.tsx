@@ -38,7 +38,7 @@ export function WizardAccordion({
             key={step.id}
             className={`rounded-2xl border transition-all ${
               isActive
-                ? 'border-[#FF3C51]/30 shadow-sm'
+                ? 'border-primary/30 shadow-sm'
                 : 'border-border'
             }`}
           >
@@ -58,9 +58,9 @@ export function WizardAccordion({
               <div
                 className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold flex-shrink-0 transition-all ${
                   isActive
-                    ? 'bg-[#FF3C51] text-white'
+                    ? 'bg-primary text-white'
                     : isCompleted
-                    ? 'bg-[#12122E] text-white'
+                    ? 'bg-secondary text-white'
                     : 'bg-muted text-muted-foreground'
                 }`}
               >

@@ -11,24 +11,32 @@ import { Step3SelectFormat } from './Step3SelectFormat'
 import { Step4GenerateAngles } from './Step4GenerateAngles'
 import { Step6ReviewStoryboard } from './Step6ReviewStoryboard'
 import { Step7GenerateContent } from './Step7GenerateContent'
+import type {
+  WizardArticle,
+  WizardLens,
+  WizardFormatSpec,
+  WizardAngle,
+  WizardStoryboard,
+  WizardContent,
+} from '@/types/wizard'
 
 interface ContentWizardProps {
   userId: string
-  lenses: any[]
-  formats: any[]
-  preselectedArticle?: any
-  preselectedLens?: any
+  lenses: WizardLens[]
+  formats: WizardFormatSpec[]
+  preselectedArticle?: WizardArticle
+  preselectedLens?: WizardLens
   autoOpenSearch?: boolean
 }
 
 export interface WizardData {
-  article: any | null
-  lens: any | null
-  format: any | null
-  angles: any[] | null
+  article: WizardArticle | null
+  lens: WizardLens | null
+  format: WizardFormatSpec | null
+  angles: WizardAngle[] | null
   selectedAngle: number | null
-  storyboard: any | null
-  content: any | null
+  storyboard: WizardStoryboard | null
+  content: WizardContent | null
   runId: string | null
   generatedImages: string[] | null
 }
@@ -50,7 +58,7 @@ const ALL_STEPS: StepDef[] = [
 ]
 
 // Text formats skip the storyboard step (angle → content directly)
-function isTextFormat(format: any): boolean {
+function isTextFormat(format: WizardFormatSpec | null): boolean {
   return (format?.format || '').toLowerCase() === 'text'
 }
 

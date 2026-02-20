@@ -169,7 +169,7 @@ export default function LibraryPage() {
         <TabsList className="bg-card p-1 rounded-lg border grid grid-cols-2 w-full max-w-sm">
           <TabsTrigger
             value="generated"
-            className="data-[state=active]:bg-[#FF3C51] data-[state=active]:text-white rounded-md"
+            className="data-[state=active]:bg-primary data-[state=active]:text-white rounded-md"
           >
             Generated
             <Badge variant="secondary" className="ml-2 h-5 px-1.5 text-[10px] data-[state=active]:bg-white/20 data-[state=active]:text-white">
@@ -178,7 +178,7 @@ export default function LibraryPage() {
           </TabsTrigger>
           <TabsTrigger
             value="saved"
-            className="data-[state=active]:bg-[#FF3C51] data-[state=active]:text-white rounded-md"
+            className="data-[state=active]:bg-primary data-[state=active]:text-white rounded-md"
           >
             Saved
             <Badge variant="secondary" className="ml-2 h-5 px-1.5 text-[10px]">
@@ -219,7 +219,7 @@ export default function LibraryPage() {
                 Start creating content to see your history here
               </p>
               <Link href="/dashboard/create">
-                <Button className="gap-2 bg-[#FF3C51] hover:bg-[#E7000B]">
+                <Button className="gap-2 bg-primary hover:bg-primary/85">
                   <Plus className="w-4 h-4" />
                   Create Content
                 </Button>
@@ -363,7 +363,6 @@ export default function LibraryPage() {
                               fill
                               className="object-cover group-hover:scale-105 transition-transform duration-700"
                               sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
-                              unoptimized
                             />
                           ) : (
                             <div className="w-full h-full flex items-center justify-center">
@@ -405,7 +404,7 @@ export default function LibraryPage() {
                           <button
                             onClick={() => handleUnsave(article.news_id)}
                             disabled={unsavingId === article.news_id}
-                            className="ml-auto p-1 text-[#FF3C51] hover:text-[#E7000B] transition-colors disabled:opacity-50"
+                            className="ml-auto p-1 text-primary hover:text-primary/85 transition-colors disabled:opacity-50"
                             title="Remove from saved"
                           >
                             <BookmarkX className="w-4 h-4" />

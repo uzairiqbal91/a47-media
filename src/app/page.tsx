@@ -82,7 +82,7 @@ export default function HomePage() {
       <nav className="fixed top-0 left-0 right-0 z-50 bg-transparent py-5 nav-header transition-all duration-300">
         <div className="container mx-auto px-4 md:px-6 flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <div className="w-10 h-10 bg-[#FF3C51] rounded flex items-center justify-center text-white">
+            <div className="w-10 h-10 bg-primary rounded flex items-center justify-center text-white">
               <span className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-lg">A47</span>
             </div>
             <span className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-xl tracking-tight hidden sm:block">
@@ -92,12 +92,12 @@ export default function HomePage() {
           <div className="flex items-center gap-6">
             <Link
               href="/auth/login"
-              className="text-sm font-semibold hover:text-[#FF3C51] transition-colors"
+              className="text-sm font-semibold hover:text-primary transition-colors"
             >
               SIGN IN
             </Link>
             <Link href="/auth/sign-up">
-              <Button className="bg-[#FF3C51] hover:bg-[#E7000B] text-white rounded-full px-6 h-10 font-semibold shadow-md shadow-[#FF3C51]/20">
+              <Button className="bg-primary hover:bg-primary/85 text-white rounded-full px-6 h-10 font-semibold shadow-md shadow-primary/20">
                 Get Started
               </Button>
             </Link>
@@ -112,7 +112,7 @@ export default function HomePage() {
             <div className="flex flex-nowrap justify-center whitespace-nowrap">
               Transform&nbsp;news&nbsp;into
             </div>
-            <div className="flex flex-nowrap justify-center whitespace-nowrap text-[#FF3C51] text-[1.4em] sm:text-[1em]">
+            <div className="flex flex-nowrap justify-center whitespace-nowrap text-primary text-[1.4em] sm:text-[1em]">
               Your&nbsp;Content
             </div>
           </h1>
@@ -124,7 +124,7 @@ export default function HomePage() {
             </p>
             <div className="flex justify-center relative z-20">
               <Link href="/auth/sign-up">
-                <Button className="bg-[#FF3C51] hover:bg-[#E7000B] text-white rounded-full px-6 h-12 text-base md:px-10 md:h-14 md:text-lg font-semibold shadow-xl shadow-[#FF3C51]/20 hover:shadow-[#FF3C51]/30 transition-all hover:-translate-y-1">
+                <Button className="bg-primary hover:bg-primary/85 text-white rounded-full px-6 h-12 text-base md:px-10 md:h-14 md:text-lg font-semibold shadow-xl shadow-primary/20 hover:shadow-primary/30 transition-all hover:-translate-y-1">
                   Start Creating For Free
                 </Button>
               </Link>
@@ -134,9 +134,9 @@ export default function HomePage() {
       </section>
 
       {/* Philosophy Quote */}
-      <section className="py-32 px-4 bg-[#12122E] text-white overflow-hidden">
+      <section className="py-32 px-4 bg-secondary text-white overflow-hidden">
         <div className="container mx-auto max-w-4xl relative text-center z-10">
-          <p className="text-sm font-bold text-[#FF3C51] uppercase tracking-[0.2em] mb-8">
+          <p className="text-sm font-bold text-primary uppercase tracking-[0.2em] mb-8">
             Our design philosophy
           </p>
           <p className="text-2xl md:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-medium leading-relaxed text-white">
@@ -328,7 +328,7 @@ export default function HomePage() {
       </section>
 
       {/* CTA Footer */}
-      <section className="min-h-[85vh] px-4 bg-[#12122E] text-white text-center flex flex-col items-center justify-center relative">
+      <section className="min-h-[85vh] px-4 bg-secondary text-white text-center flex flex-col items-center justify-center relative">
         <div className="container mx-auto max-w-3xl flex flex-col items-center gap-8">
           <h2 className="text-4xl md:text-6xl font-['Saira_Semi_Condensed',sans-serif] font-bold leading-tight">
             Simplify Media Workflow
@@ -339,7 +339,7 @@ export default function HomePage() {
           </p>
           <div className="pt-2">
             <Link href="/auth/sign-up">
-              <Button className="bg-[#FF3C51] hover:bg-[#E7000B] text-white rounded-full px-12 h-16 text-lg font-semibold shadow-lg shadow-[#FF3C51]/20 transition-all hover:scale-105">
+              <Button className="bg-primary hover:bg-primary/85 text-white rounded-full px-12 h-16 text-lg font-semibold shadow-lg shadow-primary/20 transition-all hover:scale-105">
                 Get Started
               </Button>
             </Link>
@@ -351,7 +351,7 @@ export default function HomePage() {
       <footer className="py-8 bg-black text-gray-400 text-xs">
         <div className="container mx-auto px-4 flex flex-col md:flex-row items-center justify-between gap-4">
           <div className="flex items-center gap-2">
-            <div className="w-6 h-6 bg-[#FF3C51] rounded flex items-center justify-center text-white text-[10px]">
+            <div className="w-6 h-6 bg-primary rounded flex items-center justify-center text-white text-[10px]">
               <span className="font-['Saira_Semi_Condensed',sans-serif] font-bold">A47</span>
             </div>
             <span className="font-bold text-white">Media Workbench</span>

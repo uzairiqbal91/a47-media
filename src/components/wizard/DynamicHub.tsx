@@ -73,8 +73,8 @@ function renderPreview(stepId: string, wizardData: WizardData) {
         const angle = wizardData.angles[wizardData.selectedAngle]
         return (
           <div className="rounded-[40px] bg-white shadow-2xl p-8">
-            <div className="w-12 h-12 rounded-xl bg-[#FF3C51]/10 flex items-center justify-center mb-5">
-              <Target className="w-6 h-6 text-[#FF3C51]" />
+            <div className="w-12 h-12 rounded-xl bg-primary/10 flex items-center justify-center mb-5">
+              <Target className="w-6 h-6 text-primary" />
             </div>
             <h3 className="text-lg font-bold font-['Saira_Semi_Condensed',sans-serif] text-foreground mb-2">
               {angle?.angle_title || angle?.title || 'Selected Angle'}
@@ -127,7 +127,7 @@ function PlaceholderCard({
 }) {
   return (
     <div className="rounded-[40px] bg-white shadow-2xl p-10 text-center">
-      <div className="w-16 h-16 rounded-2xl bg-[#FF3C51]/10 flex items-center justify-center mx-auto mb-6 text-[#FF3C51]">
+      <div className="w-16 h-16 rounded-2xl bg-primary/10 flex items-center justify-center mx-auto mb-6 text-primary">
         {icon}
       </div>
       <h3 className="text-xl font-bold font-['Saira_Semi_Condensed',sans-serif] text-foreground mb-2">
@@ -151,13 +151,12 @@ function ArticlePreview({ article }: { article: any }) {
             fill
             className="object-cover"
             sizes="400px"
-            unoptimized
           />
         </div>
       )}
       <div className="p-8">
         {article.category && (
-          <span className="text-xs font-bold text-[#FF3C51] uppercase tracking-wider font-['Montserrat',sans-serif]">
+          <span className="text-xs font-bold text-primary uppercase tracking-wider font-['Montserrat',sans-serif]">
             {article.category}
           </span>
         )}
@@ -185,7 +184,7 @@ function ArticlePreview({ article }: { article: any }) {
 function FormatPreview({ format }: { format: any }) {
   return (
     <div className="rounded-[40px] bg-white shadow-2xl p-8 text-center">
-      <div className="w-16 h-16 rounded-2xl bg-[#12122E] flex items-center justify-center mx-auto mb-6">
+      <div className="w-16 h-16 rounded-2xl bg-secondary flex items-center justify-center mx-auto mb-6">
         <Layout className="w-7 h-7 text-white" />
       </div>
       <h3 className="text-lg font-bold font-['Saira_Semi_Condensed',sans-serif] text-foreground">
@@ -215,7 +214,7 @@ function LensPreview({ lens }: { lens: any }) {
   const payload = lens.lens_versions?.[0]?.json_payload
   return (
     <div className="rounded-[40px] bg-white shadow-2xl p-8">
-      <div className="w-16 h-16 rounded-2xl bg-[#12122E] flex items-center justify-center mx-auto mb-6">
+      <div className="w-16 h-16 rounded-2xl bg-secondary flex items-center justify-center mx-auto mb-6">
         <Eye className="w-7 h-7 text-white" />
       </div>
       <h3 className="text-lg font-bold font-['Saira_Semi_Condensed',sans-serif] text-foreground text-center">

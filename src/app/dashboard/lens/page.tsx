@@ -67,13 +67,13 @@ export default async function LensPage() {
         </h1>
         <div className="flex gap-3">
           <Link href="/dashboard/lens/create/qa">
-            <Button className="bg-[#FF3C51] hover:bg-[#E7000B] shadow-lg shadow-[#FF3C51]/20 h-11 px-6 font-semibold">
+            <Button className="bg-primary hover:bg-primary/85 shadow-lg shadow-primary/20 h-11 px-6 font-semibold">
               <Plus className="w-5 h-5 mr-2" strokeWidth={3} />
               Create Your Lens
             </Button>
           </Link>
           <Link href="/dashboard/lens/create/samples">
-            <Button variant="outline" className="border-[#12122E]/20 hover:bg-[#12122E] hover:text-white h-11 px-5 font-semibold">
+            <Button variant="outline" className="border-secondary/20 hover:bg-secondary hover:text-white h-11 px-5 font-semibold">
               <FileText className="w-4 h-4 mr-2" />
               Create from Samples
             </Button>
@@ -82,13 +82,13 @@ export default async function LensPage() {
       </div>
 
       {/* Navy Hero Card */}
-      <div className="bg-[#12122E] rounded-xl border border-white/5 shadow-xl p-6 lg:p-10 relative overflow-hidden">
+      <div className="bg-secondary rounded-xl border border-white/5 shadow-xl p-6 lg:p-10 relative overflow-hidden">
         {/* Background decoration */}
         <Dna className="absolute -right-8 -bottom-8 h-48 w-48 text-white opacity-5" />
 
         <div className="flex items-start gap-6 relative z-10">
           <div className="bg-white/10 rounded-2xl backdrop-blur-md border border-white/10 p-5 flex-shrink-0">
-            <Dna className="h-10 w-10 text-[#FF3C51]" />
+            <Dna className="h-10 w-10 text-primary" />
           </div>
           <div className="flex-1 min-w-0">
             <h2 className="text-white font-['Saira_Semi_Condensed',sans-serif] text-2xl font-bold mb-2">
@@ -106,7 +106,7 @@ export default async function LensPage() {
       {/* My Lenses Section */}
       <div className="space-y-6">
         <div className="flex items-center gap-3">
-          <div className="h-1 w-8 bg-[#FF3C51] rounded-full" />
+          <div className="h-1 w-8 bg-primary rounded-full" />
           <h2 className="text-xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground">
             My Lenses
           </h2>
@@ -129,7 +129,7 @@ export default async function LensPage() {
               </p>
               <div className="flex gap-3 justify-center">
                 <Link href="/dashboard/lens/create/qa">
-                  <Button className="bg-[#FF3C51] hover:bg-[#E7000B] font-semibold">
+                  <Button className="bg-primary hover:bg-primary/85 font-semibold">
                     Start Q&A Wizard
                   </Button>
                 </Link>
@@ -153,13 +153,13 @@ export default async function LensPage() {
                   {/* Card Header */}
                   <div className="flex items-start justify-between mb-4">
                     <div
-                      className="p-3 rounded-xl group-hover:bg-[#FF3C51]/10 transition-colors"
+                      className="p-3 rounded-xl group-hover:bg-primary/10 transition-colors"
                       style={{ backgroundColor: `${color}10` }}
                     >
                       <Dna className="w-6 h-6" style={{ color }} />
                     </div>
                     <div className="flex items-center gap-2">
-                      <Badge className="bg-[#12122E]/8 text-[#12122E] text-[9px] font-bold border-0">
+                      <Badge className="bg-secondary/8 text-secondary-foreground text-[9px] font-bold border-0">
                         v{lens.currentVersion?.version_number || 1}
                       </Badge>
                       {lens.currentVersion?.is_definitive && (
@@ -195,7 +195,7 @@ export default async function LensPage() {
                       </Button>
                     </Link>
                     <Link href={`/dashboard/lens/${lens.id}/edit`} className="flex-1">
-                      <Button size="sm" className="w-full text-xs gap-1.5 bg-[#FF3C51] hover:bg-[#E7000B]">
+                      <Button size="sm" className="w-full text-xs gap-1.5 bg-primary hover:bg-primary/85">
                         <Pencil className="w-3.5 h-3.5" />
                         Edit
                       </Button>

@@ -498,7 +498,7 @@ export function LensSamplesWizard() {
         </div>
 
         {/* Right Panel — Navy Preview */}
-        <div className="hidden lg:flex lg:w-[40%] bg-[#12122E] overflow-y-auto">
+        <div className="hidden lg:flex lg:w-[40%] bg-secondary overflow-y-auto">
           <SamplesPreviewHub
             currentStepId={currentStep.id}
             lensName={lensName}
@@ -545,8 +545,8 @@ function SamplesPreviewHub({
         >
           {isGenerating ? (
             <div className="rounded-[32px] bg-white/5 backdrop-blur-sm border border-white/10 p-8 text-center">
-              <div className="w-16 h-16 rounded-2xl bg-[#FF3C51]/20 flex items-center justify-center mx-auto mb-6">
-                <Loader2 className="w-8 h-8 text-[#FF3C51] animate-spin" />
+              <div className="w-16 h-16 rounded-2xl bg-primary/20 flex items-center justify-center mx-auto mb-6">
+                <Loader2 className="w-8 h-8 text-primary animate-spin" />
               </div>
               <h3 className="text-lg font-bold font-['Saira_Semi_Condensed',sans-serif] text-white mb-2">
                 Analyzing Samples
@@ -575,8 +575,8 @@ function SamplesPreviewHub({
             </div>
           ) : (
             <div className="rounded-[32px] bg-white/5 backdrop-blur-sm border border-white/10 p-8">
-              <div className="w-14 h-14 rounded-2xl bg-[#FF3C51]/10 flex items-center justify-center mb-6">
-                <FileText className="w-6 h-6 text-[#FF3C51]" />
+              <div className="w-14 h-14 rounded-2xl bg-primary/10 flex items-center justify-center mb-6">
+                <FileText className="w-6 h-6 text-primary" />
               </div>
 
               <h3 className="text-lg font-bold font-['Saira_Semi_Condensed',sans-serif] text-white mb-1">

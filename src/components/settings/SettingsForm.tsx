@@ -205,7 +205,7 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
           <TabsTrigger
             value="profile"
             onClick={() => setMessage(null)}
-            className="font-['Montserrat',sans-serif] font-semibold px-2 py-2.5 rounded-md data-[state=active]:bg-[#FF3C51] data-[state=active]:text-white data-[state=active]:shadow-sm flex items-center justify-center gap-2 transition-all"
+            className="font-['Montserrat',sans-serif] font-semibold px-2 py-2.5 rounded-md data-[state=active]:bg-primary data-[state=active]:text-white data-[state=active]:shadow-sm flex items-center justify-center gap-2 transition-all"
           >
             <UserIcon className="h-4 w-4" />
             <span className="hidden sm:inline">Profile</span>
@@ -213,7 +213,7 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
           <TabsTrigger
             value="preferences"
             onClick={() => setMessage(null)}
-            className="font-['Montserrat',sans-serif] font-semibold px-2 py-2.5 rounded-md data-[state=active]:bg-[#FF3C51] data-[state=active]:text-white data-[state=active]:shadow-sm flex items-center justify-center gap-2 transition-all"
+            className="font-['Montserrat',sans-serif] font-semibold px-2 py-2.5 rounded-md data-[state=active]:bg-primary data-[state=active]:text-white data-[state=active]:shadow-sm flex items-center justify-center gap-2 transition-all"
           >
             <Bell className="h-4 w-4" />
             <span className="hidden sm:inline">Preferences</span>
@@ -221,7 +221,7 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
           <TabsTrigger
             value="integrations"
             onClick={() => setMessage(null)}
-            className="font-['Montserrat',sans-serif] font-semibold px-2 py-2.5 rounded-md data-[state=active]:bg-[#FF3C51] data-[state=active]:text-white data-[state=active]:shadow-sm flex items-center justify-center gap-2 transition-all"
+            className="font-['Montserrat',sans-serif] font-semibold px-2 py-2.5 rounded-md data-[state=active]:bg-primary data-[state=active]:text-white data-[state=active]:shadow-sm flex items-center justify-center gap-2 transition-all"
           >
             <Share2 className="h-4 w-4" />
             <span className="hidden sm:inline">Integrations</span>
@@ -267,7 +267,7 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
                   </div>
                   <button
                     onClick={randomizeAvatar}
-                    className="absolute bottom-1 right-1 bg-[#FF3C51] text-white p-2 rounded-full hover:bg-[#E7000B] transition-colors shadow-lg"
+                    className="absolute bottom-1 right-1 bg-primary text-white p-2 rounded-full hover:bg-primary/85 transition-colors shadow-lg"
                     title="Randomize color"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
@@ -289,7 +289,7 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
                     variant="ghost"
                     size="sm"
                     onClick={() => setShowInterestsModal(true)}
-                    className="text-[#FF3C51] hover:text-[#FF3C51] hover:bg-[#FF3C51]/10 h-8 px-2"
+                    className="text-primary hover:text-primary hover:bg-primary/10 h-8 px-2"
                   >
                     <Plus className="h-4 w-4 mr-1" /> Manage
                   </Button>
@@ -301,7 +301,7 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
                     interests.map((interest) => (
                       <Badge
                         key={interest}
-                        className="px-3 py-1.5 rounded-full text-xs font-['Montserrat',sans-serif] font-semibold bg-[#FF3C51] text-white shadow-md hover:bg-[#E7000B] cursor-pointer transition-all"
+                        className="px-3 py-1.5 rounded-full text-xs font-['Montserrat',sans-serif] font-semibold bg-primary text-white shadow-md hover:bg-primary/85 cursor-pointer transition-all"
                         onClick={() => setInterests(interests.filter(i => i !== interest))}
                       >
                         {interest}
@@ -364,7 +364,7 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
                     <Button
                       type="submit"
                       disabled={isLoading}
-                      className="bg-[#FF3C51] hover:bg-[#E7000B] text-white font-['Montserrat',sans-serif] font-bold px-8 shadow-lg shadow-red-200"
+                      className="bg-primary hover:bg-primary/85 text-white font-['Montserrat',sans-serif] font-bold px-8 shadow-lg shadow-red-200"
                     >
                       {isLoading ? 'Saving...' : 'Save Profile Changes'}
                     </Button>
@@ -375,7 +375,7 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
               {/* Security Card */}
               <div className="rounded-lg border bg-gray-50/50 p-4 flex items-center justify-between">
                 <div className="flex items-center gap-3">
-                  <div className="bg-[#12122E] p-2 rounded-lg text-white">
+                  <div className="bg-secondary p-2 rounded-lg text-white">
                     <Shield className="h-5 w-5" />
                   </div>
                   <div>
@@ -463,7 +463,7 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
                 <div key={integration.name} className="flex items-center justify-between py-4 border-b border-gray-100 last:border-0">
                   <div className="flex items-center gap-3">
                     <div className={`w-10 h-10 rounded-full flex items-center justify-center ${
-                      integration.connected ? 'bg-[#12122E] text-white' : 'bg-gray-100 text-gray-400'
+                      integration.connected ? 'bg-secondary text-white' : 'bg-gray-100 text-gray-400'
                     }`}>
                       {integration.icon}
                     </div>
@@ -475,7 +475,7 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
                   {integration.connected ? (
                     <Badge variant="outline" className="border-emerald-200 text-emerald-600 font-semibold">Connected</Badge>
                   ) : (
-                    <Button size="sm" className="bg-[#FF3C51] hover:bg-[#E7000B] text-white text-xs">
+                    <Button size="sm" className="bg-primary hover:bg-primary/85 text-white text-xs">
                       Connect
                     </Button>
                   )}
@@ -484,12 +484,12 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
             </div>
 
             {/* Navy promo card */}
-            <div className="bg-[#12122E] rounded-2xl p-8 text-white relative overflow-hidden group mt-8">
+            <div className="bg-secondary rounded-2xl p-8 text-white relative overflow-hidden group mt-8">
               <div className="absolute top-0 right-0 p-8 opacity-10 group-hover:scale-110 transition-transform duration-500">
                 <Zap className="h-24 w-24" />
               </div>
               <div className="relative z-10 space-y-4 max-w-xl">
-                <div className="inline-flex items-center gap-2 px-3 py-1 bg-[#FF3C51] rounded-full text-[10px] font-bold uppercase tracking-wider">
+                <div className="inline-flex items-center gap-2 px-3 py-1 bg-primary rounded-full text-[10px] font-bold uppercase tracking-wider">
                   New Feature
                 </div>
                 <h4 className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-3xl leading-tight">
@@ -499,7 +499,7 @@ export function SettingsForm({ user, publisher }: SettingsFormProps) {
                   Take full control of your news distribution. Automatically create, refine, and schedule content.
                 </p>
                 <div className="pt-4">
-                  <Button className="bg-[#FF3C51] hover:bg-[#E7000B] text-white font-['Montserrat',sans-serif] font-bold h-12 px-8 text-lg shadow-xl shadow-red-900/20 group/btn transition-all">
+                  <Button className="bg-primary hover:bg-primary/85 text-white font-['Montserrat',sans-serif] font-bold h-12 px-8 text-lg shadow-xl shadow-red-900/20 group/btn transition-all">
                     Configure Automation Rules
                     <ArrowRight className="ml-2 h-5 w-5 group-hover/btn:translate-x-1 transition-transform" />
                   </Button>

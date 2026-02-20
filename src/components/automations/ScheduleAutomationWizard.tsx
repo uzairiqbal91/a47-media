@@ -346,7 +346,7 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
         {/* Connector line */}
         <div className="absolute top-5 left-0 right-0 h-0.5 bg-border" />
         <div
-          className="absolute top-5 left-0 h-0.5 bg-[#FF3C51] transition-all duration-500"
+          className="absolute top-5 left-0 h-0.5 bg-primary transition-all duration-500"
           style={{
             width: `${(currentStep / (STEPS.length - 1)) * 100}%`,
           }}
@@ -374,7 +374,7 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
                   isCompleted &&
                     'bg-secondary border-secondary text-white',
                   isCurrent &&
-                    'bg-[#FF3C51] border-[#FF3C51] text-white scale-110 shadow-lg',
+                    'bg-primary border-primary text-white scale-110 shadow-lg',
                   !isCompleted &&
                     !isCurrent &&
                     'bg-muted border-border text-muted-foreground'
@@ -426,7 +426,7 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
               className={cn(
                 'rounded-lg border p-3 text-left transition-all duration-300',
                 wizardData.schedule.recurrence === opt.value
-                  ? 'border-[#FF3C51] bg-[#FF3C51]/5 ring-1 ring-[#FF3C51]'
+                  ? 'border-primary bg-primary/5 ring-1 ring-primary'
                   : 'border-border bg-card hover:border-foreground/20'
               )}
             >
@@ -453,7 +453,7 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
                   className={cn(
                     'w-12 h-10 rounded-lg text-sm font-medium transition-all duration-300',
                     active
-                      ? 'bg-[#FF3C51] text-white shadow-md'
+                      ? 'bg-primary text-white shadow-md'
                       : 'bg-muted text-muted-foreground hover:bg-muted/80'
                   )}
                 >
@@ -561,19 +561,19 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
               className={cn(
                 'relative rounded-xl border p-5 text-left transition-all duration-300',
                 selected
-                  ? 'border-[#FF3C51] bg-[#FF3C51]/5 ring-1 ring-[#FF3C51] shadow-md'
+                  ? 'border-primary bg-primary/5 ring-1 ring-primary shadow-md'
                   : 'border-border bg-card hover:border-foreground/20 hover:shadow-sm'
               )}
             >
               {selected && (
-                <div className="absolute top-3 right-3 w-5 h-5 rounded-full bg-[#FF3C51] flex items-center justify-center">
+                <div className="absolute top-3 right-3 w-5 h-5 rounded-full bg-primary flex items-center justify-center">
                   <Check className="w-3 h-3 text-white" />
                 </div>
               )}
               <div
                 className={cn(
                   'w-10 h-10 rounded-lg flex items-center justify-center mb-3',
-                  selected ? 'bg-[#FF3C51]/10 text-[#FF3C51]' : 'bg-muted text-muted-foreground'
+                  selected ? 'bg-primary/10 text-primary' : 'bg-muted text-muted-foreground'
                 )}
               >
                 <IconComp className="w-5 h-5" />
@@ -624,7 +624,7 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
                 className={cn(
                   'px-4 py-2 rounded-full text-sm font-medium transition-all duration-300',
                   active
-                    ? 'bg-[#FF3C51] text-white shadow-md'
+                    ? 'bg-primary text-white shadow-md'
                     : 'bg-muted text-muted-foreground hover:bg-muted/80'
                 )}
               >
@@ -666,13 +666,13 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
             {wizardData.customTopics.map((topic) => (
               <span
                 key={topic}
-                className="inline-flex items-center gap-1.5 pl-3 pr-2 py-1.5 bg-[#FF3C51]/10 text-[#FF3C51] rounded-full text-sm font-medium"
+                className="inline-flex items-center gap-1.5 pl-3 pr-2 py-1.5 bg-primary/10 text-primary rounded-full text-sm font-medium"
               >
                 {topic}
                 <button
                   type="button"
                   onClick={() => removeCustomTopic(topic)}
-                  className="hover:bg-[#FF3C51]/20 rounded-full p-0.5 transition-colors"
+                  className="hover:bg-primary/20 rounded-full p-0.5 transition-colors"
                 >
                   <X className="w-3 h-3" />
                 </button>
@@ -718,7 +718,7 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
               className={cn(
                 'w-full rounded-lg border p-4 text-left transition-all duration-300',
                 selected
-                  ? 'border-[#FF3C51] bg-[#FF3C51]/5 ring-1 ring-[#FF3C51]'
+                  ? 'border-primary bg-primary/5 ring-1 ring-primary'
                   : 'border-border bg-card hover:border-foreground/20'
               )}
             >
@@ -726,7 +726,7 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
                 <div
                   className={cn(
                     'w-5 h-5 rounded-full border-2 flex items-center justify-center transition-all duration-300',
-                    selected ? 'border-[#FF3C51] bg-[#FF3C51]' : 'border-border'
+                    selected ? 'border-primary bg-primary' : 'border-border'
                   )}
                 >
                   {selected && <div className="w-2 h-2 rounded-full bg-white" />}
@@ -768,7 +768,7 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
           {/* Schedule */}
           <div className="p-4">
             <div className="flex items-center gap-2 mb-2">
-              <Calendar className="w-4 h-4 text-[#FF3C51]" />
+              <Calendar className="w-4 h-4 text-primary" />
               <span className="text-sm font-semibold text-foreground">Schedule</span>
             </div>
             <div className="text-sm text-muted-foreground space-y-1 pl-6">
@@ -791,7 +791,7 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
           {/* Output Formats */}
           <div className="p-4">
             <div className="flex items-center gap-2 mb-2">
-              <FileText className="w-4 h-4 text-[#FF3C51]" />
+              <FileText className="w-4 h-4 text-primary" />
               <span className="text-sm font-semibold text-foreground">Output Formats</span>
             </div>
             <div className="flex flex-wrap gap-2 pl-6">
@@ -806,7 +806,7 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
           {/* Topics */}
           <div className="p-4">
             <div className="flex items-center gap-2 mb-2">
-              <Hash className="w-4 h-4 text-[#FF3C51]" />
+              <Hash className="w-4 h-4 text-primary" />
               <span className="text-sm font-semibold text-foreground">Topics</span>
             </div>
             <div className="flex flex-wrap gap-2 pl-6">
@@ -821,7 +821,7 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
           {/* Notifications */}
           <div className="p-4">
             <div className="flex items-center gap-2 mb-2">
-              <Bell className="w-4 h-4 text-[#FF3C51]" />
+              <Bell className="w-4 h-4 text-primary" />
               <span className="text-sm font-semibold text-foreground">Notification Mode</span>
             </div>
             <p className="text-sm text-muted-foreground pl-6">
@@ -859,7 +859,7 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
               className={cn(
                 'relative rounded-xl border overflow-hidden transition-all duration-300',
                 selected
-                  ? 'ring-2 ring-[#FF3C51] shadow-lg'
+                  ? 'ring-2 ring-primary shadow-lg'
                   : 'hover:shadow-md'
               )}
             >
@@ -1076,7 +1076,7 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
         <Button
           type="button"
           onClick={onCancel}
-          className="gap-2 bg-[#FF3C51] hover:bg-[#FF3C51]/90 text-white"
+          className="gap-2 bg-primary hover:bg-primary/90 text-white"
         >
           View Automations
           <ArrowRight className="w-4 h-4" />
@@ -1145,8 +1145,8 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
           className={cn(
             'gap-2',
             isConfirmStep
-              ? 'bg-[#FF3C51] hover:bg-[#FF3C51]/90 text-white px-6'
-              : 'bg-[#FF3C51] hover:bg-[#FF3C51]/90 text-white'
+              ? 'bg-primary hover:bg-primary/90 text-white px-6'
+              : 'bg-primary hover:bg-primary/90 text-white'
           )}
         >
           {isConfirmStep ? (

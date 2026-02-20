@@ -22,8 +22,8 @@ import {
 } from 'lucide-react'
 
 interface ArticlePageProps {
-  params: { id: string }
-  searchParams: { from?: string }
+  params: Promise<{ id: string }>
+  searchParams: Promise<{ from?: string }>
 }
 
 function getRelativeTime(dateStr: string): string {
@@ -56,6 +56,8 @@ function getReadingTime(text: string | null): number {
 }
 
 export default async function ArticlePage({ params, searchParams }: ArticlePageProps) {
+  const { id } = await params
+  const resolvedSearchParams = await searchParams
   const supabase = await createClient()
 
   // Auth check for privacy filter
@@ -64,7 +66,7 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
   let query = supabase
     .from('news')
     .select('news_id, title, summary, category, date, created_at, trending_velocity, image_scrape_url, "Geo region", news_origin, original_url, deep_research_article, article_detail_json, source_type, publisher_id')
-    .eq('news_id', params.id)
+    .eq('news_id', id)
 
   // Privacy filter: only show editorial articles or user's own articles
   if (user) {
@@ -79,12 +81,12 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
     notFound()
   }
 
-  const backHref = searchParams?.from === 'video'
+  const backHref = resolvedSearchParams?.from === 'video'
     ? '/dashboard/video'
-    : searchParams?.from === 'dashboard'
+    : resolvedSearchParams?.from === 'dashboard'
     ? '/dashboard'
     : '/dashboard'
-  const backLabel = searchParams?.from === 'video'
+  const backLabel = resolvedSearchParams?.from === 'video'
     ? 'Back to Video'
     : 'Back to Dashboard'
 
@@ -105,7 +107,7 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
         <Link href={backHref}>
           <Button
             variant="ghost"
-            className="pl-0 hover:bg-transparent hover:text-[#FF3C51] text-muted-foreground group"
+            className="pl-0 hover:bg-transparent hover:text-primary text-muted-foreground group"
           >
             <ArrowLeft className="h-5 w-5 mr-2 group-hover:-translate-x-1 transition-transform" />
             {backLabel}
@@ -125,7 +127,7 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
                 className="aspect-video w-full relative"
               >
                 <div className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/90 via-black/50 to-transparent p-6 md:p-8 pt-24">
-                  <Badge className="bg-[#FF3C51] text-white hover:bg-[#FF3C51] mb-3 border-none shadow-sm">
+                  <Badge className="bg-primary text-white hover:bg-primary mb-3 border-none shadow-sm">
                     {article.category || 'Uncategorized'}
                   </Badge>
                   <h1 className="text-2xl md:text-3xl lg:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-white leading-tight mb-3">
@@ -148,7 +150,7 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
             ) : (
               <div className="p-6 md:p-8">
                 <div className="flex items-center gap-2 mb-4 flex-wrap">
-                  <Badge className="bg-[#FF3C51] text-white hover:bg-[#FF3C51] border-none">
+                  <Badge className="bg-primary text-white hover:bg-primary border-none">
                     {article.category || 'Uncategorized'}
                   </Badge>
                   {region && (
@@ -181,7 +183,7 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
               <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm font-['Montserrat',sans-serif] text-muted-foreground mb-6">
                 {article.news_origin && (
                   <span className="flex items-center gap-1.5">
-                    <Building2 className="h-3.5 w-3.5 text-[#FF3C51]" />
+                    <Building2 className="h-3.5 w-3.5 text-primary" />
                     <span className="font-semibold text-foreground">
                       {article.news_origin.replace(/\s+on\s+\d{4}-\d{2}-\d{2}.*$/i, '').trim() || 'A47 News Wire'}
                     </span>
@@ -216,7 +218,7 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
             {/* Create Content CTA */}
             <Card className="p-6 border-border shadow-md bg-card relative overflow-hidden">
               <div className="absolute top-0 right-0 p-2 opacity-10">
-                <Zap className="w-24 h-24 text-[#FF3C51]" />
+                <Zap className="w-24 h-24 text-primary" />
               </div>
               <h3 className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-xl mb-2 relative z-10">
                 Ready to Create?
@@ -225,7 +227,7 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
                 Transform this article into engaging content for your audience.
               </p>
               <Link href={`/dashboard/create?article=${article.news_id}`}>
-                <Button className="w-full bg-[#FF3C51] hover:bg-[#d92b3e] text-white h-14 text-lg font-bold shadow-lg shadow-[#FF3C51]/20 group relative z-10 transition-all hover:scale-[1.02]">
+                <Button className="w-full bg-primary hover:bg-primary/85 text-white h-14 text-lg font-bold shadow-lg shadow-primary/20 group relative z-10 transition-all hover:scale-[1.02]">
                   <Zap className="mr-2 h-5 w-5 fill-current" />
                   Create Content
                 </Button>
@@ -235,10 +237,10 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
             {/* Metadata Card */}
             <Card className="p-4 border-border bg-card">
               <div className="grid grid-cols-2 gap-3 mb-6">
-                <Button variant="outline" className="w-full shadow-none border-border hover:bg-[#FF3C51] hover:text-white hover:border-[#FF3C51] text-muted-foreground transition-all duration-300">
+                <Button variant="outline" className="w-full shadow-none border-border hover:bg-primary hover:text-white hover:border-primary text-muted-foreground transition-all duration-300">
                   <Share2 className="mr-2 h-4 w-4" /> Share
                 </Button>
-                <Button variant="outline" className="w-full shadow-none border-border hover:bg-[#FF3C51] hover:text-white hover:border-[#FF3C51] text-muted-foreground transition-all duration-300">
+                <Button variant="outline" className="w-full shadow-none border-border hover:bg-primary hover:text-white hover:border-primary text-muted-foreground transition-all duration-300">
                   <Star className="mr-2 h-4 w-4" /> Save
                 </Button>
               </div>
@@ -255,7 +257,7 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
                       variant="outline"
                       className={
                         trendingLabel === 'High'
-                          ? 'border-[#FF3C51] text-[#FF3C51] bg-[#FF3C51]/5'
+                          ? 'border-primary text-primary bg-primary/5'
                           : trendingLabel === 'Medium'
                           ? 'border-amber-500 text-amber-600 bg-amber-50'
                           : 'border-border text-muted-foreground'
@@ -328,7 +330,7 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
                   href={article.original_url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-xs text-[#FF3C51] hover:underline font-['Montserrat',sans-serif] flex items-center gap-1.5 break-all"
+                  className="text-xs text-primary hover:underline font-['Montserrat',sans-serif] flex items-center gap-1.5 break-all"
                 >
                   <ExternalLink className="h-3 w-3 flex-shrink-0" />
                   {article.original_url.substring(0, 60)}

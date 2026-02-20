@@ -81,7 +81,7 @@ export function SaveArticleButton({ articleId, variant = 'default', className = 
         onClick={toggleSave}
         className={`p-2 rounded-lg transition-colors ${
           saved
-            ? 'text-[#FF3C51] hover:text-[#E7000B]'
+            ? 'text-primary hover:text-primary/85'
             : 'text-muted-foreground hover:text-foreground'
         } ${className}`}
         title={saved ? 'Remove from saved' : 'Save article'}
@@ -100,7 +100,7 @@ export function SaveArticleButton({ articleId, variant = 'default', className = 
       variant={saved ? 'default' : 'outline'}
       size="sm"
       onClick={toggleSave}
-      className={`gap-1.5 ${saved ? 'bg-[#FF3C51] hover:bg-[#E7000B] text-white' : ''} ${className}`}
+      className={`gap-1.5 ${saved ? 'bg-primary hover:bg-primary/85 text-white' : ''} ${className}`}
     >
       {saved ? (
         <BookmarkCheck className="w-4 h-4" />
