@@ -21,7 +21,7 @@ npx supabase start         # Local Supabase (optional)
 **Key URLs**:
 - Dashboard: `/dashboard`
 - Create content: `/dashboard/create`
-- Templates: `/dashboard/templates`
+- Templates & Brand Kit: `/dashboard/templates` (use `?tab=brand-kit` for brand assets)
 - Library (Articles + History): `/dashboard/library`
 
 **Key Commands**:
