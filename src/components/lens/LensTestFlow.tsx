@@ -9,6 +9,7 @@ interface LensTestFlowProps {
   lensData: LensData
   onApprove?: () => void
   onReject?: () => void
+  onTransformComplete?: (snippet: string) => void
   showActions?: boolean
 }
 
@@ -16,6 +17,7 @@ export function LensTestFlow({
   lensData,
   onApprove,
   onReject,
+  onTransformComplete,
   showActions = true,
 }: LensTestFlowProps) {
   const [selectedArticle, setSelectedArticle] = useState<TestArticle | null>(null)
@@ -48,8 +50,18 @@ export function LensTestFlow({
       }
 
       const data = await response.json()
-      setTransformedContent(data.transformed.content)
+      const fullContent = data.transformed.content
+      setTransformedContent(fullContent)
       setShowComparison(true)
+
+      // Send a 60-word snippet to parent for card flip preview
+      if (onTransformComplete && fullContent) {
+        const words = fullContent.split(/\s+/)
+        const snippet = words.length > 60
+          ? words.slice(0, 60).join(' ') + '...'
+          : fullContent
+        onTransformComplete(snippet)
+      }
     } catch (err: any) {
       console.error('Test transformation error:', err)
       setError(err.message || 'Failed to transform article. Please try again.')

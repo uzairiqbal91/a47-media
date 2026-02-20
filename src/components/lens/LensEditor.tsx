@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button'
 import { StructuredLensEditor, type LensData } from './StructuredLensEditor'
 import { LensTestFlow } from './LensTestFlow'
 import { validateLensData } from '@/lib/lens/lens-validation'
-import type { SectionTags } from '@/lib/lens/extract-tags'
+import type { CardSummary } from '@/lib/lens/types'
 
 interface LensEditorProps {
   lensId: string
@@ -107,10 +107,10 @@ export function LensEditor({
         .update({ is_definitive: false, is_current: false })
         .eq('lens_id', lensId)
 
-      // Generate AI-polished tags (synchronous — 1-2s overhead)
-      let aiTags: SectionTags | null = null
+      // Generate card summary for listing display
+      let summaryData: CardSummary | null = null
       try {
-        const tagResponse = await fetch('/api/lens/generate-tags', {
+        const summaryResponse = await fetch('/api/lens/generate-card-summary', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -122,12 +122,12 @@ export function LensEditor({
             content_goals: lensData.content_goals,
           }),
         })
-        if (tagResponse.ok) {
-          const { section_tags } = await tagResponse.json()
-          aiTags = section_tags
+        if (summaryResponse.ok) {
+          const { card_summary } = await summaryResponse.json()
+          summaryData = card_summary
         }
       } catch {
-        // Tag generation failed — save proceeds without tags
+        // Card summary generation failed — save proceeds without it
       }
 
       const metadata = {
@@ -135,7 +135,7 @@ export function LensEditor({
         ...initialData,
         extracted_at: new Date().toISOString(),
         is_definitive: true,
-        ...(aiTags ? { section_tags: aiTags } : {}),
+        ...(summaryData ? { card_summary: summaryData } : {}),
       }
 
       // Create final version

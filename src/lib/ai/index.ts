@@ -8,7 +8,7 @@ export { GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY } from './c
 export { GENERATE_INFOGRAPHIC_PROMPT } from './infographic-prompts'
 
 // Lens prompts
-export { SAMPLE_EXTRACTION_PROMPT, QA_GENERATION_PROMPT, TEST_TRANSFORM_PROMPT, TAG_EXTRACTION_PROMPT } from './lens-prompts'
+export { SAMPLE_EXTRACTION_PROMPT, QA_GENERATION_PROMPT, TEST_TRANSFORM_PROMPT, CARD_SUMMARY_PROMPT } from './lens-prompts'
 
 // Search prompts (keyword search + deep research + summary)
 export { SEARCH_SYSTEM_PROMPT, DEEP_RESEARCH_SYSTEM, buildDeepResearchUser, SUMMARY_AGENT_SYSTEM } from './search-prompts'
