@@ -73,7 +73,7 @@ export async function POST(
       isAudioFormat,
     })
 
-    // Fetch storyboard artifact (optional for text formats which skip storyboard)
+    // Fetch storyboard artifact (optional for text/audio formats which skip storyboard)
     const { data: storyboardArtifact, error: storyboardError } = await supabase
       .from('artifacts')
       .select('id, content')
@@ -81,9 +81,9 @@ export async function POST(
       .eq('artifact_type', 'storyboard')
       .order('created_at', { ascending: false })
       .limit(1)
-      .single()
+      .maybeSingle()
 
-    if (storyboardError || !storyboardArtifact) {
+    if (!isTextFormat && (storyboardError || !storyboardArtifact)) {
       return NextResponse.json(
         { error: 'Storyboard not found. Please generate storyboard first.' },
         { status: 404 }
@@ -99,7 +99,7 @@ export async function POST(
 
     const isRegeneration = (existingContentCount || 0) > 0
 
-    if (!isRegeneration && run.status !== 'complete') {
+    if (!isTextFormat && !isRegeneration && run.status !== 'complete') {
       return NextResponse.json(
         { error: 'Storyboard must be approved before generating content.' },
         { status: 400 }
@@ -107,10 +107,7 @@ export async function POST(
     }
 
     // Build user prompt
-    const storyboard = storyboardArtifact.content
-    const lensVersion = run.lens_versions
-    const format = run.format_specs
-    const news = run.news
+    const storyboard = storyboardArtifact?.content || null
 
     // Convert JSON payload to markdown for AI consumption
     const lensMarkdown = lensVersion.json_payload
@@ -196,7 +193,7 @@ export async function POST(
         mime_type: mimeType,
         generated_at: new Date().toISOString(),
         news_id: news?.id || '',
-        artifact_id: storyboardArtifact.id,
+        artifact_id: storyboardArtifact?.id || null,
         text_response: textResponse || null,
       }
 
@@ -305,7 +302,7 @@ Generate the carousel content now.
       const carouselStructure = parseAIResponse(structureResponse)
       // Inject source IDs for traceability
       carouselStructure.news_id = news.id
-      carouselStructure.artifact_id = storyboardArtifact.id
+      carouselStructure.artifact_id = storyboardArtifact?.id
 
       // Step 2: Generate carousel copy (actual text content)
       const copyPrompt = `
@@ -358,7 +355,7 @@ Generate the copy now.
       const carouselCopy = parseAIResponse(copyResponse)
       // Inject source IDs for traceability
       carouselCopy.news_id = news.id
-      carouselCopy.artifact_id = storyboardArtifact.id
+      carouselCopy.artifact_id = storyboardArtifact?.id
 
       // Determine next version number
       const { data: existingCarouselOutputs } = await supabase

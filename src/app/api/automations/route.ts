@@ -120,7 +120,7 @@ export async function POST(request: NextRequest) {
       .insert({
         publisher_id: user.id,
         name: body.name.trim(),
-        status: 'paused', // Always start paused
+        status: 'active',
         schedule_type: body.schedule_type,
         schedule_time: body.schedule_time || null,
         timezone: body.timezone || 'UTC',

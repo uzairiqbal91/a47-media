@@ -15,6 +15,10 @@ import {
   GENERATE_CAROUSEL_STRUCTURE_DYNAMIC,
   GENERATE_CAROUSEL_COPY,
   GENERATE_INFOGRAPHIC_PROMPT,
+  getTextFormatPrompt,
+  getTextFormatMaxTokens,
+  getAudioFormatPrompt,
+  getAudioFormatMaxTokens,
 } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { getTemplatesForCarousel, formatTemplatesForPrompt } from '@/lib/templates'
@@ -536,8 +540,122 @@ Generate the copy now.
       status: 'final',
     }
   } else {
-    // TEXT / AUDIO / VIDEO: Standard generation
-    const userPrompt = `
+    // TEXT / AUDIO / VIDEO: Format-specific branching (mirrors wizard route)
+    const formatCategory = (format.format || '').toLowerCase()
+    const isTextFormat = formatCategory === 'text'
+    const audioPrompt = isAudioFormat ? getAudioFormatPrompt(format.spec_name) : null
+    const textPrompt = isTextFormat ? getTextFormatPrompt(format.spec_name) : null
+
+    let userPrompt: string
+    let systemPrompt: string
+    let maxTokens: number
+
+    if (audioPrompt && isAudioFormat) {
+      // AUDIO FORMAT: Use format-specific audio prompt
+      systemPrompt = audioPrompt
+      maxTokens = getAudioFormatMaxTokens(format.spec_name)
+
+      const articleContent = news?.deep_research_article || news?.summary || '(No article content available)'
+
+      userPrompt = `
+## SOURCE ARTICLE
+**Title:** ${news?.title || 'Untitled Article'}
+
+${articleContent}
+
+---
+
+## APPROVED STORYBOARD
+${JSON.stringify(storyboard, null, 2)}
+
+---
+
+## CREATOR LENS
+${lensMarkdown}
+
+---
+
+## FORMAT SPECIFICATION
+Format: ${format.spec_name}
+${JSON.stringify(format.spec_details, null, 2)}
+
+---
+
+Using the storyboard as your narrative outline, produce a word-for-word broadcast script following the segment count and duration targets specified in your system prompt. Return structured JSON matching the schema defined in your system prompt.
+`.trim()
+
+    } else if (textPrompt && isTextFormat) {
+      // TEXT FORMAT: Use format-specific text prompt with angle context
+      systemPrompt = textPrompt
+      maxTokens = getTextFormatMaxTokens(format.spec_name)
+
+      const articleContent = news?.deep_research_article || news?.summary || '(No article content available)'
+
+      // Fetch selected angle for context
+      let angleContext = ''
+      if (run.selected_angle_index !== null && run.selected_angle_index !== undefined) {
+        const { data: anglesArtifact } = await client
+          .from('artifacts')
+          .select('content')
+          .eq('run_id', runId)
+          .eq('artifact_type', 'angles')
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .single()
+
+        if (anglesArtifact) {
+          const angles = anglesArtifact.content as any
+          const angleData = angles.angle_menu?.[run.selected_angle_index] || angles[run.selected_angle_index]
+          if (angleData) {
+            angleContext = `
+## SELECTED ANGLE
+- **Angle Type**: ${angleData.angle_type || 'N/A'}
+- **Title**: ${angleData.angle_title || 'N/A'}
+- **Thesis**: ${angleData.one_sentence_thesis || 'N/A'}
+- **Key Focus**: ${(angleData.key_focus || []).join(', ')}
+- **Suggested Hook**: ${angleData.suggested_hook || 'N/A'}
+- **Key Quote**: ${angleData.key_quote || 'N/A'}
+- **Emotional Arc**: ${angleData.emotional_arc || 'N/A'}
+- **Supporting Evidence**: ${(angleData.explicit_support || []).join('; ')}
+`
+          }
+        }
+      }
+
+      const storyboardContext = storyboard ? `
+## STORYBOARD (approved outline)
+${JSON.stringify(storyboard, null, 2)}
+` : ''
+
+      userPrompt = `
+## SOURCE ARTICLE
+**Title:** ${news?.title || 'Untitled Article'}
+
+${articleContent}
+
+---
+${angleContext}
+${storyboardContext}
+## CREATOR LENS
+${lensMarkdown}
+
+---
+
+## FORMAT SPECIFICATION
+Format: ${format.spec_name}
+${JSON.stringify(format.spec_details, null, 2)}
+
+---
+
+Generate publish-ready content following the format structure defined in your system prompt. Use the selected angle as your creative brief. Match the creator's lens voice exactly.
+`.trim()
+
+    } else {
+      // VIDEO / OTHER: Generic content generation
+      systemPrompt = GENERATE_CONTENT
+      maxTokens = 8192
+
+      userPrompt = `
 Approved Storyboard:
 ${JSON.stringify(storyboard, null, 2)}
 
@@ -557,10 +675,11 @@ Spec Details: ${JSON.stringify(format.spec_details, null, 2)}
 
 Transform this storyboard into publish-ready content that matches the creator's voice and the specified format.
 `.trim()
+    }
 
-    const aiResponse = await callOpenRouter(GENERATE_CONTENT, userPrompt, {
+    const aiResponse = await callOpenRouter(systemPrompt, userPrompt, {
       temperature: 0.7,
-      maxTokens: 8192,
+      maxTokens,
     })
 
     const parsed = parseAIResponse(aiResponse)

@@ -129,11 +129,17 @@ export function AutomationForm({
       if (!name.trim()) {
         throw new Error('Name is required')
       }
-      if (!formatSpecId) {
-        throw new Error('Please select an output format')
+      if (selectedCategories.length === 0) {
+        throw new Error('Please select at least one category')
+      }
+      if (keywords.length === 0) {
+        throw new Error('Please add at least one keyword')
       }
       if (!lensId) {
         throw new Error('Please select a House Lens')
+      }
+      if (!formatSpecId) {
+        throw new Error('Please select an output format')
       }
 
       const data = {
@@ -188,6 +194,7 @@ export function AutomationForm({
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="e.g., Daily Tech Digest"
+            required
             className="w-full px-4 py-3 border border-neutral-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
           />
         </div>
@@ -377,6 +384,7 @@ export function AutomationForm({
           <select
             value={lensId}
             onChange={(e) => setLensId(e.target.value)}
+            required
             className="w-full px-4 py-3 border border-neutral-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
           >
             <option value="">Select a lens...</option>
@@ -405,6 +413,7 @@ export function AutomationForm({
           <select
             value={formatSpecId}
             onChange={(e) => setFormatSpecId(e.target.value)}
+            required
             className="w-full px-4 py-3 border border-neutral-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
           >
             <option value="">Select a format...</option>

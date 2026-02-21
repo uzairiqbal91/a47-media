@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import { v4 as uuidv4 } from 'uuid';
 
 export async function POST(request: Request) {
   try {
@@ -53,7 +52,7 @@ export async function POST(request: Request) {
     const { data, error } = await supabase
       .from('videos')
       .insert([{
-        id: uuidv4(),
+        id: crypto.randomUUID(),
         video_url: videoUrl,
         avatar,
         platform,
