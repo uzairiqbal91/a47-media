@@ -40,7 +40,7 @@ export async function GET(
     const { data: runs, error: runsError, count: totalRuns } = await supabase
       .from('runs')
       .select(`
-        id, status, created_at, completed_at, selected_angle_index,
+        id, status, skip_reason, created_at, completed_at, selected_angle_index,
         news!runs_news_id_fkey ( news_id, title, category ),
         format_specs!runs_format_spec_id_fkey ( id, spec_name, format ),
         content_outputs!content_outputs_run_id_fkey ( id, status )
@@ -61,7 +61,7 @@ export async function GET(
       .select('id, type, title, message, created_at, related_run_id')
       .eq('publisher_id', user.id)
       .eq('related_automation_id', automationId)
-      .in('type', ['system', 'automation_failed'])
+      .eq('type', 'automation_failed')
       .order('created_at', { ascending: false })
       .range(0, ACTIVITY_LOG_LIMIT - 1)
 

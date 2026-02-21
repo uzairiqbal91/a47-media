@@ -3,9 +3,17 @@
 import { useState, useEffect } from 'react'
 import Link from 'next/link'
 import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from '@/components/ui/dialog'
 import type { AutomationWithRelations } from '@/types/database'
 import { AutomationCard } from '@/components/automations/AutomationCard'
-import { Loader2, AlertCircle, X, RefreshCw, Info, Plus } from 'lucide-react'
+import { Loader2, AlertCircle, X, RefreshCw, Info, Plus, Trash2 } from 'lucide-react'
 
 const MAX_AUTOMATIONS = 4
 
@@ -13,6 +21,8 @@ export default function AutomationsPage() {
   const [automations, setAutomations] = useState<AutomationWithRelations[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null)
+  const [isDeleting, setIsDeleting] = useState(false)
 
   const fetchAutomations = async () => {
     try {
@@ -54,11 +64,15 @@ export default function AutomationsPage() {
     }
   }
 
-  const handleDelete = async (id: string) => {
-    if (!confirm('Are you sure you want to delete this automation?')) return
+  const handleDeleteClick = (id: string) => {
+    setDeleteTargetId(id)
+  }
 
+  const handleDeleteConfirm = async () => {
+    if (!deleteTargetId) return
+    setIsDeleting(true)
     try {
-      const response = await fetch(`/api/automations/${id}`, {
+      const response = await fetch(`/api/automations/${deleteTargetId}`, {
         method: 'DELETE',
       })
 
@@ -67,9 +81,12 @@ export default function AutomationsPage() {
         throw new Error(data.error || 'Failed to delete automation')
       }
 
-      setAutomations(prev => prev.filter(a => a.id !== id))
+      setAutomations(prev => prev.filter(a => a.id !== deleteTargetId))
+      setDeleteTargetId(null)
     } catch (err: any) {
       setError(err.message)
+    } finally {
+      setIsDeleting(false)
     }
   }
 
@@ -165,7 +182,7 @@ export default function AutomationsPage() {
               key={automation.id}
               automation={automation}
               onToggle={handleToggle}
-              onDelete={handleDelete}
+              onDelete={handleDeleteClick}
             />
           ))}
         </div>
@@ -185,6 +202,48 @@ export default function AutomationsPage() {
           </div>
         </div>
       )}
+
+      {/* Delete confirmation dialog */}
+      <Dialog open={!!deleteTargetId} onOpenChange={(open) => !open && !isDeleting && setDeleteTargetId(null)}>
+        <DialogContent className="sm:max-w-md bg-card border-border">
+          <DialogHeader>
+            <div className="flex justify-center mb-2">
+              <div className="w-12 h-12 rounded-full bg-destructive/10 flex items-center justify-center">
+                <Trash2 className="w-6 h-6 text-destructive" />
+              </div>
+            </div>
+            <DialogTitle className="text-center font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold text-foreground">
+              Delete this automation?
+            </DialogTitle>
+            <DialogDescription className="text-center font-['Montserrat',sans-serif] text-muted-foreground">
+              Are you sure you want to delete this automation? This action cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="flex gap-3 sm:justify-center">
+            <Button
+              variant="outline"
+              onClick={() => setDeleteTargetId(null)}
+              disabled={isDeleting}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={handleDeleteConfirm}
+              disabled={isDeleting}
+            >
+              {isDeleting ? (
+                <>
+                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                  Deleting...
+                </>
+              ) : (
+                'Delete'
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

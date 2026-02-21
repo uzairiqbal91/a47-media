@@ -1,0 +1,282 @@
+# Automation Scheduler
+
+**Last Updated: February 21, 2026**
+
+Technical documentation for the background automation system that generates content on a schedule without human intervention.
+
+---
+
+## Overview
+
+The automation scheduler runs the same content generation pipeline as the manual wizard (article → lens → angles → storyboard → content), but fully automated. Users configure automations with selection criteria, a House Lens, an output format, and a schedule. The system finds matching articles, uses AI to select the best angle, and generates publish-ready content — notifying the user when done.
+
+---
+
+## Architecture
+
+```
+Vercel Cron (every 5 min)
+    │
+    ▼
+GET /api/automation/execute
+    │
+    ├─ getDueAutomations()          ← scheduler.ts
+    │
+    └─ for each due automation:
+         │
+         ├─ Resolve House Lens      ← automation.lens_id → lenses + lens_versions
+         ├─ selectArticle()         ← article-selector.ts
+         ├─ Create run record       ← runs table (status: 'generating')
+         ├─ generateAnglesForRun()  ← pipeline.ts → Claude Sonnet 4.5
+         ├─ selectBestAngle()       ← angle-selector.ts → Claude Sonnet 4.5
+         ├─ generateStoryboardForRun()
+         ├─ generateContentForRun() ← handles text/audio/video/carousel/infographic
+         ├─ triggerN8nImageGeneration() (carousel only, fire-and-forget)
+         ├─ synthesizeAudioForRun()    (audio only, non-fatal)
+         ├─ createNotification()    ← notifications table
+         └─ updateAutomationStats() ← last_run_at, next_run_at, run_count
+```
+
+### Key Files
+
+| File | Purpose |
+|------|---------|
+| `src/app/api/automation/execute/route.ts` | Cron endpoint, orchestrates the full pipeline |
+| `src/lib/automation/scheduler.ts` | Determines which automations are due to run |
+| `src/lib/automation/article-selector.ts` | Selects the best article matching user criteria |
+| `src/lib/automation/angle-selector.ts` | AI-driven angle selection using House Lens |
+| `src/lib/automation/pipeline.ts` | Content generation pipeline (angles, storyboard, content, n8n, TTS) |
+| `src/lib/automation/index.ts` | Barrel re-exports |
+| `vercel.json` | Cron schedule definition (`*/5 * * * *`) |
+
+---
+
+## Trigger: Vercel Cron
+
+Configured in `vercel.json`:
+
+```json
+{
+  "crons": [
+    {
+      "path": "/api/automation/execute",
+      "schedule": "*/5 * * * *"
+    }
+  ]
+}
+```
+
+Vercel sends `Authorization: Bearer <CRON_SECRET>` automatically. The endpoint validates this before proceeding. All database operations use `createServiceClient()` (service role) to bypass RLS.
+
+---
+
+## Scheduling Logic
+
+**File**: `src/lib/automation/scheduler.ts`
+
+`getDueAutomations()` queries all automations with `status = 'active'` and filters in-memory:
+
+### Hourly Automations
+- Runs if `last_run_at` is `NULL` (never run) or more than **1 hour ago**
+
+### Daily Automations
+- Skipped if `last_run_at` is within the last **23 hours** (prevents double-runs)
+- Checks if the current hour and minute in the user's **IANA timezone** match `schedule_time`
+- Uses `Intl.DateTimeFormat` for timezone conversion, falls back to UTC on invalid timezone
+- The 5-minute cron interval provides a natural execution window (e.g., a 03:30 automation runs between 03:30–03:34)
+
+---
+
+## Article Selection
+
+**File**: `src/lib/automation/article-selector.ts`
+
+`selectArticle()` builds a Supabase query with progressive filtering:
+
+### Query Filters (applied in order)
+
+1. **Privacy**: `.or('source_type.eq.editorial,publisher_id.eq.${publisherId}')` — editorial articles visible to all, user-searched articles only to their owner
+2. **Editor-approved**: `.eq('editor_approved', true)`
+3. **Categories**: `.in('category', criteria.categories)` if categories are specified
+4. **Recency**: `.gte('date', cutoff)` based on `recency_hours` (6/12/24/48)
+5. **Trending velocity**: `.in('trending_velocity', allowed)` based on minimum velocity threshold
+6. **Limit**: Top 20 candidates, ordered by `date DESC`
+
+### Keyword Scoring
+
+If keywords are specified, articles are **scored and re-ranked** in-memory:
+
+| Match Location | Points |
+|---------------|--------|
+| Title contains keyword | +3 |
+| Summary contains keyword | +1 |
+| Trending velocity bonus | +1 (low) / +2 (medium) / +3 (high) |
+
+The top-scoring article wins. If the top score equals only the velocity bonus (no actual keyword matches), returns `null` — the automation is skipped rather than picking an irrelevant article.
+
+If no keywords are specified, returns the most recent article.
+
+---
+
+## House Lens Resolution
+
+Each automation stores a `lens_id` referencing the user's chosen House Lens. At execution time, the system:
+
+1. Checks `automation.lens_id` is set — fails with notification if missing
+2. Queries the specific lens by ID with its current, definitive version:
+   ```
+   lenses.eq('id', automation.lens_id)
+     → lens_versions (is_current=true, is_definitive=true)
+   ```
+3. Fails with notification if the lens was deleted or has no definitive version
+
+This ensures each automation uses the exact lens the user selected, even if the user has multiple lenses.
+
+---
+
+## Angle Selection
+
+**File**: `src/lib/automation/angle-selector.ts`
+
+In the manual wizard, the user picks an angle. In automation, AI picks it:
+
+1. `generateAnglesForRun()` generates 3-5 angles via Claude Sonnet 4.5 (temperature 0.8)
+2. `selectBestAngle()` makes a lightweight AI call (temperature 0.3) that evaluates all angles against the House Lens markdown
+3. Returns the zero-based index of the best-matching angle
+4. Falls back to index 0 if the AI response is invalid
+5. Short-circuits to index 0 if only one angle was generated (no AI call needed)
+
+---
+
+## Content Generation Pipeline
+
+**File**: `src/lib/automation/pipeline.ts`
+
+The pipeline handles three format branches:
+
+### Infographic
+- Generates an AI image prompt from the storyboard's `graphic_structure`
+- Calls `callOpenRouterImageGen()` (Gemini) to produce the image
+- Uploads to Supabase Storage (`infographics` bucket)
+
+### Carousel (5/7/10 slides, Quote Card, Single-page)
+Two-step generation:
+1. **Structure**: Selects templates from DB, assigns one per slide based on content signals
+2. **Copy**: Generates text for each slide respecting strict word/character limits from template `text_limits`
+
+### Text / Audio / Video
+Single-pass generation using `GENERATE_CONTENT` system prompt with the approved storyboard.
+
+### Post-Generation
+- **Carousels**: Fire-and-forget n8n webhook for graphic rendering (DB trigger `on_graphic_image_upload` auto-populates `generated_image_urls`)
+- **Audio**: `synthesizeAudioForRun()` calls Qwen3-TTS for speech synthesis (non-fatal — script content is still usable if TTS fails)
+- **All formats**: Run marked as `completed`, `completed_at` timestamp set
+
+---
+
+## Guard Rails
+
+### In-Progress Guard
+Before executing, checks if a run with `status = 'generating'` already exists for this automation. Skips if so (prevents parallel runs of the same automation).
+
+### Duplicate Article Guard
+Checks if the selected article (`news_id`) was already used by **this specific automation** in the last 24 hours. Different automations can freely use the same article — the guard is scoped per `automation_id`.
+
+### Skipped Run Records
+When an automation is skipped (no matching articles or duplicate article), a run record with `status = 'skipped'` and a `skip_reason` is created for auditability.
+
+### Failed Run Recovery
+If the pipeline throws at any point after the run record is created, the run is marked `status = 'failed'` so it doesn't block future executions via the in-progress guard.
+
+---
+
+## Notifications
+
+All outcomes produce a notification in the `notifications` table:
+
+| Outcome | Type | Example Message |
+|---------|------|----------------|
+| Success | `automation_complete` | "New Carousel 10 content ready: 'Article Title'" |
+| No lens | `automation_failed` | "Edit this automation to select a House Lens." |
+| Lens deleted | `automation_failed` | "The selected House Lens may have been deleted." |
+| Pipeline error | `automation_failed` | Actual error message |
+| No matching articles | `system` | "No articles matched your keyword criteria..." |
+| Duplicate article | `system` | "Article 'Title' was already used in the last 24 hours." |
+
+Notifications are **best-effort** — insert failures are logged but don't block the automation.
+
+---
+
+## Stats Tracking
+
+After each execution cycle (success, skip, or failure), `updateAutomationStats()` updates:
+
+- `last_run_at`: Current timestamp
+- `next_run_at`: Estimated next run (`+1 hour` for hourly, `+24 hours` for daily)
+- `run_count`: Incremented by 1
+- `updated_at`: Current timestamp
+
+---
+
+## Database Schema
+
+### automations table
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `id` | UUID | Primary key |
+| `publisher_id` | UUID | FK to publishers |
+| `name` | TEXT | User-defined name |
+| `status` | TEXT | `'active'` or `'paused'` |
+| `schedule_type` | TEXT | `'hourly'` or `'daily'` |
+| `schedule_time` | TEXT | HH:MM:SS for daily schedules |
+| `timezone` | TEXT | IANA timezone string |
+| `selection_criteria` | JSONB | Categories, keywords, velocity, recency |
+| `format_spec_id` | UUID | FK to format_specs |
+| `lens_id` | UUID | FK to lenses |
+| `last_run_at` | TIMESTAMPTZ | Last execution timestamp |
+| `next_run_at` | TIMESTAMPTZ | Estimated next execution |
+| `run_count` | INTEGER | Total executions |
+
+### selection_criteria JSONB structure
+
+```json
+{
+  "categories": ["Technology", "Business"],
+  "keywords": ["AI", "startup"],
+  "min_trending_velocity": "medium",
+  "recency_hours": 24
+}
+```
+
+### Related tables
+- **runs**: Links via `automation_id` column (added by migration). Automated runs have `automation_id` set; manual wizard runs have it `NULL`.
+- **notifications**: Links via `related_automation_id`. RLS allows users to read/update their own; inserts are service-role only.
+
+---
+
+## UI: Automation Form
+
+**File**: `src/components/automations/AutomationForm.tsx`
+
+The form collects:
+1. **Name** — free text
+2. **Schedule** — hourly or daily (with time picker + timezone selector for daily)
+3. **Story Selection Criteria** — categories (toggle chips), keywords (add/remove tags), trending velocity (dropdown), recency window (dropdown)
+4. **House Lens** — dropdown of user's definitive lenses (required)
+5. **Output Format** — dropdown grouped by format type (required)
+
+Validation requires: name, at least one category, at least one keyword, a House Lens, and an output format.
+
+### Pages
+- **Create**: `/dashboard/automations/create` (redirects to `/dashboard/automations/wizard`)
+- **Edit**: `/dashboard/automations/[id]`
+
+### API Routes
+- `POST /api/automations` — Create (validates `format_spec_id` and `lens_id` ownership)
+- `PATCH /api/automations/[id]` — Update (validates ownership of automation, format spec, and lens)
+- `DELETE /api/automations/[id]` — Delete (ownership check)
+- `GET /api/automations` — List user's automations (joins `format_specs` and `lenses`)
+- `GET /api/automations/[id]` — Single automation detail
+
+New automations start with `status: 'active'`. Maximum 4 automations per user.

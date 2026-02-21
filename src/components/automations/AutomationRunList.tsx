@@ -5,10 +5,11 @@ import Link from 'next/link'
 interface RunData {
   id: string
   status: string
+  skip_reason?: string
   created_at: string
   completed_at?: string
   selected_angle_index?: number
-  news: { news_id: string; title: string; category?: string; region?: string } | null
+  news: { news_id: string; title: string; category?: string } | null
   format_specs: { id: string; spec_name: string; format: string } | null
   content_outputs: { id: string; status: string }[] | null
 }
@@ -28,6 +29,9 @@ function getDisplayStatus(run: RunData): { label: string; classes: string; isSta
   }
   if (run.status === 'failed') {
     return { label: 'Failed', classes: 'bg-red-100 text-red-700', isStale: false }
+  }
+  if (run.status === 'skipped') {
+    return { label: 'Skipped', classes: 'bg-slate-100 text-slate-600', isStale: false }
   }
   if (run.status === 'generating' || run.status === 'complete') {
     const createdAt = new Date(run.created_at).getTime()
@@ -90,8 +94,12 @@ export function AutomationRunList({ runs, totalRuns, onLoadMore, hasMore }: Auto
             <div className="flex items-start justify-between gap-4">
               <div className="flex-1 min-w-0">
                 <h4 className={`text-base font-semibold text-neutral-900 mb-1.5 line-clamp-2 ${isClickable ? 'group-hover:text-brand transition-colors' : ''}`}>
-                  {article?.title || 'Untitled Article'}
+                  {run.status === 'skipped' && !article ? 'No article matched' : (article?.title || 'Untitled Article')}
                 </h4>
+
+                {run.skip_reason && (
+                  <p className="text-xs text-slate-500 mb-1.5">{run.skip_reason}</p>
+                )}
 
                 <div className="flex flex-wrap items-center gap-3 text-sm text-neutral-600">
                   {format && (
