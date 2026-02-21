@@ -88,51 +88,7 @@ async function executeAutomation(
       return { automationId, success: true, error: 'skipped: run in progress' }
     }
 
-    // Step 1: Select article
-    const article = await selectArticle(
-      automation.selection_criteria,
-      automation.publisher_id,
-      client
-    )
-
-    if (!article) {
-      console.log(`[AutomationExecute] No matching articles for "${automation.name}"`)
-      // Notify user that automation was skipped
-      await createNotification(client, {
-        publisherId: automation.publisher_id,
-        type: 'system',
-        title: `${automation.name} skipped`,
-        message: 'No articles matched your keyword criteria in the selected time period.',
-        automationId,
-      })
-      await updateAutomationStats(automationId, client)
-      return { automationId, success: true, error: 'skipped: no matching articles' }
-    }
-
-    // Guard: check if this article was already used by this automation recently
-    const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000)
-    const { count: duplicateCount } = await client
-      .from('runs')
-      .select('*', { count: 'exact', head: true })
-      .eq('automation_id', automationId)
-      .eq('news_id', article.news_id)
-      .gte('created_at', twentyFourHoursAgo.toISOString())
-
-    if (duplicateCount && duplicateCount > 0) {
-      console.log(`[AutomationExecute] Skipping "${automation.name}" — duplicate article "${article.title}"`)
-      // Notify user that automation was skipped due to duplicate
-      await createNotification(client, {
-        publisherId: automation.publisher_id,
-        type: 'system',
-        title: `${automation.name} skipped`,
-        message: `Article "${article.title}" was already used in the last 24 hours.`,
-        automationId,
-      })
-      await updateAutomationStats(automationId, client)
-      return { automationId, success: true, error: 'skipped: duplicate article' }
-    }
-
-    // Step 2: Load the automation's House Lens
+    // Step 1: Resolve House Lens (needed for all run records, including skipped)
     if (!automation.lens_id) {
       console.log(`[AutomationExecute] No lens_id set for "${automation.name}"`)
       await createNotification(client, {
@@ -171,6 +127,67 @@ async function executeAutomation(
     }
 
     const lensVersion = lensData.lens_versions[0]
+
+    // Step 2: Select article
+    const article = await selectArticle(
+      automation.selection_criteria,
+      automation.publisher_id,
+      client
+    )
+
+    if (!article) {
+      console.log(`[AutomationExecute] No matching articles for "${automation.name}"`)
+      // Create skipped run record
+      await client.from('runs').insert({
+        publisher_id: automation.publisher_id,
+        lens_version_id: lensVersion.id,
+        format_spec_id: automation.format_spec_id,
+        status: 'skipped',
+        skip_reason: 'No articles matched keyword criteria in the selected time period.',
+        automation_id: automationId,
+      })
+      await createNotification(client, {
+        publisherId: automation.publisher_id,
+        type: 'system',
+        title: `${automation.name} skipped`,
+        message: 'No articles matched your keyword criteria in the selected time period.',
+        automationId,
+      })
+      await updateAutomationStats(automationId, client)
+      return { automationId, success: true, error: 'skipped: no matching articles' }
+    }
+
+    // Guard: check if this article was already used by this automation recently
+    const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000)
+    const { count: duplicateCount } = await client
+      .from('runs')
+      .select('*', { count: 'exact', head: true })
+      .eq('automation_id', automationId)
+      .eq('news_id', article.news_id)
+      .gte('created_at', twentyFourHoursAgo.toISOString())
+
+    if (duplicateCount && duplicateCount > 0) {
+      console.log(`[AutomationExecute] Skipping "${automation.name}" — duplicate article "${article.title}"`)
+      // Create skipped run record
+      await client.from('runs').insert({
+        publisher_id: automation.publisher_id,
+        news_id: article.news_id,
+        lens_version_id: lensVersion.id,
+        format_spec_id: automation.format_spec_id,
+        status: 'skipped',
+        skip_reason: `Article "${article.title}" was already used in the last 24 hours.`,
+        automation_id: automationId,
+      })
+      await createNotification(client, {
+        publisherId: automation.publisher_id,
+        type: 'system',
+        title: `${automation.name} skipped`,
+        message: `Article "${article.title}" was already used in the last 24 hours.`,
+        automationId,
+      })
+      await updateAutomationStats(automationId, client)
+      return { automationId, success: true, error: 'skipped: duplicate article' }
+    }
 
     // Step 3: Create run record
     const { data: run, error: runError } = await client
@@ -313,7 +330,7 @@ async function updateAutomationStats(automationId: string, client: any): Promise
   // Fetch current automation data
   const { data: automation } = await client
     .from('automations')
-    .select('run_count, schedule_type, schedule_time, timezone')
+    .select('run_count, schedule_type, schedule_time, timezone, schedule_days')
     .eq('id', automationId)
     .single()
 
@@ -331,6 +348,25 @@ async function updateAutomationStats(automationId: string, client: any): Promise
       // Note: This is approximate - actual scheduling uses getCurrentHourInTimezone()
       // to match the exact hour in the user's timezone
       const nextRun = new Date(Date.now() + 24 * 60 * 60 * 1000)
+      nextRunAt = nextRun.toISOString()
+    } else if (automation.schedule_type === 'weekly' && automation.schedule_days?.length) {
+      // Find next scheduled day
+      const currentDay = new Date().getDay() // 0=Sun
+      const sortedDays = [...automation.schedule_days].sort((a: number, b: number) => a - b)
+
+      let daysUntilNext = 7
+      for (const day of sortedDays) {
+        const diff = (day - currentDay + 7) % 7
+        if (diff > 0 && diff < daysUntilNext) {
+          daysUntilNext = diff
+        }
+      }
+      // If no future day found this week, wrap to first day next week
+      if (daysUntilNext === 7) {
+        daysUntilNext = (sortedDays[0] - currentDay + 7) % 7 || 7
+      }
+
+      const nextRun = new Date(Date.now() + daysUntilNext * 24 * 60 * 60 * 1000)
       nextRunAt = nextRun.toISOString()
     }
   }

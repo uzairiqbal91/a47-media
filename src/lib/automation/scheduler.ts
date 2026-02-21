@@ -26,6 +26,24 @@ function getCurrentHourInTimezone(timezone: string): number {
 }
 
 /**
+ * Get the current day of week (0=Sunday, 6=Saturday) in a given IANA timezone.
+ */
+function getCurrentDayInTimezone(timezone: string): number {
+  try {
+    const formatter = new Intl.DateTimeFormat('en-US', {
+      weekday: 'short',
+      timeZone: timezone,
+    })
+    const dayStr = formatter.format(new Date())
+    const dayMap: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }
+    return dayMap[dayStr] ?? 0
+  } catch {
+    console.warn(`[Scheduler] Invalid timezone "${timezone}", falling back to UTC`)
+    return new Date().getUTCDay()
+  }
+}
+
+/**
  * Get the current minute (0-59) in a given IANA timezone.
  */
 function getCurrentMinuteInTimezone(timezone: string): number {
@@ -97,6 +115,29 @@ export async function getDueAutomations(
 
       // Run if current hour matches AND current minute >= scheduled minute
       // This allows a 5-minute window (e.g., 03:30 automation runs between 03:30-03:34)
+      return currentHourInTz === scheduledHour && currentMinuteInTz >= scheduledMinute
+    }
+
+    if (automation.schedule_type === 'weekly') {
+      // Check if already run in the last 23 hours
+      if (lastRun && lastRun >= twentyThreeHoursAgo) {
+        return false
+      }
+
+      if (!automation.schedule_time || !automation.schedule_days?.length) {
+        return false
+      }
+
+      // Check if today is a scheduled day
+      const currentDayInTz = getCurrentDayInTimezone(automation.timezone || 'UTC')
+      if (!automation.schedule_days.includes(currentDayInTz)) {
+        return false
+      }
+
+      // Check time match (same logic as daily)
+      const [scheduledHour, scheduledMinute] = automation.schedule_time.split(':').map(Number)
+      const currentHourInTz = getCurrentHourInTimezone(automation.timezone || 'UTC')
+      const currentMinuteInTz = getCurrentMinuteInTimezone(automation.timezone || 'UTC')
       return currentHourInTz === scheduledHour && currentMinuteInTz >= scheduledMinute
     }
 

@@ -3,12 +3,13 @@
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { ArrowLeft } from 'lucide-react'
+import { ArrowLeft, AlertCircle } from 'lucide-react'
 import { ScheduleAutomationWizard } from '@/components/automations/ScheduleAutomationWizard'
 
 export default function AutomationWizardPage() {
   const router = useRouter()
   const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
   return (
     <div className="max-w-3xl mx-auto">
@@ -25,49 +26,54 @@ export default function AutomationWizardPage() {
           Schedule & Automate
         </h1>
         <p className="text-sm text-muted-foreground">
-          Set up a scheduled automation with platform distribution
+          Set up automated content generation with your House Lens
         </p>
       </div>
+
+      {/* Error Banner */}
+      {error && (
+        <div className="mb-6 p-4 rounded-lg border border-destructive/20 bg-destructive/5 text-destructive">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 flex-shrink-0" />
+            <p className="text-sm font-medium">{error}</p>
+          </div>
+        </div>
+      )}
 
       <ScheduleAutomationWizard
         onComplete={async (data) => {
           if (saving) return
           setSaving(true)
+          setError(null)
           try {
-            // Map wizard data to API schema
-            const scheduleType = data.schedule.recurrence === 'daily' ? 'daily' : 'daily'
-            const name = `${data.schedule.recurrence} automation — ${data.outputFormats.join(', ')}`
-
             const res = await fetch('/api/automations', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
-                name,
-                schedule_type: scheduleType,
-                schedule_time: data.schedule.time || '09:00',
-                timezone: data.schedule.timezone || 'UTC',
+                name: data.name,
+                schedule_type: data.schedule_type,
+                schedule_time: data.schedule_time + ':00',
+                timezone: data.timezone,
+                schedule_days: data.schedule_type === 'weekly' ? data.schedule_days : null,
+                format_spec_id: data.format_spec_id,
+                lens_id: data.lens_id,
                 selection_criteria: {
-                  recurrence: data.schedule.recurrence,
-                  days_of_week: data.schedule.daysOfWeek,
-                  start_date: data.schedule.startDate,
-                  run_forever: data.schedule.runForever,
-                  end_date: data.schedule.endDate,
-                  output_formats: data.outputFormats,
-                  topics: [...data.topics, ...data.customTopics],
-                  notification_mode: data.notificationMode,
-                  platforms: data.platforms,
+                  categories: data.categories.length > 0 ? data.categories : undefined,
+                  keywords: data.keywords.length > 0 ? data.keywords : undefined,
                 },
               }),
             })
 
             if (!res.ok) {
               const err = await res.json().catch(() => ({}))
-              console.error('Failed to create automation:', err.error || res.statusText)
+              setError(err.error || 'Failed to create automation')
+              setSaving(false)
+              return
             }
 
             router.push('/dashboard/automations')
-          } catch (err) {
-            console.error('Failed to create automation:', err)
+          } catch {
+            setError('Network error. Please try again.')
             setSaving(false)
           }
         }}
