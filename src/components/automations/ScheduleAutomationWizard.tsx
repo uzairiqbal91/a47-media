@@ -97,29 +97,6 @@ const DAYS_OF_WEEK = [
   { value: 6, label: 'Sat' },
 ]
 
-const DEFAULT_CATEGORIES = [
-  'Politics',
-  'Tech',
-  'Business',
-  'Sports',
-  'Health',
-  'Science',
-  'Entertainment',
-  'World',
-]
-
-// Generate time options in 5-minute increments
-function generateTimeOptions(): string[] {
-  const options: string[] = []
-  for (let h = 0; h < 24; h++) {
-    for (let m = 0; m < 60; m += 5) {
-      options.push(`${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`)
-    }
-  }
-  return options
-}
-
-const TIME_OPTIONS = generateTimeOptions()
 
 function getBrowserTimezone(): string {
   try {
@@ -171,6 +148,7 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
   // Data from DB
   const [lenses, setLenses] = useState<LensOption[]>([])
   const [formatSpecs, setFormatSpecs] = useState<FormatSpec[]>([])
+  const [categories, setCategories] = useState<string[]>([])
   const [loadingLenses, setLoadingLenses] = useState(true)
   const [loadingFormats, setLoadingFormats] = useState(true)
 
@@ -211,8 +189,18 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
       setLoadingFormats(false)
     }
 
+    async function fetchCategories() {
+      const { data: news } = await supabase
+        .from('news')
+        .select('category')
+
+      const unique = Array.from(new Set(news?.map(n => n.category).filter(Boolean) as string[]))
+      setCategories(unique.sort())
+    }
+
     fetchLenses()
     fetchFormatSpecs()
+    fetchCategories()
   }, [])
 
   // --- Updaters ---
@@ -440,15 +428,12 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div>
           <Label className="text-sm font-semibold text-foreground mb-2 block">Time</Label>
-          <select
+          <Input
+            type="time"
             value={wizardData.schedule_time}
             onChange={e => updateField('schedule_time', e.target.value)}
-            className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          >
-            {TIME_OPTIONS.map(t => (
-              <option key={t} value={t}>{formatTimeTo12h(t)}</option>
-            ))}
-          </select>
+            className="font-['Montserrat',sans-serif]"
+          />
         </div>
         <div>
           <Label className="text-sm font-semibold text-foreground mb-2 block">Timezone</Label>
@@ -617,7 +602,7 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
       <div>
         <Label className="text-sm font-semibold text-foreground mb-3 block">Categories</Label>
         <div className="flex flex-wrap gap-2">
-          {DEFAULT_CATEGORIES.map(cat => {
+          {categories.map(cat => {
             const active = wizardData.categories.includes(cat)
             return (
               <button
