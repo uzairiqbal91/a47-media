@@ -4,7 +4,7 @@ import { useState, useEffect, useMemo } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import Link from 'next/link'
-import { cn } from '@/lib/utils/cn'
+import { cn } from '@/lib/utils'
 
 const ITEMS_PER_PAGE = 9
 
@@ -731,20 +731,20 @@ setSelectedOffsetY(0)
   const hasMoreRuns = runVisibleCount < filteredRuns.length
 
   const getViralityBadge = (trendingVelocity: string | null): { level: string; color: string } => {
-    if (!trendingVelocity) return { level: 'Low', color: 'bg-neutral-100 text-neutral-600' }
+    if (!trendingVelocity) return { level: 'Low', color: 'bg-muted text-muted-foreground' }
     const lower = trendingVelocity.toLowerCase()
     if (lower.includes('high') || lower.includes('explosive'))
       return { level: 'High', color: 'bg-rose-100 text-rose-700' }
     if (lower.includes('medium') || lower.includes('moderate'))
       return { level: 'Medium', color: 'bg-amber-100 text-amber-700' }
-    return { level: 'Low', color: 'bg-neutral-100 text-neutral-600' }
+    return { level: 'Low', color: 'bg-muted text-muted-foreground' }
   }
 
 if (loading) {
   return (
     <div className="max-w-7xl mx-auto">
       <div className="flex items-center justify-center h-64">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-brand"></div>
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary"></div>
         </div>
       </div>
     )
@@ -754,8 +754,8 @@ if (loading) {
     <div className="max-w-7xl mx-auto">
       {/* Header */}
       <div className="mb-6">
-        <h1 className="text-2xl font-semibold text-neutral-900 mb-2">Library</h1>
-        <p className="text-neutral-600">Your source articles and generated content</p>
+        <h1 className="text-2xl font-semibold text-foreground mb-2">Library</h1>
+        <p className="text-muted-foreground">Your source articles and generated content</p>
       </div>
 
       {/* Tab Switcher */}
@@ -763,12 +763,12 @@ if (loading) {
 
 <div className="flex items-center gap-4 mb-6">
   {/* Tab Pills Container */}
-  <div className="relative flex items-center bg-neutral-100/80 backdrop-blur-sm border border-neutral-200/60 rounded-2xl p-1.5 shadow-inner">
+  <div className="relative flex items-center bg-muted/80 border border-border/60 rounded-2xl p-1.5 shadow-inner">
     
     {/* Sliding background indicator */}
     <div
       className={cn(
-        'absolute top-1.5 bottom-1.5 rounded-xl bg-white shadow-md transition-all duration-300 ease-in-out border border-neutral-200/40',
+        'absolute top-1.5 bottom-1.5 rounded-xl bg-white shadow-md transition-all duration-300 ease-in-out border border-border/40',
         activeTab === 'sources'
           ? 'left-1.5 right-[calc(50%+0.375rem)]'
           : 'left-[calc(50%+0.375rem)] right-1.5'
@@ -781,15 +781,15 @@ if (loading) {
       className={cn(
         'relative z-10 flex items-center gap-2.5 px-5 py-2.5 rounded-xl text-sm font-semibold transition-all duration-300',
         activeTab === 'sources'
-          ? 'text-neutral-900'
-          : 'text-neutral-500 hover:text-neutral-700'
+          ? 'text-foreground'
+          : 'text-muted-foreground hover:text-foreground'
       )}
     >
       {/* Icon */}
       <svg
         className={cn(
           'w-4 h-4 transition-colors duration-300',
-          activeTab === 'sources' ? 'text-brand' : 'text-neutral-400'
+          activeTab === 'sources' ? 'text-primary' : 'text-muted-foreground/60'
         )}
         fill="none" viewBox="0 0 24 24" stroke="currentColor"
       >
@@ -803,8 +803,8 @@ if (loading) {
       <span className={cn(
         'inline-flex items-center justify-center min-w-[1.475rem] h-[1.375rem] px-1.5 rounded-full text-xs font-bold transition-all duration-300',
         activeTab === 'sources'
-          ? 'bg-brand text-white shadow-sm'
-          : 'bg-neutral-200 text-neutral-500'
+          ? 'bg-primary text-white shadow-sm'
+          : 'bg-muted text-muted-foreground'
       )}>
         {articles.length}
       </span>
@@ -818,15 +818,15 @@ onClick={() => {
 }}      className={cn(
         'relative z-10 flex items-center gap-2.5 px-5 py-2.5 rounded-xl text-sm font-semibold transition-all duration-300',
         activeTab === 'generated'
-          ? 'text-neutral-900'
-          : 'text-neutral-500 hover:text-neutral-700'
+          ? 'text-foreground'
+          : 'text-muted-foreground hover:text-foreground'
       )}
     >
       {/* Icon */}
       <svg
         className={cn(
           'w-4 h-4 transition-colors duration-300',
-          activeTab === 'generated' ? 'text-brand' : 'text-neutral-400'
+          activeTab === 'generated' ? 'text-primary' : 'text-muted-foreground/60'
         )}
         fill="none" viewBox="0 0 24 24" stroke="currentColor"
       >
@@ -840,15 +840,15 @@ onClick={() => {
       <span className={cn(
         'inline-flex items-center justify-center min-w-[1.375rem] h-[1.375rem] px-1.5 rounded-full text-xs font-bold transition-all duration-300',
         activeTab === 'generated'
-          ? 'bg-brand text-white shadow-sm'
-          : 'bg-neutral-200 text-neutral-500'
+          ? 'bg-primary text-white shadow-sm'
+          : 'bg-muted text-muted-foreground'
       )}>
       </span>
     </button>
   </div>
 
   {/* Active tab subtitle — subtle contextual hint */}
-  <p className="hidden sm:block text-xs text-neutral-400 font-medium">
+  <p className="hidden sm:block text-xs text-muted-foreground/60 font-medium">
     {activeTab === 'sources'
       ? 'Browse trending news to generate from'
       : 'Your AI-generated video library'}
@@ -858,10 +858,10 @@ onClick={() => {
       {activeTab === 'sources' && (
         <>
           {/* Search and Filters */}
-          <div className="glass-card rounded-2xl p-6 mb-6">
+          <div className="rounded-lg border bg-card rounded-2xl p-6 mb-6">
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div className="md:col-span-1">
-                <label className="block text-sm font-medium text-neutral-700 mb-2">Search</label>
+                <label className="block text-sm font-medium text-foreground mb-2">Search</label>
                 <div className="relative">
                   <input
                     type="text"
@@ -871,23 +871,23 @@ onClick={() => {
                       setArticleVisibleCount(ITEMS_PER_PAGE)
                     }}
                     placeholder="Search articles..."
-                    className="w-full bg-white/60 border border-neutral-200 rounded-xl px-4 py-2.5 pl-10 text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 transition-smooth"
+                    className="w-full bg-background border rounded-xl px-4 py-2.5 pl-10 text-sm focus:outline-none focus:border-primary focus:ring-2 focus:ring-ring/20 transition-smooth"
                   />
-                  <svg className="w-5 h-5 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <svg className="w-5 h-5 text-muted-foreground/60 absolute left-3 top-1/2 -translate-y-1/2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                   </svg>
                 </div>
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-neutral-700 mb-2">Category</label>
+                <label className="block text-sm font-medium text-foreground mb-2">Category</label>
                 <select
                   value={selectedCategory}
                   onChange={(e) => {
                     setSelectedCategory(e.target.value)
                     setArticleVisibleCount(ITEMS_PER_PAGE)
                   }}
-                  className="w-full bg-white/60 border border-neutral-200 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 transition-smooth"
+                  className="w-full bg-background border rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:border-primary focus:ring-2 focus:ring-ring/20 transition-smooth"
                 >
                   {categories.map(cat => (
                     <option key={cat} value={cat}>
@@ -898,14 +898,14 @@ onClick={() => {
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-neutral-700 mb-2">Region</label>
+                <label className="block text-sm font-medium text-foreground mb-2">Region</label>
                 <select
                   value={selectedRegion}
                   onChange={(e) => {
                     setSelectedRegion(e.target.value)
                     setArticleVisibleCount(ITEMS_PER_PAGE)
                   }}
-                  className="w-full bg-white/60 border border-neutral-200 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 transition-smooth"
+                  className="w-full bg-background border rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:border-primary focus:ring-2 focus:ring-ring/20 transition-smooth"
                 >
                   {regions.map(reg => (
                     <option key={reg} value={reg}>
@@ -916,23 +916,23 @@ onClick={() => {
               </div>
             </div>
 
-            <div className="mt-4 pt-4 border-t border-neutral-200">
-              <p className="text-sm text-neutral-600">
-                Showing <span className="font-semibold text-neutral-900">{visibleArticles.length}</span> of {filteredArticles.length} articles
+            <div className="mt-4 pt-4 border-t">
+              <p className="text-sm text-muted-foreground">
+                Showing <span className="font-semibold text-foreground">{visibleArticles.length}</span> of {filteredArticles.length} articles
               </p>
             </div>
           </div>
 
           {/* Articles Grid */}
           {filteredArticles.length === 0 ? (
-            <div className="glass-card rounded-2xl p-12 text-center">
-              <div className="w-16 h-16 bg-neutral-100 rounded-full flex items-center justify-center mx-auto mb-4">
-                <svg className="w-8 h-8 text-neutral-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <div className="rounded-lg border bg-card rounded-2xl p-12 text-center">
+              <div className="w-16 h-16 bg-muted rounded-full flex items-center justify-center mx-auto mb-4">
+                <svg className="w-8 h-8 text-muted-foreground/60" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.172 16.172a4 4 0 015.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                 </svg>
               </div>
-              <p className="text-neutral-600 text-lg mb-2">No articles found</p>
-              <p className="text-neutral-500 text-sm">Try adjusting your search or filters</p>
+              <p className="text-muted-foreground text-lg mb-2">No articles found</p>
+              <p className="text-muted-foreground text-sm">Try adjusting your search or filters</p>
             </div>
           ) : (
             <>
@@ -943,12 +943,12 @@ onClick={() => {
                   return (
                     <div
                       key={article.news_id}
-                      className="glass-card rounded-2xl shadow-sm card-lift border-glow-hover group flex flex-col overflow-hidden"
+                      className="rounded-lg border bg-card rounded-2xl shadow-sm border-glow-hover group flex flex-col overflow-hidden"
                     >
 <Link href={`/dashboard/articles/${article.news_id}?from=video`}
 
 className="block">
-                        <div className="relative w-full h-40 bg-neutral-100">
+                        <div className="relative w-full h-40 bg-muted">
                           {article.image_scrape_url ? (
                             <img
                               src={article.image_scrape_url}
@@ -960,7 +960,7 @@ className="block">
                             />
                           ) : (
                             <div className="w-full h-full flex items-center justify-center">
-                              <svg className="w-12 h-12 text-neutral-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                              <svg className="w-12 h-12 text-muted-foreground/60" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
                               </svg>
                             </div>
@@ -971,25 +971,25 @@ className="block">
                       <div className="p-5 flex flex-col flex-1">
 <Link href={`/dashboard/articles/${article.news_id}?from=library&tab=sources`} className="block">
                           <div className="flex items-start justify-between mb-2">
-                            <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-brand/10 text-brand">
+                            <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-primary/10 text-primary">
                               {article.category || 'News'}
                             </span>
                             {article['Geo region'] && (
-                              <span className="text-xs text-neutral-500">
+                              <span className="text-xs text-muted-foreground">
                                 {article['Geo region']}
                               </span>
                             )}
                           </div>
 
-                          <h3 className="text-base font-semibold text-neutral-900 mb-3 line-clamp-2 group-hover:text-brand transition-colors">
+                          <h3 className="text-base font-semibold text-foreground mb-3 line-clamp-2 group-hover:text-primary transition-colors">
                             {article.title}
                           </h3>
 
-                          <div className="flex items-center justify-between pt-3 border-t border-neutral-100">
+                          <div className="flex items-center justify-between pt-3 border-t">
                             <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium ${viralityColor}`}>
                               {viralityLevel}
                             </span>
-                            <span className="text-xs text-neutral-500">
+                            <span className="text-xs text-muted-foreground">
                               {new Date(article.date || article.created_at).toLocaleDateString('en-US', {
                                 month: 'short',
                                 day: 'numeric',
@@ -1001,7 +1001,7 @@ className="block">
 
                         <button
                           onClick={() => handleGenerateClick(article.news_id)}
-                          className="mt-4 w-full bg-brand text-white rounded-lg px-4 py-2.5 text-sm font-semibold hover:bg-brand/90 transition-colors flex items-center justify-center gap-2 shadow-sm hover:shadow-md"
+                          className="mt-4 w-full bg-primary text-white rounded-lg px-4 py-2.5 text-sm font-semibold hover:bg-primary/90 transition-colors flex items-center justify-center gap-2 shadow-sm hover:shadow-md"
                         >
                           <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
@@ -1018,7 +1018,7 @@ className="block">
                 <div className="flex justify-center mt-8">
                   <button
                     onClick={() => setArticleVisibleCount(prev => prev + ITEMS_PER_PAGE)}
-                    className="glass-card hover:bg-white/80 rounded-xl px-8 py-3 text-sm font-medium text-neutral-700 hover:text-brand transition-smooth shadow-sm flex items-center gap-2"
+                    className="rounded-lg border bg-card hover:bg-background rounded-xl px-8 py-3 text-sm font-medium text-foreground hover:text-primary transition-smooth shadow-sm flex items-center gap-2"
                   >
                     Load More
                     <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -1036,7 +1036,7 @@ className="block">
       {activeTab === 'generated' && (
         <>
           {/* Search */}
-          <div className="glass-card rounded-2xl p-6 mb-6">
+          <div className="rounded-lg border bg-card rounded-2xl p-6 mb-6">
             <div className="flex items-center gap-4">
               <div className="flex-1 relative">
                 <input
@@ -1047,29 +1047,29 @@ className="block">
                     setRunVisibleCount(ITEMS_PER_PAGE)
                   }}
                   placeholder="Search generated content..."
-                  className="w-full bg-white/60 border border-neutral-200 rounded-xl px-4 py-2.5 pl-10 text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 transition-smooth"
+                  className="w-full bg-background border rounded-xl px-4 py-2.5 pl-10 text-sm focus:outline-none focus:border-primary focus:ring-2 focus:ring-ring/20 transition-smooth"
                 />
-                <svg className="w-5 h-5 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <svg className="w-5 h-5 text-muted-foreground/60 absolute left-3 top-1/2 -translate-y-1/2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                 </svg>
               </div>
-              <div className="text-sm text-neutral-600">
-                <span className="font-semibold text-neutral-900">{filteredRuns.length}</span> pieces
+              <div className="text-sm text-muted-foreground">
+                <span className="font-semibold text-foreground">{filteredRuns.length}</span> pieces
               </div>
             </div>
           </div>
 
           {/* Runs List */}
           {filteredRuns.length === 0 ? (
-            <div className="glass-card rounded-2xl p-12 text-center">
-              <svg className="w-16 h-16 text-neutral-300 mx-auto mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <div className="rounded-lg border bg-card rounded-2xl p-12 text-center">
+              <svg className="w-16 h-16 text-muted-foreground/60 mx-auto mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
               </svg>
-              <h3 className="text-xl font-semibold text-neutral-900 mb-2">No completed content yet</h3>
-              <p className="text-neutral-600 mb-6">Start creating content to see your history here</p>
+              <h3 className="text-xl font-semibold text-foreground mb-2">No completed content yet</h3>
+              <p className="text-muted-foreground mb-6">Start creating content to see your history here</p>
               <Link
                 href="/dashboard/create"
-                className="inline-flex items-center gap-2 px-6 py-3 bg-brand text-white rounded-xl font-semibold hover:bg-brand/90 transition-colors"
+                className="inline-flex items-center gap-2 px-6 py-3 bg-primary text-white rounded-xl font-semibold hover:bg-primary/90 transition-colors"
               >
                 <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6v6m0 0v6m0-6h6m-6 0H6" />
@@ -1090,15 +1090,15 @@ className="block">
                     <Link
                       key={run.id}
                       href={`/dashboard/history/${run.id}`}
-                      className="block glass-card rounded-2xl shadow-sm card-lift border-glow-hover p-6 group"
+                      className="block rounded-lg border bg-card rounded-2xl shadow-sm border-glow-hover p-6 group"
                     >
                       <div className="flex items-start justify-between gap-4">
                         <div className="flex-1 min-w-0">
-                          <h3 className="text-lg font-semibold text-neutral-900 mb-2 group-hover:text-brand transition-colors line-clamp-2">
+                          <h3 className="text-lg font-semibold text-foreground mb-2 group-hover:text-primary transition-colors line-clamp-2">
                             {article?.title || 'Untitled Article'}
                           </h3>
 
-                          <div className="flex flex-wrap items-center gap-3 text-sm text-neutral-600">
+                          <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
                             <div className="flex items-center gap-1.5">
                               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
@@ -1114,7 +1114,7 @@ className="block">
                             </div>
 
                             {article?.category && (
-                              <span className="px-2 py-0.5 bg-neutral-100 text-neutral-700 rounded-lg text-xs font-medium">
+                              <span className="px-2 py-0.5 bg-muted text-foreground rounded-lg text-xs font-medium">
                                 {article.category}
                               </span>
                             )}
@@ -1125,7 +1125,7 @@ className="block">
                           <span className="px-3 py-1 bg-emerald-100 text-emerald-700 rounded-full text-xs font-semibold">
                             Completed
                           </span>
-                          <span className="text-sm text-neutral-500">
+                          <span className="text-sm text-muted-foreground">
                             {new Date(run.completed_at || run.created_at).toLocaleDateString('en-US', {
                               month: 'short',
                               day: 'numeric',
@@ -1143,7 +1143,7 @@ className="block">
                 <div className="flex justify-center mt-8">
                   <button
                     onClick={() => setRunVisibleCount(prev => prev + ITEMS_PER_PAGE)}
-                    className="glass-card hover:bg-white/80 rounded-xl px-8 py-3 text-sm font-medium text-neutral-700 hover:text-brand transition-smooth shadow-sm flex items-center gap-2"
+                    className="rounded-lg border bg-card hover:bg-background rounded-xl px-8 py-3 text-sm font-medium text-foreground hover:text-primary transition-smooth shadow-sm flex items-center gap-2"
                   >
                     Load More
                     <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -1162,10 +1162,10 @@ className="block">
   <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
     <div className="bg-white rounded-2xl shadow-2xl max-w-4xl w-full max-h-[90vh] overflow-hidden flex flex-col">
       {/* Modal Header */}
-      <div className="p-6 border-b border-neutral-200">
+      <div className="p-6 border-b">
         <div className="flex items-center justify-between">
           <div>
-<h2 className="text-2xl font-bold text-neutral-900">
+<h2 className="text-2xl font-bold text-foreground">
   {modalStep === 'language' ? 'Select Language' 
    : modalStep === 'script' ? 'Generate Script' 
    : modalStep === 'avatar' ? 'Select Avatar'
@@ -1174,7 +1174,7 @@ className="block">
    : modalStep === 'voice' ? 'Select Voice'
    : 'Generate Video'}
 </h2>
-<p className="text-sm text-neutral-600 mt-1">
+<p className="text-sm text-muted-foreground mt-1">
   {modalStep === 'language' 
     ? 'Choose the language for your video content' 
     : modalStep === 'script'
@@ -1198,61 +1198,61 @@ className="block">
 <div className="flex items-center gap-2 mt-3 overflow-x-auto pb-2">
   <div className={cn(
     "px-2.5 py-1 rounded-full text-xs font-medium whitespace-nowrap",
-    modalStep === 'language' ? 'bg-brand text-white' : 'bg-neutral-200 text-neutral-600'
+    modalStep === 'language' ? 'bg-primary text-white' : 'bg-muted text-muted-foreground'
   )}>
     1. Language
   </div>
-  <svg className="w-4 h-4 text-neutral-400 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+  <svg className="w-4 h-4 text-muted-foreground/60 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
   </svg>
   <div className={cn(
     "px-2.5 py-1 rounded-full text-xs font-medium whitespace-nowrap",
-    modalStep === 'script' ? 'bg-brand text-white' : 'bg-neutral-200 text-neutral-600'
+    modalStep === 'script' ? 'bg-primary text-white' : 'bg-muted text-muted-foreground'
   )}>
     2. Script
   </div>
-  <svg className="w-4 h-4 text-neutral-400 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+  <svg className="w-4 h-4 text-muted-foreground/60 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
   </svg>
   <div className={cn(
     "px-2.5 py-1 rounded-full text-xs font-medium whitespace-nowrap",
-    modalStep === 'avatar' ? 'bg-brand text-white' : 'bg-neutral-200 text-neutral-600'
+    modalStep === 'avatar' ? 'bg-primary text-white' : 'bg-muted text-muted-foreground'
   )}>
     3. Avatar
   </div>
-  <svg className="w-4 h-4 text-neutral-400 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+  <svg className="w-4 h-4 text-muted-foreground/60 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
   </svg>
   <div className={cn(
     "px-2.5 py-1 rounded-full text-xs font-medium whitespace-nowrap",
-    modalStep === 'settings' ? 'bg-brand text-white' : 'bg-neutral-200 text-neutral-600'
+    modalStep === 'settings' ? 'bg-primary text-white' : 'bg-muted text-muted-foreground'
   )}>
     4. Settings
   </div>
-  <svg className="w-4 h-4 text-neutral-400 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+  <svg className="w-4 h-4 text-muted-foreground/60 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
   </svg>
   <div className={cn(
     "px-2.5 py-1 rounded-full text-xs font-medium whitespace-nowrap",
-    modalStep === 'background' ? 'bg-brand text-white' : 'bg-neutral-200 text-neutral-600'
+    modalStep === 'background' ? 'bg-primary text-white' : 'bg-muted text-muted-foreground'
   )}>
     5. Background
   </div>
-  <svg className="w-4 h-4 text-neutral-400 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+  <svg className="w-4 h-4 text-muted-foreground/60 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
   </svg>
   <div className={cn(
     "px-2.5 py-1 rounded-full text-xs font-medium whitespace-nowrap",
-    modalStep === 'voice' ? 'bg-brand text-white' : 'bg-neutral-200 text-neutral-600'
+    modalStep === 'voice' ? 'bg-primary text-white' : 'bg-muted text-muted-foreground'
   )}>
     6. Voice
   </div>
-  <svg className="w-4 h-4 text-neutral-400 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+  <svg className="w-4 h-4 text-muted-foreground/60 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
   </svg>
   <div className={cn(
     "px-2.5 py-1 rounded-full text-xs font-medium whitespace-nowrap",
-    modalStep === 'generate' ? 'bg-brand text-white' : 'bg-neutral-200 text-neutral-600'
+    modalStep === 'generate' ? 'bg-primary text-white' : 'bg-muted text-muted-foreground'
   )}>
     7. Generate
   </div>
@@ -1260,9 +1260,9 @@ className="block">
           </div>
           <button
             onClick={closeModal}
-            className="p-2 hover:bg-neutral-100 rounded-lg transition-colors"
+            className="p-2 hover:bg-muted rounded-lg transition-colors"
           >
-            <svg className="w-6 h-6 text-neutral-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <svg className="w-6 h-6 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
             </svg>
           </button>
@@ -1282,9 +1282,9 @@ className="block">
                   value={localeSearchTerm}
                   onChange={(e) => setLocaleSearchTerm(e.target.value)}
                   placeholder="Search languages..."
-                  className="w-full bg-white/60 border border-neutral-200 rounded-xl px-4 py-2.5 pl-10 text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20"
+                  className="w-full bg-background border rounded-xl px-4 py-2.5 pl-10 text-sm focus:outline-none focus:border-primary focus:ring-2 focus:ring-ring/20"
                 />
-                <svg className="w-5 h-5 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <svg className="w-5 h-5 text-muted-foreground/60 absolute left-3 top-1/2 -translate-y-1/2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                 </svg>
               </div>
@@ -1292,8 +1292,8 @@ className="block">
 
             {loadingLocales ? (
               <div className="flex flex-col items-center justify-center py-12">
-                <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-brand mb-4"></div>
-                <p className="text-neutral-600">Loading languages...</p>
+                <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary mb-4"></div>
+                <p className="text-muted-foreground">Loading languages...</p>
               </div>
             ) : localeError ? (
               <div className="flex flex-col items-center justify-center py-12">
@@ -1301,20 +1301,20 @@ className="block">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                 </svg>
                 <p className="text-red-600 text-lg mb-2">Error loading languages</p>
-                <p className="text-neutral-500 text-sm mb-4">{localeError}</p>
+                <p className="text-muted-foreground text-sm mb-4">{localeError}</p>
                 <button
                   onClick={fetchLocales}
-                  className="px-4 py-2 bg-brand text-white rounded-lg hover:bg-brand/90 transition-colors"
+                  className="px-4 py-2 bg-primary text-white rounded-lg hover:bg-primary/90 transition-colors"
                 >
                   Try Again
                 </button>
               </div>
             ) : locales.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-12">
-                <svg className="w-16 h-16 text-neutral-300 mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <svg className="w-16 h-16 text-muted-foreground/60 mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 5h12M9 3v2m1.048 9.5A18.022 18.022 0 016.412 9m6.088 9h7M11 21l5-10 5 10M12.751 5C11.783 10.77 8.07 15.61 3 18.129" />
                 </svg>
-                <p className="text-neutral-600 text-lg">No languages available</p>
+                <p className="text-muted-foreground text-lg">No languages available</p>
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[400px] overflow-y-auto">
@@ -1331,17 +1331,17 @@ className="block">
                       className={cn(
                         'p-4 rounded-xl border-2 transition-all text-left hover:shadow-md',
                         selectedLocale === locale.locale
-                          ? 'border-brand bg-brand/5 shadow-lg ring-2 ring-brand/20'
-                          : 'border-neutral-200 hover:border-brand/50'
+                          ? 'border-primary bg-primary/5 shadow-lg ring-2 ring-brand/20'
+                          : 'border hover:border-primary/50'
                       )}
                     >
                       <div className="flex items-center justify-between">
                         <div>
-                          <p className="font-semibold text-neutral-900">{locale.locale_name}</p>
-                          <p className="text-sm text-neutral-600">{locale.language_name}</p>
+                          <p className="font-semibold text-foreground">{locale.locale_name}</p>
+                          <p className="text-sm text-muted-foreground">{locale.language_name}</p>
                         </div>
                         {selectedLocale === locale.locale && (
-                          <div className="w-6 h-6 bg-brand rounded-full flex items-center justify-center flex-shrink-0">
+                          <div className="w-6 h-6 bg-primary rounded-full flex items-center justify-center flex-shrink-0">
                             <svg className="w-4 h-4 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
                             </svg>
@@ -1359,8 +1359,8 @@ className="block">
   <>
     {loadingScript ? (
       <div className="flex flex-col items-center justify-center py-12">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-brand mb-4"></div>
-        <p className="text-neutral-600">Generating script...</p>
+        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary mb-4"></div>
+        <p className="text-muted-foreground">Generating script...</p>
       </div>
     ) : scriptError ? (
       <div className="flex flex-col items-center justify-center py-12">
@@ -1368,10 +1368,10 @@ className="block">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
         </svg>
         <p className="text-red-600 text-lg mb-2">Error generating script</p>
-        <p className="text-neutral-500 text-sm mb-4">{scriptError}</p>
+        <p className="text-muted-foreground text-sm mb-4">{scriptError}</p>
         <button
           onClick={fetchScript}
-          className="px-4 py-2 bg-brand text-white rounded-lg hover:bg-brand/90 transition-colors"
+          className="px-4 py-2 bg-primary text-white rounded-lg hover:bg-primary/90 transition-colors"
         >
           Try Again
         </button>
@@ -1379,10 +1379,10 @@ className="block">
     ) : (
       <div className="space-y-4">
         {/* Script length toggle */}
-        <div className="flex items-center justify-between p-4 bg-neutral-50 rounded-xl">
+        <div className="flex items-center justify-between p-4 bg-muted/50 rounded-xl">
           <div>
-            <p className="font-medium text-neutral-900">Short Script (700 characters)</p>
-            <p className="text-sm text-neutral-600">Generate a concise version</p>
+            <p className="font-medium text-foreground">Short Script (700 characters)</p>
+            <p className="text-sm text-muted-foreground">Generate a concise version</p>
           </div>
           <label className="relative inline-flex items-center cursor-pointer">
             <input
@@ -1394,19 +1394,19 @@ className="block">
               }}
               className="sr-only peer"
             />
-            <div className="w-11 h-6 bg-neutral-200 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-brand/20 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-neutral-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-brand"></div>
+            <div className="w-11 h-6 bg-muted peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-ring/20 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary"></div>
           </label>
         </div>
 
         {/* EDITABLE Script display - REPLACE THIS SECTION */}
-        <div className="border-2 border-neutral-200 rounded-xl p-6 bg-white">
+        <div className="border-2 border rounded-xl p-6 bg-white">
           <div className="flex items-center justify-between mb-3">
-            <h3 className="font-semibold text-neutral-900">Generated Script (Editable)</h3>
+            <h3 className="font-semibold text-foreground">Generated Script (Editable)</h3>
             <button
               onClick={() => {
                 navigator.clipboard.writeText(script)
               }}
-              className="text-sm text-brand hover:text-brand/80 flex items-center gap-1"
+              className="text-sm text-primary hover:text-primary/80 flex items-center gap-1"
             >
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
@@ -1419,12 +1419,12 @@ className="block">
           <textarea
             value={script}
             onChange={(e) => setScript(e.target.value)}
-            className="w-full min-h-[200px] p-4 border-2 border-neutral-200 rounded-lg focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 resize-y font-sans text-neutral-700 leading-relaxed"
+            className="w-full min-h-[200px] p-4 border-2 border rounded-lg focus:outline-none focus:border-primary focus:ring-2 focus:ring-ring/20 resize-y font-sans text-foreground leading-relaxed"
             placeholder="Your script will appear here..."
           />
           
-          <div className="mt-4 pt-4 border-t border-neutral-100 flex items-center justify-between">
-            <p className="text-xs text-neutral-500">
+          <div className="mt-4 pt-4 border-t flex items-center justify-between">
+            <p className="text-xs text-muted-foreground">
               {script.length} characters • {script.split(' ').length} words
             </p>
             
@@ -1432,7 +1432,7 @@ className="block">
             <button
               onClick={fetchScript}
               disabled={loadingScript}
-              className="text-xs text-neutral-600 hover:text-brand flex items-center gap-1"
+              className="text-xs text-muted-foreground hover:text-primary flex items-center gap-1"
             >
               <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
@@ -1446,7 +1446,7 @@ className="block">
         <button
           onClick={fetchScript}
           disabled={loadingScript}
-          className="w-full px-4 py-2.5 border-2 border-neutral-200 text-neutral-700 rounded-xl hover:border-brand hover:text-brand transition-colors flex items-center justify-center gap-2 font-medium"
+          className="w-full px-4 py-2.5 border-2 border text-foreground rounded-xl hover:border-primary hover:text-primary transition-colors flex items-center justify-center gap-2 font-medium"
         >
           <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
@@ -1463,8 +1463,8 @@ className="block">
           <>
             {loadingAvatars ? (
               <div className="flex flex-col items-center justify-center py-12">
-                <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-brand mb-4"></div>
-                <p className="text-neutral-600">Loading avatars...</p>
+                <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary mb-4"></div>
+                <p className="text-muted-foreground">Loading avatars...</p>
               </div>
             ) : avatarError ? (
               <div className="flex flex-col items-center justify-center py-12">
@@ -1472,21 +1472,21 @@ className="block">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                 </svg>
                 <p className="text-red-600 text-lg mb-2">Error loading avatars</p>
-                <p className="text-neutral-500 text-sm mb-4">{avatarError}</p>
+                <p className="text-muted-foreground text-sm mb-4">{avatarError}</p>
                 <button
                   onClick={fetchAvatars}
-                  className="px-4 py-2 bg-brand text-white rounded-lg hover:bg-brand/90 transition-colors"
+                  className="px-4 py-2 bg-primary text-white rounded-lg hover:bg-primary/90 transition-colors"
                 >
                   Try Again
                 </button>
               </div>
             ) : avatars.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-12">
-                <svg className="w-16 h-16 text-neutral-300 mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <svg className="w-16 h-16 text-muted-foreground/60 mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                 </svg>
-                <p className="text-neutral-600 text-lg">No avatars available</p>
-                <p className="text-neutral-500 text-sm">Please check your HeyGen API configuration</p>
+                <p className="text-muted-foreground text-lg">No avatars available</p>
+                <p className="text-muted-foreground text-sm">Please check your HeyGen API configuration</p>
               </div>
             ) : (
               <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
@@ -1497,11 +1497,11 @@ className="block">
                     className={cn(
                       'relative rounded-xl overflow-hidden border-2 transition-all hover:shadow-lg',
                       selectedAvatar === avatar.avatar_id
-                        ? 'border-brand shadow-lg ring-2 ring-brand/20'
-                        : 'border-neutral-200 hover:border-brand/50'
+                        ? 'border-primary shadow-lg ring-2 ring-brand/20'
+                        : 'border hover:border-primary/50'
                     )}
                   >
-                    <div className="aspect-square bg-neutral-100">
+                    <div className="aspect-square bg-muted">
                       {avatar.preview_image_url ? (
                         <img
                           src={avatar.preview_image_url}
@@ -1510,19 +1510,19 @@ className="block">
                         />
                       ) : (
                         <div className="w-full h-full flex items-center justify-center">
-                          <svg className="w-12 h-12 text-neutral-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <svg className="w-12 h-12 text-muted-foreground/60" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
                           </svg>
                         </div>
                       )}
                     </div>
                     <div className="p-2 bg-white">
-                      <p className="text-sm font-medium text-neutral-900 truncate">
+                      <p className="text-sm font-medium text-foreground truncate">
                         {avatar.avatar_name}
                       </p>
                     </div>
                     {selectedAvatar === avatar.avatar_id && (
-                      <div className="absolute top-2 right-2 w-6 h-6 bg-brand rounded-full flex items-center justify-center">
+                      <div className="absolute top-2 right-2 w-6 h-6 bg-primary rounded-full flex items-center justify-center">
                         <svg className="w-4 h-4 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
                         </svg>
@@ -1540,14 +1540,14 @@ className="block">
        {modalStep === 'settings' && (
   <div className="space-y-6">
     {/* Selected Avatar Preview */}
-    <div className="bg-neutral-50 rounded-xl p-4">
-      <p className="text-sm font-medium text-neutral-700 mb-3">Selected Avatar</p>
+    <div className="bg-muted/50 rounded-xl p-4">
+      <p className="text-sm font-medium text-foreground mb-3">Selected Avatar</p>
       <div className="flex items-center gap-4">
         {(() => {
           const avatar = avatars.find(a => a.avatar_id === selectedAvatar)
           return avatar ? (
             <>
-              <div className="w-20 h-20 rounded-lg overflow-hidden bg-neutral-100">
+              <div className="w-20 h-20 rounded-lg overflow-hidden bg-muted">
                 {avatar.preview_image_url ? (
                   <img
                     src={avatar.preview_image_url}
@@ -1556,15 +1556,15 @@ className="block">
                   />
                 ) : (
                   <div className="w-full h-full flex items-center justify-center">
-                    <svg className="w-8 h-8 text-neutral-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <svg className="w-8 h-8 text-muted-foreground/60" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
                     </svg>
                   </div>
                 )}
               </div>
               <div>
-                <p className="font-semibold text-neutral-900">{avatar.avatar_name}</p>
-                <p className="text-sm text-neutral-500">Avatar ID: {avatar.avatar_id}</p>
+                <p className="font-semibold text-foreground">{avatar.avatar_name}</p>
+                <p className="text-sm text-muted-foreground">Avatar ID: {avatar.avatar_id}</p>
               </div>
             </>
           ) : null
@@ -1577,17 +1577,17 @@ className="block">
       {/* Aspect Ratio Selection */}
     {/* Aspect Ratio Selection */}
 <div>
-  <label className="block text-sm font-medium text-neutral-700 mb-2">
+  <label className="block text-sm font-medium text-foreground mb-2">
     Aspect Ratio
-    <span className="ml-2 text-neutral-500 font-normal">Video dimensions</span>
+    <span className="ml-2 text-muted-foreground font-normal">Video dimensions</span>
   </label>
   
   {/* Visual Preview with Avatar */}
-  <div className="mb-4 bg-neutral-100 rounded-xl p-6 flex items-center justify-center">
+  <div className="mb-4 bg-muted rounded-xl p-6 flex items-center justify-center">
     <div className="relative flex items-center justify-center">
       {/* Preview Box */}
       <div
-        className="bg-neutral-900 rounded-lg border-2 border-brand shadow-lg overflow-hidden transition-all duration-300 relative"
+        className="bg-foreground rounded-lg border-2 border-primary shadow-lg overflow-hidden transition-all duration-300 relative"
         style={{
           width: selectedAspectRatio.width > selectedAspectRatio.height 
             ? '280px' 
@@ -1611,8 +1611,8 @@ className="block">
               className="w-full h-full object-cover"
             />
           ) : (
-            <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-neutral-800 to-neutral-900">
-              <svg className="w-16 h-16 text-neutral-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-foreground/80 to-foreground">
+              <svg className="w-16 h-16 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
               </svg>
             </div>
@@ -1631,10 +1631,10 @@ className="block">
       </div>
       
       {/* Decorative Corner Markers */}
-      <div className="absolute -top-1 -left-1 w-4 h-4 border-t-2 border-l-2 border-brand rounded-tl"></div>
-      <div className="absolute -top-1 -right-1 w-4 h-4 border-t-2 border-r-2 border-brand rounded-tr"></div>
-      <div className="absolute -bottom-1 -left-1 w-4 h-4 border-b-2 border-l-2 border-brand rounded-bl"></div>
-      <div className="absolute -bottom-1 -right-1 w-4 h-4 border-b-2 border-r-2 border-brand rounded-br"></div>
+      <div className="absolute -top-1 -left-1 w-4 h-4 border-t-2 border-l-2 border-primary rounded-tl"></div>
+      <div className="absolute -top-1 -right-1 w-4 h-4 border-t-2 border-r-2 border-primary rounded-tr"></div>
+      <div className="absolute -bottom-1 -left-1 w-4 h-4 border-b-2 border-l-2 border-primary rounded-bl"></div>
+      <div className="absolute -bottom-1 -right-1 w-4 h-4 border-b-2 border-r-2 border-primary rounded-br"></div>
     </div>
   </div>
   
@@ -1647,13 +1647,13 @@ className="block">
         className={cn(
           'p-3 rounded-xl border-2 transition-all text-center group',
           selectedAspectRatio.width === ratio.width && selectedAspectRatio.height === ratio.height
-            ? 'border-brand bg-brand/10 text-brand'
-            : 'border-neutral-200 text-neutral-600 hover:border-brand/50'
+            ? 'border-primary bg-primary/10 text-primary'
+            : 'border text-muted-foreground hover:border-primary/50'
         )}
       >
         {/* <div className="bg-white rounded-lg p-4">
-  <p className="text-xs text-neutral-500 mb-1">Voice Pitch</p>
-  <p className="font-semibold text-neutral-900">{selectedPitch}/10</p>
+  <p className="text-xs text-muted-foreground mb-1">Voice Pitch</p>
+  <p className="font-semibold text-foreground">{selectedPitch}/10</p>
 </div> */}
         {/* Mini preview in button */}
         <div className="flex items-center justify-center mb-2">
@@ -1661,8 +1661,8 @@ className="block">
             className={cn(
               "border transition-colors",
               selectedAspectRatio.width === ratio.width && selectedAspectRatio.height === ratio.height
-                ? 'border-brand bg-brand/20'
-                : 'border-neutral-300 bg-neutral-100 group-hover:border-brand/50'
+                ? 'border-primary bg-primary/20'
+                : 'border bg-muted group-hover:border-primary/50'
             )}
             style={{
               width: ratio.width > ratio.height ? '32px' : ratio.width === ratio.height ? '24px' : '16px',
@@ -1671,7 +1671,7 @@ className="block">
           />
         </div>
         <p className="font-semibold text-sm">{ratio.label.split(' ')[0]}</p>
-        <p className="text-xs text-neutral-500 mt-1">{ratio.width} × {ratio.height}</p>
+        <p className="text-xs text-muted-foreground mt-1">{ratio.width} × {ratio.height}</p>
       </button>
     ))}
   </div>
@@ -1679,14 +1679,14 @@ className="block">
 
       {/* Expression Dropdown */}
       <div>
-        <label className="block text-sm font-medium text-neutral-700 mb-2">
+        <label className="block text-sm font-medium text-foreground mb-2">
           Expression
-          <span className="ml-2 text-neutral-500 font-normal">How the avatar looks</span>
+          <span className="ml-2 text-muted-foreground font-normal">How the avatar looks</span>
         </label>
         <select
           value={selectedExpression}
           onChange={(e) => setSelectedExpression(e.target.value as 'default' | 'happy')}
-          className="w-full bg-white border-2 border-neutral-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 transition-smooth"
+          className="w-full bg-white border-2 border rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-primary focus:ring-2 focus:ring-ring/20 transition-smooth"
         >
           <option value="default">Default - Neutral expression</option>
           <option value="happy">Happy - Cheerful expression</option>
@@ -1695,14 +1695,14 @@ className="block">
 
       {/* Talking Style Dropdown */}
       <div>
-        <label className="block text-sm font-medium text-neutral-700 mb-2">
+        <label className="block text-sm font-medium text-foreground mb-2">
           Talking Style
-          <span className="ml-2 text-neutral-500 font-normal">Voice delivery style</span>
+          <span className="ml-2 text-muted-foreground font-normal">Voice delivery style</span>
         </label>
         <select
           value={selectedTalkingStyle}
           onChange={(e) => setSelectedTalkingStyle(e.target.value as 'stable' | 'expressive')}
-          className="w-full bg-white border-2 border-neutral-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 transition-smooth"
+          className="w-full bg-white border-2 border rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-primary focus:ring-2 focus:ring-ring/20 transition-smooth"
         >
           <option value="stable">Stable - Consistent and calm tone</option>
           <option value="expressive">Expressive - Dynamic and animated tone</option>
@@ -1710,9 +1710,9 @@ className="block">
       </div>
    {/* Pitch Control */}
 <div>
-  <label className="block text-sm font-medium text-neutral-700 mb-2">
+  <label className="block text-sm font-medium text-foreground mb-2">
     Voice Pitch
-    <span className="ml-2 text-neutral-500 font-normal">Adjust voice tone (1-10)</span>
+    <span className="ml-2 text-muted-foreground font-normal">Adjust voice tone (1-10)</span>
   </label>
   <div className="space-y-3">
     {/* Slider and Input Combined */}
@@ -1726,7 +1726,7 @@ className="block">
           step="1"
           value={selectedPitch}
           onChange={(e) => setSelectedPitch(Number(e.target.value))}
-          className="w-full h-2 bg-neutral-200 rounded-lg appearance-none cursor-pointer accent-brand"
+          className="w-full h-2 bg-muted rounded-lg appearance-none cursor-pointer accent-brand"
           style={{
             background: `linear-gradient(to right, rgb(var(--brand)) 0%, rgb(var(--brand)) ${((selectedPitch - 1) / 9) * 100}%, #e5e7eb ${((selectedPitch - 1) / 9) * 100}%, #e5e7eb 100%)`
           }}
@@ -1753,9 +1753,9 @@ className="block">
             if (value < 1) setSelectedPitch(1)
             if (value > 10) setSelectedPitch(10)
           }}
-          className="w-20 bg-white border-2 border-neutral-200 rounded-xl px-3 py-2 text-center text-lg font-bold text-brand focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20"
+          className="w-20 bg-white border-2 border rounded-xl px-3 py-2 text-center text-lg font-bold text-primary focus:outline-none focus:border-primary focus:ring-2 focus:ring-ring/20"
         />
-        <div className="absolute -bottom-5 left-1/2 -translate-x-1/2 text-xs text-neutral-500 whitespace-nowrap">
+        <div className="absolute -bottom-5 left-1/2 -translate-x-1/2 text-xs text-muted-foreground whitespace-nowrap">
           / 10
         </div>
       </div>
@@ -1764,10 +1764,10 @@ className="block">
     {/* Description */}
     <div className="flex items-center justify-between pt-2">
       <div className="text-sm">
-        <p className="text-neutral-900 font-medium">
+        <p className="text-foreground font-medium">
           {selectedPitch <= 3 ? 'Lower Pitch' : selectedPitch <= 7 ? 'Normal Pitch' : 'Higher Pitch'}
         </p>
-        <p className="text-neutral-500 text-xs">
+        <p className="text-muted-foreground text-xs">
           {selectedPitch <= 3 ? 'Deeper, more serious tone' : selectedPitch <= 7 ? 'Natural voice tone' : 'Brighter, more energetic tone'}
         </p>
       </div>
@@ -1779,8 +1779,8 @@ className="block">
           className={cn(
             "px-3 py-1.5 rounded-lg text-xs font-medium transition-colors",
             selectedPitch === 3
-              ? "bg-brand text-white"
-              : "bg-neutral-100 text-neutral-600 hover:bg-neutral-200"
+              ? "bg-primary text-white"
+              : "bg-muted text-muted-foreground hover:bg-muted/80"
           )}
         >
           Low
@@ -1790,8 +1790,8 @@ className="block">
           className={cn(
             "px-3 py-1.5 rounded-lg text-xs font-medium transition-colors",
             selectedPitch === 5
-              ? "bg-brand text-white"
-              : "bg-neutral-100 text-neutral-600 hover:bg-neutral-200"
+              ? "bg-primary text-white"
+              : "bg-muted text-muted-foreground hover:bg-muted/80"
           )}
         >
           Normal
@@ -1801,8 +1801,8 @@ className="block">
           className={cn(
             "px-3 py-1.5 rounded-lg text-xs font-medium transition-colors",
             selectedPitch === 8
-              ? "bg-brand text-white"
-              : "bg-neutral-100 text-neutral-600 hover:bg-neutral-200"
+              ? "bg-primary text-white"
+              : "bg-muted text-muted-foreground hover:bg-muted/80"
           )}
         >
           High
@@ -1813,9 +1813,9 @@ className="block">
 </div>
 {/* Offset X Control */}
 <div>
-  <label className="block text-sm font-medium text-neutral-700 mb-2">
+  <label className="block text-sm font-medium text-foreground mb-2">
     Offset X
-    <span className="ml-2 text-neutral-500 font-normal">Horizontal position (-1.00 to 1.00)</span>
+    <span className="ml-2 text-muted-foreground font-normal">Horizontal position (-1.00 to 1.00)</span>
   </label>
   <div className="space-y-3">
     <div className="flex items-center gap-4">
@@ -1827,7 +1827,7 @@ className="block">
   step="0.01"
   value={selectedOffsetX}
   onChange={(e) => setSelectedOffsetX(Number(e.target.value))}
-  className="w-full h-2 bg-neutral-200 rounded-lg appearance-none cursor-pointer accent-brand"
+  className="w-full h-2 bg-muted rounded-lg appearance-none cursor-pointer accent-brand"
   style={{
     background: selectedOffsetX >= 0
       ? `linear-gradient(to right, 
@@ -1866,17 +1866,17 @@ className="block">
             if (value < -1) setSelectedOffsetX(-1)
             if (value > 1) setSelectedOffsetX(1)
           }}
-          className="w-24 bg-white border-2 border-neutral-200 rounded-xl px-3 py-2 text-center text-lg font-bold text-brand focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20"
+          className="w-24 bg-white border-2 border rounded-xl px-3 py-2 text-center text-lg font-bold text-primary focus:outline-none focus:border-primary focus:ring-2 focus:ring-ring/20"
         />
       </div>
     </div>
     
     <div className="flex items-center justify-between pt-2">
       <div className="text-sm">
-        <p className="text-neutral-900 font-medium">
+        <p className="text-foreground font-medium">
           {selectedOffsetX < -0.3 ? 'Left' : selectedOffsetX > 0.3 ? 'Right' : 'Center'}
         </p>
-        <p className="text-neutral-500 text-xs">
+        <p className="text-muted-foreground text-xs">
           {selectedOffsetX < -0.3 ? 'Avatar positioned left' : selectedOffsetX > 0.3 ? 'Avatar positioned right' : 'Avatar centered horizontally'}
         </p>
       </div>
@@ -1887,8 +1887,8 @@ className="block">
           className={cn(
             "px-3 py-1.5 rounded-lg text-xs font-medium transition-colors",
             selectedOffsetX === -0.5
-              ? "bg-brand text-white"
-              : "bg-neutral-100 text-neutral-600 hover:bg-neutral-200"
+              ? "bg-primary text-white"
+              : "bg-muted text-muted-foreground hover:bg-muted/80"
           )}
         >
           Left
@@ -1898,8 +1898,8 @@ className="block">
           className={cn(
             "px-3 py-1.5 rounded-lg text-xs font-medium transition-colors",
             selectedOffsetX === 0
-              ? "bg-brand text-white"
-              : "bg-neutral-100 text-neutral-600 hover:bg-neutral-200"
+              ? "bg-primary text-white"
+              : "bg-muted text-muted-foreground hover:bg-muted/80"
           )}
         >
           Center
@@ -1909,8 +1909,8 @@ className="block">
           className={cn(
             "px-3 py-1.5 rounded-lg text-xs font-medium transition-colors",
             selectedOffsetX === 0.5
-              ? "bg-brand text-white"
-              : "bg-neutral-100 text-neutral-600 hover:bg-neutral-200"
+              ? "bg-primary text-white"
+              : "bg-muted text-muted-foreground hover:bg-muted/80"
           )}
         >
           Right
@@ -1922,9 +1922,9 @@ className="block">
 
 {/* Offset Y Control */}
 <div>
-  <label className="block text-sm font-medium text-neutral-700 mb-2">
+  <label className="block text-sm font-medium text-foreground mb-2">
     Offset Y
-    <span className="ml-2 text-neutral-500 font-normal">Vertical position (-1.00 to 1.00)</span>
+    <span className="ml-2 text-muted-foreground font-normal">Vertical position (-1.00 to 1.00)</span>
   </label>
   <div className="space-y-3">
     <div className="flex items-center gap-4">
@@ -1936,7 +1936,7 @@ className="block">
   step="0.01"
   value={selectedOffsetY}
   onChange={(e) => setSelectedOffsetY(Number(e.target.value))}
-  className="w-full h-2 bg-neutral-200 rounded-lg appearance-none cursor-pointer accent-brand"
+  className="w-full h-2 bg-muted rounded-lg appearance-none cursor-pointer accent-brand"
   style={{
     background: selectedOffsetY >= 0
       ? `linear-gradient(to right, 
@@ -1975,17 +1975,17 @@ className="block">
             if (value < -1) setSelectedOffsetY(-1)
             if (value > 1) setSelectedOffsetY(1)
           }}
-          className="w-24 bg-white border-2 border-neutral-200 rounded-xl px-3 py-2 text-center text-lg font-bold text-brand focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20"
+          className="w-24 bg-white border-2 border rounded-xl px-3 py-2 text-center text-lg font-bold text-primary focus:outline-none focus:border-primary focus:ring-2 focus:ring-ring/20"
         />
       </div>
     </div>
     
     <div className="flex items-center justify-between pt-2">
       <div className="text-sm">
-        <p className="text-neutral-900 font-medium">
+        <p className="text-foreground font-medium">
           {selectedOffsetY < -0.3 ? 'Upper' : selectedOffsetY > 0.3 ? 'Lower' : 'Center'}
         </p>
-        <p className="text-neutral-500 text-xs">
+        <p className="text-muted-foreground text-xs">
           {selectedOffsetY < -0.3 ? 'Avatar positioned upper' : selectedOffsetY > 0.3 ? 'Avatar positioned lower' : 'Avatar centered vertically'}
         </p>
       </div>
@@ -1996,8 +1996,8 @@ className="block">
           className={cn(
             "px-3 py-1.5 rounded-lg text-xs font-medium transition-colors",
             selectedOffsetY === -0.5
-              ? "bg-brand text-white"
-              : "bg-neutral-100 text-neutral-600 hover:bg-neutral-200"
+              ? "bg-primary text-white"
+              : "bg-muted text-muted-foreground hover:bg-muted/80"
           )}
         >
           Upper
@@ -2007,8 +2007,8 @@ className="block">
           className={cn(
             "px-3 py-1.5 rounded-lg text-xs font-medium transition-colors",
             selectedOffsetY === 0
-              ? "bg-brand text-white"
-              : "bg-neutral-100 text-neutral-600 hover:bg-neutral-200"
+              ? "bg-primary text-white"
+              : "bg-muted text-muted-foreground hover:bg-muted/80"
           )}
         >
           Center
@@ -2018,8 +2018,8 @@ className="block">
           className={cn(
             "px-3 py-1.5 rounded-lg text-xs font-medium transition-colors",
             selectedOffsetY === 0.5
-              ? "bg-brand text-white"
-              : "bg-neutral-100 text-neutral-600 hover:bg-neutral-200"
+              ? "bg-primary text-white"
+              : "bg-muted text-muted-foreground hover:bg-muted/80"
           )}
         >
           Lower
@@ -2054,24 +2054,24 @@ className="block">
     </div>
 
     {/* Preview Settings Card */}
-    <div className="bg-brand/5 border-2 border-brand/20 rounded-xl p-4">
-      <p className="text-sm font-medium text-brand mb-2">Selected Configuration</p>
+    <div className="bg-primary/5 border-2 border-primary/20 rounded-xl p-4">
+      <p className="text-sm font-medium text-primary mb-2">Selected Configuration</p>
       <div className="grid grid-cols-2 gap-3 text-sm">
         <div>
-          <span className="text-neutral-600">Aspect Ratio:</span>
-          <span className="ml-2 font-semibold text-neutral-900">{selectedAspectRatio.width}×{selectedAspectRatio.height}</span>
+          <span className="text-muted-foreground">Aspect Ratio:</span>
+          <span className="ml-2 font-semibold text-foreground">{selectedAspectRatio.width}×{selectedAspectRatio.height}</span>
         </div>
         <div>
-          <span className="text-neutral-600">Expression:</span>
-          <span className="ml-2 font-semibold text-neutral-900 capitalize">{selectedExpression}</span>
+          <span className="text-muted-foreground">Expression:</span>
+          <span className="ml-2 font-semibold text-foreground capitalize">{selectedExpression}</span>
         </div>
         <div>
-          <span className="text-neutral-600">Talking Style:</span>
-          <span className="ml-2 font-semibold text-neutral-900 capitalize">{selectedTalkingStyle}</span>
+          <span className="text-muted-foreground">Talking Style:</span>
+          <span className="ml-2 font-semibold text-foreground capitalize">{selectedTalkingStyle}</span>
         </div>
          <div>
-      <span className="text-neutral-600">Voice Pitch:</span>
-      <span className="ml-2 font-semibold text-neutral-900">{selectedPitch}/10</span>
+      <span className="text-muted-foreground">Voice Pitch:</span>
+      <span className="ml-2 font-semibold text-foreground">{selectedPitch}/10</span>
     </div>
  
       </div>
@@ -2081,7 +2081,7 @@ className="block">
            {modalStep === 'background' && (
           <div className="space-y-6">
             {/* Upload Area */}
-            <div className="border-2 border-dashed border-neutral-300 rounded-xl p-8 text-center hover:border-brand transition-colors">
+            <div className="border-2 border-dashed border rounded-xl p-8 text-center hover:border-primary transition-colors">
               <input
                 type="file"
                 id="background-upload"
@@ -2116,19 +2116,19 @@ className="block">
                   </div>
                 ) : (
                   <>
-                    <div className="w-16 h-16 bg-neutral-100 rounded-full flex items-center justify-center mb-4">
-                      <svg className="w-8 h-8 text-neutral-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <div className="w-16 h-16 bg-muted rounded-full flex items-center justify-center mb-4">
+                      <svg className="w-8 h-8 text-muted-foreground/60" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
                       </svg>
                     </div>
-                    <p className="text-lg font-semibold text-neutral-900 mb-2">
+                    <p className="text-lg font-semibold text-foreground mb-2">
                       Upload Background Image
                     </p>
-                    <p className="text-sm text-neutral-500 mb-4">
+                    <p className="text-sm text-muted-foreground mb-4">
                       Click to browse or drag and drop<br />
                       PNG, JPG, GIF up to 10MB
                     </p>
-                    <div className="inline-flex items-center gap-2 px-4 py-2 bg-brand text-white rounded-lg hover:bg-brand/90 transition-colors">
+                    <div className="inline-flex items-center gap-2 px-4 py-2 bg-primary text-white rounded-lg hover:bg-primary/90 transition-colors">
                       <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
                       </svg>
@@ -2157,8 +2157,8 @@ className="block">
                 className={cn(
                   'w-full py-3 rounded-xl font-semibold transition-colors flex items-center justify-center gap-2',
                   uploadingBackground
-                    ? 'bg-neutral-200 text-neutral-400 cursor-not-allowed'
-                    : 'bg-brand text-white hover:bg-brand/90'
+                    ? 'bg-muted text-muted-foreground/60 cursor-not-allowed'
+                    : 'bg-primary text-white hover:bg-primary/90'
                 )}
               >
                 {uploadingBackground ? (
@@ -2192,7 +2192,7 @@ className="block">
 
             {/* Skip Option */}
             <div className="text-center">
-              <p className="text-sm text-neutral-600 mb-2">
+              <p className="text-sm text-muted-foreground mb-2">
                 or skip this step to use default background
               </p>
             </div>
@@ -2201,7 +2201,7 @@ className="block">
            {modalStep === 'voice' && (
           <div className="space-y-6">
             {/* Gender Toggle */}
-            <div className="flex items-center justify-center gap-4 p-4 bg-neutral-50 rounded-xl">
+            <div className="flex items-center justify-center gap-4 p-4 bg-muted/50 rounded-xl">
               <button
                 onClick={() => {
                   setSelectedGender('male')
@@ -2211,8 +2211,8 @@ className="block">
                 className={cn(
                   'px-6 py-2.5 rounded-lg font-semibold transition-all',
                   selectedGender === 'male'
-                    ? 'bg-brand text-white shadow-md'
-                    : 'bg-white text-neutral-600 hover:text-brand'
+                    ? 'bg-primary text-white shadow-md'
+                    : 'bg-white text-muted-foreground hover:text-primary'
                 )}
               >
                 <div className="flex items-center gap-2">
@@ -2231,8 +2231,8 @@ className="block">
                 className={cn(
                   'px-6 py-2.5 rounded-lg font-semibold transition-all',
                   selectedGender === 'female'
-                    ? 'bg-brand text-white shadow-md'
-                    : 'bg-white text-neutral-600 hover:text-brand'
+                    ? 'bg-primary text-white shadow-md'
+                    : 'bg-white text-muted-foreground hover:text-primary'
                 )}
               >
                 <div className="flex items-center gap-2">
@@ -2247,8 +2247,8 @@ className="block">
             {/* Voices List */}
             {loadingVoices ? (
               <div className="flex flex-col items-center justify-center py-12">
-                <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-brand mb-4"></div>
-                <p className="text-neutral-600">Loading voices...</p>
+                <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary mb-4"></div>
+                <p className="text-muted-foreground">Loading voices...</p>
               </div>
             ) : voiceError ? (
               <div className="flex flex-col items-center justify-center py-12">
@@ -2256,21 +2256,21 @@ className="block">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                 </svg>
                 <p className="text-red-600 text-lg mb-2">Error loading voices</p>
-                <p className="text-neutral-500 text-sm mb-4">{voiceError}</p>
+                <p className="text-muted-foreground text-sm mb-4">{voiceError}</p>
                 <button
                   onClick={() => fetchVoices(selectedGender)}
-                  className="px-4 py-2 bg-brand text-white rounded-lg hover:bg-brand/90 transition-colors"
+                  className="px-4 py-2 bg-primary text-white rounded-lg hover:bg-primary/90 transition-colors"
                 >
                   Try Again
                 </button>
               </div>
             ) : voices.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-12">
-                <svg className="w-16 h-16 text-neutral-300 mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <svg className="w-16 h-16 text-muted-foreground/60 mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />
                 </svg>
-                <p className="text-neutral-600 text-lg">No voices available</p>
-                <p className="text-neutral-500 text-sm">Try selecting a different gender</p>
+                <p className="text-muted-foreground text-lg">No voices available</p>
+                <p className="text-muted-foreground text-sm">Try selecting a different gender</p>
               </div>
             ) : (
               <div className="space-y-3 max-h-[400px] overflow-y-auto">
@@ -2281,14 +2281,14 @@ className="block">
                     className={cn(
                       'w-full p-4 rounded-xl border-2 transition-all text-left hover:shadow-md',
                       selectedVoice === voice.voice_id
-                        ? 'border-brand bg-brand/5 shadow-lg ring-2 ring-brand/20'
-                        : 'border-neutral-200 hover:border-brand/50'
+                        ? 'border-primary bg-primary/5 shadow-lg ring-2 ring-brand/20'
+                        : 'border hover:border-primary/50'
                     )}
                   >
                     <div className="flex items-center justify-between gap-4">
                       <div className="flex-1 min-w-0">
-                        <p className="font-semibold text-neutral-900 mb-1">{voice.name}</p>
-                        <p className="text-sm text-neutral-600">{voice.language} • {voice.gender}</p>
+                        <p className="font-semibold text-foreground mb-1">{voice.name}</p>
+                        <p className="text-sm text-muted-foreground">{voice.language} • {voice.gender}</p>
                       </div>
                       
                       <div className="flex items-center gap-2 flex-shrink-0">
@@ -2302,8 +2302,8 @@ className="block">
                             className={cn(
                               'p-2 rounded-lg transition-colors',
                               playingAudio === voice.voice_id
-                                ? 'bg-brand text-white'
-                                : 'bg-neutral-100 text-neutral-600 hover:bg-brand hover:text-white'
+                                ? 'bg-primary text-white'
+                                : 'bg-muted text-muted-foreground hover:bg-primary hover:text-white'
                             )}
                           >
                             {playingAudio === voice.voice_id ? (
@@ -2321,7 +2321,7 @@ className="block">
                         
                         {/* Selected Checkmark */}
                         {selectedVoice === voice.voice_id && (
-                          <div className="w-6 h-6 bg-brand rounded-full flex items-center justify-center">
+                          <div className="w-6 h-6 bg-primary rounded-full flex items-center justify-center">
                             <svg className="w-4 h-4 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
                             </svg>
@@ -2339,9 +2339,9 @@ className="block">
         {modalStep === 'generate' && (
           <div className="space-y-6">
             {/* Summary Card */}
-            <div className="bg-gradient-to-br from-brand/5 to-brand/10 border-2 border-brand/20 rounded-xl p-6">
-              <h3 className="text-lg font-bold text-neutral-900 mb-4 flex items-center gap-2">
-                <svg className="w-6 h-6 text-brand" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <div className="bg-gradient-to-br from-primary/5 to-primary/10 border-2 border-primary/20 rounded-xl p-6">
+              <h3 className="text-lg font-bold text-foreground mb-4 flex items-center gap-2">
+                <svg className="w-6 h-6 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
                 </svg>
                 Video Configuration Summary
@@ -2349,45 +2349,45 @@ className="block">
               
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="bg-white rounded-lg p-4">
-                  <p className="text-xs text-neutral-500 mb-1">Language</p>
-                  <p className="font-semibold text-neutral-900">
+                  <p className="text-xs text-muted-foreground mb-1">Language</p>
+                  <p className="font-semibold text-foreground">
                     {locales.find(l => l.locale === selectedLocale)?.locale_name || selectedLocale}
                   </p>
                 </div>
                 <div className="bg-white rounded-lg p-4">
-  <p className="text-xs text-neutral-500 mb-1">Aspect Ratio</p>
-  <p className="font-semibold text-neutral-900">
+  <p className="text-xs text-muted-foreground mb-1">Aspect Ratio</p>
+  <p className="font-semibold text-foreground">
     {selectedAspectRatio.width} × {selectedAspectRatio.height}
   </p>
 </div>
                 
                 <div className="bg-white rounded-lg p-4">
-                  <p className="text-xs text-neutral-500 mb-1">Avatar</p>
-                  <p className="font-semibold text-neutral-900">
+                  <p className="text-xs text-muted-foreground mb-1">Avatar</p>
+                  <p className="font-semibold text-foreground">
                     {avatars.find(a => a.avatar_id === selectedAvatar)?.avatar_name || 'Selected'}
                   </p>
                 </div>
                 
                 <div className="bg-white rounded-lg p-4">
-                  <p className="text-xs text-neutral-500 mb-1">Expression</p>
-                  <p className="font-semibold text-neutral-900 capitalize">{selectedExpression}</p>
+                  <p className="text-xs text-muted-foreground mb-1">Expression</p>
+                  <p className="font-semibold text-foreground capitalize">{selectedExpression}</p>
                 </div>
                 
                 <div className="bg-white rounded-lg p-4">
-                  <p className="text-xs text-neutral-500 mb-1">Talking Style</p>
-                  <p className="font-semibold text-neutral-900 capitalize">{selectedTalkingStyle}</p>
+                  <p className="text-xs text-muted-foreground mb-1">Talking Style</p>
+                  <p className="font-semibold text-foreground capitalize">{selectedTalkingStyle}</p>
                 </div>
                 
                 <div className="bg-white rounded-lg p-4">
-                  <p className="text-xs text-neutral-500 mb-1">Voice</p>
-                  <p className="font-semibold text-neutral-900">
+                  <p className="text-xs text-muted-foreground mb-1">Voice</p>
+                  <p className="font-semibold text-foreground">
                     {voices.find(v => v.voice_id === selectedVoice)?.name || 'Selected'}
                   </p>
                 </div>
                 
                 <div className="bg-white rounded-lg p-4">
-                  <p className="text-xs text-neutral-500 mb-1">Background</p>
-                  <p className="font-semibold text-neutral-900">
+                  <p className="text-xs text-muted-foreground mb-1">Background</p>
+                  <p className="font-semibold text-foreground">
                     {backgroundUrl ? 'Custom Image' : 'Default Video'}
                   </p>
                 </div>
@@ -2397,9 +2397,9 @@ className="block">
             {/* Emotion Selector */}
             {/* Emotion Selector */}
 <div>
-  <label className="block text-sm font-medium text-neutral-700 mb-3">
+  <label className="block text-sm font-medium text-foreground mb-3">
     Voice Emotion
-    <span className="ml-2 text-neutral-500 font-normal">Optional enhancement</span>
+    <span className="ml-2 text-muted-foreground font-normal">Optional enhancement</span>
   </label>
   <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
     {['Excited', 'Friendly', 'Serious', 'Soothing', 'Broadcaster', 'Angry'].map((emotion) => (
@@ -2409,8 +2409,8 @@ className="block">
         className={cn(
           'px-4 py-3 rounded-xl border-2 transition-all font-medium',
           selectedEmotion === emotion
-            ? 'border-brand bg-brand/10 text-brand'
-            : 'border-neutral-200 text-neutral-600 hover:border-brand/50'
+            ? 'border-primary bg-primary/10 text-primary'
+            : 'border text-muted-foreground hover:border-primary/50'
         )}
       >
         {emotion}
@@ -2421,17 +2421,17 @@ className="block">
 
             {/* Script Preview */}
       {/* Script Preview - MAKE THIS EDITABLE TOO */}
-<div className="border-2 border-neutral-200 rounded-xl p-6 bg-neutral-50">
+<div className="border-2 border rounded-xl p-6 bg-muted/50">
   <div className="flex items-center justify-between mb-3">
-    <h3 className="font-semibold text-neutral-900">Script (Editable)</h3>
-    <span className="text-xs text-neutral-500">
+    <h3 className="font-semibold text-foreground">Script (Editable)</h3>
+    <span className="text-xs text-muted-foreground">
       {script.length} characters
     </span>
   </div>
   <textarea
     value={script}
     onChange={(e) => setScript(e.target.value)}
-    className="w-full min-h-[120px] max-h-40 p-4 border-2 border-neutral-200 rounded-lg focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 resize-y font-sans text-sm text-neutral-700 leading-relaxed bg-white"
+    className="w-full min-h-[120px] max-h-40 p-4 border-2 border rounded-lg focus:outline-none focus:border-primary focus:ring-2 focus:ring-ring/20 resize-y font-sans text-sm text-foreground leading-relaxed bg-white"
     placeholder="Edit your script before generating..."
   />
 </div>
@@ -2439,9 +2439,9 @@ className="block">
             {/* Generation Status */}
             {generatingVideo && (
               <div className="bg-blue-50 border border-blue-200 rounded-lg p-6 flex flex-col items-center">
-                <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-brand mb-4"></div>
-                <p className="text-brand font-semibold mb-1">Generating your video...</p>
-                <p className="text-sm text-neutral-600">This may take a few moments</p>
+                <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary mb-4"></div>
+                <p className="text-primary font-semibold mb-1">Generating your video...</p>
+                <p className="text-sm text-muted-foreground">This may take a few moments</p>
               </div>
             )}
 
@@ -2473,7 +2473,7 @@ className="block">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
         </svg>
       ) : (
-        <div className="animate-spin rounded-full h-6 w-6 border-b-2 border-brand flex-shrink-0"></div>
+        <div className="animate-spin rounded-full h-6 w-6 border-b-2 border-primary flex-shrink-0"></div>
       )}
       <div>
         <p className={cn(
@@ -2495,7 +2495,7 @@ className="block">
     </div>
     {savingToDatabase && (
   <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 flex items-center gap-2">
-    <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-brand"></div>
+    <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-primary"></div>
     <p className="text-sm text-blue-700">Saving to your library...</p>
   </div>
 )}
@@ -2531,7 +2531,7 @@ className="block">
 {/* Modal Footer */}
 {/* Modal Footer */}
 {/* Modal Footer */}
-<div className="p-6 border-t border-neutral-200 flex items-center justify-between gap-4">
+<div className="p-6 border-t flex items-center justify-between gap-4">
   <button
     onClick={() => {
       if (modalStep === 'generate') {
@@ -2554,8 +2554,8 @@ className="block">
     className={cn(
       'px-6 py-2.5 rounded-xl font-medium transition-colors',
       generatingVideo || videoData
-        ? 'bg-neutral-100 text-neutral-400 cursor-not-allowed'
-        : 'text-neutral-700 hover:bg-neutral-100'
+        ? 'bg-muted text-muted-foreground/60 cursor-not-allowed'
+        : 'text-foreground hover:bg-muted'
     )}
   >
     {modalStep === 'language' ? 'Cancel' : 'Back'}
@@ -2568,8 +2568,8 @@ className="block">
       className={cn(
         'px-6 py-2.5 rounded-xl font-semibold transition-colors flex items-center gap-2',
         selectedLocale
-          ? 'bg-brand text-white hover:bg-brand/90'
-          : 'bg-neutral-200 text-neutral-400 cursor-not-allowed'
+          ? 'bg-primary text-white hover:bg-primary/90'
+          : 'bg-muted text-muted-foreground/60 cursor-not-allowed'
       )}
     >
       Next
@@ -2584,8 +2584,8 @@ className="block">
       className={cn(
         'px-6 py-2.5 rounded-xl font-semibold transition-colors flex items-center gap-2',
         script && !loadingScript
-          ? 'bg-brand text-white hover:bg-brand/90'
-          : 'bg-neutral-200 text-neutral-400 cursor-not-allowed'
+          ? 'bg-primary text-white hover:bg-primary/90'
+          : 'bg-muted text-muted-foreground/60 cursor-not-allowed'
       )}
     >
       Next
@@ -2600,8 +2600,8 @@ className="block">
       className={cn(
         'px-6 py-2.5 rounded-xl font-semibold transition-colors flex items-center gap-2',
         selectedAvatar
-          ? 'bg-brand text-white hover:bg-brand/90'
-          : 'bg-neutral-200 text-neutral-400 cursor-not-allowed'
+          ? 'bg-primary text-white hover:bg-primary/90'
+          : 'bg-muted text-muted-foreground/60 cursor-not-allowed'
       )}
     >
       Next
@@ -2612,7 +2612,7 @@ className="block">
   ) : modalStep === 'settings' ? (
     <button
       onClick={handleSettingsNext}
-      className="px-6 py-2.5 rounded-xl font-semibold bg-brand text-white hover:bg-brand/90 transition-colors flex items-center gap-2"
+      className="px-6 py-2.5 rounded-xl font-semibold bg-primary text-white hover:bg-primary/90 transition-colors flex items-center gap-2"
     >
       Next
       <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -2626,8 +2626,8 @@ className="block">
       className={cn(
         'px-6 py-2.5 rounded-xl font-semibold transition-colors flex items-center gap-2',
         uploadingBackground
-          ? 'bg-neutral-200 text-neutral-400 cursor-not-allowed'
-          : 'bg-brand text-white hover:bg-brand/90'
+          ? 'bg-muted text-muted-foreground/60 cursor-not-allowed'
+          : 'bg-primary text-white hover:bg-primary/90'
       )}
     >
       Next
@@ -2642,8 +2642,8 @@ className="block">
       className={cn(
         'px-6 py-2.5 rounded-xl font-semibold transition-colors flex items-center gap-2',
         selectedVoice
-          ? 'bg-brand text-white hover:bg-brand/90'
-          : 'bg-neutral-200 text-neutral-400 cursor-not-allowed'
+          ? 'bg-primary text-white hover:bg-primary/90'
+          : 'bg-muted text-muted-foreground/60 cursor-not-allowed'
       )}
     >
       Next
@@ -2658,8 +2658,8 @@ className="block">
       className={cn(
         'px-6 py-2.5 rounded-xl font-semibold transition-colors flex items-center gap-2',
         generatingVideo || videoData
-          ? 'bg-neutral-200 text-neutral-400 cursor-not-allowed'
-          : 'bg-brand text-white hover:bg-brand/90'
+          ? 'bg-muted text-muted-foreground/60 cursor-not-allowed'
+          : 'bg-primary text-white hover:bg-primary/90'
       )}
     >
       {generatingVideo ? (

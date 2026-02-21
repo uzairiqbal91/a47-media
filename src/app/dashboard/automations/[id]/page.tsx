@@ -144,7 +144,7 @@ export default function AutomationDetailPage({ params }: { params: { id: string 
     return (
       <div className="max-w-5xl mx-auto">
         <div className="flex items-center justify-center h-64">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-brand"></div>
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary"></div>
         </div>
       </div>
     )
@@ -153,11 +153,11 @@ export default function AutomationDetailPage({ params }: { params: { id: string 
   if (error || !automation) {
     return (
       <div className="max-w-5xl mx-auto">
-        <div className="bg-red-50 border border-red-200 rounded-xl p-6 text-center">
-          <p className="text-red-800">{error || 'Automation not found'}</p>
+        <div className="bg-destructive/5 border border-destructive/20 rounded-xl p-6 text-center">
+          <p className="text-destructive">{error || 'Automation not found'}</p>
           <Link
             href="/dashboard/automations"
-            className="inline-block mt-4 text-brand hover:underline"
+            className="inline-block mt-4 text-primary hover:underline"
           >
             Back to Automations
           </Link>
@@ -174,7 +174,7 @@ export default function AutomationDetailPage({ params }: { params: { id: string 
       <div className="mb-6">
         <Link
           href="/dashboard/automations"
-          className="inline-flex items-center text-sm text-neutral-500 hover:text-brand mb-4"
+          className="inline-flex items-center text-sm text-muted-foreground hover:text-primary mb-4"
         >
           <svg className="w-4 h-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
@@ -182,15 +182,15 @@ export default function AutomationDetailPage({ params }: { params: { id: string 
           Back to Automations
         </Link>
         <div className="flex items-center gap-3">
-          <div className={`w-3 h-3 rounded-full ${isActive ? 'bg-emerald-500' : 'bg-neutral-300'}`} />
-          <h1 className="text-3xl font-bold text-neutral-900">{automation.name}</h1>
+          <div className={`w-3 h-3 rounded-full ${isActive ? 'bg-primary' : 'bg-muted-foreground/30'}`} />
+          <h1 className="text-3xl font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">{automation.name}</h1>
           <span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${
-            isActive ? 'bg-emerald-100 text-emerald-700' : 'bg-neutral-100 text-neutral-600'
+            isActive ? 'bg-primary/10 text-primary' : 'bg-muted text-muted-foreground'
           }`}>
             {isActive ? 'Active' : 'Paused'}
           </span>
         </div>
-        <p className="text-neutral-600 mt-1">
+        <p className="text-muted-foreground mt-1">
           {automation.format_specs?.spec_name || 'Unknown Format'} &middot; {
             automation.schedule_type === 'hourly'
               ? 'Every hour'
@@ -208,18 +208,18 @@ export default function AutomationDetailPage({ params }: { params: { id: string 
       </div>
 
       {/* Tabs */}
-      <div className="flex gap-1 mb-6 border-b border-neutral-200">
+      <div className="flex gap-1 mb-6 border-b border-border">
         <button
           onClick={() => setActiveTab('runs')}
           className={`px-4 py-2.5 text-sm font-medium border-b-2 transition-colors ${
             activeTab === 'runs'
-              ? 'border-brand text-brand'
-              : 'border-transparent text-neutral-500 hover:text-neutral-700'
+              ? 'border-primary text-primary'
+              : 'border-transparent text-muted-foreground hover:text-foreground'
           }`}
         >
           Runs
           {totalRuns > 0 && (
-            <span className="ml-2 px-2 py-0.5 text-xs rounded-full bg-neutral-100 text-neutral-600">
+            <span className="ml-2 px-2 py-0.5 text-xs rounded-full bg-muted text-muted-foreground">
               {totalRuns}
             </span>
           )}
@@ -228,8 +228,8 @@ export default function AutomationDetailPage({ params }: { params: { id: string 
           onClick={() => setActiveTab('settings')}
           className={`px-4 py-2.5 text-sm font-medium border-b-2 transition-colors ${
             activeTab === 'settings'
-              ? 'border-brand text-brand'
-              : 'border-transparent text-neutral-500 hover:text-neutral-700'
+              ? 'border-primary text-primary'
+              : 'border-transparent text-muted-foreground hover:text-foreground'
           }`}
         >
           Settings
@@ -241,7 +241,7 @@ export default function AutomationDetailPage({ params }: { params: { id: string 
         <div>
           {runsLoading && runs.length === 0 ? (
             <div className="flex items-center justify-center h-32">
-              <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-brand"></div>
+              <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
             </div>
           ) : (
             <>

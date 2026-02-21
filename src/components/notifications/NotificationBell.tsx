@@ -25,13 +25,46 @@ export function NotificationBell() {
     }
   }
 
-  // Initial fetch and polling
+  // Initial fetch and visibility-gated polling
   useEffect(() => {
     fetchNotifications()
 
-    // Poll every 30 seconds
-    const interval = setInterval(fetchNotifications, 30000)
-    return () => clearInterval(interval)
+    // Poll every 60 seconds, but only when tab is visible
+    let interval: ReturnType<typeof setInterval> | null = null
+
+    const startPolling = () => {
+      if (!interval) {
+        interval = setInterval(fetchNotifications, 60000)
+      }
+    }
+
+    const stopPolling = () => {
+      if (interval) {
+        clearInterval(interval)
+        interval = null
+      }
+    }
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        fetchNotifications() // Immediate fetch on tab focus
+        startPolling()
+      } else {
+        stopPolling()
+      }
+    }
+
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+
+    // Only start polling if tab is already visible
+    if (document.visibilityState === 'visible') {
+      startPolling()
+    }
+
+    return () => {
+      stopPolling()
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+    }
   }, [])
 
   // Close dropdown when clicking outside
@@ -119,9 +152,9 @@ export function NotificationBell() {
       {/* Bell Button */}
       <button
         onClick={() => setIsOpen(!isOpen)}
-        className="relative p-2 rounded-lg hover:bg-neutral-100 transition-colors"
+        className="relative p-2 rounded-lg hover:bg-muted transition-colors"
       >
-        <svg className="w-6 h-6 text-neutral-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+        <svg className="w-6 h-6 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
         </svg>
 
@@ -135,15 +168,15 @@ export function NotificationBell() {
 
       {/* Dropdown */}
       {isOpen && (
-        <div className="absolute right-0 mt-2 w-80 bg-white rounded-xl shadow-xl border border-neutral-200 z-50 overflow-hidden">
+        <div className="absolute right-0 mt-2 w-80 bg-white rounded-xl shadow-xl border border z-50 overflow-hidden">
           {/* Header */}
-          <div className="px-4 py-3 bg-neutral-50 border-b border-neutral-200 flex items-center justify-between">
-            <h3 className="font-semibold text-neutral-900">Notifications</h3>
+          <div className="px-4 py-3 bg-muted/50 border-b border flex items-center justify-between">
+            <h3 className="font-semibold text-foreground">Notifications</h3>
             {unreadCount > 0 && (
               <button
                 onClick={handleMarkAllRead}
                 disabled={isLoading}
-                className="text-xs text-brand hover:underline disabled:opacity-50"
+                className="text-xs text-primary hover:underline disabled:opacity-50"
               >
                 Mark all read
               </button>
@@ -154,10 +187,10 @@ export function NotificationBell() {
           <div className="max-h-96 overflow-y-auto">
             {notifications.length === 0 ? (
               <div className="py-8 text-center">
-                <svg className="w-12 h-12 mx-auto text-neutral-300 mb-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <svg className="w-12 h-12 mx-auto text-muted-foreground/40 mb-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
                 </svg>
-                <p className="text-neutral-500 text-sm">No notifications yet</p>
+                <p className="text-muted-foreground text-sm">No notifications yet</p>
               </div>
             ) : (
               notifications.map((notification) => (
@@ -168,30 +201,30 @@ export function NotificationBell() {
                       handleMarkAsRead(notification.id)
                     }
                   }}
-                  className={`px-4 py-3 border-b border-neutral-100 last:border-b-0 cursor-pointer hover:bg-neutral-50 transition-colors ${
+                  className={`px-4 py-3 border-b border-border/50 last:border-b-0 cursor-pointer hover:bg-muted/50 transition-colors ${
                     !notification.is_read ? 'bg-blue-50/50' : ''
                   }`}
                 >
                   <div className="flex gap-3">
                     {getNotificationIcon(notification.type)}
                     <div className="flex-1 min-w-0">
-                      <p className={`text-sm ${!notification.is_read ? 'font-semibold' : 'font-medium'} text-neutral-900`}>
+                      <p className={`text-sm ${!notification.is_read ? 'font-semibold' : 'font-medium'} text-foreground`}>
                         {notification.title}
                       </p>
-                      <p className="text-sm text-neutral-600 line-clamp-2">
+                      <p className="text-sm text-muted-foreground line-clamp-2">
                         {notification.message}
                       </p>
                       {notification.preview_data?.article_title && (
-                        <p className="text-xs text-neutral-500 mt-1 truncate">
+                        <p className="text-xs text-muted-foreground mt-1 truncate">
                           "{notification.preview_data.article_title}"
                         </p>
                       )}
-                      <p className="text-xs text-neutral-400 mt-1">
+                      <p className="text-xs text-muted-foreground/60 mt-1">
                         {getTimeAgo(notification.created_at)}
                       </p>
                     </div>
                     {!notification.is_read && (
-                      <div className="w-2 h-2 bg-brand rounded-full flex-shrink-0 mt-2" />
+                      <div className="w-2 h-2 bg-primary rounded-full flex-shrink-0 mt-2" />
                     )}
                   </div>
                 </div>
@@ -201,10 +234,10 @@ export function NotificationBell() {
 
           {/* Footer */}
           {notifications.length > 0 && (
-            <div className="px-4 py-3 bg-neutral-50 border-t border-neutral-200">
+            <div className="px-4 py-3 bg-muted/50 border-t border">
               <Link
                 href="/dashboard/automations"
-                className="text-sm text-brand hover:underline"
+                className="text-sm text-primary hover:underline"
                 onClick={() => setIsOpen(false)}
               >
                 View all automations

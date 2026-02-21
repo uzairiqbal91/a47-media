@@ -1,24 +1,44 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, useCallback, useMemo, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
-import { Button } from '@/components/ui/Button'
+import { AnimatePresence, motion } from 'motion/react'
+import { ChevronLeft, Dna, Loader2, Check, Plus, Sparkles, X } from 'lucide-react'
+import { sectionCardStagger, sectionCardItem } from '@/lib/animations'
+import { Button } from '@/components/ui/button'
+import { WizardAccordion } from '@/components/ui/wizard-accordion'
 import { StructuredLensEditor, type LensData } from './StructuredLensEditor'
 import { LensTestFlow } from './LensTestFlow'
 import { parseMarkdownToLensData } from '@/lib/lens/lens-parser'
+import { LensSummaryCard } from './LensSummaryCard'
+import type { CardSummary } from '@/lib/lens/types'
+
+const STEPS = [
+  { id: 'naming', title: 'Lens Name', description: 'Name your lens' },
+  { id: 'samples', title: 'Content Samples', description: 'Paste your writing' },
+  { id: 'review', title: 'Review & Test', description: 'Generate and validate' },
+]
 
 export function LensSamplesWizard() {
   const router = useRouter()
+  const [currentStepIndex, setCurrentStepIndex] = useState(0)
+  const [maxStepReached, setMaxStepReached] = useState(0)
   const [lensName, setLensName] = useState('')
   const [samples, setSamples] = useState<string[]>(['', '', ''])
   const [isGenerating, setIsGenerating] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [successMessage, setSuccessMessage] = useState<string | null>(null)
 
   // Lens editing state
   const [lensData, setLensData] = useState<LensData | null>(null)
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
+
+  // Card summary for right panel preview
+  const [cardSummary, setCardSummary] = useState<CardSummary | null>(null)
+  const [testOutput, setTestOutput] = useState<string | null>(null)
+  const cardSummaryAbortRef = useRef<AbortController | null>(null)
 
   const updateSample = (index: number, value: string) => {
     const newSamples = [...samples]
@@ -38,16 +58,68 @@ export function LensSamplesWizard() {
     }
   }
 
-  const canGenerate = () => {
-    return (
-      lensName.trim().length > 0 &&
-      samples.filter(s => s.trim().length >= 100).length >= 3
-    )
+  const validSampleCount = useMemo(() => {
+    return samples.filter(s => s.trim().length >= 100).length
+  }, [samples])
+
+  const generateCardSummary = useCallback(async (data: LensData, signal?: AbortSignal): Promise<CardSummary | null> => {
+    try {
+      const response = await fetch('/api/lens/generate-card-summary', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          brand_voice: data.brand_voice,
+          target_audience: data.target_audience,
+          topics_covered: data.topics_covered,
+          tone_style: data.tone_style,
+          editorial_perspective: data.editorial_perspective,
+          content_goals: data.content_goals,
+        }),
+        signal,
+      })
+      if (!response.ok) return null
+      const { card_summary } = await response.json()
+      return card_summary
+    } catch {
+      return null
+    }
+  }, [])
+
+  const canProceed = useCallback((stepId: string): boolean => {
+    switch (stepId) {
+      case 'naming':
+        return lensName.trim().length > 0
+      case 'samples':
+        return validSampleCount >= 3
+      default:
+        return true
+    }
+  }, [lensName, validSampleCount])
+
+  const nextStep = () => {
+    if (currentStepIndex < STEPS.length - 1) {
+      const next = currentStepIndex + 1
+      setCurrentStepIndex(next)
+      setMaxStepReached(prev => Math.max(prev, next))
+    }
+  }
+
+  const prevStep = () => {
+    if (currentStepIndex > 0) {
+      setCurrentStepIndex(currentStepIndex - 1)
+    }
+  }
+
+  const goToStepIndex = (index: number) => {
+    if (index >= 0 && index < STEPS.length) {
+      setCurrentStepIndex(index)
+    }
   }
 
   const handleGenerate = async () => {
     setIsGenerating(true)
     setError(null)
+    setCardSummary(null)
 
     try {
       const validSamples = samples.filter(s => s.trim().length >= 100)
@@ -63,15 +135,23 @@ export function LensSamplesWizard() {
       }
 
       const { lens_content } = await response.json()
-
-      // Parse markdown into structured data
       const parsedData = parseMarkdownToLensData(lens_content)
       setLensData(parsedData)
       setHasUnsavedChanges(false)
-      setIsGenerating(false)
+
+      // Generate card summary in background (non-blocking)
+      cardSummaryAbortRef.current?.abort()
+      const abortController = new AbortController()
+      cardSummaryAbortRef.current = abortController
+      generateCardSummary(parsedData, abortController.signal).then(summary => {
+        if (summary && !abortController.signal.aborted) {
+          setCardSummary(summary)
+        }
+      })
     } catch (error: any) {
       console.error('Error generating lens:', error)
       setError(error.message || 'Failed to generate lens. Please try again.')
+    } finally {
       setIsGenerating(false)
     }
   }
@@ -86,16 +166,22 @@ export function LensSamplesWizard() {
 
     setIsSaving(true)
     setError(null)
+    setSuccessMessage(null)
 
     try {
       const supabase = createClient()
       const { data: { user } } = await supabase.auth.getUser()
+
+      if (!user) {
+        setError('You must be logged in to save a lens')
+        return
+      }
+
       const validSamples = samples.filter(s => s.trim().length >= 100)
 
-      // Create lens
       const { data: lens, error: lensError } = await supabase
         .from('lenses')
-        .insert({ publisher_id: user?.id, name: lensName })
+        .insert({ publisher_id: user.id, name: lensName })
         .select()
         .single()
 
@@ -115,7 +201,6 @@ export function LensSamplesWizard() {
         is_definitive: false
       }
 
-      // Create version
       const { error: versionError } = await supabase
         .from('lens_versions')
         .insert({
@@ -129,11 +214,11 @@ export function LensSamplesWizard() {
       if (versionError) throw versionError
 
       setHasUnsavedChanges(false)
-      setIsSaving(false)
-      alert('Lens saved! Continue testing below or refine further.')
+      setSuccessMessage('Lens saved! Continue testing below or refine further.')
     } catch (error: any) {
       console.error('Error saving lens:', error)
       setError(error.message || 'Failed to save lens. Please try again.')
+    } finally {
       setIsSaving(false)
     }
   }
@@ -141,28 +226,30 @@ export function LensSamplesWizard() {
   const handleMarkDefinitive = async () => {
     if (!lensData) return
 
-    if (!confirm('Are you satisfied with this lens? This will mark it as your definitive version.')) {
-      return
-    }
-
     setIsSaving(true)
     setError(null)
+    setSuccessMessage(null)
 
     try {
       const supabase = createClient()
       const { data: { user } } = await supabase.auth.getUser()
+
+      if (!user) {
+        setError('You must be logged in to save a lens')
+        setIsSaving(false)
+        return
+      }
+
       const validSamples = samples.filter(s => s.trim().length >= 100)
 
-      // Create or update lens
       const { data: lens, error: lensError } = await supabase
         .from('lenses')
-        .upsert({ publisher_id: user?.id, name: lensName })
+        .upsert({ publisher_id: user.id, name: lensName })
         .select()
         .single()
 
       if (lensError) throw lensError
 
-      // Mark all previous versions as not definitive
       await supabase
         .from('lens_versions')
         .update({ is_definitive: false, is_current: false })
@@ -172,6 +259,16 @@ export function LensSamplesWizard() {
         return sum + sample.trim().split(/\s+/).length
       }, 0)
 
+      // Use existing card summary or generate fresh one
+      let summaryData = cardSummary
+      if (!summaryData) {
+        try {
+          summaryData = await generateCardSummary(lensData)
+        } catch {
+          // Card summary generation failed — save proceeds without it
+        }
+      }
+
       const metadata = {
         ...lensData,
         extraction_method: 'samples',
@@ -179,10 +276,10 @@ export function LensSamplesWizard() {
         total_words_analyzed: totalWords,
         avg_words_per_sample: Math.round(totalWords / validSamples.length),
         extracted_at: new Date().toISOString(),
-        is_definitive: true
+        is_definitive: true,
+        ...(summaryData ? { card_summary: summaryData } : {}),
       }
 
-      // Create final version
       const { error: versionError } = await supabase
         .from('lens_versions')
         .insert({
@@ -195,7 +292,6 @@ export function LensSamplesWizard() {
 
       if (versionError) throw versionError
 
-      // Redirect to lenses page
       router.push('/dashboard/lens')
     } catch (error: any) {
       console.error('Error saving final lens:', error)
@@ -204,193 +300,411 @@ export function LensSamplesWizard() {
     }
   }
 
-  // If lens has been generated, show editor + test flow
-  if (lensData) {
-    return (
-      <div className="max-w-5xl mx-auto">
-        <div className="mb-8">
-          <h1 className="text-3xl font-bold text-neutral-900 mb-2">
-            {lensName}
-          </h1>
-          <p className="text-neutral-600">
-            Review and refine your lens, then test it with sample articles below
-          </p>
-        </div>
+  const handleCancel = useCallback(() => {
+    router.push('/dashboard/lens')
+  }, [router])
 
-        {error && (
-          <div className="mb-6 bg-red-50 border border-red-200 rounded-xl p-4">
-            <p className="text-sm text-red-700">{error}</p>
+  const currentStep = STEPS[currentStepIndex]
+
+  const renderStepContent = useCallback((stepId: string) => {
+    const stepIndex = STEPS.findIndex(s => s.id === stepId)
+    const isReviewStep = stepId === 'review'
+
+    return (
+      <div className="p-6">
+        {/* Error */}
+        {error && stepId === STEPS[currentStepIndex].id && (
+          <div className="mb-4 bg-destructive/5 border border-destructive/20 rounded-xl p-4">
+            <p className="text-sm text-destructive">{error}</p>
           </div>
         )}
 
-        {/* Lens Editor */}
-        <div className="mb-8">
-          <h2 className="text-xl font-bold text-neutral-900 mb-4">Your Lens</h2>
-          <StructuredLensEditor
-            lensData={lensData}
-            onChange={handleLensDataChange}
-            disabled={isSaving}
-          />
-        </div>
+        {/* Success */}
+        {successMessage && isReviewStep && (
+          <div className="mb-4 bg-emerald-50 border border-emerald-200 rounded-xl p-4">
+            <p className="text-sm text-emerald-700">{successMessage}</p>
+          </div>
+        )}
 
-        {/* Save Buttons */}
-        <div className="mb-8 flex items-center justify-center gap-4">
-          <Button
-            variant="outline"
-            size="lg"
-            onClick={handleSave}
-            disabled={!hasUnsavedChanges || isSaving}
-            isLoading={isSaving}
-          >
-            Save Version
-          </Button>
-          <Button
-            variant="primary"
-            size="lg"
-            onClick={handleMarkDefinitive}
-            disabled={isSaving}
-            isLoading={isSaving}
-          >
-            Save as Definitive & Finish
-          </Button>
-        </div>
+        {stepId === 'naming' && (
+          <div className="space-y-4">
+            <label className="block text-sm font-semibold text-foreground mb-2">
+              What would you like to name this lens?
+            </label>
+            <input
+              type="text"
+              value={lensName}
+              onChange={(e) => setLensName(e.target.value)}
+              className="w-full px-4 py-3 bg-background border-2 border rounded-xl focus:border-primary focus:outline-none transition-colors font-['Montserrat',sans-serif]"
+              placeholder="e.g., Tech Trends Lens, Climate Action Voice, etc."
+            />
+            <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+              Choose a descriptive name that reflects this lens's purpose
+            </p>
+          </div>
+        )}
 
-        {/* Test Section */}
-        <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 p-8">
-          <h2 className="text-xl font-bold text-neutral-900 mb-4">Test Your Lens</h2>
-          <LensTestFlow
-            lensData={lensData}
-            showActions={false}
-          />
-        </div>
+        {stepId === 'samples' && (
+          <div className="space-y-4">
+            <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif] mb-2">
+              Provide 3-5 examples of your best content. Each sample needs at least 100 characters.
+            </p>
+
+            {samples.map((sample, index) => (
+              <div key={index} className="rounded-xl border bg-card p-4">
+                <div className="flex items-center justify-between mb-2">
+                  <label className="text-sm font-semibold text-foreground font-['Montserrat',sans-serif]">
+                    Sample {index + 1} {index < 3 && <span className="text-destructive">*</span>}
+                  </label>
+                  {index >= 3 && (
+                    <button
+                      onClick={() => removeSample(index)}
+                      className="text-destructive hover:text-destructive/80 transition-colors"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+                <textarea
+                  value={sample}
+                  onChange={(e) => updateSample(index, e.target.value)}
+                  rows={5}
+                  className="w-full px-4 py-3 bg-background border-2 border rounded-xl focus:border-primary focus:outline-none transition-colors resize-none font-['Montserrat',sans-serif] text-sm"
+                  placeholder="Paste a complete piece of your content here..."
+                />
+                <div className="mt-1.5 flex items-center justify-between text-xs font-['Montserrat',sans-serif]">
+                  <span className={sample.trim().length >= 100 ? 'text-emerald-600' : 'text-muted-foreground'}>
+                    {sample.trim().length} / 100 min
+                  </span>
+                  {sample.trim().length >= 100 && (
+                    <span className="text-emerald-600 font-semibold flex items-center gap-1">
+                      <Check className="w-3 h-3" /> Valid
+                    </span>
+                  )}
+                </div>
+              </div>
+            ))}
+
+            {samples.length < 5 && (
+              <Button variant="outline" size="sm" onClick={addSample} className="w-full">
+                <Plus className="w-4 h-4" />
+                Add Another Sample
+              </Button>
+            )}
+
+            {/* Tips */}
+            <div className="bg-primary/5 rounded-xl border border-primary/20 p-4">
+              <h4 className="text-sm font-semibold text-foreground mb-2 font-['Montserrat',sans-serif]">Tips for Best Results</h4>
+              <ul className="text-xs text-muted-foreground space-y-1 font-['Montserrat',sans-serif]">
+                <li>Provide complete, finished pieces (not drafts)</li>
+                <li>Choose content that best represents your brand voice</li>
+                <li>Longer samples (300+ words) work better</li>
+              </ul>
+            </div>
+          </div>
+        )}
+
+        {isReviewStep && (
+          <div className="space-y-6">
+            {!lensData ? (
+              <>
+                {/* Summary */}
+                <div className="space-y-3">
+                  <h4 className="text-sm font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
+                    Ready to Generate
+                  </h4>
+                  <div className="space-y-2">
+                    <div className="bg-muted/50 rounded-lg px-4 py-2.5">
+                      <span className="text-xs font-semibold text-muted-foreground">Lens Name:</span>
+                      <p className="text-sm text-foreground font-['Montserrat',sans-serif]">{lensName}</p>
+                    </div>
+                    <div className="bg-muted/50 rounded-lg px-4 py-2.5">
+                      <span className="text-xs font-semibold text-muted-foreground">Valid Samples:</span>
+                      <p className="text-sm text-foreground font-['Montserrat',sans-serif]">
+                        {validSampleCount} of {samples.length} samples ready
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <Button
+                  variant="default"
+                  size="lg"
+                  onClick={handleGenerate}
+                  disabled={isGenerating}
+                  className="w-full"
+                >
+                  {isGenerating ? (
+                    <>
+                      <Loader2 className="w-5 h-5 animate-spin" />
+                      Analyzing & Generating...
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-5 h-5" />
+                      Generate Lens
+                    </>
+                  )}
+                </Button>
+              </>
+            ) : (
+              <>
+                <div>
+                  <h4 className="text-sm font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif] mb-3">
+                    Your Generated Lens
+                  </h4>
+                  <StructuredLensEditor
+                    lensData={lensData}
+                    onChange={handleLensDataChange}
+                    disabled={isSaving}
+                  />
+                </div>
+
+                <div className="flex items-center gap-3">
+                  <Button
+                    variant="outline"
+                    size="lg"
+                    onClick={handleSave}
+                    disabled={!hasUnsavedChanges || isSaving}
+                    className="flex-1"
+                  >
+                    {isSaving ? 'Saving...' : 'Save Draft'}
+                  </Button>
+                  <Button
+                    variant="default"
+                    size="lg"
+                    onClick={handleMarkDefinitive}
+                    disabled={isSaving}
+                    className="flex-1"
+                  >
+                    {isSaving ? 'Saving...' : 'Approve & Finish'}
+                  </Button>
+                </div>
+
+                <div className="rounded-xl border bg-card p-6">
+                  <LensTestFlow
+                    lensData={lensData}
+                    showActions={false}
+                    onTransformComplete={(snippet) => {
+                      setTestOutput(snippet)
+                    }}
+                  />
+                </div>
+
+                <button
+                  onClick={() => { cardSummaryAbortRef.current?.abort(); setLensData(null); setCardSummary(null); setTestOutput(null); setError(null); setSuccessMessage(null) }}
+                  className="text-sm text-primary hover:text-primary/80 font-semibold transition-colors font-['Montserrat',sans-serif]"
+                >
+                  Regenerate from scratch
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Navigation (not for review) */}
+        {!isReviewStep && (
+          <div className="flex items-center justify-between pt-6 mt-6 border-t border-border">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={prevStep}
+              disabled={stepIndex === 0}
+              className="font-['Montserrat',sans-serif]"
+            >
+              <ChevronLeft className="w-4 h-4" />
+              Back
+            </Button>
+            <Button
+              variant="default"
+              size="sm"
+              onClick={nextStep}
+              disabled={!canProceed(stepId)}
+              className="font-['Montserrat',sans-serif]"
+            >
+              Continue
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+              </svg>
+            </Button>
+          </div>
+        )}
       </div>
     )
-  }
+  }, [lensName, samples, currentStepIndex, error, successMessage, isGenerating, lensData, hasUnsavedChanges, isSaving, validSampleCount, canProceed, nextStep, prevStep, handleGenerate, handleSave, handleMarkDefinitive])
 
-  // Sample input form
   return (
-    <div className="max-w-4xl mx-auto">
-      <div className="mb-8">
-        <h1 className="text-3xl font-bold text-neutral-900 mb-2">
-          Create Lens from Samples
+    <div className="w-full flex flex-col overflow-hidden bg-background" style={{ height: 'calc(100vh - 4rem)' }}>
+      {/* Sub-header */}
+      <div className="h-14 border-b border-border flex items-center justify-between px-6 flex-shrink-0 bg-background">
+        <button
+          onClick={handleCancel}
+          className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground transition-colors"
+        >
+          <ChevronLeft className="w-4 h-4" />
+          <span className="font-['Montserrat',sans-serif] font-medium">Back</span>
+        </button>
+        <h1 className="text-lg font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground">
+          Create from Samples
         </h1>
-        <p className="text-neutral-600">
-          Provide 3-5 examples of your best content, and we'll analyze your unique voice and style
-        </p>
+        <span className="text-xs font-['Montserrat',sans-serif] font-semibold bg-muted px-3 py-1.5 rounded-full text-muted-foreground">
+          Step {currentStepIndex + 1} of {STEPS.length}
+        </span>
       </div>
 
-      {error && (
-        <div className="mb-6 bg-red-50 border border-red-200 rounded-xl p-4">
-          <p className="text-sm text-red-700">{error}</p>
+      {/* Two-panel layout */}
+      <div className="flex-1 flex overflow-hidden">
+        {/* Left Panel */}
+        <div className="w-full lg:w-[60%] border-r border-border overflow-y-auto">
+          <WizardAccordion
+            steps={STEPS}
+            currentStepIndex={currentStepIndex}
+            maxStepReached={maxStepReached}
+            onStepClick={goToStepIndex}
+            renderContent={renderStepContent}
+          />
         </div>
-      )}
 
-      <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 p-6 mb-6">
-        <label className="block text-sm font-semibold text-neutral-900 mb-2">
-          Lens Name
-        </label>
-        <input
-          type="text"
-          value={lensName}
-          onChange={(e) => setLensName(e.target.value)}
-          className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-brand focus:outline-none transition-colors"
-          placeholder="e.g., Tech Trends Lens, Climate Action Voice, etc."
-        />
-      </div>
+        {/* Right Panel — Navy Preview */}
+        <div className="hidden lg:flex lg:w-[40%] bg-secondary overflow-y-auto">
+          <div className="w-full p-6 relative">
+            <Dna className="absolute -right-8 -bottom-8 h-64 w-64 text-white opacity-[0.03]" />
+            <div className="relative z-10 space-y-4">
+              {/* Summary Card */}
+              <LensSummaryCard
+                lensName={lensName}
+                cardSummary={cardSummary}
+                variant="wizard"
+                isAnimated
+              />
 
-      <div className="space-y-6 mb-6">
-        {samples.map((sample, index) => (
-          <div
-            key={index}
-            className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 p-6"
-          >
-            <div className="flex items-center justify-between mb-3">
-              <label className="text-sm font-semibold text-neutral-900">
-                Sample {index + 1} {index < 3 && <span className="text-red-500">*</span>}
-              </label>
-              {index >= 3 && (
-                <button
-                  onClick={() => removeSample(index)}
-                  className="text-red-500 hover:text-red-700 text-sm font-semibold transition-colors"
+              {/* Sample Output (shown after test transform) */}
+              {testOutput && (
+                <div className="rounded-lg bg-white/5 border border-white/10 p-4">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-white/50 font-['Montserrat',sans-serif]">
+                    Sample Output
+                  </span>
+                  <p className="mt-2 text-sm leading-relaxed font-['Montserrat',sans-serif] italic text-white/90">
+                    &ldquo;{testOutput}&rdquo;
+                  </p>
+                </div>
+              )}
+
+              {/* Pre-generation: Sample progress cards */}
+              {!lensData && !isGenerating && (
+                <motion.div
+                  variants={sectionCardStagger}
+                  initial="hidden"
+                  animate="visible"
+                  className="space-y-2"
                 >
-                  Remove
-                </button>
+                  {samples.map((sample, i) => {
+                    const wordCount = sample.trim() ? sample.trim().split(/\s+/).length : 0
+                    const isValid = sample.trim().length >= 100
+                    return (
+                      <motion.div
+                        key={i}
+                        variants={sectionCardItem}
+                        className="rounded-xl bg-white/5 border border-white/10 px-4 py-3 flex items-center gap-3"
+                      >
+                        <div className={`w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 ${
+                          isValid ? 'bg-emerald-500' : 'bg-white/10'
+                        }`}>
+                          {isValid ? <Check className="w-3 h-3 text-white" /> : <span className="text-[10px] text-white/40">{i + 1}</span>}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <span className="text-xs font-semibold text-white/60 uppercase tracking-wider font-['Montserrat',sans-serif]">
+                            Sample {i + 1}
+                          </span>
+                          {wordCount > 0 && (
+                            <div className="flex gap-1.5 mt-1">
+                              <span className={`inline-block px-2 py-0.5 text-[11px] font-medium rounded-full font-['Montserrat',sans-serif] ${
+                                isValid ? 'text-emerald-400 bg-emerald-500/10 border border-emerald-500/20' : 'text-white/50 bg-white/10 border border-white/5'
+                              }`}>
+                                {wordCount} words
+                              </span>
+                              {isValid && (
+                                <span className="inline-block px-2 py-0.5 text-[11px] font-medium text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 rounded-full font-['Montserrat',sans-serif]">
+                                  Valid
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </motion.div>
+                    )
+                  })}
+
+                  {/* Status text */}
+                  <div className="pt-2">
+                    <p className="text-xs text-white/40 font-['Montserrat',sans-serif]">
+                      {validSampleCount >= 3
+                        ? `${validSampleCount} samples ready — you can proceed`
+                        : `${3 - validSampleCount} more sample${3 - validSampleCount === 1 ? '' : 's'} needed`
+                      }
+                    </p>
+                  </div>
+                </motion.div>
               )}
-            </div>
-            <textarea
-              value={sample}
-              onChange={(e) => updateSample(index, e.target.value)}
-              rows={8}
-              className="w-full px-4 py-3 bg-white/80 border-2 border-neutral-200 rounded-xl focus:border-brand focus:outline-none transition-colors resize-none"
-              placeholder="Paste a complete piece of your content here (min. 100 characters). This could be an article, newsletter, social post, or any writing that represents your voice..."
-            />
-            <div className="mt-2 flex items-center justify-between text-xs">
-              <span className={sample.trim().length >= 100 ? 'text-emerald-600' : 'text-neutral-500'}>
-                {sample.trim().length} / 100 characters minimum
-              </span>
-              {sample.trim().length >= 100 && (
-                <span className="text-emerald-600 font-semibold">✓ Valid</span>
+
+              {/* Progress bar */}
+              {!lensData && (
+                <div className="pt-2">
+                  <div className="h-1 bg-white/10 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-primary rounded-full transition-all duration-500"
+                      style={{ width: `${(validSampleCount / Math.max(samples.length, 3)) * 100}%` }}
+                    />
+                  </div>
+                </div>
               )}
+
+              {/* Status cards — generating or complete */}
+              <AnimatePresence mode="wait">
+                {isGenerating && (
+                  <motion.div
+                    key="generating"
+                    initial={{ opacity: 0, y: 12 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -12 }}
+                    transition={{ duration: 0.3, ease: [0.23, 1, 0.32, 1] }}
+                    className="rounded-xl bg-white/5 border border-white/10 p-5 text-center"
+                  >
+                    <Loader2 className="w-6 h-6 text-primary animate-spin mx-auto mb-3" />
+                    <h4 className="text-sm font-bold font-['Saira_Semi_Condensed',sans-serif] text-white mb-1">
+                      Analyzing Samples
+                    </h4>
+                    <p className="text-xs text-white/50 font-['Montserrat',sans-serif]">
+                      Extracting voice patterns from {validSampleCount} samples...
+                    </p>
+                  </motion.div>
+                )}
+                {!isGenerating && lensData && currentStep.id === 'review' && (
+                  <motion.div
+                    key="complete"
+                    initial={{ opacity: 0, y: 12 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -12 }}
+                    transition={{ duration: 0.3, ease: [0.23, 1, 0.32, 1] }}
+                    className="rounded-xl bg-emerald-500/10 border border-emerald-500/20 p-5 text-center"
+                  >
+                    <div className="w-8 h-8 rounded-lg bg-emerald-500/20 flex items-center justify-center mx-auto mb-3">
+                      <Check className="w-4 h-4 text-emerald-400" />
+                    </div>
+                    <h4 className="text-sm font-bold font-['Saira_Semi_Condensed',sans-serif] text-white mb-1">
+                      Lens Ready
+                    </h4>
+                    <p className="text-xs text-white/50 font-['Montserrat',sans-serif]">
+                      Review on the left, then approve when satisfied.
+                    </p>
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
           </div>
-        ))}
-      </div>
-
-      {samples.length < 5 && (
-        <div className="mb-8 text-center">
-          <Button variant="outline" size="lg" onClick={addSample}>
-            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6v6m0 0v6m0-6h6m-6 0H6" />
-            </svg>
-            Add Another Sample (Optional)
-          </Button>
-          <p className="mt-2 text-xs text-neutral-500">
-            You can provide up to 5 samples. More samples = better accuracy.
-          </p>
         </div>
-      )}
-
-      <div className="bg-gradient-to-r from-brand/5 to-brand/10 rounded-2xl border border-brand/20 p-6 mb-8">
-        <div className="flex items-start gap-3">
-          <svg className="w-6 h-6 text-brand flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>
-          <div>
-            <h3 className="font-semibold text-neutral-900 mb-1">Tips for Best Results</h3>
-            <ul className="text-sm text-neutral-700 space-y-1">
-              <li>• Provide complete, finished pieces (not drafts or fragments)</li>
-              <li>• Choose content that best represents your brand voice</li>
-              <li>• Include variety in topics and formats if possible</li>
-              <li>• Longer samples (300+ words) work better for analysis</li>
-              <li>• Ensure samples are your original work</li>
-            </ul>
-          </div>
-        </div>
-      </div>
-
-      <div className="flex items-center justify-between">
-        <Button
-          variant="ghost"
-          size="lg"
-          onClick={() => router.push('/dashboard/lens')}
-          disabled={isGenerating}
-        >
-          Cancel
-        </Button>
-
-        <Button
-          variant="primary"
-          size="lg"
-          onClick={handleGenerate}
-          disabled={!canGenerate() || isGenerating}
-          isLoading={isGenerating}
-        >
-          <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-          </svg>
-          {isGenerating ? 'Analyzing & Generating...' : 'Generate Lens'}
-        </Button>
       </div>
     </div>
   )
 }
+

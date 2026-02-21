@@ -1,33 +1,44 @@
 'use client'
 
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useCallback } from 'react'
 import { useRouter } from 'next/navigation'
+import { ChevronLeft } from 'lucide-react'
+import { WizardAccordion } from '@/components/ui/wizard-accordion'
+import { DynamicHub } from './DynamicHub'
 import { Step1SelectArticle } from './Step1SelectArticle'
 import { Step2SelectLens } from './Step2SelectLens'
 import { Step3SelectFormat } from './Step3SelectFormat'
 import { Step4GenerateAngles } from './Step4GenerateAngles'
 import { Step6ReviewStoryboard } from './Step6ReviewStoryboard'
 import { Step7GenerateContent } from './Step7GenerateContent'
+import type {
+  WizardArticle,
+  WizardLens,
+  WizardFormatSpec,
+  WizardAngle,
+  WizardStoryboard,
+  WizardContent,
+} from '@/types/wizard'
 
 interface ContentWizardProps {
   userId: string
-  lenses: any[]
-  formats: any[]
-  preselectedArticle?: any
-  preselectedLens?: any
+  lenses: WizardLens[]
+  formats: WizardFormatSpec[]
+  preselectedArticle?: WizardArticle
+  preselectedLens?: WizardLens
   autoOpenSearch?: boolean
 }
 
 export interface WizardData {
-  article: any | null
-  lens: any | null
-  format: any | null
-  angles: any[] | null
+  article: WizardArticle | null
+  lens: WizardLens | null
+  format: WizardFormatSpec | null
+  angles: WizardAngle[] | null
   selectedAngle: number | null
-  storyboard: any | null
-  content: any | null
+  storyboard: WizardStoryboard | null
+  content: WizardContent | null
   runId: string | null
-  generatedImages: string[] | null // Blob URLs from n8n webhook
+  generatedImages: string[] | null
 }
 
 interface StepDef {
@@ -36,17 +47,18 @@ interface StepDef {
   description: string
 }
 
+// Step order: source → format → lens → angles → storyboard → content
 const ALL_STEPS: StepDef[] = [
-  { id: 'article', title: 'Select Article', description: 'Choose news to transform' },
-  { id: 'lens', title: 'Select Lens', description: 'Apply your brand voice' },
+  { id: 'article', title: 'Select Source', description: 'Choose news to transform' },
   { id: 'format', title: 'Select Format', description: 'Choose output format' },
-  { id: 'angles', title: 'Generate Angles', description: 'Pick story angle' },
-  { id: 'storyboard', title: 'Review Storyboard', description: 'Preview outline' },
-  { id: 'content', title: 'Generate Content', description: 'Create final output' },
+  { id: 'lens', title: 'House Lens', description: 'Apply your brand voice' },
+  { id: 'angles', title: 'Story Angle', description: 'Pick story perspective' },
+  { id: 'storyboard', title: 'Storyboard', description: 'Preview outline' },
+  { id: 'content', title: 'Generate', description: 'Create final output' },
 ]
 
 // Text formats skip the storyboard step (angle → content directly)
-function isTextFormat(format: any): boolean {
+function isTextFormat(format: WizardFormatSpec | null): boolean {
   return (format?.format || '').toLowerCase() === 'text'
 }
 
@@ -83,102 +95,38 @@ export function ContentWizard({
 
   const currentStep = steps[currentStepIndex]
 
-  const updateWizardData = (updates: Partial<WizardData>) => {
+  const updateWizardData = useCallback((updates: Partial<WizardData>) => {
     setWizardData(prev => ({ ...prev, ...updates }))
-  }
+  }, [])
 
-  const goToStepIndex = (index: number) => {
+  const goToStepIndex = useCallback((index: number) => {
     if (index >= 0 && index < steps.length) {
       setCurrentStepIndex(index)
     }
-  }
+  }, [steps.length])
 
-  const nextStep = () => {
+  const nextStep = useCallback(() => {
     if (currentStepIndex < steps.length - 1) {
       const next = currentStepIndex + 1
       setCurrentStepIndex(next)
       setMaxStepReached(prev => Math.max(prev, next))
     }
-  }
+  }, [currentStepIndex, steps.length])
 
-  const prevStep = () => {
+  const prevStep = useCallback(() => {
     if (currentStepIndex > 0) {
       setCurrentStepIndex(currentStepIndex - 1)
     }
-  }
+  }, [currentStepIndex])
 
-  const handleCancel = () => {
+  const handleCancel = useCallback(() => {
     router.push('/dashboard')
-  }
+  }, [router])
 
-  return (
-    <div>
-      {/* Header */}
-      <div className="mb-8">
-        <h1 className="text-3xl font-bold text-neutral-900 mb-2">
-          Create Content
-        </h1>
-        <p className="text-neutral-600">
-          Transform news articles into your brand voice
-        </p>
-      </div>
-
-      {/* Progress Indicator */}
-      <div className="mb-8 bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 p-6 shadow-lg shadow-black/5">
-        <div className="flex items-center justify-between mb-4">
-          {steps.map((step, index) => (
-            <div key={step.id} className="flex items-center flex-1">
-              {/* Step Circle */}
-              <button
-                onClick={() => index !== currentStepIndex && index <= maxStepReached && goToStepIndex(index)}
-                disabled={index > maxStepReached}
-                className={`
-                  w-10 h-10 rounded-full flex items-center justify-center font-bold text-sm transition-all
-                  ${index === currentStepIndex
-                    ? 'bg-brand text-white scale-110 shadow-lg'
-                    : index <= maxStepReached
-                    ? 'bg-emerald-500 text-white hover:scale-105 cursor-pointer'
-                    : 'bg-neutral-200 text-neutral-500 cursor-not-allowed'
-                  }
-                `}
-              >
-                {index <= maxStepReached && index !== currentStepIndex ? (
-                  <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
-                    <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
-                  </svg>
-                ) : (
-                  index + 1
-                )}
-              </button>
-
-              {/* Connector Line */}
-              {index < steps.length - 1 && (
-                <div className={`
-                  flex-1 h-1 mx-2 transition-all
-                  ${index < maxStepReached ? 'bg-emerald-500' : 'bg-neutral-200'}
-                `} />
-              )}
-            </div>
-          ))}
-        </div>
-
-        {/* Current Step Info */}
-        <div className="text-center">
-          <p className="text-sm font-semibold text-brand mb-1">
-            Step {currentStepIndex + 1} of {steps.length}
-          </p>
-          <h2 className="text-xl font-bold text-neutral-900 mb-1">
-            {currentStep.title}
-          </h2>
-          <p className="text-sm text-neutral-600">
-            {currentStep.description}
-          </p>
-        </div>
-      </div>
-
-      {/* Step Content */}
-      <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 shadow-lg shadow-black/5 overflow-hidden">
-        {currentStep.id === 'article' && (
+  const renderStepContent = useCallback((stepId: string) => {
+    switch (stepId) {
+      case 'article':
+        return (
           <Step1SelectArticle
             wizardData={wizardData}
             updateWizardData={updateWizardData}
@@ -187,17 +135,9 @@ export function ContentWizard({
             onCancel={handleCancel}
             autoOpenSearch={autoOpenSearch}
           />
-        )}
-        {currentStep.id === 'lens' && (
-          <Step2SelectLens
-            wizardData={wizardData}
-            updateWizardData={updateWizardData}
-            lenses={lenses}
-            nextStep={nextStep}
-            prevStep={prevStep}
-          />
-        )}
-        {currentStep.id === 'format' && (
+        )
+      case 'format':
+        return (
           <Step3SelectFormat
             wizardData={wizardData}
             updateWizardData={updateWizardData}
@@ -206,8 +146,20 @@ export function ContentWizard({
             nextStep={nextStep}
             prevStep={prevStep}
           />
-        )}
-        {currentStep.id === 'angles' && (
+        )
+      case 'lens':
+        return (
+          <Step2SelectLens
+            wizardData={wizardData}
+            updateWizardData={updateWizardData}
+            userId={userId}
+            lenses={lenses}
+            nextStep={nextStep}
+            prevStep={prevStep}
+          />
+        )
+      case 'angles':
+        return (
           <Step4GenerateAngles
             wizardData={wizardData}
             updateWizardData={updateWizardData}
@@ -215,22 +167,65 @@ export function ContentWizard({
             nextStep={nextStep}
             prevStep={prevStep}
           />
-        )}
-        {currentStep.id === 'storyboard' && (
+        )
+      case 'storyboard':
+        return (
           <Step6ReviewStoryboard
             wizardData={wizardData}
             updateWizardData={updateWizardData}
             nextStep={nextStep}
             prevStep={prevStep}
           />
-        )}
-        {currentStep.id === 'content' && (
+        )
+      case 'content':
+        return (
           <Step7GenerateContent
             wizardData={wizardData}
             updateWizardData={updateWizardData}
             prevStep={prevStep}
           />
-        )}
+        )
+      default:
+        return null
+    }
+  }, [wizardData, updateWizardData, userId, formats, lenses, nextStep, prevStep, handleCancel, autoOpenSearch])
+
+  return (
+    <div className="w-full flex flex-col overflow-hidden bg-background" style={{ height: 'calc(100vh - 4rem)' }}>
+      {/* Sub-header */}
+      <div className="h-14 border-b border-border flex items-center justify-between px-6 flex-shrink-0 bg-background">
+        <button
+          onClick={handleCancel}
+          className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground transition-colors"
+        >
+          <ChevronLeft className="w-4 h-4" />
+          <span className="font-['Montserrat',sans-serif] font-medium">Back</span>
+        </button>
+        <h1 className="text-lg font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground">
+          Content Creation Wizard
+        </h1>
+        <span className="text-xs font-['Montserrat',sans-serif] font-semibold bg-muted px-3 py-1.5 rounded-full text-muted-foreground">
+          Step {currentStepIndex + 1} of {steps.length}
+        </span>
+      </div>
+
+      {/* Two-panel layout */}
+      <div className="flex-1 flex overflow-hidden">
+        {/* Left Panel — Accordion */}
+        <div className="w-full md:w-[50%] border-r border-border overflow-y-auto">
+          <WizardAccordion
+            steps={steps}
+            currentStepIndex={currentStepIndex}
+            maxStepReached={maxStepReached}
+            onStepClick={goToStepIndex}
+            renderContent={renderStepContent}
+          />
+        </div>
+
+        {/* Right Panel — Dynamic Hub */}
+        <div className="hidden md:flex md:w-[50%] bg-[#F9FAFB] overflow-y-auto">
+          <DynamicHub currentStepId={currentStep.id} wizardData={wizardData} />
+        </div>
       </div>
     </div>
   )

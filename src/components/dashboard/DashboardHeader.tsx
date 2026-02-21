@@ -1,139 +1,133 @@
 'use client'
 
-import { useState } from 'react'
-import { useRouter } from 'next/navigation'
+import { useRouter, usePathname } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import { Avatar, AvatarFallback } from '@/components/ui/avatar'
+import { Button } from '@/components/ui/button'
+import { Settings, User, LogOut, Zap, Eye } from 'lucide-react'
 import { NotificationBell } from '@/components/notifications/NotificationBell'
-import type { User } from '@supabase/supabase-js'
+import type { User as SupabaseUser } from '@supabase/supabase-js'
 
 interface DashboardHeaderProps {
-  user: User
+  user: SupabaseUser
+  creditBalance?: number | null
+  lensCount?: number | null
 }
 
-export function DashboardHeader({ user }: DashboardHeaderProps) {
+const PAGE_TITLES: Record<string, string> = {
+  '/dashboard': 'Dashboard',
+  '/dashboard/create': 'Create Content',
+  '/dashboard/library': 'My Library',
+  '/dashboard/lens': 'House Lens',
+  '/dashboard/templates': 'Templates',
+  '/dashboard/settings': 'Settings',
+  '/dashboard/articles': 'Sources',
+  '/dashboard/automations': 'Schedule & Automate',
+  '/dashboard/analytics': 'Analytics',
+}
+
+function getPageTitle(pathname: string | null): string {
+  if (!pathname) return 'Dashboard'
+  if (PAGE_TITLES[pathname]) return PAGE_TITLES[pathname]
+  const match = Object.entries(PAGE_TITLES).find(
+    ([key]) => key !== '/dashboard' && pathname.startsWith(key)
+  )
+  return match ? match[1] : 'Dashboard'
+}
+
+export function DashboardHeader({ user, creditBalance, lensCount }: DashboardHeaderProps) {
   const router = useRouter()
-  const [isDropdownOpen, setIsDropdownOpen] = useState(false)
-  const [isLoggingOut, setIsLoggingOut] = useState(false)
+  const pathname = usePathname()
+  const pageTitle = getPageTitle(pathname)
+
+  const displayName = user.user_metadata?.display_name || user.email?.split('@')[0] || 'User'
+  const initials = displayName.slice(0, 2).toUpperCase()
 
   const handleSignOut = async () => {
-    setIsLoggingOut(true)
     const supabase = createClient()
     await supabase.auth.signOut()
     router.push('/')
     router.refresh()
   }
 
-  // Get display name from user metadata or email
-  const displayName = user.user_metadata?.display_name || user.email?.split('@')[0] || 'User'
-  const initials = displayName.slice(0, 2).toUpperCase()
-
   return (
-    <header className="bg-white border-b border-neutral-200 sticky top-0 z-40">
-      <div className="px-6 py-4 flex items-center justify-between">
-        {/* Brand mark visible on wider screens */}
-        <div className="hidden lg:flex items-center gap-2">
-          <span className="text-sm text-neutral-500">A47 Media Workbench</span>
-        </div>
-        <div className="lg:hidden" />
+    <header className="sticky top-0 z-30 bg-white border-b border-gray-200 px-4 lg:px-8 py-4">
+      <div className="flex items-center justify-between">
+        {/* Page Title */}
+        <h2 className="text-xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-[#0A0A0A]">
+          {pageTitle}
+        </h2>
 
-        {/* Notification Bell and User Menu */}
-        <div className="flex items-center gap-4">
+        {/* Right Section */}
+        <div className="flex items-center gap-3">
+          {/* Header Metrics */}
+          <div className="hidden sm:flex items-center gap-3 lg:gap-4">
+            <button
+              onClick={() => router.push('/dashboard/settings?tab=billing')}
+              className="flex items-center gap-1.5 text-gray-500 hover:text-primary transition-colors cursor-pointer"
+            >
+              <Zap className="h-3.5 w-3.5" />
+              <span className="text-xs font-semibold tabular-nums">{creditBalance ?? '—'}</span>
+              <span className="hidden md:inline text-[11px] text-gray-400 font-medium">Credits</span>
+            </button>
+            <button
+              onClick={() => router.push('/dashboard/lens')}
+              className="flex items-center gap-1.5 text-gray-500 hover:text-primary transition-colors cursor-pointer"
+            >
+              <Eye className="h-3.5 w-3.5" />
+              <span className="text-xs font-semibold tabular-nums">{lensCount ?? 0}</span>
+              <span className="hidden md:inline text-[11px] text-gray-400 font-medium">Lenses</span>
+            </button>
+          </div>
+
+          {/* Separator */}
+          <div className="hidden sm:block h-5 w-px bg-gray-200" />
+
+          {/* Notification Bell */}
           <NotificationBell />
 
-          {/* User Menu */}
-          <div className="relative">
-          <button
-            onClick={() => setIsDropdownOpen(!isDropdownOpen)}
-            className="flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-neutral-50 transition-colors"
-          >
-            {/* Avatar */}
-            <div className="w-8 h-8 rounded-full bg-brand flex items-center justify-center">
-              <span className="text-white text-sm font-bold">{initials}</span>
-            </div>
-
-            {/* User Info */}
-            <div className="hidden sm:block text-left">
-              <p className="text-sm font-semibold text-neutral-900">{displayName}</p>
-              <p className="text-xs text-neutral-500">{user.email}</p>
-            </div>
-
-            {/* Dropdown Icon */}
-            <svg
-              className={`w-4 h-4 text-neutral-400 transition-transform ${
-                isDropdownOpen ? 'rotate-180' : ''
-              }`}
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-            >
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-            </svg>
-          </button>
-
-          {/* Dropdown Menu */}
-          {isDropdownOpen && (
-            <>
-              {/* Backdrop */}
-              <div
-                className="fixed inset-0 z-40"
-                onClick={() => setIsDropdownOpen(false)}
-              />
-
-              {/* Menu */}
-              <div className="absolute right-0 mt-2 w-64 bg-white rounded-xl shadow-xl border border-neutral-200 py-2 z-50">
-                {/* User Info Section */}
-                <div className="px-4 py-3 border-b border-neutral-100">
-                  <p className="text-sm font-semibold text-neutral-900">{displayName}</p>
-                  <p className="text-xs text-neutral-500 truncate">{user.email}</p>
-                </div>
-
-                {/* Menu Items */}
-                <div className="py-2">
-                  <button
-                    onClick={() => {
-                      router.push('/dashboard')
-                      setIsDropdownOpen(false)
-                    }}
-                    className="w-full px-4 py-2 text-left text-sm text-neutral-700 hover:bg-neutral-50 flex items-center gap-3"
-                  >
-                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
-                    </svg>
-                    Dashboard
-                  </button>
-
-                  <button
-                    onClick={() => {
-                      router.push('/dashboard/settings')
-                      setIsDropdownOpen(false)
-                    }}
-                    className="w-full px-4 py-2 text-left text-sm text-neutral-700 hover:bg-neutral-50 flex items-center gap-3"
-                  >
-                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                    </svg>
-                    Settings
-                  </button>
-                </div>
-
-                {/* Sign Out */}
-                <div className="border-t border-neutral-100 pt-2">
-                  <button
-                    onClick={handleSignOut}
-                    disabled={isLoggingOut}
-                    className="w-full px-4 py-2 text-left text-sm text-rose-600 hover:bg-rose-50 flex items-center gap-3 disabled:opacity-50"
-                  >
-                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
-                    </svg>
-                    {isLoggingOut ? 'Signing out...' : 'Sign Out'}
-                  </button>
-                </div>
+          {/* Avatar Dropdown */}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" className="relative h-9 w-9 rounded-full p-0">
+                <Avatar className="h-9 w-9 cursor-pointer border border-gray-200">
+                  <AvatarFallback className="bg-secondary text-white text-xs font-bold">
+                    {initials}
+                  </AvatarFallback>
+                </Avatar>
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent className="w-56" align="end" forceMount>
+              <div className="px-2 py-1.5">
+                <p className="text-sm font-medium">{displayName}</p>
+                <p className="text-xs text-muted-foreground truncate">{user.email}</p>
               </div>
-            </>
-          )}
-          </div>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={() => router.push('/dashboard/settings')}>
+                <User className="mr-2 h-4 w-4" />
+                Profile
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => router.push('/dashboard/settings')}>
+                <Settings className="mr-2 h-4 w-4" />
+                Settings
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onClick={handleSignOut}
+                className="text-primary focus:text-primary focus:bg-primary/10"
+              >
+                <LogOut className="mr-2 h-4 w-4" />
+                Log out
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </div>
     </header>

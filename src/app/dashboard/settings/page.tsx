@@ -13,25 +13,43 @@ export default async function SettingsPage() {
     redirect('/auth/login')
   }
 
-  // Fetch publisher data
-  const { data: publisher } = await supabase
-    .from('publishers')
-    .select('*')
-    .eq('publisher_id', user.id)
-    .single()
+  // Fetch all settings data in parallel
+  const [
+    publisherResult,
+    preferencesResult,
+    lensesResult,
+    formatsResult,
+    socialResult,
+    creditsResult,
+  ] = await Promise.all([
+    supabase.from('publishers').select('*').eq('publisher_id', user.id).single(),
+    supabase.from('user_preferences').select('*').eq('publisher_id', user.id).single(),
+    supabase.from('lenses').select('id, name, publisher_id, created_at').eq('publisher_id', user.id),
+    supabase.from('format_specs').select('id, format, spec_name, is_active').eq('is_active', true),
+    supabase.from('social_connections').select('*').eq('publisher_id', user.id),
+    supabase.from('credits').select('*').eq('publisher_id', user.id).single(),
+  ])
 
   return (
     <div className="max-w-4xl mx-auto">
       <div className="mb-8">
-        <h1 className="text-3xl font-bold text-neutral-900 mb-2">
+        <h1 className="text-3xl font-bold text-foreground mb-2 font-['Saira_Semi_Condensed',sans-serif]">
           Settings
         </h1>
-        <p className="text-neutral-600">
-          Manage your account settings and preferences
+        <p className="text-muted-foreground font-['Montserrat',sans-serif]">
+          Manage your account settings, preferences, and billing
         </p>
       </div>
 
-      <SettingsForm user={user} publisher={publisher} />
+      <SettingsForm
+        user={user}
+        publisher={publisherResult.data}
+        preferences={preferencesResult.data}
+        lenses={lensesResult.data || []}
+        formats={formatsResult.data || []}
+        socialConnections={socialResult.data || []}
+        creditBalance={creditsResult.data?.balance ?? null}
+      />
     </div>
   )
 }

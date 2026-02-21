@@ -17,18 +17,28 @@ export default async function DashboardLayout({
     redirect('/auth/login')
   }
 
+  // Fetch header metrics in parallel
+  const [creditsResult, lensesResult] = await Promise.all([
+    supabase.from('credits').select('balance').eq('publisher_id', user.id).single(),
+    supabase.from('lenses').select('id', { count: 'exact', head: true }).eq('publisher_id', user.id),
+  ])
+
   return (
-    <div className="min-h-screen bg-gradient-to-b from-gray-50 to-gray-100">
+    <div className="flex h-screen w-full overflow-hidden bg-[#F9FAFB]">
       {/* Sidebar Navigation */}
       <DashboardNav />
 
-      {/* Main Content Area - adjusted for mobile and desktop sidebar */}
-      <div className="md:pl-64 transition-all duration-300">
+      {/* Main Content Area — 80px offset for collapsed sidebar */}
+      <div className="flex-1 flex flex-col h-screen overflow-hidden lg:pl-20 transition-all duration-300">
         {/* Header */}
-        <DashboardHeader user={user} />
+        <DashboardHeader
+          user={user}
+          creditBalance={creditsResult.data?.balance ?? null}
+          lensCount={lensesResult.count ?? 0}
+        />
 
         {/* Page Content */}
-        <main className="px-6 py-8">
+        <main className="flex-1 overflow-y-auto px-4 lg:px-8 py-8">
           {children}
         </main>
       </div>

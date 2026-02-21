@@ -67,14 +67,14 @@ export function LensNameEditor({ lensId, initialName }: LensNameEditorProps) {
           value={name}
           onChange={(e) => setName(e.target.value)}
           onKeyDown={handleKeyDown}
-          className="text-3xl font-bold text-neutral-900 bg-white border-2 border-brand rounded-lg px-3 py-1 focus:outline-none focus:ring-2 focus:ring-brand/20"
+          className="text-3xl font-bold text-foreground bg-background border-2 border-primary rounded-lg px-3 py-1 focus:outline-none focus:ring-2 focus:ring-primary/20"
           autoFocus
           disabled={isSaving}
         />
         <button
           onClick={handleSave}
           disabled={isSaving}
-          className="p-2 text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors disabled:opacity-50"
+          className="p-2 text-green-600 hover:bg-green-50 rounded-lg transition-colors disabled:opacity-50"
           title="Save"
         >
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -84,26 +84,26 @@ export function LensNameEditor({ lensId, initialName }: LensNameEditorProps) {
         <button
           onClick={handleCancel}
           disabled={isSaving}
-          className="p-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors disabled:opacity-50"
+          className="p-2 text-destructive hover:bg-destructive/5 rounded-lg transition-colors disabled:opacity-50"
           title="Cancel"
         >
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
           </svg>
         </button>
-        {error && <span className="text-sm text-red-600">{error}</span>}
+        {error && <span className="text-sm text-destructive">{error}</span>}
       </div>
     )
   }
 
   return (
     <div className="flex items-center gap-2 group">
-      <h1 className="text-3xl font-bold text-neutral-900">
+      <h1 className="text-3xl font-bold text-foreground">
         {name}
       </h1>
       <button
         onClick={() => setIsEditing(true)}
-        className="p-2 text-neutral-400 hover:text-brand hover:bg-brand/10 rounded-lg transition-colors opacity-0 group-hover:opacity-100"
+        className="p-2 text-muted-foreground/60 hover:text-primary hover:bg-primary/10 rounded-lg transition-colors opacity-0 group-hover:opacity-100"
         title="Rename lens"
       >
         <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">

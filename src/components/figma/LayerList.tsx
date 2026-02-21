@@ -3,7 +3,7 @@
 import { useCallback } from 'react'
 import { Layer } from '@/lib/figma/types'
 import { LayerRow } from './LayerRow'
-import { Button } from '@/components/ui/Button'
+import { Button } from '@/components/ui/button'
 
 interface LayerListProps {
   layers: Layer[]
@@ -42,12 +42,12 @@ export function LayerList({
   )
 
   return (
-    <div className="w-full lg:w-[400px] bg-white rounded-xl border border-neutral-200 flex flex-col h-full">
+    <div className="w-full lg:w-[400px] bg-white rounded-xl border border flex flex-col h-full">
       {/* Header */}
-      <div className="p-4 border-b border-neutral-200 flex items-center justify-between">
+      <div className="p-4 border-b border flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <h2 className="font-semibold text-neutral-900">Layers</h2>
-          <span className="px-2 py-0.5 bg-brand/10 text-brand text-xs font-semibold rounded-full">
+          <h2 className="font-semibold text-foreground">Layers</h2>
+          <span className="px-2 py-0.5 bg-primary/10 text-primary text-xs font-semibold rounded-full">
             {layers.length}
           </span>
         </div>
@@ -71,16 +71,14 @@ export function LayerList({
       </div>
 
       {/* Footer */}
-      <div className="p-4 border-t border-neutral-200 space-y-4">
-        <p className="text-xs text-neutral-500">
+      <div className="p-4 border-t border space-y-4">
+        <p className="text-xs text-muted-foreground">
           {textInputCount} text input{textInputCount !== 1 ? 's' : ''}, {imageCount} image placeholder{imageCount !== 1 ? 's' : ''}, {decorativeCount} decorative
         </p>
         <Button
-          variant="secondary"
-          size="md"
           onClick={onSave}
           disabled={isSaving}
-          fullWidth
+          className="w-full"
         >
           {isSaving ? 'Saving...' : 'Save Template'}
         </Button>

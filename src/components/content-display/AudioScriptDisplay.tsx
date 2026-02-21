@@ -28,12 +28,12 @@ export function AudioScriptDisplay({ data }: AudioScriptDisplayProps) {
   return (
     <div className="max-w-2xl mx-auto">
       {/* Metadata bar */}
-      <div className="flex items-center justify-between mb-4 pb-3 border-b border-neutral-100">
-        <div className="flex items-center gap-4 text-xs text-neutral-500">
+      <div className="flex items-center justify-between mb-4 pb-3 border-b border">
+        <div className="flex items-center gap-4 text-xs text-muted-foreground">
           <span className="px-2 py-1 bg-green-100 text-green-700 rounded-full font-semibold">
             {generation_meta.format}
           </span>
-          <span className="font-semibold text-neutral-600">
+          <span className="font-semibold text-muted-foreground">
             {generation_meta.word_count || '?'} words
           </span>
           <span>{generation_meta.total_duration}</span>
@@ -41,7 +41,7 @@ export function AudioScriptDisplay({ data }: AudioScriptDisplayProps) {
         </div>
         <button
           onClick={handleCopyFullScript}
-          className="px-3 py-1.5 text-xs font-semibold text-brand hover:bg-brand/5 rounded-lg transition-colors flex items-center gap-1.5"
+          className="px-3 py-1.5 text-xs font-semibold text-primary hover:bg-primary/5 rounded-lg transition-colors flex items-center gap-1.5"
         >
           {copied ? (
             <>
@@ -68,28 +68,28 @@ export function AudioScriptDisplay({ data }: AudioScriptDisplayProps) {
           return (
             <div
               key={idx}
-              className="bg-white/60 rounded-xl border border-neutral-200 overflow-hidden"
+              className="bg-muted/50 rounded-xl border border overflow-hidden"
             >
               {/* Segment header */}
-              <div className="flex items-center gap-3 px-5 py-3 bg-neutral-50 border-b border-neutral-100">
+              <div className="flex items-center gap-3 px-5 py-3 bg-muted/50 border-b border">
                 <span className="w-7 h-7 rounded-full bg-green-100 text-green-700 flex items-center justify-center text-xs font-bold">
                   {idx + 1}
                 </span>
-                <h4 className="font-bold text-neutral-900 text-sm">{segment.segment_name}</h4>
-                <span className="px-2 py-0.5 bg-neutral-200 text-neutral-600 rounded text-xs font-semibold">
+                <h4 className="font-bold text-foreground text-sm">{segment.segment_name}</h4>
+                <span className="px-2 py-0.5 bg-muted text-muted-foreground rounded text-xs font-semibold">
                   {segment.timing}
                 </span>
-                <span className="text-xs text-neutral-500">
+                <span className="text-xs text-muted-foreground">
                   ~{segment.duration_minutes} min
                 </span>
-                <span className="ml-auto text-xs font-semibold text-neutral-400">
+                <span className="ml-auto text-xs font-semibold text-muted-foreground/60">
                   {charCount} chars
                 </span>
               </div>
 
               {/* Script body with pacing cue highlighting */}
               <div className="px-5 py-4">
-                <div className="text-neutral-700 leading-relaxed text-sm whitespace-pre-wrap">
+                <div className="text-foreground leading-relaxed text-sm whitespace-pre-wrap">
                   <HighlightedScript text={segment.script} />
                 </div>
               </div>
@@ -116,7 +116,7 @@ export function AudioScriptDisplay({ data }: AudioScriptDisplayProps) {
               {/* Article anchor */}
               {segment.article_anchor && (
                 <div className="px-5 pb-3">
-                  <p className="text-xs text-neutral-400 italic">
+                  <p className="text-xs text-muted-foreground/60 italic">
                     Source: {segment.article_anchor}
                   </p>
                 </div>
@@ -131,7 +131,7 @@ export function AudioScriptDisplay({ data }: AudioScriptDisplayProps) {
         <div className="mb-6">
           <button
             onClick={() => setShowSoundDesign(!showSoundDesign)}
-            className="flex items-center gap-2 text-xs font-semibold text-neutral-500 hover:text-neutral-700 transition-colors"
+            className="flex items-center gap-2 text-xs font-semibold text-muted-foreground hover:text-foreground transition-colors"
           >
             <svg
               className={`w-4 h-4 transition-transform ${showSoundDesign ? 'rotate-90' : ''}`}
@@ -144,9 +144,9 @@ export function AudioScriptDisplay({ data }: AudioScriptDisplayProps) {
           {showSoundDesign && (
             <div className="mt-2 space-y-1.5">
               {script.sound_design.map((sd, idx) => (
-                <div key={idx} className="flex items-center gap-3 px-3 py-2 bg-neutral-50 rounded-lg text-xs">
-                  <span className="font-semibold text-neutral-500 min-w-[60px]">{sd.timing}</span>
-                  <span className="text-neutral-700">{sd.element}</span>
+                <div key={idx} className="flex items-center gap-3 px-3 py-2 bg-muted/50 rounded-lg text-xs">
+                  <span className="font-semibold text-muted-foreground min-w-[60px]">{sd.timing}</span>
+                  <span className="text-foreground">{sd.element}</span>
                 </div>
               ))}
             </div>
@@ -156,7 +156,7 @@ export function AudioScriptDisplay({ data }: AudioScriptDisplayProps) {
 
       {/* Quality checks */}
       {quality_checks && (
-        <div className="text-xs text-neutral-400 flex items-center gap-4 pt-3 border-t border-neutral-100">
+        <div className="text-xs text-muted-foreground/60 flex items-center gap-4 pt-3 border-t border">
           <QualityBadge label="Angle" value={quality_checks.angle_fidelity} />
           <QualityBadge label="Lens" value={quality_checks.lens_alignment} />
           <QualityBadge label="Pacing" value={quality_checks.pacing_naturalness} />
@@ -191,8 +191,8 @@ function HighlightedScript({ text }: { text: string }) {
 function QualityBadge({ label, value }: { label: string; value: string }) {
   const isPassing = value?.toLowerCase().startsWith('pass')
   return (
-    <span className={`flex items-center gap-1 ${isPassing ? 'text-green-600' : 'text-neutral-400'}`}>
-      <span className={`w-1.5 h-1.5 rounded-full ${isPassing ? 'bg-green-500' : 'bg-neutral-300'}`} />
+    <span className={`flex items-center gap-1 ${isPassing ? 'text-green-600' : 'text-muted-foreground/60'}`}>
+      <span className={`w-1.5 h-1.5 rounded-full ${isPassing ? 'bg-green-500' : 'bg-muted-foreground/60'}`} />
       {label}
     </span>
   )

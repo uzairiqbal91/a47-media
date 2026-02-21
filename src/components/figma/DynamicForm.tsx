@@ -1,7 +1,7 @@
 'use client'
 
 import { Layer } from '@/lib/figma/types'
-import { cn } from '@/lib/utils/cn'
+import { cn } from '@/lib/utils'
 
 interface DynamicFormProps {
   layers: Layer[]
@@ -17,7 +17,7 @@ export function DynamicForm({ layers, values, onChange }: DynamicFormProps) {
 
   return (
     <div className="space-y-6">
-      <h2 className="text-lg font-semibold text-neutral-900">Fill in your content</h2>
+      <h2 className="text-lg font-semibold text-foreground">Fill in your content</h2>
 
       <div className="space-y-5">
         {inputLayers.map((layer, index) => {
@@ -36,20 +36,20 @@ export function DynamicForm({ layers, values, onChange }: DynamicFormProps) {
               style={{ animationDelay: `${index * 50}ms` }}
             >
               <div className="flex items-center justify-between">
-                <label className="block text-sm font-semibold text-neutral-700">
+                <label className="block text-sm font-semibold text-foreground">
                   {layer.inputName || layer.name}
                 </label>
                 <div className="flex items-center gap-3 text-xs">
                   {layer.type === 'text' && (
                     <>
                       {layer.maxCharacters && (
-                        <span className={isOverCharLimit ? 'text-red-500 font-semibold' : 'text-neutral-500'}>
+                        <span className={isOverCharLimit ? 'text-red-500 font-semibold' : 'text-muted-foreground'}>
                           {charCount} / {layer.maxCharacters} chars
                         </span>
                       )}
                       {(layer.minWords || layer.maxWords) && (
                         <span className={cn(
-                          isOverWordLimit || isUnderWordLimit ? 'text-red-500 font-semibold' : 'text-neutral-500'
+                          isOverWordLimit || isUnderWordLimit ? 'text-red-500 font-semibold' : 'text-muted-foreground'
                         )}>
                           {wordCount} / {layer.minWords && `${layer.minWords}-`}{layer.maxWords} words
                         </span>
@@ -66,8 +66,8 @@ export function DynamicForm({ layers, values, onChange }: DynamicFormProps) {
                     onChange={(e) => onChange(layer.id, e.target.value)}
                     placeholder={`Enter ${layer.inputName || layer.name.toLowerCase()}...`}
                     className={cn(
-                      'w-full px-4 py-3 border rounded-xl text-neutral-900 placeholder:text-neutral-400 resize-none focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent',
-                      isOverCharLimit || isOverWordLimit ? 'border-red-400' : 'border-neutral-300'
+                      'w-full px-4 py-3 border rounded-xl text-foreground placeholder:text-muted-foreground/60 resize-none focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent',
+                      isOverCharLimit || isOverWordLimit ? 'border-red-400' : 'border'
                     )}
                     rows={3}
                   />
@@ -77,8 +77,8 @@ export function DynamicForm({ layers, values, onChange }: DynamicFormProps) {
                     onChange={(e) => onChange(layer.id, e.target.value)}
                     placeholder={`Enter ${layer.inputName || layer.name.toLowerCase()}...`}
                     className={cn(
-                      'w-full px-4 py-3 border rounded-xl text-neutral-900 placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent',
-                      isOverCharLimit || isOverWordLimit ? 'border-red-400' : 'border-neutral-300'
+                      'w-full px-4 py-3 border rounded-xl text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent',
+                      isOverCharLimit || isOverWordLimit ? 'border-red-400' : 'border'
                     )}
                   />
                 )
@@ -88,10 +88,10 @@ export function DynamicForm({ layers, values, onChange }: DynamicFormProps) {
                     value={value}
                     onChange={(e) => onChange(layer.id, e.target.value)}
                     placeholder="Enter image URL..."
-                    className="w-full px-4 py-3 border border-neutral-300 rounded-xl text-neutral-900 placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
+                    className="w-full px-4 py-3 border border rounded-xl text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent"
                   />
                   {value && (
-                    <div className="relative aspect-video rounded-xl overflow-hidden bg-neutral-100 border border-neutral-200">
+                    <div className="relative aspect-video rounded-xl overflow-hidden bg-muted border border">
                       <img
                         src={value}
                         alt={layer.name}

@@ -43,19 +43,19 @@ export function TweetThreadDisplay({ data }: TweetThreadDisplayProps) {
       {/* Header */}
       <div className="flex items-center justify-between mb-4">
         <div className="flex items-center gap-3">
-          <div className="w-8 h-8 rounded-full bg-neutral-900 flex items-center justify-center">
+          <div className="w-8 h-8 rounded-full bg-foreground flex items-center justify-center">
             <svg className="w-4 h-4 text-white" viewBox="0 0 24 24" fill="currentColor">
               <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/>
             </svg>
           </div>
           <div>
-            <p className="font-bold text-neutral-900 text-sm">Thread</p>
-            <p className="text-xs text-neutral-500">{tweets.length} tweets</p>
+            <p className="font-bold text-foreground text-sm">Thread</p>
+            <p className="text-xs text-muted-foreground">{tweets.length} tweets</p>
           </div>
         </div>
         <button
           onClick={handleCopyAll}
-          className="px-3 py-1.5 text-xs font-semibold text-brand hover:bg-brand/5 rounded-lg transition-colors"
+          className="px-3 py-1.5 text-xs font-semibold text-primary hover:bg-primary/5 rounded-lg transition-colors"
         >
           {copiedIndex === -1 ? 'Copied!' : 'Copy All'}
         </button>
@@ -64,19 +64,19 @@ export function TweetThreadDisplay({ data }: TweetThreadDisplayProps) {
       {/* Thread */}
       <div className="relative">
         {/* Connecting line */}
-        <div className="absolute left-5 top-0 bottom-0 w-0.5 bg-neutral-200" />
+        <div className="absolute left-5 top-0 bottom-0 w-0.5 bg-muted" />
 
         {tweets.map((tweet, idx) => {
-          const typeInfo = TWEET_TYPE_LABELS[tweet.tweet_type] || { label: tweet.tweet_type, color: 'bg-neutral-100 text-neutral-600' }
+          const typeInfo = TWEET_TYPE_LABELS[tweet.tweet_type] || { label: tweet.tweet_type, color: 'bg-muted text-muted-foreground' }
           return (
             <div key={idx} className="relative pl-12 pb-4 last:pb-0">
               {/* Position badge */}
-              <div className="absolute left-2 top-0 w-7 h-7 rounded-full bg-white border-2 border-neutral-200 flex items-center justify-center text-xs font-bold text-neutral-600 z-10">
+              <div className="absolute left-2 top-0 w-7 h-7 rounded-full bg-white border-2 border flex items-center justify-center text-xs font-bold text-muted-foreground z-10">
                 {tweet.position}
               </div>
 
               {/* Tweet card */}
-              <div className="bg-white rounded-xl border border-neutral-200 p-4 hover:border-neutral-300 transition-colors">
+              <div className="bg-white rounded-xl border border p-4 hover:border transition-colors">
                 {/* Meta row */}
                 <div className="flex items-center justify-between mb-2">
                   <div className="flex items-center gap-2">
@@ -99,7 +99,7 @@ export function TweetThreadDisplay({ data }: TweetThreadDisplayProps) {
                     </span>
                     <button
                       onClick={() => handleCopyTweet(tweet.text, idx)}
-                      className="text-neutral-400 hover:text-neutral-600 transition-colors"
+                      className="text-muted-foreground/60 hover:text-muted-foreground transition-colors"
                       title="Copy tweet"
                     >
                       {copiedIndex === idx ? (
@@ -116,7 +116,7 @@ export function TweetThreadDisplay({ data }: TweetThreadDisplayProps) {
                 </div>
 
                 {/* Tweet text */}
-                <p className="text-neutral-800 text-sm leading-relaxed whitespace-pre-wrap">
+                <p className="text-foreground text-sm leading-relaxed whitespace-pre-wrap">
                   {tweet.text}
                 </p>
               </div>
