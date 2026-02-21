@@ -1,6 +1,7 @@
 'use client'
 
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import type { AutomationWithRelations } from '@/types/database'
 import { Pencil, Trash2, Clock } from 'lucide-react'
 
@@ -11,7 +12,9 @@ interface AutomationCardProps {
 }
 
 export function AutomationCard({ automation, onToggle, onDelete }: AutomationCardProps) {
+  const router = useRouter()
   const isActive = automation.status === 'active'
+  const detailUrl = `/dashboard/automations/${automation.id}`
 
   // Format schedule display
   const getScheduleText = () => {
@@ -63,9 +66,12 @@ export function AutomationCard({ automation, onToggle, onDelete }: AutomationCar
   }
 
   return (
-    <Link
-      href={`/dashboard/automations/${automation.id}`}
-      className="block rounded-lg border bg-card overflow-hidden hover:shadow-xl transition-all duration-300 group"
+    <div
+      role="link"
+      tabIndex={0}
+      onClick={() => router.push(detailUrl)}
+      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); router.push(detailUrl) } }}
+      className="block rounded-lg border bg-card overflow-hidden hover:shadow-xl transition-all duration-300 group cursor-pointer"
     >
       {/* Header */}
       <div className="p-6 pb-4">
@@ -77,10 +83,9 @@ export function AutomationCard({ automation, onToggle, onDelete }: AutomationCar
           </div>
 
           {/* Actions */}
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
             <Link
-              href={`/dashboard/automations/${automation.id}?tab=settings`}
-              onClick={(e) => e.stopPropagation()}
+              href={`${detailUrl}?tab=settings`}
               className="p-2 text-muted-foreground hover:text-primary transition-colors"
               title="Edit"
             >
@@ -140,6 +145,6 @@ export function AutomationCard({ automation, onToggle, onDelete }: AutomationCar
           />
         </button>
       </div>
-    </Link>
+    </div>
   )
 }

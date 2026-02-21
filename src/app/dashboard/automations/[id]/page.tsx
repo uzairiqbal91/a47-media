@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useEffect, useCallback } from 'react'
-import { useRouter, useSearchParams } from 'next/navigation'
+import { useRouter, useSearchParams, useParams } from 'next/navigation'
 import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
 import { AutomationForm } from '@/components/automations/AutomationForm'
@@ -9,8 +9,8 @@ import { AutomationRunList } from '@/components/automations/AutomationRunList'
 import { AutomationActivityLog } from '@/components/automations/AutomationActivityLog'
 import type { FormatSpec, AutomationWithRelations } from '@/types/database'
 
-export default function AutomationDetailPage({ params }: { params: { id: string } }) {
-  const { id } = params
+export default function AutomationDetailPage() {
+  const { id } = useParams<{ id: string }>()
   const router = useRouter()
   const searchParams = useSearchParams()
   const initialTab = searchParams.get('tab') === 'settings' ? 'settings' : 'runs'

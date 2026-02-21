@@ -67,7 +67,7 @@ export function AutomationActivityLog({ entries }: AutomationActivityLogProps) {
         >
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
         </svg>
-        Activity Log ({entries.length})
+        Skipped Runs ({entries.length})
       </button>
 
       {isExpanded && (

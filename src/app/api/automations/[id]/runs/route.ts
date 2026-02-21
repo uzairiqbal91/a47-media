@@ -41,8 +41,8 @@ export async function GET(
       .from('runs')
       .select(`
         id, status, created_at, completed_at, selected_angle_index,
-        news!runs_news_id_fkey ( news_id, title, category, region ),
-        format_specs!runs_format_spec_id_fkey ( id, name, format ),
+        news!runs_news_id_fkey ( news_id, title, category ),
+        format_specs!runs_format_spec_id_fkey ( id, spec_name, format ),
         content_outputs!content_outputs_run_id_fkey ( id, status )
       `, { count: 'exact' })
       .eq('publisher_id', user.id)
