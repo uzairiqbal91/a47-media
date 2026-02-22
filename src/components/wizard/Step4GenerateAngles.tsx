@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import type { WizardData } from '@/types/wizard'
@@ -38,6 +38,15 @@ export function Step4GenerateAngles({
   const [isLoadingVersions, setIsLoadingVersions] = useState(false)
   const [showSwitchWarning, setShowSwitchWarning] = useState(false)
   const [pendingVersionSwitch, setPendingVersionSwitch] = useState<number | null>(null)
+
+  // Ref for progress timer cleanup on unmount
+  const progressTimerRef = useRef<NodeJS.Timeout | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (progressTimerRef.current) clearInterval(progressTimerRef.current)
+    }
+  }, [])
 
   useEffect(() => {
     // If we don't have angles yet, trigger generation
@@ -228,7 +237,7 @@ export function Step4GenerateAngles({
       }
 
       // Simulate progress steps for better UX
-      const progressTimer = setInterval(() => {
+      progressTimerRef.current = setInterval(() => {
         setLoadingStep(prev => (prev < 4 ? prev + 1 : 4))
       }, 8000) // Advance every 8 seconds
 
@@ -237,7 +246,10 @@ export function Step4GenerateAngles({
         method: 'POST'
       })
 
-      clearInterval(progressTimer)
+      if (progressTimerRef.current) {
+        clearInterval(progressTimerRef.current)
+        progressTimerRef.current = null
+      }
       setLoadingStep(4) // Final step
 
       if (!response.ok) {
@@ -513,10 +525,10 @@ export function Step4GenerateAngles({
       {/* Switch Version Warning Dialog */}
       {showSwitchWarning && (
         <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6">
+          <div className="bg-card rounded-2xl shadow-2xl max-w-md w-full p-6">
             <div className="flex items-start gap-4 mb-4">
-              <div className="w-12 h-12 rounded-full bg-yellow-100 flex items-center justify-center flex-shrink-0">
-                <svg className="w-6 h-6 text-yellow-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <div className="w-12 h-12 rounded-full bg-primary/10 flex items-center justify-center flex-shrink-0">
+                <svg className="w-6 h-6 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
                 </svg>
               </div>

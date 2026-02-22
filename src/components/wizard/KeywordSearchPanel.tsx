@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, type ReactNode } from 'react'
+import { useState, useEffect, useRef, type ReactNode } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { SearchResultCard } from './SearchResultCard'
 import { ProcessingOverlay, type ProcessingArticle, type ProcessingStage } from './ProcessingOverlay'
@@ -40,6 +40,14 @@ export function KeywordSearchPanel({
   const [processingArticles, setProcessingArticles] = useState<ProcessingArticle[]>([])
   const [processedNewsIds, setProcessedNewsIds] = useState<string[]>([])
   const [error, setError] = useState<string | null>(null)
+
+  // Refs for timer cleanup on unmount
+  const stageTimerRefs = useRef<NodeJS.Timeout[]>([])
+  useEffect(() => {
+    return () => {
+      stageTimerRefs.current.forEach(clearTimeout)
+    }
+  }, [])
 
   // ── Push search results to right panel ──
   useEffect(() => {
@@ -164,6 +172,8 @@ export function KeywordSearchPanel({
         setProcessingArticles(prev => prev.map(a => ({ ...a, stage: 'summarizing' })))
       }, 15000)
 
+      stageTimerRefs.current = [stageTimer1, stageTimer2]
+
       const response = await fetch('/api/search/process', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -177,6 +187,7 @@ export function KeywordSearchPanel({
 
       clearTimeout(stageTimer1)
       clearTimeout(stageTimer2)
+      stageTimerRefs.current = []
 
       const data = await response.json()
 

@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useMemo } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { Check, Video, Mic, FileText, Image } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -94,14 +94,13 @@ export function Step3SelectFormat({
   const canContinue = selectedFormatId && (!isVideoFormat || selectedVideoTypeId)
 
   // Group formats by category, ordered
-  const groupedFormats = (() => {
+  const groupedFormats = useMemo(() => {
     const grouped: Record<string, WizardFormatSpec[]> = {}
     for (const format of formats) {
       const cat = format.format || 'other'
       if (!grouped[cat]) grouped[cat] = []
       grouped[cat].push(format)
     }
-    // Sort by CATEGORY_ORDER, put unknown categories at end
     const entries = Object.entries(grouped)
     entries.sort((a, b) => {
       const ai = CATEGORY_ORDER.indexOf(a[0])
@@ -109,7 +108,7 @@ export function Step3SelectFormat({
       return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi)
     })
     return entries
-  })()
+  }, [formats])
 
   // Auto-expand the category containing the selected format
   const defaultCategory = selectedFormat?.format || groupedFormats[0]?.[0] || ''

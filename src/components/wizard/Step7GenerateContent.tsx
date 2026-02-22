@@ -89,15 +89,29 @@ export function Step7GenerateContent({
 
   // AbortController for silent storyboard generation (abortable on unmount)
   const storyboardAbortRef = useRef<AbortController | null>(null)
+  // AbortController for content generation (abortable on regenerate/unmount)
+  const generationAbortRef = useRef<AbortController | null>(null)
 
   const [generatingStatus, setGeneratingStatus] = useState<string | null>(null)
 
-  // Abort silent storyboard on unmount (back-nav)
+  // Abort all in-flight operations on unmount
   useEffect(() => {
     return () => {
       storyboardAbortRef.current?.abort()
+      generationAbortRef.current?.abort()
     }
   }, [])
+
+  // Abort all operations when runId is cleared (back-navigation)
+  useEffect(() => {
+    if (!wizardData.runId) {
+      storyboardAbortRef.current?.abort()
+      generationAbortRef.current?.abort()
+      setImagePollingState('idle')
+      setVideoPollingState('idle')
+      setIsGenerating(false)
+    }
+  }, [wizardData.runId])
 
   // ── Right panel: push loading skeleton during generation ──
   useEffect(() => {
@@ -152,17 +166,27 @@ export function Step7GenerateContent({
     }
   }, [])
 
+  // Ref to track current runId for polling (avoids stale closures)
+  const activeRunIdRef = useRef(wizardData.runId)
+  useEffect(() => { activeRunIdRef.current = wizardData.runId }, [wizardData.runId])
+
+  // Ref to track expectedSlideCount for polling completeness check
+  const expectedSlideCountRef = useRef(expectedSlideCount)
+  useEffect(() => { expectedSlideCountRef.current = expectedSlideCount }, [expectedSlideCount])
+
   // Polling loop for carousel images
   useEffect(() => {
     if (imagePollingState !== 'polling') return
 
     const pollForImages = async () => {
+      const currentRunId = activeRunIdRef.current
+      if (!currentRunId) return // run was cleared, bail out
       try {
         const supabase = createClient()
         const { data, error } = await supabase
           .from('content_outputs')
           .select('generated_image_urls')
-          .eq('run_id', wizardData.runId)
+          .eq('run_id', currentRunId)
           .eq('is_current', true)
           .limit(1)
           .maybeSingle()
@@ -174,10 +198,11 @@ export function Step7GenerateContent({
 
         if (data?.generated_image_urls && Array.isArray(data.generated_image_urls) && data.generated_image_urls.length > 0) {
           const urls = data.generated_image_urls
-          console.log('[Step7] Images arrived:', urls.length, 'of', expectedSlideCount)
+          const expected = expectedSlideCountRef.current
+          console.log('[Step7] Images arrived:', urls.length, 'of', expected)
           setGeneratedImageUrls(urls)
 
-          if (urls.length >= expectedSlideCount && expectedSlideCount > 0) {
+          if (urls.length >= expected && expected > 0) {
             setImagePollingState('ready')
           }
         }
@@ -218,12 +243,14 @@ export function Step7GenerateContent({
     if (videoPollingState !== 'polling') return
 
     const pollForVideo = async () => {
+      const currentRunId = activeRunIdRef.current
+      if (!currentRunId) return // run was cleared, bail out
       try {
         const supabase = createClient()
         const { data, error } = await supabase
           .from('content_outputs')
           .select('video_status, video_url, video_progress, video_stage')
-          .eq('run_id', wizardData.runId)
+          .eq('run_id', currentRunId)
           .eq('is_current', true)
           .limit(1)
           .maybeSingle()
@@ -293,6 +320,11 @@ export function Step7GenerateContent({
   }
 
   const generateContent = async () => {
+    // Abort any prior in-flight generation
+    generationAbortRef.current?.abort()
+    const abortController = new AbortController()
+    generationAbortRef.current = abortController
+
     setIsGenerating(true)
     setError(null)
 
@@ -306,13 +338,16 @@ export function Step7GenerateContent({
       // Silent storyboard generation for graphics formats
       if (isGraphicsFormat && !wizardData.storyboard) {
         setGeneratingStatus('Preparing content structure...')
-        const controller = new AbortController()
-        storyboardAbortRef.current = controller
+        const storyboardController = new AbortController()
+        storyboardAbortRef.current = storyboardController
+        // Also abort if the main generation is aborted
+        abortController.signal.addEventListener('abort', () => storyboardController.abort())
         const storyboardRes = await fetch(`/api/runs/${runId}/storyboard`, {
           method: 'POST',
-          signal: controller.signal,
+          signal: storyboardController.signal,
         })
         storyboardAbortRef.current = null
+        if (abortController.signal.aborted) return
         if (!storyboardRes.ok) {
           throw new Error('Failed to prepare content structure. Please try again.')
         }
@@ -324,7 +359,8 @@ export function Step7GenerateContent({
       }
 
       const response = await fetch(`/api/runs/${runId}/content`, {
-        method: 'POST'
+        method: 'POST',
+        signal: abortController.signal,
       })
 
       if (!response.ok) {
@@ -440,6 +476,9 @@ export function Step7GenerateContent({
       // Release spinner before Figma rendering (non-blocking)
       setIsGenerating(false)
 
+      // Bail if aborted during post-generation work
+      if (abortController.signal.aborted) return
+
       // Figma auto-rendering (runs after spinner is released)
       try {
         const supabase = createClient()
@@ -493,6 +532,7 @@ export function Step7GenerateContent({
         console.error('[Step7] Figma auto-render error:', figmaErr)
       }
     } catch (error: any) {
+      if (error.name === 'AbortError') return // deliberate cancellation
       console.error('Error generating content:', error)
       setError(error.message || 'Failed to generate content. Please try again.')
       setIsGenerating(false)

@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useEffect, useCallback } from 'react'
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import type { WizardData } from '@/types/wizard'
@@ -165,12 +165,15 @@ function getSectionData(
 // -- Deep set helper (with prototype pollution guard) --
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
-function setDeep(obj: any, path: string, value: any) {
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function setDeep(obj: any, path: string, value: unknown): void {
   const keys = path.split('.')
   if (keys.some(k => FORBIDDEN_KEYS.has(k))) return
   let current = obj
   for (let i = 0; i < keys.length - 1; i++) {
-    current = current[keys[i]]
+    const next = current[keys[i]]
+    if (next == null || typeof next !== 'object') return // bail if path is invalid
+    current = next
   }
   current[keys[keys.length - 1]] = value
 }
@@ -199,12 +202,25 @@ export function Step6ReviewStoryboard({
   const [totalVersions, setTotalVersions] = useState(1)
   const [allVersions, setAllVersions] = useState<any[]>([])
 
+  // Ref for progress interval cleanup on unmount
+  const progressIntervalRef = useRef<NodeJS.Timeout | null>(null)
+
   // Detect format type
   const formatType = storyboard?.generation_meta?.format_type || wizardData.format?.format?.toLowerCase() || ''
   const displayStoryboard = editedStoryboard || storyboard
 
-  // TOC items
-  const tocItems = displayStoryboard ? getTocItems(displayStoryboard, formatType) : []
+  // TOC items (memoized to avoid triggering right-panel re-renders)
+  const tocItems = useMemo(
+    () => displayStoryboard ? getTocItems(displayStoryboard, formatType) : [],
+    [displayStoryboard, formatType]
+  )
+
+  // Cleanup progress interval on unmount
+  useEffect(() => {
+    return () => {
+      if (progressIntervalRef.current) clearInterval(progressIntervalRef.current)
+    }
+  }, [])
 
   // Auto-generate on mount
   useEffect(() => {
@@ -267,14 +283,16 @@ export function Step6ReviewStoryboard({
   // -- TOC click-to-scroll --
   const handleTocClick = useCallback((sectionId: string) => {
     setActiveSectionId(sectionId)
-    const el = document.getElementById(`storyboard-${sectionId}`)
-    el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    requestAnimationFrame(() => {
+      const el = document.getElementById(`storyboard-${sectionId}`)
+      el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    })
   }, [])
 
   // -- Edit Handlers --
   const handleStartEdit = useCallback((sectionId: string) => {
     if (!storyboard) return
-    setEditedStoryboard(JSON.parse(JSON.stringify(storyboard)))
+    setEditedStoryboard(structuredClone(storyboard))
     setEditingSectionId(sectionId)
   }, [storyboard])
 
@@ -285,7 +303,7 @@ export function Step6ReviewStoryboard({
 
   const handleUpdateFieldForSection = useCallback((sectionId: string, fieldPath: string, value: unknown) => {
     if (!editedStoryboard) return
-    const updated = JSON.parse(JSON.stringify(editedStoryboard))
+    const updated = structuredClone(editedStoryboard)
 
     let fullPath: string
     if (sectionId.startsWith('act-')) {
@@ -400,9 +418,13 @@ export function Step6ReviewStoryboard({
     setError(null)
     setLoadingStep(0)
 
-    const progressInterval = setInterval(() => {
+    progressIntervalRef.current = setInterval(() => {
       setLoadingStep(prev => {
-        if (prev >= 4) { clearInterval(progressInterval); return 4 }
+        if (prev >= 4) {
+          if (progressIntervalRef.current) clearInterval(progressIntervalRef.current)
+          progressIntervalRef.current = null
+          return 4
+        }
         return prev + 1
       })
     }, 3000)
@@ -429,7 +451,10 @@ export function Step6ReviewStoryboard({
       console.error('Error generating storyboard:', error)
       setError(error.message || 'Failed to generate storyboard. Please try again.')
     } finally {
-      clearInterval(progressInterval)
+      if (progressIntervalRef.current) {
+        clearInterval(progressIntervalRef.current)
+        progressIntervalRef.current = null
+      }
       setLoadingStep(0)
       setIsGenerating(false)
     }
