@@ -530,15 +530,15 @@ File: `src/components/wizard/KeywordSearchPanel.tsx`
 - Cleanup `setTimeout` timers in `useEffect` return function
 
 **Acceptance Criteria — Phase 2:**
-- [ ] "Browse A47 Articles" opens article list in right panel (no page navigation)
-- [ ] Article list supports "Load More" pagination (9-article batches)
-- [ ] Clicking an article shows full detail view in right panel (reusing `ArticleDetailClient`)
-- [ ] "Create Content" button on detail transitions to News Summary Card
-- [ ] "Back" from detail returns to browse/search list (scroll position preserved via CSS `hidden` sub-views)
-- [ ] Search results appear on right panel (not left panel) via `ArticleListView` in search mode
-- [ ] Single article selection only (radio buttons)
-- [ ] Processing shows skeleton on right panel with stage text
-- [ ] Preselected article (`?article=X`) shows News Summary Card immediately
+- [x] "Browse A47 Articles" opens article list in right panel (no page navigation)
+- [x] Article list supports "Load More" pagination (9-article batches)
+- [x] Clicking an article shows full detail view in right panel (reusing `ArticleDetailClient`)
+- [x] "Create Content" button on detail transitions to News Summary Card
+- [x] "Back" from detail returns to browse/search list (via useReducer state machine)
+- [x] Search results appear on right panel (not left panel) via `ArticleListView` in search mode
+- [x] Single article selection only (radio buttons)
+- [x] Processing shows overlay on right panel with stage text
+- [x] Preselected article (`?article=X`) shows News Summary Card immediately
 
 ### Research Insights — Phase 2
 

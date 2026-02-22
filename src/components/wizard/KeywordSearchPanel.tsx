@@ -1,9 +1,12 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, useEffect, type ReactNode } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { SearchResultCard } from './SearchResultCard'
 import { ProcessingOverlay, type ProcessingArticle, type ProcessingStage } from './ProcessingOverlay'
+import { ArticleListView } from './right-panels/ArticleListView'
+import { RightPanelLayout } from './right-panels/RightPanelLayout'
+import type { WizardArticle } from '@/types/wizard'
 
 interface SearchResult {
   title: string
@@ -16,9 +19,10 @@ interface SearchResult {
 }
 
 interface KeywordSearchPanelProps {
-  onArticleSelected: (article: any) => void
+  onArticleSelected: (article: WizardArticle) => void
   onClose: () => void
   userId: string
+  onRightPanelUpdate?: (content: ReactNode, key: string) => void
 }
 
 type PanelState = 'input' | 'searching' | 'results' | 'processing' | 'complete'
@@ -27,14 +31,78 @@ export function KeywordSearchPanel({
   onArticleSelected,
   onClose,
   userId,
+  onRightPanelUpdate,
 }: KeywordSearchPanelProps) {
   const [panelState, setPanelState] = useState<PanelState>('input')
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<SearchResult[]>([])
-  const [selectedUrls, setSelectedUrls] = useState<Set<string>>(new Set())
+  const [selectedUrl, setSelectedUrl] = useState<string | null>(null)
   const [processingArticles, setProcessingArticles] = useState<ProcessingArticle[]>([])
   const [processedNewsIds, setProcessedNewsIds] = useState<string[]>([])
   const [error, setError] = useState<string | null>(null)
+
+  // ── Push search results to right panel ──
+  useEffect(() => {
+    if (!onRightPanelUpdate) return
+
+    if (panelState === 'results' && results.length > 0) {
+      // Convert search results to WizardArticle-like objects for ArticleListView
+      const searchArticles: WizardArticle[] = results.map((r, i) => ({
+        news_id: `search-${i}`,
+        title: r.title,
+        summary: r.summary,
+        category: r.source_name,
+        date: r.published_date,
+        original_url: r.url,
+      }))
+
+      onRightPanelUpdate(
+        <ArticleListView
+          articles={searchArticles}
+          isLoading={false}
+          hasMore={false}
+          onLoadMore={() => {}}
+          onArticleClick={() => {}}
+          mode="search"
+          selectedUrl={selectedUrl}
+          onSelectUrl={setSelectedUrl}
+          onProcessSelected={handleProcess}
+          searchQuery={query}
+        />,
+        `step1-search-results-${selectedUrl || 'none'}`
+      )
+    } else if (panelState === 'searching') {
+      onRightPanelUpdate(
+        <RightPanelLayout label="Searching">
+          <div className="space-y-3">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div key={i} className="flex items-start gap-3 p-3 rounded-xl bg-background/60 border border-border animate-pulse">
+                <div className="w-12 h-12 rounded-lg bg-muted flex-shrink-0" />
+                <div className="flex-1 space-y-2">
+                  <div className="h-4 bg-muted rounded w-3/4" />
+                  <div className="h-3 bg-muted rounded w-1/2" />
+                </div>
+              </div>
+            ))}
+          </div>
+        </RightPanelLayout>,
+        'step1-search-loading'
+      )
+    } else if (panelState === 'processing' || panelState === 'complete') {
+      onRightPanelUpdate(
+        <RightPanelLayout label="Processing article">
+          <ProcessingOverlay
+            articles={processingArticles}
+            onCancel={handleCancel}
+            onComplete={handleComplete}
+            isAllDone={isAllDone}
+          />
+        </RightPanelLayout>,
+        `step1-processing-${processingArticles.map(a => a.stage).join('-')}`
+      )
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [panelState, results, selectedUrl, processingArticles, onRightPanelUpdate])
 
   // ── Search ──
   const handleSearch = async () => {
@@ -63,7 +131,7 @@ export function KeywordSearchPanel({
       }
 
       setResults(data.results)
-      setSelectedUrls(new Set())
+      setSelectedUrl(null)
       setPanelState('results')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Search failed')
@@ -71,106 +139,75 @@ export function KeywordSearchPanel({
     }
   }
 
-  // ── Toggle selection ──
-  const toggleSelection = (url: string) => {
-    setSelectedUrls(prev => {
-      const next = new Set(prev)
-      if (next.has(url)) {
-        next.delete(url)
-      } else {
-        next.add(url)
-      }
-      return next
-    })
-  }
-
-  // ── Process selected articles ──
+  // ── Process selected article (single-select) ──
   const handleProcess = async () => {
-    const selected = results.filter(r => selectedUrls.has(r.url))
-    if (selected.length === 0) return
+    const selected = results.find(r => r.url === selectedUrl)
+    if (!selected) return
 
     setPanelState('processing')
 
-    // Initialize processing state
-    const initialArticles: ProcessingArticle[] = selected.map(r => ({
-      url: r.url,
-      title: r.title,
-      stage: 'queued' as ProcessingStage,
-    }))
+    const initialArticles: ProcessingArticle[] = [{
+      url: selected.url,
+      title: selected.title,
+      stage: 'scraping' as ProcessingStage,
+    }]
     setProcessingArticles(initialArticles)
 
     const newsIds: string[] = []
 
-    // Process articles sequentially to avoid rate limits
-    for (let i = 0; i < selected.length; i++) {
-      const article = selected[i]
+    try {
+      const stageTimer1 = setTimeout(() => {
+        setProcessingArticles(prev => prev.map(a => ({ ...a, stage: 'deep_research' })))
+      }, 3000)
 
-      // Update stage to scraping
-      setProcessingArticles(prev => prev.map((a, idx) =>
-        idx === i ? { ...a, stage: 'scraping' } : a
-      ))
+      const stageTimer2 = setTimeout(() => {
+        setProcessingArticles(prev => prev.map(a => ({ ...a, stage: 'summarizing' })))
+      }, 15000)
 
-      try {
-        // Simulate stage progression via single API call
-        // The API does scrape → deep research → summarize → save internally
-        // We update the UI stage on a timer to show progress
-        const stageTimer1 = setTimeout(() => {
-          setProcessingArticles(prev => prev.map((a, idx) =>
-            idx === i ? { ...a, stage: 'deep_research' } : a
-          ))
-        }, 3000)
+      const response = await fetch('/api/search/process', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: selected.url,
+          title: selected.title,
+          keyword: query.trim(),
+          source_name: selected.source_name,
+        }),
+      })
 
-        const stageTimer2 = setTimeout(() => {
-          setProcessingArticles(prev => prev.map((a, idx) =>
-            idx === i ? { ...a, stage: 'summarizing' } : a
-          ))
-        }, 15000)
+      clearTimeout(stageTimer1)
+      clearTimeout(stageTimer2)
 
-        const response = await fetch('/api/search/process', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            url: article.url,
-            title: article.title,
-            keyword: query.trim(),
-            source_name: article.source_name,
-          }),
-        })
+      const data = await response.json()
 
-        clearTimeout(stageTimer1)
-        clearTimeout(stageTimer2)
-
-        const data = await response.json()
-
-        if (!response.ok) {
-          throw new Error(data.error || 'Processing failed')
-        }
-
-        newsIds.push(data.news_id)
-
-        setProcessingArticles(prev => prev.map((a, idx) =>
-          idx === i ? { ...a, stage: 'done', newsId: data.news_id } : a
-        ))
-      } catch (err) {
-        setProcessingArticles(prev => prev.map((a, idx) =>
-          idx === i ? {
-            ...a,
-            stage: 'failed',
-            error: err instanceof Error ? err.message : 'Processing failed'
-          } : a
-        ))
+      if (!response.ok) {
+        throw new Error(data.error || 'Processing failed')
       }
+
+      newsIds.push(data.news_id)
+      setProcessingArticles([{
+        url: selected.url,
+        title: selected.title,
+        stage: 'done',
+        newsId: data.news_id,
+      }])
+    } catch (err) {
+      setProcessingArticles([{
+        url: selected.url,
+        title: selected.title,
+        stage: 'failed',
+        error: err instanceof Error ? err.message : 'Processing failed',
+      }])
     }
 
     setProcessedNewsIds(newsIds)
     setPanelState('complete')
   }
 
-  // ── Complete: select first processed article and return to wizard ──
+  // ── Complete: fetch processed article and return ──
   const handleComplete = async () => {
     if (processedNewsIds.length === 0) return
 
-    // Fetch the full news row for the first processed article
     const supabase = createClient()
     const { data: article } = await supabase
       .from('news')
@@ -183,11 +220,11 @@ export function KeywordSearchPanel({
     }
   }
 
-  // ── Cancel processing ──
+  // ── Cancel ──
   const handleCancel = () => {
     setPanelState('input')
     setResults([])
-    setSelectedUrls(new Set())
+    setSelectedUrl(null)
     setProcessingArticles([])
     setProcessedNewsIds([])
     setError(null)
@@ -209,8 +246,8 @@ export function KeywordSearchPanel({
         Back
       </button>
 
-      {/* ── Input state ── */}
-      {(panelState === 'input' || panelState === 'searching') && (
+      {/* Search input — always visible when not processing */}
+      {(panelState === 'input' || panelState === 'searching' || panelState === 'results') && (
         <div className="bg-muted/50 rounded-xl border p-6">
           <h4 className="text-base font-bold text-foreground mb-1">Search the Web</h4>
           <p className="text-sm text-muted-foreground mb-4">
@@ -254,62 +291,31 @@ export function KeywordSearchPanel({
           {error && (
             <p className="mt-3 text-sm text-destructive">{error}</p>
           )}
-        </div>
-      )}
 
-      {/* ── Results state ── */}
-      {panelState === 'results' && (
-        <div>
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h4 className="text-base font-bold text-foreground">
-                Results for "{query}"
-              </h4>
+          {/* Results status on left panel */}
+          {panelState === 'results' && (
+            <div className="mt-4 pt-4 border-t">
               <p className="text-sm text-muted-foreground">
-                {results.length} articles found · {selectedUrls.size} selected
+                <span className="font-semibold text-foreground">{results.length} results found</span> — Select an article from the right panel to process
               </p>
+              {selectedUrl && (
+                <p className="text-xs text-primary mt-1">
+                  1 article selected
+                </p>
+              )}
             </div>
-            <button
-              onClick={() => { setPanelState('input'); setResults([]); setSelectedUrls(new Set()) }}
-              className="text-sm text-muted-foreground hover:text-foreground transition-colors"
-            >
-              New search
-            </button>
-          </div>
-
-          <div className="space-y-3 mb-5">
-            {results.map(result => (
-              <SearchResultCard
-                key={result.url}
-                result={result}
-                isSelected={selectedUrls.has(result.url)}
-                onToggle={() => toggleSelection(result.url)}
-              />
-            ))}
-          </div>
-
-          {/* Process button */}
-          <button
-            onClick={handleProcess}
-            disabled={selectedUrls.size === 0}
-            className="w-full flex items-center justify-center gap-2 px-6 py-3 bg-primary text-white font-semibold rounded-xl hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-            </svg>
-            Process {selectedUrls.size} Article{selectedUrls.size !== 1 ? 's' : ''}
-          </button>
+          )}
         </div>
       )}
 
-      {/* ── Processing / Complete state ── */}
+      {/* Processing status on left panel */}
       {(panelState === 'processing' || panelState === 'complete') && (
-        <ProcessingOverlay
-          articles={processingArticles}
-          onCancel={handleCancel}
-          onComplete={handleComplete}
-          isAllDone={isAllDone}
-        />
+        <div className="bg-muted/50 rounded-xl border p-6">
+          <h4 className="text-base font-bold text-foreground mb-1">Processing Article</h4>
+          <p className="text-sm text-muted-foreground">
+            {isAllDone ? 'Article processed — view details on the right panel' : 'Analyzing and summarizing the article...'}
+          </p>
+        </div>
       )}
     </div>
   )
