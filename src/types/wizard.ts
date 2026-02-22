@@ -1,6 +1,6 @@
 /**
  * Shared types for the content creation wizard.
- * Used by ContentWizard, DynamicHub, and all Step components.
+ * Used by ContentWizard and all Step components.
  */
 
 export type { Storyboard as WizardStoryboard } from './database'
