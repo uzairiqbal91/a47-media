@@ -7,13 +7,13 @@ import { cn } from '@/lib/utils'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { DashboardArticleCard } from '@/components/dashboard/DashboardArticleCard'
+import { OnboardingChecklist } from '@/components/dashboard/OnboardingChecklist'
 import type { WizardArticle } from '@/types/wizard'
 import {
   Search,
   Filter,
   ChevronRight,
   ChevronDown,
-  Lightbulb,
   X,
   Loader2,
   Calendar,
@@ -24,6 +24,7 @@ const ARTICLES_PER_PAGE = 9
 export default function DashboardPage() {
   const [user, setUser] = useState<{ user_metadata?: { display_name?: string }; email?: string } | null>(null)
   const [hasLens, setHasLens] = useState(false)
+  const [hasCompletedRun, setHasCompletedRun] = useState(false)
   const [allArticles, setAllArticles] = useState<WizardArticle[]>([])
   const [loading, setLoading] = useState(true)
 
@@ -44,11 +45,16 @@ export default function DashboardPage() {
     setUser(currentUser)
 
     if (currentUser) {
-      const [lensResult, articlesResult] = await Promise.all([
+      const [lensResult, runsResult, articlesResult] = await Promise.all([
         supabase
           .from('lenses')
           .select('*', { count: 'exact', head: true })
           .eq('publisher_id', currentUser.id),
+        supabase
+          .from('runs')
+          .select('*', { count: 'exact', head: true })
+          .eq('publisher_id', currentUser.id)
+          .eq('status', 'completed'),
         supabase
           .from('news')
           .select('news_id, title, summary, category, date, created_at, trending_velocity, image_scrape_url, "Geo region", sonar_vs_grok')
@@ -58,6 +64,7 @@ export default function DashboardPage() {
       ])
 
       setHasLens((lensResult.count || 0) > 0)
+      setHasCompletedRun((runsResult.count || 0) > 0)
       if (articlesResult.data) setAllArticles(articlesResult.data)
     }
 
@@ -153,27 +160,8 @@ export default function DashboardPage() {
         </Link>
       </div>
 
-      {/* No Lens Prompt */}
-      {!hasLens && (
-        <div className="rounded-lg border border-primary/20 bg-primary/5 p-5">
-          <div className="flex items-start gap-4">
-            <div className="w-10 h-10 bg-primary/10 rounded-lg flex items-center justify-center flex-shrink-0">
-              <Lightbulb className="w-5 h-5 text-primary" />
-            </div>
-            <div className="flex-1">
-              <h3 className="text-base font-display font-semibold text-foreground mb-1">
-                Create your House Lens first
-              </h3>
-              <p className="text-sm text-muted-foreground mb-4">
-                Define your brand voice and editorial perspective to start transforming content.
-              </p>
-              <Link href="/dashboard/lens">
-                <Button size="sm">Create Your Lens</Button>
-              </Link>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Onboarding Checklist */}
+      <OnboardingChecklist hasLens={hasLens} hasCompletedRun={hasCompletedRun} />
 
       {/* Trending Sources Header + Search */}
       <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">

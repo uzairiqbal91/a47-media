@@ -20,7 +20,7 @@ export default async function HelpPage() {
     },
     {
       question: 'How does the content generation workflow work?',
-      answer: 'The workflow has 7 steps: (1) Select an article from our verified news database, (2) Choose your House Lens, (3) Pick an output format (video, audio, text, or graphic), (4) AI generates 3 story angles, (5) AI suggests narrative styles for your chosen angle, (6) Review and edit the storyboard blueprint, (7) Generate and refine your final content.'
+      answer: 'The workflow has 6 steps: (1) Select an article from our news database or search the web, (2) Choose your House Lens, (3) AI generates story angles for you to pick from, (4) Review and edit the storyboard blueprint, (5) Generate your final content, (6) Refine with presets (Shorter, Longer, Casual, Formal, Add Data, More Story).'
     },
     {
       question: 'Can I edit the AI-generated storyboards?',
@@ -32,15 +32,15 @@ export default async function HelpPage() {
     },
     {
       question: 'How do I create multiple House Lenses?',
-      answer: 'Go to Dashboard → House Lens → Create New Lens. You can build lenses from Q&A or by uploading sample content. Each lens can serve different brands, audiences, or content strategies.'
+      answer: 'Go to House Lens → Create New Lens from the sidebar. You can build lenses from Q&A or by uploading sample content. Each lens can serve different brands, audiences, or content strategies.'
     },
     {
       question: 'Where can I find my completed content?',
-      answer: 'All completed content is saved in Dashboard → History. You can view full details including the article source, selected angle, style, storyboard, and final content with a copy-to-clipboard button.'
+      answer: 'All completed content is saved in My Library. You can view full details including the article source, selected angle, storyboard, and final content with a copy-to-clipboard button.'
     },
     {
       question: 'What output formats are supported?',
-      answer: 'Publisher Lens supports 4 format categories: Video (short-form/long-form with timing and shot descriptions), Audio (podcast/interview scripts with pacing cues), Text (blog posts, newsletters, Twitter threads with SEO), and Graphic (infographics, carousels with design specs).'
+      answer: 'A47 Media Workbench supports 4 format categories: Video (short-form/long-form with timing and shot descriptions), Audio (podcast/interview scripts with pacing cues), Text (blog posts, newsletters, Twitter threads with SEO), and Graphic (infographics, carousels with design specs).'
     },
     {
       question: 'How are versions handled?',
@@ -65,9 +65,9 @@ export default async function HelpPage() {
     },
     {
       step: 2,
-      title: 'Browse Verified Articles',
-      description: 'Visit Dashboard → Articles to explore curated news articles from trusted sources. Use filters to find stories relevant to your audience and topics.',
-      link: '/dashboard/articles'
+      title: 'Browse Trending Sources',
+      description: 'Visit the Dashboard to explore curated news articles from trusted sources. Use filters to find stories relevant to your audience and topics, or search the web for any topic.',
+      link: '/dashboard'
     },
     {
       step: 3,
@@ -78,14 +78,14 @@ export default async function HelpPage() {
     {
       step: 4,
       title: 'Review and Refine',
-      description: 'In Steps 4-6, review AI-generated angles, styles, and storyboards. Use the Edit button to customize any section. In Step 7, generate content and use refinement presets to polish it.',
+      description: 'Review AI-generated angles and storyboards. Use the Edit button to customize any section. Generate content and use refinement presets (Shorter, Longer, Casual, Formal, Add Data, More Story) to polish it.',
       link: '/dashboard/create'
     },
     {
       step: 5,
       title: 'Access Your Content',
-      description: 'Find all completed content in Dashboard → History. Copy final content to your clipboard and paste into your publishing platform (WordPress, TikTok, Twitter, etc.).',
-      link: '/dashboard/history'
+      description: 'Find all completed content in My Library. Copy final content to your clipboard and paste into your publishing platform (WordPress, TikTok, Twitter, etc.).',
+      link: '/dashboard/library'
     },
   ]
 
@@ -96,7 +96,7 @@ export default async function HelpPage() {
           Help & Documentation
         </h1>
         <p className="text-muted-foreground">
-          Everything you need to know about using Publisher Lens
+          Everything you need to know about using A47 Media Workbench
         </p>
       </div>
 
@@ -176,7 +176,7 @@ export default async function HelpPage() {
           <h2 className="text-2xl font-bold text-foreground">Need More Help?</h2>
         </div>
         <p className="text-foreground mb-6">
-          Can't find what you're looking for? Our support team is here to help you get the most out of Publisher Lens.
+          Can't find what you're looking for? Our support team is here to help you get the most out of A47 Media Workbench.
         </p>
         <div className="flex flex-col sm:flex-row gap-4">
           <a

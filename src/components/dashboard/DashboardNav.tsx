@@ -113,8 +113,8 @@ export function DashboardNav() {
         })}
       </div>
 
-      {/* Need Help Card — only when expanded */}
-      {(expanded || mobile) && (
+      {/* Need Help Card — expanded: full card, collapsed: icon only */}
+      {(expanded || mobile) ? (
         <div className="px-4 py-4 border-t border-[#393B54]">
           <div className="bg-[#1C1C47] rounded-lg p-4">
             <p className="text-[#F5F6FC] text-sm font-semibold mb-1">
@@ -123,13 +123,28 @@ export function DashboardNav() {
             <p className="text-[#DDE0E3] text-xs mb-3">
               Check our documentation
             </p>
-            <Button
-              size="sm"
-              className="w-full bg-primary hover:bg-primary/85 text-white font-semibold"
+            <Link
+              href="/dashboard/help"
+              onClick={() => mobile && setMobileOpen(false)}
             >
-              View Docs
-            </Button>
+              <Button
+                size="sm"
+                className="w-full bg-primary hover:bg-primary/85 text-white font-semibold"
+              >
+                View Docs
+              </Button>
+            </Link>
           </div>
+        </div>
+      ) : (
+        <div className="px-4 py-4 border-t border-[#393B54] flex justify-center">
+          <Link
+            href="/dashboard/help"
+            className="w-10 h-10 rounded-lg flex items-center justify-center text-[#DDE0E3] hover:bg-[#1C1C47] hover:text-[#F5F6FC] transition-colors"
+            title="Help & Docs"
+          >
+            <HelpCircle className="h-5 w-5" />
+          </Link>
         </div>
       )}
     </nav>
