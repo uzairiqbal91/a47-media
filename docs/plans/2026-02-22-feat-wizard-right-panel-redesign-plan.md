@@ -317,14 +317,14 @@ This is the most complex restructuring. The file is 1400+ lines — it already e
 
 **Files**: new `right-panels/RecipeCard.tsx`, modify `ContentWizard.tsx`
 
-- [ ] Step 1: Keep current article summary card (unchanged, call `onRightPanelUpdate` with existing ArticlePreview)
-- [ ] Step 2: Show article summary + format specs (enhanced, no visual sketches yet — deferred)
-- [ ] Step 3: `RecipeCard.tsx` — stacked summary of article + format + lens selections
+- [x] Step 1: Keep current article summary card (unchanged, call `onRightPanelUpdate` with existing ArticlePreview)
+- [x] Step 2: Show article summary + lens preview (enhanced, pushes RecipeCard on lens selection)
+- [x] Step 3: `RecipeCard.tsx` — stacked summary of article + format + lens selections
   - Article: headline + one-line summary + category badge
   - Format: name + spec summary
   - Lens: name + brand voice excerpt + tone keywords
   - Empty state prompts for missing selections
-- [ ] Use `sectionCardStagger` for card entrance animations
+- [x] Use `sectionCardStagger` for card entrance animations
 
 ---
 
