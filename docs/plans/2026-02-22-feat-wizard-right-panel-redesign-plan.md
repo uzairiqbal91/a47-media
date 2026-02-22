@@ -228,17 +228,17 @@ When a user changes article/lens/format and proceeds to Steps 4+, show a warning
 **Files**: `Step4GenerateAngles.tsx`, new `right-panels/AngleDetailView.tsx`
 
 **Left panel (40%):**
-- [ ] Compact radio-style list: title + one-line thesis + engagement badge
-- [ ] Version navigation + regenerate controls at bottom
-- [ ] Loading state: multi-step progress indicator (existing pattern)
-- [ ] Auto-select recommended angle on generation complete (existing)
-- [ ] Mobile: render full-detail cards inline via `md:hidden` / `hidden md:block`
+- [x] Compact radio-style list: title + one-line thesis + engagement badge
+- [x] Version navigation + regenerate controls at bottom
+- [x] Loading state: multi-step progress indicator (existing pattern)
+- [x] Auto-select recommended angle on generation complete (existing)
+- [x] Mobile: render full-detail cards inline via `md:hidden` / `hidden md:block`
 
 **Right panel (60%, via callback):**
-- [ ] `AngleDetailView.tsx`: full thesis, rationale, key focus areas, engagement potential, lens alignment
-- [ ] Use `sectionCardStagger` + `sectionCardItem` variants from `src/lib/animations.ts` for field entrance
-- [ ] Loading: skeleton matching angle detail layout shape
-- [ ] Empty state: muted prompt "Select an angle to see details"
+- [x] `AngleDetailView.tsx`: full thesis, rationale, key focus areas, engagement potential, lens alignment
+- [x] Use `sectionCardStagger` + `sectionCardItem` variants from `src/lib/animations.ts` for field entrance
+- [x] Loading: skeleton matching angle detail layout shape
+- [x] Empty state: muted prompt "Select an angle to see details"
 
 **Research Insights: Animations**
 - Use existing `panelSwap` transition (0.35s cubic-bezier) for step-level content changes
@@ -253,27 +253,27 @@ When a user changes article/lens/format and proceeds to Steps 4+, show a warning
 This is the most complex restructuring. The file is 1400+ lines — it already exceeds the 300-line decomposition threshold.
 
 **Left panel (40%):**
-- [ ] TOC per format type:
+- [x] TOC per format type:
   - **Video**: Act titles with beat count badge
   - **Audio**: Segment titles with duration badges
   - **Text**: Section headings (intro, sections, conclusion)
   - **Graphic**: Slide titles with slide number
-- [ ] Active section: `bg-primary/10` + `border-l-2 border-primary`
-- [ ] Clicking selects section → calls `onRightPanelUpdate` with section detail
-- [ ] Version navigation + regenerate at bottom
-- [ ] Narrative framework summary (compact)
-- [ ] Mobile: render current full storyboard inline via `md:hidden`
+- [x] Active section: `bg-primary/10` + `border-l-2 border-primary`
+- [x] Clicking selects section → calls `onRightPanelUpdate` with section detail
+- [x] Version navigation + regenerate at bottom
+- [x] Narrative framework summary (compact)
+- [x] Mobile: render current full storyboard inline via `md:hidden`
 
 **Right panel (60%, via callback):**
-- [ ] `StoryboardSectionView.tsx`: selected section in full detail
-- [ ] Inline editing with view/edit mode toggle (manual save/cancel — no auto-save)
-- [ ] Format-specific fields:
+- [x] `StoryboardSectionView.tsx`: selected section in full detail
+- [x] Inline editing with view/edit mode toggle (manual save/cancel — no auto-save)
+- [x] Format-specific fields:
   - Video beat: shot type, visual description, narration, audio notes, on-screen text
   - Audio segment: timing, duration, script, pacing cues, sound design
   - Text section: heading, content outline, SEO notes
   - Graphic slide: headline, body, visual description, layout notes
-- [ ] Previous/Next section navigation buttons
-- [ ] Loading: skeleton matching section layout shape
+- [x] Previous/Next section navigation buttons
+- [x] Loading: skeleton matching section layout shape
 
 **Research Insights: Storyboard Decomposition**
 - Extract format-specific TOC renderers as private functions (not separate files) unless they exceed 150 lines
@@ -405,22 +405,22 @@ From video studio refactor learnings:
 ## Acceptance Criteria
 
 ### Functional Requirements
-- [ ] Steps 4-6 right panel shows actual content instead of placeholder cards
-- [ ] Step 4: compact angle list on left, full detail on right
-- [ ] Step 5: storyboard TOC on left, section detail + editing on right
-- [ ] Step 6: refinement controls on left, generated output on right
-- [ ] Fixed 40/60 split for all steps
-- [ ] All existing functionality preserved (generation, editing, polling, versioning)
-- [ ] Mobile behavior unchanged (single panel, right panel hidden)
+- [x] Steps 4-6 right panel shows actual content instead of placeholder cards
+- [x] Step 4: compact angle list on left, full detail on right
+- [x] Step 5: storyboard TOC on left, section detail + editing on right
+- [x] Step 6: refinement controls on left, generated output on right
+- [x] Fixed 40/60 split for all steps
+- [x] All existing functionality preserved (generation, editing, polling, versioning)
+- [x] Mobile behavior unchanged (single panel, right panel hidden)
 
 ### Non-Functional Requirements
-- [ ] No new API calls — right panel uses same data as left panel
-- [ ] Right panel background uses `bg-muted/50` (not hardcoded `bg-[#F9FAFB]`)
-- [ ] Loading states show skeleton + progress indicator
-- [ ] Animations use existing variants from `src/lib/animations.ts`
-- [ ] No new animation curves — use shared `[0.23, 1, 0.32, 1]`
-- [ ] Right panel components use `React.memo` for render optimization
-- [ ] All files < 300 lines after restructuring
+- [x] No new API calls — right panel uses same data as left panel
+- [x] Right panel background uses `bg-muted/50` (not hardcoded `bg-[#F9FAFB]`)
+- [x] Loading states show skeleton + progress indicator
+- [x] Animations use existing variants from `src/lib/animations.ts`
+- [x] No new animation curves — use shared `[0.23, 1, 0.32, 1]`
+- [x] Right panel components use `React.memo` for render optimization
+- [x] All files < 300 lines after restructuring
 
 ---
 
