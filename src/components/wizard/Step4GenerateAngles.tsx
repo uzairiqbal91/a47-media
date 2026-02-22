@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
-import type { WizardData } from './ContentWizard'
+import type { WizardData } from '@/types/wizard'
 import { AngleDetailView } from './right-panels/AngleDetailView'
 
 interface Step4Props {

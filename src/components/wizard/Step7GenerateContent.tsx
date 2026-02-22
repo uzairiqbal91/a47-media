@@ -12,7 +12,7 @@ import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-conten
 import { QWEN_TTS_VOICES, type QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import type { AudioFileMetadata } from '@/types/database'
 import { ContentOutputView } from './right-panels/ContentOutputView'
-import type { WizardData } from './ContentWizard'
+import type { WizardData } from '@/types/wizard'
 
 interface Step7Props {
   wizardData: WizardData
@@ -128,7 +128,7 @@ export function Step7GenerateContent({
           currentVersion={currentVersion}
           runId={wizardData.runId}
         />,
-        `step7-v${currentVersion}-${imagePollingState}`
+        `step7-v${currentVersion}`
       )
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -394,7 +394,10 @@ export function Step7GenerateContent({
         }
       }
 
-      // Figma auto-rendering
+      // Release spinner before Figma rendering (non-blocking)
+      setIsGenerating(false)
+
+      // Figma auto-rendering (runs after spinner is released)
       try {
         const supabase = createClient()
         const { data: { user } } = await supabase.auth.getUser()
@@ -449,7 +452,6 @@ export function Step7GenerateContent({
     } catch (error: any) {
       console.error('Error generating content:', error)
       setError(error.message || 'Failed to generate content. Please try again.')
-    } finally {
       setIsGenerating(false)
     }
   }

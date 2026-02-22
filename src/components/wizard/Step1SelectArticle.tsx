@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { ArticleImage } from '@/components/articles/ArticleImage'
 import { KeywordSearchPanel } from './KeywordSearchPanel'
 import { RecipeCard } from './right-panels/RecipeCard'
-import type { WizardData } from './ContentWizard'
+import type { WizardData } from '@/types/wizard'
 
 interface Step1Props {
   wizardData: WizardData
@@ -15,7 +15,7 @@ interface Step1Props {
   nextStep: () => void
   onCancel: () => void
   autoOpenSearch?: boolean
-  onRightPanelUpdate?: (content: ReactNode, key: string) => void
+  onRightPanelUpdate: (content: ReactNode, key: string) => void
 }
 
 export function Step1SelectArticle({
@@ -32,7 +32,7 @@ export function Step1SelectArticle({
 
   // Push article preview to right panel when article is selected
   useEffect(() => {
-    if (article && onRightPanelUpdate) {
+    if (article) {
       onRightPanelUpdate(
         <RecipeCard article={article} lens={null} format={null} />,
         `step1-article-${article.news_id}`

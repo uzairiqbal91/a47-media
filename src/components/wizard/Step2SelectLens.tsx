@@ -4,7 +4,7 @@ import { useState, useEffect, useMemo } from 'react'
 import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
-import type { WizardData } from './ContentWizard'
+import type { WizardData, WizardLens } from '@/types/wizard'
 import { isLensUsable } from '@/lib/lens/lens-validation'
 import { LensSummaryCard } from '@/components/lens/LensSummaryCard'
 import { getCardSummary } from '@/lib/lens/types'
@@ -14,10 +14,10 @@ interface Step2Props {
   wizardData: WizardData
   updateWizardData: (updates: Partial<WizardData>) => void
   userId: string
-  lenses: any[]
+  lenses: WizardLens[]
   nextStep: () => void
   prevStep: () => void
-  onRightPanelUpdate?: (content: React.ReactNode, key: string) => void
+  onRightPanelUpdate: (content: React.ReactNode, key: string) => void
 }
 
 export function Step2SelectLens({
@@ -40,24 +40,23 @@ export function Step2SelectLens({
       const currentVersion = lens.lens_versions?.[0]
       if (!currentVersion) return false
 
-      return isLensUsable(currentVersion.json_payload)
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- json_payload is unstructured; isLensUsable validates at runtime
+      return isLensUsable(currentVersion.json_payload as any)
     })
   }, [lenses])
 
   // Push context accumulator to right panel when lens selection changes
   useEffect(() => {
-    if (onRightPanelUpdate) {
-      const selectedLens = validLenses.find(l => l.id === selectedLensId) || null
-      onRightPanelUpdate(
-        <RecipeCard article={wizardData.article} lens={selectedLens} format={null} />,
-        `step2-lens-${selectedLensId || 'none'}`
-      )
-    }
+    const selectedLens = validLenses.find(l => l.id === selectedLensId) || null
+    onRightPanelUpdate(
+      <RecipeCard article={wizardData.article} lens={selectedLens} format={null} />,
+      `step2-lens-${selectedLensId || 'none'}`
+    )
   }, [selectedLensId, validLenses, wizardData.article, onRightPanelUpdate])
 
   const iconColors = ['#FF3C51', '#1A7F7F', '#7B3FF2', '#FFD600', '#12122E', '#0D9B9E']
 
-  const handleSelectLens = (lens: any) => {
+  const handleSelectLens = (lens: WizardLens) => {
     setSelectedLensId(lens.id)
   }
 

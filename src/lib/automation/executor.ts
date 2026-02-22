@@ -177,7 +177,7 @@ export async function executeAutomation(
     // Step 6: Approve storyboard step (auto-approve for automation)
     await client
       .from('runs')
-      .update({ status: 'complete' })
+      .update({ status: 'completed' })
       .eq('id', run.id)
 
     // Step 7: Generate storyboard

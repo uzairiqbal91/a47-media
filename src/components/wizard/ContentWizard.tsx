@@ -16,9 +16,8 @@ import type {
   WizardArticle,
   WizardLens,
   WizardFormatSpec,
-  WizardAngle,
-  WizardStoryboard,
-  WizardContent,
+  WizardData,
+  VideoType,
 } from '@/types/wizard'
 
 interface ContentWizardProps {
@@ -28,20 +27,7 @@ interface ContentWizardProps {
   preselectedArticle?: WizardArticle
   preselectedLens?: WizardLens
   autoOpenSearch?: boolean
-  videoTypes?: any[]
-}
-
-export interface WizardData {
-  article: WizardArticle | null
-  lens: WizardLens | null
-  format: WizardFormatSpec | null
-  angles: WizardAngle[] | null
-  selectedAngle: number | null
-  storyboard: WizardStoryboard | null
-  content: WizardContent | null
-  runId: string | null
-  generatedImages: string[] | null
-  videoType: any | null
+  videoTypes?: VideoType[]
 }
 
 interface StepDef {
@@ -89,6 +75,16 @@ export function ContentWizard({
     generatedImages: null,
     videoType: null,
   })
+
+  // Warn before unload when a run is in progress
+  useEffect(() => {
+    if (!wizardData.runId) return
+    const handler = (e: BeforeUnloadEvent) => {
+      e.preventDefault()
+    }
+    window.addEventListener('beforeunload', handler)
+    return () => window.removeEventListener('beforeunload', handler)
+  }, [wizardData.runId])
 
   // Right panel state
   const [rightPanelContent, setRightPanelContent] = useState<ReactNode>(null)

@@ -3,17 +3,17 @@
 import { useState, useEffect } from 'react'
 import { Button } from '@/components/ui/button'
 import { RecipeCard } from './right-panels/RecipeCard'
-import type { WizardData } from './ContentWizard'
+import type { WizardData, WizardFormatSpec, VideoType } from '@/types/wizard'
 
 interface Step3Props {
   wizardData: WizardData
   updateWizardData: (updates: Partial<WizardData>) => void
   userId: string
-  formats: any[]
-  videoTypes: any[]
+  formats: WizardFormatSpec[]
+  videoTypes: VideoType[]
   nextStep: () => void
   prevStep: () => void
-  onRightPanelUpdate?: (content: React.ReactNode, key: string) => void
+  onRightPanelUpdate: (content: React.ReactNode, key: string) => void
 }
 
 /** Format seconds into a human-readable duration string (e.g. 60 → "1 min", 90 → "1.5 min") */
@@ -90,16 +90,14 @@ export function Step3SelectFormat({
 
   // Push context accumulator to right panel when format selection changes
   useEffect(() => {
-    if (onRightPanelUpdate) {
-      const selectedFormat = formats.find(f => f.id === selectedFormatId) || null
-      onRightPanelUpdate(
-        <RecipeCard article={wizardData.article} lens={wizardData.lens} format={selectedFormat} />,
-        `step3-format-${selectedFormatId || 'none'}`
-      )
-    }
+    const selectedFormat = formats.find(f => f.id === selectedFormatId) || null
+    onRightPanelUpdate(
+      <RecipeCard article={wizardData.article} lens={wizardData.lens} format={selectedFormat} />,
+      `step3-format-${selectedFormatId || 'none'}`
+    )
   }, [selectedFormatId, formats, wizardData.article, wizardData.lens, onRightPanelUpdate])
 
-  const handleSelectFormat = (format: any) => {
+  const handleSelectFormat = (format: WizardFormatSpec) => {
     setSelectedFormatId(format.id)
     // Reset video type when switching away from video
     if (format.format !== 'video') {
@@ -112,7 +110,7 @@ export function Step3SelectFormat({
     if (!format) return
 
     const videoType = isVideoFormat
-      ? videoTypes.find((vt: any) => vt.id === selectedVideoTypeId)
+      ? videoTypes.find((vt) => vt.id === selectedVideoTypeId)
       : null
 
     updateWizardData({ format, videoType })
@@ -127,7 +125,7 @@ export function Step3SelectFormat({
     }
     acc[category].push(format)
     return acc
-  }, {} as { [key: string]: any[] })
+  }, {} as { [key: string]: WizardFormatSpec[] })
 
   return (
     <div className="p-8">
@@ -278,9 +276,9 @@ export function Step3SelectFormat({
           </p>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            {videoTypes.map((vt: any) => {
+            {videoTypes.map((vt) => {
               const isSelected = selectedVideoTypeId === vt.id
-              const icon = VIDEO_TYPE_ICONS[vt.icon] || VIDEO_TYPE_ICONS['film']
+              const icon = (vt.icon && VIDEO_TYPE_ICONS[vt.icon]) || VIDEO_TYPE_ICONS['film']
 
               return (
                 <button

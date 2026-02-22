@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useCallback } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
-import type { WizardData } from './ContentWizard'
+import type { WizardData } from '@/types/wizard'
 import type { Storyboard } from '@/types/database'
 import { StoryboardSectionView, type StoryboardSectionData } from './right-panels/StoryboardSectionView'
 
@@ -161,9 +161,12 @@ function getSectionData(
   return null
 }
 
-// -- Deep set helper --
+// -- Deep set helper (with prototype pollution guard) --
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
 function setDeep(obj: any, path: string, value: any) {
   const keys = path.split('.')
+  if (keys.some(k => FORBIDDEN_KEYS.has(k))) return
   let current = obj
   for (let i = 0; i < keys.length - 1; i++) {
     current = current[keys[i]]
@@ -452,7 +455,7 @@ export function Step6ReviewStoryboard({
       const supabase = createClient()
       await supabase
         .from('runs')
-        .update({ status: 'complete', completed_at: new Date().toISOString() })
+        .update({ status: 'completed', completed_at: new Date().toISOString() })
         .eq('id', wizardData.runId)
       nextStep()
     } catch (error) {
