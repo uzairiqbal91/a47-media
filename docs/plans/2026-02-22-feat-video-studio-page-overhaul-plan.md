@@ -1,7 +1,7 @@
 ---
 title: "feat: Video Studio Page Overhaul"
 type: feat
-status: active
+status: completed
 date: 2026-02-22
 origin: docs/brainstorms/2026-02-22-video-page-overhaul-brainstorm.md
 ---
@@ -339,37 +339,37 @@ Rebuild from scratch following established patterns:
 
 ### Functional Requirements
 
-- [ ] Video appears as 7th item in sidebar navigation (desktop + mobile)
-- [ ] Video page has two tabs: "Create" and "My Videos"
-- [ ] "Create" tab shows simplified article picker with search (no category/region filters)
-- [ ] Articles respect privacy filter (editorial + user's own)
-- [ ] Clicking "Generate Video" opens 7-step modal wizard
-- [ ] Wizard supports back navigation to previous steps
-- [ ] Each wizard step fetches data from authenticated HeyGen proxy routes
-- [ ] Script is editable, copyable, regeneratable with short/long toggle
-- [ ] Video generation polls until completion/failure/timeout
-- [ ] Closing modal during polling cancels the polling loop cleanly
-- [ ] Completed videos appear in "My Videos" grid with thumbnails
-- [ ] Videos can be previewed in a modal player and downloaded
-- [ ] Videos can be deleted with confirmation
-- [ ] If save-to-database fails, HeyGen URL is shown with retry option
+- [x] Video appears as 7th item in sidebar navigation (desktop + mobile)
+- [x] Video page has two tabs: "Create" and "My Videos"
+- [x] "Create" tab shows simplified article picker with search (no category/region filters)
+- [x] Articles respect privacy filter (editorial + user's own)
+- [x] Clicking "Generate Video" opens 7-step modal wizard
+- [x] Wizard supports back navigation to previous steps
+- [x] Each wizard step fetches data from authenticated HeyGen proxy routes
+- [x] Script is editable, copyable, regeneratable with short/long toggle
+- [x] Video generation polls until completion/failure/timeout
+- [x] Closing modal during polling cancels the polling loop cleanly
+- [x] Completed videos appear in "My Videos" grid with thumbnails
+- [x] Videos can be previewed in a modal player and downloaded
+- [x] Videos can be deleted with confirmation
+- [x] If save-to-database fails, HeyGen URL is shown with retry option
 
 ### Non-Functional Requirements
 
-- [ ] All HeyGen proxy routes require authenticated session
-- [ ] `videos` table has RLS enabled with owner-only policies
-- [ ] `/api/videos` derives `user_id` from session, not request body
-- [ ] No hardcoded user IDs, no `console.log`, no `any` types
-- [ ] All components use semantic design tokens (no raw colors)
-- [ ] All components use shadcn/ui primitives (Dialog, Tabs, Badge, Button, Input)
-- [ ] All icons use Lucide-react (no inline SVGs)
-- [ ] Headings use Saira Semi Condensed, body uses Montserrat
+- [x] All HeyGen proxy routes require authenticated session
+- [x] `videos` table has RLS enabled with owner-only policies
+- [x] `/api/videos` derives `user_id` from session, not request body
+- [x] No hardcoded user IDs, no `console.log`, no `any` types
+- [x] All components use semantic design tokens (no raw colors)
+- [x] All components use shadcn/ui primitives (Dialog, Tabs, Badge, Button, Input)
+- [x] All icons use Lucide-react (no inline SVGs)
+- [x] Headings use Saira Semi Condensed, body uses Montserrat
 
 ### Quality Gates
 
-- [ ] `npm run build` passes with no TypeScript errors
-- [ ] No security advisors flagged after RLS migration
-- [ ] Modal focus trap works (keyboard accessibility)
+- [x] `npm run build` passes with no TypeScript errors
+- [x] No security advisors flagged after RLS migration
+- [x] Modal focus trap works (keyboard accessibility)
 - [ ] Mobile responsive (tested at 375px, 768px, 1024px+ breakpoints)
 
 ## Dependencies & Prerequisites
