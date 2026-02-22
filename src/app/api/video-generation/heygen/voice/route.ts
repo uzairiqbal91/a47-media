@@ -1,10 +1,19 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server'
+import { createClient } from '@/lib/supabase/server'
 
-type Gender = 'male' | 'female';
+type Gender = 'male' | 'female'
+
+interface VoiceEntry {
+  voice_id: string
+  language: string
+  gender: Gender
+  name: string
+  preview_audio: string
+}
 
 interface VoiceGroup {
-  male: any[];
-  female: any[];
+  male: VoiceEntry[]
+  female: VoiceEntry[]
 }
 
 const voices: Record<string, VoiceGroup> = {
@@ -147,20 +156,24 @@ const voices: Record<string, VoiceGroup> = {
 };
 
 export async function POST(req: NextRequest) {
-  const body = await req.json();
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const language = (body.language || '').toLowerCase();
-  const gender = (body.gender || '').toLowerCase() as Gender;
+  const body = await req.json()
 
-  let result;
+  const language = (body.language || '').toLowerCase()
+  const gender = (body.gender || '').toLowerCase() as Gender
+
+  let result: VoiceEntry[]
 
   if (voices[language]?.[gender]) {
-    result = voices[language][gender];
+    result = voices[language][gender]
   } else if (voices['multilingual']?.[gender]) {
-    result = voices['multilingual'][gender];
+    result = voices['multilingual'][gender]
   } else {
-    result = [];
+    result = []
   }
 
-  return NextResponse.json(result);
+  return NextResponse.json(result)
 }

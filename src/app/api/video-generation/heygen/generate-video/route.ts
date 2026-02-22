@@ -1,9 +1,18 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server'
+import { createClient } from '@/lib/supabase/server'
 
 export async function POST(req: NextRequest) {
-  const body = await req.json();
-  const HEYGEN_API_KEY = process.env.HEYGEN_API_KEY;
-  const url = 'https://api.heygen.com/v2/video/generate';
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const body = await req.json()
+  const HEYGEN_API_KEY = process.env.HEYGEN_API_KEY
+  if (!HEYGEN_API_KEY) {
+    console.error('[heygen/generate-video] HEYGEN_API_KEY not configured')
+    return NextResponse.json({ error: 'Service unavailable' }, { status: 503 })
+  }
+  const url = 'https://api.heygen.com/v2/video/generate'
 
   const payload = {
     caption: 'false',
@@ -45,23 +54,27 @@ export async function POST(req: NextRequest) {
     },
   };
 
-  const headers = {
-    accept: 'application/json',
-    'content-type': 'application/json',
-    'x-api-key': HEYGEN_API_KEY || '',
-  };
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        accept: 'application/json',
+        'content-type': 'application/json',
+        'x-api-key': HEYGEN_API_KEY,
+      },
+      body: JSON.stringify(payload),
+    })
 
-  const response = await fetch(url, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-  });
+    if (!response.ok) {
+      const errorData = await response.json()
+      console.error('[heygen/generate-video] HeyGen API error:', errorData)
+      return NextResponse.json({ error: 'Failed to generate video' }, { status: response.status })
+    }
 
-  if (!response.ok) {
-    const error = await response.json();
-    return NextResponse.json({ error: error?.error?.message || 'Failed to generate video' }, { status: response.status });
+    const data = await response.json()
+    return NextResponse.json(data)
+  } catch (error) {
+    console.error('[heygen/generate-video] Error:', error)
+    return NextResponse.json({ error: 'Failed to generate video' }, { status: 500 })
   }
-
-  const data = await response.json();
-  return NextResponse.json(data);
 }
