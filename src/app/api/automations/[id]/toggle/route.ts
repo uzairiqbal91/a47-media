@@ -15,10 +15,10 @@ export async function POST(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    // Get current status
+    // Get current status and completeness fields
     const { data: existing, error: fetchError } = await supabase
       .from('automations')
-      .select('status')
+      .select('status, format_spec_id, lens_id')
       .eq('id', id)
       .eq('publisher_id', user.id)
       .single()
@@ -29,6 +29,22 @@ export async function POST(
 
     // Toggle status
     const newStatus = existing.status === 'active' ? 'paused' : 'active'
+
+    // Validate completeness before activation
+    if (newStatus === 'active') {
+      if (!existing.format_spec_id) {
+        return NextResponse.json(
+          { error: 'Cannot activate: no content format selected. Edit this automation to choose a format.' },
+          { status: 400 }
+        )
+      }
+      if (!existing.lens_id) {
+        return NextResponse.json(
+          { error: 'Cannot activate: no House Lens selected. Edit this automation to choose a House Lens.' },
+          { status: 400 }
+        )
+      }
+    }
 
     const { data: automation, error } = await supabase
       .from('automations')

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter, callOpenRouterImageGen, parseAIResponse, GENERATE_CONTENT, GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY, GENERATE_INFOGRAPHIC_PROMPT, getTextFormatPrompt, getTextFormatMaxTokens, getAudioFormatPrompt, getAudioFormatMaxTokens } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { getTemplatesForCarousel, formatTemplatesForPrompt } from '@/lib/templates'
@@ -103,6 +103,22 @@ export async function POST(
       return NextResponse.json(
         { error: 'Storyboard must be approved before generating content.' },
         { status: 400 }
+      )
+    }
+
+    // Deduct 1 credit before generation (atomic — prevents race conditions)
+    const serviceClient = await createServiceClient()
+    const { data: deductResult, error: deductError } = await serviceClient.rpc('deduct_credit', {
+      p_publisher_id: run.publisher_id,
+      p_run_id: runId,
+      p_description: `Content generation: ${format.spec_name}`
+    })
+
+    if (deductError) {
+      console.error('[Content Route] Credit deduction failed:', deductError)
+      return NextResponse.json(
+        { error: 'Insufficient credits. You need at least 1 credit to generate content.' },
+        { status: 402 }
       )
     }
 
@@ -632,6 +648,25 @@ Transform this storyboard into publish-ready content that matches the creator's 
     }
   } catch (error) {
     console.error('Content generation error:', error)
+
+    // Refund the credit since generation failed
+    try {
+      const { id: runId } = await params
+      const supabaseForRefund = await createClient()
+      const { data: { user: refundUser } } = await supabaseForRefund.auth.getUser()
+      if (refundUser) {
+        const refundClient = await createServiceClient()
+        await refundClient.rpc('refund_credit', {
+          p_publisher_id: refundUser.id,
+          p_run_id: runId,
+          p_description: 'Generation failed - refund'
+        })
+        console.log('[Content Route] Credit refunded after generation failure')
+      }
+    } catch (refundError) {
+      console.error('[Content Route] Failed to refund credit:', refundError)
+    }
+
     return NextResponse.json(
       { error: 'Platform is facing technical issues. Please try again later.' },
       { status: 500 }

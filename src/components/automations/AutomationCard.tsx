@@ -2,15 +2,17 @@
 
 import Link from 'next/link'
 import type { AutomationWithRelations } from '@/types/database'
-import { Pencil, Trash2, Clock } from 'lucide-react'
+import { Pencil, Trash2, Clock, Play, Loader2 } from 'lucide-react'
 
 interface AutomationCardProps {
   automation: AutomationWithRelations
   onToggle: (id: string) => void
   onDelete: (id: string) => void
+  onRunNow?: (id: string) => void
+  isRunning?: boolean
 }
 
-export function AutomationCard({ automation, onToggle, onDelete }: AutomationCardProps) {
+export function AutomationCard({ automation, onToggle, onDelete, onRunNow, isRunning }: AutomationCardProps) {
   const isActive = automation.status === 'active'
 
   // Format schedule display
@@ -63,7 +65,15 @@ export function AutomationCard({ automation, onToggle, onDelete }: AutomationCar
   }
 
   return (
-    <div className="rounded-lg border bg-card overflow-hidden hover:shadow-xl transition-all duration-300">
+    <div className="relative rounded-lg border bg-card overflow-hidden hover:shadow-xl transition-all duration-300">
+      {/* Running Overlay */}
+      {isRunning && (
+        <div className="absolute inset-0 z-10 bg-card/80 flex flex-col items-center justify-center gap-2">
+          <Loader2 className="w-6 h-6 animate-spin text-primary" />
+          <p className="text-sm font-medium text-foreground">Running automation...</p>
+        </div>
+      )}
+
       {/* Header */}
       <div className="p-6 pb-4">
         <div className="flex items-start justify-between mb-3">
@@ -74,7 +84,21 @@ export function AutomationCard({ automation, onToggle, onDelete }: AutomationCar
           </div>
 
           {/* Actions */}
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1">
+            {onRunNow && (
+              <button
+                onClick={() => onRunNow(automation.id)}
+                disabled={isRunning}
+                className="p-2 text-muted-foreground hover:text-primary transition-colors disabled:opacity-50"
+                title="Run Now"
+              >
+                {isRunning ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Play className="w-4 h-4" />
+                )}
+              </button>
+            )}
             <Link
               href={`/dashboard/automations/${automation.id}`}
               className="p-2 text-muted-foreground hover:text-primary transition-colors"

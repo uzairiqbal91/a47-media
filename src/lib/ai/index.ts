@@ -36,5 +36,8 @@ export {
 // Article extraction prompts
 export { ARTICLE_EXTRACTION_PROMPT } from './article-prompts'
 
+// Help / FAQ chatbot prompts
+export { FAQ_CHATBOT_SYSTEM_PROMPT } from './help-prompts'
+
 // OpenRouter client
 export { callOpenRouter, callOpenRouterImageGen, parseAIResponse } from './openrouter'

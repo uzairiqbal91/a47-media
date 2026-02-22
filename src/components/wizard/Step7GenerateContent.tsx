@@ -48,6 +48,7 @@ export function Step7GenerateContent({
   const [isRefining, setIsRefining] = useState(false)
   const [refiningPreset, setRefiningPreset] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [insufficientCredits, setInsufficientCredits] = useState(false)
   const [currentVersion, setCurrentVersion] = useState(1)
   const [allVersions, setAllVersions] = useState<any[]>([])
   const [showVersionComparison, setShowVersionComparison] = useState(false)
@@ -221,6 +222,9 @@ export function Step7GenerateContent({
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}))
+        if (response.status === 402) {
+          setInsufficientCredits(true)
+        }
         throw new Error(errorData.error || 'Failed to generate content')
       }
 
@@ -239,6 +243,9 @@ export function Step7GenerateContent({
       }
       setCurrentVersion(1)
       updateWizardData({ content: contentData })
+
+      // Refresh server layout to update header credit balance
+      router.refresh()
 
       await fetchAllVersions()
 
@@ -384,6 +391,9 @@ export function Step7GenerateContent({
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}))
+        if (response.status === 402) {
+          setInsufficientCredits(true)
+        }
         throw new Error(errorData.error || 'Failed to refine content')
       }
 
@@ -403,6 +413,9 @@ export function Step7GenerateContent({
       }
       setCurrentVersion(newVersion)
       updateWizardData({ content: refinedContent })
+
+      // Refresh server layout to update header credit balance
+      router.refresh()
 
       await fetchAllVersions()
     } catch (error: any) {
@@ -483,6 +496,7 @@ export function Step7GenerateContent({
   const handleRegenerate = () => {
     setContent(null)
     setError(null)
+    setInsufficientCredits(false)
     setGeneratedImageUrls(null)
     setImagePollingState('idle')
     setPollingElapsed(0)
@@ -660,8 +674,26 @@ export function Step7GenerateContent({
         </p>
       </div>
 
+      {/* Insufficient Credits Banner */}
+      {insufficientCredits && (
+        <div className="bg-primary/5 border border-primary/20 rounded-xl p-6 mb-6">
+          <div className="flex items-start gap-3">
+            <svg className="w-6 h-6 text-primary flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+            <div className="flex-1">
+              <p className="font-semibold text-foreground mb-1">Out of Credits</p>
+              <p className="text-sm text-muted-foreground">
+                You&apos;ve used all your credits. Each content generation or refinement uses 1 credit.
+                Contact <a href="mailto:support@publisherlens.com" className="text-primary hover:text-primary/80 font-semibold underline">support</a> to get more credits.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Error State */}
-      {error && (
+      {error && !insufficientCredits && (
         <div className="bg-destructive/5 border border-destructive/20 rounded-xl p-5 mb-6">
           <div className="flex items-start gap-3">
             <svg className="w-5 h-5 text-destructive flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -1109,7 +1141,7 @@ export function Step7GenerateContent({
 
           {/* Regenerate Button */}
           <div className="mb-6 text-center">
-            <Button variant="ghost" size="sm" onClick={handleRegenerate}>
+            <Button variant="ghost" size="sm" onClick={handleRegenerate} disabled={insufficientCredits}>
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
               </svg>
