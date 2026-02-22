@@ -149,6 +149,7 @@ export interface Run {
   selected_angle_index?: number
   selected_style_index?: number
   automation_id?: string
+  video_type_id?: string | null
   created_at: string
   completed_at?: string
 }
@@ -177,6 +178,10 @@ export interface ContentOutput {
   carousel_copy?: CarouselCopy | null
   generated_image_urls?: string[] | null
   audio_file?: AudioFileMetadata | null
+  video_url?: string | null
+  video_status?: 'processing' | 'completed' | 'failed' | null
+  video_progress?: number | null
+  video_stage?: string | null
 }
 
 // ============================================
@@ -193,6 +198,28 @@ export interface AudioFileMetadata {
   total_segments: number      // How many script segments were stitched
   news_id: string
   content_version: number     // Which content_outputs version this was synthesised from
+}
+
+// ============================================
+// VIDEO TYPE DEFINITIONS
+// ============================================
+
+export type VideoWorkerMode = 'presenter' | 'voiceover' | 'kinetic'
+
+export interface VideoType {
+  id: string
+  slug: string
+  name: string
+  description: string | null
+  icon: string | null
+  worker_mode: VideoWorkerMode
+  storyboard_rules: string | null
+  expander_rules: string | null
+  scene_config: Record<string, unknown> | null
+  is_active: boolean
+  sort_order: number
+  created_at: string
+  updated_at: string
 }
 
 // ============================================

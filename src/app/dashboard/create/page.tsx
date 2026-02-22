@@ -55,6 +55,19 @@ export default async function CreatePage({ searchParams }: CreatePageProps) {
     .eq('is_active', true)
     .order('format', { ascending: true })
 
+  // Fetch video types (table may not exist yet — gracefully fallback to empty)
+  let videoTypes: any[] = []
+  try {
+    const { data, error } = await supabase
+      .from('video_types')
+      .select('*')
+      .eq('is_active', true)
+      .order('sort_order', { ascending: true })
+    if (!error && data) videoTypes = data
+  } catch {
+    // video_types table may not exist — continue without video types
+  }
+
   // If article ID is provided, fetch the article
   let preselectedArticle: WizardArticle | undefined
   if (resolvedSearchParams.article) {
@@ -84,6 +97,7 @@ export default async function CreatePage({ searchParams }: CreatePageProps) {
           preselectedArticle={preselectedArticle}
           preselectedLens={preselectedLens}
           autoOpenSearch={resolvedSearchParams.search === 'true'}
+          videoTypes={videoTypes || []}
         />
       </ErrorBoundary>
     </div>

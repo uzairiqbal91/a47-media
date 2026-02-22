@@ -98,6 +98,8 @@ All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 - `infographic-prompts.ts` — GENERATE_INFOGRAPHIC_PROMPT
 - `lens-prompts.ts` — SAMPLE_EXTRACTION_PROMPT, QA_GENERATION_PROMPT, TEST_TRANSFORM_PROMPT
 - `search-prompts.ts` — SEARCH_SYSTEM_PROMPT, DEEP_RESEARCH_SYSTEM, buildDeepResearchUser, SUMMARY_AGENT_SYSTEM
+- `video-storyboard-prompt.ts` — buildVideoStoryboardPrompt(videoType), GENERATE_VIDEO_STORYBOARD
+- `duration-parser.ts` — parseDurationSeconds() utility
 
 ### Template Selection Logic
 - Query templates at runtime from DB (only `status = 'WORKING'` AND `selection_criteria IS NOT NULL`).
@@ -138,8 +140,25 @@ All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 - `/src/components/figma/` — UI components for template editing/rendering
 - `/src/app/api/figma/` — Proxy routes with ownership checks (to `http://72.62.254.27:8200`)
 
+### Video Pipeline (VPS Worker)
+- `/worker/server.ts` — Express server, job queue, FFmpeg pipeline
+- `/worker/script-expander.ts` — AI expands storyboard beats → scene instructions
+- `/worker/scene-processor.ts` — TTS + I2V/T2I per scene (presenter/voiceover/kinetic modes)
+- `/worker/types.ts` — VideoTypeConfig, SceneInstruction, OverlayIntent types
+- `/worker/remotion/` — Remotion compositions (captions, text cards, overlays)
+- `/worker/remotion/MasterComposition.tsx` — Unified overlay renderer
+- `/worker/remotion/components/` — TitleCard, LowerThird, CaptionBlock, DataCard, LogoBug
+- `/worker/remotion/motion/` — Spring presets, animation functions, position utilities
+- `/worker/sheets-logger.ts` — Google Sheets cost/run logging
+- `/worker/run-logger.ts` — Structured JSON run log (uploaded to Supabase)
+- `/worker/presenters.ts` — AI presenter configs (Ali, Aisha)
+- `/worker/pipeline/dashscope-client.ts` — DashScope API (TTS, I2V, T2I)
+- `/worker/pipeline/text-to-image.ts` — wan2.6-image SSE text-to-image
+
 ### Key API Routes
 - `/src/app/api/runs/[id]/content/refine/route.ts` — Content refinement (6 presets)
+- `/src/app/api/runs/[id]/content/route.ts` — Content generation (carousel/infographic/video/text/audio)
+- `/src/app/api/runs/[id]/storyboard/route.ts` — Storyboard generation (video-aware, joins video_types)
 - `/src/app/api/webhook/n8n-images/route.ts` — n8n image generation proxy
 - `/src/app/api/video-generation/heygen/script/route.ts` — HeyGen video script generation
 - `/src/app/api/saved-articles/route.ts` — GET saved list, POST save article
@@ -197,6 +216,8 @@ All server-side only:
 - `DASHSCOPE_API_KEY` — Alibaba DashScope API key for Qwen3-TTS audio synthesis
 - `FIGMA_API_URL=http://72.62.254.27:8200` — Figma backend proxy
 - `N8N_GRAPHIC_WEBHOOK_URL` — n8n graphic generation webhook
+- `VIDEO_WORKER_URL=http://72.62.254.27:3100` — VPS video worker endpoint
+- `VIDEO_WORKER_SECRET` — Shared secret for worker authentication
 - `createServiceClient()` — Uses service role key to bypass RLS
 
 ---
@@ -228,6 +249,8 @@ Verify complete workflow and edge cases:
 - Verify n8n image generation (download individual/all, different formats)
 
 **Recently Completed**:
+- Video pipeline fixes: CSP media-src for Supabase video playback, video player on history page, storyboard maxTokens 6144→8192 for video (Feb 21, 2026)
+- Video automation pipeline: dynamic video types (presenter/voiceover/kinetic), VPS worker integration, frontend polling (Feb 21, 2026)
 - Platform redesign Phases 11-22: full Figma design parity, semantic tokens, glassmorphism removal, sidebar/header/landing/auth/settings/lens/library/automations (Feb 20, 2026)
 - Audio content generation pipeline: Short Audio format with structured JSON script + Qwen3-TTS synthesis (Feb 19, 2026)
 - Video script route migrated from OpenAI to OpenRouter (Feb 19, 2026)
@@ -268,6 +291,15 @@ Verify complete workflow and edge cases:
 4. Grok deep research (multi-turn) → Claude summarization
 5. INSERT into `news` with `source_type = 'user_search'`
 6. Enter normal wizard flow (Steps 2-6)
+
+### Video Generation Flow
+1. Select article → lens → angle → **Video** format + video type (presenter/voiceover/kinetic)
+2. Storyboard generates video-specific structure (`video_structure` with scenes/beats)
+3. Content route fires-and-forgets to VPS worker (`POST /jobs`)
+4. VPS worker: script expansion → TTS → I2V/T2I → Ken Burns → FFmpeg stitch → Remotion overlays → upload
+5. Frontend polls `content_outputs` for `video_status`, `video_progress`, `video_stage`
+6. When complete: video player with download/open buttons (history page + Step 7)
+7. CSP `media-src` includes `https://*.supabase.co` for video playback
 
 ### Figma Template Flow
 1. Install [Figma Community Plugin](https://www.figma.com/community/plugin/1601619411524108730)
