@@ -1,7 +1,7 @@
 ---
 title: "feat: News Detail Page Improvements"
 type: feat
-status: active
+status: completed
 date: 2026-02-22
 origin: docs/brainstorms/2026-02-22-news-detail-page-improvements-brainstorm.md
 ---
@@ -60,12 +60,15 @@ function parseResearchTitle(deepResearch: string | null, fallbackTitle: string):
 }
 ```
 
-Usage at line ~92:
+Usage at line ~92, alongside the other computed values:
 ```typescript
 const displayTitle = parseResearchTitle(article.deep_research_article, article.title)
+const cleanedOrigin = article.news_origin
+  ? article.news_origin.replace(/\s+on\s+\d{4}-\d{2}-\d{2}.*$/i, '').trim() || 'A47 News Wire'
+  : null
 ```
 
-Then replace `article.title` with `displayTitle` in the hero h1 (lines 132-134, 162-163), the `ArticleImage` alt attribute (line 125), and when passed to `ArticleDetailActions`.
+Then replace `article.title` with `displayTitle` in the hero h1 (lines 132-134, 162-163), the `ArticleImage` alt attribute (line 125), and when passed to `ArticleDetailActions`. Replace the two inline `news_origin` regex calls (lines 187, 272) with `cleanedOrigin`.
 
 ### Change 2: Expandable News Origin
 
@@ -221,10 +224,11 @@ Replace the current meta row (lines 182-201) with a richer relevance signals str
 ```typescript
 function extractFirstSentence(text: string | null): string | null {
   if (!text) return null
-  // Match sentence ending with . or ! or ? followed by space or end-of-string
-  // Handles abbreviations like "U.S." by requiring the period to be followed by a space + uppercase or end
+  // Match sentence ending with . ! ? followed by space+uppercase or end-of-string
   const match = text.match(/^(.+?[.!?])(?:\s+[A-Z]|\s*$)/)
-  return match ? match[1].trim() : null
+  if (match) return match[1].trim()
+  // Fallback: no punctuation found — return first 150 chars
+  return text.length > 150 ? text.substring(0, 150) + '...' : text
 }
 ```
 
@@ -264,18 +268,18 @@ Keep in sidebar:
 
 ## Acceptance Criteria
 
-- [ ] Title derived from first heading/line of `deep_research_article`, with fallback to `title` column
-- [ ] Title capped at 120 chars — longer extractions fall back to `title`
-- [ ] News origin expandable with "More"/"Less" toggle when text > 50 chars
-- [ ] "More" toggle hidden for short origins (e.g., "Reuters")
-- [ ] `ARTICLE_EXTRACTION_PROMPT` updated with 500-word global limit and per-section guidance
-- [ ] Relevance signals strip replaces meta row: trending badge, category pill, region, reading time, date, expandable origin, "why this matters" hook
-- [ ] "Why this matters" hook shows first sentence of `why_this_matters` (only when cached)
-- [ ] Hook clamped to 2 visual lines max
-- [ ] Sidebar: category, region, date rows removed
-- [ ] Sidebar: CTA, trending, origin, reading time, source link, share/save retained
-- [ ] No visual regressions on hero with/without image
-- [ ] Expandable origin has `aria-expanded` attribute
+- [x] Title derived from first heading/line of `deep_research_article`, with fallback to `title` column
+- [x] Title capped at 120 chars — longer extractions fall back to `title`
+- [x] News origin expandable with "More"/"Less" toggle when text > 50 chars
+- [x] "More" toggle hidden for short origins (e.g., "Reuters")
+- [x] `ARTICLE_EXTRACTION_PROMPT` updated with 500-word global limit and per-section guidance
+- [x] Relevance signals strip replaces meta row: trending badge, category pill, region, reading time, date, expandable origin, "why this matters" hook
+- [x] "Why this matters" hook shows first sentence of `why_this_matters` (only when cached)
+- [x] Hook clamped to 2 visual lines max
+- [x] Sidebar: category, region, date rows removed
+- [x] Sidebar: CTA, trending, origin, reading time, source link, share/save retained
+- [x] No visual regressions on hero with/without image
+- [x] Expandable origin has `aria-expanded` attribute
 
 ## Implementation Order
 
