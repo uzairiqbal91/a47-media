@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import { Button } from '@/components/ui/button'
 import { ArticleImage } from '@/components/articles/ArticleImage'
@@ -14,6 +14,7 @@ interface Step1Props {
   nextStep: () => void
   onCancel: () => void
   autoOpenSearch?: boolean
+  onRightPanelUpdate?: (content: ReactNode, key: string) => void
 }
 
 export function Step1SelectArticle({

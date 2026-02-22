@@ -11,6 +11,7 @@ interface Step3Props {
   formats: any[]
   nextStep: () => void
   prevStep: () => void
+  onRightPanelUpdate?: (content: React.ReactNode, key: string) => void
 }
 
 /** Format seconds into a human-readable duration string (e.g. 60 → "1 min", 90 → "1.5 min") */

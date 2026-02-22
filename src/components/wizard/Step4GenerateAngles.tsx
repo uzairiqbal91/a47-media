@@ -11,6 +11,7 @@ interface Step4Props {
   userId: string
   nextStep: () => void
   prevStep: () => void
+  onRightPanelUpdate: (content: React.ReactNode, key: string) => void
 }
 
 export function Step4GenerateAngles({

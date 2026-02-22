@@ -11,6 +11,7 @@ interface Step6Props {
   updateWizardData: (updates: Partial<WizardData>) => void
   nextStep: () => void
   prevStep: () => void
+  onRightPanelUpdate: (content: React.ReactNode, key: string) => void
 }
 
 // Collapsible Section Component with Edit Mode

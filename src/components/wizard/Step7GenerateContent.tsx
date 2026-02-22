@@ -19,6 +19,7 @@ interface Step7Props {
   wizardData: WizardData
   updateWizardData: (updates: Partial<WizardData>) => void
   prevStep: () => void
+  onRightPanelUpdate: (content: React.ReactNode, key: string) => void
 }
 
 const CAROUSEL_FORMATS = ['Carousel 5', 'Carousel 7', 'Carousel 10', 'Quote Card', 'Single-page carousel']
