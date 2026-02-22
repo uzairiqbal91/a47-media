@@ -182,7 +182,7 @@ export function SettingsForm({
           interests,
           updated_at: new Date().toISOString(),
         })
-        .eq('publisher_id', user.id)
+        .eq('id', user.id)
 
       if (error) throw error
       setProfileMessage({ type: 'success', text: 'Profile updated successfully' })
@@ -286,7 +286,7 @@ export function SettingsForm({
           default_lens_id: value === 'none' ? null : value,
           updated_at: new Date().toISOString(),
         })
-        .eq('publisher_id', user.id)
+        .eq('id', user.id)
     } catch (error) {
       console.error('[SettingsForm] Default lens save error:', error)
     }
@@ -302,7 +302,7 @@ export function SettingsForm({
           default_format: value === 'none' ? null : value,
           updated_at: new Date().toISOString(),
         })
-        .eq('publisher_id', user.id)
+        .eq('id', user.id)
     } catch (error) {
       console.error('[SettingsForm] Default format save error:', error)
     }
