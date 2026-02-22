@@ -1,6 +1,7 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
+import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import { RecipeCard } from './right-panels/RecipeCard'
 import type { WizardData, WizardFormatSpec, VideoType } from '@/types/wizard'
@@ -80,6 +81,7 @@ export function Step3SelectFormat({
   const [selectedVideoTypeId, setSelectedVideoTypeId] = useState<string | null>(
     wizardData.videoType?.id || null
   )
+  const [isCreatingRun, setIsCreatingRun] = useState(false)
 
   // Check if the selected format is a video format
   const selectedFormat = formats.find(f => f.id === selectedFormatId)
@@ -105,16 +107,45 @@ export function Step3SelectFormat({
     }
   }
 
-  const handleContinue = () => {
+  const isCreatingRunRef = useRef(false)
+
+  const handleContinue = async () => {
     const format = formats.find(f => f.id === selectedFormatId)
     if (!format) return
+    if (isCreatingRunRef.current) return
+    isCreatingRunRef.current = true
+    setIsCreatingRun(true)
 
-    const videoType = isVideoFormat
-      ? videoTypes.find((vt) => vt.id === selectedVideoTypeId)
-      : null
+    try {
+      const supabase = createClient()
 
-    updateWizardData({ format, videoType })
-    nextStep()
+      const { data: run, error: runError } = await supabase
+        .from('runs')
+        .insert({
+          publisher_id: userId,
+          lens_version_id: wizardData.lens?.lens_versions?.[0]?.id,
+          format_spec_id: format.id,
+          news_id: wizardData.article?.news_id,
+          status: 'draft',
+        })
+        .select()
+        .single()
+
+      if (runError) throw runError
+
+      const videoType = isVideoFormat
+        ? videoTypes.find((vt) => vt.id === selectedVideoTypeId) ?? null
+        : null
+
+      updateWizardData({ format, videoType, runId: run.id })
+      nextStep()
+    } catch (error) {
+      console.error('Error creating run:', error)
+      alert('Failed to set up your content run. Please try again.')
+    } finally {
+      isCreatingRunRef.current = false
+      setIsCreatingRun(false)
+    }
   }
 
   // Group formats by category
@@ -338,12 +369,14 @@ export function Step3SelectFormat({
           variant="default"
           size="lg"
           onClick={handleContinue}
-          disabled={!canContinue}
+          disabled={!canContinue || isCreatingRun}
         >
-          Continue
-          <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-          </svg>
+          {isCreatingRun ? 'Setting up...' : 'Continue'}
+          {!isCreatingRun && (
+            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+            </svg>
+          )}
         </Button>
       </div>
     </div>

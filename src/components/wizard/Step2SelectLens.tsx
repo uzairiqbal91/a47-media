@@ -2,7 +2,6 @@
 
 import { useState, useEffect, useMemo } from 'react'
 import Link from 'next/link'
-import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import type { WizardData, WizardLens } from '@/types/wizard'
 import { isLensUsable } from '@/lib/lens/lens-validation'
@@ -23,7 +22,6 @@ interface Step2Props {
 export function Step2SelectLens({
   wizardData,
   updateWizardData,
-  userId,
   lenses,
   nextStep,
   prevStep,
@@ -32,7 +30,6 @@ export function Step2SelectLens({
   const [selectedLensId, setSelectedLensId] = useState<string | null>(
     wizardData.lens?.id || null
   )
-  const [isCreatingRun, setIsCreatingRun] = useState(false)
 
   // Filter out lenses with empty json_payload
   const validLenses = useMemo(() => {
@@ -60,59 +57,12 @@ export function Step2SelectLens({
     setSelectedLensId(lens.id)
   }
 
-  const handleContinue = async () => {
+  const handleContinue = () => {
     const selectedLens = validLenses.find(l => l.id === selectedLensId)
     if (!selectedLens) return
 
-    setIsCreatingRun(true)
-    try {
-      const supabase = createClient()
-
-      // If we already have a run (navigating back/forward), update it
-      if (wizardData.runId) {
-        const { error: updateError } = await supabase
-          .from('runs')
-          .update({
-            lens_version_id: selectedLens.lens_versions[0]?.id,
-            format_spec_id: wizardData.format?.id,
-          })
-          .eq('id', wizardData.runId)
-
-        if (updateError) {
-          console.error('Error updating run:', updateError)
-        }
-
-        updateWizardData({ lens: selectedLens })
-        nextStep()
-        return
-      }
-
-      // Create new run with article + format + lens
-      const { data: run, error: runError } = await supabase
-        .from('runs')
-        .insert({
-          publisher_id: userId,
-          lens_version_id: selectedLens.lens_versions[0]?.id,
-          format_spec_id: wizardData.format?.id,
-          news_id: wizardData.article?.news_id,
-          status: 'draft'
-        })
-        .select()
-        .single()
-
-      if (runError) throw runError
-
-      updateWizardData({
-        lens: selectedLens,
-        runId: run.id
-      })
-      nextStep()
-    } catch (error) {
-      console.error('Error creating run:', error)
-      alert('Failed to create run. Please try again.')
-    } finally {
-      setIsCreatingRun(false)
-    }
+    updateWizardData({ lens: selectedLens })
+    nextStep()
   }
 
   return (
@@ -187,9 +137,9 @@ export function Step2SelectLens({
           variant="default"
           size="lg"
           onClick={handleContinue}
-          disabled={!selectedLensId || isCreatingRun}
+          disabled={!selectedLensId}
         >
-          {isCreatingRun ? 'Setting up...' : 'Continue'}
+          Continue
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
           </svg>

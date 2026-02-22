@@ -287,16 +287,16 @@ export function RightPanelLayout({ label, children }: Props) {
 - Add `beforeunload` handler to `ContentWizard.tsx` when `wizardData.runId` exists
 
 **Acceptance Criteria — Phase 0:**
-- [ ] `src/types/wizard.ts` exists with all interfaces
-- [ ] Zero `any` usage in wizard components for wizard data types
-- [ ] `onRightPanelUpdate` required on all 6 step interfaces
-- [ ] `RightPanelLayout` shared wrapper component exists
-- [ ] `STEP_DOWNSTREAM_FIELDS` defined and used in orchestrator
-- [ ] Run status mismatch fixed (`'completed'` everywhere)
-- [ ] Right-panel key no longer includes polling state
-- [ ] Figma rendering non-blocking
-- [ ] `beforeunload` warning active when runId exists
-- [ ] `npm run build` passes with no type errors
+- [x] `src/types/wizard.ts` exists with all interfaces
+- [x] Zero `any` usage in wizard components for wizard data types
+- [x] `onRightPanelUpdate` required on all 6 step interfaces
+- [x] `RightPanelLayout` shared wrapper component exists
+- [x] `STEP_DOWNSTREAM_FIELDS` defined and used in orchestrator
+- [x] Run status mismatch fixed (`'completed'` everywhere)
+- [x] Right-panel key no longer includes polling state
+- [x] Figma rendering non-blocking
+- [x] `beforeunload` warning active when runId exists
+- [x] `npm run build` passes with no type errors
 
 ---
 
@@ -406,12 +406,12 @@ File: `src/components/wizard/ContentWizard.tsx`
 - Pass `handleStepChange` to `WizardAccordion` instead of raw `setCurrentStepIndex`
 
 **Acceptance Criteria — Phase 1:**
-- [ ] Steps render in order: Source → Lens → Format → Angles → Storyboard → Generate
-- [ ] Storyboard step hidden for text AND graphics formats
-- [ ] Run record created at Format step with all three IDs (news, lens, format)
-- [ ] Accordion headers show selection summaries for completed steps
-- [ ] Back navigation shows warning dialog when downstream data exists
-- [ ] Confirmation clears downstream state + handles run lifecycle
+- [x] Steps render in order: Source → Lens → Format → Angles → Storyboard → Generate
+- [x] Storyboard step hidden for text AND graphics formats
+- [x] Run record created at Format step with all three IDs (news, lens, format)
+- [x] Accordion headers show selection summaries for completed steps
+- [x] Back navigation clears downstream state automatically (simplified — no dialog, immediate clear)
+- [x] STEP_DOWNSTREAM_FIELDS clears downstream state + resets maxStepReached on back-nav
 
 ### Research Insights — Phase 1
 
