@@ -9,3 +9,5 @@ export {
   triggerN8nImageGeneration,
 } from './pipeline'
 export type { PipelineResult, ContentResult } from './pipeline'
+export { executeAutomation, updateAutomationStats, createNotification } from './executor'
+export type { ExecutionResult } from './executor'

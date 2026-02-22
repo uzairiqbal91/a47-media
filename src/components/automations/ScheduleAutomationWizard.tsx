@@ -4,17 +4,13 @@ import { useState, useCallback } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
-import { Switch } from '@/components/ui/switch'
 import { Label } from '@/components/ui/label'
 import {
   Calendar,
   FileText,
+  Eye as LensIcon,
   Hash,
-  Bell,
-  Eye,
-  Share2,
   CheckCircle,
-  Star,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -24,47 +20,38 @@ import {
   Image,
   X,
   Plus,
-  Sparkles,
-  ArrowRight,
+  AlertCircle,
+  Loader2,
 } from 'lucide-react'
 import { motion, AnimatePresence } from 'motion/react'
 import { cn } from '@/lib/utils'
+import type {
+  FormatSpec,
+  ScheduleType,
+  SelectionCriteria,
+  TrendingVelocityFilter,
+  RecencyHours,
+} from '@/types/database'
 
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
 
-type Recurrence = 'daily' | 'weekly' | 'biweekly' | 'monthly'
-
-type DayOfWeek = 'Mon' | 'Tue' | 'Wed' | 'Thu' | 'Fri' | 'Sat' | 'Sun'
-
-type OutputFormat = 'video' | 'audio' | 'text' | 'graphics'
-
-type NotificationMode = 'notify_only' | 'auto_proceed' | 'review_first' | 'no_notifications'
-
-type Platform = 'twitter' | 'linkedin' | 'facebook' | 'instagram'
-
-interface ScheduleData {
-  recurrence: Recurrence
-  daysOfWeek: DayOfWeek[]
-  time: string
+export interface AutomationWizardData {
+  name: string
+  scheduleType: ScheduleType
+  scheduleTime?: string // HH:MM (for daily)
   timezone: string
-  startDate: string
-  runForever: boolean
-  endDate: string
-}
-
-interface AutomationData {
-  schedule: ScheduleData
-  outputFormats: OutputFormat[]
-  topics: string[]
-  customTopics: string[]
-  notificationMode: NotificationMode
-  platforms: Platform[]
+  formatSpecId: string
+  lensId: string
+  selectionCriteria: SelectionCriteria
 }
 
 interface ScheduleAutomationWizardProps {
-  onComplete?: (data: AutomationData) => void
+  formatSpecs: FormatSpec[]
+  lenses: Array<{ id: string; name: string }>
+  categories: string[]
+  onComplete?: (data: AutomationWizardData) => Promise<void>
   onCancel?: () => void
 }
 
@@ -72,102 +59,74 @@ interface ScheduleAutomationWizardProps {
 // Constants
 // ---------------------------------------------------------------------------
 
-const DAYS_OF_WEEK: DayOfWeek[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+type FormatCategory = 'graphic' | 'audio' | 'text' | 'video'
 
-const RECURRENCE_OPTIONS: { value: Recurrence; label: string; description: string }[] = [
-  { value: 'daily', label: 'Daily', description: 'Runs every day' },
-  { value: 'weekly', label: 'Weekly', description: 'Runs once a week' },
-  { value: 'biweekly', label: 'Biweekly', description: 'Runs every two weeks' },
-  { value: 'monthly', label: 'Monthly', description: 'Runs once a month' },
-]
-
-const TIMEZONES = [
-  { value: 'America/New_York', label: 'Eastern Time (ET)' },
-  { value: 'America/Chicago', label: 'Central Time (CT)' },
-  { value: 'America/Denver', label: 'Mountain Time (MT)' },
-  { value: 'America/Los_Angeles', label: 'Pacific Time (PT)' },
-  { value: 'America/Anchorage', label: 'Alaska Time (AKT)' },
-  { value: 'Pacific/Honolulu', label: 'Hawaii Time (HT)' },
-  { value: 'Europe/London', label: 'London (GMT/BST)' },
-  { value: 'Europe/Berlin', label: 'Berlin (CET/CEST)' },
-  { value: 'Europe/Paris', label: 'Paris (CET/CEST)' },
-  { value: 'Asia/Dubai', label: 'Dubai (GST)' },
-  { value: 'Asia/Kolkata', label: 'India (IST)' },
-  { value: 'Asia/Singapore', label: 'Singapore (SGT)' },
-  { value: 'Asia/Tokyo', label: 'Tokyo (JST)' },
-  { value: 'Asia/Shanghai', label: 'Shanghai (CST)' },
-  { value: 'Australia/Sydney', label: 'Sydney (AEST/AEDT)' },
-  { value: 'UTC', label: 'UTC' },
-]
-
-const OUTPUT_FORMATS: {
-  value: OutputFormat
+const FORMAT_CATEGORIES: {
+  value: FormatCategory
   label: string
   description: string
   icon: typeof Video
 }[] = [
-  { value: 'video', label: 'Video', description: 'AI-generated video scripts and clips', icon: Video },
+  { value: 'graphic', label: 'Graphics', description: 'Carousels, infographics, and cards', icon: Image },
   { value: 'audio', label: 'Audio', description: 'Podcast-style audio narratives', icon: Headphones },
   { value: 'text', label: 'Text', description: 'Articles, summaries, and threads', icon: Type },
-  { value: 'graphics', label: 'Graphics', description: 'Carousels, infographics, and cards', icon: Image },
+  { value: 'video', label: 'Video', description: 'AI-generated video scripts and clips', icon: Video },
 ]
 
-const DEFAULT_TOPICS = [
-  'Politics',
-  'Tech',
-  'Business',
-  'Sports',
-  'Health',
-  'Science',
-  'Entertainment',
-  'World',
+const TIMEZONE_OPTIONS = [
+  { value: 'Pacific/Auckland', label: '(UTC+13) Auckland' },
+  { value: 'Asia/Tokyo', label: '(UTC+9) Tokyo' },
+  { value: 'Asia/Shanghai', label: '(UTC+8) Shanghai' },
+  { value: 'Asia/Singapore', label: '(UTC+8) Singapore' },
+  { value: 'Asia/Kolkata', label: '(UTC+5:30) India' },
+  { value: 'Asia/Dubai', label: '(UTC+4) Dubai' },
+  { value: 'Europe/Moscow', label: '(UTC+3) Moscow' },
+  { value: 'Europe/Istanbul', label: '(UTC+3) Istanbul' },
+  { value: 'Europe/Berlin', label: '(UTC+1) Berlin' },
+  { value: 'Europe/Paris', label: '(UTC+1) Paris' },
+  { value: 'Europe/London', label: '(UTC+0) London' },
+  { value: 'UTC', label: '(UTC+0) UTC' },
+  { value: 'America/Sao_Paulo', label: '(UTC-3) São Paulo' },
+  { value: 'America/New_York', label: '(UTC-5) New York' },
+  { value: 'America/Chicago', label: '(UTC-6) Chicago' },
+  { value: 'America/Denver', label: '(UTC-7) Denver' },
+  { value: 'America/Los_Angeles', label: '(UTC-8) Los Angeles' },
+  { value: 'Pacific/Honolulu', label: '(UTC-10) Honolulu' },
 ]
 
-const NOTIFICATION_OPTIONS: {
-  value: NotificationMode
-  label: string
-  description: string
-}[] = [
-  { value: 'notify_only', label: 'Notify only', description: 'Send an alert when content is generated' },
-  { value: 'auto_proceed', label: 'Auto-proceed', description: 'Automatically publish generated content' },
-  { value: 'review_first', label: 'Review first', description: 'Pause for manual approval before publishing' },
-  { value: 'no_notifications', label: 'No notifications', description: 'Run silently in the background' },
+const VELOCITY_OPTIONS: { value: TrendingVelocityFilter; label: string }[] = [
+  { value: 'low', label: 'Low (include all)' },
+  { value: 'medium', label: 'Medium or higher' },
+  { value: 'high', label: 'High only' },
 ]
 
-const PLATFORMS: {
-  value: Platform
-  label: string
-  bgColor: string
-  textColor: string
-  charLimit: string
-}[] = [
-  { value: 'twitter', label: 'Twitter / X', bgColor: 'bg-black', textColor: 'text-white', charLimit: '280 characters' },
-  { value: 'linkedin', label: 'LinkedIn', bgColor: 'bg-[#0A66C2]', textColor: 'text-white', charLimit: '3,000 characters' },
-  { value: 'facebook', label: 'Facebook', bgColor: 'bg-[#1877F2]', textColor: 'text-white', charLimit: '63,206 characters' },
-  { value: 'instagram', label: 'Instagram', bgColor: 'bg-gradient-to-br from-[#833AB4] via-[#FD1D1D] to-[#F77737]', textColor: 'text-white', charLimit: '2,200 characters' },
+const RECENCY_OPTIONS: { value: RecencyHours; label: string }[] = [
+  { value: 6, label: 'Last 6 hours' },
+  { value: 12, label: 'Last 12 hours' },
+  { value: 24, label: 'Last 24 hours' },
+  { value: 48, label: 'Last 48 hours' },
 ]
 
 const STEPS = [
   { label: 'Schedule', icon: Calendar },
   { label: 'Format', icon: FileText },
+  { label: 'House Lens', icon: LensIcon },
   { label: 'Topics', icon: Hash },
-  { label: 'Notifications', icon: Bell },
-  { label: 'Preview', icon: Eye },
-  { label: 'Platforms', icon: Share2 },
   { label: 'Confirm', icon: CheckCircle },
-  { label: 'Complete', icon: Star },
 ] as const
 
 // ---------------------------------------------------------------------------
 // Utility helpers
 // ---------------------------------------------------------------------------
 
-function getTodayString(): string {
-  const d = new Date()
-  const year = d.getFullYear()
-  const month = String(d.getMonth() + 1).padStart(2, '0')
-  const day = String(d.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
+/** Detect user's IANA timezone, falling back to UTC */
+function getBrowserTimezone(): string {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
+    return TIMEZONE_OPTIONS.some(o => o.value === tz) ? tz : 'UTC'
+  } catch {
+    return 'UTC'
+  }
 }
 
 function formatTimeTo12h(time24: string): string {
@@ -178,8 +137,8 @@ function formatTimeTo12h(time24: string): string {
   return `${displayH}:${mStr} ${ampm}`
 }
 
-function getTimezoneLabelShort(tz: string): string {
-  const found = TIMEZONES.find((t) => t.value === tz)
+function getTimezoneLabel(tz: string): string {
+  const found = TIMEZONE_OPTIONS.find((t) => t.value === tz)
   return found ? found.label : tz
 }
 
@@ -187,125 +146,87 @@ function getTimezoneLabelShort(tz: string): string {
 // Component
 // ---------------------------------------------------------------------------
 
-export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutomationWizardProps) {
+export function ScheduleAutomationWizard({
+  formatSpecs,
+  lenses,
+  categories,
+  onComplete,
+  onCancel,
+}: ScheduleAutomationWizardProps) {
   const [currentStep, setCurrentStep] = useState(0)
   const [maxStepReached, setMaxStepReached] = useState(0)
-  const [showConfetti, setShowConfetti] = useState(false)
 
-  const [wizardData, setWizardData] = useState<AutomationData>({
-    schedule: {
-      recurrence: 'daily',
-      daysOfWeek: [],
-      time: '09:00',
-      timezone: 'America/New_York',
-      startDate: getTodayString(),
-      runForever: true,
-      endDate: '',
-    },
-    outputFormats: [],
-    topics: [],
-    customTopics: [],
-    notificationMode: 'notify_only',
-    platforms: [],
-  })
+  // Wizard data state
+  const [name, setName] = useState('')
+  const [scheduleType, setScheduleType] = useState<ScheduleType>('daily')
+  const [scheduleTime, setScheduleTime] = useState('09:00')
+  const [timezone, setTimezone] = useState(getBrowserTimezone)
 
-  const [customTopicInput, setCustomTopicInput] = useState('')
+  // Format selection: two-level (category → specific spec)
+  const [selectedCategory, setSelectedCategory] = useState<FormatCategory | null>(null)
+  const [formatSpecId, setFormatSpecId] = useState('')
 
-  // --- Updater helpers ---
+  // Lens selection
+  const [lensId, setLensId] = useState('')
 
-  const updateSchedule = useCallback((partial: Partial<ScheduleData>) => {
-    setWizardData((prev) => ({
-      ...prev,
-      schedule: { ...prev.schedule, ...partial },
-    }))
+  // Selection criteria
+  const [selectedCategories, setSelectedCategories] = useState<string[]>([])
+  const [keywords, setKeywords] = useState<string[]>([])
+  const [keywordInput, setKeywordInput] = useState('')
+  const [minVelocity, setMinVelocity] = useState<TrendingVelocityFilter>('low')
+  const [recencyHours, setRecencyHours] = useState<RecencyHours>(24)
+
+  // Confirm step state
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [submitError, setSubmitError] = useState<string | null>(null)
+
+  // --- Helpers ---
+
+  const handleAddKeyword = useCallback(() => {
+    const keyword = keywordInput.trim()
+    if (keyword && !keywords.includes(keyword)) {
+      setKeywords(prev => [...prev, keyword])
+      setKeywordInput('')
+    }
+  }, [keywordInput, keywords])
+
+  const handleRemoveKeyword = useCallback((keyword: string) => {
+    setKeywords(prev => prev.filter(k => k !== keyword))
   }, [])
 
-  const toggleDayOfWeek = useCallback((day: DayOfWeek) => {
-    setWizardData((prev) => {
-      const days = prev.schedule.daysOfWeek.includes(day)
-        ? prev.schedule.daysOfWeek.filter((d) => d !== day)
-        : [...prev.schedule.daysOfWeek, day]
-      return { ...prev, schedule: { ...prev.schedule, daysOfWeek: days } }
-    })
+  const handleCategoryToggle = useCallback((category: string) => {
+    setSelectedCategories(prev =>
+      prev.includes(category)
+        ? prev.filter(c => c !== category)
+        : [...prev, category]
+    )
   }, [])
 
-  const toggleOutputFormat = useCallback((fmt: OutputFormat) => {
-    setWizardData((prev) => {
-      const formats = prev.outputFormats.includes(fmt)
-        ? prev.outputFormats.filter((f) => f !== fmt)
-        : [...prev.outputFormats, fmt]
-      return { ...prev, outputFormats: formats }
-    })
-  }, [])
-
-  const toggleTopic = useCallback((topic: string) => {
-    setWizardData((prev) => {
-      const topics = prev.topics.includes(topic)
-        ? prev.topics.filter((t) => t !== topic)
-        : [...prev.topics, topic]
-      return { ...prev, topics }
-    })
-  }, [])
-
-  const addCustomTopic = useCallback(() => {
-    const trimmed = customTopicInput.trim()
-    if (!trimmed) return
-    setWizardData((prev) => {
-      if (prev.customTopics.includes(trimmed) || prev.topics.includes(trimmed)) return prev
-      return { ...prev, customTopics: [...prev.customTopics, trimmed] }
-    })
-    setCustomTopicInput('')
-  }, [customTopicInput])
-
-  const removeCustomTopic = useCallback((topic: string) => {
-    setWizardData((prev) => ({
-      ...prev,
-      customTopics: prev.customTopics.filter((t) => t !== topic),
-    }))
-  }, [])
-
-  const setNotificationMode = useCallback((mode: NotificationMode) => {
-    setWizardData((prev) => ({ ...prev, notificationMode: mode }))
-  }, [])
-
-  const togglePlatform = useCallback((platform: Platform) => {
-    setWizardData((prev) => {
-      const platforms = prev.platforms.includes(platform)
-        ? prev.platforms.filter((p) => p !== platform)
-        : [...prev.platforms, platform]
-      return { ...prev, platforms }
-    })
-  }, [])
+  // Group format specs by type
+  const specsForCategory = selectedCategory
+    ? formatSpecs.filter(s => s.format === selectedCategory && s.is_active)
+    : []
 
   // --- Validation ---
 
   const isStepValid = useCallback(
     (step: number): boolean => {
       switch (step) {
-        case 0: {
-          // Schedule: time and timezone always present; start date required
-          const s = wizardData.schedule
-          if (!s.time || !s.timezone || !s.startDate) return false
-          if (!s.runForever && !s.endDate) return false
+        case 0: // Schedule
+          return name.trim().length > 0
+        case 1: // Format
+          return formatSpecId !== ''
+        case 2: // House Lens
+          return lensId !== ''
+        case 3: // Topics — at least one category or keyword
+          return selectedCategories.length > 0 || keywords.length > 0
+        case 4: // Confirm — always valid (button handles submission)
           return true
-        }
-        case 1:
-          return wizardData.outputFormats.length > 0
-        case 2:
-          return wizardData.topics.length > 0 || wizardData.customTopics.length > 0
-        case 3:
-          return true // notification mode always has a default
-        case 4:
-          return true // preview - always valid
-        case 5:
-          return wizardData.platforms.length > 0
-        case 6:
-          return true // confirm - always valid
         default:
           return true
       }
     },
-    [wizardData]
+    [name, formatSpecId, lensId, selectedCategories, keywords]
   )
 
   // --- Navigation ---
@@ -315,13 +236,7 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
     const next = currentStep + 1
     setCurrentStep(next)
     setMaxStepReached((prev) => Math.max(prev, next))
-
-    // Trigger confetti on the final step
-    if (next === STEPS.length - 1) {
-      setShowConfetti(true)
-      onComplete?.(wizardData)
-    }
-  }, [currentStep, wizardData, onComplete])
+  }, [currentStep])
 
   const goPrev = useCallback(() => {
     if (currentStep <= 0) return
@@ -337,11 +252,44 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
     [maxStepReached]
   )
 
+  // --- Submit ---
+
+  const handleSubmit = useCallback(async () => {
+    if (!onComplete) return
+    setIsSubmitting(true)
+    setSubmitError(null)
+
+    const data: AutomationWizardData = {
+      name: name.trim(),
+      scheduleType,
+      scheduleTime: scheduleType === 'daily' ? scheduleTime : undefined,
+      timezone,
+      formatSpecId,
+      lensId,
+      selectionCriteria: {
+        categories: selectedCategories.length > 0 ? selectedCategories : undefined,
+        keywords: keywords.length > 0 ? keywords : undefined,
+        min_trending_velocity: minVelocity !== 'low' ? minVelocity : undefined,
+        recency_hours: recencyHours,
+      },
+    }
+
+    try {
+      await onComplete(data)
+    } catch (err: any) {
+      setSubmitError(err.message || 'Failed to create automation')
+    } finally {
+      setIsSubmitting(false)
+    }
+  }, [
+    onComplete, name, scheduleType, scheduleTime, timezone,
+    formatSpecId, lensId, selectedCategories, keywords, minVelocity, recencyHours,
+  ])
+
   // --- Step indicator ---
 
   const renderStepIndicator = () => (
     <div className="mb-8">
-      {/* Progress bar background */}
       <div className="relative flex items-center justify-between">
         {/* Connector line */}
         <div className="absolute top-5 left-0 right-0 h-0.5 bg-border" />
@@ -371,13 +319,9 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
               <div
                 className={cn(
                   'flex items-center justify-center w-10 h-10 rounded-full border-2 transition-all duration-300',
-                  isCompleted &&
-                    'bg-secondary border-secondary text-white',
-                  isCurrent &&
-                    'bg-primary border-primary text-white scale-110 shadow-lg',
-                  !isCompleted &&
-                    !isCurrent &&
-                    'bg-muted border-border text-muted-foreground'
+                  isCompleted && 'bg-secondary border-secondary text-white',
+                  isCurrent && 'bg-primary border-primary text-white scale-110 shadow-lg',
+                  !isCompleted && !isCurrent && 'bg-muted border-border text-muted-foreground'
                 )}
               >
                 {isCompleted ? (
@@ -401,7 +345,7 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
     </div>
   )
 
-  // --- Step 1: Schedule Setup ---
+  // --- Step 0: Schedule ---
 
   const renderScheduleStep = () => (
     <div className="space-y-6">
@@ -410,217 +354,274 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
           Schedule Setup
         </h2>
         <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
-          Configure when your automation should run.
+          Name your automation and configure when it should run.
         </p>
       </div>
 
-      {/* Recurrence */}
+      {/* Name */}
       <div>
-        <Label className="text-sm font-semibold text-foreground mb-3 block">Recurrence</Label>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          {RECURRENCE_OPTIONS.map((opt) => (
-            <button
-              key={opt.value}
-              type="button"
-              onClick={() => updateSchedule({ recurrence: opt.value })}
-              className={cn(
-                'rounded-lg border p-3 text-left transition-all duration-300',
-                wizardData.schedule.recurrence === opt.value
-                  ? 'border-primary bg-primary/5 ring-1 ring-primary'
-                  : 'border-border bg-card hover:border-foreground/20'
-              )}
-            >
-              <span className="block text-sm font-semibold text-foreground">{opt.label}</span>
-              <span className="block text-xs text-muted-foreground mt-0.5">{opt.description}</span>
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Day of week (for weekly/biweekly) */}
-      {(wizardData.schedule.recurrence === 'weekly' ||
-        wizardData.schedule.recurrence === 'biweekly') && (
-        <div>
-          <Label className="text-sm font-semibold text-foreground mb-3 block">Days of Week</Label>
-          <div className="flex flex-wrap gap-2">
-            {DAYS_OF_WEEK.map((day) => {
-              const active = wizardData.schedule.daysOfWeek.includes(day)
-              return (
-                <button
-                  key={day}
-                  type="button"
-                  onClick={() => toggleDayOfWeek(day)}
-                  className={cn(
-                    'w-12 h-10 rounded-lg text-sm font-medium transition-all duration-300',
-                    active
-                      ? 'bg-primary text-white shadow-md'
-                      : 'bg-muted text-muted-foreground hover:bg-muted/80'
-                  )}
-                >
-                  {day}
-                </button>
-              )
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* Time picker */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <div>
-          <Label className="text-sm font-semibold text-foreground mb-2 block">Time</Label>
-          <Input
-            type="time"
-            value={wizardData.schedule.time}
-            onChange={(e) => updateSchedule({ time: e.target.value })}
-          />
-        </div>
-
-        {/* Timezone */}
-        <div>
-          <Label className="text-sm font-semibold text-foreground mb-2 block">Timezone</Label>
-          <select
-            value={wizardData.schedule.timezone}
-            onChange={(e) => updateSchedule({ timezone: e.target.value })}
-            className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          >
-            {TIMEZONES.map((tz) => (
-              <option key={tz.value} value={tz.value}>
-                {tz.label}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
-
-      {/* Start date */}
-      <div>
-        <Label className="text-sm font-semibold text-foreground mb-2 block">Start Date</Label>
+        <Label className="text-sm font-semibold text-foreground mb-2 block">Automation Name</Label>
         <Input
-          type="date"
-          value={wizardData.schedule.startDate}
-          onChange={(e) => updateSchedule({ startDate: e.target.value })}
-          min={getTodayString()}
+          type="text"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="e.g., Daily Tech Digest"
         />
       </div>
 
-      {/* Run Forever toggle + optional end date */}
-      <div className="rounded-lg border bg-card p-4 space-y-4">
-        <div className="flex items-center justify-between">
-          <div>
-            <Label className="text-sm font-semibold text-foreground">Run Forever</Label>
-            <p className="text-xs text-muted-foreground mt-0.5">
-              Keep the automation running indefinitely
-            </p>
-          </div>
-          <Switch
-            checked={wizardData.schedule.runForever}
-            onCheckedChange={(checked) =>
-              updateSchedule({ runForever: checked, endDate: checked ? '' : wizardData.schedule.endDate })
-            }
-          />
+      {/* Schedule Type */}
+      <div>
+        <Label className="text-sm font-semibold text-foreground mb-3 block">Frequency</Label>
+        <div className="flex gap-3">
+          <button
+            type="button"
+            onClick={() => setScheduleType('hourly')}
+            className={cn(
+              'flex-1 rounded-lg border p-3 text-left transition-all duration-300',
+              scheduleType === 'hourly'
+                ? 'border-primary bg-primary/5 ring-1 ring-primary'
+                : 'border-border bg-card hover:border-foreground/20'
+            )}
+          >
+            <span className="block text-sm font-semibold text-foreground">Hourly</span>
+            <span className="block text-xs text-muted-foreground mt-0.5">Runs every hour</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setScheduleType('daily')}
+            className={cn(
+              'flex-1 rounded-lg border p-3 text-left transition-all duration-300',
+              scheduleType === 'daily'
+                ? 'border-primary bg-primary/5 ring-1 ring-primary'
+                : 'border-border bg-card hover:border-foreground/20'
+            )}
+          >
+            <span className="block text-sm font-semibold text-foreground">Daily</span>
+            <span className="block text-xs text-muted-foreground mt-0.5">Runs once a day</span>
+          </button>
         </div>
+      </div>
 
-        {!wizardData.schedule.runForever && (
-          <div className="transition-all duration-300">
-            <Label className="text-sm font-semibold text-foreground mb-2 block">End Date</Label>
+      {/* Time + Timezone (shown for daily) */}
+      {scheduleType === 'daily' && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <Label className="text-sm font-semibold text-foreground mb-2 block">Run Time</Label>
             <Input
-              type="date"
-              value={wizardData.schedule.endDate}
-              onChange={(e) => updateSchedule({ endDate: e.target.value })}
-              min={wizardData.schedule.startDate || getTodayString()}
+              type="time"
+              value={scheduleTime}
+              onChange={(e) => setScheduleTime(e.target.value)}
             />
           </div>
-        )}
-      </div>
+          <div>
+            <Label className="text-sm font-semibold text-foreground mb-2 block">Timezone</Label>
+            <select
+              value={timezone}
+              onChange={(e) => setTimezone(e.target.value)}
+              className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              {TIMEZONE_OPTIONS.map((tz) => (
+                <option key={tz.value} value={tz.value}>
+                  {tz.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      )}
     </div>
   )
 
-  // --- Step 2: Output Format ---
+  // --- Step 1: Format (two-level) ---
 
-  const renderOutputFormatStep = () => (
+  const renderFormatStep = () => (
     <div className="space-y-6">
       <div>
         <h2 className="text-xl font-semibold font-['Saira_Semi_Condensed',sans-serif] text-foreground mb-1">
           Output Format
         </h2>
         <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
-          Select one or more content formats to generate.
+          Choose a content category, then select a specific format.
         </p>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        {OUTPUT_FORMATS.map((fmt) => {
-          const selected = wizardData.outputFormats.includes(fmt.value)
-          const IconComp = fmt.icon
-          return (
-            <button
-              key={fmt.value}
-              type="button"
-              onClick={() => toggleOutputFormat(fmt.value)}
-              className={cn(
-                'relative rounded-xl border p-5 text-left transition-all duration-300',
-                selected
-                  ? 'border-primary bg-primary/5 ring-1 ring-primary shadow-md'
-                  : 'border-border bg-card hover:border-foreground/20 hover:shadow-sm'
-              )}
-            >
-              {selected && (
-                <div className="absolute top-3 right-3 w-5 h-5 rounded-full bg-primary flex items-center justify-center">
-                  <Check className="w-3 h-3 text-white" />
-                </div>
-              )}
-              <div
+      {/* Level 1: Category cards */}
+      <div>
+        <Label className="text-sm font-semibold text-foreground mb-3 block">Category</Label>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {FORMAT_CATEGORIES.map((cat) => {
+            const isSelected = selectedCategory === cat.value
+            const hasSpecs = formatSpecs.some(s => s.format === cat.value && s.is_active)
+            const IconComp = cat.icon
+            return (
+              <button
+                key={cat.value}
+                type="button"
+                disabled={!hasSpecs}
+                onClick={() => {
+                  setSelectedCategory(cat.value)
+                  setFormatSpecId('') // reset specific selection
+                }}
                 className={cn(
-                  'w-10 h-10 rounded-lg flex items-center justify-center mb-3',
-                  selected ? 'bg-primary/10 text-primary' : 'bg-muted text-muted-foreground'
+                  'rounded-xl border p-4 text-left transition-all duration-300',
+                  isSelected
+                    ? 'border-primary bg-primary/5 ring-1 ring-primary shadow-md'
+                    : hasSpecs
+                    ? 'border-border bg-card hover:border-foreground/20 hover:shadow-sm'
+                    : 'border-border bg-muted/50 opacity-50 cursor-not-allowed'
                 )}
               >
-                <IconComp className="w-5 h-5" />
-              </div>
-              <h3 className="text-sm font-semibold text-foreground">{fmt.label}</h3>
-              <p className="text-xs text-muted-foreground mt-1">{fmt.description}</p>
-            </button>
-          )
-        })}
+                <div
+                  className={cn(
+                    'w-8 h-8 rounded-lg flex items-center justify-center mb-2',
+                    isSelected ? 'bg-primary/10 text-primary' : 'bg-muted text-muted-foreground'
+                  )}
+                >
+                  <IconComp className="w-4 h-4" />
+                </div>
+                <h3 className="text-sm font-semibold text-foreground">{cat.label}</h3>
+                <p className="text-xs text-muted-foreground mt-0.5">{cat.description}</p>
+              </button>
+            )
+          })}
+        </div>
       </div>
 
-      {wizardData.outputFormats.length > 0 && (
-        <div className="flex flex-wrap gap-2">
-          {wizardData.outputFormats.map((fmt) => (
-            <Badge key={fmt} variant="secondary" className="capitalize">
-              {fmt}
-            </Badge>
-          ))}
+      {/* Level 2: Specific format specs */}
+      {selectedCategory && (
+        <div>
+          <Label className="text-sm font-semibold text-foreground mb-3 block">
+            Select Format
+          </Label>
+          {specsForCategory.length === 0 ? (
+            <p className="text-sm text-muted-foreground italic">
+              No active formats available for this category.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {specsForCategory.map((spec) => {
+                const isSelected = formatSpecId === spec.id
+                return (
+                  <button
+                    key={spec.id}
+                    type="button"
+                    onClick={() => setFormatSpecId(spec.id)}
+                    className={cn(
+                      'w-full rounded-lg border p-4 text-left transition-all duration-300',
+                      isSelected
+                        ? 'border-primary bg-primary/5 ring-1 ring-primary'
+                        : 'border-border bg-card hover:border-foreground/20'
+                    )}
+                  >
+                    <div className="flex items-center gap-3">
+                      <div
+                        className={cn(
+                          'w-5 h-5 rounded-full border-2 flex items-center justify-center transition-all duration-300',
+                          isSelected ? 'border-primary bg-primary' : 'border-border'
+                        )}
+                      >
+                        {isSelected && <div className="w-2 h-2 rounded-full bg-white" />}
+                      </div>
+                      <span className="text-sm font-semibold text-foreground">{spec.spec_name}</span>
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          )}
         </div>
       )}
     </div>
   )
 
-  // --- Step 3: Interests & Topics ---
+  // --- Step 2: House Lens ---
+
+  const renderLensStep = () => (
+    <div className="space-y-6">
+      <div>
+        <h2 className="text-xl font-semibold font-['Saira_Semi_Condensed',sans-serif] text-foreground mb-1">
+          House Lens
+        </h2>
+        <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+          Select a brand voice to apply to generated content.
+        </p>
+      </div>
+
+      {lenses.length === 0 ? (
+        <div className="rounded-lg border border-dashed bg-muted/50 p-8 text-center">
+          <LensIcon className="w-8 h-8 text-muted-foreground mx-auto mb-3" />
+          <p className="text-sm font-semibold text-foreground mb-1">No House Lenses found</p>
+          <p className="text-xs text-muted-foreground mb-4">
+            Create a House Lens first to define your brand voice.
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => window.open('/dashboard/lens', '_blank')}
+          >
+            Open Lens Builder
+          </Button>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {lenses.map((lens) => {
+            const isSelected = lensId === lens.id
+            return (
+              <button
+                key={lens.id}
+                type="button"
+                onClick={() => setLensId(lens.id)}
+                className={cn(
+                  'w-full rounded-lg border p-4 text-left transition-all duration-300',
+                  isSelected
+                    ? 'border-primary bg-primary/5 ring-1 ring-primary'
+                    : 'border-border bg-card hover:border-foreground/20'
+                )}
+              >
+                <div className="flex items-center gap-3">
+                  <div
+                    className={cn(
+                      'w-5 h-5 rounded-full border-2 flex items-center justify-center transition-all duration-300',
+                      isSelected ? 'border-primary bg-primary' : 'border-border'
+                    )}
+                  >
+                    {isSelected && <div className="w-2 h-2 rounded-full bg-white" />}
+                  </div>
+                  <span className="text-sm font-semibold text-foreground">{lens.name}</span>
+                </div>
+              </button>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+
+  // --- Step 3: Topics ---
 
   const renderTopicsStep = () => (
     <div className="space-y-6">
       <div>
         <h2 className="text-xl font-semibold font-['Saira_Semi_Condensed',sans-serif] text-foreground mb-1">
-          Interests &amp; Topics
+          Story Selection Criteria
         </h2>
         <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
-          Choose the categories and topics the automation should focus on.
+          Define what types of stories should trigger this automation.
         </p>
       </div>
 
-      {/* Default topic pills */}
+      {/* Category pills */}
       <div>
         <Label className="text-sm font-semibold text-foreground mb-3 block">Categories</Label>
         <div className="flex flex-wrap gap-2">
-          {DEFAULT_TOPICS.map((topic) => {
-            const active = wizardData.topics.includes(topic)
+          {categories.map((category) => {
+            const active = selectedCategories.includes(category)
             return (
               <button
-                key={topic}
+                key={category}
                 type="button"
-                onClick={() => toggleTopic(topic)}
+                onClick={() => handleCategoryToggle(category)}
                 className={cn(
                   'px-4 py-2 rounded-full text-sm font-medium transition-all duration-300',
                   active
@@ -628,50 +629,53 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
                     : 'bg-muted text-muted-foreground hover:bg-muted/80'
                 )}
               >
-                {topic}
+                {category}
               </button>
             )
           })}
+          {categories.length === 0 && (
+            <p className="text-sm text-muted-foreground italic">No categories available</p>
+          )}
         </div>
       </div>
 
-      {/* Custom topic input */}
+      {/* Keywords */}
       <div>
-        <Label className="text-sm font-semibold text-foreground mb-2 block">Custom Topics</Label>
+        <Label className="text-sm font-semibold text-foreground mb-2 block">Keywords</Label>
         <div className="flex gap-2">
           <Input
-            value={customTopicInput}
-            onChange={(e) => setCustomTopicInput(e.target.value)}
+            value={keywordInput}
+            onChange={(e) => setKeywordInput(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.preventDefault()
-                addCustomTopic()
+                handleAddKeyword()
               }
             }}
-            placeholder="Add a custom topic..."
+            placeholder="Add a keyword..."
             className="flex-1"
           />
           <Button
             type="button"
             variant="outline"
-            onClick={addCustomTopic}
-            disabled={!customTopicInput.trim()}
+            onClick={handleAddKeyword}
+            disabled={!keywordInput.trim()}
           >
             <Plus className="w-4 h-4" />
           </Button>
         </div>
 
-        {wizardData.customTopics.length > 0 && (
+        {keywords.length > 0 && (
           <div className="flex flex-wrap gap-2 mt-3">
-            {wizardData.customTopics.map((topic) => (
+            {keywords.map((keyword) => (
               <span
-                key={topic}
+                key={keyword}
                 className="inline-flex items-center gap-1.5 pl-3 pr-2 py-1.5 bg-primary/10 text-primary rounded-full text-sm font-medium"
               >
-                {topic}
+                {keyword}
                 <button
                   type="button"
-                  onClick={() => removeCustomTopic(topic)}
+                  onClick={() => handleRemoveKeyword(keyword)}
                   className="hover:bg-primary/20 rounded-full p-0.5 transition-colors"
                 >
                   <X className="w-3 h-3" />
@@ -682,221 +686,46 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
         )}
       </div>
 
-      {/* Summary */}
-      {(wizardData.topics.length > 0 || wizardData.customTopics.length > 0) && (
-        <div className="rounded-lg border bg-muted/50 p-3">
-          <p className="text-xs text-muted-foreground">
-            {wizardData.topics.length + wizardData.customTopics.length} topic
-            {wizardData.topics.length + wizardData.customTopics.length !== 1 ? 's' : ''} selected
-          </p>
-        </div>
-      )}
-    </div>
-  )
-
-  // --- Step 4: Notifications ---
-
-  const renderNotificationsStep = () => (
-    <div className="space-y-6">
+      {/* Trending Velocity */}
       <div>
-        <h2 className="text-xl font-semibold font-['Saira_Semi_Condensed',sans-serif] text-foreground mb-1">
-          Notifications
-        </h2>
-        <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
-          Choose how you want to be notified when content is ready.
-        </p>
+        <Label className="text-sm font-semibold text-foreground mb-2 block">
+          Minimum Trending Velocity
+        </Label>
+        <select
+          value={minVelocity}
+          onChange={(e) => setMinVelocity(e.target.value as TrendingVelocityFilter)}
+          className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        >
+          {VELOCITY_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>{opt.label}</option>
+          ))}
+        </select>
       </div>
 
-      <div className="space-y-3">
-        {NOTIFICATION_OPTIONS.map((opt) => {
-          const selected = wizardData.notificationMode === opt.value
-          return (
-            <button
-              key={opt.value}
-              type="button"
-              onClick={() => setNotificationMode(opt.value)}
-              className={cn(
-                'w-full rounded-lg border p-4 text-left transition-all duration-300',
-                selected
-                  ? 'border-primary bg-primary/5 ring-1 ring-primary'
-                  : 'border-border bg-card hover:border-foreground/20'
-              )}
-            >
-              <div className="flex items-center gap-3">
-                <div
-                  className={cn(
-                    'w-5 h-5 rounded-full border-2 flex items-center justify-center transition-all duration-300',
-                    selected ? 'border-primary bg-primary' : 'border-border'
-                  )}
-                >
-                  {selected && <div className="w-2 h-2 rounded-full bg-white" />}
-                </div>
-                <div>
-                  <span className="block text-sm font-semibold text-foreground">{opt.label}</span>
-                  <span className="block text-xs text-muted-foreground mt-0.5">
-                    {opt.description}
-                  </span>
-                </div>
-              </div>
-            </button>
-          )
-        })}
-      </div>
-    </div>
-  )
-
-  // --- Step 5: Preview ---
-
-  const renderPreviewStep = () => {
-    const allTopics = [...wizardData.topics, ...wizardData.customTopics]
-    const scheduleLabel = RECURRENCE_OPTIONS.find(
-      (r) => r.value === wizardData.schedule.recurrence
-    )?.label
-
-    return (
-      <div className="space-y-6">
-        <div>
-          <h2 className="text-xl font-semibold font-['Saira_Semi_Condensed',sans-serif] text-foreground mb-1">
-            Preview
-          </h2>
-          <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
-            Review your automation configuration before continuing.
-          </p>
-        </div>
-
-        <div className="rounded-xl border bg-card divide-y divide-border">
-          {/* Schedule */}
-          <div className="p-4">
-            <div className="flex items-center gap-2 mb-2">
-              <Calendar className="w-4 h-4 text-primary" />
-              <span className="text-sm font-semibold text-foreground">Schedule</span>
-            </div>
-            <div className="text-sm text-muted-foreground space-y-1 pl-6">
-              <p>
-                {scheduleLabel} at {formatTimeTo12h(wizardData.schedule.time)}{' '}
-                ({getTimezoneLabelShort(wizardData.schedule.timezone)})
-              </p>
-              {wizardData.schedule.daysOfWeek.length > 0 && (
-                <p>Days: {wizardData.schedule.daysOfWeek.join(', ')}</p>
-              )}
-              <p>
-                Starts: {wizardData.schedule.startDate}
-                {wizardData.schedule.runForever
-                  ? ' (runs forever)'
-                  : ` until ${wizardData.schedule.endDate}`}
-              </p>
-            </div>
-          </div>
-
-          {/* Output Formats */}
-          <div className="p-4">
-            <div className="flex items-center gap-2 mb-2">
-              <FileText className="w-4 h-4 text-primary" />
-              <span className="text-sm font-semibold text-foreground">Output Formats</span>
-            </div>
-            <div className="flex flex-wrap gap-2 pl-6">
-              {wizardData.outputFormats.map((fmt) => (
-                <Badge key={fmt} variant="secondary" className="capitalize">
-                  {fmt}
-                </Badge>
-              ))}
-            </div>
-          </div>
-
-          {/* Topics */}
-          <div className="p-4">
-            <div className="flex items-center gap-2 mb-2">
-              <Hash className="w-4 h-4 text-primary" />
-              <span className="text-sm font-semibold text-foreground">Topics</span>
-            </div>
-            <div className="flex flex-wrap gap-2 pl-6">
-              {allTopics.map((topic) => (
-                <Badge key={topic} variant="outline">
-                  {topic}
-                </Badge>
-              ))}
-            </div>
-          </div>
-
-          {/* Notifications */}
-          <div className="p-4">
-            <div className="flex items-center gap-2 mb-2">
-              <Bell className="w-4 h-4 text-primary" />
-              <span className="text-sm font-semibold text-foreground">Notification Mode</span>
-            </div>
-            <p className="text-sm text-muted-foreground pl-6">
-              {NOTIFICATION_OPTIONS.find((n) => n.value === wizardData.notificationMode)?.label}
-              {' -- '}
-              {NOTIFICATION_OPTIONS.find((n) => n.value === wizardData.notificationMode)?.description}
-            </p>
-          </div>
-        </div>
-      </div>
-    )
-  }
-
-  // --- Step 6: Platforms ---
-
-  const renderPlatformsStep = () => (
-    <div className="space-y-6">
+      {/* Recency */}
       <div>
-        <h2 className="text-xl font-semibold font-['Saira_Semi_Condensed',sans-serif] text-foreground mb-1">
-          Platforms
-        </h2>
-        <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
-          Select the platforms where content will be distributed.
-        </p>
+        <Label className="text-sm font-semibold text-foreground mb-2 block">
+          Only consider stories from
+        </Label>
+        <select
+          value={recencyHours}
+          onChange={(e) => setRecencyHours(parseInt(e.target.value) as RecencyHours)}
+          className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        >
+          {RECENCY_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>{opt.label}</option>
+          ))}
+        </select>
       </div>
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        {PLATFORMS.map((platform) => {
-          const selected = wizardData.platforms.includes(platform.value)
-          return (
-            <button
-              key={platform.value}
-              type="button"
-              onClick={() => togglePlatform(platform.value)}
-              className={cn(
-                'relative rounded-xl border overflow-hidden transition-all duration-300',
-                selected
-                  ? 'ring-2 ring-primary shadow-lg'
-                  : 'hover:shadow-md'
-              )}
-            >
-              <div className={cn('p-5', platform.bgColor, platform.textColor)}>
-                <div className="flex items-center justify-between mb-2">
-                  <h3 className="text-base font-semibold">{platform.label}</h3>
-                  {selected && (
-                    <div className="w-6 h-6 rounded-full bg-white/20 flex items-center justify-center">
-                      <Check className="w-3.5 h-3.5" />
-                    </div>
-                  )}
-                </div>
-                <p className="text-xs opacity-80">Limit: {platform.charLimit}</p>
-              </div>
-            </button>
-          )
-        })}
-      </div>
-
-      {wizardData.platforms.length > 0 && (
-        <div className="rounded-lg border bg-muted/50 p-3">
-          <p className="text-xs text-muted-foreground">
-            {wizardData.platforms.length} platform
-            {wizardData.platforms.length !== 1 ? 's' : ''} selected
-          </p>
-        </div>
-      )}
     </div>
   )
 
-  // --- Step 7: Confirm ---
+  // --- Step 4: Confirm ---
 
   const renderConfirmStep = () => {
-    const allTopics = [...wizardData.topics, ...wizardData.customTopics]
-    const scheduleLabel = RECURRENCE_OPTIONS.find(
-      (r) => r.value === wizardData.schedule.recurrence
-    )?.label
+    const selectedSpec = formatSpecs.find(s => s.id === formatSpecId)
+    const selectedLens = lenses.find(l => l.id === lensId)
+    const allTopics = [...selectedCategories, ...keywords]
 
     return (
       <div className="space-y-6">
@@ -909,202 +738,124 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
           </p>
         </div>
 
+        {/* Error banner */}
+        {submitError && (
+          <div className="p-4 rounded-lg border border-destructive/20 bg-destructive/5 text-destructive">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 flex-shrink-0" />
+              <p className="text-sm font-medium">{submitError}</p>
+            </div>
+          </div>
+        )}
+
         <div className="rounded-xl border bg-card p-6 space-y-5">
-          {/* Schedule summary */}
+          {/* Name */}
+          <div>
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1">
+              Name
+            </h3>
+            <p className="text-sm text-foreground font-semibold">{name}</p>
+          </div>
+
+          {/* Schedule */}
           <div>
             <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1">
               Schedule
             </h3>
             <p className="text-sm text-foreground">
-              {scheduleLabel} at {formatTimeTo12h(wizardData.schedule.time)}{' '}
-              ({getTimezoneLabelShort(wizardData.schedule.timezone)})
-            </p>
-            {wizardData.schedule.daysOfWeek.length > 0 && (
-              <p className="text-sm text-muted-foreground">
-                {wizardData.schedule.daysOfWeek.join(', ')}
-              </p>
-            )}
-            <p className="text-sm text-muted-foreground">
-              {wizardData.schedule.startDate}
-              {wizardData.schedule.runForever ? ' onwards' : ` to ${wizardData.schedule.endDate}`}
+              {scheduleType === 'hourly'
+                ? 'Every hour'
+                : `Daily at ${formatTimeTo12h(scheduleTime)} (${getTimezoneLabel(timezone)})`}
             </p>
           </div>
 
-          {/* Formats */}
+          {/* Format */}
           <div>
             <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1">
-              Formats
+              Output Format
             </h3>
             <div className="flex flex-wrap gap-2">
-              {wizardData.outputFormats.map((fmt) => (
-                <Badge key={fmt} variant="secondary" className="capitalize">
-                  {fmt}
+              {selectedSpec && (
+                <Badge variant="secondary">
+                  {selectedSpec.spec_name}
                 </Badge>
-              ))}
+              )}
             </div>
+          </div>
+
+          {/* House Lens */}
+          <div>
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1">
+              House Lens
+            </h3>
+            <p className="text-sm text-foreground">{selectedLens?.name || '-'}</p>
           </div>
 
           {/* Topics */}
           <div>
             <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1">
-              Topics
+              Story Criteria
             </h3>
-            <div className="flex flex-wrap gap-2">
-              {allTopics.map((t) => (
-                <Badge key={t} variant="outline">
-                  {t}
-                </Badge>
-              ))}
-            </div>
-          </div>
-
-          {/* Notifications */}
-          <div>
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1">
-              Notifications
-            </h3>
-            <p className="text-sm text-foreground">
-              {NOTIFICATION_OPTIONS.find((n) => n.value === wizardData.notificationMode)?.label}
-            </p>
-          </div>
-
-          {/* Platforms */}
-          <div>
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1">
-              Platforms
-            </h3>
-            <div className="flex flex-wrap gap-2">
-              {wizardData.platforms.map((p) => {
-                const info = PLATFORMS.find((pl) => pl.value === p)
-                return (
-                  <Badge key={p} variant="secondary" className="capitalize">
-                    {info?.label ?? p}
-                  </Badge>
-                )
-              })}
+            {allTopics.length > 0 ? (
+              <div className="flex flex-wrap gap-2">
+                {selectedCategories.map((t) => (
+                  <Badge key={t} variant="outline">{t}</Badge>
+                ))}
+                {keywords.map((k) => (
+                  <Badge key={k} variant="secondary">{k}</Badge>
+                ))}
+              </div>
+            ) : (
+              <p className="text-sm text-muted-foreground">None selected</p>
+            )}
+            <div className="flex gap-4 mt-2 text-xs text-muted-foreground">
+              <span>
+                Velocity: {VELOCITY_OPTIONS.find(v => v.value === minVelocity)?.label}
+              </span>
+              <span>
+                Recency: {RECENCY_OPTIONS.find(r => r.value === recencyHours)?.label}
+              </span>
             </div>
           </div>
         </div>
+
+        {/* Create button */}
+        <Button
+          type="button"
+          onClick={handleSubmit}
+          disabled={isSubmitting}
+          className="w-full gap-2 bg-primary hover:bg-primary/90 text-white"
+        >
+          {isSubmitting ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin" />
+              Creating Automation...
+            </>
+          ) : (
+            <>
+              <CheckCircle className="w-4 h-4" />
+              Create Automation
+            </>
+          )}
+        </Button>
       </div>
     )
   }
 
-  // --- Step 8: Complete ---
-
-  const renderCompleteStep = () => (
-    <div className="text-center space-y-6 py-8 relative overflow-hidden">
-      {/* CSS confetti effect */}
-      {showConfetti && (
-        <div className="absolute inset-0 pointer-events-none overflow-hidden">
-          {Array.from({ length: 24 }).map((_, i) => (
-            <div
-              key={i}
-              className="absolute w-2 h-2 rounded-full opacity-0"
-              style={{
-                left: `${Math.random() * 100}%`,
-                backgroundColor: ['#FF3C51', '#12122E', '#FF8C00', '#4CAF50', '#2196F3', '#9C27B0'][
-                  i % 6
-                ],
-                animation: `confetti-fall ${2 + Math.random() * 2}s ease-out ${Math.random() * 0.5}s forwards`,
-              }}
-            />
-          ))}
-          <style>{`
-            @keyframes confetti-fall {
-              0% {
-                transform: translateY(-20px) rotate(0deg) scale(0);
-                opacity: 1;
-              }
-              50% {
-                opacity: 1;
-                transform: translateY(40vh) rotate(${180 + Math.random() * 360}deg) scale(1);
-              }
-              100% {
-                transform: translateY(80vh) rotate(${360 + Math.random() * 720}deg) scale(0.5);
-                opacity: 0;
-              }
-            }
-          `}</style>
-        </div>
-      )}
-
-      <div className="relative z-10">
-        <div className="w-16 h-16 rounded-full bg-primary/10 flex items-center justify-center mx-auto mb-4">
-          <Sparkles className="w-8 h-8 text-primary" />
-        </div>
-
-        <h2 className="text-2xl font-bold font-['Saira_Semi_Condensed',sans-serif] text-foreground mb-2">
-          Automation Created!
-        </h2>
-        <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif] max-w-sm mx-auto">
-          Your automation has been configured and is ready to run. You can manage it from the
-          automations dashboard.
-        </p>
-      </div>
-
-      <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-4 relative z-10">
-        <Button
-          type="button"
-          variant="outline"
-          onClick={() => {
-            // Reset wizard
-            setCurrentStep(0)
-            setMaxStepReached(0)
-            setShowConfetti(false)
-            setWizardData({
-              schedule: {
-                recurrence: 'daily',
-                daysOfWeek: [],
-                time: '09:00',
-                timezone: 'America/New_York',
-                startDate: getTodayString(),
-                runForever: true,
-                endDate: '',
-              },
-              outputFormats: [],
-              topics: [],
-              customTopics: [],
-              notificationMode: 'notify_only',
-              platforms: [],
-            })
-          }}
-          className="gap-2"
-        >
-          <Plus className="w-4 h-4" />
-          Create Another
-        </Button>
-        <Button
-          type="button"
-          onClick={onCancel}
-          className="gap-2 bg-primary hover:bg-primary/90 text-white"
-        >
-          View Automations
-          <ArrowRight className="w-4 h-4" />
-        </Button>
-      </div>
-    </div>
-  )
-
-  // --- Render current step content ---
+  // --- Render current step ---
 
   const renderStepContent = () => {
     switch (currentStep) {
       case 0:
         return renderScheduleStep()
       case 1:
-        return renderOutputFormatStep()
+        return renderFormatStep()
       case 2:
-        return renderTopicsStep()
+        return renderLensStep()
       case 3:
-        return renderNotificationsStep()
+        return renderTopicsStep()
       case 4:
-        return renderPreviewStep()
-      case 5:
-        return renderPlatformsStep()
-      case 6:
         return renderConfirmStep()
-      case 7:
-        return renderCompleteStep()
       default:
         return null
     }
@@ -1113,14 +864,25 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
   // --- Footer navigation ---
 
   const renderNavigation = () => {
-    // No navigation on the complete step
-    if (currentStep === STEPS.length - 1) return null
-
-    const isConfirmStep = currentStep === 6
+    // Confirm step has its own submit button
+    if (currentStep === STEPS.length - 1) {
+      return (
+        <div className="flex items-center justify-between pt-6 border-t mt-6">
+          <Button type="button" variant="outline" onClick={goPrev} className="gap-2">
+            <ChevronLeft className="w-4 h-4" />
+            Previous
+          </Button>
+          <span className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+            {currentStep + 1} of {STEPS.length}
+          </span>
+          <div className="w-[88px]" /> {/* Spacer for alignment */}
+        </div>
+      )
+    }
 
     return (
       <div className="flex items-center justify-between pt-6 border-t mt-6">
-        {/* Previous */}
+        {/* Previous / Cancel */}
         {currentStep > 0 ? (
           <Button type="button" variant="outline" onClick={goPrev} className="gap-2">
             <ChevronLeft className="w-4 h-4" />
@@ -1137,29 +899,15 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
           {currentStep + 1} of {STEPS.length}
         </span>
 
-        {/* Next / Create */}
+        {/* Next */}
         <Button
           type="button"
           onClick={goNext}
           disabled={!isStepValid(currentStep)}
-          className={cn(
-            'gap-2',
-            isConfirmStep
-              ? 'bg-primary hover:bg-primary/90 text-white px-6'
-              : 'bg-primary hover:bg-primary/90 text-white'
-          )}
+          className="gap-2 bg-primary hover:bg-primary/90 text-white"
         >
-          {isConfirmStep ? (
-            <>
-              <CheckCircle className="w-4 h-4" />
-              Create Automation
-            </>
-          ) : (
-            <>
-              Next
-              <ChevronRight className="w-4 h-4" />
-            </>
-          )}
+          Next
+          <ChevronRight className="w-4 h-4" />
         </Button>
       </div>
     )
@@ -1169,10 +917,8 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
 
   return (
     <div className="w-full max-w-2xl mx-auto font-['Montserrat',sans-serif]">
-      {/* Step indicator */}
-      {currentStep < STEPS.length - 1 && renderStepIndicator()}
+      {renderStepIndicator()}
 
-      {/* Step content */}
       <AnimatePresence mode="wait">
         <motion.div
           key={currentStep}
@@ -1185,7 +931,6 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
         </motion.div>
       </AnimatePresence>
 
-      {/* Navigation */}
       {renderNavigation()}
     </div>
   )

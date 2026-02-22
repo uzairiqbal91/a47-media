@@ -24,7 +24,7 @@ export async function GET() {
         .from('credits')
         .insert({
           publisher_id: user.id,
-          balance: 50,
+          balance: 1000,
         })
         .select()
         .single()

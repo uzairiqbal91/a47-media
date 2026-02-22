@@ -1,9 +1,10 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import React, { useState, useEffect } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import type { WizardData } from './ContentWizard'
+import { AngleDetailView } from './right-panels/AngleDetailView'
 
 interface Step4Props {
   wizardData: WizardData
@@ -11,6 +12,7 @@ interface Step4Props {
   userId: string
   nextStep: () => void
   prevStep: () => void
+  onRightPanelUpdate: (content: React.ReactNode, key: string) => void
 }
 
 export function Step4GenerateAngles({
@@ -18,7 +20,8 @@ export function Step4GenerateAngles({
   updateWizardData,
   userId,
   nextStep,
-  prevStep
+  prevStep,
+  onRightPanelUpdate
 }: Step4Props) {
   const [isGenerating, setIsGenerating] = useState(false)
   const [loadingStep, setLoadingStep] = useState(1)
@@ -52,6 +55,35 @@ export function Step4GenerateAngles({
       }
     }
   }, [angles])
+
+  // Push selected angle detail to right panel (desktop)
+  useEffect(() => {
+    if (angles && selectedAngleIndex !== null && angles[selectedAngleIndex]) {
+      onRightPanelUpdate(
+        <AngleDetailView angle={angles[selectedAngleIndex]} />,
+        `angle-detail-${selectedAngleIndex}-v${currentVersionNumber}`
+      )
+    }
+  }, [selectedAngleIndex, angles, currentVersionNumber, onRightPanelUpdate])
+
+  // Push loading skeleton to right panel during generation
+  useEffect(() => {
+    if (isGenerating) {
+      onRightPanelUpdate(
+        <div className="p-6 space-y-4 animate-pulse">
+          <div className="h-8 bg-muted rounded-lg w-3/4" />
+          <div className="h-4 bg-muted rounded w-1/4" />
+          <div className="h-20 bg-muted rounded-lg w-full mt-4" />
+          <div className="flex gap-3 mt-4">
+            <div className="h-16 bg-muted rounded-xl flex-1" />
+            <div className="h-16 bg-muted rounded-xl flex-1" />
+          </div>
+          <div className="h-32 bg-muted rounded-xl w-full mt-4" />
+        </div>,
+        'angle-generating'
+      )
+    }
+  }, [isGenerating, onRightPanelUpdate])
 
   // Fetch all versions when runId is available
   useEffect(() => {
@@ -352,10 +384,10 @@ export function Step4GenerateAngles({
         </div>
       )}
 
-      {/* Angles List */}
+      {/* Compact Angle List */}
       {!isGenerating && angles && angles.length > 0 && !error && (
         <>
-          <div className="space-y-4 mb-8">
+          <div className="space-y-1.5 mb-6">
             {angles.map((angle, index) => {
               const isSelected = selectedAngleIndex === index
 
@@ -364,128 +396,66 @@ export function Step4GenerateAngles({
                   key={index}
                   onClick={() => handleSelectAngle(index)}
                   className={`
-                    w-full text-left p-6 rounded-xl border-2 transition-all
+                    w-full text-left px-4 py-3 rounded-lg border transition-all
                     ${isSelected
-                      ? 'border-primary bg-primary/5 shadow-lg'
-                      : 'border hover:border-muted-foreground/30 bg-muted/50'
+                      ? 'border-primary bg-primary/5 shadow-sm'
+                      : 'border-transparent hover:bg-muted/50'
                     }
                   `}
                 >
-                  <div className="flex items-start gap-4">
-                    {/* Selection Indicator */}
-                    <div className="flex-shrink-0 mt-1">
+                  <div className="flex items-start gap-3">
+                    {/* Radio indicator */}
+                    <div className="flex-shrink-0 mt-0.5">
                       {isSelected ? (
-                        <div className="w-6 h-6 rounded-full bg-primary flex items-center justify-center">
-                          <svg className="w-4 h-4 text-white" fill="currentColor" viewBox="0 0 20 20">
+                        <div className="w-5 h-5 rounded-full bg-primary flex items-center justify-center">
+                          <svg className="w-3 h-3 text-white" fill="currentColor" viewBox="0 0 20 20">
                             <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
                           </svg>
                         </div>
                       ) : (
-                        <div className="w-6 h-6 rounded-full border-2 border" />
+                        <div className="w-5 h-5 rounded-full border-2 border-muted-foreground/30" />
                       )}
                     </div>
 
-                    {/* Content */}
-                    <div className="flex-1">
-                      <div className="flex items-start justify-between gap-3 mb-3">
-                        <h4 className="text-lg font-bold text-foreground flex-1">
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 mb-0.5">
+                        <h4 className="text-sm font-semibold text-foreground truncate flex-1 font-['Saira_Semi_Condensed',sans-serif]">
                           {angle.angle_title || angle.title}
                         </h4>
-                        <div className="flex items-center gap-2 flex-shrink-0">
-                          {angle.is_recommended && (
-                            <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-gradient-to-r from-primary to-teal-600 text-white">
-                              ⭐ Recommended
-                            </span>
-                          )}
-                          <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-blue-50 text-blue-600">
-                            {angle.angle_type || `Angle ${index + 1}`}
+                        {angle.is_recommended && (
+                          <span className="flex-shrink-0 inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-gradient-to-r from-primary to-teal-600 text-white">
+                            ★
                           </span>
-                        </div>
+                        )}
                       </div>
-
-                      <p className="text-foreground mb-3 leading-relaxed">
+                      <p className="text-xs text-muted-foreground line-clamp-2 font-['Montserrat',sans-serif]">
                         {angle.one_sentence_thesis || angle.description}
                       </p>
-
-                      {/* Engagement & Lens Alignment Indicators */}
-                      <div className="flex flex-wrap gap-2 mb-3">
-                        {/* Engagement Potential */}
+                      <div className="flex items-center gap-2 mt-1.5">
                         {angle.engagement_potential && (
-                          <div className={`
-                            inline-flex items-start gap-2 px-3 py-2 rounded-lg border text-sm
-                            ${angle.engagement_potential.level === 'high'
-                              ? 'bg-green-50 border-green-200 text-green-900'
-                              : angle.engagement_potential.level === 'medium'
-                              ? 'bg-yellow-50 border-yellow-200 text-yellow-900'
-                              : 'bg-muted/50 border text-foreground'
-                            }
-                          `}>
-                            <span className="font-bold mt-0.5">
-                              {angle.engagement_potential.level === 'high' ? '🟢' :
-                               angle.engagement_potential.level === 'medium' ? '🟡' : '⚪'}
-                            </span>
-                            <div className="flex-1">
-                              <div className="font-semibold capitalize">{angle.engagement_potential.level} engagement</div>
-                              <div className="text-xs opacity-90 mt-0.5">{angle.engagement_potential.reason}</div>
-                            </div>
-                          </div>
+                          <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                            {angle.engagement_potential.level === 'high' ? '🟢' :
+                             angle.engagement_potential.level === 'medium' ? '🟡' : '⚪'}
+                            <span className="capitalize">{angle.engagement_potential.level}</span>
+                          </span>
                         )}
-
-                        {/* Lens Alignment */}
-                        {angle.lens_alignment && (
-                          <div className={`
-                            inline-flex items-start gap-2 px-3 py-2 rounded-lg border text-sm
-                            ${angle.lens_alignment.score === 'strong'
-                              ? 'bg-teal-50 border-teal-200 text-teal-900'
-                              : angle.lens_alignment.score === 'moderate'
-                              ? 'bg-blue-50 border-blue-200 text-blue-900'
-                              : 'bg-muted/50 border text-foreground'
-                            }
-                          `}>
-                            <span className="font-bold mt-0.5">
-                              {angle.lens_alignment.score === 'strong' ? '✅' :
-                               angle.lens_alignment.score === 'moderate' ? '⚠️' : '❓'}
-                            </span>
-                            <div className="flex-1">
-                              <div className="font-semibold capitalize">{angle.lens_alignment.score} brand fit</div>
-                              <div className="text-xs opacity-90 mt-0.5">{angle.lens_alignment.note}</div>
-                            </div>
-                          </div>
+                        {angle.angle_type && (
+                          <span className="text-[11px] text-muted-foreground/70">· {angle.angle_type}</span>
                         )}
                       </div>
-
-                      {angle.key_focus && angle.key_focus.length > 0 && (
-                        <div className="bg-muted/50 rounded-lg p-3 border mb-3">
-                          <p className="text-xs font-semibold text-muted-foreground mb-2">
-                            Key Focus Areas:
-                          </p>
-                          <ul className="space-y-1">
-                            {angle.key_focus.map((focus: string, i: number) => (
-                              <li key={i} className="text-sm text-muted-foreground flex items-start gap-2">
-                                <span className="text-primary mt-1">•</span>
-                                <span>{focus}</span>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-
-                      {(angle.rationale || angle.creator_voice_frame) && (
-                        <div className="bg-muted/50 rounded-lg p-3 border">
-                          <p className="text-xs font-semibold text-muted-foreground mb-1">
-                            Why this works:
-                          </p>
-                          <p className="text-sm text-muted-foreground">
-                            {angle.rationale || angle.creator_voice_frame?.stance_flavor}
-                          </p>
-                        </div>
-                      )}
                     </div>
                   </div>
                 </button>
               )
             })}
           </div>
+
+          {/* Mobile-only: show selected angle detail inline */}
+          {selectedAngleIndex !== null && angles[selectedAngleIndex] && (
+            <div className="md:hidden mb-6 border rounded-xl overflow-hidden">
+              <AngleDetailView angle={angles[selectedAngleIndex]} />
+            </div>
+          )}
 
           {/* Regenerate Button */}
           <div className="mb-6 text-center">

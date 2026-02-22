@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter, callOpenRouterImageGen, parseAIResponse } from '@/lib/ai/openrouter'
 
 function getFormatConstraints(specName: string): string {
@@ -88,6 +88,22 @@ export async function POST(
       return NextResponse.json(
         { error: 'Current content not found. Please generate content first.' },
         { status: 404 }
+      )
+    }
+
+    // Deduct 1 credit before refinement (atomic — prevents race conditions)
+    const serviceClient = await createServiceClient()
+    const { data: deductResult, error: deductError } = await serviceClient.rpc('deduct_credit', {
+      p_publisher_id: run.publisher_id,
+      p_run_id: runId,
+      p_description: `Content refinement: ${run.format_specs.spec_name} (${instruction})`
+    })
+
+    if (deductError) {
+      console.error('[Refine Route] Credit deduction failed:', deductError)
+      return NextResponse.json(
+        { error: 'Insufficient credits. You need at least 1 credit to refine content.' },
+        { status: 402 }
       )
     }
 
@@ -294,6 +310,25 @@ Apply this refinement to the content. Return the complete refined content in the
     })
   } catch (error) {
     console.error('Content refinement error:', error)
+
+    // Refund the credit since refinement failed
+    try {
+      const { id: runId } = await params
+      const supabaseForRefund = await createClient()
+      const { data: { user: refundUser } } = await supabaseForRefund.auth.getUser()
+      if (refundUser) {
+        const refundClient = await createServiceClient()
+        await refundClient.rpc('refund_credit', {
+          p_publisher_id: refundUser.id,
+          p_run_id: runId,
+          p_description: 'Refinement failed - refund'
+        })
+        console.log('[Refine Route] Credit refunded after refinement failure')
+      }
+    } catch (refundError) {
+      console.error('[Refine Route] Failed to refund credit:', refundError)
+    }
+
     return NextResponse.json(
       { error: 'Platform is facing technical issues. Please try again later.' },
       { status: 500 }

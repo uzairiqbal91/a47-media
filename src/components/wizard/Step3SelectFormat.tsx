@@ -1,7 +1,8 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { Button } from '@/components/ui/button'
+import { RecipeCard } from './right-panels/RecipeCard'
 import type { WizardData } from './ContentWizard'
 
 interface Step3Props {
@@ -12,6 +13,7 @@ interface Step3Props {
   videoTypes: any[]
   nextStep: () => void
   prevStep: () => void
+  onRightPanelUpdate?: (content: React.ReactNode, key: string) => void
 }
 
 /** Format seconds into a human-readable duration string (e.g. 60 → "1 min", 90 → "1.5 min") */
@@ -69,7 +71,8 @@ export function Step3SelectFormat({
   formats,
   videoTypes,
   nextStep,
-  prevStep
+  prevStep,
+  onRightPanelUpdate
 }: Step3Props) {
   const [selectedFormatId, setSelectedFormatId] = useState<string | null>(
     wizardData.format?.id || null
@@ -84,6 +87,17 @@ export function Step3SelectFormat({
 
   // Determine if continue button should be enabled
   const canContinue = selectedFormatId && (!isVideoFormat || selectedVideoTypeId)
+
+  // Push context accumulator to right panel when format selection changes
+  useEffect(() => {
+    if (onRightPanelUpdate) {
+      const selectedFormat = formats.find(f => f.id === selectedFormatId) || null
+      onRightPanelUpdate(
+        <RecipeCard article={wizardData.article} lens={wizardData.lens} format={selectedFormat} />,
+        `step3-format-${selectedFormatId || 'none'}`
+      )
+    }
+  }, [selectedFormatId, formats, wizardData.article, wizardData.lens, onRightPanelUpdate])
 
   const handleSelectFormat = (format: any) => {
     setSelectedFormatId(format.id)

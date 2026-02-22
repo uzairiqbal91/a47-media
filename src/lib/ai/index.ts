@@ -39,5 +39,8 @@ export { ARTICLE_EXTRACTION_PROMPT } from './article-prompts'
 // Video-specific storyboard prompt (dynamic builder + backward-compatible static export)
 export { buildVideoStoryboardPrompt, GENERATE_VIDEO_STORYBOARD } from './video-storyboard-prompt'
 
+// Help / FAQ chatbot prompts
+export { FAQ_CHATBOT_SYSTEM_PROMPT } from './help-prompts'
+
 // OpenRouter client
 export { callOpenRouter, callOpenRouterImageGen, parseAIResponse } from './openrouter'

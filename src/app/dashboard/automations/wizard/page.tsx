@@ -1,14 +1,113 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { ArrowLeft } from 'lucide-react'
-import { ScheduleAutomationWizard } from '@/components/automations/ScheduleAutomationWizard'
+import { ArrowLeft, AlertCircle } from 'lucide-react'
+import { createClient } from '@/lib/supabase/client'
+import { ScheduleAutomationWizard, type AutomationWizardData } from '@/components/automations/ScheduleAutomationWizard'
+import type { FormatSpec } from '@/types/database'
 
 export default function AutomationWizardPage() {
   const router = useRouter()
-  const [saving, setSaving] = useState(false)
+  const [formatSpecs, setFormatSpecs] = useState<FormatSpec[]>([])
+  const [lenses, setLenses] = useState<Array<{ id: string; name: string }>>([])
+  const [categories, setCategories] = useState<string[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    const fetchData = async () => {
+      try {
+        const supabase = createClient()
+
+        // Fetch format specs
+        const { data: specs } = await supabase
+          .from('format_specs')
+          .select('*')
+          .eq('is_active', true)
+          .order('format')
+
+        setFormatSpecs(specs || [])
+
+        // Fetch user's definitive lenses
+        const { data: { user } } = await supabase.auth.getUser()
+        if (user) {
+          const { data: lensData } = await supabase
+            .from('lenses')
+            .select('id, name, lens_versions!inner(id)')
+            .eq('publisher_id', user.id)
+            .eq('lens_versions.is_current', true)
+            .eq('lens_versions.is_definitive', true)
+          setLenses(lensData?.map(l => ({ id: l.id, name: l.name })) || [])
+        }
+
+        // Fetch unique categories from news
+        const { data: news } = await supabase
+          .from('news')
+          .select('category')
+
+        const uniqueCategories = Array.from(new Set(news?.map(n => n.category).filter(Boolean) as string[]))
+        setCategories(uniqueCategories.sort())
+      } catch (err: any) {
+        setError(err.message)
+      } finally {
+        setLoading(false)
+      }
+    }
+
+    fetchData()
+  }, [])
+
+  const handleComplete = async (data: AutomationWizardData) => {
+    const response = await fetch('/api/automations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: data.name,
+        schedule_type: data.scheduleType,
+        schedule_time: data.scheduleType === 'daily' ? `${data.scheduleTime}:00` : null,
+        timezone: data.timezone,
+        format_spec_id: data.formatSpecId,
+        lens_id: data.lensId,
+        selection_criteria: data.selectionCriteria,
+      }),
+    })
+
+    if (!response.ok) {
+      const err = await response.json().catch(() => ({}))
+      throw new Error(err.error || 'Failed to create automation')
+    }
+
+    router.push('/dashboard/automations')
+  }
+
+  if (loading) {
+    return (
+      <div className="max-w-3xl mx-auto">
+        <div className="flex items-center justify-center h-64">
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary"></div>
+        </div>
+      </div>
+    )
+  }
+
+  if (error) {
+    return (
+      <div className="max-w-3xl mx-auto">
+        <div className="p-6 rounded-lg border border-destructive/20 bg-destructive/5 text-center">
+          <AlertCircle className="w-6 h-6 text-destructive mx-auto mb-2" />
+          <p className="text-sm text-destructive">{error}</p>
+          <Link
+            href="/dashboard/automations"
+            className="inline-block mt-4 text-primary hover:underline text-sm"
+          >
+            Back to Automations
+          </Link>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="max-w-3xl mx-auto">
@@ -22,55 +121,18 @@ export default function AutomationWizardPage() {
           Back to Automations
         </Link>
         <h1 className="text-3xl lg:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-2">
-          Schedule & Automate
+          Create Automation
         </h1>
         <p className="text-sm text-muted-foreground">
-          Set up a scheduled automation with platform distribution
+          Set up a scheduled automation to generate content automatically.
         </p>
       </div>
 
       <ScheduleAutomationWizard
-        onComplete={async (data) => {
-          if (saving) return
-          setSaving(true)
-          try {
-            // Map wizard data to API schema
-            const scheduleType = data.schedule.recurrence === 'daily' ? 'daily' : 'daily'
-            const name = `${data.schedule.recurrence} automation — ${data.outputFormats.join(', ')}`
-
-            const res = await fetch('/api/automations', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                name,
-                schedule_type: scheduleType,
-                schedule_time: data.schedule.time || '09:00',
-                timezone: data.schedule.timezone || 'UTC',
-                selection_criteria: {
-                  recurrence: data.schedule.recurrence,
-                  days_of_week: data.schedule.daysOfWeek,
-                  start_date: data.schedule.startDate,
-                  run_forever: data.schedule.runForever,
-                  end_date: data.schedule.endDate,
-                  output_formats: data.outputFormats,
-                  topics: [...data.topics, ...data.customTopics],
-                  notification_mode: data.notificationMode,
-                  platforms: data.platforms,
-                },
-              }),
-            })
-
-            if (!res.ok) {
-              const err = await res.json().catch(() => ({}))
-              console.error('Failed to create automation:', err.error || res.statusText)
-            }
-
-            router.push('/dashboard/automations')
-          } catch (err) {
-            console.error('Failed to create automation:', err)
-            setSaving(false)
-          }
-        }}
+        formatSpecs={formatSpecs}
+        lenses={lenses}
+        categories={categories}
+        onComplete={handleComplete}
         onCancel={() => router.push('/dashboard/automations')}
       />
     </div>

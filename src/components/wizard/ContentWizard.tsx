@@ -1,10 +1,11 @@
 'use client'
 
-import { useState, useMemo, useCallback } from 'react'
+import { useState, useMemo, useCallback, useEffect, type ReactNode } from 'react'
 import { useRouter } from 'next/navigation'
+import { AnimatePresence, motion } from 'motion/react'
 import { ChevronLeft } from 'lucide-react'
 import { WizardAccordion } from '@/components/ui/wizard-accordion'
-import { DynamicHub } from './DynamicHub'
+import { panelSwap } from '@/lib/animations'
 import { Step1SelectArticle } from './Step1SelectArticle'
 import { Step2SelectLens } from './Step2SelectLens'
 import { Step3SelectFormat } from './Step3SelectFormat'
@@ -89,6 +90,15 @@ export function ContentWizard({
     videoType: null,
   })
 
+  // Right panel state
+  const [rightPanelContent, setRightPanelContent] = useState<ReactNode>(null)
+  const [rightPanelKey, setRightPanelKey] = useState<string>('')
+
+  const updateRightPanel = useCallback((content: ReactNode, key: string) => {
+    setRightPanelContent(content)
+    setRightPanelKey(key)
+  }, [])
+
   // Compute active steps based on selected format
   const steps = useMemo(() => {
     if (isTextFormat(wizardData.format)) {
@@ -127,6 +137,12 @@ export function ContentWizard({
     router.push('/dashboard')
   }, [router])
 
+  // Clear right panel content on step change to prevent stale content flash
+  useEffect(() => {
+    setRightPanelContent(null)
+    setRightPanelKey(`step-${currentStepIndex}-empty`)
+  }, [currentStepIndex])
+
   const renderStepContent = useCallback((stepId: string) => {
     switch (stepId) {
       case 'article':
@@ -138,6 +154,7 @@ export function ContentWizard({
             nextStep={nextStep}
             onCancel={handleCancel}
             autoOpenSearch={autoOpenSearch}
+            onRightPanelUpdate={updateRightPanel}
           />
         )
       case 'format':
@@ -150,6 +167,7 @@ export function ContentWizard({
             videoTypes={videoTypes}
             nextStep={nextStep}
             prevStep={prevStep}
+            onRightPanelUpdate={updateRightPanel}
           />
         )
       case 'lens':
@@ -161,6 +179,7 @@ export function ContentWizard({
             lenses={lenses}
             nextStep={nextStep}
             prevStep={prevStep}
+            onRightPanelUpdate={updateRightPanel}
           />
         )
       case 'angles':
@@ -171,6 +190,7 @@ export function ContentWizard({
             userId={userId}
             nextStep={nextStep}
             prevStep={prevStep}
+            onRightPanelUpdate={updateRightPanel}
           />
         )
       case 'storyboard':
@@ -180,6 +200,7 @@ export function ContentWizard({
             updateWizardData={updateWizardData}
             nextStep={nextStep}
             prevStep={prevStep}
+            onRightPanelUpdate={updateRightPanel}
           />
         )
       case 'content':
@@ -188,12 +209,13 @@ export function ContentWizard({
             wizardData={wizardData}
             updateWizardData={updateWizardData}
             prevStep={prevStep}
+            onRightPanelUpdate={updateRightPanel}
           />
         )
       default:
         return null
     }
-  }, [wizardData, updateWizardData, userId, formats, lenses, nextStep, prevStep, handleCancel, autoOpenSearch])
+  }, [wizardData, updateWizardData, userId, formats, lenses, nextStep, prevStep, handleCancel, autoOpenSearch, updateRightPanel])
 
   return (
     <div className="w-full flex flex-col overflow-hidden bg-background" style={{ height: 'calc(100vh - 4rem)' }}>
@@ -217,7 +239,7 @@ export function ContentWizard({
       {/* Two-panel layout */}
       <div className="flex-1 flex overflow-hidden">
         {/* Left Panel — Accordion */}
-        <div className="w-full md:w-[50%] border-r border-border overflow-y-auto">
+        <div className="w-full md:w-[40%] border-r border-border overflow-y-auto">
           <WizardAccordion
             steps={steps}
             currentStepIndex={currentStepIndex}
@@ -227,9 +249,22 @@ export function ContentWizard({
           />
         </div>
 
-        {/* Right Panel — Dynamic Hub */}
-        <div className="hidden md:flex md:w-[50%] bg-[#F9FAFB] overflow-y-auto">
-          <DynamicHub currentStepId={currentStep.id} wizardData={wizardData} />
+        {/* Right Panel */}
+        <div className="hidden md:flex md:w-[60%] bg-muted/50 overflow-y-auto">
+          <AnimatePresence mode="wait">
+            {rightPanelContent && (
+              <motion.div
+                key={rightPanelKey}
+                initial={{ opacity: 0, x: 20 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -20 }}
+                transition={panelSwap}
+                className="w-full"
+              >
+                {rightPanelContent}
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
       </div>
     </div>
