@@ -36,6 +36,7 @@ vercel ls                  # Check deployment status (linked to a47-media team)
 ## ⚠️ Critical Gotchas
 
 ### Database Queries
+- **publishers table**: Query with `.eq('id', user.id)` — NOT `.eq('publisher_id', user.id)`. The `publisher_id` column on `publishers` is an unused text field (always NULL). All other tables correctly use `publisher_id` as a uuid FK.
 - **brand_kits**: MUST include `.eq('publisher_id', user.id)` filter. Handle PGRST116 (no rows) — calling `.single()` without filter causes 406 error.
 - **Privacy filters**: Use `.or('source_type.eq.editorial,publisher_id.eq.${user.id}')` for all article queries in dashboard pages.
 - **RLS bypass**: Import `createServiceClient()` from `/src/lib/supabase/server.ts` for service role operations (e.g., keyword search INSERT into `news`).
