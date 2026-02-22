@@ -250,7 +250,6 @@ export function ContentWizard({
           <Step7GenerateContent
             wizardData={wizardData}
             updateWizardData={updateWizardData}
-            prevStep={prevStep}
             onRightPanelUpdate={updateRightPanel}
           />
         )

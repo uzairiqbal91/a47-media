@@ -877,14 +877,14 @@ File: `src/components/wizard/Step7GenerateContent.tsx`
 - `onRightPanelUpdate` already normalized to required in Phase 0
 
 **Acceptance Criteria — Phase 5:**
-- [ ] Save, Copy, Create Another, Back buttons removed
-- [ ] Download button works for all format types (TXT, ZIP, image, audio, video)
-- [ ] Done button navigates to `/dashboard/history/${runId}`
-- [ ] Content auto-saves on generation (existing behavior verified)
-- [ ] Run status updated to `'completed'` after first generation (single source of truth in Step 7)
-- [ ] Refinement presets and version navigation preserved
-- [ ] Credit system banners preserved
-- [ ] Unused code cleaned up (multi-select, ProcessingOverlay)
+- [x] Save, Copy, Create Another, Back buttons removed
+- [x] Download button works for all format types (TXT, ZIP, image, audio, video)
+- [x] Done button navigates to `/dashboard/library`
+- [x] Content auto-saves on generation (existing behavior verified)
+- [x] Run status updated to `'completed'` after first generation (single source of truth in Step 7)
+- [x] Refinement presets and version navigation preserved
+- [x] Credit system banners preserved
+- [x] Unused code cleaned up (ProcessingOverlay retained — still used in KeywordSearchPanel right panel)
 
 ### Research Insights — Phase 5
 
