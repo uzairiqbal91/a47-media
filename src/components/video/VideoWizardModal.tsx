@@ -4,6 +4,7 @@ import { useState, useRef, useCallback, useEffect } from 'react'
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
@@ -246,7 +247,10 @@ export function VideoWizardModal({
         }),
       })
 
-      if (!res.ok) throw new Error('Failed to start video generation')
+      if (!res.ok) {
+        const errorData = await res.json().catch(() => ({}))
+        throw new Error(errorData.error || 'Failed to start video generation')
+      }
       const data = await res.json()
 
       if (data.data?.video_id) {
@@ -296,7 +300,15 @@ export function VideoWizardModal({
           }
           if (status === 'failed') {
             setPollingVideo(false)
-            setVideoError('Video generation failed on HeyGen side')
+            const errorDetail = statusData.data?.error?.detail || statusData.data?.error?.message
+            const errorCode = statusData.data?.error?.code || ''
+            let message = 'Video generation failed on HeyGen side'
+            if (errorCode.includes('INSUFFICIENT_CREDIT')) {
+              message = 'HeyGen account has insufficient credits. Please top up your HeyGen plan to continue generating videos.'
+            } else if (errorDetail) {
+              message = `HeyGen error: ${errorDetail}`
+            }
+            setVideoError(message)
             return
           }
 
@@ -507,6 +519,9 @@ export function VideoWizardModal({
             <DialogTitle className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold">
               Generate Video
             </DialogTitle>
+            <DialogDescription className="sr-only">
+              Step-by-step wizard to generate an AI avatar video
+            </DialogDescription>
           </div>
 
           {/* Step Indicators */}
