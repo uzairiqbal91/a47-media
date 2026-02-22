@@ -16,6 +16,7 @@ AI-powered content automation platform that transforms verified news articles in
 npm run dev                 # Start dev server (http://localhost:3000)
 npm run build              # Production build
 npx supabase start         # Local Supabase (optional)
+vercel ls                  # Check deployment status (linked to a47-media team)
 ```
 
 **Key URLs**:
@@ -244,6 +245,17 @@ All server-side only:
 - `VIDEO_WORKER_URL=http://72.62.254.27:3100` — VPS video worker endpoint
 - `VIDEO_WORKER_SECRET` — Shared secret for worker authentication
 - `createServiceClient()` — Uses service role key to bypass RLS
+
+---
+
+## Vercel Deployment
+
+- **Team**: a47-media (linked via `vercel link`)
+- **Project**: a47-newsroom-platform-andre
+- **Auto-deploy**: Pushes to `main` trigger production deployments via GitHub integration
+- **CLI**: `vercel ls` to check status, `vercel inspect <url>` for details, `vercel logs <url>` for build logs
+- **Node version**: 24.x (configured in `.vercel/project.json`)
+- **Next.js 16 constraint**: Do NOT use `next/dynamic` with `{ ssr: false }` in Server Components — import client components directly instead
 
 ---
 
