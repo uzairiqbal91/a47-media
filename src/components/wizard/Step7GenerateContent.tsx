@@ -82,9 +82,22 @@ export function Step7GenerateContent({
 
   const isCarouselFormat = CAROUSEL_FORMATS.includes(wizardData.format?.spec_name || '')
   const isInfographicFormat = wizardData.format?.spec_name === 'Infographic'
+  const isGraphicsFormat = isCarouselFormat || isInfographicFormat
   const expectedSlideCount = content?.carousel_structure?.total_slides
     || content?.carousel_copy?.slides?.length
     || 0
+
+  // AbortController for silent storyboard generation (abortable on unmount)
+  const storyboardAbortRef = useRef<AbortController | null>(null)
+
+  const [generatingStatus, setGeneratingStatus] = useState<string | null>(null)
+
+  // Abort silent storyboard on unmount (back-nav)
+  useEffect(() => {
+    return () => {
+      storyboardAbortRef.current?.abort()
+    }
+  }, [])
 
   // ── Right panel: push loading skeleton during generation ──
   useEffect(() => {
@@ -96,7 +109,7 @@ export function Step7GenerateContent({
             <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
           </svg>
           <p className="text-xl font-bold text-foreground mb-3 font-['Saira_Semi_Condensed',sans-serif]">
-            {isInfographicFormat ? 'Generating Your Infographic...' : 'Generating Your Content...'}
+            {generatingStatus || (isInfographicFormat ? 'Generating Your Infographic...' : 'Generating Your Content...')}
           </p>
           <p className="text-muted-foreground text-center max-w-md font-['Montserrat',sans-serif]">
             {isInfographicFormat
@@ -107,7 +120,7 @@ export function Step7GenerateContent({
         'step7-generating'
       )
     }
-  }, [isGenerating, isInfographicFormat, onRightPanelUpdate])
+  }, [isGenerating, isInfographicFormat, generatingStatus, onRightPanelUpdate])
 
   // ── Right panel: push content output when ready ──
   useEffect(() => {
@@ -288,6 +301,26 @@ export function Step7GenerateContent({
 
       if (!runId) {
         throw new Error('No run ID found. Please go back and try again.')
+      }
+
+      // Silent storyboard generation for graphics formats
+      if (isGraphicsFormat && !wizardData.storyboard) {
+        setGeneratingStatus('Preparing content structure...')
+        const controller = new AbortController()
+        storyboardAbortRef.current = controller
+        const storyboardRes = await fetch(`/api/runs/${runId}/storyboard`, {
+          method: 'POST',
+          signal: controller.signal,
+        })
+        storyboardAbortRef.current = null
+        if (!storyboardRes.ok) {
+          throw new Error('Failed to prepare content structure. Please try again.')
+        }
+        const storyboardResult = await storyboardRes.json()
+        if (storyboardResult.data) {
+          updateWizardData({ storyboard: storyboardResult.data })
+        }
+        setGeneratingStatus(null)
       }
 
       const response = await fetch(`/api/runs/${runId}/content`, {
@@ -597,6 +630,7 @@ export function Step7GenerateContent({
     setContent(null)
     setError(null)
     setInsufficientCredits(false)
+    setGeneratingStatus(null)
     setGeneratedImageUrls(null)
     setImagePollingState('idle')
     setPollingElapsed(0)
@@ -826,7 +860,7 @@ export function Step7GenerateContent({
             </svg>
             <div>
               <p className="font-semibold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
-                {isInfographicFormat ? 'Generating Infographic...' : 'Generating Content...'}
+                {generatingStatus || (isInfographicFormat ? 'Generating Infographic...' : 'Generating Content...')}
               </p>
               <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">This may take 30-60 seconds</p>
             </div>

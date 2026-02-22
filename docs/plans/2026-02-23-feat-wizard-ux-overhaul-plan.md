@@ -750,14 +750,14 @@ File: `src/components/wizard/Step7GenerateContent.tsx`
 - **Silent storyboard must use AbortController** — if user navigates back during generation, abort the fetch. (Frontend races review — critical race condition)
 
 **Acceptance Criteria — Phase 4:**
-- [ ] Storyboard renders as one continuous scrollable page on the right panel
-- [ ] TOC on left panel — click to scroll to section (no scroll-spy auto-highlight)
-- [ ] Section-level editing preserved (section "Edit" button, not per-field)
-- [ ] Section navigation buttons removed from right panel
-- [ ] Graphics format: storyboard auto-generated silently at Generate step
-- [ ] Silent generation failure shows error with retry option
-- [ ] Silent storyboard fetch uses AbortController (abortable on back-nav)
-- [ ] Status update removed from storyboard step (consolidated to Step 7)
+- [x] Storyboard renders as one continuous scrollable page on the right panel
+- [x] TOC on left panel — click to scroll to section (no scroll-spy auto-highlight)
+- [x] Section-level editing preserved (section "Edit" button, not per-field)
+- [x] Section navigation buttons removed from right panel
+- [x] Graphics format: storyboard auto-generated silently at Generate step
+- [x] Silent generation failure shows error with retry option
+- [x] Silent storyboard fetch uses AbortController (abortable on back-nav)
+- [x] Status update removed from storyboard step (consolidated to Step 7)
 
 ### Research Insights — Phase 4
 
