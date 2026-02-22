@@ -14,6 +14,7 @@ import {
   Eye,
   LayoutTemplate,
   Wand2,
+  Video,
   HelpCircle,
   Menu,
 } from 'lucide-react'
@@ -25,6 +26,7 @@ const navItems = [
   { label: 'House Lens', href: '/dashboard/lens', icon: Eye },
   { label: 'Templates', href: '/dashboard/templates', icon: LayoutTemplate },
   { label: 'Automations', href: '/dashboard/automations', icon: Wand2 },
+  { label: 'Video', href: '/dashboard/video', icon: Video },
 ]
 
 function isRouteActive(pathname: string | null, href: string): boolean {

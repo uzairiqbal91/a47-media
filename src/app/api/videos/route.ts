@@ -26,7 +26,7 @@ export async function POST(request: Request) {
     }
 
     // Use service client for storage operations (bypasses RLS for bucket access)
-    const serviceClient = createServiceClient()
+    const serviceClient = await createServiceClient()
 
     const videoResponse = await fetch(videoUrl)
     if (!videoResponse.ok) {
