@@ -1,10 +1,11 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, useEffect, type ReactNode } from 'react'
 import Link from 'next/link'
 import { Button } from '@/components/ui/button'
 import { ArticleImage } from '@/components/articles/ArticleImage'
 import { KeywordSearchPanel } from './KeywordSearchPanel'
+import { RecipeCard } from './right-panels/RecipeCard'
 import type { WizardData } from './ContentWizard'
 
 interface Step1Props {
@@ -14,6 +15,7 @@ interface Step1Props {
   nextStep: () => void
   onCancel: () => void
   autoOpenSearch?: boolean
+  onRightPanelUpdate?: (content: ReactNode, key: string) => void
 }
 
 export function Step1SelectArticle({
@@ -22,10 +24,21 @@ export function Step1SelectArticle({
   userId,
   nextStep,
   onCancel,
-  autoOpenSearch
+  autoOpenSearch,
+  onRightPanelUpdate
 }: Step1Props) {
   const article = wizardData.article
   const [showSearchPanel, setShowSearchPanel] = useState(autoOpenSearch ?? false)
+
+  // Push article preview to right panel when article is selected
+  useEffect(() => {
+    if (article && onRightPanelUpdate) {
+      onRightPanelUpdate(
+        <RecipeCard article={article} lens={null} format={null} />,
+        `step1-article-${article.news_id}`
+      )
+    }
+  }, [article, onRightPanelUpdate])
 
   const getViralityLevel = (trendingVelocity: string | null): 'high' | 'medium' | 'low' => {
     if (!trendingVelocity) return 'low'
