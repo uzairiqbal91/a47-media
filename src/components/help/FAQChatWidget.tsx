@@ -1,13 +1,32 @@
 'use client'
 
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, useCallback } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { MessageCircle, X, Send, Loader2 } from 'lucide-react'
+import { MessageCircle, X, Send, Loader2, Plus } from 'lucide-react'
 
 interface ChatMessage {
   role: 'user' | 'assistant'
   content: string
+}
+
+function renderMarkdown(text: string) {
+  const lines = text.split('\n')
+  return lines.map((line, i) => {
+    // Bold: **text**
+    let processed = line.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+    // Italic: *text* (but not inside bold)
+    processed = processed.replace(/(?<!\*)\*([^*]+)\*(?!\*)/g, '<em>$1</em>')
+    // Inline code: `code`
+    processed = processed.replace(/`([^`]+)`/g, '<code class="bg-black/5 dark:bg-white/10 px-1 rounded text-xs font-mono">$1</code>')
+    // Bullet points: - item or * item
+    if (/^[-*]\s/.test(processed)) {
+      processed = '<span class="pl-2">\u2022 ' + processed.replace(/^[-*]\s/, '') + '</span>'
+    }
+
+    if (line === '') return <br key={i} />
+    return <span key={i} className="block" dangerouslySetInnerHTML={{ __html: processed }} />
+  })
 }
 
 export function FAQChatWidget() {
@@ -30,12 +49,13 @@ export function FAQChatWidget() {
     }
   }, [isOpen])
 
-  const handleSend = async () => {
-    const trimmed = input.trim()
+  const sendMessage = useCallback(async (text: string) => {
+    const trimmed = text.trim()
     if (!trimmed || isLoading) return
 
     const userMessage: ChatMessage = { role: 'user', content: trimmed }
-    setMessages(prev => [...prev, userMessage])
+    const currentMessages = [...messages, userMessage]
+    setMessages(currentMessages)
     setInput('')
     setIsLoading(true)
 
@@ -63,6 +83,10 @@ export function FAQChatWidget() {
     } finally {
       setIsLoading(false)
     }
+  }, [messages, isLoading])
+
+  const handleSend = () => {
+    sendMessage(input)
   }
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -72,11 +96,17 @@ export function FAQChatWidget() {
     }
   }
 
+  const handleNewChat = () => {
+    setMessages([])
+    setInput('')
+    setTimeout(() => inputRef.current?.focus(), 100)
+  }
+
   return (
     <>
       {/* Chat Panel */}
       {isOpen && (
-        <div className="fixed bottom-20 right-6 z-50 w-[360px] max-h-[500px] bg-card border rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+        <div className="fixed bottom-20 right-6 left-6 sm:left-auto z-50 sm:w-[360px] max-h-[500px] bg-card border rounded-2xl shadow-2xl flex flex-col overflow-hidden">
           {/* Header */}
           <div className="flex items-center justify-between px-4 py-3 border-b bg-primary text-white rounded-t-2xl">
             <div className="flex items-center gap-2">
@@ -85,13 +115,23 @@ export function FAQChatWidget() {
                 Help Assistant
               </span>
             </div>
-            <button
-              onClick={() => setIsOpen(false)}
-              className="p-1 hover:bg-white/20 rounded transition-colors"
-              aria-label="Close chat"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                onClick={handleNewChat}
+                className="p-1 hover:bg-white/20 rounded transition-colors"
+                aria-label="New chat"
+                title="New chat"
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() => setIsOpen(false)}
+                className="p-1 hover:bg-white/20 rounded transition-colors"
+                aria-label="Close chat"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
           {/* Messages */}
@@ -110,11 +150,9 @@ export function FAQChatWidget() {
                   ].map((q) => (
                     <button
                       key={q}
-                      onClick={() => {
-                        setInput(q)
-                        setTimeout(() => inputRef.current?.focus(), 0)
-                      }}
-                      className="block w-full text-left text-xs text-primary hover:text-primary/80 bg-primary/5 hover:bg-primary/10 rounded-lg px-3 py-2 transition-colors font-['Montserrat',sans-serif]"
+                      onClick={() => sendMessage(q)}
+                      disabled={isLoading}
+                      className="block w-full text-left text-xs text-primary hover:text-primary/80 bg-primary/5 hover:bg-primary/10 rounded-lg px-3 py-2 transition-colors font-['Montserrat',sans-serif] disabled:opacity-50"
                     >
                       {q}
                     </button>
@@ -135,7 +173,11 @@ export function FAQChatWidget() {
                       : 'bg-muted text-foreground'
                   }`}
                 >
-                  {msg.content}
+                  {msg.role === 'assistant' ? (
+                    <div className="space-y-0.5">{renderMarkdown(msg.content)}</div>
+                  ) : (
+                    msg.content
+                  )}
                 </div>
               </div>
             ))}
@@ -164,6 +206,7 @@ export function FAQChatWidget() {
               placeholder="Type your question..."
               className="flex-1 text-sm bg-background"
               disabled={isLoading}
+              maxLength={2000}
             />
             <Button
               size="sm"
