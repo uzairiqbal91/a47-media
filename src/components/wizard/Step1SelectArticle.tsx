@@ -8,7 +8,7 @@ import { ArticleDetailClient } from '@/components/articles/ArticleDetailClient'
 import { KeywordSearchPanel } from './KeywordSearchPanel'
 import { ArticleListView } from './right-panels/ArticleListView'
 import { RightPanelLayout } from './right-panels/RightPanelLayout'
-import { RecipeCard } from './right-panels/RecipeCard'
+import { Check } from 'lucide-react'
 import type { WizardData, WizardArticle } from '@/types/wizard'
 
 // ── State machine ──
@@ -195,7 +195,19 @@ export function Step1SelectArticle({
   useEffect(() => {
     if (state.view === 'selected' && article) {
       onRightPanelUpdate(
-        <RecipeCard article={article} lens={null} format={null} />,
+        <RightPanelLayout label="Article selected">
+          <div className="flex items-center gap-3 p-4 bg-primary/5 border border-primary/20 rounded-xl">
+            <div className="w-8 h-8 rounded-full bg-primary/10 flex items-center justify-center flex-shrink-0">
+              <Check className="w-4 h-4 text-primary" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-primary mb-0.5">Article Selected</p>
+              <p className="text-sm font-bold text-foreground line-clamp-2 font-['Saira_Semi_Condensed',sans-serif]">
+                {article.title}
+              </p>
+            </div>
+          </div>
+        </RightPanelLayout>,
         `step1-selected-${article.news_id}`
       )
     }

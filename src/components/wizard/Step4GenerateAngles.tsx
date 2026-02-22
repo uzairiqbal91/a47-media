@@ -418,7 +418,7 @@ export function Step4GenerateAngles({
                     </div>
 
                     <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 mb-0.5">
+                      <div className="flex items-center gap-2">
                         <h4 className="text-sm font-semibold text-foreground truncate flex-1 font-['Saira_Semi_Condensed',sans-serif]">
                           {angle.angle_title || angle.title}
                         </h4>
@@ -426,21 +426,6 @@ export function Step4GenerateAngles({
                           <span className="flex-shrink-0 inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-gradient-to-r from-primary to-teal-600 text-white">
                             ★
                           </span>
-                        )}
-                      </div>
-                      <p className="text-xs text-muted-foreground line-clamp-2 font-['Montserrat',sans-serif]">
-                        {angle.one_sentence_thesis || angle.description}
-                      </p>
-                      <div className="flex items-center gap-2 mt-1.5">
-                        {angle.engagement_potential && (
-                          <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
-                            {angle.engagement_potential.level === 'high' ? '🟢' :
-                             angle.engagement_potential.level === 'medium' ? '🟡' : '⚪'}
-                            <span className="capitalize">{angle.engagement_potential.level}</span>
-                          </span>
-                        )}
-                        {angle.angle_type && (
-                          <span className="text-[11px] text-muted-foreground/70">· {angle.angle_type}</span>
                         )}
                       </div>
                     </div>
