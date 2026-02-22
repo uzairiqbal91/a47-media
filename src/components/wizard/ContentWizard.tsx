@@ -28,6 +28,7 @@ interface ContentWizardProps {
   preselectedArticle?: WizardArticle
   preselectedLens?: WizardLens
   autoOpenSearch?: boolean
+  videoTypes?: any[]
 }
 
 export interface WizardData {
@@ -40,6 +41,7 @@ export interface WizardData {
   content: WizardContent | null
   runId: string | null
   generatedImages: string[] | null
+  videoType: any | null
 }
 
 interface StepDef {
@@ -69,7 +71,8 @@ export function ContentWizard({
   formats,
   preselectedArticle,
   preselectedLens,
-  autoOpenSearch
+  autoOpenSearch,
+  videoTypes = [],
 }: ContentWizardProps) {
   const router = useRouter()
   const [currentStepIndex, setCurrentStepIndex] = useState(0)
@@ -84,6 +87,7 @@ export function ContentWizard({
     content: null,
     runId: null,
     generatedImages: null,
+    videoType: null,
   })
 
   // Right panel state
@@ -160,6 +164,7 @@ export function ContentWizard({
             updateWizardData={updateWizardData}
             userId={userId}
             formats={formats}
+            videoTypes={videoTypes}
             nextStep={nextStep}
             prevStep={prevStep}
             onRightPanelUpdate={updateRightPanel}

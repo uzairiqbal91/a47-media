@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter, callOpenRouterImageGen, parseAIResponse, GENERATE_CONTENT, GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY, GENERATE_INFOGRAPHIC_PROMPT, getTextFormatPrompt, getTextFormatMaxTokens, getAudioFormatPrompt, getAudioFormatMaxTokens } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
+import { parseDurationSeconds } from '@/lib/ai/duration-parser'
 import { getTemplatesForCarousel, formatTemplatesForPrompt } from '@/lib/templates'
 
 // Carousel format spec names that trigger two-step generation
@@ -45,7 +46,8 @@ export async function POST(
           summary,
           deep_research_article,
           image_scrape_url
-        )
+        ),
+        video_types (*)
       `)
       .eq('id', runId)
       .single()
@@ -429,6 +431,144 @@ Generate the copy now.
         data: {
           carousel_structure: carouselStructure,
           carousel_copy: carouselCopy
+        }
+      })
+    } else if (formatCategory === 'video') {
+      // ========================================
+      // VIDEO FORMAT: Trigger VPS worker (fire-and-forget)
+      // ========================================
+
+      const videoStructure = storyboard?.video_structure
+      if (!videoStructure) {
+        return NextResponse.json(
+          { error: 'Video storyboard required. Please generate a video storyboard first.' },
+          { status: 400 }
+        )
+      }
+
+      const durationSec = parseDurationSeconds(format.spec_details as Record<string, unknown> || {})
+
+      // Determine next version number
+      const { data: existingVideoOutputs } = await supabase
+        .from('content_outputs')
+        .select('version_number')
+        .eq('run_id', runId)
+        .order('version_number', { ascending: false })
+        .limit(1)
+
+      const nextVideoVersion = existingVideoOutputs && existingVideoOutputs.length > 0
+        ? existingVideoOutputs[0].version_number + 1
+        : 1
+
+      // Mark existing versions as not current
+      if (nextVideoVersion > 1) {
+        await supabase
+          .from('content_outputs')
+          .update({ is_current: false })
+          .eq('run_id', runId)
+          .eq('is_current', true)
+      }
+
+      // Create content_outputs row with processing status
+      const { data: output, error: contentError } = await supabase
+        .from('content_outputs')
+        .insert({
+          run_id: runId,
+          content: { format: 'video', spec_name: format.spec_name, status: 'processing' },
+          video_status: 'processing',
+          video_progress: 0,
+          video_stage: 'Queued for processing',
+          version_number: nextVideoVersion,
+          is_current: true,
+          status: 'processing'
+        })
+        .select('id')
+        .single()
+
+      if (contentError || !output) {
+        console.error('Failed to create video content_output:', contentError)
+        return NextResponse.json(
+          { error: 'Failed to initialize video generation.' },
+          { status: 500 }
+        )
+      }
+
+      // Extract angle context for script-expander
+      const { data: videoAnglesArtifact } = await supabase
+        .from('artifacts')
+        .select('content')
+        .eq('run_id', runId)
+        .eq('artifact_type', 'angles')
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle()
+
+      const fullAngle = videoAnglesArtifact?.content?.angle_menu?.[run.selected_angle_index ?? 0]
+        || (Array.isArray(videoAnglesArtifact?.content) ? videoAnglesArtifact.content[run.selected_angle_index ?? 0] : null)
+
+      const selectedAngle = storyboard?.generation_meta
+        ? {
+            angle_id: storyboard.generation_meta.selected_angle_id || '',
+            narrative_strategy: storyboard.narrative_strategy || [],
+            narrative_framework: storyboard.narrative_framework || { name: '', rationale: '' },
+            one_sentence_thesis: fullAngle?.one_sentence_thesis || '',
+            key_focus: fullAngle?.key_focus || [],
+            suggested_hook: fullAngle?.suggested_hook || '',
+            key_quote: fullAngle?.key_quote || '',
+            emotional_arc: fullAngle?.emotional_arc || '',
+          }
+        : null
+
+      // Extract video type config for worker
+      const videoType = run.video_types as any
+      const videoTypePayload = videoType ? {
+        slug: videoType.slug,
+        worker_mode: videoType.worker_mode,
+        scene_config: videoType.scene_config || {},
+        expander_rules: videoType.expander_rules || '',
+      } : null
+
+      // Fire-and-forget POST to worker
+      const workerPayload = {
+        runId,
+        contentOutputId: output.id,
+        videoStructure,
+        storyboard,
+        newsTitle: news?.title || '',
+        newsContent: news?.deep_research_article || news?.summary || '',
+        lensMarkdown,
+        formatSpec: format,
+        durationSec,
+        selectedAngle,
+        videoType: videoTypePayload,
+      }
+
+      const workerUrl = process.env.VIDEO_WORKER_URL
+      if (workerUrl) {
+        fetch(`${workerUrl}/jobs`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${process.env.VIDEO_WORKER_SECRET || ''}`
+          },
+          body: JSON.stringify(workerPayload)
+        }).catch(err => console.error('[Video] Worker trigger error:', err instanceof Error ? err.message : err))
+      } else {
+        console.error('[Video] VIDEO_WORKER_URL not configured')
+      }
+
+      // Update run status
+      await supabase
+        .from('runs')
+        .update({ status: 'generating' })
+        .eq('id', runId)
+
+      return NextResponse.json({
+        success: true,
+        data: {
+          video_status: 'processing',
+          video_progress: 0,
+          content_output_id: output.id
         }
       })
     } else {

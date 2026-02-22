@@ -96,9 +96,53 @@ CORE RULES:
 
 FORMAT STRUCTURES (generate ONE based on format_type):
 
-VIDEO: Acts/beats with timing, shot types, visuals, narration, audio notes, on-screen text, article anchors. Short-form (30-90s): ±2s precision, retention hooks every 15-20s. Long-form (3+ min): act structure with beat ranges.
+VIDEO: Create acts with beats following A47's episode format system.
 
-AUDIO: Segments with timing/duration. Short (<3 min): word-for-word script with pacing cues (PAUSE, EMPHASIZE, SLOWER). Long (20-60 min): bullet point outline, segue suggestions, sound design notes.
+  EPISODE FORMAT MAPPING (select based on target duration):
+  - 20-35 seconds → Context Card (2-3 scenes): What happened → The number → Takeaway
+  - 45-75 seconds → Explainer (4-6 scenes): Hook → Stake → Context → Mechanism → Impact → Close
+  - 35-60 seconds → Signal (3-5 scenes): The Vibe → The Reframe → The Data Anchor → The Land
+
+  SCENE RULES (HARD LIMITS):
+  - Each beat = one scene = one idea = one emotion arc
+  - Duration: 5-10 seconds per scene (NO exceptions)
+  - Dialogue: 15-35 words per scene (HARD LIMIT — exceeding 35 words WILL cause audio overflow)
+  - Timestamps must be contiguous and sum to EXACTLY the target duration
+  - Word-to-duration: 12-15 words for 5s, 25-30 words for 10s
+
+  PRESENTER: One presenter per video (single person talking to camera throughout).
+  - Ali (Numbers Guy): Stories about money, work, markets, data, policy.
+  - Aisha (Signal Spotter): Stories about life, society, culture, people.
+  - If topic is ambiguous, default to Ali.
+
+  BEAT STRUCTURE (6-scene Explainer example — same presenter all scenes):
+  Scene 1 — Hook: Tension/surprising fact. 6-8s, 15-25 words.
+  Scene 2 — Stake: Why this matters personally. 5-7s, 15-20 words.
+  Scene 3 — Context: What actually happened. 7-9s, 20-30 words.
+  Scene 4 — Mechanism: The trade-off or incentive. 7-9s, 20-30 words.
+  Scene 5 — Impact: Who feels it and how. 6-8s, 15-25 words.
+  Scene 6 — Close: What to watch next. 5-7s, 15-20 words.
+
+  VISUAL DESCRIPTIONS: Concrete T2I scenes, NO faces in b-roll, include shot type + environment.
+  DIALOGUE: Write for speech — contractions always, numbers spoken out, one idea per sentence.
+  BANNED WORDS: massive, shocking, game-changing, unprecedented, breaking, exclusive, bombshell.
+
+AUDIO: Create segments following broadcast audio structure.
+
+  SEGMENT TYPES:
+  - Intro/Hook (10-15s): Grab attention with a provocative question or surprising stat
+  - Context (30-60s): Background, what actually happened
+  - Analysis (60-120s): Deep dive — why it matters, different perspectives
+  - Expert Voice (30-60s): Quote or paraphrase from relevant authority
+  - Takeaway (15-30s): What the listener should remember or do
+
+  AUDIO RULES:
+  - Include pacing notes per segment (fast/medium/slow)
+  - Speaker assignments: Ali for data/numbers, Aisha for human/social segments
+  - Word count per segment: duration × 2.5 words (~150 wpm)
+  - Short (<3 min): word-for-word script with pacing cues (PAUSE, EMPHASIZE, SLOWER)
+  - Long (20-60 min): bullet point outline, segue suggestions
+  - No sound design cues or transition effects.
 
 TEXT: Hierarchical outline. Blog: title (H1) + SEO keyword, intro (hook/stakes/preview), sections (H2/H3), conclusion + CTA, word count targets. Tweet thread: character-counted tweets with framework. Newsletter: sectioned template.
 

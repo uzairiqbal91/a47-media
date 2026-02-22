@@ -577,13 +577,55 @@ export default async function HistoryDetailPage({ params }: PageProps) {
         </details>
       )}
 
+      {/* Video Output */}
+      {contentOutputs?.video_url && contentOutputs?.video_status === 'completed' && (
+        <div className="rounded-lg border bg-card mb-6 p-6">
+          <div className="flex items-center gap-3 mb-4">
+            <svg className="w-6 h-6 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+            </svg>
+            <h2 className="text-xl font-bold text-foreground">Generated Video</h2>
+          </div>
+          <div className="flex justify-center mb-4">
+            <video
+              src={contentOutputs.video_url}
+              controls
+              className="w-full max-w-sm rounded-xl border shadow-sm"
+              style={{ aspectRatio: '9/16' }}
+            />
+          </div>
+          <div className="flex justify-center gap-3">
+            <a
+              href={contentOutputs.video_url}
+              download={`video-${runId}.mp4`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 px-4 py-2 bg-primary text-white rounded-lg text-sm font-semibold hover:bg-primary/90 transition-colors"
+            >
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+              </svg>
+              Download
+            </a>
+            <a
+              href={contentOutputs.video_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 px-4 py-2 border rounded-lg text-sm font-semibold text-foreground hover:border-primary hover:text-primary transition-colors"
+            >
+              Open in New Tab
+            </a>
+          </div>
+        </div>
+      )}
+
       {/* Final Content - Accordion */}
       {(() => {
         const isCarouselFormat = !!(contentOutputs?.carousel_structure || contentOutputs?.carousel_copy)
         const hasDisplayableContent =
           contentOutputs?.infographic_image ||
           (isCarouselFormat && contentOutputs?.generated_image_urls?.length > 0) ||
-          (!isCarouselFormat && contentData)
+          (!isCarouselFormat && contentData && contentOutputs?.video_status !== 'completed')
         return hasDisplayableContent ? true : false
       })() && (
       <details className="rounded-lg border bg-card mb-6 group" open>

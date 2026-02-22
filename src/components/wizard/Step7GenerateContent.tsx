@@ -34,6 +34,8 @@ const REFINEMENT_PRESETS = [
 
 const POLL_INTERVAL_MS = 5000
 const POLL_TIMEOUT_MS = 180000
+const VIDEO_POLL_INTERVAL_MS = 8000
+const VIDEO_POLL_TIMEOUT_MS = 1800000 // 30 minutes — video generation takes 15-25 min
 
 export function Step7GenerateContent({
   wizardData,
@@ -68,6 +70,16 @@ export function Step7GenerateContent({
   const [audioFile, setAudioFile] = useState<AudioFileMetadata | null>(null)
   const [audioProgress, setAudioProgress] = useState<string | null>(null)
   const [audioError, setAudioError] = useState<string | null>(null)
+
+  // Video polling state
+  const isVideoFormat = (wizardData.format?.format || '').toLowerCase() === 'video'
+  const [videoPollingState, setVideoPollingState] = useState<'idle' | 'polling' | 'ready' | 'failed'>('idle')
+  const [videoUrl, setVideoUrl] = useState<string | null>(null)
+  const [videoProgress, setVideoProgress] = useState(0)
+  const [videoStage, setVideoStage] = useState('')
+  const videoPollingRef = useRef<NodeJS.Timeout | null>(null)
+  const videoElapsedRef = useRef<NodeJS.Timeout | null>(null)
+  const [videoPollingElapsed, setVideoPollingElapsed] = useState(0)
 
   const isCarouselFormat = CAROUSEL_FORMATS.includes(wizardData.format?.spec_name || '')
   const isInfographicFormat = wizardData.format?.spec_name === 'Infographic'
@@ -189,6 +201,69 @@ export function Step7GenerateContent({
     }
   }, [imagePollingState])
 
+  // Video polling loop
+  useEffect(() => {
+    if (videoPollingState !== 'polling') return
+
+    const pollForVideo = async () => {
+      try {
+        const supabase = createClient()
+        const { data, error } = await supabase
+          .from('content_outputs')
+          .select('video_status, video_url, video_progress, video_stage')
+          .eq('run_id', wizardData.runId)
+          .eq('is_current', true)
+          .limit(1)
+          .maybeSingle()
+
+        if (error) {
+          console.error('[Step7] Video poll error:', error.message)
+          return
+        }
+
+        if (data) {
+          setVideoProgress(data.video_progress || 0)
+          setVideoStage(data.video_stage || '')
+
+          if (data.video_status === 'completed' && data.video_url) {
+            setVideoUrl(data.video_url)
+            setVideoPollingState('ready')
+          } else if (data.video_status === 'failed') {
+            setVideoPollingState('failed')
+          }
+        }
+      } catch (err) {
+        console.error('[Step7] Video poll exception:', err)
+      }
+    }
+
+    pollForVideo()
+    videoPollingRef.current = setInterval(pollForVideo, VIDEO_POLL_INTERVAL_MS)
+
+    videoElapsedRef.current = setInterval(() => {
+      setVideoPollingElapsed(prev => {
+        const next = prev + 1000
+        if (next >= VIDEO_POLL_TIMEOUT_MS) {
+          setVideoPollingState('failed')
+        }
+        return next
+      })
+    }, 1000)
+
+    return () => {
+      if (videoPollingRef.current) clearInterval(videoPollingRef.current)
+      if (videoElapsedRef.current) clearInterval(videoElapsedRef.current)
+    }
+  }, [videoPollingState, wizardData.runId])
+
+  // Cleanup video polling
+  useEffect(() => {
+    if (videoPollingState !== 'polling') {
+      if (videoPollingRef.current) { clearInterval(videoPollingRef.current); videoPollingRef.current = null }
+      if (videoElapsedRef.current) { clearInterval(videoElapsedRef.current); videoElapsedRef.current = null }
+    }
+  }, [videoPollingState])
+
   const fetchAllVersions = async () => {
     try {
       const supabase = createClient()
@@ -236,6 +311,16 @@ export function Step7GenerateContent({
 
       const contentData = result.data
 
+      // Handle video response — start polling immediately
+      if (contentData.video_status === 'processing') {
+        setContent({ video_status: 'processing', content_output_id: contentData.content_output_id })
+        updateWizardData({ content: contentData })
+        setVideoPollingElapsed(0)
+        setVideoPollingState('polling')
+        return // Skip n8n webhook / image polling / figma rendering
+      }
+
+      // Handle infographic response
       if (contentData.infographic_image) {
         setContent({ infographic_image: contentData.infographic_image })
       } else {
@@ -500,6 +585,11 @@ export function Step7GenerateContent({
     setGeneratedImageUrls(null)
     setImagePollingState('idle')
     setPollingElapsed(0)
+    setVideoPollingState('idle')
+    setVideoUrl(null)
+    setVideoProgress(0)
+    setVideoStage('')
+    setVideoPollingElapsed(0)
     generateContent()
   }
 
@@ -744,8 +834,110 @@ export function Step7GenerateContent({
         </>
       )}
 
-      {/* Content Controls (when ready) */}
-      {!isGenerating && content && !error && (
+      {/* Video Processing State */}
+      {videoPollingState === 'polling' && (
+        <div className="flex flex-col items-center justify-center py-20">
+          <svg className="animate-spin h-16 w-16 text-primary mb-6" fill="none" viewBox="0 0 24 24">
+            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+          </svg>
+          <p className="text-xl font-bold text-foreground mb-3">
+            Generating Your Video...
+          </p>
+          <p className="text-muted-foreground text-center max-w-md mb-6">
+            {videoStage || 'Processing scenes with AI...'}
+          </p>
+          <div className="w-full max-w-xs">
+            <div className="h-2 bg-muted rounded-full overflow-hidden">
+              <div
+                className="h-full bg-primary rounded-full transition-all duration-1000 ease-linear"
+                style={{ width: `${videoProgress}%` }}
+              />
+            </div>
+            <p className="text-xs text-muted-foreground text-center mt-2">
+              {videoProgress}% — {Math.floor(videoPollingElapsed / 1000)}s elapsed
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Video Ready State */}
+      {videoPollingState === 'ready' && videoUrl && (
+        <div className="mb-6 space-y-4">
+          <div className="bg-primary/5 rounded-xl p-4 border border-primary/20">
+            <div className="flex items-center gap-2 mb-1">
+              <svg className="w-5 h-5 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+              </svg>
+              <h4 className="font-bold text-foreground">Video Ready</h4>
+            </div>
+            <p className="text-sm text-muted-foreground">
+              Your video has been generated successfully.
+            </p>
+          </div>
+          <div className="flex justify-center">
+            <video
+              src={videoUrl}
+              controls
+              className="w-full max-w-sm rounded-xl border shadow-sm"
+              style={{ aspectRatio: '9/16' }}
+            />
+          </div>
+          <div className="flex justify-center gap-3">
+            <Button
+              variant="default"
+              size="sm"
+              onClick={() => {
+                const link = document.createElement('a')
+                link.href = videoUrl
+                link.download = `video-${wizardData.runId}.mp4`
+                link.target = '_blank'
+                link.click()
+              }}
+            >
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+              </svg>
+              Download
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => window.open(videoUrl, '_blank')}
+            >
+              Open in New Tab
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Video Failed State */}
+      {videoPollingState === 'failed' && (
+        <div className="bg-destructive/5 border border-destructive/20 rounded-xl p-6 mb-6">
+          <div className="flex items-start gap-3">
+            <svg className="w-6 h-6 text-destructive flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+            <div className="flex-1">
+              <p className="font-semibold text-destructive mb-1">Video Generation Failed</p>
+              <p className="text-sm text-destructive/80">
+                {videoStage || 'The video generation process encountered an error or timed out.'}
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleRegenerate}
+                className="mt-3"
+              >
+                Try Again
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Content Display */}
+      {!isGenerating && content && !error && videoPollingState !== 'polling' && (
         <>
           {/* Mobile-only: content output inline */}
           <div className="md:hidden mb-6">
