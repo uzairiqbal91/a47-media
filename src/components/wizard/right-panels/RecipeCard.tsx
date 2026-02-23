@@ -4,11 +4,12 @@ import React from 'react'
 import { motion } from 'motion/react'
 import { getCardSummary } from '@/lib/lens/types'
 import { sectionCardStagger, sectionCardItem } from '@/lib/animations'
+import type { WizardArticle, WizardLens, WizardFormatSpec } from '@/types/wizard'
 
 interface RecipeCardProps {
-  article: any | null
-  lens: any | null
-  format: any | null
+  article: WizardArticle | null
+  lens: WizardLens | null
+  format: WizardFormatSpec | null
 }
 
 export const RecipeCard = React.memo(function RecipeCard({
@@ -111,19 +112,22 @@ export const RecipeCard = React.memo(function RecipeCard({
                   </span>
                 )}
               </div>
-              {format.spec_details && (
-                <div className="flex flex-wrap gap-2 text-[10px] text-muted-foreground font-['Montserrat',sans-serif]">
-                  {format.spec_details.target_duration_seconds && (
-                    <span>{Math.round(format.spec_details.target_duration_seconds / 60)} min</span>
-                  )}
-                  {format.spec_details.target_word_count && (
-                    <span>{format.spec_details.target_word_count} words</span>
-                  )}
-                  {format.spec_details.num_slides && (
-                    <span>{format.spec_details.num_slides} slides</span>
-                  )}
-                </div>
-              )}
+              {format.spec_details && (() => {
+                const details = format.spec_details as { target_duration_seconds?: number; target_word_count?: number; num_slides?: number }
+                return (
+                  <div className="flex flex-wrap gap-2 text-[10px] text-muted-foreground font-['Montserrat',sans-serif]">
+                    {details.target_duration_seconds && (
+                      <span>{Math.round(details.target_duration_seconds / 60)} min</span>
+                    )}
+                    {details.target_word_count && (
+                      <span>{details.target_word_count} words</span>
+                    )}
+                    {details.num_slides && (
+                      <span>{details.num_slides} slides</span>
+                    )}
+                  </div>
+                )
+              })()}
             </div>
           ) : (
             <p className="text-xs text-muted-foreground italic font-['Montserrat',sans-serif]">

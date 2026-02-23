@@ -1,12 +1,58 @@
 'use client'
 
-import { useState, useEffect, type ReactNode } from 'react'
-import Link from 'next/link'
+import { useReducer, useState, useEffect, useCallback, type ReactNode } from 'react'
+import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import { ArticleImage } from '@/components/articles/ArticleImage'
+import { ArticleDetailClient } from '@/components/articles/ArticleDetailClient'
 import { KeywordSearchPanel } from './KeywordSearchPanel'
-import { RecipeCard } from './right-panels/RecipeCard'
-import type { WizardData } from './ContentWizard'
+import { ArticleListView } from './right-panels/ArticleListView'
+import { RightPanelLayout } from './right-panels/RightPanelLayout'
+import { Check } from 'lucide-react'
+import type { WizardData, WizardArticle } from '@/types/wizard'
+
+// ── State machine ──
+
+type Step1View =
+  | { view: 'tiles' }
+  | { view: 'browsing' }
+  | { view: 'searching' }
+  | { view: 'detail'; article: WizardArticle; returnTo: 'browsing' | 'searching' }
+  | { view: 'selected' }
+
+type Step1Action =
+  | { type: 'browse' }
+  | { type: 'search' }
+  | { type: 'viewDetail'; article: WizardArticle; returnTo: 'browsing' | 'searching' }
+  | { type: 'select' }
+  | { type: 'back' }
+  | { type: 'reset' }
+
+function step1Reducer(state: Step1View, action: Step1Action): Step1View {
+  switch (action.type) {
+    case 'browse':
+      return { view: 'browsing' }
+    case 'search':
+      return { view: 'searching' }
+    case 'viewDetail':
+      return { view: 'detail', article: action.article, returnTo: action.returnTo }
+    case 'select':
+      return { view: 'selected' }
+    case 'back':
+      if (state.view === 'detail') return { view: state.returnTo }
+      if (state.view === 'browsing' || state.view === 'searching') return { view: 'tiles' }
+      if (state.view === 'selected') return { view: 'tiles' }
+      return state
+    case 'reset':
+      return { view: 'tiles' }
+    default:
+      return state
+  }
+}
+
+// ── Component ──
+
+const PAGE_SIZE = 9
 
 interface Step1Props {
   wizardData: WizardData
@@ -15,7 +61,7 @@ interface Step1Props {
   nextStep: () => void
   onCancel: () => void
   autoOpenSearch?: boolean
-  onRightPanelUpdate?: (content: ReactNode, key: string) => void
+  onRightPanelUpdate: (content: ReactNode, key: string) => void
 }
 
 export function Step1SelectArticle({
@@ -25,40 +71,167 @@ export function Step1SelectArticle({
   nextStep,
   onCancel,
   autoOpenSearch,
-  onRightPanelUpdate
+  onRightPanelUpdate,
 }: Step1Props) {
   const article = wizardData.article
-  const [showSearchPanel, setShowSearchPanel] = useState(autoOpenSearch ?? false)
 
-  // Push article preview to right panel when article is selected
+  const [state, dispatch] = useReducer(
+    step1Reducer,
+    autoOpenSearch ? { view: 'searching' as const } : article ? { view: 'selected' as const } : { view: 'tiles' as const }
+  )
+
+  // ── Browse data ──
+  const [browseArticles, setBrowseArticles] = useState<WizardArticle[]>([])
+  const [browseLoading, setBrowseLoading] = useState(false)
+  const [browseHasMore, setBrowseHasMore] = useState(true)
+  const [browseOffset, setBrowseOffset] = useState(0)
+
+  const fetchArticles = useCallback(async (offset: number) => {
+    setBrowseLoading(true)
+    try {
+      const supabase = createClient()
+      const { data, error } = await supabase
+        .from('news')
+        .select('news_id, title, summary, category, date, created_at, trending_velocity, image_scrape_url, "Geo region", source_type, original_url')
+        .or(`source_type.eq.editorial,publisher_id.eq.${userId}`)
+        .order('date', { ascending: false })
+        .range(offset, offset + PAGE_SIZE - 1)
+
+      if (error) throw error
+
+      const articles = (data || []) as unknown as WizardArticle[]
+      setBrowseArticles(prev => offset === 0 ? articles : [...prev, ...articles])
+      setBrowseHasMore(articles.length === PAGE_SIZE)
+      setBrowseOffset(offset + PAGE_SIZE)
+    } catch (err) {
+      console.error('Failed to fetch articles:', err)
+    } finally {
+      setBrowseLoading(false)
+    }
+  }, [userId])
+
+  // Auto-fetch on browse entry
   useEffect(() => {
-    if (article && onRightPanelUpdate) {
+    if (state.view === 'browsing' && browseArticles.length === 0) {
+      fetchArticles(0)
+    }
+  }, [state.view, browseArticles.length, fetchArticles])
+
+  const handleLoadMore = useCallback(() => {
+    fetchArticles(browseOffset)
+  }, [browseOffset, fetchArticles])
+
+  // ── Right panel updates ──
+  useEffect(() => {
+    if (state.view === 'browsing') {
       onRightPanelUpdate(
-        <RecipeCard article={article} lens={null} format={null} />,
-        `step1-article-${article.news_id}`
+        <ArticleListView
+          articles={browseArticles}
+          isLoading={browseLoading}
+          hasMore={browseHasMore}
+          onLoadMore={handleLoadMore}
+          onArticleClick={(a) => dispatch({ type: 'viewDetail', article: a, returnTo: 'browsing' })}
+          mode="browse"
+        />,
+        `step1-browse-${browseArticles.length}`
       )
     }
-  }, [article, onRightPanelUpdate])
+  }, [state.view, browseArticles, browseLoading, browseHasMore, handleLoadMore, onRightPanelUpdate])
 
-  const getViralityLevel = (trendingVelocity: string | null): 'high' | 'medium' | 'low' => {
-    if (!trendingVelocity) return 'low'
-    const lower = trendingVelocity.toLowerCase()
+  useEffect(() => {
+    if (state.view === 'detail') {
+      const detailArticle = state.article
+      onRightPanelUpdate(
+        <RightPanelLayout label="Article detail">
+          {/* Article header */}
+          <div>
+            <h3 className="text-lg font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif] mb-2">
+              {detailArticle.title}
+            </h3>
+            {detailArticle.image_scrape_url && (
+              <ArticleImage
+                src={detailArticle.image_scrape_url}
+                alt={detailArticle.title}
+                className="relative w-full h-40 rounded-lg overflow-hidden mb-3"
+              />
+            )}
+            {detailArticle.summary && (
+              <p className="text-sm text-muted-foreground leading-relaxed mb-4">
+                {detailArticle.summary}
+              </p>
+            )}
+          </div>
+
+          {/* Extracted content */}
+          <ArticleDetailClient
+            articleId={Number(detailArticle.news_id)}
+            cachedData={null}
+          />
+
+          {/* Actions */}
+          <div className="sticky bottom-0 bg-background/95 backdrop-blur-sm border-t py-4 flex gap-3">
+            <Button
+              variant="ghost"
+              onClick={() => dispatch({ type: 'back' })}
+            >
+              Back to List
+            </Button>
+            <Button
+              variant="default"
+              onClick={() => {
+                updateWizardData({ article: detailArticle })
+                dispatch({ type: 'select' })
+              }}
+            >
+              Create Content
+            </Button>
+          </div>
+        </RightPanelLayout>,
+        `step1-detail-${detailArticle.news_id}`
+      )
+    }
+  }, [state, onRightPanelUpdate, updateWizardData])
+
+  useEffect(() => {
+    if (state.view === 'selected' && article) {
+      onRightPanelUpdate(
+        <RightPanelLayout label="Article selected">
+          <div className="flex items-center gap-3 p-4 bg-primary/5 border border-primary/20 rounded-xl">
+            <div className="w-8 h-8 rounded-full bg-primary/10 flex items-center justify-center flex-shrink-0">
+              <Check className="w-4 h-4 text-primary" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-primary mb-0.5">Article Selected</p>
+              <p className="text-sm font-bold text-foreground line-clamp-2 font-['Saira_Semi_Condensed',sans-serif]">
+                {article.title}
+              </p>
+            </div>
+          </div>
+        </RightPanelLayout>,
+        `step1-selected-${article.news_id}`
+      )
+    }
+  }, [state.view, article, onRightPanelUpdate])
+
+  // ── Helpers ──
+  const getViralityLevel = (v: string | null): 'high' | 'medium' | 'low' => {
+    if (!v) return 'low'
+    const lower = v.toLowerCase()
     if (lower.includes('high') || lower.includes('explosive')) return 'high'
     if (lower.includes('medium') || lower.includes('moderate')) return 'medium'
     return 'low'
   }
 
   const handleContinue = () => {
-    if (article) {
-      nextStep()
-    }
+    if (article) nextStep()
   }
 
   const handleChangeArticle = () => {
-    // Clear the article from wizard data
     updateWizardData({ article: null })
+    dispatch({ type: 'reset' })
   }
 
+  // ── Render ──
   return (
     <div className="p-8">
       <div className="mb-6">
@@ -70,56 +243,44 @@ export function Step1SelectArticle({
         </p>
       </div>
 
-      {/* Pre-selected Article or Empty State */}
-      {article ? (
-        /* Pre-selected Article Card */
+      {/* Selected article summary */}
+      {(state.view === 'selected' && article) ? (
         <div className="mb-8">
           <div className="bg-muted/50 rounded-xl border-2 border-primary p-6">
-            {/* Meta Info */}
             <div className="flex items-center gap-3 mb-4 flex-wrap">
               <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-primary/10 text-primary">
                 {article.category || 'Uncategorized'}
               </span>
-
               {article['Geo region'] && (
                 <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-semibold bg-muted text-foreground">
-                  <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3.055 11H5a2 2 0 012 2v1a2 2 0 002 2 2 2 0 012 2v2.945M8 3.935V5.5A2.5 2.5 0 0010.5 8h.5a2 2 0 012 2 2 2 0 104 0 2 2 0 012-2h1.064M15 20.488V18a2 2 0 012-2h3.064M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                  </svg>
                   {article['Geo region']}
                 </span>
               )}
-
-              {article.trending_velocity && (
-                <span className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-semibold ${
-                  getViralityLevel(article.trending_velocity) === 'high'
-                    ? 'bg-rose-50 text-rose-600'
-                    : getViralityLevel(article.trending_velocity) === 'medium'
-                    ? 'bg-amber-50 text-amber-600'
-                    : 'bg-muted/50 text-muted-foreground'
-                }`}>
-                  <svg className="w-3 h-3" fill="currentColor" viewBox="0 0 20 20">
-                    <path d="M2 10.5a1.5 1.5 0 113 0v6a1.5 1.5 0 01-3 0v-6zM6 10.333v5.43a2 2 0 001.106 1.79l.05.025A4 4 0 008.943 18h5.416a2 2 0 001.962-1.608l1.2-6A2 2 0 0015.56 8H12V4a2 2 0 00-2-2 1 1 0 00-1 1v.667a4 4 0 01-.8 2.4L6.8 7.933a4 4 0 00-.8 2.4z" />
-                  </svg>
-                  {getViralityLevel(article.trending_velocity).charAt(0).toUpperCase() + getViralityLevel(article.trending_velocity).slice(1)} Virality
-                </span>
-              )}
-
+              {article.trending_velocity && (() => {
+                const level = getViralityLevel(article.trending_velocity)
+                return (
+                  <span className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-semibold ${
+                    level === 'high'
+                      ? 'bg-rose-50 text-rose-600'
+                      : level === 'medium'
+                      ? 'bg-amber-50 text-amber-600'
+                      : 'bg-muted/50 text-muted-foreground'
+                  }`}>
+                    {level.charAt(0).toUpperCase() + level.slice(1)} Virality
+                  </span>
+                )
+              })()}
               <span className="text-xs text-muted-foreground ml-auto">
                 {new Date(article.date || article.created_at || '').toLocaleDateString('en-US', {
-                  year: 'numeric',
-                  month: 'long',
-                  day: 'numeric'
+                  year: 'numeric', month: 'long', day: 'numeric'
                 })}
               </span>
             </div>
 
-            {/* Title */}
             <h4 className="text-xl font-bold text-foreground mb-4">
               {article.title}
             </h4>
 
-            {/* Image Banner */}
             {article.image_scrape_url && (
               <ArticleImage
                 src={article.image_scrape_url}
@@ -128,93 +289,121 @@ export function Step1SelectArticle({
               />
             )}
 
-            {/* Summary */}
             <p className="text-foreground leading-relaxed mb-4">
               {article.summary || article.blurb}
             </p>
 
-            {/* Change Article Button */}
-            <Link href="/dashboard/articles">
-              <Button
-                variant="ghost"
-                size="default"
-                className="w-full sm:w-auto"
-                onClick={handleChangeArticle}
-              >
-                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
-                </svg>
-                Change Article
-              </Button>
-            </Link>
+            <Button variant="ghost" size="default" onClick={handleChangeArticle}>
+              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
+              </svg>
+              Change Article
+            </Button>
           </div>
         </div>
-      ) : (
-        /* Empty State - Two Tiles + Search Panel */
+      ) : state.view === 'searching' ? (
+        /* Keyword search panel */
         <div className="mb-8">
-          {!showSearchPanel ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {/* Tile 1: Browse A47 Articles */}
-              <Link href="/dashboard/articles">
-                <div className="bg-muted/50 rounded-xl border-2 border-dashed border p-8 hover:border-primary hover:bg-primary/5 transition-all cursor-pointer group h-full">
-                  <div className="text-center">
-                    <div className="w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-4 group-hover:bg-primary/20 transition-colors">
-                      <svg className="w-8 h-8 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z" />
-                      </svg>
-                    </div>
-                    <h4 className="text-lg font-bold text-foreground mb-2 group-hover:text-primary transition-colors">
-                      Browse A47 Articles
-                    </h4>
-                    <p className="text-sm text-muted-foreground mb-4">
-                      Choose from A47&apos;s curated news feed
-                    </p>
-                    <div className="inline-flex items-center gap-2 text-primary font-semibold text-sm group-hover:gap-3 transition-all">
-                      Browse Articles
-                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                      </svg>
-                    </div>
-                  </div>
+          <KeywordSearchPanel
+            onArticleSelected={(selectedArticle) => {
+              updateWizardData({ article: selectedArticle })
+              dispatch({ type: 'select' })
+            }}
+            onClose={() => dispatch({ type: 'back' })}
+            userId={userId}
+            onRightPanelUpdate={onRightPanelUpdate}
+          />
+        </div>
+      ) : (
+        /* Tiles: Browse or Search */
+        <div className="mb-8">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {/* Browse A47 Articles */}
+            <button
+              onClick={() => dispatch({ type: 'browse' })}
+              className="bg-muted/50 rounded-xl border-2 border-dashed border p-8 hover:border-primary hover:bg-primary/5 transition-all cursor-pointer group h-full text-left"
+            >
+              <div className="text-center">
+                <div className="w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-4 group-hover:bg-primary/20 transition-colors">
+                  <svg className="w-8 h-8 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z" />
+                  </svg>
                 </div>
-              </Link>
+                <h4 className="text-lg font-bold text-foreground mb-2 group-hover:text-primary transition-colors">
+                  Browse A47 Articles
+                </h4>
+                <p className="text-sm text-muted-foreground mb-4">
+                  Choose from A47&apos;s curated news feed
+                </p>
+                <div className="inline-flex items-center gap-2 text-primary font-semibold text-sm group-hover:gap-3 transition-all">
+                  Browse Articles
+                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                  </svg>
+                </div>
+              </div>
+            </button>
 
-              {/* Tile 2: Search the Web */}
-              <button
-                onClick={() => setShowSearchPanel(true)}
-                className="bg-muted/50 rounded-xl border-2 border-dashed border p-8 hover:border-primary hover:bg-primary/5 transition-all cursor-pointer group h-full text-left"
-              >
-                <div className="text-center">
-                  <div className="w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-4 group-hover:bg-primary/20 transition-colors">
-                    <svg className="w-8 h-8 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-                    </svg>
-                  </div>
-                  <h4 className="text-lg font-bold text-foreground mb-2 group-hover:text-primary transition-colors">
-                    Search the Web
-                  </h4>
-                  <p className="text-sm text-muted-foreground mb-4">
-                    Find trending articles on any topic
-                  </p>
-                  <div className="inline-flex items-center gap-2 text-primary font-semibold text-sm group-hover:gap-3 transition-all mx-auto">
-                    Search
-                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                    </svg>
-                  </div>
+            {/* Search the Web */}
+            <button
+              onClick={() => dispatch({ type: 'search' })}
+              className="bg-muted/50 rounded-xl border-2 border-dashed border p-8 hover:border-primary hover:bg-primary/5 transition-all cursor-pointer group h-full text-left"
+            >
+              <div className="text-center">
+                <div className="w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-4 group-hover:bg-primary/20 transition-colors">
+                  <svg className="w-8 h-8 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                  </svg>
                 </div>
-              </button>
-            </div>
-          ) : (
-            <KeywordSearchPanel
-              onArticleSelected={(article) => {
-                updateWizardData({ article })
-                setShowSearchPanel(false)
-              }}
-              onClose={() => setShowSearchPanel(false)}
-              userId={userId}
-            />
-          )}
+                <h4 className="text-lg font-bold text-foreground mb-2 group-hover:text-primary transition-colors">
+                  Search the Web
+                </h4>
+                <p className="text-sm text-muted-foreground mb-4">
+                  Find trending articles on any topic
+                </p>
+                <div className="inline-flex items-center gap-2 text-primary font-semibold text-sm group-hover:gap-3 transition-all mx-auto">
+                  Search
+                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                  </svg>
+                </div>
+              </div>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Left panel status for browse mode */}
+      {state.view === 'browsing' && (
+        <div className="mb-8">
+          <div className="bg-muted/50 rounded-xl border p-4">
+            <p className="text-sm text-muted-foreground">
+              <span className="font-semibold text-foreground">Browsing articles</span> — Select an article from the list on the right panel
+            </p>
+            <button
+              onClick={() => dispatch({ type: 'back' })}
+              className="mt-2 text-xs text-muted-foreground hover:text-foreground transition-colors underline"
+            >
+              Back to options
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Left panel status for detail view */}
+      {state.view === 'detail' && (
+        <div className="mb-8">
+          <div className="bg-muted/50 rounded-xl border p-4">
+            <p className="text-sm text-muted-foreground">
+              <span className="font-semibold text-foreground">Viewing article</span> — Read the full article on the right and click "Create Content" to proceed
+            </p>
+            <button
+              onClick={() => dispatch({ type: 'back' })}
+              className="mt-2 text-xs text-muted-foreground hover:text-foreground transition-colors underline"
+            >
+              Back to list
+            </button>
+          </div>
         </div>
       )}
 

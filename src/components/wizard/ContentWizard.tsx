@@ -16,10 +16,10 @@ import type {
   WizardArticle,
   WizardLens,
   WizardFormatSpec,
-  WizardAngle,
-  WizardStoryboard,
-  WizardContent,
+  WizardData,
+  VideoType,
 } from '@/types/wizard'
+import { STEP_DOWNSTREAM_FIELDS } from '@/types/wizard'
 
 interface ContentWizardProps {
   userId: string
@@ -28,20 +28,7 @@ interface ContentWizardProps {
   preselectedArticle?: WizardArticle
   preselectedLens?: WizardLens
   autoOpenSearch?: boolean
-  videoTypes?: any[]
-}
-
-export interface WizardData {
-  article: WizardArticle | null
-  lens: WizardLens | null
-  format: WizardFormatSpec | null
-  angles: WizardAngle[] | null
-  selectedAngle: number | null
-  storyboard: WizardStoryboard | null
-  content: WizardContent | null
-  runId: string | null
-  generatedImages: string[] | null
-  videoType: any | null
+  videoTypes?: VideoType[]
 }
 
 interface StepDef {
@@ -50,19 +37,20 @@ interface StepDef {
   description: string
 }
 
-// Step order: source → format → lens → angles → storyboard → content
+// Step order: source → lens → format → angles → storyboard → content
 const ALL_STEPS: StepDef[] = [
   { id: 'article', title: 'Select Source', description: 'Choose news to transform' },
-  { id: 'format', title: 'Select Format', description: 'Choose output format' },
   { id: 'lens', title: 'House Lens', description: 'Apply your brand voice' },
+  { id: 'format', title: 'Select Format', description: 'Choose output format' },
   { id: 'angles', title: 'Story Angle', description: 'Pick story perspective' },
   { id: 'storyboard', title: 'Storyboard', description: 'Preview outline' },
   { id: 'content', title: 'Generate', description: 'Create final output' },
 ]
 
-// Text formats skip the storyboard step (angle → content directly)
-function isTextFormat(format: WizardFormatSpec | null): boolean {
-  return (format?.format || '').toLowerCase() === 'text'
+// Text and graphics formats skip the storyboard step (angle → content directly)
+function shouldSkipStoryboard(format: WizardFormatSpec | null): boolean {
+  const f = (format?.format || '').toLowerCase()
+  return f === 'text' || f === 'graphics'
 }
 
 export function ContentWizard({
@@ -90,6 +78,16 @@ export function ContentWizard({
     videoType: null,
   })
 
+  // Warn before unload when a run is in progress
+  useEffect(() => {
+    if (!wizardData.runId) return
+    const handler = (e: BeforeUnloadEvent) => {
+      e.preventDefault()
+    }
+    window.addEventListener('beforeunload', handler)
+    return () => window.removeEventListener('beforeunload', handler)
+  }, [wizardData.runId])
+
   // Right panel state
   const [rightPanelContent, setRightPanelContent] = useState<ReactNode>(null)
   const [rightPanelKey, setRightPanelKey] = useState<string>('')
@@ -101,7 +99,7 @@ export function ContentWizard({
 
   // Compute active steps based on selected format
   const steps = useMemo(() => {
-    if (isTextFormat(wizardData.format)) {
+    if (shouldSkipStoryboard(wizardData.format)) {
       return ALL_STEPS.filter(s => s.id !== 'storyboard')
     }
     return ALL_STEPS
@@ -113,11 +111,55 @@ export function ContentWizard({
     setWizardData(prev => ({ ...prev, ...updates }))
   }, [])
 
-  const goToStepIndex = useCallback((index: number) => {
-    if (index >= 0 && index < steps.length) {
-      setCurrentStepIndex(index)
+  // Compute selection summaries for completed steps
+  const selectionSummaries = useMemo(() => {
+    const summaries: Record<string, string> = {}
+    if (wizardData.article) {
+      summaries.article = wizardData.article.title
     }
-  }, [steps.length])
+    if (wizardData.lens) {
+      summaries.lens = wizardData.lens.name
+    }
+    if (wizardData.format) {
+      summaries.format = wizardData.format.spec_name
+    }
+    if (wizardData.selectedAngle != null && wizardData.angles?.[wizardData.selectedAngle]) {
+      const angle = wizardData.angles[wizardData.selectedAngle]
+      summaries.angles = angle.angle_title || angle.title || 'Selected'
+    }
+    if (wizardData.storyboard) {
+      summaries.storyboard = 'Approved'
+    }
+    if (wizardData.content) {
+      summaries.content = 'Generated'
+    }
+    return summaries
+  }, [wizardData])
+
+  // Back-navigation handler: clear downstream state when going backward
+  const handleStepClick = useCallback((targetIndex: number) => {
+    if (targetIndex < 0 || targetIndex >= steps.length) return
+    if (targetIndex === currentStepIndex) return
+
+    // Going forward is only allowed up to maxStepReached (handled by accordion)
+    if (targetIndex > currentStepIndex) {
+      setCurrentStepIndex(targetIndex)
+      return
+    }
+
+    // Going backward — clear downstream data
+    const targetStepId = steps[targetIndex].id
+    const fieldsToClear = STEP_DOWNSTREAM_FIELDS[targetStepId]
+    if (fieldsToClear) {
+      const clearUpdate = Object.fromEntries(
+        fieldsToClear.map(f => [f, null])
+      ) as Partial<WizardData>
+      setWizardData(prev => ({ ...prev, ...clearUpdate }))
+    }
+    // Reset maxStepReached to the target so user must re-do steps
+    setMaxStepReached(targetIndex)
+    setCurrentStepIndex(targetIndex)
+  }, [steps, currentStepIndex])
 
   const nextStep = useCallback(() => {
     if (currentStepIndex < steps.length - 1) {
@@ -208,7 +250,6 @@ export function ContentWizard({
           <Step7GenerateContent
             wizardData={wizardData}
             updateWizardData={updateWizardData}
-            prevStep={prevStep}
             onRightPanelUpdate={updateRightPanel}
           />
         )
@@ -244,7 +285,8 @@ export function ContentWizard({
             steps={steps}
             currentStepIndex={currentStepIndex}
             maxStepReached={maxStepReached}
-            onStepClick={goToStepIndex}
+            onStepClick={handleStepClick}
+            selectionSummaries={selectionSummaries}
             renderContent={renderStepContent}
           />
         </div>

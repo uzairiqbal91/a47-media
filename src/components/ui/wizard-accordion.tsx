@@ -14,6 +14,7 @@ interface WizardAccordionProps {
   steps: WizardStep[]
   currentStepIndex: number
   maxStepReached: number
+  selectionSummaries?: Record<string, string>
   onStepClick: (index: number) => void
   renderContent: (stepId: string) => React.ReactNode
 }
@@ -22,6 +23,7 @@ export function WizardAccordion({
   steps,
   currentStepIndex,
   maxStepReached,
+  selectionSummaries = {},
   onStepClick,
   renderContent,
 }: WizardAccordionProps) {
@@ -72,7 +74,7 @@ export function WizardAccordion({
               </div>
 
               {/* Title & Description */}
-              <div className="flex-1 text-left">
+              <div className="flex-1 text-left min-w-0">
                 <p
                   className={`text-sm font-bold font-['Saira_Semi_Condensed',sans-serif] ${
                     isActive
@@ -84,11 +86,15 @@ export function WizardAccordion({
                 >
                   {step.title}
                 </p>
-                {!isActive && (
+                {!isActive && isCompleted && selectionSummaries[step.id] ? (
+                  <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif] truncate">
+                    {selectionSummaries[step.id]}
+                  </p>
+                ) : !isActive ? (
                   <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
                     {step.description}
                   </p>
-                )}
+                ) : null}
               </div>
 
               {/* Chevron */}

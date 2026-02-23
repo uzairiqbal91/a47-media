@@ -1,11 +1,13 @@
 'use client'
 
-import React, { useState, useEffect, useCallback } from 'react'
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
-import type { WizardData } from './ContentWizard'
+import { Spinner } from '@/components/ui/spinner'
+import type { WizardData } from '@/types/wizard'
 import type { Storyboard } from '@/types/database'
-import { StoryboardSectionView, type StoryboardSectionData } from './right-panels/StoryboardSectionView'
+import { type StoryboardSectionData } from './right-panels/StoryboardSectionView'
+import { StoryboardFullView } from './right-panels/StoryboardFullView'
 
 interface Step6Props {
   wizardData: WizardData
@@ -161,12 +163,18 @@ function getSectionData(
   return null
 }
 
-// -- Deep set helper --
-function setDeep(obj: any, path: string, value: any) {
+// -- Deep set helper (with prototype pollution guard) --
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function setDeep(obj: any, path: string, value: unknown): void {
   const keys = path.split('.')
+  if (keys.some(k => FORBIDDEN_KEYS.has(k))) return
   let current = obj
   for (let i = 0; i < keys.length - 1; i++) {
-    current = current[keys[i]]
+    const next = current[keys[i]]
+    if (next == null || typeof next !== 'object') return // bail if path is invalid
+    current = next
   }
   current[keys[keys.length - 1]] = value
 }
@@ -183,11 +191,11 @@ export function Step6ReviewStoryboard({
   const [storyboard, setStoryboard] = useState<Storyboard | null>(wizardData.storyboard)
   const [error, setError] = useState<string | null>(null)
 
-  // Section navigation
-  const [selectedSectionId, setSelectedSectionId] = useState<string>('summary')
+  // TOC active section (last-clicked for highlight)
+  const [activeSectionId, setActiveSectionId] = useState<string>('summary')
 
-  // Edit state
-  const [isEditing, setIsEditing] = useState(false)
+  // Edit state — tracks which section is being edited
+  const [editingSectionId, setEditingSectionId] = useState<string | null>(null)
   const [editedStoryboard, setEditedStoryboard] = useState<Storyboard | null>(null)
 
   // Version navigation state
@@ -195,12 +203,25 @@ export function Step6ReviewStoryboard({
   const [totalVersions, setTotalVersions] = useState(1)
   const [allVersions, setAllVersions] = useState<any[]>([])
 
+  // Ref for progress interval cleanup on unmount
+  const progressIntervalRef = useRef<NodeJS.Timeout | null>(null)
+
   // Detect format type
   const formatType = storyboard?.generation_meta?.format_type || wizardData.format?.format?.toLowerCase() || ''
   const displayStoryboard = editedStoryboard || storyboard
 
-  // TOC items
-  const tocItems = displayStoryboard ? getTocItems(displayStoryboard, formatType) : []
+  // TOC items (memoized to avoid triggering right-panel re-renders)
+  const tocItems = useMemo(
+    () => displayStoryboard ? getTocItems(displayStoryboard, formatType) : [],
+    [displayStoryboard, formatType]
+  )
+
+  // Cleanup progress interval on unmount
+  useEffect(() => {
+    return () => {
+      if (progressIntervalRef.current) clearInterval(progressIntervalRef.current)
+    }
+  }, [])
 
   // Auto-generate on mount
   useEffect(() => {
@@ -216,36 +237,33 @@ export function Step6ReviewStoryboard({
     }
   }, [wizardData.runId, isGenerating])
 
-  // Push section to right panel
+  // Push ALL sections to right panel as continuous scroll
   useEffect(() => {
     if (!displayStoryboard || isGenerating) return
 
     const angleName = wizardData.angles?.[wizardData.selectedAngle!]?.angle_title || wizardData.angles?.[wizardData.selectedAngle!]?.title || ''
     const formatName = wizardData.format?.spec_name || ''
-    const sectionData = getSectionData(selectedSectionId, displayStoryboard, formatType, angleName, formatName)
-    if (!sectionData) return
 
-    const currentTocItem = tocItems.find(t => t.id === selectedSectionId)
-    const currentIndex = tocItems.findIndex(t => t.id === selectedSectionId)
+    const sectionEntries = tocItems
+      .map((item) => {
+        const data = getSectionData(item.id, displayStoryboard, formatType, angleName, formatName)
+        if (!data) return null
+        return { id: item.id, label: item.label, editable: item.editable, data }
+      })
+      .filter(Boolean) as { id: string; label: string; editable: boolean; data: StoryboardSectionData }[]
 
     onRightPanelUpdate(
-      <StoryboardSectionView
-        section={sectionData}
-        sectionTitle={currentTocItem?.label || selectedSectionId}
-        isEditing={isEditing}
-        canEdit={currentTocItem?.editable || false}
+      <StoryboardFullView
+        sections={sectionEntries}
+        editingSectionId={editingSectionId}
         onStartEdit={handleStartEdit}
         onCancelEdit={handleCancelEdit}
         onSaveEdit={handleSaveEdit}
-        onUpdateField={handleUpdateField}
-        hasPrevious={currentIndex > 0}
-        hasNext={currentIndex < tocItems.length - 1}
-        onPrevious={() => navigateSection(-1)}
-        onNext={() => navigateSection(1)}
+        onUpdateField={handleUpdateFieldForSection}
       />,
-      `storyboard-section-v${currentVersionNumber}`
+      `storyboard-full-v${currentVersionNumber}-${editingSectionId || 'view'}`
     )
-  }, [selectedSectionId, displayStoryboard, formatType, isEditing, currentVersionNumber, isGenerating, onRightPanelUpdate])
+  }, [displayStoryboard, formatType, editingSectionId, currentVersionNumber, isGenerating, onRightPanelUpdate, tocItems])
 
   // Push loading skeleton during generation
   useEffect(() => {
@@ -263,58 +281,47 @@ export function Step6ReviewStoryboard({
     }
   }, [isGenerating, onRightPanelUpdate])
 
-  // -- Section Navigation --
-  const navigateSection = useCallback((direction: number) => {
-    const currentIndex = tocItems.findIndex(t => t.id === selectedSectionId)
-    const nextIndex = currentIndex + direction
-    if (nextIndex >= 0 && nextIndex < tocItems.length) {
-      handleSelectSection(tocItems[nextIndex].id)
-    }
-  }, [tocItems, selectedSectionId])
-
-  const handleSelectSection = useCallback((sectionId: string) => {
-    if (isEditing) {
-      const confirmed = window.confirm('You have unsaved changes. Discard and switch sections?')
-      if (!confirmed) return
-      setIsEditing(false)
-      setEditedStoryboard(null)
-    }
-    setSelectedSectionId(sectionId)
-  }, [isEditing])
+  // -- TOC click-to-scroll --
+  const handleTocClick = useCallback((sectionId: string) => {
+    setActiveSectionId(sectionId)
+    requestAnimationFrame(() => {
+      const el = document.getElementById(`storyboard-${sectionId}`)
+      el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    })
+  }, [])
 
   // -- Edit Handlers --
-  const handleStartEdit = useCallback(() => {
+  const handleStartEdit = useCallback((sectionId: string) => {
     if (!storyboard) return
-    setEditedStoryboard(JSON.parse(JSON.stringify(storyboard)))
-    setIsEditing(true)
+    setEditedStoryboard(structuredClone(storyboard))
+    setEditingSectionId(sectionId)
   }, [storyboard])
 
   const handleCancelEdit = useCallback(() => {
-    setIsEditing(false)
+    setEditingSectionId(null)
     setEditedStoryboard(null)
   }, [])
 
-  const handleUpdateField = useCallback((fieldPath: string, value: any) => {
+  const handleUpdateFieldForSection = useCallback((sectionId: string, fieldPath: string, value: unknown) => {
     if (!editedStoryboard) return
-    const updated = JSON.parse(JSON.stringify(editedStoryboard))
+    const updated = structuredClone(editedStoryboard)
 
-    // Build full path from section ID + field path
     let fullPath: string
-    if (selectedSectionId.startsWith('act-')) {
-      const actIndex = selectedSectionId.split('-')[1]
+    if (sectionId.startsWith('act-')) {
+      const actIndex = sectionId.split('-')[1]
       fullPath = `video_structure.acts.${actIndex}.${fieldPath}`
-    } else if (selectedSectionId.startsWith('segment-')) {
-      const segIndex = selectedSectionId.split('-')[1]
+    } else if (sectionId.startsWith('segment-')) {
+      const segIndex = sectionId.split('-')[1]
       fullPath = `audio_structure.segments.${segIndex}.${fieldPath}`
-    } else if (selectedSectionId === 'text-intro') {
+    } else if (sectionId === 'text-intro') {
       fullPath = `text_structure.introduction.${fieldPath}`
-    } else if (selectedSectionId.startsWith('text-section-')) {
-      const secIndex = selectedSectionId.split('-')[2]
+    } else if (sectionId.startsWith('text-section-')) {
+      const secIndex = sectionId.split('-')[2]
       fullPath = `text_structure.sections.${secIndex}.${fieldPath}`
-    } else if (selectedSectionId === 'text-conclusion') {
+    } else if (sectionId === 'text-conclusion') {
       fullPath = `text_structure.conclusion.${fieldPath}`
-    } else if (selectedSectionId.startsWith('slide-')) {
-      const slideIndex = selectedSectionId.split('-')[1]
+    } else if (sectionId.startsWith('slide-')) {
+      const slideIndex = sectionId.split('-')[1]
       fullPath = `graphic_structure.slides_or_sections.${slideIndex}.${fieldPath}`
     } else {
       return
@@ -322,7 +329,7 @@ export function Step6ReviewStoryboard({
 
     setDeep(updated, fullPath, value)
     setEditedStoryboard(updated)
-  }, [editedStoryboard, selectedSectionId])
+  }, [editedStoryboard])
 
   const handleSaveEdit = useCallback(async () => {
     if (!editedStoryboard) return
@@ -340,7 +347,7 @@ export function Step6ReviewStoryboard({
 
       setStoryboard(editedStoryboard)
       updateWizardData({ storyboard: editedStoryboard })
-      setIsEditing(false)
+      setEditingSectionId(null)
       setEditedStoryboard(null)
     } catch (error) {
       console.error('Error saving edits:', error)
@@ -385,8 +392,8 @@ export function Step6ReviewStoryboard({
         setCurrentVersionNumber(currentVersionNumber - 1)
         setStoryboard(prev.content)
         updateWizardData({ storyboard: prev.content })
-        setSelectedSectionId('summary')
-        setIsEditing(false)
+        setActiveSectionId('summary')
+        setEditingSectionId(null)
         setEditedStoryboard(null)
       }
     }
@@ -399,8 +406,8 @@ export function Step6ReviewStoryboard({
         setCurrentVersionNumber(currentVersionNumber + 1)
         setStoryboard(next.content)
         updateWizardData({ storyboard: next.content })
-        setSelectedSectionId('summary')
-        setIsEditing(false)
+        setActiveSectionId('summary')
+        setEditingSectionId(null)
         setEditedStoryboard(null)
       }
     }
@@ -412,9 +419,13 @@ export function Step6ReviewStoryboard({
     setError(null)
     setLoadingStep(0)
 
-    const progressInterval = setInterval(() => {
+    progressIntervalRef.current = setInterval(() => {
       setLoadingStep(prev => {
-        if (prev >= 4) { clearInterval(progressInterval); return 4 }
+        if (prev >= 4) {
+          if (progressIntervalRef.current) clearInterval(progressIntervalRef.current)
+          progressIntervalRef.current = null
+          return 4
+        }
         return prev + 1
       })
     }, 3000)
@@ -436,29 +447,22 @@ export function Step6ReviewStoryboard({
       updateWizardData({ storyboard: result.data })
       if (result.version) setCurrentVersionNumber(result.version)
       await fetchAllVersions()
-      setSelectedSectionId('summary')
+      setActiveSectionId('summary')
     } catch (error: any) {
       console.error('Error generating storyboard:', error)
       setError(error.message || 'Failed to generate storyboard. Please try again.')
     } finally {
-      clearInterval(progressInterval)
+      if (progressIntervalRef.current) {
+        clearInterval(progressIntervalRef.current)
+        progressIntervalRef.current = null
+      }
       setLoadingStep(0)
       setIsGenerating(false)
     }
   }
 
-  const handleContinue = async () => {
-    try {
-      const supabase = createClient()
-      await supabase
-        .from('runs')
-        .update({ status: 'complete', completed_at: new Date().toISOString() })
-        .eq('id', wizardData.runId)
-      nextStep()
-    } catch (error) {
-      console.error('Error updating run:', error)
-      alert('Failed to approve storyboard. Please try again.')
-    }
+  const handleContinue = () => {
+    nextStep()
   }
 
   return (
@@ -493,10 +497,7 @@ export function Step6ReviewStoryboard({
       {/* Loading State */}
       {isGenerating && (
         <div className="flex flex-col items-center justify-center py-20">
-          <svg className="animate-spin h-12 w-12 text-primary mb-6" fill="none" viewBox="0 0 24 24">
-            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-          </svg>
+          <Spinner className="h-12 w-12 text-primary mb-6" />
           <div className="space-y-3 mb-4">
             {[
               'Designing narrative approach',
@@ -525,11 +526,11 @@ export function Step6ReviewStoryboard({
         <>
           <div className="space-y-1 mb-6">
             {tocItems.map((item) => {
-              const isActive = selectedSectionId === item.id
+              const isActive = activeSectionId === item.id
               return (
                 <button
                   key={item.id}
-                  onClick={() => handleSelectSection(item.id)}
+                  onClick={() => handleTocClick(item.id)}
                   className={`
                     w-full text-left px-3 py-2.5 rounded-lg transition-all text-sm
                     ${isActive
@@ -549,34 +550,6 @@ export function Step6ReviewStoryboard({
                 </button>
               )
             })}
-          </div>
-
-          {/* Mobile-only: full storyboard inline */}
-          <div className="md:hidden mb-6 border rounded-xl overflow-hidden">
-            {(() => {
-              const angleName = wizardData.angles?.[wizardData.selectedAngle!]?.angle_title || ''
-              const formatName = wizardData.format?.spec_name || ''
-              const sectionData = getSectionData(selectedSectionId, displayStoryboard, formatType, angleName, formatName)
-              if (!sectionData) return null
-              const currentTocItem = tocItems.find(t => t.id === selectedSectionId)
-              const currentIndex = tocItems.findIndex(t => t.id === selectedSectionId)
-              return (
-                <StoryboardSectionView
-                  section={sectionData}
-                  sectionTitle={currentTocItem?.label || ''}
-                  isEditing={isEditing}
-                  canEdit={currentTocItem?.editable || false}
-                  onStartEdit={handleStartEdit}
-                  onCancelEdit={handleCancelEdit}
-                  onSaveEdit={handleSaveEdit}
-                  onUpdateField={handleUpdateField}
-                  hasPrevious={currentIndex > 0}
-                  hasNext={currentIndex < tocItems.length - 1}
-                  onPrevious={() => navigateSection(-1)}
-                  onNext={() => navigateSection(1)}
-                />
-              )
-            })()}
           </div>
 
           {/* Regenerate Button */}

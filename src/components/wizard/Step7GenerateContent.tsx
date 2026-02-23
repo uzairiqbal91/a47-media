@@ -7,17 +7,18 @@ import { Button } from '@/components/ui/button'
 import { triggerGraphicGenerationWebhook } from '@/lib/webhooks/n8n'
 import { renderTemplate, getTemplate as getFigmaTemplate } from '@/lib/figma/api'
 import { mapSlideToTemplateInputs, mapContentToTemplateInputs } from '@/lib/figma/content-mapper'
+import { Spinner } from '@/components/ui/spinner'
 import { isStructuredTextContent } from '@/types/text-content'
 import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
 import { QWEN_TTS_VOICES, type QwenTTSVoice } from '@/lib/ai/dashscope-tts'
+import { downloadFile, downloadText, downloadAsZip } from '@/lib/downloads'
 import type { AudioFileMetadata } from '@/types/database'
 import { ContentOutputView } from './right-panels/ContentOutputView'
-import type { WizardData } from './ContentWizard'
+import type { WizardData } from '@/types/wizard'
 
 interface Step7Props {
   wizardData: WizardData
   updateWizardData: (updates: Partial<WizardData>) => void
-  prevStep: () => void
   onRightPanelUpdate: (content: React.ReactNode, key: string) => void
 }
 
@@ -40,14 +41,13 @@ const VIDEO_POLL_TIMEOUT_MS = 1800000 // 30 minutes — video generation takes 1
 export function Step7GenerateContent({
   wizardData,
   updateWizardData,
-  prevStep,
   onRightPanelUpdate
 }: Step7Props) {
   const router = useRouter()
   const [isGenerating, setIsGenerating] = useState(false)
   const [content, setContent] = useState<any | null>(wizardData.content)
-  const [copied, setCopied] = useState(false)
   const [isRefining, setIsRefining] = useState(false)
+  const [isDownloading, setIsDownloading] = useState(false)
   const [refiningPreset, setRefiningPreset] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [insufficientCredits, setInsufficientCredits] = useState(false)
@@ -83,21 +83,45 @@ export function Step7GenerateContent({
 
   const isCarouselFormat = CAROUSEL_FORMATS.includes(wizardData.format?.spec_name || '')
   const isInfographicFormat = wizardData.format?.spec_name === 'Infographic'
+  const isGraphicsFormat = isCarouselFormat || isInfographicFormat
   const expectedSlideCount = content?.carousel_structure?.total_slides
     || content?.carousel_copy?.slides?.length
     || 0
+
+  // AbortController for silent storyboard generation (abortable on unmount)
+  const storyboardAbortRef = useRef<AbortController | null>(null)
+  // AbortController for content generation (abortable on regenerate/unmount)
+  const generationAbortRef = useRef<AbortController | null>(null)
+
+  const [generatingStatus, setGeneratingStatus] = useState<string | null>(null)
+
+  // Abort all in-flight operations on unmount
+  useEffect(() => {
+    return () => {
+      storyboardAbortRef.current?.abort()
+      generationAbortRef.current?.abort()
+    }
+  }, [])
+
+  // Abort all operations when runId is cleared (back-navigation)
+  useEffect(() => {
+    if (!wizardData.runId) {
+      storyboardAbortRef.current?.abort()
+      generationAbortRef.current?.abort()
+      setImagePollingState('idle')
+      setVideoPollingState('idle')
+      setIsGenerating(false)
+    }
+  }, [wizardData.runId])
 
   // ── Right panel: push loading skeleton during generation ──
   useEffect(() => {
     if (isGenerating) {
       onRightPanelUpdate(
         <div className="p-6 flex flex-col items-center justify-center py-20">
-          <svg className="animate-spin h-16 w-16 text-primary mb-6" fill="none" viewBox="0 0 24 24">
-            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-          </svg>
+          <Spinner className="h-16 w-16 text-primary mb-6" />
           <p className="text-xl font-bold text-foreground mb-3 font-['Saira_Semi_Condensed',sans-serif]">
-            {isInfographicFormat ? 'Generating Your Infographic...' : 'Generating Your Content...'}
+            {generatingStatus || (isInfographicFormat ? 'Generating Your Infographic...' : 'Generating Your Content...')}
           </p>
           <p className="text-muted-foreground text-center max-w-md font-['Montserrat',sans-serif]">
             {isInfographicFormat
@@ -108,7 +132,7 @@ export function Step7GenerateContent({
         'step7-generating'
       )
     }
-  }, [isGenerating, isInfographicFormat, onRightPanelUpdate])
+  }, [isGenerating, isInfographicFormat, generatingStatus, onRightPanelUpdate])
 
   // ── Right panel: push content output when ready ──
   useEffect(() => {
@@ -128,7 +152,7 @@ export function Step7GenerateContent({
           currentVersion={currentVersion}
           runId={wizardData.runId}
         />,
-        `step7-v${currentVersion}-${imagePollingState}`
+        `step7-v${currentVersion}`
       )
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -140,17 +164,27 @@ export function Step7GenerateContent({
     }
   }, [])
 
+  // Ref to track current runId for polling (avoids stale closures)
+  const activeRunIdRef = useRef(wizardData.runId)
+  useEffect(() => { activeRunIdRef.current = wizardData.runId }, [wizardData.runId])
+
+  // Ref to track expectedSlideCount for polling completeness check
+  const expectedSlideCountRef = useRef(expectedSlideCount)
+  useEffect(() => { expectedSlideCountRef.current = expectedSlideCount }, [expectedSlideCount])
+
   // Polling loop for carousel images
   useEffect(() => {
     if (imagePollingState !== 'polling') return
 
     const pollForImages = async () => {
+      const currentRunId = activeRunIdRef.current
+      if (!currentRunId) return // run was cleared, bail out
       try {
         const supabase = createClient()
         const { data, error } = await supabase
           .from('content_outputs')
           .select('generated_image_urls')
-          .eq('run_id', wizardData.runId)
+          .eq('run_id', currentRunId)
           .eq('is_current', true)
           .limit(1)
           .maybeSingle()
@@ -162,10 +196,11 @@ export function Step7GenerateContent({
 
         if (data?.generated_image_urls && Array.isArray(data.generated_image_urls) && data.generated_image_urls.length > 0) {
           const urls = data.generated_image_urls
-          console.log('[Step7] Images arrived:', urls.length, 'of', expectedSlideCount)
+          const expected = expectedSlideCountRef.current
+          console.log('[Step7] Images arrived:', urls.length, 'of', expected)
           setGeneratedImageUrls(urls)
 
-          if (urls.length >= expectedSlideCount && expectedSlideCount > 0) {
+          if (urls.length >= expected && expected > 0) {
             setImagePollingState('ready')
           }
         }
@@ -206,12 +241,14 @@ export function Step7GenerateContent({
     if (videoPollingState !== 'polling') return
 
     const pollForVideo = async () => {
+      const currentRunId = activeRunIdRef.current
+      if (!currentRunId) return // run was cleared, bail out
       try {
         const supabase = createClient()
         const { data, error } = await supabase
           .from('content_outputs')
           .select('video_status, video_url, video_progress, video_stage')
-          .eq('run_id', wizardData.runId)
+          .eq('run_id', currentRunId)
           .eq('is_current', true)
           .limit(1)
           .maybeSingle()
@@ -281,6 +318,11 @@ export function Step7GenerateContent({
   }
 
   const generateContent = async () => {
+    // Abort any prior in-flight generation
+    generationAbortRef.current?.abort()
+    const abortController = new AbortController()
+    generationAbortRef.current = abortController
+
     setIsGenerating(true)
     setError(null)
 
@@ -291,8 +333,32 @@ export function Step7GenerateContent({
         throw new Error('No run ID found. Please go back and try again.')
       }
 
+      // Silent storyboard generation for graphics formats
+      if (isGraphicsFormat && !wizardData.storyboard) {
+        setGeneratingStatus('Preparing content structure...')
+        const storyboardController = new AbortController()
+        storyboardAbortRef.current = storyboardController
+        // Also abort if the main generation is aborted
+        abortController.signal.addEventListener('abort', () => storyboardController.abort())
+        const storyboardRes = await fetch(`/api/runs/${runId}/storyboard`, {
+          method: 'POST',
+          signal: storyboardController.signal,
+        })
+        storyboardAbortRef.current = null
+        if (abortController.signal.aborted) return
+        if (!storyboardRes.ok) {
+          throw new Error('Failed to prepare content structure. Please try again.')
+        }
+        const storyboardResult = await storyboardRes.json()
+        if (storyboardResult.data) {
+          updateWizardData({ storyboard: storyboardResult.data })
+        }
+        setGeneratingStatus(null)
+      }
+
       const response = await fetch(`/api/runs/${runId}/content`, {
-        method: 'POST'
+        method: 'POST',
+        signal: abortController.signal,
       })
 
       if (!response.ok) {
@@ -328,6 +394,17 @@ export function Step7GenerateContent({
       }
       setCurrentVersion(1)
       updateWizardData({ content: contentData })
+
+      // Mark run as completed (single source of truth — consolidated from storyboard step)
+      try {
+        const supabase = createClient()
+        await supabase
+          .from('runs')
+          .update({ status: 'completed', completed_at: new Date().toISOString() })
+          .eq('id', runId)
+      } catch (statusErr) {
+        console.error('[Step7] Failed to update run status:', statusErr)
+      }
 
       // Refresh server layout to update header credit balance
       router.refresh()
@@ -394,7 +471,13 @@ export function Step7GenerateContent({
         }
       }
 
-      // Figma auto-rendering
+      // Release spinner before Figma rendering (non-blocking)
+      setIsGenerating(false)
+
+      // Bail if aborted during post-generation work
+      if (abortController.signal.aborted) return
+
+      // Figma auto-rendering (runs after spinner is released)
       try {
         const supabase = createClient()
         const { data: { user } } = await supabase.auth.getUser()
@@ -446,10 +529,10 @@ export function Step7GenerateContent({
       } catch (figmaErr) {
         console.error('[Step7] Figma auto-render error:', figmaErr)
       }
-    } catch (error: any) {
+    } catch (error: unknown) {
+      if (error instanceof DOMException && error.name === 'AbortError') return // deliberate cancellation
       console.error('Error generating content:', error)
-      setError(error.message || 'Failed to generate content. Please try again.')
-    } finally {
+      setError(error instanceof Error ? error.message : 'Failed to generate content. Please try again.')
       setIsGenerating(false)
     }
   }
@@ -503,85 +586,89 @@ export function Step7GenerateContent({
       router.refresh()
 
       await fetchAllVersions()
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error refining content:', error)
-      setError(error.message || 'Failed to refine content. Please try again.')
+      setError(error instanceof Error ? error.message : 'Failed to refine content. Please try again.')
     } finally {
       setIsRefining(false)
       setRefiningPreset(null)
     }
   }
 
-  const handleCopy = async () => {
+  const handleDownload = async () => {
     if (!content) return
+    setIsDownloading(true)
+    try {
+      const runSlug = wizardData.runId ? wizardData.runId.slice(0, 8) : 'content'
 
-    let textToCopy: string
-    if (content.infographic_image) {
-      textToCopy = content.infographic_image.image_url
-    } else if (content.carousel_structure || content.carousel_copy) {
-      textToCopy = JSON.stringify({
-        carousel_structure: content.carousel_structure,
-        carousel_copy: content.carousel_copy,
-        ...(generatedImageUrls ? { generated_image_urls: generatedImageUrls } : {})
-      }, null, 2)
-    } else if (isPodcastScriptOutput(content)) {
-      textToCopy = content.script.segments
-        .map((seg: any) =>
-          seg.dialogue
-            .map((turn: any) => `${turn.speaker}: ${turn.text}`)
-            .join('\n')
-        )
-        .join('\n\n')
-    } else if (isAudioScriptOutput(content)) {
-      textToCopy = content.script.segments.map((s) => s.script).join('\n\n')
-    } else if (isStructuredTextContent(content)) {
-      const c = content.content || content
-      if (c.full_text) {
-        textToCopy = c.full_text
-      } else if (c.tweets) {
-        textToCopy = c.tweets.map((t: any) => t.text).join('\n\n')
-      } else if (c.subject_line) {
-        const parts = [
-          `Subject: ${c.subject_line}`,
-          c.greeting, '', c.introduction, '',
-          ...(c.sections || []).flatMap((s: any) => [
-            `## ${s.heading}`, s.body, s.key_takeaway ? `> ${s.key_takeaway}` : '', '',
-          ]),
-          c.cta?.text, c.sign_off,
-        ]
-        textToCopy = parts.filter(Boolean).join('\n')
-      } else if (c.title && c.sections) {
-        const parts = [
-          `# ${c.title}`, '', c.introduction, '',
-          ...(c.sections || []).flatMap((s: any) => [`## ${s.heading}`, '', s.body, '']),
-          c.conclusion,
-        ]
-        textToCopy = parts.filter(Boolean).join('\n')
+      if (content.infographic_image?.image_url) {
+        await downloadFile(content.infographic_image.image_url, `infographic-${runSlug}.png`)
+      } else if (isCarouselFormat && generatedImageUrls && generatedImageUrls.length > 0) {
+        await downloadAsZip(generatedImageUrls, `carousel-${runSlug}.zip`)
+      } else if (audioFile?.file_url) {
+        await downloadFile(audioFile.file_url, `audio-${runSlug}.wav`)
+      } else if (videoUrl) {
+        await downloadFile(videoUrl, `video-${runSlug}.mp4`)
       } else {
-        textToCopy = JSON.stringify(content, null, 2)
+        // Text-based content
+        let text: string
+        if (isPodcastScriptOutput(content)) {
+          text = content.script.segments
+            .map((seg: any) =>
+              seg.dialogue
+                .map((turn: any) => `${turn.speaker}: ${turn.text}`)
+                .join('\n')
+            )
+            .join('\n\n')
+        } else if (isAudioScriptOutput(content)) {
+          text = content.script.segments.map((s) => s.script).join('\n\n')
+        } else if (isStructuredTextContent(content)) {
+          const c = content.content || content
+          if (c.full_text) {
+            text = c.full_text
+          } else if (c.tweets) {
+            text = c.tweets.map((t: any) => t.text).join('\n\n')
+          } else if (c.subject_line) {
+            const parts = [
+              `Subject: ${c.subject_line}`,
+              c.greeting, '', c.introduction, '',
+              ...(c.sections || []).flatMap((s: any) => [
+                `## ${s.heading}`, s.body, s.key_takeaway ? `> ${s.key_takeaway}` : '', '',
+              ]),
+              c.cta?.text, c.sign_off,
+            ]
+            text = parts.filter(Boolean).join('\n')
+          } else if (c.title && c.sections) {
+            const parts = [
+              `# ${c.title}`, '', c.introduction, '',
+              ...(c.sections || []).flatMap((s: any) => [`## ${s.heading}`, '', s.body, '']),
+              c.conclusion,
+            ]
+            text = parts.filter(Boolean).join('\n')
+          } else {
+            text = JSON.stringify(content, null, 2)
+          }
+        } else {
+          text = content.body || JSON.stringify(content, null, 2)
+        }
+        downloadText(text, `content-${runSlug}.txt`)
       }
-    } else {
-      textToCopy = content.body || JSON.stringify(content, null, 2)
+    } catch (err) {
+      console.error('[Step7] Download error:', err)
+    } finally {
+      setIsDownloading(false)
     }
-
-    await navigator.clipboard.writeText(textToCopy)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
   }
 
-  const handleSaveAndExit = () => {
-    router.push('/dashboard/history')
-  }
-
-  const handleCreateAnother = () => {
-    router.push('/dashboard/create')
-    router.refresh()
+  const handleDone = () => {
+    router.push(`/dashboard/library`)
   }
 
   const handleRegenerate = () => {
     setContent(null)
     setError(null)
     setInsufficientCredits(false)
+    setGeneratingStatus(null)
     setGeneratedImageUrls(null)
     setImagePollingState('idle')
     setPollingElapsed(0)
@@ -690,9 +777,9 @@ export function Step7GenerateContent({
       setAudioProgress(null)
 
       await fetchAllVersions()
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error generating audio:', error)
-      setAudioError(error.message || 'Failed to generate audio. Please try again.')
+      setAudioError(error instanceof Error ? error.message : 'Failed to generate audio. Please try again.')
       setAudioProgress(null)
     } finally {
       setIsGeneratingAudio(false)
@@ -760,7 +847,7 @@ export function Step7GenerateContent({
           Generated Content
         </h3>
         <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
-          Your final content is ready. Refine it further or save to history.
+          Your content is auto-saved. Download or refine it below.
         </p>
       </div>
 
@@ -805,23 +892,17 @@ export function Step7GenerateContent({
         <>
           {/* Desktop: compact status */}
           <div className="hidden md:flex items-center gap-3 py-8">
-            <svg className="animate-spin h-8 w-8 text-primary" fill="none" viewBox="0 0 24 24">
-              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-            </svg>
+            <Spinner className="h-8 w-8 text-primary" />
             <div>
               <p className="font-semibold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
-                {isInfographicFormat ? 'Generating Infographic...' : 'Generating Content...'}
+                {generatingStatus || (isInfographicFormat ? 'Generating Infographic...' : 'Generating Content...')}
               </p>
               <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">This may take 30-60 seconds</p>
             </div>
           </div>
           {/* Mobile: full generating spinner */}
           <div className="md:hidden flex flex-col items-center justify-center py-20">
-            <svg className="animate-spin h-16 w-16 text-primary mb-6" fill="none" viewBox="0 0 24 24">
-              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-            </svg>
+            <Spinner className="h-16 w-16 text-primary mb-6" />
             <p className="text-xl font-bold text-foreground mb-3 font-['Saira_Semi_Condensed',sans-serif]">
               {isInfographicFormat ? 'Generating Your Infographic...' : 'Generating Your Content...'}
             </p>
@@ -837,10 +918,7 @@ export function Step7GenerateContent({
       {/* Video Processing State */}
       {videoPollingState === 'polling' && (
         <div className="flex flex-col items-center justify-center py-20">
-          <svg className="animate-spin h-16 w-16 text-primary mb-6" fill="none" viewBox="0 0 24 24">
-            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-          </svg>
+          <Spinner className="h-16 w-16 text-primary mb-6" />
           <p className="text-xl font-bold text-foreground mb-3">
             Generating Your Video...
           </p>
@@ -887,25 +965,12 @@ export function Step7GenerateContent({
             <Button
               variant="default"
               size="sm"
-              onClick={() => {
-                const link = document.createElement('a')
-                link.href = videoUrl
-                link.download = `video-${wizardData.runId}.mp4`
-                link.target = '_blank'
-                link.click()
-              }}
+              onClick={() => downloadFile(videoUrl, `video-${wizardData.runId?.slice(0, 8) || 'output'}.mp4`)}
             >
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
               </svg>
               Download
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => window.open(videoUrl, '_blank')}
-            >
-              Open in New Tab
             </Button>
           </div>
         </div>
@@ -959,7 +1024,7 @@ export function Step7GenerateContent({
 
           {/* Metadata Bar — skip for carousel formats and structured text content */}
           {!isCarouselFormat && !isStructuredTextContent(content) && content.metadata && (
-            <div className="bg-primary/5 rounded-xl p-4 border border-primary/20 mb-6 flex items-center justify-between">
+            <div className="bg-primary/5 rounded-xl p-4 border border-primary/20 mb-6">
               <div className="flex items-center gap-4 text-sm">
                 {content.metadata.word_count && (
                   <div className="flex items-center gap-1.5">
@@ -986,23 +1051,6 @@ export function Step7GenerateContent({
                   </div>
                 )}
               </div>
-              <Button variant="default" size="sm" onClick={handleCopy} className="flex-shrink-0">
-                {copied ? (
-                  <>
-                    <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
-                      <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
-                    </svg>
-                    Copied!
-                  </>
-                ) : (
-                  <>
-                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2m0 0h2a2 2 0 012 2v3m2 4H10m0 0l3-3m-3 3l3 3" />
-                    </svg>
-                    Copy
-                  </>
-                )}
-              </Button>
             </div>
           )}
 
@@ -1030,10 +1078,7 @@ export function Step7GenerateContent({
                       className="justify-start text-xs"
                     >
                       {isThisRefining ? (
-                        <svg className="animate-spin w-3.5 h-3.5" fill="none" viewBox="0 0 24 24">
-                          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-                        </svg>
+                        <Spinner className="w-3.5 h-3.5" />
                       ) : (
                         <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
@@ -1073,10 +1118,7 @@ export function Step7GenerateContent({
                       className="justify-start text-xs"
                     >
                       {isThisRefining ? (
-                        <svg className="animate-spin w-3.5 h-3.5" fill="none" viewBox="0 0 24 24">
-                          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-                        </svg>
+                        <Spinner className="w-3.5 h-3.5" />
                       ) : (
                         <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
@@ -1200,10 +1242,7 @@ export function Step7GenerateContent({
                   >
                     {isGeneratingAudio ? (
                       <>
-                        <svg className="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24">
-                          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-                        </svg>
+                        <Spinner className="w-4 h-4" />
                         {audioProgress || `Synthesising ${totalTurns} ${isPodcast ? 'dialogue turns' : 'segments'}...`}
                       </>
                     ) : (
@@ -1346,40 +1385,37 @@ export function Step7GenerateContent({
             <Button
               variant="default"
               size="default"
-              onClick={handleSaveAndExit}
+              onClick={handleDownload}
+              disabled={isDownloading}
+              className="w-full"
+            >
+              {isDownloading ? (
+                <>
+                  <svg className="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24">
+                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                  </svg>
+                  Downloading...
+                </>
+              ) : (
+                <>
+                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                  </svg>
+                  Download
+                </>
+              )}
+            </Button>
+            <Button
+              variant="outline"
+              size="default"
+              onClick={handleDone}
               className="w-full"
             >
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
               </svg>
-              Save & View in History
-            </Button>
-            <div className="flex gap-2">
-              <Button
-                variant="outline"
-                size="default"
-                onClick={handleCreateAnother}
-                className="flex-1"
-              >
-                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6v6m0 0v6m0-6h6m-6 0H6" />
-                </svg>
-                Create Another
-              </Button>
-              <Button
-                variant="ghost"
-                size="default"
-                onClick={handleCopy}
-                className="flex-1"
-              >
-                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2m0 0h2a2 2 0 012 2v3m2 4H10m0 0l3-3m-3 3l3 3" />
-                </svg>
-                {copied ? 'Copied!' : 'Copy'}
-              </Button>
-            </div>
-            <Button variant="ghost" size="sm" onClick={prevStep} className="w-full">
-              Back
+              Done
             </Button>
           </div>
         </>
