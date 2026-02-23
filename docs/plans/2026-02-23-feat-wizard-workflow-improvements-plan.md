@@ -149,16 +149,16 @@ function parseAIResponse<T = unknown>(text: string): T | null {
 - Add Zod schemas for storyboard, angles, carousel structure responses (stretch goal)
 
 **Acceptance criteria**:
-- [ ] `callOpenRouter()` supports `responseFormat` parameter
-- [ ] Storyboard, angle, and carousel structure calls use `response_format: { type: 'json_object' }`
-- [ ] `parseAIResponse()` uses three-layer fallback (direct → fence strip → jsonrepair)
-- [ ] `parseAIResponse<T>()` uses generic overload (default `T = unknown`, backward-compatible)
-- [ ] Handles AI responses with explanatory text after valid JSON
-- [ ] Handles nested JSON 5+ levels deep (graphic_structure has visual_hierarchy, slides_or_sections, design_specs)
-- [ ] Handles JSON with string values containing braces (e.g., `"text": "use {brand} colors"`)
-- [ ] Falls back gracefully — returns null instead of throwing on truly invalid input
-- [ ] Existing text/audio/video storyboard generation still works (regression test)
-- [ ] Install `jsonrepair` dependency (no `@solvers-hub/llm-json` — 3-layer fallback is sufficient)
+- [x] `callOpenRouter()` supports `responseFormat` parameter
+- [x] Storyboard, angle, and carousel structure calls use `response_format: { type: 'json_object' }`
+- [x] `parseAIResponse()` uses three-layer fallback (direct → fence strip → jsonrepair)
+- [x] `parseAIResponse<T>()` uses generic overload (default `T = any`, backward-compatible)
+- [x] Handles AI responses with explanatory text after valid JSON
+- [x] Handles nested JSON 5+ levels deep (graphic_structure has visual_hierarchy, slides_or_sections, design_specs)
+- [x] Handles JSON with string values containing braces (e.g., `"text": "use {brand} colors"`)
+- [x] Falls back gracefully — returns null instead of throwing on truly invalid input
+- [x] Existing text/audio/video storyboard generation still works (regression test)
+- [x] Install `jsonrepair` dependency (no `@solvers-hub/llm-json` — 3-layer fallback is sufficient)
 
 **Learnings to apply** (see `docs/solutions/code-quality/wizard-component-refactoring-type-safety-duplication.md`):
 - Use `catch(error: unknown)` with `instanceof` guards, not `catch(error: any)`

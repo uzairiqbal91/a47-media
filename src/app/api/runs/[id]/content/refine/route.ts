@@ -258,12 +258,19 @@ Apply this refinement to the content. Return the complete refined content in the
       userPrompt,
       {
         temperature: 0.7,
-        maxTokens: 8192
+        maxTokens: 8192,
+        responseFormat: { type: 'json_object' },
       }
     )
 
     // Parse the AI response
     const refined = parseAIResponse(aiResponse)
+    if (!refined) {
+      return NextResponse.json(
+        { error: 'Failed to parse refined content. Please try again.' },
+        { status: 500 }
+      )
+    }
 
     // Get next version number
     const nextVersion = currentContent.version_number + 1

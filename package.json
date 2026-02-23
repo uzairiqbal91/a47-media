@@ -29,6 +29,7 @@
     "class-variance-authority": "^0.7.0",
     "clsx": "^2.1.0",
     "date-fns": "^3.3.1",
+    "jsonrepair": "^3.13.2",
     "jszip": "^3.10.1",
     "lucide-react": "^0.574.0",
     "motion": "^12.34.1",

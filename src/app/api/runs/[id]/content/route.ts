@@ -313,11 +313,18 @@ Generate the carousel content now.
         structurePrompt,
         {
           temperature: 0.7,
-          maxTokens: 4096
+          maxTokens: 4096,
+          responseFormat: { type: 'json_object' },
         }
       )
 
       const carouselStructure = parseAIResponse(structureResponse)
+      if (!carouselStructure) {
+        return NextResponse.json(
+          { error: 'Failed to parse carousel structure. Please try again.' },
+          { status: 500 }
+        )
+      }
       // Inject source IDs for traceability
       carouselStructure.news_id = news.id
       carouselStructure.artifact_id = storyboardArtifact?.id
@@ -366,11 +373,18 @@ Generate the copy now.
         copyPrompt,
         {
           temperature: 0.7,
-          maxTokens: 4096
+          maxTokens: 4096,
+          responseFormat: { type: 'json_object' },
         }
       )
 
       const carouselCopy = parseAIResponse(copyResponse)
+      if (!carouselCopy) {
+        return NextResponse.json(
+          { error: 'Failed to parse carousel copy. Please try again.' },
+          { status: 500 }
+        )
+      }
       // Inject source IDs for traceability
       carouselCopy.news_id = news.id
       carouselCopy.artifact_id = storyboardArtifact?.id
@@ -725,12 +739,19 @@ Transform this storyboard into publish-ready content that matches the creator's 
         userPrompt,
         {
           temperature: 0.7,
-          maxTokens: maxTokens
+          maxTokens: maxTokens,
+          responseFormat: { type: 'json_object' },
         }
       )
 
       // Parse the AI response
       const parsed = parseAIResponse(aiResponse)
+      if (!parsed) {
+        return NextResponse.json(
+          { error: 'Failed to parse content. Please try again.' },
+          { status: 500 }
+        )
+      }
 
       // Determine next version number
       const { data: existingRegularOutputs } = await supabase

@@ -38,18 +38,10 @@ export async function POST(request: NextRequest) {
     )
 
     // Parse the JSON array response
-    let results: any[]
-    try {
-      results = parseAIResponse(aiResponse)
-    } catch {
-      // Fallback: try to extract JSON array from response
-      const arrayMatch = aiResponse.match(/\[[\s\S]*\]/)
-      if (arrayMatch) {
-        results = JSON.parse(arrayMatch[0])
-      } else {
-        console.error('[Search] Failed to parse Grok response:', aiResponse.substring(0, 500))
-        return NextResponse.json({ error: 'Failed to parse search results' }, { status: 500 })
-      }
+    const results = parseAIResponse(aiResponse)
+    if (!results) {
+      console.error('[Search] Failed to parse Grok response:', aiResponse.substring(0, 500))
+      return NextResponse.json({ error: 'Failed to parse search results' }, { status: 500 })
     }
 
     if (!Array.isArray(results)) {
