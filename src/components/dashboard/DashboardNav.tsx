@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useRef, useCallback } from 'react'
+import { useState, useRef, useCallback, useEffect } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { cn } from '@/lib/utils'
@@ -39,8 +39,13 @@ export function DashboardNav() {
   const pathname = usePathname()
   const [expanded, setExpanded] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
+  const [isMounted, setIsMounted] = useState(false)
   const expandTimer = useRef<NodeJS.Timeout | null>(null)
   const collapseTimer = useRef<NodeJS.Timeout | null>(null)
+
+  useEffect(() => {
+    setIsMounted(true)
+  }, [])
 
   const handleMouseEnter = useCallback(() => {
     if (collapseTimer.current) clearTimeout(collapseTimer.current)
@@ -172,22 +177,34 @@ export function DashboardNav() {
           <Link href="/dashboard">
             <A47Logo variant="full" size="sm" className="text-white" />
           </Link>
-          <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
-            <SheetTrigger asChild>
-              <button
-                className="p-2 rounded-lg text-white/80 hover:bg-white/10 transition-colors"
-                aria-label="Open menu"
+          {isMounted ? (
+            <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
+              <SheetTrigger asChild>
+                <button
+                  type="button"
+                  className="p-2 rounded-lg text-white/80 hover:bg-white/10 transition-colors"
+                  aria-label="Open menu"
+                >
+                  <Menu className="w-6 h-6" />
+                </button>
+              </SheetTrigger>
+              <SheetContent
+                side="left"
+                className="w-[280px] bg-secondary border-none p-0"
               >
-                <Menu className="w-6 h-6" />
-              </button>
-            </SheetTrigger>
-            <SheetContent
-              side="left"
-              className="w-[280px] bg-secondary border-none p-0"
+                {sidebarContent(true)}
+              </SheetContent>
+            </Sheet>
+          ) : (
+            <button
+              type="button"
+              className="p-2 rounded-lg text-white/80"
+              aria-label="Open menu"
+              disabled
             >
-              {sidebarContent(true)}
-            </SheetContent>
-          </Sheet>
+              <Menu className="w-6 h-6" />
+            </button>
+          )}
         </div>
       </div>
     </>
