@@ -384,14 +384,14 @@ interface WizardCardProps {
 - Add `role="option"` and `aria-selected` for accessibility
 
 **Acceptance criteria**:
-- [ ] Card renders with icon, title, subtitle, description, badges
-- [ ] Gradient sweep shimmer animates on hover (0.6s ease-out, CSS-only)
-- [ ] Selected state shows primary border + primary/5 background
-- [ ] Mounts with `sectionCardItem` Framer Motion variant
-- [ ] Responsive — doesn't break at narrow widths
-- [ ] Uses semantic design tokens (`bg-card`, `border`, `text-foreground`, `text-muted-foreground`)
-- [ ] P3: No premature `React.memo()` — add only if profiling shows re-render issues (3-10 cards is too few to benefit)
-- [ ] Shimmer animation uses `transform: translateX` (GPU-composited), CSS-only, 60fps
+- [x] Card renders with icon, title, subtitle, description, badges
+- [x] Gradient sweep shimmer animates on hover (0.6s ease-out, CSS-only)
+- [x] Selected state shows primary border + primary/5 background
+- [x] Mounts with `sectionCardItem` Framer Motion variant
+- [x] Responsive — doesn't break at narrow widths
+- [x] Uses semantic design tokens (`bg-card`, `border`, `text-foreground`, `text-muted-foreground`)
+- [x] P3: No premature `React.memo()` — add only if profiling shows re-render issues (3-10 cards is too few to benefit)
+- [x] Shimmer animation uses `transform: translateX` (GPU-composited), CSS-only, 60fps
 
 #### Task 2.2: Build `CardSlider` Wrapper
 

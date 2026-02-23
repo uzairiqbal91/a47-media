@@ -61,3 +61,10 @@ export const cardFieldItem: Variants = {
     transition: { duration: 0.25, ease: [0.23, 1, 0.32, 1] },
   },
 }
+
+/** Carousel slide animation for CardSlider */
+export const carouselSlide: Variants = {
+  enter: (direction: number) => ({ x: direction > 0 ? 300 : -300, opacity: 0 }),
+  center: { x: 0, opacity: 1 },
+  exit: (direction: number) => ({ x: direction < 0 ? 300 : -300, opacity: 0 }),
+}
