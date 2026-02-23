@@ -1,6 +1,6 @@
 # Automation Scheduler
 
-**Last Updated: February 21, 2026**
+**Last Updated: February 23, 2026**
 
 Technical documentation for the background automation system that generates content on a schedule without human intervention.
 
@@ -15,7 +15,7 @@ The automation scheduler runs the same content generation pipeline as the manual
 ## Architecture
 
 ```
-Vercel Cron (every 5 min)
+Vercel Cron (every 1 min)
     │
     ▼
 GET /api/automation/execute
@@ -41,13 +41,14 @@ GET /api/automation/execute
 
 | File | Purpose |
 |------|---------|
-| `src/app/api/automation/execute/route.ts` | Cron endpoint, orchestrates the full pipeline |
+| `src/app/api/automation/execute/route.ts` | Cron endpoint, calls `executeAutomation()` for each due automation |
+| `src/app/api/automations/[id]/run/route.ts` | Manual "Run Now" endpoint (ownership + race guard) |
+| `src/lib/automation/pipeline.ts` | Execution orchestrator + content generation pipeline (single file) |
 | `src/lib/automation/scheduler.ts` | Determines which automations are due to run |
 | `src/lib/automation/article-selector.ts` | Selects the best article matching user criteria |
 | `src/lib/automation/angle-selector.ts` | AI-driven angle selection using House Lens |
-| `src/lib/automation/pipeline.ts` | Content generation pipeline (angles, storyboard, content, n8n, TTS) |
 | `src/lib/automation/index.ts` | Barrel re-exports |
-| `vercel.json` | Cron schedule definition (`*/5 * * * *`) |
+| `vercel.json` | Cron schedule definition (`* * * * *`) |
 
 ---
 
@@ -60,7 +61,7 @@ Configured in `vercel.json`:
   "crons": [
     {
       "path": "/api/automation/execute",
-      "schedule": "*/5 * * * *"
+      "schedule": "* * * * *"
     }
   ]
 }
@@ -83,7 +84,7 @@ Vercel sends `Authorization: Bearer <CRON_SECRET>` automatically. The endpoint v
 - Skipped if `last_run_at` is within the last **23 hours** (prevents double-runs)
 - Checks if the current hour and minute in the user's **IANA timezone** match `schedule_time`
 - Uses `Intl.DateTimeFormat` for timezone conversion, falls back to UTC on invalid timezone
-- The 5-minute cron interval provides a natural execution window (e.g., a 03:30 automation runs between 03:30–03:34)
+- The 1-minute cron interval ensures automations are picked up within a minute of their scheduled time
 
 ---
 
@@ -180,13 +181,19 @@ Single-pass generation using `GENERATE_CONTENT` system prompt with the approved 
 Before executing, checks if a run with `status = 'generating'` already exists for this automation. Skips if so (prevents parallel runs of the same automation).
 
 ### Duplicate Article Guard
-Checks if the selected article (`news_id`) was already used by **this specific automation** in the last 24 hours. Different automations can freely use the same article — the guard is scoped per `automation_id`.
+Checks if the selected article (`news_id`) was already used by **this specific automation** in the last 24 hours. Failed runs (`status = 'failed'`) are excluded so the same article can be retried. Different automations can freely use the same article — the guard is scoped per `automation_id`.
 
-### Skipped Run Records
-When an automation is skipped (no matching articles or duplicate article), a run record with `status = 'skipped'` and a `skip_reason` is created for auditability.
+### Recency Guard ("Run Now" only)
+The manual trigger returns 409 if `last_run_at` is within the last 2 minutes. Prevents accidental double-runs when the cron just executed.
 
 ### Failed Run Recovery
-If the pipeline throws at any point after the run record is created, the run is marked `status = 'failed'` so it doesn't block future executions via the in-progress guard.
+If the pipeline throws at any point after the run record is created, the run is marked `status = 'failed'` with the error in `skip_reason`. This unblocks the in-progress guard and allows retrying the same article. `updateAutomationStats` is always called (even on failure) to prevent infinite retry loops on persistent errors.
+
+### Run Status Lifecycle
+```
+Automation: generating → completed (success) | failed (error)
+Wizard:     generating → complete (storyboard approved) → completed (content done)
+```
 
 ---
 

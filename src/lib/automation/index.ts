@@ -7,7 +7,8 @@ export {
   generateContentForRun,
   synthesizeAudioForRun,
   triggerN8nImageGeneration,
+  executeAutomation,
+  updateAutomationStats,
+  createNotification,
 } from './pipeline'
-export type { PipelineResult, ContentResult } from './pipeline'
-export { executeAutomation, updateAutomationStats, createNotification } from './executor'
-export type { ExecutionResult } from './executor'
+export type { PipelineResult, ContentResult, ExecutionResult } from './pipeline'
