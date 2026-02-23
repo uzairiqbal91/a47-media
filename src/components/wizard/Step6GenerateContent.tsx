@@ -809,8 +809,8 @@ export function Step6GenerateContent({
             />
           </div>
 
-          {/* Metadata Bar — skip for carousel formats and structured text content */}
-          {!isCarouselFormat && !isStructuredTextContent(content) && content.metadata && (
+          {/* Metadata Bar — skip for carousel, structured text, and audio formats */}
+          {!isCarouselFormat && !isAudioFormat && !isStructuredTextContent(content) && content.metadata && (
             <div className="bg-primary/5 rounded-xl p-4 border border-primary/20 mb-6">
               <div className="flex items-center gap-4 text-sm">
                 {content.metadata.word_count && (

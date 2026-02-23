@@ -656,12 +656,12 @@ const REFINEMENT_PRESETS: Record<string, Array<{label: string; instruction: stri
 4. Layout order: Collapsible Script → Audio Player → Download buttons
 
 **Acceptance criteria**:
-- [ ] No metadata box (angle, lens, pacing, words) for audio output
-- [ ] Script shown in collapsible accordion (expanded by default)
-- [ ] After TTS synthesis, script auto-collapses
-- [ ] Toggle button to show/hide script
-- [ ] Audio player appears below script section
-- [ ] Download buttons below audio player
+- [x] No metadata box (angle, lens, pacing, words) for audio output
+- [x] Script shown in collapsible accordion (expanded by default)
+- [x] After TTS synthesis, script auto-collapses
+- [x] Toggle button to show/hide script
+- [x] Audio player appears below script section
+- [x] Download buttons below audio player
 
 #### Task 4.3: Infographic Aspect Ratio Selector
 
