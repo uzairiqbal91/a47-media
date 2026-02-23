@@ -47,10 +47,11 @@ const ALL_STEPS: StepDef[] = [
   { id: 'content', title: 'Generate', description: 'Create final output' },
 ]
 
-// Text and graphics formats skip the storyboard step (angle → content directly)
+// Text, audio, and graphics formats skip the storyboard step (angle → content directly)
+// Only video formats show explicit Step 5 storyboard
 function shouldSkipStoryboard(format: WizardFormatSpec | null): boolean {
   const f = (format?.format || '').toLowerCase()
-  return f === 'text' || f === 'graphics'
+  return f === 'text' || f === 'audio' || f === 'graphics'
 }
 
 export function ContentWizard({

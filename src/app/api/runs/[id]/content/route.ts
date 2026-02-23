@@ -66,6 +66,11 @@ export async function POST(
     const isTextFormat = formatCategory === 'text'
     const isAudioFormat = formatCategory === 'audio'
 
+    // Formats that skip storyboard entirely (no silent generation needed)
+    const STORYBOARD_EXEMPT_FORMATS = ['Quote Card', 'Single-page carousel']
+    const isStoryboardExempt = isTextFormat || isAudioFormat
+      || STORYBOARD_EXEMPT_FORMATS.includes(format.spec_name)
+
     // Debug logging for format detection
     console.log('[Content Route] Format detection:', {
       spec_name: format.spec_name,
@@ -73,9 +78,10 @@ export async function POST(
       formatCategory,
       isTextFormat,
       isAudioFormat,
+      isStoryboardExempt,
     })
 
-    // Fetch storyboard artifact (optional for text/audio formats which skip storyboard)
+    // Fetch storyboard artifact (optional for exempt formats)
     const { data: storyboardArtifact, error: storyboardError } = await supabase
       .from('artifacts')
       .select('id, content')
@@ -85,7 +91,7 @@ export async function POST(
       .limit(1)
       .maybeSingle()
 
-    if (!isTextFormat && (storyboardError || !storyboardArtifact)) {
+    if (!isStoryboardExempt && (storyboardError || !storyboardArtifact)) {
       return NextResponse.json(
         { error: 'Storyboard not found. Please generate storyboard first.' },
         { status: 404 }
@@ -101,7 +107,7 @@ export async function POST(
 
     const isRegeneration = (existingContentCount || 0) > 0
 
-    if (!isTextFormat && !isRegeneration && run.status !== 'complete') {
+    if (!isStoryboardExempt && !isRegeneration && run.status !== 'complete') {
       return NextResponse.json(
         { error: 'Storyboard must be approved before generating content.' },
         { status: 400 }

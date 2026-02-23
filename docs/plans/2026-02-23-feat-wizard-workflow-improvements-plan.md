@@ -205,11 +205,11 @@ function parseAIResponse<T = unknown>(text: string): T | null {
 4. The content generation prompt for Quote Card / Single-page should work without a storyboard — it receives the angle + lens + article directly.
 
 **Acceptance criteria**:
-- [ ] Quote Card generation works without storyboard (no 404 from content API)
-- [ ] Single-page carousel generation works without storyboard
-- [ ] Carousel 5/7/10 still gets silent storyboard (regression)
-- [ ] Infographic still gets silent storyboard (regression)
-- [ ] Video still shows explicit Step 5 (regression)
+- [x] Quote Card generation works without storyboard (no 404 from content API)
+- [x] Single-page carousel generation works without storyboard
+- [x] Carousel 5/7/10 still gets silent storyboard (regression)
+- [x] Infographic still gets silent storyboard (regression)
+- [x] Video still shows explicit Step 5 (regression)
 
 #### Task 1.3: VPS Worker Upload Retry Logic
 

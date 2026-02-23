@@ -63,7 +63,8 @@ export function Step6GenerateContent({
   const pollingRef = useRef<NodeJS.Timeout | null>(null)
   const elapsedRef = useRef<NodeJS.Timeout | null>(null)
 
-  // Audio TTS state
+  // Format detection
+  const isTextFormat = (wizardData.format?.format || '').toLowerCase() === 'text'
   const isAudioFormat = (wizardData.format?.format || '').toLowerCase() === 'audio'
   const [selectedVoice, setSelectedVoice] = useState<QwenTTSVoice>('Neil')
   const [selectedGuestVoice, setSelectedGuestVoice] = useState<QwenTTSVoice>('Elias')
@@ -376,8 +377,13 @@ export function Step6GenerateContent({
         throw new Error('No run ID found. Please go back and try again.')
       }
 
-      // Silent storyboard generation for graphics formats
-      if (isGraphicsFormat && !wizardData.storyboard) {
+      // Silent storyboard generation for formats that skip Step 5 but need a storyboard
+      // Quote Card and Single-page carousel skip storyboard entirely
+      const SKIP_STORYBOARD_ENTIRELY = ['Quote Card', 'Single-page carousel']
+      const needsSilentStoryboard = !wizardData.storyboard
+        && !isTextFormat
+        && !SKIP_STORYBOARD_ENTIRELY.includes(wizardData.format?.spec_name || '')
+      if (needsSilentStoryboard) {
         setGeneratingStatus('Preparing content structure...')
         const storyboardController = new AbortController()
         storyboardAbortRef.current = storyboardController
