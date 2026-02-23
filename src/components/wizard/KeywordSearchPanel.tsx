@@ -21,6 +21,7 @@ interface SearchResult {
 
 interface KeywordSearchPanelProps {
   onArticleSelected: (article: WizardArticle) => void
+  onArticleProcessed?: (article: WizardArticle) => void
   onClose: () => void
   userId: string
   onRightPanelUpdate?: (content: ReactNode, key: string) => void
@@ -30,6 +31,7 @@ type PanelState = 'input' | 'searching' | 'results' | 'processing' | 'complete'
 
 export function KeywordSearchPanel({
   onArticleSelected,
+  onArticleProcessed,
   onClose,
   userId,
   onRightPanelUpdate,
@@ -228,7 +230,17 @@ export function KeywordSearchPanel({
       .single()
 
     if (article) {
-      onArticleSelected(article)
+      if (onArticleProcessed) {
+        // Preview mode: show article detail before confirming
+        onArticleProcessed(article)
+        // Reset search panel to results so user can pick a different article
+        setPanelState('results')
+        setProcessingArticles([])
+        setProcessedNewsIds([])
+      } else {
+        // Direct mode: select immediately (legacy behavior)
+        onArticleSelected(article)
+      }
     }
   }
 

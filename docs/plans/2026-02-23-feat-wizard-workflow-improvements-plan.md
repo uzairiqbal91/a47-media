@@ -504,12 +504,12 @@ const handlePreviewArticle = (article: Article) => {
 ```
 
 **Acceptance criteria**:
-- [ ] After processing, left panel shows search results list (not summary card)
-- [ ] Right panel shows full article detail with hero image, AI-extracted sections, summary
-- [ ] "Use This Article" button on right panel confirms selection and enables Continue
-- [ ] User can click a different search result to preview a different article
-- [ ] Continue button works after confirming article selection
-- [ ] A47 Browse flow still works unchanged (regression)
+- [x] After processing, left panel shows search results list (not summary card)
+- [x] Right panel shows full article detail with hero image, AI-extracted sections, summary
+- [x] "Use This Article" button on right panel confirms selection and enables Continue
+- [x] User can click a different search result to preview a different article
+- [x] Continue button works after confirming article selection
+- [x] A47 Browse flow still works unchanged (regression)
 
 #### Task 3.2: Step 2 Lens Cards in Carousel
 
