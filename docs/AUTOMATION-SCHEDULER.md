@@ -18,7 +18,7 @@ The automation scheduler runs the same content generation pipeline as the manual
 Vercel Cron (every 1 min)
     │
     ▼
-GET /api/automation/execute
+GET /api/cron/automation
     │
     ├─ getDueAutomations()          ← scheduler.ts
     │
@@ -41,7 +41,7 @@ GET /api/automation/execute
 
 | File | Purpose |
 |------|---------|
-| `src/app/api/automation/execute/route.ts` | Cron endpoint, calls `executeAutomation()` for each due automation |
+| `src/app/api/cron/automation/route.ts` | Cron endpoint, calls `executeAutomation()` for each due automation |
 | `src/app/api/automations/[id]/run/route.ts` | Manual "Run Now" endpoint (ownership + race guard) |
 | `src/lib/automation/pipeline.ts` | Execution orchestrator + content generation pipeline (single file) |
 | `src/lib/automation/scheduler.ts` | Determines which automations are due to run |
@@ -60,7 +60,7 @@ Configured in `vercel.json`:
 {
   "crons": [
     {
-      "path": "/api/automation/execute",
+      "path": "/api/cron/automation",
       "schedule": "* * * * *"
     }
   ]
