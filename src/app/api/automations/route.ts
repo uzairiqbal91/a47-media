@@ -75,39 +75,54 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Name is required' }, { status: 400 })
     }
 
-    if (!body.schedule_type || !['hourly', 'daily'].includes(body.schedule_type)) {
+    if (!body.schedule_type || !['hourly', 'daily', 'weekly'].includes(body.schedule_type)) {
       return NextResponse.json({ error: 'Invalid schedule type' }, { status: 400 })
     }
 
-    if (body.schedule_type === 'daily' && !body.schedule_time) {
-      return NextResponse.json({ error: 'Schedule time is required for daily automations' }, { status: 400 })
+    if ((body.schedule_type === 'daily' || body.schedule_type === 'weekly') && !body.schedule_time) {
+      return NextResponse.json({ error: 'Schedule time is required for daily/weekly automations' }, { status: 400 })
     }
 
-    // Validate format_spec if provided
-    if (body.format_spec_id) {
-      const { data: formatSpec } = await supabase
-        .from('format_specs')
-        .select('id')
-        .eq('id', body.format_spec_id)
-        .single()
-
-      if (!formatSpec) {
-        return NextResponse.json({ error: 'Invalid format specification' }, { status: 400 })
+    // Validate weekly schedule_days
+    if (body.schedule_type === 'weekly') {
+      if (!Array.isArray(body.schedule_days) || body.schedule_days.length === 0) {
+        return NextResponse.json({ error: 'At least one day must be selected for weekly automations' }, { status: 400 })
+      }
+      const validDays = body.schedule_days.every((d: number) => Number.isInteger(d) && d >= 0 && d <= 6)
+      if (!validDays) {
+        return NextResponse.json({ error: 'Invalid day values in schedule_days' }, { status: 400 })
       }
     }
 
-    // Validate lens if provided
-    if (body.lens_id) {
-      const { data: lens } = await supabase
-        .from('lenses')
-        .select('id')
-        .eq('id', body.lens_id)
-        .eq('publisher_id', user.id)
-        .single()
+    // Validate required format_spec_id
+    if (!body.format_spec_id) {
+      return NextResponse.json({ error: 'Output format is required' }, { status: 400 })
+    }
 
-      if (!lens) {
-        return NextResponse.json({ error: 'Invalid House Lens' }, { status: 400 })
-      }
+    const { data: formatSpec } = await supabase
+      .from('format_specs')
+      .select('id')
+      .eq('id', body.format_spec_id)
+      .single()
+
+    if (!formatSpec) {
+      return NextResponse.json({ error: 'Invalid format specification' }, { status: 400 })
+    }
+
+    // Validate required lens_id
+    if (!body.lens_id) {
+      return NextResponse.json({ error: 'House Lens is required' }, { status: 400 })
+    }
+
+    const { data: lens } = await supabase
+      .from('lenses')
+      .select('id')
+      .eq('id', body.lens_id)
+      .eq('publisher_id', user.id)
+      .single()
+
+    if (!lens) {
+      return NextResponse.json({ error: 'Invalid House Lens' }, { status: 400 })
     }
 
     // Create automation
@@ -116,13 +131,14 @@ export async function POST(request: NextRequest) {
       .insert({
         publisher_id: user.id,
         name: body.name.trim(),
-        status: 'paused', // Always start paused
+        status: 'active',
         schedule_type: body.schedule_type,
         schedule_time: body.schedule_time || null,
+        schedule_days: body.schedule_type === 'weekly' ? body.schedule_days : null,
         timezone: body.timezone || 'UTC',
         selection_criteria: body.selection_criteria || {},
-        format_spec_id: body.format_spec_id || null,
-        lens_id: body.lens_id || null,
+        format_spec_id: body.format_spec_id,
+        lens_id: body.lens_id,
       })
       .select(`
         *,

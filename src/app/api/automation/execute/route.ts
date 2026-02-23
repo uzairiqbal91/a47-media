@@ -10,7 +10,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { getDueAutomations } from '@/lib/automation/scheduler'
-import { executeAutomation, ExecutionResult } from '@/lib/automation/executor'
+import { executeAutomation } from '@/lib/automation/pipeline'
+import type { ExecutionResult } from '@/lib/automation/pipeline'
 
 export const maxDuration = 120
 

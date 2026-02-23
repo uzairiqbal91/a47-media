@@ -13,16 +13,18 @@ const RETRY_BASE_DELAY_MS = 1000
 
 // Voices suitable for news/broadcast content
 // Full list at: https://www.alibabacloud.com/help/en/model-studio/qwen-tts
+const VOICE_SAMPLES_BASE = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/voice-samples/previews`
+
 export const QWEN_TTS_VOICES = [
-  { id: 'Neil', label: 'Neil', description: 'Professional news anchor', gender: 'male' },
-  { id: 'Cherry', label: 'Cherry', description: 'Sunny, friendly, natural', gender: 'female' },
-  { id: 'Ethan', label: 'Ethan', description: 'Warm and energetic', gender: 'male' },
-  { id: 'Serena', label: 'Serena', description: 'Gentle young woman', gender: 'female' },
-  { id: 'Elias', label: 'Elias', description: 'Academic storytelling style', gender: 'female' },
-  { id: 'Arthur', label: 'Arthur', description: 'Earthy, time-worn storyteller', gender: 'male' },
-  { id: 'Eldric Sage', label: 'Eldric Sage', description: 'Calm, wise elder', gender: 'male' },
-  { id: 'Kai', label: 'Kai', description: 'Soothing', gender: 'male' },
-  { id: 'Maia', label: 'Maia', description: 'Intellect and gentleness', gender: 'female' },
+  { id: 'Neil', label: 'Neil', description: 'Professional news anchor', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/neil.wav` },
+  { id: 'Cherry', label: 'Cherry', description: 'Sunny, friendly, natural', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/cherry.wav` },
+  { id: 'Ethan', label: 'Ethan', description: 'Warm and energetic', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/ethan.wav` },
+  { id: 'Serena', label: 'Serena', description: 'Gentle young woman', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/serena.wav` },
+  { id: 'Elias', label: 'Elias', description: 'Academic storytelling style', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/elias.wav` },
+  { id: 'Arthur', label: 'Arthur', description: 'Earthy, time-worn storyteller', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/arthur.wav` },
+  { id: 'Eldric Sage', label: 'Eldric Sage', description: 'Calm, wise elder', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/eldric-sage.wav` },
+  { id: 'Kai', label: 'Kai', description: 'Soothing', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/kai.wav` },
+  { id: 'Maia', label: 'Maia', description: 'Intellect and gentleness', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/maia.wav` },
 ] as const
 
 export type QwenTTSVoice = typeof QWEN_TTS_VOICES[number]['id']

@@ -1,6 +1,7 @@
 'use client'
 
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import type { AutomationWithRelations } from '@/types/database'
 import { Pencil, Trash2, Clock, Play, Loader2 } from 'lucide-react'
 
@@ -13,7 +14,9 @@ interface AutomationCardProps {
 }
 
 export function AutomationCard({ automation, onToggle, onDelete, onRunNow, isRunning }: AutomationCardProps) {
+  const router = useRouter()
   const isActive = automation.status === 'active'
+  const detailUrl = `/dashboard/automations/${automation.id}`
 
   // Format schedule display
   const getScheduleText = () => {
@@ -65,7 +68,13 @@ export function AutomationCard({ automation, onToggle, onDelete, onRunNow, isRun
   }
 
   return (
-    <div className="relative rounded-lg border bg-card overflow-hidden hover:shadow-xl transition-all duration-300">
+    <div
+      role="link"
+      tabIndex={0}
+      onClick={() => router.push(detailUrl)}
+      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); router.push(detailUrl) } }}
+      className="relative block rounded-lg border bg-card overflow-hidden hover:shadow-xl transition-all duration-300 group cursor-pointer"
+    >
       {/* Running Overlay */}
       {isRunning && (
         <div className="absolute inset-0 z-10 bg-card/80 flex flex-col items-center justify-center gap-2">
@@ -80,11 +89,11 @@ export function AutomationCard({ automation, onToggle, onDelete, onRunNow, isRun
           <div className="flex items-center gap-3">
             {/* Status Indicator */}
             <div className={`w-3 h-3 rounded-full ${isActive ? 'bg-primary' : 'bg-muted-foreground/30'}`} />
-            <h3 className="font-bold text-lg text-foreground">{automation.name}</h3>
+            <h3 className="font-bold text-lg text-foreground group-hover:text-primary transition-colors">{automation.name}</h3>
           </div>
 
           {/* Actions */}
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
             {onRunNow && (
               <button
                 onClick={() => onRunNow(automation.id)}
@@ -100,14 +109,14 @@ export function AutomationCard({ automation, onToggle, onDelete, onRunNow, isRun
               </button>
             )}
             <Link
-              href={`/dashboard/automations/${automation.id}`}
+              href={`${detailUrl}?tab=settings`}
               className="p-2 text-muted-foreground hover:text-primary transition-colors"
               title="Edit"
             >
               <Pencil className="w-4 h-4" />
             </Link>
             <button
-              onClick={() => onDelete(automation.id)}
+              onClick={(e) => { e.preventDefault(); e.stopPropagation(); onDelete(automation.id) }}
               className="p-2 text-muted-foreground hover:text-destructive transition-colors"
               title="Delete"
             >
@@ -143,12 +152,12 @@ export function AutomationCard({ automation, onToggle, onDelete, onRunNow, isRun
         <div className="flex items-center gap-4 text-sm text-muted-foreground">
           <span>Last: {getLastRunText()}</span>
           <span>•</span>
-          <span>{automation.run_count || 0} runs</span>
+          <span>{automation.run_count || 0} {(automation.run_count || 0) === 1 ? 'run' : 'runs'}</span>
         </div>
 
         {/* Toggle Switch */}
         <button
-          onClick={() => onToggle(automation.id)}
+          onClick={(e) => { e.preventDefault(); e.stopPropagation(); onToggle(automation.id) }}
           className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
             isActive ? 'bg-primary' : 'bg-muted-foreground/30'
           }`}

@@ -100,7 +100,15 @@ export function Step1SelectArticle({
       if (error) throw error
 
       const articles = (data || []) as unknown as WizardArticle[]
-      setBrowseArticles(prev => offset === 0 ? articles : [...prev, ...articles])
+      setBrowseArticles(prev => {
+        const combined = offset === 0 ? articles : [...prev, ...articles]
+        const seen = new Set<string | number>()
+        return combined.filter(a => {
+          if (seen.has(a.news_id)) return false
+          seen.add(a.news_id)
+          return true
+        })
+      })
       setBrowseHasMore(articles.length === PAGE_SIZE)
       setBrowseOffset(offset + PAGE_SIZE)
     } catch (err) {
@@ -164,7 +172,7 @@ export function Step1SelectArticle({
 
           {/* Extracted content */}
           <ArticleDetailClient
-            articleId={Number(detailArticle.news_id)}
+            articleId={detailArticle.news_id}
             cachedData={null}
           />
 

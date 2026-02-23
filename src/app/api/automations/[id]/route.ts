@@ -88,7 +88,7 @@ export async function PATCH(
     }
 
     if (body.schedule_type !== undefined) {
-      if (!['hourly', 'daily'].includes(body.schedule_type)) {
+      if (!['hourly', 'daily', 'weekly'].includes(body.schedule_type)) {
         return NextResponse.json({ error: 'Invalid schedule type' }, { status: 400 })
       }
       updates.schedule_type = body.schedule_type
@@ -96,6 +96,15 @@ export async function PATCH(
 
     if (body.schedule_time !== undefined) {
       updates.schedule_time = body.schedule_time
+    }
+
+    if (body.schedule_days !== undefined) {
+      if (body.schedule_days !== null) {
+        if (!Array.isArray(body.schedule_days) || !body.schedule_days.every((d: number) => Number.isInteger(d) && d >= 0 && d <= 6)) {
+          return NextResponse.json({ error: 'Invalid day values in schedule_days' }, { status: 400 })
+        }
+      }
+      updates.schedule_days = body.schedule_days
     }
 
     if (body.timezone !== undefined) {

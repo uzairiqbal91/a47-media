@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { ArrowLeft, AlertCircle } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
-import { ScheduleAutomationWizard, type AutomationWizardData } from '@/components/automations/ScheduleAutomationWizard'
+import { ScheduleAutomationWizard } from '@/components/automations/ScheduleAutomationWizard'
 import type { FormatSpec } from '@/types/database'
 
 export default function AutomationWizardPage() {
@@ -15,6 +15,7 @@ export default function AutomationWizardPage() {
   const [categories, setCategories] = useState<string[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
 
   useEffect(() => {
     const fetchData = async () => {
@@ -59,29 +60,6 @@ export default function AutomationWizardPage() {
     fetchData()
   }, [])
 
-  const handleComplete = async (data: AutomationWizardData) => {
-    const response = await fetch('/api/automations', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: data.name,
-        schedule_type: data.scheduleType,
-        schedule_time: data.scheduleType === 'daily' ? `${data.scheduleTime}:00` : null,
-        timezone: data.timezone,
-        format_spec_id: data.formatSpecId,
-        lens_id: data.lensId,
-        selection_criteria: data.selectionCriteria,
-      }),
-    })
-
-    if (!response.ok) {
-      const err = await response.json().catch(() => ({}))
-      throw new Error(err.error || 'Failed to create automation')
-    }
-
-    router.push('/dashboard/automations')
-  }
-
   if (loading) {
     return (
       <div className="max-w-3xl mx-auto">
@@ -124,15 +102,60 @@ export default function AutomationWizardPage() {
           Create Automation
         </h1>
         <p className="text-sm text-muted-foreground">
-          Set up a scheduled automation to generate content automatically.
+          Set up automated content generation with your House Lens
         </p>
       </div>
+
+      {/* Error Banner */}
+      {saving && error && (
+        <div className="mb-6 p-4 rounded-lg border border-destructive/20 bg-destructive/5 text-destructive">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 flex-shrink-0" />
+            <p className="text-sm font-medium">{error}</p>
+          </div>
+        </div>
+      )}
 
       <ScheduleAutomationWizard
         formatSpecs={formatSpecs}
         lenses={lenses}
         categories={categories}
-        onComplete={handleComplete}
+        onComplete={async (data) => {
+          if (saving) return
+          setSaving(true)
+          setError(null)
+          try {
+            const res = await fetch('/api/automations', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                name: data.name,
+                schedule_type: data.schedule_type,
+                schedule_time: data.schedule_time ? data.schedule_time + ':00' : null,
+                timezone: data.timezone,
+                schedule_days: data.schedule_type === 'weekly' ? data.schedule_days : null,
+                format_spec_id: data.format_spec_id,
+                lens_id: data.lens_id,
+                selection_criteria: {
+                  categories: data.categories.length > 0 ? data.categories : undefined,
+                  keywords: data.keywords.length > 0 ? data.keywords : undefined,
+                },
+              }),
+            })
+
+            if (!res.ok) {
+              const err = await res.json().catch(() => ({}))
+              setError(err.error || 'Failed to create automation')
+              setSaving(false)
+              return
+            }
+
+            router.push('/dashboard/automations')
+          } catch {
+            setError('Network error. Please try again.')
+            setSaving(false)
+          }
+        }}
         onCancel={() => router.push('/dashboard/automations')}
       />
     </div>

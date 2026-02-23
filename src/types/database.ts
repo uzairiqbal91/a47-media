@@ -142,13 +142,14 @@ export interface FormatSpec {
 export interface Run {
   id: string
   publisher_id: string
-  news_id: string
+  news_id: string | null // null for skipped runs with no matching article
   lens_version_id: string
   format_spec_id: string
-  status: 'pending' | 'generating' | 'complete' | 'completed' | 'failed'
+  status: 'pending' | 'generating' | 'complete' | 'completed' | 'failed' | 'skipped'
   selected_angle_index?: number
   selected_style_index?: number
   automation_id?: string
+  skip_reason?: string
   video_type_id?: string | null
   created_at: string
   completed_at?: string
@@ -400,7 +401,7 @@ export interface Storyboard {
 // ============================================
 
 export type AutomationStatus = 'active' | 'paused'
-export type ScheduleType = 'hourly' | 'daily'
+export type ScheduleType = 'hourly' | 'daily' | 'weekly'
 export type TrendingVelocityFilter = 'low' | 'medium' | 'high'
 export type RecencyHours = 6 | 12 | 24 | 48
 
@@ -418,7 +419,8 @@ export interface Automation {
   name: string
   status: AutomationStatus
   schedule_type: ScheduleType
-  schedule_time?: string // HH:MM:SS format for daily schedules
+  schedule_time?: string // HH:MM:SS format for daily/weekly schedules
+  schedule_days?: number[] // [0-6] where 0=Sunday (JS convention), for weekly schedules
   timezone: string
   selection_criteria: SelectionCriteria
   format_spec_id: string

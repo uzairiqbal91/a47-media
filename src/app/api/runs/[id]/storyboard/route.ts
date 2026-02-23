@@ -325,6 +325,16 @@ Make it actionable for content creators to execute from.
 
     console.log('[Storyboard API] Artifact saved successfully as version', newVersionNumber)
 
+    // Mark run as 'complete' (storyboard approved) so content generation is unblocked
+    const { error: statusError } = await supabase
+      .from('runs')
+      .update({ status: 'complete' })
+      .eq('id', runId)
+
+    if (statusError) {
+      console.error('[Storyboard API] Failed to update run status:', statusError)
+    }
+
     return NextResponse.json({
       success: true,
       data: parsed,

@@ -14,7 +14,7 @@ interface ArticleDetailJson {
 }
 
 interface ArticleDetailClientProps {
-  articleId: number
+  articleId: number | string
   cachedData: ArticleDetailJson | null
 }
 

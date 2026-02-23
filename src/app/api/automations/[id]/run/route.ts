@@ -8,7 +8,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { executeAutomation } from '@/lib/automation/executor'
+import { executeAutomation } from '@/lib/automation/pipeline'
 
 export const maxDuration = 120
 
@@ -66,6 +66,15 @@ export async function POST(
     if (inProgressCount && inProgressCount > 0) {
       return NextResponse.json(
         { error: 'A run is already in progress for this automation.' },
+        { status: 409 }
+      )
+    }
+
+    // Race guard: if last_run_at is very recent, a cron execution likely just ran
+    const twoMinutesAgo = new Date(Date.now() - 2 * 60 * 1000)
+    if (automation.last_run_at && new Date(automation.last_run_at) > twoMinutesAgo) {
+      return NextResponse.json(
+        { error: 'This automation just ran within the last 2 minutes. Please wait before running again.' },
         { status: 409 }
       )
     }

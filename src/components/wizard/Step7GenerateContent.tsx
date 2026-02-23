@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
@@ -14,6 +14,7 @@ import { QWEN_TTS_VOICES, type QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import { downloadFile, downloadText, downloadAsZip } from '@/lib/downloads'
 import type { AudioFileMetadata } from '@/types/database'
 import { ContentOutputView } from './right-panels/ContentOutputView'
+import { Play, Pause } from 'lucide-react'
 import type { WizardData } from '@/types/wizard'
 
 interface Step7Props {
@@ -71,6 +72,44 @@ export function Step7GenerateContent({
   const [audioProgress, setAudioProgress] = useState<string | null>(null)
   const [audioError, setAudioError] = useState<string | null>(null)
 
+  // Voice preview playback state
+  const [previewingVoice, setPreviewingVoice] = useState<string | null>(null)
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null)
+
+  const playVoicePreview = useCallback((previewUrl: string, voiceId: string) => {
+    if (!previewUrl) return
+
+    // Stop current audio
+    if (previewAudioRef.current) {
+      previewAudioRef.current.pause()
+      previewAudioRef.current = null
+    }
+
+    // Toggle off if same voice
+    if (previewingVoice === voiceId) {
+      setPreviewingVoice(null)
+      return
+    }
+
+    const audio = new Audio(previewUrl)
+    previewAudioRef.current = audio
+    setPreviewingVoice(voiceId)
+
+    audio.onended = () => {
+      setPreviewingVoice(null)
+      previewAudioRef.current = null
+    }
+    audio.onerror = () => {
+      setPreviewingVoice(null)
+      previewAudioRef.current = null
+    }
+
+    audio.play().catch(() => {
+      setPreviewingVoice(null)
+      previewAudioRef.current = null
+    })
+  }, [previewingVoice])
+
   // Video polling state
   const isVideoFormat = (wizardData.format?.format || '').toLowerCase() === 'video'
   const [videoPollingState, setVideoPollingState] = useState<'idle' | 'polling' | 'ready' | 'failed'>('idle')
@@ -100,6 +139,10 @@ export function Step7GenerateContent({
     return () => {
       storyboardAbortRef.current?.abort()
       generationAbortRef.current?.abort()
+      if (previewAudioRef.current) {
+        previewAudioRef.current.pause()
+        previewAudioRef.current = null
+      }
     }
   }, [])
 
@@ -741,6 +784,13 @@ export function Step7GenerateContent({
   const handleGenerateAudio = async () => {
     if (!wizardData.runId || !content) return
 
+    // Stop any playing voice preview
+    if (previewAudioRef.current) {
+      previewAudioRef.current.pause()
+      previewAudioRef.current = null
+      setPreviewingVoice(null)
+    }
+
     setIsGeneratingAudio(true)
     setAudioError(null)
     setAudioProgress('Starting synthesis...')
@@ -1171,11 +1221,31 @@ export function Step7GenerateContent({
                                 className={`w-full p-2 rounded-lg border text-left transition-all ${
                                   selectedVoice === v.id
                                     ? 'border-blue-500 bg-blue-50 ring-1 ring-blue-500'
-                                    : 'border hover:border'
+                                    : 'border hover:border-foreground/20'
                                 }`}
                               >
-                                <div className="text-xs font-semibold text-foreground">{v.label}</div>
-                                <div className="text-[10px] text-muted-foreground">{v.description}</div>
+                                <div className="flex items-center justify-between">
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-semibold text-foreground">{v.label}</div>
+                                    <div className="text-[10px] text-muted-foreground truncate">{v.description}</div>
+                                  </div>
+                                  {v.preview_url && (
+                                    <button
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        playVoicePreview(v.preview_url, v.id)
+                                      }}
+                                      className="p-1 rounded-full hover:bg-muted transition-colors flex-shrink-0 ml-1"
+                                      aria-label={`Preview ${v.label} voice`}
+                                    >
+                                      {previewingVoice === v.id ? (
+                                        <Pause className="w-3 h-3 text-primary" />
+                                      ) : (
+                                        <Play className="w-3 h-3 text-muted-foreground" />
+                                      )}
+                                    </button>
+                                  )}
+                                </div>
                               </button>
                             ))}
                           </div>
@@ -1190,11 +1260,31 @@ export function Step7GenerateContent({
                                 className={`w-full p-2 rounded-lg border text-left transition-all ${
                                   selectedGuestVoice === v.id
                                     ? 'border-emerald-500 bg-emerald-50 ring-1 ring-emerald-500'
-                                    : 'border hover:border'
+                                    : 'border hover:border-foreground/20'
                                 }`}
                               >
-                                <div className="text-xs font-semibold text-foreground">{v.label}</div>
-                                <div className="text-[10px] text-muted-foreground">{v.description}</div>
+                                <div className="flex items-center justify-between">
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-semibold text-foreground">{v.label}</div>
+                                    <div className="text-[10px] text-muted-foreground truncate">{v.description}</div>
+                                  </div>
+                                  {v.preview_url && (
+                                    <button
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        playVoicePreview(v.preview_url, v.id)
+                                      }}
+                                      className="p-1 rounded-full hover:bg-muted transition-colors flex-shrink-0 ml-1"
+                                      aria-label={`Preview ${v.label} voice`}
+                                    >
+                                      {previewingVoice === v.id ? (
+                                        <Pause className="w-3 h-3 text-primary" />
+                                      ) : (
+                                        <Play className="w-3 h-3 text-muted-foreground" />
+                                      )}
+                                    </button>
+                                  )}
+                                </div>
                               </button>
                             ))}
                           </div>
@@ -1211,11 +1301,31 @@ export function Step7GenerateContent({
                               className={`p-2 rounded-lg border text-left transition-all ${
                                 selectedVoice === v.id
                                   ? 'border-primary bg-primary/5 ring-1 ring-primary'
-                                  : 'border hover:border'
+                                  : 'border hover:border-foreground/20'
                               }`}
                             >
-                              <div className="text-xs font-semibold text-foreground">{v.label}</div>
-                              <div className="text-[10px] text-muted-foreground">{v.description}</div>
+                              <div className="flex items-center justify-between">
+                                <div className="min-w-0">
+                                  <div className="text-xs font-semibold text-foreground">{v.label}</div>
+                                  <div className="text-[10px] text-muted-foreground truncate">{v.description}</div>
+                                </div>
+                                {v.preview_url && (
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      playVoicePreview(v.preview_url, v.id)
+                                    }}
+                                    className="p-1 rounded-full hover:bg-muted transition-colors flex-shrink-0 ml-1"
+                                    aria-label={`Preview ${v.label} voice`}
+                                  >
+                                    {previewingVoice === v.id ? (
+                                      <Pause className="w-3 h-3 text-primary" />
+                                    ) : (
+                                      <Play className="w-3 h-3 text-muted-foreground" />
+                                    )}
+                                  </button>
+                                )}
+                              </div>
                             </button>
                           ))}
                         </div>
