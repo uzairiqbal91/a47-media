@@ -37,6 +37,7 @@
   ],
   "exclude": [
     "node_modules",
-    "design-ref"
+    "design-ref",
+    "worker"
   ]
 }

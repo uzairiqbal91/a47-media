@@ -74,7 +74,7 @@ export async function POST(request: NextRequest) {
         avatar_url: publicUrl.publicUrl,
         updated_at: new Date().toISOString(),
       })
-      .eq('publisher_id', user.id)
+      .eq('id', user.id)
 
     if (updateError) {
       console.error('[settings/avatar] DB update error:', updateError)
@@ -117,7 +117,7 @@ export async function DELETE() {
         avatar_url: null,
         updated_at: new Date().toISOString(),
       })
-      .eq('publisher_id', user.id)
+      .eq('id', user.id)
 
     return NextResponse.json({ success: true })
   } catch (error) {

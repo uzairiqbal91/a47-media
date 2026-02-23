@@ -7,6 +7,7 @@ import { Card } from '@/components/ui/card'
 import { ArticleImage } from '@/components/articles/ArticleImage'
 import { ArticleDetailClient } from '@/components/articles/ArticleDetailClient'
 import { ArticleDetailActions } from '@/components/articles/ArticleDetailActions'
+import { ExpandableOrigin } from '@/components/articles/ExpandableOrigin'
 import {
   ArrowLeft,
   Globe,
@@ -15,7 +16,6 @@ import {
   Zap,
   Building2,
   BookOpen,
-  MapPin,
   ExternalLink,
   Calendar,
 } from 'lucide-react'
@@ -52,6 +52,35 @@ function getReadingTime(text: string | null): number {
   if (!text) return 2
   const wordCount = text.split(/\s+/).filter(Boolean).length
   return Math.max(2, Math.ceil(wordCount / 200))
+}
+
+function parseResearchTitle(deepResearch: string | null, fallbackTitle: string): string {
+  if (!deepResearch?.trim()) return fallbackTitle
+
+  // Strip YAML front matter
+  const stripped = deepResearch.replace(/^---[\s\S]*?---\s*/, '').trim()
+
+  // Look for first markdown heading (# or ##)
+  const headingMatch = stripped.match(/^#{1,2}\s+(.+)$/m)
+  if (headingMatch) {
+    const title = headingMatch[1].trim()
+    return title.length <= 120 ? title : fallbackTitle
+  }
+
+  // Fall back to first non-empty line
+  const firstLine = stripped.split('\n').map(l => l.trim()).find(l => l.length > 0)
+  if (firstLine && firstLine.length <= 120) return firstLine
+
+  return fallbackTitle
+}
+
+function extractFirstSentence(text: string | null | undefined): string | null {
+  if (!text) return null
+  // Match sentence ending with . ! ? followed by space+uppercase or end-of-string
+  const match = text.match(/^(.+?[.!?])(?:\s+[A-Z]|\s*$)/)
+  if (match) return match[1].trim()
+  // Fallback: no punctuation found — return first 150 chars
+  return text.length > 150 ? text.substring(0, 150) + '...' : text
 }
 
 export default async function ArticlePage({ params, searchParams }: ArticlePageProps) {
@@ -98,6 +127,13 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
     month: 'long',
     day: 'numeric',
   })
+  const displayTitle = parseResearchTitle(article.deep_research_article, article.title)
+  const cleanedOrigin = article.news_origin
+    ? article.news_origin.replace(/\s+on\s+\d{4}-\d{2}-\d{2}.*$/i, '').trim() || 'A47 News Wire'
+    : null
+  const whyThisMattersHook = article.article_detail_json
+    ? extractFirstSentence((article.article_detail_json as { why_this_matters?: string | null })?.why_this_matters)
+    : null
 
   return (
     <div className="w-full max-w-[1600px] mx-auto animate-in fade-in slide-in-from-bottom-4 duration-500">
@@ -122,7 +158,7 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
             {article.image_scrape_url ? (
               <ArticleImage
                 src={article.image_scrape_url}
-                alt={article.title}
+                alt={displayTitle}
                 className="aspect-video w-full relative"
               >
                 <div className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/90 via-black/50 to-transparent p-6 md:p-8 pt-24">
@@ -130,7 +166,7 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
                     {article.category || 'Uncategorized'}
                   </Badge>
                   <h1 className="text-2xl md:text-3xl lg:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-white leading-tight mb-3">
-                    {article.title}
+                    {displayTitle}
                   </h1>
                   <div className="flex flex-wrap items-center gap-4 text-white/90 text-sm font-['Montserrat',sans-serif]">
                     <span className="flex items-center gap-1.5">
@@ -160,7 +196,7 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
                   )}
                 </div>
                 <h1 className="text-2xl md:text-3xl lg:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground leading-tight">
-                  {article.title}
+                  {displayTitle}
                 </h1>
                 <div className="flex items-center gap-4 mt-3 text-sm text-muted-foreground">
                   <span className="flex items-center gap-1.5">
@@ -178,26 +214,57 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
                 {article.summary}
               </p>
 
-              {/* Meta Row */}
-              <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm font-['Montserrat',sans-serif] text-muted-foreground mb-6">
-                {article.news_origin && (
-                  <span className="flex items-center gap-1.5">
-                    <Building2 className="h-3.5 w-3.5 text-primary" />
-                    <span className="font-semibold text-foreground">
-                      {article.news_origin.replace(/\s+on\s+\d{4}-\d{2}-\d{2}.*$/i, '').trim() || 'A47 News Wire'}
+              {/* Relevance Signals Strip */}
+              <div className="space-y-3 mb-6">
+                {/* Top row: badges + metadata */}
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm font-['Montserrat',sans-serif]">
+                  {trendingLabel && (
+                    <Badge
+                      variant="outline"
+                      className={
+                        trendingLabel === 'High'
+                          ? 'border-primary text-primary bg-primary/5'
+                          : trendingLabel === 'Medium'
+                          ? 'border-amber-500 text-amber-600 bg-amber-50'
+                          : 'border-border text-muted-foreground'
+                      }
+                    >
+                      <TrendingUp className="h-3 w-3 mr-1" />
+                      {trendingLabel}
+                    </Badge>
+                  )}
+                  {article.category && (
+                    <Badge variant="secondary" className="font-medium">
+                      {article.category}
+                    </Badge>
+                  )}
+                  {region && (
+                    <span className="flex items-center gap-1 text-muted-foreground">
+                      <Globe className="h-3.5 w-3.5" />
+                      {region}
                     </span>
+                  )}
+                  <span className="flex items-center gap-1 text-muted-foreground">
+                    <BookOpen className="h-3.5 w-3.5" />
+                    {readingTime} min read
                   </span>
+                  <span className="flex items-center gap-1 text-muted-foreground">
+                    <Calendar className="h-3.5 w-3.5" />
+                    {displayDate}
+                  </span>
+                </div>
+
+                {/* Origin row with expandable toggle */}
+                {cleanedOrigin && (
+                  <ExpandableOrigin origin={cleanedOrigin} />
                 )}
-                <span className="hidden sm:inline text-border">|</span>
-                <span className="flex items-center gap-1.5">
-                  <BookOpen className="h-3.5 w-3.5" />
-                  {readingTime} min read
-                </span>
-                <span className="hidden sm:inline text-border">|</span>
-                <span className="flex items-center gap-1.5">
-                  <Calendar className="h-3.5 w-3.5" />
-                  {displayDate}
-                </span>
+
+                {/* Why this matters hook */}
+                {whyThisMattersHook && (
+                  <p className="text-sm text-muted-foreground italic leading-relaxed line-clamp-2">
+                    {whyThisMattersHook}
+                  </p>
+                )}
               </div>
 
               <div className="w-full h-px bg-border mb-8" />
@@ -235,7 +302,7 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
 
             {/* Metadata Card */}
             <Card className="p-4 border-border bg-card">
-              <ArticleDetailActions articleId={article.news_id} articleTitle={article.title} />
+              <ArticleDetailActions articleId={article.news_id} articleTitle={displayTitle} />
 
               <div className="space-y-4 pt-4 border-t border-border">
                 {/* Trending */}
@@ -261,47 +328,17 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
                 )}
 
                 {/* Origin */}
-                {(article.news_origin || article.original_url) && (
+                {(cleanedOrigin || article.original_url) && (
                   <div className="flex justify-between items-center text-sm">
                     <span className="text-muted-foreground font-['Montserrat',sans-serif] flex items-center gap-1.5">
                       <Building2 className="h-3.5 w-3.5" />
                       Origin
                     </span>
                     <span className="font-medium text-foreground text-right max-w-[180px] truncate">
-                      {article.news_origin
-                        ? article.news_origin.replace(/\s+on\s+\d{4}-\d{2}-\d{2}.*$/i, '').trim()
-                        : 'External'}
+                      {cleanedOrigin || 'External'}
                     </span>
                   </div>
                 )}
-
-                {/* Category */}
-                {article.category && (
-                  <div className="flex justify-between items-center text-sm">
-                    <span className="text-muted-foreground font-['Montserrat',sans-serif]">Category</span>
-                    <span className="font-medium text-foreground">{article.category}</span>
-                  </div>
-                )}
-
-                {/* Region */}
-                {region && (
-                  <div className="flex justify-between items-center text-sm">
-                    <span className="text-muted-foreground font-['Montserrat',sans-serif] flex items-center gap-1.5">
-                      <MapPin className="h-3.5 w-3.5" />
-                      Region
-                    </span>
-                    <span className="font-medium text-foreground">{region}</span>
-                  </div>
-                )}
-
-                {/* Date */}
-                <div className="flex justify-between items-center text-sm">
-                  <span className="text-muted-foreground font-['Montserrat',sans-serif] flex items-center gap-1.5">
-                    <Calendar className="h-3.5 w-3.5" />
-                    Published
-                  </span>
-                  <span className="font-medium text-foreground">{displayDate}</span>
-                </div>
 
                 {/* Reading Time */}
                 <div className="flex justify-between items-center text-sm">

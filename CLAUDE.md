@@ -4,7 +4,7 @@ AI-powered content automation platform that transforms verified news articles in
 
 **Stack**: Next.js 14 + React 18 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
 
-**Last Updated**: February 20, 2026
+**Last Updated**: February 23, 2026
 
 *See [HISTORY.md](../docs/HISTORY.md) for full session logs and resolved issues.*
 
@@ -16,6 +16,7 @@ AI-powered content automation platform that transforms verified news articles in
 npm run dev                 # Start dev server (http://localhost:3000)
 npm run build              # Production build
 npx supabase start         # Local Supabase (optional)
+vercel ls                  # Check deployment status (linked to a47-media team)
 ```
 
 **Key URLs**:
@@ -23,6 +24,7 @@ npx supabase start         # Local Supabase (optional)
 - Create content: `/dashboard/create`
 - Templates & Brand Kit: `/dashboard/templates` (use `?tab=brand-kit` for brand assets)
 - Library (Articles + History): `/dashboard/library`
+- Help & Docs: `/dashboard/help`
 
 **Key Commands**:
 - Content wizard: 6-step flow (article → lens → angle → storyboard → content → generate)
@@ -34,6 +36,7 @@ npx supabase start         # Local Supabase (optional)
 ## ⚠️ Critical Gotchas
 
 ### Database Queries
+- **publishers table**: Query with `.eq('id', user.id)` — NOT `.eq('publisher_id', user.id)`. The `publisher_id` column on `publishers` is an unused text field (always NULL). All other tables correctly use `publisher_id` as a uuid FK.
 - **brand_kits**: MUST include `.eq('publisher_id', user.id)` filter. Handle PGRST116 (no rows) — calling `.single()` without filter causes 406 error.
 - **Privacy filters**: Use `.or('source_type.eq.editorial,publisher_id.eq.${user.id}')` for all article queries in dashboard pages.
 - **RLS bypass**: Import `createServiceClient()` from `/src/lib/supabase/server.ts` for service role operations (e.g., keyword search INSERT into `news`).
@@ -98,6 +101,10 @@ All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 - `infographic-prompts.ts` — GENERATE_INFOGRAPHIC_PROMPT
 - `lens-prompts.ts` — SAMPLE_EXTRACTION_PROMPT, QA_GENERATION_PROMPT, TEST_TRANSFORM_PROMPT
 - `search-prompts.ts` — SEARCH_SYSTEM_PROMPT, DEEP_RESEARCH_SYSTEM, buildDeepResearchUser, SUMMARY_AGENT_SYSTEM
+- `video-storyboard-prompt.ts` — buildVideoStoryboardPrompt(videoType), GENERATE_VIDEO_STORYBOARD
+- `help-prompts.ts` — FAQ_CHATBOT_SYSTEM_PROMPT
+- `article-prompts.ts` — ARTICLE_EXTRACTION_PROMPT (structured news analysis, 500-word limit)
+- `duration-parser.ts` — parseDurationSeconds() utility
 
 ### Template Selection Logic
 - Query templates at runtime from DB (only `status = 'WORKING'` AND `selection_criteria IS NOT NULL`).
@@ -113,11 +120,15 @@ All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 
 ## Key File Paths
 
-### Core Wizard (6-step flow)
-- `/src/components/wizard/ContentWizard.tsx` — Main orchestrator
+### Core Wizard (6-step flow, 40/60 split layout)
+- `/src/components/wizard/ContentWizard.tsx` — Main orchestrator (40% left controls, 60% right panel)
 - `/src/components/wizard/Step1SelectArticle.tsx` — Two-tile layout: Browse A47 Articles + Search the Web
-- `/src/components/wizard/Step6ReviewStoryboard.tsx` — Storyboard with inline editing
-- `/src/components/wizard/Step7GenerateContent.tsx` — Content generation + refinement + image polling
+- `/src/components/wizard/Step6ReviewStoryboard.tsx` — TOC left, section detail right panel
+- `/src/components/wizard/Step7GenerateContent.tsx` — Controls left, ContentOutputView right panel
+- `/src/components/wizard/right-panels/RecipeCard.tsx` — Steps 1-3 context accumulator (article + lens + format)
+- `/src/components/wizard/right-panels/AngleDetailView.tsx` — Step 4 angle detail display
+- `/src/components/wizard/right-panels/StoryboardSectionView.tsx` — Step 5 section detail with inline editing
+- `/src/components/wizard/right-panels/ContentOutputView.tsx` — Step 6-7 content output display
 
 ### AI System
 - `/src/lib/ai/index.ts` — Barrel re-exports all prompts + utilities
@@ -138,16 +149,51 @@ All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 - `/src/components/figma/` — UI components for template editing/rendering
 - `/src/app/api/figma/` — Proxy routes with ownership checks (to `http://72.62.254.27:8200`)
 
+### Video Pipeline (VPS Worker)
+- `/worker/server.ts` — Express server, job queue, FFmpeg pipeline
+- `/worker/script-expander.ts` — AI expands storyboard beats → scene instructions
+- `/worker/scene-processor.ts` — TTS + I2V/T2I per scene (presenter/voiceover/kinetic modes)
+- `/worker/types.ts` — VideoTypeConfig, SceneInstruction, OverlayIntent types
+- `/worker/remotion/` — Remotion compositions (captions, text cards, overlays)
+- `/worker/remotion/MasterComposition.tsx` — Unified overlay renderer
+- `/worker/remotion/components/` — TitleCard, LowerThird, CaptionBlock, DataCard, LogoBug
+- `/worker/remotion/motion/` — Spring presets, animation functions, position utilities
+- `/worker/sheets-logger.ts` — Google Sheets cost/run logging
+- `/worker/run-logger.ts` — Structured JSON run log (uploaded to Supabase)
+- `/worker/presenters.ts` — AI presenter configs (Ali, Aisha)
+- `/worker/pipeline/dashscope-client.ts` — DashScope API (TTS, I2V, T2I)
+- `/worker/pipeline/text-to-image.ts` — wan2.6-image SSE text-to-image
+
 ### Key API Routes
 - `/src/app/api/runs/[id]/content/refine/route.ts` — Content refinement (6 presets)
+- `/src/app/api/runs/[id]/content/route.ts` — Content generation (carousel/infographic/video/text/audio)
+- `/src/app/api/runs/[id]/storyboard/route.ts` — Storyboard generation (video-aware, joins video_types)
 - `/src/app/api/webhook/n8n-images/route.ts` — n8n image generation proxy
 - `/src/app/api/video-generation/heygen/script/route.ts` — HeyGen video script generation
 - `/src/app/api/saved-articles/route.ts` — GET saved list, POST save article
 - `/src/app/api/saved-articles/[articleId]/route.ts` — GET check saved, DELETE unsave
+- `/src/app/api/automations/[id]/run/route.ts` — Manual "Run Now" trigger for automations
+- `/src/app/api/automations/[id]/toggle/route.ts` — Enable/disable automation with validation
+- `/src/app/api/help/chat/route.ts` — FAQ chatbot (Claude via OpenRouter, FAQ_CHATBOT_SYSTEM_PROMPT)
 
 ### Automations
-- `/src/components/automations/ScheduleAutomationWizard.tsx` — 8-step wizard (schedule → format → topics → notifications → preview → platforms → confirm → complete)
+- `/src/components/automations/ScheduleAutomationWizard.tsx` — 5-step wizard (schedule → format + lens → topics → notifications → confirm)
 - `/src/app/dashboard/automations/wizard/page.tsx` — Wizard page wrapper
+- `/src/lib/automation/executor.ts` — executeAutomation(), updateAutomationStats(), createNotification()
+- `/src/lib/automation/pipeline.ts` — generateAnglesForRun, generateStoryboardForRun, generateContentForRun, synthesizeAudioForRun
+- `/src/lib/automation/article-selector.ts` — selectArticle() based on automation criteria
+- `/src/lib/automation/angle-selector.ts` — selectBestAngle() using House Lens
+- `/src/lib/automation/scheduler.ts` — getDueAutomations() for cron-like scheduling
+
+### Help & Onboarding
+- `/src/app/dashboard/help/page.tsx` — Help documentation page
+- `/src/components/help/FAQChatWidget.tsx` — Floating FAQ chatbot (Claude-powered)
+- `/src/components/dashboard/OnboardingChecklist.tsx` — New user onboarding steps
+
+### Article Detail
+- `/src/app/dashboard/articles/[id]/page.tsx` — Article detail page (title from deep research, relevance signals)
+- `/src/components/articles/ArticleDetailClient.tsx` — AI-extracted article sections (500-word limit)
+- `/src/components/articles/ExpandableOrigin.tsx` — Expandable news origin with "More" toggle
 
 ---
 
@@ -177,7 +223,7 @@ All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 - **Dark surfaces**: Inside dark backgrounds (e.g. AudioPlayer), use `bg-white/10`, `bg-white/20` instead of `bg-muted`
 - **Error states**: `bg-destructive/5 border-destructive/20 text-destructive`
 - **Sidebar**: Navy sidebar with `--sidebar-*` CSS tokens, collapsible icon-only mode
-- **Sidebar nav**: Exactly 6 items (Dashboard, Create, Library, House Lens, Templates, Automations) — no Sources in sidebar
+- **Sidebar nav**: 7 items (Dashboard, Create, Library, House Lens, Templates, Automations, Video) + Help link at bottom — no Sources in sidebar
 - **Card radius**: Dashboard/Sources cards use `rounded-[4px]`, most other cards use default `rounded-lg`
 
 ### CSS Utilities
@@ -197,37 +243,48 @@ All server-side only:
 - `DASHSCOPE_API_KEY` — Alibaba DashScope API key for Qwen3-TTS audio synthesis
 - `FIGMA_API_URL=http://72.62.254.27:8200` — Figma backend proxy
 - `N8N_GRAPHIC_WEBHOOK_URL` — n8n graphic generation webhook
+- `VIDEO_WORKER_URL=http://72.62.254.27:3100` — VPS video worker endpoint
+- `VIDEO_WORKER_SECRET` — Shared secret for worker authentication
 - `createServiceClient()` — Uses service role key to bypass RLS
+
+---
+
+## Vercel Deployment
+
+- **Team**: a47-media (linked via `vercel link`)
+- **Project**: a47-newsroom-platform-andre
+- **Auto-deploy**: Pushes to `main` trigger production deployments via GitHub integration
+- **CLI**: `vercel ls` to check status, `vercel inspect <url>` for details, `vercel logs <url>` for build logs
+- **Node version**: 24.x (configured in `.vercel/project.json`)
+- **Next.js 16 constraint**: Do NOT use `next/dynamic` with `{ ssr: false }` in Server Components — import client components directly instead
 
 ---
 
 ## Current Priorities
 
-### 1. Automation Execution Logic (High)
-Implement background job scheduler for automated content generation:
-- Story selection algorithm based on user criteria
-- AI-driven angle selection using House Lens
-- Auto-generate content to History with notifications
-- Consider: Supabase Edge Functions, cron, or n8n workflows
-
-### 2. Brand Kit Integration (High)
+### 1. Brand Kit Integration (High)
 Connect brand assets to content generation:
 - Feed brand colors to AI prompts for visual content
 - Use brand guidelines in storyboard/content generation
 - Connect AI avatar to video generation workflows
 
-### 3. Multi-Template Support (Medium)
+### 2. Multi-Template Support (Medium)
 Fix Figma template storage to support multiple templates per user:
 - Backend needs to auto-append template_id to path_prefix
 - OR frontend pre-generates template_id before calling convert
 
-### 4. End-to-End Testing (Medium)
+### 3. End-to-End Testing (Medium)
 Verify complete workflow and edge cases:
 - Full flow: dashboard → lens → article → angles → storyboard → content
 - Test all regeneration flows and version navigation
 - Verify n8n image generation (download individual/all, different formats)
 
 **Recently Completed**:
+- News detail page improvements: title from deep research, expandable origin, 500-word extraction limit, relevance signals strip (Feb 23, 2026)
+- Automation wireup: wizard 8→5 steps, Run Now, validation before toggle, execution engine with article/angle selection, help docs, credit system, onboarding checklist, FAQ chatbot (Feb 22, 2026)
+- Wizard right panel redesign: 40/60 split layout, AnimatePresence transitions, RecipeCard context accumulator, per-step detail views (Feb 22, 2026)
+- Video pipeline fixes: CSP media-src for Supabase video playback, video player on history page, storyboard maxTokens 6144→8192 for video (Feb 21, 2026)
+- Video automation pipeline: dynamic video types (presenter/voiceover/kinetic), VPS worker integration, frontend polling (Feb 21, 2026)
 - Platform redesign Phases 11-22: full Figma design parity, semantic tokens, glassmorphism removal, sidebar/header/landing/auth/settings/lens/library/automations (Feb 20, 2026)
 - Audio content generation pipeline: Short Audio format with structured JSON script + Qwen3-TTS synthesis (Feb 19, 2026)
 - Video script route migrated from OpenAI to OpenRouter (Feb 19, 2026)
@@ -253,13 +310,13 @@ Verify complete workflow and edge cases:
 
 ## Development Workflow
 
-### Content Generation Flow
-1. **Step 1**: Select article (browse A47 feed OR keyword search web)
-2. **Step 2**: Select House Lens (brand voice filter)
-3. **Step 3**: Select angle (AI-generated perspectives)
-4. **Step 4**: Review storyboard (format-specific, inline editing)
-5. **Step 5**: Generate content (triggers n8n webhook for graphics)
-6. **Step 6**: Refine content (6 presets: Shorter, Longer, Casual, Formal, Add Data, More Story)
+### Content Generation Flow (40/60 Split Layout)
+1. **Step 1**: Select article (browse A47 feed OR keyword search web) — right panel: empty
+2. **Step 2**: Select House Lens (brand voice filter) — right panel: RecipeCard (article context)
+3. **Step 3**: Select format + angle (AI-generated perspectives) — right panel: RecipeCard (article + lens + format)
+4. **Step 4**: Select angle — right panel: AngleDetailView (full angle detail)
+5. **Step 5**: Review storyboard (TOC left, section detail right) — right panel: StoryboardSectionView
+6. **Step 6-7**: Generate & refine content — right panel: ContentOutputView
 
 ### Keyword Search Flow
 1. User enters keyword → Grok live search (`:online` model)
@@ -268,6 +325,15 @@ Verify complete workflow and edge cases:
 4. Grok deep research (multi-turn) → Claude summarization
 5. INSERT into `news` with `source_type = 'user_search'`
 6. Enter normal wizard flow (Steps 2-6)
+
+### Video Generation Flow
+1. Select article → lens → angle → **Video** format + video type (presenter/voiceover/kinetic)
+2. Storyboard generates video-specific structure (`video_structure` with scenes/beats)
+3. Content route fires-and-forgets to VPS worker (`POST /jobs`)
+4. VPS worker: script expansion → TTS → I2V/T2I → Ken Burns → FFmpeg stitch → Remotion overlays → upload
+5. Frontend polls `content_outputs` for `video_status`, `video_progress`, `video_stage`
+6. When complete: video player with download/open buttons (history page + Step 7)
+7. CSP `media-src` includes `https://*.supabase.co` for video playback
 
 ### Figma Template Flow
 1. Install [Figma Community Plugin](https://www.figma.com/community/plugin/1601619411524108730)

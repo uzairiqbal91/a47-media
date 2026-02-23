@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useCallback, useEffect } from 'react'
+import { useState, useCallback } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
@@ -10,6 +10,7 @@ import {
   Calendar,
   Sparkles,
   FileText,
+  Eye as LensIcon,
   Hash,
   CheckCircle,
   Check,
@@ -23,17 +24,11 @@ import {
 } from 'lucide-react'
 import { motion, AnimatePresence } from 'motion/react'
 import { cn } from '@/lib/utils'
-import { createClient } from '@/lib/supabase/client'
 import type { FormatSpec } from '@/types/database'
 
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
-
-interface LensOption {
-  id: string
-  name: string
-}
 
 interface WizardData {
   // Step 1: Schedule
@@ -57,6 +52,9 @@ interface WizardData {
 }
 
 export interface ScheduleAutomationWizardProps {
+  formatSpecs: FormatSpec[]
+  lenses: Array<{ id: string; name: string }>
+  categories: string[]
   onComplete?: (data: WizardData) => void
   onCancel?: () => void
 }
@@ -97,7 +95,6 @@ const DAYS_OF_WEEK = [
   { value: 6, label: 'Sat' },
 ]
 
-
 function getBrowserTimezone(): string {
   try {
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -127,7 +124,13 @@ const STEPS = [
 // Component
 // ---------------------------------------------------------------------------
 
-export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutomationWizardProps) {
+export function ScheduleAutomationWizard({
+  formatSpecs,
+  lenses,
+  categories,
+  onComplete,
+  onCancel,
+}: ScheduleAutomationWizardProps) {
   const [currentStep, setCurrentStep] = useState(0)
   const [maxStepReached, setMaxStepReached] = useState(0)
 
@@ -144,64 +147,6 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
   })
 
   const [keywordInput, setKeywordInput] = useState('')
-
-  // Data from DB
-  const [lenses, setLenses] = useState<LensOption[]>([])
-  const [formatSpecs, setFormatSpecs] = useState<FormatSpec[]>([])
-  const [categories, setCategories] = useState<string[]>([])
-  const [loadingLenses, setLoadingLenses] = useState(true)
-  const [loadingFormats, setLoadingFormats] = useState(true)
-
-  // Fetch lenses and format specs on mount
-  useEffect(() => {
-    const supabase = createClient()
-
-    async function fetchLenses() {
-      const { data: { user } } = await supabase.auth.getUser()
-      if (!user) return
-
-      // Only show lenses that have a definitive version
-      const { data } = await supabase
-        .from('lenses')
-        .select(`
-          id,
-          name,
-          lens_versions!inner (
-            id
-          )
-        `)
-        .eq('publisher_id', user.id)
-        .eq('lens_versions.is_current', true)
-        .eq('lens_versions.is_definitive', true)
-
-      setLenses(data?.map(l => ({ id: l.id, name: l.name })) || [])
-      setLoadingLenses(false)
-    }
-
-    async function fetchFormatSpecs() {
-      const { data } = await supabase
-        .from('format_specs')
-        .select('*')
-        .eq('is_active', true)
-        .order('format')
-
-      setFormatSpecs(data || [])
-      setLoadingFormats(false)
-    }
-
-    async function fetchCategories() {
-      const { data: news } = await supabase
-        .from('news')
-        .select('category')
-
-      const unique = Array.from(new Set(news?.map(n => n.category).filter(Boolean) as string[]))
-      setCategories(unique.sort())
-    }
-
-    fetchLenses()
-    fetchFormatSpecs()
-    fetchCategories()
-  }, [])
 
   // --- Updaters ---
 
@@ -368,7 +313,7 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
           Schedule Setup
         </h2>
         <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
-          Configure when your automation should run.
+          Name your automation and configure when it should run.
         </p>
       </div>
 
@@ -464,12 +409,7 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
         </p>
       </div>
 
-      {loadingLenses ? (
-        <div className="py-12 text-center">
-          <div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin mx-auto mb-3" />
-          <p className="text-sm text-muted-foreground">Loading lenses...</p>
-        </div>
-      ) : lenses.length === 0 ? (
+      {lenses.length === 0 ? (
         <div className="rounded-lg border border-dashed bg-muted/50 p-8 text-center">
           <Sparkles className="w-8 h-8 text-muted-foreground mx-auto mb-3" />
           <h3 className="text-sm font-semibold text-foreground mb-1">No House Lenses found</h3>
@@ -540,47 +480,40 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
           </p>
         </div>
 
-        {loadingFormats ? (
-          <div className="py-12 text-center">
-            <div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin mx-auto mb-3" />
-            <p className="text-sm text-muted-foreground">Loading formats...</p>
-          </div>
-        ) : (
-          <div className="space-y-4">
-            {Object.entries(groupedFormats).map(([format, specs]) => (
-              <div key={format}>
-                <Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2 block">
-                  {format}
-                </Label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {specs.map(spec => {
-                    const selected = wizardData.format_spec_id === spec.id
-                    return (
-                      <button
-                        key={spec.id}
-                        type="button"
-                        onClick={() => updateField('format_spec_id', spec.id)}
-                        className={cn(
-                          'relative rounded-lg border p-4 text-left transition-all duration-300',
-                          selected
-                            ? 'border-primary bg-primary/5 ring-1 ring-primary'
-                            : 'border-border bg-card hover:border-foreground/20'
-                        )}
-                      >
-                        {selected && (
-                          <div className="absolute top-3 right-3 w-5 h-5 rounded-full bg-primary flex items-center justify-center">
-                            <Check className="w-3 h-3 text-white" />
-                          </div>
-                        )}
-                        <span className="text-sm font-semibold text-foreground">{spec.spec_name}</span>
-                      </button>
-                    )
-                  })}
-                </div>
+        <div className="space-y-4">
+          {Object.entries(groupedFormats).map(([format, specs]) => (
+            <div key={format}>
+              <Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2 block">
+                {format}
+              </Label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {specs.map(spec => {
+                  const selected = wizardData.format_spec_id === spec.id
+                  return (
+                    <button
+                      key={spec.id}
+                      type="button"
+                      onClick={() => updateField('format_spec_id', spec.id)}
+                      className={cn(
+                        'relative rounded-lg border p-4 text-left transition-all duration-300',
+                        selected
+                          ? 'border-primary bg-primary/5 ring-1 ring-primary'
+                          : 'border-border bg-card hover:border-foreground/20'
+                      )}
+                    >
+                      {selected && (
+                        <div className="absolute top-3 right-3 w-5 h-5 rounded-full bg-primary flex items-center justify-center">
+                          <Check className="w-3 h-3 text-white" />
+                        </div>
+                      )}
+                      <span className="text-sm font-semibold text-foreground">{spec.spec_name}</span>
+                    </button>
+                  )
+                })}
               </div>
-            ))}
-          </div>
-        )}
+            </div>
+          ))}
+        </div>
       </div>
     )
   }
@@ -620,6 +553,9 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
               </button>
             )
           })}
+          {categories.length === 0 && (
+            <p className="text-sm text-muted-foreground italic">No categories available</p>
+          )}
         </div>
       </div>
 
@@ -741,7 +677,7 @@ export function ScheduleAutomationWizard({ onComplete, onCancel }: ScheduleAutom
           {/* Topics */}
           <div className="p-4">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1">
-              Topics
+              Story Criteria
             </h3>
             {allFilters.length > 0 ? (
               <div className="flex flex-wrap gap-2">

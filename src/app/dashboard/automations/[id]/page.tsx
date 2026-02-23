@@ -153,11 +153,11 @@ export default function AutomationDetailPage() {
   if (error || !automation) {
     return (
       <div className="max-w-5xl mx-auto">
-        <div className="bg-destructive/5 border border-destructive/20 rounded-xl p-6 text-center">
-          <p className="text-destructive">{error || 'Automation not found'}</p>
+        <div className="p-6 rounded-lg border border-destructive/20 bg-destructive/5 text-center">
+          <p className="text-sm text-destructive">{error || 'Automation not found'}</p>
           <Link
             href="/dashboard/automations"
-            className="inline-block mt-4 text-primary hover:underline"
+            className="inline-block mt-4 text-primary hover:underline text-sm"
           >
             Back to Automations
           </Link>
@@ -174,9 +174,9 @@ export default function AutomationDetailPage() {
       <div className="mb-6">
         <Link
           href="/dashboard/automations"
-          className="inline-flex items-center text-sm text-muted-foreground hover:text-primary mb-4"
+          className="inline-flex items-center text-sm text-muted-foreground hover:text-primary mb-4 gap-1"
         >
-          <svg className="w-4 h-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
           </svg>
           Back to Automations

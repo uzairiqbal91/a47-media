@@ -135,8 +135,8 @@ export function SettingsForm({
   const [contentAlerts, setContentAlerts] = useState(preferences?.content_alerts ?? true)
   const [weeklyDigest, setWeeklyDigest] = useState(preferences?.weekly_digest ?? false)
   const [automationRule, setAutomationRule] = useState(preferences?.automation_rule || 'ask_everytime')
-  const [defaultLensId, setDefaultLensId] = useState(publisher?.default_lens_id || '')
-  const [defaultFormat, setDefaultFormat] = useState(publisher?.default_format || '')
+  const [defaultLensId, setDefaultLensId] = useState(publisher?.default_lens_id || 'none')
+  const [defaultFormat, setDefaultFormat] = useState(publisher?.default_format || 'none')
   const [prefSaving, setPrefSaving] = useState(false)
   const prefDebounce = useRef<NodeJS.Timeout | null>(null)
 
@@ -182,7 +182,7 @@ export function SettingsForm({
           interests,
           updated_at: new Date().toISOString(),
         })
-        .eq('publisher_id', user.id)
+        .eq('id', user.id)
 
       if (error) throw error
       setProfileMessage({ type: 'success', text: 'Profile updated successfully' })
@@ -283,10 +283,10 @@ export function SettingsForm({
       await supabase
         .from('publishers')
         .update({
-          default_lens_id: value || null,
+          default_lens_id: value === 'none' ? null : value,
           updated_at: new Date().toISOString(),
         })
-        .eq('publisher_id', user.id)
+        .eq('id', user.id)
     } catch (error) {
       console.error('[SettingsForm] Default lens save error:', error)
     }
@@ -299,10 +299,10 @@ export function SettingsForm({
       await supabase
         .from('publishers')
         .update({
-          default_format: value || null,
+          default_format: value === 'none' ? null : value,
           updated_at: new Date().toISOString(),
         })
-        .eq('publisher_id', user.id)
+        .eq('id', user.id)
     } catch (error) {
       console.error('[SettingsForm] Default format save error:', error)
     }
@@ -689,7 +689,7 @@ export function SettingsForm({
                       <SelectValue placeholder="No default (select each time)" />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="">No default</SelectItem>
+                      <SelectItem value="none">No default</SelectItem>
                       {lenses.map(lens => (
                         <SelectItem key={lens.id} value={lens.id}>{lens.name}</SelectItem>
                       ))}
@@ -711,7 +711,7 @@ export function SettingsForm({
                     <SelectValue placeholder="No default (select each time)" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="">No default</SelectItem>
+                    <SelectItem value="none">No default</SelectItem>
                     {formats.map(f => (
                       <SelectItem key={f.id} value={f.spec_name}>{f.spec_name}</SelectItem>
                     ))}

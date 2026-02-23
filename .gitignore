@@ -30,3 +30,9 @@ tsconfig.tsbuildinfo
 *.sw?
 .vercel
 .env*.local
+
+# Dev/debug artifacts
+test_run_*.txt
+test_run_*.json
+n8n_workflow_builder.js
+news_prod.json

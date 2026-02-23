@@ -116,3 +116,30 @@ export type {
   TemplateTextLimit,
   TemplateInputField,
 } from './database'
+
+// ============================================
+// VIDEO TYPES
+// ============================================
+export type {
+  HeyGenAvatar,
+  HeyGenLocale,
+  HeyGenVoice,
+  VideoWizardData,
+  VideoRecord,
+  VideoStatus,
+  VideoGenerationPayload,
+  VideoGenerationResponse,
+  WizardStepProps,
+  AspectRatio,
+  AvatarExpression,
+  TalkingStyle,
+} from './video'
+
+export type { WizardStep as VideoWizardStep } from './video'
+
+export {
+  WIZARD_STEPS,
+  WIZARD_STEP_LABELS,
+  ASPECT_RATIOS,
+  DEFAULT_WIZARD_DATA,
+} from './video'

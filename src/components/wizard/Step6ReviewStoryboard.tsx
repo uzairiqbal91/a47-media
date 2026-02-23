@@ -1,883 +1,363 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
-import type { WizardData } from './ContentWizard'
-import type { Storyboard, VideoStructure, AudioStructure, TextStructure, GraphicStructure } from '@/types/database'
+import { Spinner } from '@/components/ui/spinner'
+import type { WizardData } from '@/types/wizard'
+import type { Storyboard } from '@/types/database'
+import { type StoryboardSectionData } from './right-panels/StoryboardSectionView'
+import { StoryboardFullView } from './right-panels/StoryboardFullView'
 
 interface Step6Props {
   wizardData: WizardData
   updateWizardData: (updates: Partial<WizardData>) => void
   nextStep: () => void
   prevStep: () => void
+  onRightPanelUpdate: (content: React.ReactNode, key: string) => void
 }
 
-// Collapsible Section Component with Edit Mode
-function CollapsibleSection({
-  title,
-  children,
-  defaultOpen = true,
-  onEdit,
-  isEditing = false
-}: {
-  title: string
-  children: React.ReactNode
-  defaultOpen?: boolean
-  onEdit?: () => void
-  isEditing?: boolean
-}) {
-  const [isOpen, setIsOpen] = useState(defaultOpen)
-
-  return (
-    <div className={`border rounded-xl mb-4 overflow-hidden ${isEditing ? 'border-primary ring-2 ring-primary/20' : 'border'}`}>
-      <div className="w-full flex items-center justify-between p-4 bg-muted/50">
-        <button
-          onClick={() => setIsOpen(!isOpen)}
-          className="flex-1 flex items-center gap-2 hover:bg-muted -m-4 p-4 transition-colors"
-        >
-          <h4 className="text-sm font-bold text-foreground">{title}</h4>
-          <svg
-            className={`w-5 h-5 text-muted-foreground transition-transform ${isOpen ? 'rotate-180' : ''}`}
-            fill="none"
-            viewBox="0 0 24 24"
-            stroke="currentColor"
-          >
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-          </svg>
-        </button>
-        {onEdit && (
-          <button
-            onClick={(e) => {
-              e.stopPropagation()
-              onEdit()
-              if (!isOpen) setIsOpen(true)
-            }}
-            className={`ml-2 px-3 py-1.5 text-xs font-semibold rounded transition-colors ${
-              isEditing
-                ? 'bg-primary text-white'
-                : 'bg-white border border text-foreground hover:bg-muted/50'
-            }`}
-          >
-            {isEditing ? (
-              <span className="flex items-center gap-1">
-                <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
-                </svg>
-                Editing
-              </span>
-            ) : (
-              'Edit'
-            )}
-          </button>
-        )}
-      </div>
-      {isOpen && (
-        <div className="p-6 bg-white">
-          {children}
-        </div>
-      )}
-    </div>
-  )
+// -- TOC Item Type --
+interface TocItem {
+  id: string
+  label: string
+  badge?: string
+  editable: boolean
 }
 
-// Video Storyboard Display
-function VideoStoryboardDisplay({
-  video,
-  editingActIndex,
-  onEditAct,
-  onUpdateBeat,
-  onSaveEdit,
-  onCancelEdit
-}: {
-  video: VideoStructure
-  editingActIndex: number | null
-  onEditAct: (actIndex: number) => void
-  onUpdateBeat: (actIndex: number, beatIndex: number, field: string, value: string) => void
-  onSaveEdit: () => void
-  onCancelEdit: () => void
-}) {
-  return (
-    <div className="space-y-4">
-      {video.acts.map((act, actIndex) => (
-        <CollapsibleSection
-          key={actIndex}
-          title={`${act.act_name} (${act.timing})`}
-          defaultOpen={actIndex === 0}
-          onEdit={() => onEditAct(actIndex)}
-          isEditing={editingActIndex === actIndex}
-        >
-          <div className="space-y-6">
-            {act.beats.map((beat, beatIndex) => (
-              <div key={beatIndex} className="border-l-4 border-primary pl-4">
-                <div className="flex items-start justify-between mb-2">
-                  <h5 className="font-bold text-primary">Beat {beat.beat_number}</h5>
-                  <span className="text-xs font-mono bg-primary/10 text-primary px-2 py-1 rounded">{beat.timing}</span>
-                </div>
+// -- Generate TOC items from storyboard --
+function getTocItems(storyboard: Storyboard, formatType: string): TocItem[] {
+  const items: TocItem[] = [
+    { id: 'summary', label: 'Summary', editable: false },
+  ]
 
-                <div className="space-y-2 text-sm">
-                  <div>
-                    <span className="font-semibold text-muted-foreground">Shot: </span>
-                    {editingActIndex === actIndex ? (
-                      <select
-                        value={beat.shot_type}
-                        onChange={(e) => onUpdateBeat(actIndex, beatIndex, 'shot_type', e.target.value)}
-                        className="ml-2 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
-                      >
-                        <option value="extreme close-up">Extreme Close-up</option>
-                        <option value="close-up">Close-up</option>
-                        <option value="medium">Medium</option>
-                        <option value="wide">Wide</option>
-                        <option value="establishing">Establishing</option>
-                      </select>
-                    ) : (
-                      <span className="text-foreground capitalize">{beat.shot_type}</span>
-                    )}
-                  </div>
+  if (storyboard.narrative_strategy?.length) {
+    items.push({ id: 'narrative-strategy', label: 'Narrative Strategy', editable: false })
+  }
+  if (storyboard.audience_starting_point?.length) {
+    items.push({ id: 'audience-starting-point', label: 'Audience Starting Point', editable: false })
+  }
 
-                  <div>
-                    <span className="font-semibold text-muted-foreground">Visual: </span>
-                    {editingActIndex === actIndex ? (
-                      <textarea
-                        value={beat.visual_description}
-                        onChange={(e) => onUpdateBeat(actIndex, beatIndex, 'visual_description', e.target.value)}
-                        className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
-                        rows={2}
-                      />
-                    ) : (
-                      <span className="text-foreground">{beat.visual_description}</span>
-                    )}
-                  </div>
+  if (formatType === 'video' && storyboard.video_structure) {
+    storyboard.video_structure.acts.forEach((act, i) => {
+      items.push({ id: `act-${i}`, label: act.act_name, badge: `${act.beats.length} beats`, editable: true })
+    })
+    if (storyboard.video_structure.retention_hooks?.length) {
+      items.push({ id: 'retention-hooks', label: 'Retention Hooks', editable: false })
+    }
+    if (storyboard.video_structure.b_roll_opportunities?.length) {
+      items.push({ id: 'b-roll', label: 'B-Roll', editable: false })
+    }
+  }
 
-                  <div>
-                    <span className="font-semibold text-muted-foreground">Narration: </span>
-                    {editingActIndex === actIndex ? (
-                      <textarea
-                        value={beat.narration}
-                        onChange={(e) => onUpdateBeat(actIndex, beatIndex, 'narration', e.target.value)}
-                        className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
-                        rows={2}
-                      />
-                    ) : (
-                      <span className="text-foreground italic">"{beat.narration}"</span>
-                    )}
-                  </div>
+  if (formatType === 'audio' && storyboard.audio_structure) {
+    storyboard.audio_structure.segments.forEach((seg, i) => {
+      items.push({ id: `segment-${i}`, label: seg.segment_name, badge: `~${seg.duration_minutes}m`, editable: true })
+    })
+    if (storyboard.audio_structure.sound_design?.length) {
+      items.push({ id: 'sound-design', label: 'Sound Design', editable: false })
+    }
+    if (storyboard.audio_structure.segue_suggestions?.length) {
+      items.push({ id: 'segues', label: 'Segue Suggestions', editable: false })
+    }
+  }
 
-                  {(beat.audio_notes || editingActIndex === actIndex) && (
-                    <div>
-                      <span className="font-semibold text-muted-foreground">Audio: </span>
-                      {editingActIndex === actIndex ? (
-                        <input
-                          type="text"
-                          value={beat.audio_notes || ''}
-                          onChange={(e) => onUpdateBeat(actIndex, beatIndex, 'audio_notes', e.target.value)}
-                          className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
-                          placeholder="Music/SFX cues (optional)"
-                        />
-                      ) : (
-                        <span className="text-foreground">{beat.audio_notes}</span>
-                      )}
-                    </div>
-                  )}
+  if (formatType === 'text' && storyboard.text_structure) {
+    items.push({ id: 'text-intro', label: 'Introduction', badge: `~${storyboard.text_structure.introduction.word_count_target}w`, editable: true })
+    storyboard.text_structure.sections.forEach((sec, i) => {
+      items.push({ id: `text-section-${i}`, label: sec.title, badge: `~${sec.word_count_target}w`, editable: true })
+    })
+    items.push({ id: 'text-conclusion', label: 'Conclusion', badge: `~${storyboard.text_structure.conclusion.word_count_target}w`, editable: true })
+    if (storyboard.text_structure.seo_notes?.length) {
+      items.push({ id: 'seo-notes', label: 'SEO Notes', editable: false })
+    }
+  }
 
-                  {(beat.on_screen_text || editingActIndex === actIndex) && (
-                    <div>
-                      <span className="font-semibold text-muted-foreground">On-Screen Text: </span>
-                      {editingActIndex === actIndex ? (
-                        <input
-                          type="text"
-                          value={beat.on_screen_text || ''}
-                          onChange={(e) => onUpdateBeat(actIndex, beatIndex, 'on_screen_text', e.target.value)}
-                          className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
-                          placeholder="Graphics, captions (optional)"
-                        />
-                      ) : (
-                        <span className="text-foreground font-bold">"{beat.on_screen_text}"</span>
-                      )}
-                    </div>
-                  )}
+  if (formatType === 'graphic' && storyboard.graphic_structure) {
+    items.push({ id: 'visual-hierarchy', label: 'Visual Hierarchy', editable: false })
+    storyboard.graphic_structure.slides_or_sections.forEach((slide, i) => {
+      items.push({ id: `slide-${i}`, label: `Slide ${slide.slide_number}: ${slide.section_name}`, editable: true })
+    })
+    items.push({ id: 'design-specs', label: 'Design Specs', editable: false })
+  }
 
-                  {(beat.article_anchor || editingActIndex === actIndex) && (
-                    <div>
-                      <span className="font-semibold text-muted-foreground text-xs">Source: </span>
-                      {editingActIndex === actIndex ? (
-                        <input
-                          type="text"
-                          value={beat.article_anchor || ''}
-                          onChange={(e) => onUpdateBeat(actIndex, beatIndex, 'article_anchor', e.target.value)}
-                          className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-xs"
-                          placeholder="Article quote/reference (optional)"
-                        />
-                      ) : (
-                        <div className="text-xs text-blue-600 mt-2">
-                          📎 {beat.article_anchor}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </div>
-            ))}
-
-            {/* Save/Cancel Buttons for Editing Act */}
-            {editingActIndex === actIndex && (
-              <div className="flex items-center gap-3 pt-4 border-t">
-                <Button variant="default" size="sm" onClick={onSaveEdit}>
-                  Save Changes
-                </Button>
-                <Button variant="ghost" size="sm" onClick={onCancelEdit}>
-                  Cancel
-                </Button>
-              </div>
-            )}
-          </div>
-        </CollapsibleSection>
-      ))}
-
-      {video.retention_hooks && video.retention_hooks.length > 0 && (
-        <div className="bg-green-50 rounded-lg p-4 border border-green-200">
-          <h5 className="font-bold text-green-900 mb-2 text-sm">🎯 Retention Hooks</h5>
-          <ul className="space-y-1 text-sm text-green-800">
-            {video.retention_hooks.map((hook, i) => (
-              <li key={i} className="flex items-start gap-2">
-                <span className="text-green-600 mt-1">•</span>
-                <span>{hook}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {video.b_roll_opportunities && video.b_roll_opportunities.length > 0 && (
-        <div className="bg-purple-50 rounded-lg p-4 border border-purple-200">
-          <h5 className="font-bold text-purple-900 mb-2 text-sm">🎬 B-Roll Opportunities</h5>
-          <ul className="space-y-1 text-sm text-purple-800">
-            {video.b_roll_opportunities.map((opportunity, i) => (
-              <li key={i} className="flex items-start gap-2">
-                <span className="text-purple-600 mt-1">•</span>
-                <span>{opportunity}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-    </div>
-  )
+  return items
 }
 
-// Audio Storyboard Display
-function AudioStoryboardDisplay({
-  audio,
-  editingSegmentIndex,
-  onEditSegment,
-  onUpdateSegment,
-  onSaveEdit,
-  onCancelEdit
-}: {
-  audio: AudioStructure
-  editingSegmentIndex: number | null
-  onEditSegment: (segmentIndex: number) => void
-  onUpdateSegment: (segmentIndex: number, field: string, value: any) => void
-  onSaveEdit: () => void
-  onCancelEdit: () => void
-}) {
-  return (
-    <div className="space-y-4">
-      {audio.segments.map((segment, index) => (
-        <CollapsibleSection
-          key={index}
-          title={`${segment.segment_name} (${segment.timing} / ~${segment.duration_minutes} min)`}
-          defaultOpen={index === 0}
-          onEdit={() => onEditSegment(index)}
-          isEditing={editingSegmentIndex === index}
-        >
-          <div className="space-y-4">
-            <div>
-              <h5 className="font-semibold text-foreground mb-2 text-sm">Segment Name:</h5>
-              {editingSegmentIndex === index ? (
-                <input
-                  type="text"
-                  value={segment.segment_name}
-                  onChange={(e) => onUpdateSegment(index, 'segment_name', e.target.value)}
-                  className="w-full px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
-                />
-              ) : (
-                <span className="text-foreground">{segment.segment_name}</span>
-              )}
-            </div>
+// -- Extract section data for StoryboardSectionView --
+function getSectionData(
+  sectionId: string,
+  storyboard: Storyboard,
+  formatType: string,
+  angleName: string,
+  formatName: string,
+): StoryboardSectionData | null {
+  if (sectionId === 'summary') {
+    return {
+      type: 'summary',
+      angleName,
+      formatName,
+      frameworkName: storyboard.narrative_framework?.name || 'Auto-selected',
+      frameworkRationale: storyboard.narrative_framework?.rationale,
+      formatType,
+    }
+  }
+  if (sectionId === 'narrative-strategy') {
+    return { type: 'list', items: storyboard.narrative_strategy || [] }
+  }
+  if (sectionId === 'audience-starting-point') {
+    return { type: 'list', items: storyboard.audience_starting_point || [] }
+  }
 
-            <div>
-              <h5 className="font-semibold text-foreground mb-2 text-sm">Timing & Duration:</h5>
-              {editingSegmentIndex === index ? (
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={segment.timing}
-                    onChange={(e) => onUpdateSegment(index, 'timing', e.target.value)}
-                    className="flex-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
-                    placeholder="0:00-2:00"
-                  />
-                  <input
-                    type="number"
-                    value={segment.duration_minutes}
-                    onChange={(e) => onUpdateSegment(index, 'duration_minutes', parseFloat(e.target.value))}
-                    className="w-24 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
-                    placeholder="Minutes"
-                  />
-                </div>
-              ) : (
-                <span className="text-foreground">{segment.timing} / ~{segment.duration_minutes} min</span>
-              )}
-            </div>
+  // Video
+  if (sectionId.startsWith('act-') && storyboard.video_structure) {
+    const i = parseInt(sectionId.split('-')[1])
+    return { type: 'video-act', act: storyboard.video_structure.acts[i], actIndex: i }
+  }
+  if (sectionId === 'retention-hooks' && storyboard.video_structure) {
+    return { type: 'supplementary', variant: 'retention-hooks', items: storyboard.video_structure.retention_hooks || [] }
+  }
+  if (sectionId === 'b-roll' && storyboard.video_structure) {
+    return { type: 'supplementary', variant: 'b-roll', items: storyboard.video_structure.b_roll_opportunities || [] }
+  }
 
-            <div>
-              <h5 className="font-semibold text-foreground mb-2 text-sm">Content:</h5>
-              {editingSegmentIndex === index ? (
-                <textarea
-                  value={Array.isArray(segment.script_or_points) ? segment.script_or_points.join('\n') : segment.script_or_points}
-                  onChange={(e) => onUpdateSegment(index, 'script_or_points', e.target.value)}
-                  className="w-full px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
-                  rows={6}
-                  placeholder="Script or talking points"
-                />
-              ) : (
-                <>
-                  {Array.isArray(segment.script_or_points) ? (
-                    <ul className="space-y-1">
-                      {segment.script_or_points.map((point, i) => (
-                        <li key={i} className="flex items-start gap-2 text-sm text-foreground">
-                          <span className="text-primary mt-1">•</span>
-                          <span>{point}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="text-sm text-foreground whitespace-pre-wrap italic">{segment.script_or_points}</p>
-                  )}
-                </>
-              )}
-            </div>
+  // Audio
+  if (sectionId.startsWith('segment-') && storyboard.audio_structure) {
+    const i = parseInt(sectionId.split('-')[1])
+    return { type: 'audio-segment', segment: storyboard.audio_structure.segments[i], segmentIndex: i }
+  }
+  if (sectionId === 'sound-design' && storyboard.audio_structure) {
+    return { type: 'supplementary', variant: 'sound-design', items: storyboard.audio_structure.sound_design || [] }
+  }
+  if (sectionId === 'segues' && storyboard.audio_structure) {
+    return { type: 'supplementary', variant: 'segues', items: storyboard.audio_structure.segue_suggestions || [] }
+  }
 
-            {(segment.pacing_cues || editingSegmentIndex === index) && segment.pacing_cues && segment.pacing_cues.length > 0 && (
-              <div className="bg-yellow-50 rounded-lg p-3 border border-yellow-200">
-                <h5 className="font-semibold text-yellow-900 mb-2 text-xs">🎵 Pacing Cues</h5>
-                <ul className="space-y-1">
-                  {segment.pacing_cues.map((cue, i) => (
-                    <li key={i} className="text-xs text-yellow-800">{cue}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
+  // Text
+  if (sectionId === 'text-intro' && storyboard.text_structure) {
+    return { type: 'text-intro', intro: storyboard.text_structure.introduction }
+  }
+  if (sectionId.startsWith('text-section-') && storyboard.text_structure) {
+    const i = parseInt(sectionId.split('-')[2])
+    return { type: 'text-section', section: storyboard.text_structure.sections[i], sectionIndex: i }
+  }
+  if (sectionId === 'text-conclusion' && storyboard.text_structure) {
+    return { type: 'text-conclusion', conclusion: storyboard.text_structure.conclusion }
+  }
+  if (sectionId === 'seo-notes' && storyboard.text_structure) {
+    return { type: 'supplementary', variant: 'seo-notes', items: storyboard.text_structure.seo_notes || [] }
+  }
 
-            {(segment.article_anchor || editingSegmentIndex === index) && (
-              <div>
-                <h5 className="font-semibold text-foreground mb-2 text-xs">Source:</h5>
-                {editingSegmentIndex === index ? (
-                  <input
-                    type="text"
-                    value={segment.article_anchor || ''}
-                    onChange={(e) => onUpdateSegment(index, 'article_anchor', e.target.value)}
-                    className="w-full px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-xs"
-                    placeholder="Article quote/reference (optional)"
-                  />
-                ) : (
-                  <div className="text-xs text-blue-600">
-                    📎 {segment.article_anchor}
-                  </div>
-                )}
-              </div>
-            )}
+  // Graphic
+  if (sectionId === 'visual-hierarchy' && storyboard.graphic_structure) {
+    return { type: 'visual-hierarchy', hierarchy: storyboard.graphic_structure.visual_hierarchy }
+  }
+  if (sectionId.startsWith('slide-') && storyboard.graphic_structure) {
+    const i = parseInt(sectionId.split('-')[1])
+    return { type: 'graphic-slide', slide: storyboard.graphic_structure.slides_or_sections[i], slideIndex: i }
+  }
+  if (sectionId === 'design-specs' && storyboard.graphic_structure) {
+    return { type: 'design-specs', specs: storyboard.graphic_structure.design_specs }
+  }
 
-            {/* Save/Cancel Buttons */}
-            {editingSegmentIndex === index && (
-              <div className="flex items-center gap-3 pt-4 border-t">
-                <Button variant="default" size="sm" onClick={onSaveEdit}>
-                  Save Changes
-                </Button>
-                <Button variant="ghost" size="sm" onClick={onCancelEdit}>
-                  Cancel
-                </Button>
-              </div>
-            )}
-          </div>
-        </CollapsibleSection>
-      ))}
-
-      {audio.sound_design && audio.sound_design.length > 0 && (
-        <div className="bg-purple-50 rounded-lg p-4 border border-purple-200">
-          <h5 className="font-bold text-purple-900 mb-2 text-sm">🔊 Sound Design</h5>
-          <div className="space-y-2">
-            {audio.sound_design.map((design, i) => (
-              <div key={i} className="text-sm">
-                <span className="font-mono text-xs text-purple-700">{design.timing}</span>
-                <span className="mx-2 text-purple-600">→</span>
-                <span className="text-purple-900">{design.element}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {audio.segue_suggestions && audio.segue_suggestions.length > 0 && (
-        <div className="bg-blue-50 rounded-lg p-4 border border-blue-200">
-          <h5 className="font-bold text-blue-900 mb-2 text-sm">🔄 Segue Suggestions</h5>
-          <ul className="space-y-1 text-sm text-blue-800">
-            {audio.segue_suggestions.map((segue, i) => (
-              <li key={i}>{segue}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-    </div>
-  )
+  return null
 }
 
-// Text Storyboard Display
-function TextStoryboardDisplay({
-  text,
-  editingSectionIndex,
-  onEditSection,
-  onUpdateTextSection,
-  onSaveEdit,
-  onCancelEdit
-}: {
-  text: TextStructure
-  editingSectionIndex: number | null
-  onEditSection: (sectionIndex: number) => void
-  onUpdateTextSection: (sectionIndex: number, field: string, value: any) => void
-  onSaveEdit: () => void
-  onCancelEdit: () => void
-}) {
-  // Index mapping: -1 = intro, 0...N = sections, N+1 = conclusion
-  const isEditingIntro = editingSectionIndex === -1
-  const isEditingConclusion = editingSectionIndex === (text.sections.length)
+// -- Deep set helper (with prototype pollution guard) --
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
-  return (
-    <div className="space-y-4">
-      <div className="bg-primary/5 rounded-lg p-4 border border-primary/20">
-        <div className="flex items-start justify-between">
-          <div className="flex-1">
-            <h4 className="text-xl font-bold text-foreground mb-1">{text.title.text}</h4>
-            <div className="flex items-center gap-3 text-xs text-muted-foreground">
-              <span>{text.title.character_count} characters</span>
-              {text.title.seo_keyword && (
-                <span className="bg-green-100 text-green-700 px-2 py-0.5 rounded">SEO: {text.title.seo_keyword}</span>
-              )}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <CollapsibleSection
-        title={`Introduction (~${text.introduction.word_count_target} words)`}
-        onEdit={() => onEditSection(-1)}
-        isEditing={isEditingIntro}
-      >
-        <div className="space-y-3 text-sm">
-          <div>
-            <span className="font-semibold text-muted-foreground">Hook: </span>
-            {isEditingIntro ? (
-              <textarea
-                value={text.introduction.hook}
-                onChange={(e) => onUpdateTextSection(-1, 'introduction.hook', e.target.value)}
-                className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
-                rows={2}
-              />
-            ) : (
-              <span className="text-foreground">{text.introduction.hook}</span>
-            )}
-          </div>
-          <div>
-            <span className="font-semibold text-muted-foreground">Stakes: </span>
-            {isEditingIntro ? (
-              <textarea
-                value={text.introduction.stakes}
-                onChange={(e) => onUpdateTextSection(-1, 'introduction.stakes', e.target.value)}
-                className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
-                rows={2}
-              />
-            ) : (
-              <span className="text-foreground">{text.introduction.stakes}</span>
-            )}
-          </div>
-          <div>
-            <span className="font-semibold text-muted-foreground">Preview: </span>
-            {isEditingIntro ? (
-              <textarea
-                value={text.introduction.preview}
-                onChange={(e) => onUpdateTextSection(-1, 'introduction.preview', e.target.value)}
-                className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
-                rows={2}
-              />
-            ) : (
-              <span className="text-foreground">{text.introduction.preview}</span>
-            )}
-          </div>
-
-          {isEditingIntro && (
-            <div className="flex items-center gap-3 pt-4 border-t">
-              <Button variant="default" size="sm" onClick={onSaveEdit}>
-                Save Changes
-              </Button>
-              <Button variant="ghost" size="sm" onClick={onCancelEdit}>
-                Cancel
-              </Button>
-            </div>
-          )}
-        </div>
-      </CollapsibleSection>
-
-      {text.sections.map((section, index) => (
-        <CollapsibleSection
-          key={index}
-          title={`${section.heading_level}: ${section.title} (~${section.word_count_target} words)`}
-          onEdit={() => onEditSection(index)}
-          isEditing={editingSectionIndex === index}
-        >
-          <div className="space-y-4">
-            <div>
-              <span className="font-semibold text-muted-foreground text-sm">Section Title: </span>
-              {editingSectionIndex === index ? (
-                <input
-                  type="text"
-                  value={section.title}
-                  onChange={(e) => onUpdateTextSection(index, 'title', e.target.value)}
-                  className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
-                />
-              ) : null}
-            </div>
-
-            {section.content_outline && (
-              <div>
-                <span className="font-semibold text-muted-foreground text-sm">Content Outline: </span>
-                {editingSectionIndex === index ? (
-                  <textarea
-                    value={section.content_outline.join('\n')}
-                    onChange={(e) => onUpdateTextSection(index, 'content_outline', e.target.value.split('\n'))}
-                    className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
-                    rows={4}
-                    placeholder="One point per line"
-                  />
-                ) : (
-                  <ul className="space-y-1 mt-1">
-                    {section.content_outline.map((point, i) => (
-                      <li key={i} className="flex items-start gap-2 text-sm text-foreground">
-                        <span className="text-primary mt-1">•</span>
-                        <span>{point}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            )}
-
-            {(section.article_anchor || editingSectionIndex === index) && (
-              <div>
-                <span className="font-semibold text-muted-foreground text-xs">Source: </span>
-                {editingSectionIndex === index ? (
-                  <input
-                    type="text"
-                    value={section.article_anchor || ''}
-                    onChange={(e) => onUpdateTextSection(index, 'article_anchor', e.target.value)}
-                    className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-xs"
-                    placeholder="Article quote/reference (optional)"
-                  />
-                ) : (
-                  <div className="text-xs text-blue-600 mt-2">
-                    📎 {section.article_anchor}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {editingSectionIndex === index && (
-              <div className="flex items-center gap-3 pt-4 border-t">
-                <Button variant="default" size="sm" onClick={onSaveEdit}>
-                  Save Changes
-                </Button>
-                <Button variant="ghost" size="sm" onClick={onCancelEdit}>
-                  Cancel
-                </Button>
-              </div>
-            )}
-          </div>
-        </CollapsibleSection>
-      ))}
-
-      <CollapsibleSection
-        title={`Conclusion (~${text.conclusion.word_count_target} words)`}
-        onEdit={() => onEditSection(text.sections.length)}
-        isEditing={isEditingConclusion}
-      >
-        <div className="space-y-3 text-sm">
-          <div>
-            <span className="font-semibold text-muted-foreground">Summary: </span>
-            {isEditingConclusion ? (
-              <textarea
-                value={text.conclusion.summary}
-                onChange={(e) => onUpdateTextSection(text.sections.length, 'conclusion.summary', e.target.value)}
-                className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
-                rows={2}
-              />
-            ) : (
-              <span className="text-foreground">{text.conclusion.summary}</span>
-            )}
-          </div>
-          <div>
-            <span className="font-semibold text-muted-foreground">CTA: </span>
-            {isEditingConclusion ? (
-              <textarea
-                value={text.conclusion.cta}
-                onChange={(e) => onUpdateTextSection(text.sections.length, 'conclusion.cta', e.target.value)}
-                className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
-                rows={2}
-              />
-            ) : (
-              <span className="text-foreground">{text.conclusion.cta}</span>
-            )}
-          </div>
-
-          {isEditingConclusion && (
-            <div className="flex items-center gap-3 pt-4 border-t">
-              <Button variant="default" size="sm" onClick={onSaveEdit}>
-                Save Changes
-              </Button>
-              <Button variant="ghost" size="sm" onClick={onCancelEdit}>
-                Cancel
-              </Button>
-            </div>
-          )}
-        </div>
-      </CollapsibleSection>
-
-      {text.seo_notes && text.seo_notes.length > 0 && (
-        <div className="bg-green-50 rounded-lg p-4 border border-green-200">
-          <h5 className="font-bold text-green-900 mb-2 text-sm">📈 SEO Notes</h5>
-          <ul className="space-y-1 text-sm text-green-800">
-            {text.seo_notes.map((note, i) => (
-              <li key={i}>{note}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-    </div>
-  )
-}
-
-// Graphic Storyboard Display
-function GraphicStoryboardDisplay({
-  graphic,
-  editingSlideIndex,
-  onEditSlide,
-  onUpdateSlide,
-  onSaveEdit,
-  onCancelEdit
-}: {
-  graphic: GraphicStructure
-  editingSlideIndex: number | null
-  onEditSlide: (slideIndex: number) => void
-  onUpdateSlide: (slideIndex: number, field: string, value: any) => void
-  onSaveEdit: () => void
-  onCancelEdit: () => void
-}) {
-  return (
-    <div className="space-y-4">
-      <div className="bg-purple-50 rounded-lg p-4 border border-purple-200 mb-4">
-        <h5 className="font-bold text-purple-900 mb-3 text-sm">🎨 Visual Hierarchy</h5>
-        <div className="grid grid-cols-3 gap-4 text-sm">
-          <div>
-            <span className="font-semibold text-purple-700">Entry Point: </span>
-            <span className="text-purple-900">{graphic.visual_hierarchy.entry_point}</span>
-          </div>
-          <div>
-            <span className="font-semibold text-purple-700">Focal Point: </span>
-            <span className="text-purple-900">{graphic.visual_hierarchy.primary_focal_point}</span>
-          </div>
-          <div>
-            <span className="font-semibold text-purple-700">Flow: </span>
-            <span className="text-purple-900">{graphic.visual_hierarchy.flow_direction}</span>
-          </div>
-        </div>
-      </div>
-
-      {graphic.slides_or_sections.map((slide, index) => (
-        <CollapsibleSection
-          key={index}
-          title={`Slide ${slide.slide_number}: ${slide.section_name}`}
-          defaultOpen={index === 0}
-          onEdit={() => onEditSlide(index)}
-          isEditing={editingSlideIndex === index}
-        >
-          <div className="space-y-3">
-            <div className="space-y-3 text-sm">
-              <div>
-                <span className="font-semibold text-muted-foreground">Headline: </span>
-                {editingSlideIndex === index ? (
-                  <input
-                    type="text"
-                    value={slide.headline}
-                    onChange={(e) => onUpdateSlide(index, 'headline', e.target.value)}
-                    className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm font-bold"
-                  />
-                ) : (
-                  <h5 className="text-lg font-bold text-foreground mt-1">{slide.headline}</h5>
-                )}
-              </div>
-
-              <div>
-                <span className="font-semibold text-muted-foreground">Body Text: </span>
-                {editingSlideIndex === index ? (
-                  <textarea
-                    value={slide.body_text}
-                    onChange={(e) => onUpdateSlide(index, 'body_text', e.target.value)}
-                    className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
-                    rows={2}
-                    placeholder="Max 20 words for slides"
-                  />
-                ) : (
-                  <p className="text-sm text-foreground mt-1">{slide.body_text}</p>
-                )}
-              </div>
-
-              <div>
-                <span className="font-semibold text-muted-foreground">Visual: </span>
-                {editingSlideIndex === index ? (
-                  <textarea
-                    value={slide.visual_description}
-                    onChange={(e) => onUpdateSlide(index, 'visual_description', e.target.value)}
-                    className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
-                    rows={2}
-                  />
-                ) : (
-                  <span className="text-foreground">{slide.visual_description}</span>
-                )}
-              </div>
-
-              {(slide.layout_notes || editingSlideIndex === index) && (
-                <div>
-                  <span className="font-semibold text-muted-foreground">Layout: </span>
-                  {editingSlideIndex === index ? (
-                    <input
-                      type="text"
-                      value={slide.layout_notes || ''}
-                      onChange={(e) => onUpdateSlide(index, 'layout_notes', e.target.value)}
-                      className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm"
-                      placeholder="Layout notes (optional)"
-                    />
-                  ) : (
-                    <span className="text-foreground">{slide.layout_notes}</span>
-                  )}
-                </div>
-              )}
-
-              {(slide.article_anchor || editingSlideIndex === index) && (
-                <div>
-                  <span className="font-semibold text-muted-foreground text-xs">Source: </span>
-                  {editingSlideIndex === index ? (
-                    <input
-                      type="text"
-                      value={slide.article_anchor || ''}
-                      onChange={(e) => onUpdateSlide(index, 'article_anchor', e.target.value)}
-                      className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-xs"
-                      placeholder="Article quote/reference (optional)"
-                    />
-                  ) : (
-                    <div className="text-xs text-blue-600 mt-2">
-                      📎 {slide.article_anchor}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {editingSlideIndex === index && (
-              <div className="flex items-center gap-3 pt-4 border-t">
-                <Button variant="default" size="sm" onClick={onSaveEdit}>
-                  Save Changes
-                </Button>
-                <Button variant="ghost" size="sm" onClick={onCancelEdit}>
-                  Cancel
-                </Button>
-              </div>
-            )}
-          </div>
-        </CollapsibleSection>
-      ))}
-
-      <div className="bg-teal-50 rounded-lg p-4 border border-teal-200">
-        <h5 className="font-bold text-teal-900 mb-3 text-sm">🎨 Design Specs</h5>
-        <div className="space-y-2 text-sm">
-          <div>
-            <span className="font-semibold text-teal-700">Colors: </span>
-            <div className="flex items-center gap-2 mt-1">
-              {graphic.design_specs.color_palette.map((color, i) => (
-                <div key={i} className="flex items-center gap-1">
-                  <div className="w-6 h-6 rounded border border" style={{ backgroundColor: color }} />
-                  <span className="text-xs text-teal-900">{color}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-          <div>
-            <span className="font-semibold text-teal-700">Typography: </span>
-            <span className="text-teal-900">{graphic.design_specs.typography}</span>
-          </div>
-          <div>
-            <span className="font-semibold text-teal-700">Icon Style: </span>
-            <span className="text-teal-900">{graphic.design_specs.icon_style}</span>
-          </div>
-          {graphic.design_specs.consistency_notes && (
-            <div>
-              <span className="font-semibold text-teal-700">Consistency: </span>
-              <span className="text-teal-900">{graphic.design_specs.consistency_notes}</span>
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  )
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function setDeep(obj: any, path: string, value: unknown): void {
+  const keys = path.split('.')
+  if (keys.some(k => FORBIDDEN_KEYS.has(k))) return
+  let current = obj
+  for (let i = 0; i < keys.length - 1; i++) {
+    const next = current[keys[i]]
+    if (next == null || typeof next !== 'object') return // bail if path is invalid
+    current = next
+  }
+  current[keys[keys.length - 1]] = value
 }
 
 export function Step6ReviewStoryboard({
   wizardData,
   updateWizardData,
   nextStep,
-  prevStep
+  prevStep,
+  onRightPanelUpdate
 }: Step6Props) {
   const [isGenerating, setIsGenerating] = useState(false)
   const [loadingStep, setLoadingStep] = useState(0)
   const [storyboard, setStoryboard] = useState<Storyboard | null>(wizardData.storyboard)
   const [error, setError] = useState<string | null>(null)
 
-  // Edit mode state
-  const [editingActIndex, setEditingActIndex] = useState<number | null>(null)
-  const [editingSegmentIndex, setEditingSegmentIndex] = useState<number | null>(null)
-  const [editingSectionIndex, setEditingSectionIndex] = useState<number | null>(null)
-  const [editingSlideIndex, setEditingSlideIndex] = useState<number | null>(null)
+  // TOC active section (last-clicked for highlight)
+  const [activeSectionId, setActiveSectionId] = useState<string>('summary')
+
+  // Edit state — tracks which section is being edited
+  const [editingSectionId, setEditingSectionId] = useState<string | null>(null)
   const [editedStoryboard, setEditedStoryboard] = useState<Storyboard | null>(null)
-  const [isSaving, setIsSaving] = useState(false)
 
   // Version navigation state
   const [currentVersionNumber, setCurrentVersionNumber] = useState(1)
   const [totalVersions, setTotalVersions] = useState(1)
   const [allVersions, setAllVersions] = useState<any[]>([])
 
+  // Ref for progress interval cleanup on unmount
+  const progressIntervalRef = useRef<NodeJS.Timeout | null>(null)
+
+  // Detect format type
+  const formatType = storyboard?.generation_meta?.format_type || wizardData.format?.format?.toLowerCase() || ''
+  const displayStoryboard = editedStoryboard || storyboard
+
+  // TOC items (memoized to avoid triggering right-panel re-renders)
+  const tocItems = useMemo(
+    () => displayStoryboard ? getTocItems(displayStoryboard, formatType) : [],
+    [displayStoryboard, formatType]
+  )
+
+  // Cleanup progress interval on unmount
+  useEffect(() => {
+    return () => {
+      if (progressIntervalRef.current) clearInterval(progressIntervalRef.current)
+    }
+  }, [])
+
+  // Auto-generate on mount
   useEffect(() => {
     if (!storyboard && !isGenerating && wizardData.runId) {
       generateStoryboard()
     }
   }, [])
 
-  // Fetch all versions when runId is available
+  // Fetch versions
   useEffect(() => {
     if (wizardData.runId && !isGenerating) {
       fetchAllVersions()
     }
   }, [wizardData.runId, isGenerating])
 
+  // Push ALL sections to right panel as continuous scroll
+  useEffect(() => {
+    if (!displayStoryboard || isGenerating) return
+
+    const angleName = wizardData.angles?.[wizardData.selectedAngle!]?.angle_title || wizardData.angles?.[wizardData.selectedAngle!]?.title || ''
+    const formatName = wizardData.format?.spec_name || ''
+
+    const sectionEntries = tocItems
+      .map((item) => {
+        const data = getSectionData(item.id, displayStoryboard, formatType, angleName, formatName)
+        if (!data) return null
+        return { id: item.id, label: item.label, editable: item.editable, data }
+      })
+      .filter(Boolean) as { id: string; label: string; editable: boolean; data: StoryboardSectionData }[]
+
+    onRightPanelUpdate(
+      <StoryboardFullView
+        sections={sectionEntries}
+        editingSectionId={editingSectionId}
+        onStartEdit={handleStartEdit}
+        onCancelEdit={handleCancelEdit}
+        onSaveEdit={handleSaveEdit}
+        onUpdateField={handleUpdateFieldForSection}
+      />,
+      `storyboard-full-v${currentVersionNumber}-${editingSectionId || 'view'}`
+    )
+  }, [displayStoryboard, formatType, editingSectionId, currentVersionNumber, isGenerating, onRightPanelUpdate, tocItems])
+
+  // Push loading skeleton during generation
+  useEffect(() => {
+    if (isGenerating) {
+      onRightPanelUpdate(
+        <div className="p-6 space-y-4 animate-pulse">
+          <div className="h-8 bg-muted rounded-lg w-3/4" />
+          <div className="h-4 bg-muted rounded w-1/3" />
+          <div className="h-24 bg-muted rounded-lg w-full mt-4" />
+          <div className="h-20 bg-muted rounded-lg w-full" />
+          <div className="h-20 bg-muted rounded-lg w-full" />
+        </div>,
+        'storyboard-generating'
+      )
+    }
+  }, [isGenerating, onRightPanelUpdate])
+
+  // -- TOC click-to-scroll --
+  const handleTocClick = useCallback((sectionId: string) => {
+    setActiveSectionId(sectionId)
+    requestAnimationFrame(() => {
+      const el = document.getElementById(`storyboard-${sectionId}`)
+      el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    })
+  }, [])
+
+  // -- Edit Handlers --
+  const handleStartEdit = useCallback((sectionId: string) => {
+    if (!storyboard) return
+    setEditedStoryboard(structuredClone(storyboard))
+    setEditingSectionId(sectionId)
+  }, [storyboard])
+
+  const handleCancelEdit = useCallback(() => {
+    setEditingSectionId(null)
+    setEditedStoryboard(null)
+  }, [])
+
+  const handleUpdateFieldForSection = useCallback((sectionId: string, fieldPath: string, value: unknown) => {
+    if (!editedStoryboard) return
+    const updated = structuredClone(editedStoryboard)
+
+    let fullPath: string
+    if (sectionId.startsWith('act-')) {
+      const actIndex = sectionId.split('-')[1]
+      fullPath = `video_structure.acts.${actIndex}.${fieldPath}`
+    } else if (sectionId.startsWith('segment-')) {
+      const segIndex = sectionId.split('-')[1]
+      fullPath = `audio_structure.segments.${segIndex}.${fieldPath}`
+    } else if (sectionId === 'text-intro') {
+      fullPath = `text_structure.introduction.${fieldPath}`
+    } else if (sectionId.startsWith('text-section-')) {
+      const secIndex = sectionId.split('-')[2]
+      fullPath = `text_structure.sections.${secIndex}.${fieldPath}`
+    } else if (sectionId === 'text-conclusion') {
+      fullPath = `text_structure.conclusion.${fieldPath}`
+    } else if (sectionId.startsWith('slide-')) {
+      const slideIndex = sectionId.split('-')[1]
+      fullPath = `graphic_structure.slides_or_sections.${slideIndex}.${fieldPath}`
+    } else {
+      return
+    }
+
+    setDeep(updated, fullPath, value)
+    setEditedStoryboard(updated)
+  }, [editedStoryboard])
+
+  const handleSaveEdit = useCallback(async () => {
+    if (!editedStoryboard) return
+
+    try {
+      const supabase = createClient()
+      const { error: updateError } = await supabase
+        .from('artifacts')
+        .update({ content: editedStoryboard })
+        .eq('run_id', wizardData.runId)
+        .eq('artifact_type', 'storyboard')
+        .eq('is_active', true)
+
+      if (updateError) throw updateError
+
+      setStoryboard(editedStoryboard)
+      updateWizardData({ storyboard: editedStoryboard })
+      setEditingSectionId(null)
+      setEditedStoryboard(null)
+    } catch (error) {
+      console.error('Error saving edits:', error)
+      alert('Failed to save changes. Please try again.')
+    }
+  }, [editedStoryboard, wizardData.runId, updateWizardData])
+
+  // -- Version Navigation --
   const fetchAllVersions = async () => {
     if (!wizardData.runId) return
-
     try {
       const supabase = createClient()
       const { data, error } = await supabase
@@ -892,7 +372,6 @@ export function Step6ReviewStoryboard({
       if (data && data.length > 0) {
         setAllVersions(data)
         setTotalVersions(data.length)
-        // Set current version to the active one
         const activeVersion = data.find(v => v.is_active)
         if (activeVersion) {
           setCurrentVersionNumber(activeVersion.version_number)
@@ -908,36 +387,43 @@ export function Step6ReviewStoryboard({
 
   const handlePreviousVersion = () => {
     if (currentVersionNumber > 1) {
-      const prevVersion = allVersions.find(v => v.version_number === currentVersionNumber - 1)
-      if (prevVersion) {
+      const prev = allVersions.find(v => v.version_number === currentVersionNumber - 1)
+      if (prev) {
         setCurrentVersionNumber(currentVersionNumber - 1)
-        setStoryboard(prevVersion.content)
-        updateWizardData({ storyboard: prevVersion.content })
+        setStoryboard(prev.content)
+        updateWizardData({ storyboard: prev.content })
+        setActiveSectionId('summary')
+        setEditingSectionId(null)
+        setEditedStoryboard(null)
       }
     }
   }
 
   const handleNextVersion = () => {
     if (currentVersionNumber < totalVersions) {
-      const nextVersion = allVersions.find(v => v.version_number === currentVersionNumber + 1)
-      if (nextVersion) {
+      const next = allVersions.find(v => v.version_number === currentVersionNumber + 1)
+      if (next) {
         setCurrentVersionNumber(currentVersionNumber + 1)
-        setStoryboard(nextVersion.content)
-        updateWizardData({ storyboard: nextVersion.content })
+        setStoryboard(next.content)
+        updateWizardData({ storyboard: next.content })
+        setActiveSectionId('summary')
+        setEditingSectionId(null)
+        setEditedStoryboard(null)
       }
     }
   }
 
+  // -- Generation --
   const generateStoryboard = async () => {
     setIsGenerating(true)
     setError(null)
     setLoadingStep(0)
 
-    // Simulated progress steps
-    const progressInterval = setInterval(() => {
+    progressIntervalRef.current = setInterval(() => {
       setLoadingStep(prev => {
         if (prev >= 4) {
-          clearInterval(progressInterval)
+          if (progressIntervalRef.current) clearInterval(progressIntervalRef.current)
+          progressIntervalRef.current = null
           return 4
         }
         return prev + 1
@@ -946,208 +432,46 @@ export function Step6ReviewStoryboard({
 
     try {
       const runId = wizardData.runId
+      if (!runId) throw new Error('No run ID found. Please go back and try again.')
 
-      if (!runId) {
-        throw new Error('No run ID found. Please go back and try again.')
-      }
-
-      const response = await fetch(`/api/runs/${runId}/storyboard`, {
-        method: 'POST'
-      })
-
+      const response = await fetch(`/api/runs/${runId}/storyboard`, { method: 'POST' })
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}))
         throw new Error(errorData.error || 'Failed to generate storyboard')
       }
 
       const result = await response.json()
-
-      if (!result.success || !result.data) {
-        throw new Error('No storyboard generated. Please try again.')
-      }
+      if (!result.success || !result.data) throw new Error('No storyboard generated. Please try again.')
 
       setStoryboard(result.data)
       updateWizardData({ storyboard: result.data })
-
-      // Update version number if provided
-      if (result.version) {
-        setCurrentVersionNumber(result.version)
-      }
-
-      // Refresh all versions
+      if (result.version) setCurrentVersionNumber(result.version)
       await fetchAllVersions()
+      setActiveSectionId('summary')
     } catch (error: any) {
       console.error('Error generating storyboard:', error)
       setError(error.message || 'Failed to generate storyboard. Please try again.')
     } finally {
-      clearInterval(progressInterval)
+      if (progressIntervalRef.current) {
+        clearInterval(progressIntervalRef.current)
+        progressIntervalRef.current = null
+      }
       setLoadingStep(0)
       setIsGenerating(false)
     }
   }
 
-  const handleContinue = async () => {
-    try {
-      const supabase = createClient()
-      await supabase
-        .from('runs')
-        .update({
-          status: 'complete',
-          completed_at: new Date().toISOString()
-        })
-        .eq('id', wizardData.runId)
-
-      // Webhook for image generation is triggered in Step 7 after content is generated
-      // This ensures carousel_structure and carousel_copy exist in content_outputs
-      nextStep()
-    } catch (error) {
-      console.error('Error updating run:', error)
-      alert('Failed to approve storyboard. Please try again.')
-    }
+  const handleContinue = () => {
+    nextStep()
   }
-
-  const handleRegenerate = () => {
-    generateStoryboard()
-  }
-
-  // Edit handlers
-  const handleEditAct = (actIndex: number) => {
-    if (!storyboard) return
-    setEditingActIndex(actIndex)
-    setEditedStoryboard(JSON.parse(JSON.stringify(storyboard))) // Deep clone
-  }
-
-  const handleEditSegment = (segmentIndex: number) => {
-    if (!storyboard) return
-    setEditingSegmentIndex(segmentIndex)
-    setEditedStoryboard(JSON.parse(JSON.stringify(storyboard)))
-  }
-
-  const handleEditSection = (sectionIndex: number) => {
-    if (!storyboard) return
-    setEditingSectionIndex(sectionIndex)
-    setEditedStoryboard(JSON.parse(JSON.stringify(storyboard)))
-  }
-
-  const handleEditSlide = (slideIndex: number) => {
-    if (!storyboard) return
-    setEditingSlideIndex(slideIndex)
-    setEditedStoryboard(JSON.parse(JSON.stringify(storyboard)))
-  }
-
-  const handleUpdateBeat = (actIndex: number, beatIndex: number, field: string, value: string) => {
-    if (!editedStoryboard?.video_structure) return
-    const updated = JSON.parse(JSON.stringify(editedStoryboard))
-    updated.video_structure.acts[actIndex].beats[beatIndex][field] = value
-    setEditedStoryboard(updated)
-  }
-
-  const handleUpdateSegment = (segmentIndex: number, field: string, value: any) => {
-    if (!editedStoryboard?.audio_structure) return
-    const updated = JSON.parse(JSON.stringify(editedStoryboard))
-    updated.audio_structure.segments[segmentIndex][field] = value
-    setEditedStoryboard(updated)
-  }
-
-  const handleUpdateTextSection = (sectionIndex: number, field: string, value: any) => {
-    if (!editedStoryboard?.text_structure) return
-    const updated = JSON.parse(JSON.stringify(editedStoryboard))
-
-    // Special indexing: -1 = intro, 0...N = sections, N+1 = conclusion
-    if (sectionIndex === -1) {
-      // Editing introduction
-      if (field.startsWith('introduction.')) {
-        const introField = field.replace('introduction.', '')
-        updated.text_structure.introduction[introField] = value
-      }
-    } else if (sectionIndex === updated.text_structure.sections.length) {
-      // Editing conclusion
-      if (field.startsWith('conclusion.')) {
-        const conclusionField = field.replace('conclusion.', '')
-        updated.text_structure.conclusion[conclusionField] = value
-      }
-    } else {
-      // Editing a section
-      updated.text_structure.sections[sectionIndex][field] = value
-    }
-
-    setEditedStoryboard(updated)
-  }
-
-  const handleUpdateSlide = (slideIndex: number, field: string, value: any) => {
-    if (!editedStoryboard?.graphic_structure) return
-    const updated = JSON.parse(JSON.stringify(editedStoryboard))
-
-    if (field.startsWith('design_specs.')) {
-      // Updating design specs (shared across all slides)
-      const designField = field.replace('design_specs.', '')
-      updated.graphic_structure.design_specs[designField] = value
-    } else {
-      // Updating individual slide
-      updated.graphic_structure.slides_or_sections[slideIndex][field] = value
-    }
-
-    setEditedStoryboard(updated)
-  }
-
-  const handleSaveEdit = async () => {
-    if (!editedStoryboard) return
-
-    setIsSaving(true)
-    try {
-      const supabase = createClient()
-
-      // Update the artifact in database
-      const { error: updateError } = await supabase
-        .from('artifacts')
-        .update({
-          content: editedStoryboard
-        })
-        .eq('run_id', wizardData.runId)
-        .eq('artifact_type', 'storyboard')
-        .eq('is_active', true)
-
-      if (updateError) throw updateError
-
-      // Update local state
-      setStoryboard(editedStoryboard)
-      updateWizardData({ storyboard: editedStoryboard })
-
-      // Clear edit mode
-      setEditingActIndex(null)
-      setEditingSegmentIndex(null)
-      setEditingSectionIndex(null)
-      setEditingSlideIndex(null)
-      setEditedStoryboard(null)
-    } catch (error) {
-      console.error('Error saving edits:', error)
-      alert('Failed to save changes. Please try again.')
-    } finally {
-      setIsSaving(false)
-    }
-  }
-
-  const handleCancelEdit = () => {
-    setEditingActIndex(null)
-    setEditingSegmentIndex(null)
-    setEditingSectionIndex(null)
-    setEditingSlideIndex(null)
-    setEditedStoryboard(null)
-  }
-
-  // Detect format type
-  const formatType = storyboard?.generation_meta?.format_type || wizardData.format?.format?.toLowerCase()
-
-  // Use edited storyboard for display if in edit mode
-  const displayStoryboard = editedStoryboard || storyboard
 
   return (
     <div className="p-8">
       <div className="mb-6">
-        <h3 className="text-lg font-bold text-foreground mb-2">
+        <h3 className="text-lg font-bold text-foreground mb-2 font-['Saira_Semi_Condensed',sans-serif]">
           Review Content Storyboard
         </h3>
-        <p className="text-muted-foreground">
+        <p className="text-muted-foreground font-['Montserrat',sans-serif]">
           Preview the production blueprint before generating final content
         </p>
       </div>
@@ -1162,12 +486,7 @@ export function Step6ReviewStoryboard({
             <div className="flex-1">
               <p className="font-semibold text-destructive mb-1">Generation Failed</p>
               <p className="text-sm text-destructive/80">{error}</p>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={handleRegenerate}
-                className="mt-3"
-              >
+              <Button variant="outline" size="sm" onClick={() => generateStoryboard()} className="mt-3">
                 Try Again
               </Button>
             </div>
@@ -1175,196 +494,85 @@ export function Step6ReviewStoryboard({
         </div>
       )}
 
-      {/* Enhanced Loading State */}
+      {/* Loading State */}
       {isGenerating && (
         <div className="flex flex-col items-center justify-center py-20">
-          <svg className="animate-spin h-12 w-12 text-primary mb-6" fill="none" viewBox="0 0 24 24">
-            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-          </svg>
-
-          {/* Progress Steps */}
+          <Spinner className="h-12 w-12 text-primary mb-6" />
           <div className="space-y-3 mb-4">
-            <div className={`flex items-center gap-3 ${loadingStep >= 1 ? 'opacity-100' : 'opacity-30'}`}>
-              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 1 ? 'bg-green-500 text-white' : 'bg-primary text-white'}`}>
-                {loadingStep > 1 ? '✓' : '1'}
+            {[
+              'Designing narrative approach',
+              'Structuring narrative beats',
+              'Anchoring to article facts',
+              `Generating ${formatType || 'format'}-specific blueprint`,
+            ].map((label, i) => (
+              <div key={i} className={`flex items-center gap-3 ${loadingStep >= i + 1 ? 'opacity-100' : 'opacity-30'}`}>
+                <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${
+                  loadingStep > i + 1 ? 'bg-green-500 text-white' :
+                  loadingStep === i + 1 ? 'bg-primary text-white' :
+                  'bg-muted text-muted-foreground'
+                }`}>
+                  {loadingStep > i + 1 ? '✓' : i + 1}
+                </div>
+                <p className="text-sm font-medium text-foreground">{label}</p>
               </div>
-              <p className="text-sm font-medium text-foreground">Designing narrative approach</p>
-            </div>
-            <div className={`flex items-center gap-3 ${loadingStep >= 2 ? 'opacity-100' : 'opacity-30'}`}>
-              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 2 ? 'bg-green-500 text-white' : loadingStep === 2 ? 'bg-primary text-white' : 'bg-muted text-muted-foreground'}`}>
-                {loadingStep > 2 ? '✓' : '2'}
-              </div>
-              <p className="text-sm font-medium text-foreground">Structuring narrative beats</p>
-            </div>
-            <div className={`flex items-center gap-3 ${loadingStep >= 3 ? 'opacity-100' : 'opacity-30'}`}>
-              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 3 ? 'bg-green-500 text-white' : loadingStep === 3 ? 'bg-primary text-white' : 'bg-muted text-muted-foreground'}`}>
-                {loadingStep > 3 ? '✓' : '3'}
-              </div>
-              <p className="text-sm font-medium text-foreground">Anchoring to article facts</p>
-            </div>
-            <div className={`flex items-center gap-3 ${loadingStep >= 4 ? 'opacity-100' : 'opacity-30'}`}>
-              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep === 4 ? 'bg-primary text-white' : 'bg-muted text-muted-foreground'}`}>
-                4
-              </div>
-              <p className="text-sm font-medium text-foreground">Generating {formatType || 'format'}-specific blueprint</p>
-            </div>
+            ))}
           </div>
-
-          <p className="text-sm text-muted-foreground mt-4">
-            This usually takes 30-45 seconds
-          </p>
+          <p className="text-sm text-muted-foreground mt-4">This usually takes 30-45 seconds</p>
         </div>
       )}
 
-      {/* Storyboard Display */}
-      {!isGenerating && storyboard && (
+      {/* TOC Section List */}
+      {!isGenerating && displayStoryboard && !error && (
         <>
-          {/* Summary Card */}
-          <div className="bg-primary/5 rounded-xl p-6 border border-primary/20 mb-6">
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-6 text-sm">
-              <div>
-                <p className="text-xs font-semibold text-primary mb-2">Angle:</p>
-                <p className="font-bold text-foreground">
-                  {wizardData.angles?.[wizardData.selectedAngle!]?.angle_title || wizardData.angles?.[wizardData.selectedAngle!]?.title}
-                </p>
-              </div>
-              <div>
-                <p className="text-xs font-semibold text-primary mb-2">Narrative Framework:</p>
-                <p className="font-bold text-foreground">
-                  {storyboard?.narrative_framework?.name || 'Auto-selected'}
-                </p>
-              </div>
-              <div>
-                <p className="text-xs font-semibold text-primary mb-2">Format:</p>
-                <p className="font-bold text-foreground">
-                  {wizardData.format?.spec_name}
-                </p>
-              </div>
-              <div>
-                <p className="text-xs font-semibold text-primary mb-2">Type:</p>
-                <p className="font-bold text-foreground uppercase">
-                  {formatType}
-                </p>
-              </div>
-            </div>
-          </div>
-
-          {/* Narrative Framework Rationale */}
-          {displayStoryboard?.narrative_framework?.rationale && (
-            <div className="bg-indigo-50 rounded-xl p-4 border border-indigo-200 mb-6">
-              <p className="text-xs font-semibold text-indigo-600 mb-1">Why this framework:</p>
-              <p className="text-sm text-indigo-900 leading-relaxed">{displayStoryboard.narrative_framework.rationale}</p>
-            </div>
-          )}
-
-          {/* Universal Sections */}
-          <CollapsibleSection title="Narrative Strategy" defaultOpen={false}>
-            <ul className="space-y-2">
-              {displayStoryboard?.narrative_strategy?.map((strategy, i) => (
-                <li key={i} className="flex items-start gap-2 text-sm text-foreground">
-                  <span className="text-primary mt-1">•</span>
-                  <span>{strategy}</span>
-                </li>
-              ))}
-            </ul>
-          </CollapsibleSection>
-
-          <CollapsibleSection title="Audience Starting Point" defaultOpen={false}>
-            <ul className="space-y-2">
-              {displayStoryboard?.audience_starting_point?.map((point, i) => (
-                <li key={i} className="flex items-start gap-2 text-sm text-foreground">
-                  <span className="text-primary mt-1">•</span>
-                  <span>{point}</span>
-                </li>
-              ))}
-            </ul>
-          </CollapsibleSection>
-
-          {/* Format-Specific Display */}
-          <div className="my-6">
-            <h4 className="text-lg font-bold text-foreground mb-4">Production Blueprint</h4>
-
-            {formatType === 'video' && displayStoryboard?.video_structure && (
-              <VideoStoryboardDisplay
-                video={displayStoryboard.video_structure}
-                editingActIndex={editingActIndex}
-                onEditAct={handleEditAct}
-                onUpdateBeat={handleUpdateBeat}
-                onSaveEdit={handleSaveEdit}
-                onCancelEdit={handleCancelEdit}
-              />
-            )}
-
-            {formatType === 'audio' && displayStoryboard?.audio_structure && (
-              <AudioStoryboardDisplay
-                audio={displayStoryboard.audio_structure}
-                editingSegmentIndex={editingSegmentIndex}
-                onEditSegment={handleEditSegment}
-                onUpdateSegment={handleUpdateSegment}
-                onSaveEdit={handleSaveEdit}
-                onCancelEdit={handleCancelEdit}
-              />
-            )}
-
-            {formatType === 'text' && displayStoryboard?.text_structure && (
-              <TextStoryboardDisplay
-                text={displayStoryboard.text_structure}
-                editingSectionIndex={editingSectionIndex}
-                onEditSection={handleEditSection}
-                onUpdateTextSection={handleUpdateTextSection}
-                onSaveEdit={handleSaveEdit}
-                onCancelEdit={handleCancelEdit}
-              />
-            )}
-
-            {formatType === 'graphic' && displayStoryboard?.graphic_structure && (
-              <GraphicStoryboardDisplay
-                graphic={displayStoryboard.graphic_structure}
-                editingSlideIndex={editingSlideIndex}
-                onEditSlide={handleEditSlide}
-                onUpdateSlide={handleUpdateSlide}
-                onSaveEdit={handleSaveEdit}
-                onCancelEdit={handleCancelEdit}
-              />
-            )}
-
-            {/* Fallback for old generic storyboard format */}
-            {displayStoryboard && !displayStoryboard.video_structure && !displayStoryboard.audio_structure && !displayStoryboard.text_structure && !displayStoryboard.graphic_structure && (displayStoryboard as any).storyboard_outline && (
-              <div className="bg-muted/50 rounded-xl p-8 border">
-                <div className="prose prose-neutral max-w-none">
-                  <div className="whitespace-pre-wrap text-foreground leading-relaxed">
-                    {(displayStoryboard as any).storyboard_outline}
+          <div className="space-y-1 mb-6">
+            {tocItems.map((item) => {
+              const isActive = activeSectionId === item.id
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => handleTocClick(item.id)}
+                  className={`
+                    w-full text-left px-3 py-2.5 rounded-lg transition-all text-sm
+                    ${isActive
+                      ? 'bg-primary/10 border-l-2 border-primary font-semibold text-foreground'
+                      : 'border-l-2 border-transparent hover:bg-muted/50 text-muted-foreground'
+                    }
+                  `}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate font-['Montserrat',sans-serif]">{item.label}</span>
+                    {item.badge && (
+                      <span className="flex-shrink-0 text-[10px] font-medium bg-muted px-1.5 py-0.5 rounded text-muted-foreground">
+                        {item.badge}
+                      </span>
+                    )}
                   </div>
-                </div>
-              </div>
-            )}
+                </button>
+              )
+            })}
           </div>
-
-          {/* HIDDEN: Key Facts, Pacing Notes, Quality Checks per user feedback Jan 29, 2025 */}
-          {/* User feedback: "Storyboard page is extremely long. Show only narrative strategy, audience starting point, and format-specific structure." */}
 
           {/* Regenerate Button */}
-          <div className="my-6 text-center">
+          <div className="mb-4 text-center">
             <Button
               variant="ghost"
               size="sm"
-              onClick={handleRegenerate}
+              onClick={() => generateStoryboard()}
               disabled={totalVersions >= 5}
               title={totalVersions >= 5 ? 'Maximum 5 versions reached' : undefined}
             >
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
               </svg>
-              {totalVersions >= 5 ? 'Max Versions Reached (5)' : 'Regenerate Storyboard'}
+              {totalVersions >= 5 ? 'Max Versions (5)' : 'Regenerate'}
             </Button>
           </div>
         </>
       )}
 
-      {/* Version Navigation - at bottom */}
+      {/* Version Navigation */}
       {!isGenerating && storyboard && totalVersions > 1 && (
-        <div className="flex items-center justify-center gap-4 py-4 mb-4">
+        <div className="flex items-center justify-center gap-4 py-3 mb-4">
           <button
             onClick={handlePreviousVersion}
             disabled={currentVersionNumber === 1}
@@ -1373,10 +581,10 @@ export function Step6ReviewStoryboard({
             <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
             </svg>
-            Previous
+            Prev
           </button>
           <span className="text-sm font-semibold text-foreground">
-            Version {currentVersionNumber} of {totalVersions}
+            v{currentVersionNumber}/{totalVersions}
           </span>
           <button
             onClick={handleNextVersion}
@@ -1405,7 +613,7 @@ export function Step6ReviewStoryboard({
           onClick={handleContinue}
           disabled={!storyboard || isGenerating}
         >
-          Approve & Generate Content
+          Approve & Generate
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
           </svg>

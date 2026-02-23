@@ -1,10 +1,11 @@
 'use client'
 
-import { useState, useMemo, useCallback } from 'react'
+import { useState, useMemo, useCallback, useEffect, type ReactNode } from 'react'
 import { useRouter } from 'next/navigation'
+import { AnimatePresence, motion } from 'motion/react'
 import { ChevronLeft } from 'lucide-react'
 import { WizardAccordion } from '@/components/ui/wizard-accordion'
-import { DynamicHub } from './DynamicHub'
+import { panelSwap } from '@/lib/animations'
 import { Step1SelectArticle } from './Step1SelectArticle'
 import { Step2SelectLens } from './Step2SelectLens'
 import { Step3SelectFormat } from './Step3SelectFormat'
@@ -15,10 +16,10 @@ import type {
   WizardArticle,
   WizardLens,
   WizardFormatSpec,
-  WizardAngle,
-  WizardStoryboard,
-  WizardContent,
+  WizardData,
+  VideoType,
 } from '@/types/wizard'
+import { STEP_DOWNSTREAM_FIELDS } from '@/types/wizard'
 
 interface ContentWizardProps {
   userId: string
@@ -27,18 +28,7 @@ interface ContentWizardProps {
   preselectedArticle?: WizardArticle
   preselectedLens?: WizardLens
   autoOpenSearch?: boolean
-}
-
-export interface WizardData {
-  article: WizardArticle | null
-  lens: WizardLens | null
-  format: WizardFormatSpec | null
-  angles: WizardAngle[] | null
-  selectedAngle: number | null
-  storyboard: WizardStoryboard | null
-  content: WizardContent | null
-  runId: string | null
-  generatedImages: string[] | null
+  videoTypes?: VideoType[]
 }
 
 interface StepDef {
@@ -47,19 +37,20 @@ interface StepDef {
   description: string
 }
 
-// Step order: source → format → lens → angles → storyboard → content
+// Step order: source → lens → format → angles → storyboard → content
 const ALL_STEPS: StepDef[] = [
   { id: 'article', title: 'Select Source', description: 'Choose news to transform' },
-  { id: 'format', title: 'Select Format', description: 'Choose output format' },
   { id: 'lens', title: 'House Lens', description: 'Apply your brand voice' },
+  { id: 'format', title: 'Select Format', description: 'Choose output format' },
   { id: 'angles', title: 'Story Angle', description: 'Pick story perspective' },
   { id: 'storyboard', title: 'Storyboard', description: 'Preview outline' },
   { id: 'content', title: 'Generate', description: 'Create final output' },
 ]
 
-// Text formats skip the storyboard step (angle → content directly)
-function isTextFormat(format: WizardFormatSpec | null): boolean {
-  return (format?.format || '').toLowerCase() === 'text'
+// Text and graphics formats skip the storyboard step (angle → content directly)
+function shouldSkipStoryboard(format: WizardFormatSpec | null): boolean {
+  const f = (format?.format || '').toLowerCase()
+  return f === 'text' || f === 'graphics'
 }
 
 export function ContentWizard({
@@ -68,7 +59,8 @@ export function ContentWizard({
   formats,
   preselectedArticle,
   preselectedLens,
-  autoOpenSearch
+  autoOpenSearch,
+  videoTypes = [],
 }: ContentWizardProps) {
   const router = useRouter()
   const [currentStepIndex, setCurrentStepIndex] = useState(0)
@@ -83,11 +75,31 @@ export function ContentWizard({
     content: null,
     runId: null,
     generatedImages: null,
+    videoType: null,
   })
+
+  // Warn before unload when a run is in progress
+  useEffect(() => {
+    if (!wizardData.runId) return
+    const handler = (e: BeforeUnloadEvent) => {
+      e.preventDefault()
+    }
+    window.addEventListener('beforeunload', handler)
+    return () => window.removeEventListener('beforeunload', handler)
+  }, [wizardData.runId])
+
+  // Right panel state
+  const [rightPanelContent, setRightPanelContent] = useState<ReactNode>(null)
+  const [rightPanelKey, setRightPanelKey] = useState<string>('')
+
+  const updateRightPanel = useCallback((content: ReactNode, key: string) => {
+    setRightPanelContent(content)
+    setRightPanelKey(key)
+  }, [])
 
   // Compute active steps based on selected format
   const steps = useMemo(() => {
-    if (isTextFormat(wizardData.format)) {
+    if (shouldSkipStoryboard(wizardData.format)) {
       return ALL_STEPS.filter(s => s.id !== 'storyboard')
     }
     return ALL_STEPS
@@ -99,11 +111,55 @@ export function ContentWizard({
     setWizardData(prev => ({ ...prev, ...updates }))
   }, [])
 
-  const goToStepIndex = useCallback((index: number) => {
-    if (index >= 0 && index < steps.length) {
-      setCurrentStepIndex(index)
+  // Compute selection summaries for completed steps
+  const selectionSummaries = useMemo(() => {
+    const summaries: Record<string, string> = {}
+    if (wizardData.article) {
+      summaries.article = wizardData.article.title
     }
-  }, [steps.length])
+    if (wizardData.lens) {
+      summaries.lens = wizardData.lens.name
+    }
+    if (wizardData.format) {
+      summaries.format = wizardData.format.spec_name
+    }
+    if (wizardData.selectedAngle != null && wizardData.angles?.[wizardData.selectedAngle]) {
+      const angle = wizardData.angles[wizardData.selectedAngle]
+      summaries.angles = angle.angle_title || angle.title || 'Selected'
+    }
+    if (wizardData.storyboard) {
+      summaries.storyboard = 'Approved'
+    }
+    if (wizardData.content) {
+      summaries.content = 'Generated'
+    }
+    return summaries
+  }, [wizardData])
+
+  // Back-navigation handler: clear downstream state when going backward
+  const handleStepClick = useCallback((targetIndex: number) => {
+    if (targetIndex < 0 || targetIndex >= steps.length) return
+    if (targetIndex === currentStepIndex) return
+
+    // Going forward is only allowed up to maxStepReached (handled by accordion)
+    if (targetIndex > currentStepIndex) {
+      setCurrentStepIndex(targetIndex)
+      return
+    }
+
+    // Going backward — clear downstream data
+    const targetStepId = steps[targetIndex].id
+    const fieldsToClear = STEP_DOWNSTREAM_FIELDS[targetStepId]
+    if (fieldsToClear) {
+      const clearUpdate = Object.fromEntries(
+        fieldsToClear.map(f => [f, null])
+      ) as Partial<WizardData>
+      setWizardData(prev => ({ ...prev, ...clearUpdate }))
+    }
+    // Reset maxStepReached to the target so user must re-do steps
+    setMaxStepReached(targetIndex)
+    setCurrentStepIndex(targetIndex)
+  }, [steps, currentStepIndex])
 
   const nextStep = useCallback(() => {
     if (currentStepIndex < steps.length - 1) {
@@ -123,6 +179,12 @@ export function ContentWizard({
     router.push('/dashboard')
   }, [router])
 
+  // Clear right panel content on step change to prevent stale content flash
+  useEffect(() => {
+    setRightPanelContent(null)
+    setRightPanelKey(`step-${currentStepIndex}-empty`)
+  }, [currentStepIndex])
+
   const renderStepContent = useCallback((stepId: string) => {
     switch (stepId) {
       case 'article':
@@ -134,6 +196,7 @@ export function ContentWizard({
             nextStep={nextStep}
             onCancel={handleCancel}
             autoOpenSearch={autoOpenSearch}
+            onRightPanelUpdate={updateRightPanel}
           />
         )
       case 'format':
@@ -143,8 +206,10 @@ export function ContentWizard({
             updateWizardData={updateWizardData}
             userId={userId}
             formats={formats}
+            videoTypes={videoTypes}
             nextStep={nextStep}
             prevStep={prevStep}
+            onRightPanelUpdate={updateRightPanel}
           />
         )
       case 'lens':
@@ -156,6 +221,7 @@ export function ContentWizard({
             lenses={lenses}
             nextStep={nextStep}
             prevStep={prevStep}
+            onRightPanelUpdate={updateRightPanel}
           />
         )
       case 'angles':
@@ -166,6 +232,7 @@ export function ContentWizard({
             userId={userId}
             nextStep={nextStep}
             prevStep={prevStep}
+            onRightPanelUpdate={updateRightPanel}
           />
         )
       case 'storyboard':
@@ -175,6 +242,7 @@ export function ContentWizard({
             updateWizardData={updateWizardData}
             nextStep={nextStep}
             prevStep={prevStep}
+            onRightPanelUpdate={updateRightPanel}
           />
         )
       case 'content':
@@ -182,13 +250,13 @@ export function ContentWizard({
           <Step7GenerateContent
             wizardData={wizardData}
             updateWizardData={updateWizardData}
-            prevStep={prevStep}
+            onRightPanelUpdate={updateRightPanel}
           />
         )
       default:
         return null
     }
-  }, [wizardData, updateWizardData, userId, formats, lenses, nextStep, prevStep, handleCancel, autoOpenSearch])
+  }, [wizardData, updateWizardData, userId, formats, lenses, nextStep, prevStep, handleCancel, autoOpenSearch, updateRightPanel])
 
   return (
     <div className="w-full flex flex-col overflow-hidden bg-background" style={{ height: 'calc(100vh - 4rem)' }}>
@@ -212,19 +280,33 @@ export function ContentWizard({
       {/* Two-panel layout */}
       <div className="flex-1 flex overflow-hidden">
         {/* Left Panel — Accordion */}
-        <div className="w-full md:w-[50%] border-r border-border overflow-y-auto">
+        <div className="w-full md:w-[40%] border-r border-border overflow-y-auto">
           <WizardAccordion
             steps={steps}
             currentStepIndex={currentStepIndex}
             maxStepReached={maxStepReached}
-            onStepClick={goToStepIndex}
+            onStepClick={handleStepClick}
+            selectionSummaries={selectionSummaries}
             renderContent={renderStepContent}
           />
         </div>
 
-        {/* Right Panel — Dynamic Hub */}
-        <div className="hidden md:flex md:w-[50%] bg-[#F9FAFB] overflow-y-auto">
-          <DynamicHub currentStepId={currentStep.id} wizardData={wizardData} />
+        {/* Right Panel */}
+        <div className="hidden md:flex md:w-[60%] bg-muted/50 overflow-y-auto">
+          <AnimatePresence mode="wait">
+            {rightPanelContent && (
+              <motion.div
+                key={rightPanelKey}
+                initial={{ opacity: 0, x: 20 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -20 }}
+                transition={panelSwap}
+                className="w-full"
+              >
+                {rightPanelContent}
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
       </div>
     </div>

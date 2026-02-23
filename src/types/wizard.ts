@@ -1,9 +1,16 @@
 /**
  * Shared types for the content creation wizard.
- * Used by ContentWizard, DynamicHub, and all Step components.
+ * Used by ContentWizard and all Step components.
  */
 
-export type { Storyboard as WizardStoryboard } from './database'
+import type { ReactNode } from 'react'
+import type { Storyboard, VideoType } from './database'
+
+export type WizardStoryboard = Storyboard
+export type { VideoType }
+
+/** Format category union */
+export type FormatCategory = 'video' | 'audio' | 'text' | 'graphics'
 
 export interface WizardArticle {
   news_id: string
@@ -52,9 +59,50 @@ export interface WizardAngle {
   one_sentence_thesis?: string
   description?: string
   tags?: string[]
+  is_recommended?: boolean
   [key: string]: unknown
+}
+
+/** Artifact version returned from the DB (angles, storyboards, content_outputs) */
+export interface ArtifactVersion {
+  id: string
+  version_number: number
+  content: Record<string, unknown>
+  is_active: boolean
+  created_at: string
 }
 
 export interface WizardContent {
   [key: string]: unknown
+}
+
+/** Core wizard state */
+export interface WizardData {
+  article: WizardArticle | null
+  lens: WizardLens | null
+  format: WizardFormatSpec | null
+  angles: WizardAngle[] | null
+  selectedAngle: number | null
+  storyboard: WizardStoryboard | null
+  content: WizardContent | null
+  runId: string | null
+  generatedImages: string[] | null
+  videoType: VideoType | null
+}
+
+/** Shared props for all step components */
+export interface WizardStepProps {
+  wizardData: WizardData
+  updateWizardData: (updates: Partial<WizardData>) => void
+  onRightPanelUpdate: (content: ReactNode, key: string) => void
+  nextStep: () => void
+}
+
+/** Downstream fields to clear when a step changes (back-navigation) */
+export const STEP_DOWNSTREAM_FIELDS: Record<string, (keyof WizardData)[]> = {
+  article: ['lens', 'format', 'angles', 'storyboard', 'content', 'runId', 'generatedImages', 'videoType'],
+  lens: ['format', 'angles', 'storyboard', 'content', 'runId', 'generatedImages', 'videoType'],
+  format: ['angles', 'storyboard', 'content', 'runId', 'generatedImages'],
+  angles: ['storyboard', 'content', 'generatedImages'],
+  storyboard: ['content', 'generatedImages'],
 }

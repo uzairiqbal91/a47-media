@@ -13,7 +13,7 @@ import {
 } from '@/components/ui/dialog'
 import type { AutomationWithRelations } from '@/types/database'
 import { AutomationCard } from '@/components/automations/AutomationCard'
-import { Loader2, AlertCircle, X, RefreshCw, Info, Plus, Trash2 } from 'lucide-react'
+import { Loader2, AlertCircle, CheckCircle, X, RefreshCw, Info, Plus, Trash2 } from 'lucide-react'
 
 const MAX_AUTOMATIONS = 4
 
@@ -23,6 +23,8 @@ export default function AutomationsPage() {
   const [error, setError] = useState<string | null>(null)
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null)
   const [isDeleting, setIsDeleting] = useState(false)
+  const [successMessage, setSuccessMessage] = useState<string | null>(null)
+  const [runningId, setRunningId] = useState<string | null>(null)
 
   const fetchAutomations = async () => {
     try {
@@ -90,6 +92,28 @@ export default function AutomationsPage() {
     }
   }
 
+  const handleRunNow = async (id: string) => {
+    setRunningId(id)
+    setError(null)
+    setSuccessMessage(null)
+
+    try {
+      const response = await fetch(`/api/automations/${id}/run`, { method: 'POST' })
+      const result = await response.json()
+
+      if (result.success) {
+        setSuccessMessage('Content generated successfully! View in Library.')
+        fetchAutomations() // Refresh to update run_count and last_run_at
+      } else {
+        setError(result.error || 'Automation run failed')
+      }
+    } catch (err: any) {
+      setError('Failed to run automation')
+    } finally {
+      setRunningId(null)
+    }
+  }
+
   const activeCount = automations.filter(a => a.status === 'active').length
   const totalRunCount = automations.reduce((sum, a) => sum + (a.run_count || 0), 0)
 
@@ -130,6 +154,19 @@ export default function AutomationsPage() {
           </Link>
         </Button>
       </div>
+
+      {/* Success Message */}
+      {successMessage && (
+        <div className="mb-6 p-4 rounded-lg border border-primary/20 bg-primary/5 text-primary">
+          <div className="flex items-start gap-3">
+            <CheckCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
+            <p className="text-sm font-medium">{successMessage}</p>
+            <button onClick={() => setSuccessMessage(null)} className="ml-auto hover:opacity-70">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Error Message */}
       {error && (
@@ -183,6 +220,8 @@ export default function AutomationsPage() {
               automation={automation}
               onToggle={handleToggle}
               onDelete={handleDeleteClick}
+              onRunNow={handleRunNow}
+              isRunning={runningId === automation.id}
             />
           ))}
         </div>

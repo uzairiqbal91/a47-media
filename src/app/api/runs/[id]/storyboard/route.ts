@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { callOpenRouter, parseAIResponse, GENERATE_STORYBOARD } from '@/lib/ai'
+import { callOpenRouter, parseAIResponse, GENERATE_STORYBOARD, buildVideoStoryboardPrompt } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
+import { parseDurationSeconds } from '@/lib/ai/duration-parser'
 
 /**
  * Generate storyboard for a run based on selected angle and style
@@ -40,7 +41,8 @@ export async function POST(
           spec_name,
           format,
           spec_details
-        )
+        ),
+        video_types (*)
       `)
       .eq('id', runId)
       .single()
@@ -99,7 +101,90 @@ export async function POST(
     const specDetails = format.spec_details || {}
     const targetLength = specDetails.duration || specDetails.length || specDetails.word_count || format.spec_name
 
-    const userPrompt = `
+    // Compute video-specific beat guidance (only for video format)
+    let videoBeatGuidance = ''
+    let durationSec = 0
+    let totalWords = 0
+    if (formatType === 'video') {
+      durationSec = parseDurationSeconds(specDetails as Record<string, unknown>)
+      totalWords = Math.round(durationSec * 2.5)
+
+      // Scene count range based on duration
+      let sceneRange = '3-5'
+      if (durationSec <= 35) sceneRange = '2-3'
+      else if (durationSec <= 60) sceneRange = '3-5'
+      else if (durationSec <= 90) sceneRange = '4-6'
+      else sceneRange = '5-8'
+
+      videoBeatGuidance = `
+VIDEO TIMING CONTRACT:
+- Target duration: ${durationSec}s
+- Scene count: ${sceneRange} scenes
+- Total word budget: ${totalWords} words (HARD TARGET, ±5% tolerance = ${Math.round(totalWords * 0.95)}-${Math.round(totalWords * 1.05)} words)
+- Words per second: 2.5 (TTS calibration rate)
+- Per scene: 5-10s duration
+- Timestamps MUST be contiguous and sum to EXACTLY ${durationSec}s
+- Narration MUST be complete, speakable, TTS-ready text — NOT summaries or outlines
+
+WORD-TO-DURATION TABLE:
+| Scene Duration | Target Words |
+|---------------|-------------|
+| 5s            | 12-13       |
+| 6s            | 15          |
+| 7s            | 17-18       |
+| 8s            | 20          |
+| 9s            | 22-23       |
+| 10s           | 25          |
+`
+    }
+
+    // Build format-specific user prompt
+    const isVideo = formatType === 'video'
+    const videoType = run.video_types as any
+
+    const userPrompt = isVideo
+      ? `
+Base Article:
+Title: ${article.title}
+Sources: ${JSON.stringify(article.sources)}
+Published: ${new Date(article.date).toLocaleDateString()}
+
+Full Article Content:
+${article.deep_research_article}
+
+---
+
+Creator Lens (Brand Voice — match this tone, vocabulary, and perspective in ALL dialogue):
+${lensMarkdown}
+
+---
+
+Video Format Specification:
+Format Name: ${format.spec_name}
+Video Style: ${videoType?.name || 'AI Presenter + B-Roll'}
+Worker Mode: ${videoType?.worker_mode || 'presenter'}
+Detailed Specs: ${JSON.stringify(specDetails, null, 2)}
+${videoBeatGuidance}
+---
+
+Selected Angle:
+${JSON.stringify(selectedAngle, null, 2)}
+
+---
+
+Generate a production-ready video storyboard for this story.
+
+CRITICAL REQUIREMENTS:
+1. Design the best narrative structure for this story + angle + creator voice + duration.
+2. Write FINAL TTS-ready dialogue in each beat's narration field — every word will be spoken aloud exactly as written by text-to-speech. There is NO expansion step after you.
+3. Hit the total word budget within ±5% of ${totalWords} words (= ${durationSec}s × 2.5 words/sec).
+4. Each beat's word count must match its duration at 2.5 words/second. Include word_count per beat.
+5. Write all dialogue in the creator's voice from the lens document.
+6. Ensure timestamps are contiguous and sum to EXACTLY ${durationSec}s.
+7. Include presenter selection in generation_meta.presenter ("ali" or "aisha").
+8. Include all universal elements (narrative_framework, narrative_strategy, audience_starting_point, key_facts, pacing_notes, quality_checks).
+`.trim()
+      : `
 Base Article:
 Title: ${article.title}
 Sources: ${JSON.stringify(article.sources)}
@@ -123,7 +208,6 @@ Target Length: ${targetLength}
 Detailed Specs: ${JSON.stringify(specDetails, null, 2)}
 
 IMPORTANT: Based on the FORMAT TYPE above, generate the appropriate format-specific structure:
-- If VIDEO: Generate "video_structure" with acts/beats, timing, shot descriptions
 - If AUDIO: Generate "audio_structure" with segments, scripts/points, timing
 - If TEXT: Generate "text_structure" with heading hierarchy, word counts
 - If GRAPHIC: Generate "graphic_structure" with slides/sections, visual specs
@@ -142,18 +226,41 @@ Include all universal elements (narrative_framework, narrative strategy, audienc
 Make it actionable for content creators to execute from.
 `.trim()
 
+    // Select system prompt based on format
+    // For video: build dynamic prompt from video_types DB rules (falls back to presenter defaults)
+    const systemPrompt = isVideo ? buildVideoStoryboardPrompt(videoType) : GENERATE_STORYBOARD
+
     // Call OpenRouter API (non-streaming)
+    // Video storyboards need more tokens due to complex JSON schema (acts, beats, narration, visuals)
     const aiResponse = await callOpenRouter(
-      GENERATE_STORYBOARD,
+      systemPrompt,
       userPrompt,
       {
         temperature: 0.7,
-        maxTokens: 6144  // Increased from 5120 to prevent JSON truncation on detailed storyboards
+        maxTokens: isVideo ? 8192 : 6144
       }
     )
 
     // Parse the AI response
-    const parsed = parseAIResponse(aiResponse)
+    let parsed: any
+    try {
+      parsed = parseAIResponse(aiResponse)
+    } catch (parseError) {
+      console.error('[Storyboard] JSON parse failed. Raw response (first 1000 chars):', aiResponse.substring(0, 1000))
+      console.error('[Storyboard] Raw response (last 500 chars):', aiResponse.substring(Math.max(0, aiResponse.length - 500)))
+      throw parseError
+    }
+
+    // Log word budget validation for video storyboards
+    if (formatType === 'video' && durationSec > 0) {
+      const beats = parsed?.video_structure?.acts?.flatMap((a: any) => a.beats) || []
+      const actualWords = beats.reduce((sum: number, b: any) => {
+        return sum + (b.narration || '').split(/\s+/).filter(Boolean).length
+      }, 0)
+      const targetWords = Math.round(durationSec * 2.5)
+      const deviation = targetWords > 0 ? Math.abs(actualWords - targetWords) / targetWords : 0
+      console.log(`[Storyboard] Word budget: target=${targetWords}, actual=${actualWords}, deviation=${(deviation * 100).toFixed(1)}%, beats=${beats.length}`)
+    }
 
     // Get existing storyboard versions to determine next version number
     const { data: existingVersions, error: versionsError } = await supabase

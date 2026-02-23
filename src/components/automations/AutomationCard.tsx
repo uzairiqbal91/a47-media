@@ -3,15 +3,17 @@
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import type { AutomationWithRelations } from '@/types/database'
-import { Pencil, Trash2, Clock } from 'lucide-react'
+import { Pencil, Trash2, Clock, Play, Loader2 } from 'lucide-react'
 
 interface AutomationCardProps {
   automation: AutomationWithRelations
   onToggle: (id: string) => void
   onDelete: (id: string) => void
+  onRunNow?: (id: string) => void
+  isRunning?: boolean
 }
 
-export function AutomationCard({ automation, onToggle, onDelete }: AutomationCardProps) {
+export function AutomationCard({ automation, onToggle, onDelete, onRunNow, isRunning }: AutomationCardProps) {
   const router = useRouter()
   const isActive = automation.status === 'active'
   const detailUrl = `/dashboard/automations/${automation.id}`
@@ -71,8 +73,16 @@ export function AutomationCard({ automation, onToggle, onDelete }: AutomationCar
       tabIndex={0}
       onClick={() => router.push(detailUrl)}
       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); router.push(detailUrl) } }}
-      className="block rounded-lg border bg-card overflow-hidden hover:shadow-xl transition-all duration-300 group cursor-pointer"
+      className="relative block rounded-lg border bg-card overflow-hidden hover:shadow-xl transition-all duration-300 group cursor-pointer"
     >
+      {/* Running Overlay */}
+      {isRunning && (
+        <div className="absolute inset-0 z-10 bg-card/80 flex flex-col items-center justify-center gap-2">
+          <Loader2 className="w-6 h-6 animate-spin text-primary" />
+          <p className="text-sm font-medium text-foreground">Running automation...</p>
+        </div>
+      )}
+
       {/* Header */}
       <div className="p-6 pb-4">
         <div className="flex items-start justify-between mb-3">
@@ -83,7 +93,21 @@ export function AutomationCard({ automation, onToggle, onDelete }: AutomationCar
           </div>
 
           {/* Actions */}
-          <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+          <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+            {onRunNow && (
+              <button
+                onClick={() => onRunNow(automation.id)}
+                disabled={isRunning}
+                className="p-2 text-muted-foreground hover:text-primary transition-colors disabled:opacity-50"
+                title="Run Now"
+              >
+                {isRunning ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Play className="w-4 h-4" />
+                )}
+              </button>
+            )}
             <Link
               href={`${detailUrl}?tab=settings`}
               className="p-2 text-muted-foreground hover:text-primary transition-colors"
