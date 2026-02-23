@@ -530,12 +530,12 @@ const handlePreviewArticle = (article: Article) => {
 5. Clicking a lens on the left → updates carousel to that card. Clicking carousel arrows → updates left panel selection.
 
 **Acceptance criteria**:
-- [ ] Right panel shows lens as a full visual card in carousel format
-- [ ] No brand voice container on right panel
-- [ ] Left panel selection syncs with carousel position (bidirectional)
-- [ ] Card shows: name, tone, summary, topic badges
-- [ ] Single lens: card shown without arrows/dots
-- [ ] No lenses: empty state with link to create lens (existing behavior)
+- [x] Right panel shows lens as a full visual card in carousel format
+- [x] No brand voice container on right panel
+- [x] Left panel selection syncs with carousel position (bidirectional)
+- [x] Card shows: name, tone, summary, topic badges
+- [x] Single lens: card shown without arrows/dots
+- [x] No lenses: empty state with link to create lens (existing behavior)
 
 #### Task 3.3: Step 3 Format Category + Sub-category Split
 
