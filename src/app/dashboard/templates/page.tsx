@@ -208,7 +208,7 @@ export default function TemplatesPage() {
 
         {/* Voices Tab */}
         <TabsContent value="voices" className="space-y-8">
-          <VoiceManager brandKitVoiceId={brandKit?.cloned_voice_id} />
+          <VoiceManager />
         </TabsContent>
       </Tabs>
     </div>

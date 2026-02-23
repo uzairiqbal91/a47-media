@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server'
 import { registerVoiceClone } from '@/lib/ai/dashscope-tts'
 
 const MAX_AUDIO_SIZE = 10 * 1024 * 1024 // 10MB
-const ALLOWED_MIME_TYPES = ['audio/wav', 'audio/mpeg', 'audio/mp4', 'audio/webm', 'audio/x-wav']
+const ALLOWED_MIME_TYPES = ['audio/wav', 'audio/mpeg', 'audio/mp4', 'audio/x-m4a', 'audio/webm', 'audio/x-wav', 'audio/aac']
 const PREFERRED_NAME_REGEX = /^[a-zA-Z0-9_]{1,16}$/
 
 /**
@@ -68,7 +68,8 @@ export async function POST(request: Request) {
     if (audioFile.size > MAX_AUDIO_SIZE) {
       return NextResponse.json({ error: `Audio file must be under ${MAX_AUDIO_SIZE / 1024 / 1024}MB` }, { status: 400 })
     }
-    if (!ALLOWED_MIME_TYPES.includes(audioFile.type)) {
+    const baseMime = audioFile.type.split(';')[0].trim()
+    if (!ALLOWED_MIME_TYPES.includes(baseMime)) {
       return NextResponse.json(
         { error: `Unsupported audio format. Allowed: WAV, MP3, M4A, WEBM` },
         { status: 400 }

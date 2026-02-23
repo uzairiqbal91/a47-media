@@ -28,6 +28,7 @@ export function VoiceUploader({ onSuccess, onCancel }: VoiceUploaderProps) {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
   const recordingTimerRef = useRef<NodeJS.Timeout | null>(null)
   const chunksRef = useRef<Blob[]>([])
+  const recordingMimeRef = useRef<string>('audio/webm')
 
   // Preview state
   const [isPlaying, setIsPlaying] = useState(false)
@@ -63,7 +64,17 @@ export function VoiceUploader({ onSuccess, onCancel }: VoiceUploaderProps) {
   const startRecording = async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      const mediaRecorder = new MediaRecorder(stream)
+
+      // Pick best supported MIME type; fall back to browser default
+      const preferredType = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg']
+        .find(type => MediaRecorder.isTypeSupported(type))
+
+      const mediaRecorder = preferredType
+        ? new MediaRecorder(stream, { mimeType: preferredType })
+        : new MediaRecorder(stream)
+
+      // Read the actual MIME type the browser is using (always set after construction)
+      recordingMimeRef.current = mediaRecorder.mimeType || preferredType || 'audio/mp4'
       mediaRecorderRef.current = mediaRecorder
       chunksRef.current = []
 
@@ -72,7 +83,7 @@ export function VoiceUploader({ onSuccess, onCancel }: VoiceUploaderProps) {
       }
 
       mediaRecorder.onstop = () => {
-        const blob = new Blob(chunksRef.current, { type: 'audio/webm' })
+        const blob = new Blob(chunksRef.current, { type: recordingMimeRef.current })
         setRecordedBlob(blob)
         setAudioFile(null)
         stream.getTracks().forEach(track => track.stop())
@@ -101,7 +112,7 @@ export function VoiceUploader({ onSuccess, onCancel }: VoiceUploaderProps) {
     }
   }
 
-  const playPreview = () => {
+  const playPreview = async () => {
     const source = recordedBlob || audioFile
     if (!source) return
 
@@ -120,8 +131,20 @@ export function VoiceUploader({ onSuccess, onCancel }: VoiceUploaderProps) {
       URL.revokeObjectURL(url)
     }
 
-    audio.play()
-    setIsPlaying(true)
+    audio.onerror = () => {
+      setIsPlaying(false)
+      URL.revokeObjectURL(url)
+      setError('Cannot play this audio format in your browser. The recording will still be uploaded correctly.')
+    }
+
+    try {
+      await audio.play()
+      setIsPlaying(true)
+    } catch {
+      setIsPlaying(false)
+      URL.revokeObjectURL(url)
+      setError('Cannot play this audio format in your browser. The recording will still be uploaded correctly.')
+    }
   }
 
   const clearAudio = () => {
@@ -134,7 +157,9 @@ export function VoiceUploader({ onSuccess, onCancel }: VoiceUploaderProps) {
   }
 
   const handleSubmit = async () => {
-    const audioSource = audioFile || (recordedBlob ? new File([recordedBlob], 'recording.webm', { type: 'audio/webm' }) : null)
+    const recMime = recordingMimeRef.current
+    const recExt = recMime.includes('mp4') ? 'mp4' : recMime.includes('ogg') ? 'ogg' : 'webm'
+    const audioSource = audioFile || (recordedBlob ? new File([recordedBlob], `recording.${recExt}`, { type: recMime }) : null)
     if (!audioSource || !name.trim() || !preferredName.trim()) return
 
     // Validate preferred_name

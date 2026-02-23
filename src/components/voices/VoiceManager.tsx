@@ -4,19 +4,14 @@ import { useState, useEffect } from 'react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { VoiceUploader } from './VoiceUploader'
-import { Mic, Trash2, Loader2, Link2, Unlink } from 'lucide-react'
+import { Mic, Trash2, Loader2 } from 'lucide-react'
 import type { ClonedVoice } from '@/types/database'
 
-interface VoiceManagerProps {
-  brandKitVoiceId?: string | null
-}
-
-export function VoiceManager({ brandKitVoiceId }: VoiceManagerProps) {
+export function VoiceManager() {
   const [voices, setVoices] = useState<ClonedVoice[]>([])
   const [loading, setLoading] = useState(true)
   const [showUploader, setShowUploader] = useState(false)
   const [deletingId, setDeletingId] = useState<string | null>(null)
-  const [linkingId, setLinkingId] = useState<string | null>(null)
 
   useEffect(() => {
     loadVoices()
@@ -50,26 +45,6 @@ export function VoiceManager({ brandKitVoiceId }: VoiceManagerProps) {
       console.error('Failed to delete voice:', err)
     } finally {
       setDeletingId(null)
-    }
-  }
-
-  const handleToggleLink = async (voice: ClonedVoice) => {
-    const isCurrentlyLinked = brandKitVoiceId === voice.id
-    setLinkingId(voice.id)
-    try {
-      const res = await fetch(`/api/voices/${voice.id}/link`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ linked: !isCurrentlyLinked }),
-      })
-      if (res.ok) {
-        // Trigger a page-level refresh to update brandKitVoiceId
-        window.location.reload()
-      }
-    } catch (err) {
-      console.error('Failed to link/unlink voice:', err)
-    } finally {
-      setLinkingId(null)
     }
   }
 
@@ -131,16 +106,12 @@ export function VoiceManager({ brandKitVoiceId }: VoiceManagerProps) {
 
       <div className="grid gap-4">
         {voices.map(voice => {
-          const isLinked = brandKitVoiceId === voice.id
           const isDeleting = deletingId === voice.id
-          const isLinking = linkingId === voice.id
 
           return (
             <div
               key={voice.id}
-              className={`rounded-lg border p-4 ${
-                isLinked ? 'border-primary/30 bg-primary/5' : 'bg-card'
-              }`}
+              className="rounded-lg border p-4 bg-card"
             >
               <div className="flex items-start justify-between">
                 <div className="flex-1">
@@ -152,11 +123,6 @@ export function VoiceManager({ brandKitVoiceId }: VoiceManagerProps) {
                     >
                       {voice.status}
                     </Badge>
-                    {isLinked && (
-                      <Badge variant="outline" className="text-xs border-primary/30 text-primary">
-                        Brand Voice
-                      </Badge>
-                    )}
                   </div>
                   <p className="text-xs text-muted-foreground">
                     Created {new Date(voice.created_at).toLocaleDateString()}
@@ -167,41 +133,19 @@ export function VoiceManager({ brandKitVoiceId }: VoiceManagerProps) {
                   )}
                 </div>
 
-                <div className="flex items-center gap-2">
-                  {/* Link/Unlink to brand kit */}
-                  {voice.status === 'ready' && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => handleToggleLink(voice)}
-                      disabled={isLinking}
-                      title={isLinked ? 'Unlink from brand kit' : 'Link to brand kit'}
-                    >
-                      {isLinking ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : isLinked ? (
-                        <Unlink className="w-4 h-4" />
-                      ) : (
-                        <Link2 className="w-4 h-4" />
-                      )}
-                    </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => handleDelete(voice)}
+                  disabled={isDeleting}
+                  className="text-muted-foreground hover:text-destructive"
+                >
+                  {isDeleting ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Trash2 className="w-4 h-4" />
                   )}
-
-                  {/* Delete */}
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => handleDelete(voice)}
-                    disabled={isDeleting}
-                    className="text-muted-foreground hover:text-destructive"
-                  >
-                    {isDeleting ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Trash2 className="w-4 h-4" />
-                    )}
-                  </Button>
-                </div>
+                </Button>
               </div>
             </div>
           )
