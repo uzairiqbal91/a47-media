@@ -16,7 +16,7 @@ import type { AudioFileMetadata } from '@/types/database'
 import { ContentOutputView } from './right-panels/ContentOutputView'
 import { Play, Pause } from 'lucide-react'
 import type { WizardData } from '@/types/wizard'
-import { CAROUSEL_FORMATS, REFINEMENT_PRESETS, type RefinementPreset } from '@/lib/wizard/format-config'
+import { CAROUSEL_FORMATS, getRefinementPresets, type RefinementPreset } from '@/lib/wizard/format-config'
 import { useImagePolling } from './hooks/useImagePolling'
 import { useVideoPolling } from './hooks/useVideoPolling'
 import { useAudioGeneration } from './hooks/useAudioGeneration'
@@ -886,41 +886,45 @@ export function Step6GenerateContent({
                 To regenerate carousel content with different templates or copy, use the Regenerate button below.
               </p>
             </div>
-          ) : (
-            <div className="mb-6">
-              <h4 className="text-sm font-bold text-foreground mb-3 font-['Saira_Semi_Condensed',sans-serif]">
-                Quick Refinements
-                {isRefining && <span className="ml-2 text-primary">(Refining...)</span>}
-              </h4>
-              <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
-                {REFINEMENT_PRESETS.map((preset) => {
-                  const isThisRefining = refiningPreset === preset.label
-                  return (
-                    <Button
-                      key={preset.label}
-                      variant="outline"
-                      size="sm"
-                      onClick={() => handleRefine(preset)}
-                      disabled={isRefining}
-                      className="justify-start text-xs"
-                    >
-                      {isThisRefining ? (
-                        <Spinner className="w-3.5 h-3.5" />
-                      ) : (
-                        <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                        </svg>
-                      )}
-                      {preset.label}
-                    </Button>
-                  )
-                })}
+          ) : (() => {
+            const presets = getRefinementPresets(wizardData.format?.format)
+            if (presets.length === 0) return null
+            return (
+              <div className="mb-6">
+                <h4 className="text-sm font-bold text-foreground mb-3 font-['Saira_Semi_Condensed',sans-serif]">
+                  Quick Refinements
+                  {isRefining && <span className="ml-2 text-primary">(Refining...)</span>}
+                </h4>
+                <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
+                  {presets.map((preset) => {
+                    const isThisRefining = refiningPreset === preset.label
+                    return (
+                      <Button
+                        key={preset.label}
+                        variant="outline"
+                        size="sm"
+                        onClick={() => handleRefine(preset)}
+                        disabled={isRefining}
+                        className="justify-start text-xs"
+                      >
+                        {isThisRefining ? (
+                          <Spinner className="w-3.5 h-3.5" />
+                        ) : (
+                          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                          </svg>
+                        )}
+                        {preset.label}
+                      </Button>
+                    )
+                  })}
+                </div>
+                <p className="text-xs text-muted-foreground mt-2 font-['Montserrat',sans-serif]">
+                  Each refinement creates a new version you can compare.
+                </p>
               </div>
-              <p className="text-xs text-muted-foreground mt-2 font-['Montserrat',sans-serif]">
-                Each refinement creates a new version you can compare.
-              </p>
-            </div>
-          )}
+            )
+          })()}
 
           {/* Audio Generation — voice selector + Generate TTS */}
           {isAudioFormat && content && (isAudioScriptOutput(content) || isPodcastScriptOutput(content)) && (() => {

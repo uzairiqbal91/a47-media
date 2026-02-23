@@ -634,10 +634,10 @@ const REFINEMENT_PRESETS: Record<string, Array<{label: string; instruction: stri
 ```
 
 **Acceptance criteria**:
-- [ ] Text formats: show all 6 refinement presets (Shorter, Longer, Casual, Formal, Data, Story)
-- [ ] Audio formats: no refinement presets shown. Show "Regenerate Script" button instead
-- [ ] Carousel/graphic formats: no refinement presets. Show "Regenerate" button
-- [ ] Video formats: no refinement presets. Show only download/status
+- [x] Text formats: show all 6 refinement presets (Shorter, Longer, Casual, Formal, Data, Story)
+- [x] Audio formats: no refinement presets shown. Show "Regenerate Script" button instead
+- [x] Carousel/graphic formats: no refinement presets. Show "Regenerate" button
+- [x] Video formats: no refinement presets. Show only download/status
 - [ ] Infographic: show aspect ratio selector (Task 4.3)
 
 #### Task 4.2: Audio Display — Collapsible Script + Player
