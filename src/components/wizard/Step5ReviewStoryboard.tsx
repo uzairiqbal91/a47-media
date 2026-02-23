@@ -9,7 +9,7 @@ import type { Storyboard } from '@/types/database'
 import { type StoryboardSectionData } from './right-panels/StoryboardSectionView'
 import { StoryboardFullView } from './right-panels/StoryboardFullView'
 
-interface Step6Props {
+interface Step5Props {
   wizardData: WizardData
   updateWizardData: (updates: Partial<WizardData>) => void
   nextStep: () => void
@@ -179,13 +179,13 @@ function setDeep(obj: any, path: string, value: unknown): void {
   current[keys[keys.length - 1]] = value
 }
 
-export function Step6ReviewStoryboard({
+export function Step5ReviewStoryboard({
   wizardData,
   updateWizardData,
   nextStep,
   prevStep,
   onRightPanelUpdate
-}: Step6Props) {
+}: Step5Props) {
   const [isGenerating, setIsGenerating] = useState(false)
   const [loadingStep, setLoadingStep] = useState(0)
   const [storyboard, setStoryboard] = useState<Storyboard | null>(wizardData.storyboard)

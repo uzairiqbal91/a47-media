@@ -17,7 +17,7 @@ import { ContentOutputView } from './right-panels/ContentOutputView'
 import { Play, Pause } from 'lucide-react'
 import type { WizardData } from '@/types/wizard'
 
-interface Step7Props {
+interface Step6Props {
   wizardData: WizardData
   updateWizardData: (updates: Partial<WizardData>) => void
   onRightPanelUpdate: (content: React.ReactNode, key: string) => void
@@ -39,11 +39,11 @@ const POLL_TIMEOUT_MS = 180000
 const VIDEO_POLL_INTERVAL_MS = 8000
 const VIDEO_POLL_TIMEOUT_MS = 1800000 // 30 minutes — video generation takes 15-25 min
 
-export function Step7GenerateContent({
+export function Step6GenerateContent({
   wizardData,
   updateWizardData,
   onRightPanelUpdate
-}: Step7Props) {
+}: Step6Props) {
   const router = useRouter()
   const [isGenerating, setIsGenerating] = useState(false)
   const [content, setContent] = useState<any | null>(wizardData.content)
@@ -65,8 +65,8 @@ export function Step7GenerateContent({
 
   // Audio TTS state
   const isAudioFormat = (wizardData.format?.format || '').toLowerCase() === 'audio'
-  const [selectedVoice, setSelectedVoice] = useState<QwenTTSVoice>('Cherry')
-  const [selectedGuestVoice, setSelectedGuestVoice] = useState<QwenTTSVoice>('Neil')
+  const [selectedVoice, setSelectedVoice] = useState<QwenTTSVoice>('Neil')
+  const [selectedGuestVoice, setSelectedGuestVoice] = useState<QwenTTSVoice>('Elias')
   const [isGeneratingAudio, setIsGeneratingAudio] = useState(false)
   const [audioFile, setAudioFile] = useState<AudioFileMetadata | null>(null)
   const [audioProgress, setAudioProgress] = useState<string | null>(null)
@@ -172,7 +172,7 @@ export function Step7GenerateContent({
               : 'AI is crafting your content using your House Lens, selected angle, and narrative style. This may take 30-60 seconds.'}
           </p>
         </div>,
-        'step7-generating'
+        'step6-generating'
       )
     }
   }, [isGenerating, isInfographicFormat, generatingStatus, onRightPanelUpdate])
@@ -195,7 +195,7 @@ export function Step7GenerateContent({
           currentVersion={currentVersion}
           runId={wizardData.runId}
         />,
-        `step7-v${currentVersion}`
+        `step6-v${currentVersion}`
       )
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -233,14 +233,14 @@ export function Step7GenerateContent({
           .maybeSingle()
 
         if (error) {
-          console.error('[Step7] Poll error:', error.message)
+          console.error('[Step6] Poll error:', error.message)
           return
         }
 
         if (data?.generated_image_urls && Array.isArray(data.generated_image_urls) && data.generated_image_urls.length > 0) {
           const urls = data.generated_image_urls
           const expected = expectedSlideCountRef.current
-          console.log('[Step7] Images arrived:', urls.length, 'of', expected)
+          console.log('[Step6] Images arrived:', urls.length, 'of', expected)
           setGeneratedImageUrls(urls)
 
           if (urls.length >= expected && expected > 0) {
@@ -248,7 +248,7 @@ export function Step7GenerateContent({
           }
         }
       } catch (err) {
-        console.error('[Step7] Poll exception:', err)
+        console.error('[Step6] Poll exception:', err)
       }
     }
 
@@ -297,7 +297,7 @@ export function Step7GenerateContent({
           .maybeSingle()
 
         if (error) {
-          console.error('[Step7] Video poll error:', error.message)
+          console.error('[Step6] Video poll error:', error.message)
           return
         }
 
@@ -313,7 +313,7 @@ export function Step7GenerateContent({
           }
         }
       } catch (err) {
-        console.error('[Step7] Video poll exception:', err)
+        console.error('[Step6] Video poll exception:', err)
       }
     }
 
@@ -446,7 +446,7 @@ export function Step7GenerateContent({
           .update({ status: 'completed', completed_at: new Date().toISOString() })
           .eq('id', runId)
       } catch (statusErr) {
-        console.error('[Step7] Failed to update run status:', statusErr)
+        console.error('[Step6] Failed to update run status:', statusErr)
       }
 
       // Refresh server layout to update header credit balance
@@ -472,12 +472,12 @@ export function Step7GenerateContent({
             || 0
 
           if (expected > 0 && urls.length >= expected) {
-            console.log('[Step7] All images already exist in DB:', urls.length, 'of', expected, '— skipping webhook/polling')
+            console.log('[Step6] All images already exist in DB:', urls.length, 'of', expected, '— skipping webhook/polling')
             setGeneratedImageUrls(urls)
             setImagePollingState('ready')
             return
           } else if (urls.length > 0) {
-            console.log('[Step7] Partial images in DB:', urls.length, 'of', expected, '— resuming polling (no webhook)')
+            console.log('[Step6] Partial images in DB:', urls.length, 'of', expected, '— resuming polling (no webhook)')
             setGeneratedImageUrls(urls)
             setPollingElapsed(0)
             setImagePollingState('polling')
@@ -488,7 +488,7 @@ export function Step7GenerateContent({
 
       // Trigger n8n webhook for image generation
       if (wizardData.storyboard?.graphic_structure && wizardData.format?.spec_name !== 'Infographic') {
-        console.log('[Step7] Triggering n8n webhook for runId:', runId)
+        console.log('[Step6] Triggering n8n webhook for runId:', runId)
         const webhookResult = await triggerGraphicGenerationWebhook({
           runId: runId,
           newsId: wizardData.article?.news_id || '',
@@ -506,11 +506,11 @@ export function Step7GenerateContent({
         })
 
         if (webhookResult.success) {
-          console.log('[Step7] n8n webhook triggered successfully — starting image polling')
+          console.log('[Step6] n8n webhook triggered successfully — starting image polling')
           setPollingElapsed(0)
           setImagePollingState('polling')
         } else if (webhookResult.error) {
-          console.error('[Step7] Webhook error:', webhookResult.error)
+          console.error('[Step6] Webhook error:', webhookResult.error)
         }
       }
 
@@ -563,14 +563,14 @@ export function Step7GenerateContent({
             }
 
             if (figmaImages.length > 0) {
-              console.log('[Step7] Rendered', figmaImages.length, 'images via Figma')
+              console.log('[Step6] Rendered', figmaImages.length, 'images via Figma')
               const existing = wizardData.generatedImages || []
               updateWizardData({ generatedImages: [...existing, ...figmaImages] })
             }
           }
         }
       } catch (figmaErr) {
-        console.error('[Step7] Figma auto-render error:', figmaErr)
+        console.error('[Step6] Figma auto-render error:', figmaErr)
       }
     } catch (error: unknown) {
       if (error instanceof DOMException && error.name === 'AbortError') return // deliberate cancellation
@@ -697,7 +697,7 @@ export function Step7GenerateContent({
         downloadText(text, `content-${runSlug}.txt`)
       }
     } catch (err) {
-      console.error('[Step7] Download error:', err)
+      console.error('[Step6] Download error:', err)
     } finally {
       setIsDownloading(false)
     }
@@ -736,7 +736,7 @@ export function Step7GenerateContent({
 
       if (data?.generated_image_urls && Array.isArray(data.generated_image_urls) && data.generated_image_urls.length > 0) {
         const urls = data.generated_image_urls
-        console.log('[Step7] Check Again: images found!', urls.length, 'of', expectedSlideCount)
+        console.log('[Step6] Check Again: images found!', urls.length, 'of', expectedSlideCount)
         setGeneratedImageUrls(urls)
 
         if (expectedSlideCount > 0 && urls.length >= expectedSlideCount) {
@@ -748,12 +748,12 @@ export function Step7GenerateContent({
         return
       }
     } catch (err) {
-      console.error('[Step7] Check Again error:', err)
+      console.error('[Step6] Check Again error:', err)
     }
 
     // Zero images — retrigger webhook
     if (wizardData.storyboard?.graphic_structure && wizardData.format?.spec_name !== 'Infographic') {
-      console.log('[Step7] Check Again: no images found, retriggering webhook for runId:', wizardData.runId)
+      console.log('[Step6] Check Again: no images found, retriggering webhook for runId:', wizardData.runId)
       const webhookResult = await triggerGraphicGenerationWebhook({
         runId: wizardData.runId || '',
         newsId: wizardData.article?.news_id || '',
@@ -771,9 +771,9 @@ export function Step7GenerateContent({
       })
 
       if (webhookResult.success) {
-        console.log('[Step7] Check Again: webhook retriggered successfully — starting polling')
+        console.log('[Step6] Check Again: webhook retriggered successfully — starting polling')
       } else {
-        console.error('[Step7] Check Again: webhook retrigger failed:', webhookResult.error)
+        console.error('[Step6] Check Again: webhook retrigger failed:', webhookResult.error)
       }
     }
 
@@ -1215,9 +1215,17 @@ export function Step7GenerateContent({
                           <label className="block text-xs font-semibold text-blue-700 mb-1.5">Host Voice</label>
                           <div className="space-y-1.5">
                             {QWEN_TTS_VOICES.map((v) => (
-                              <button
+                              <div
                                 key={v.id}
+                                role="button"
+                                tabIndex={0}
                                 onClick={() => setSelectedVoice(v.id)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault()
+                                    setSelectedVoice(v.id)
+                                  }
+                                }}
                                 className={`w-full p-2 rounded-lg border text-left transition-all ${
                                   selectedVoice === v.id
                                     ? 'border-blue-500 bg-blue-50 ring-1 ring-blue-500'
@@ -1246,7 +1254,7 @@ export function Step7GenerateContent({
                                     </button>
                                   )}
                                 </div>
-                              </button>
+                              </div>
                             ))}
                           </div>
                         </div>
@@ -1254,9 +1262,17 @@ export function Step7GenerateContent({
                           <label className="block text-xs font-semibold text-emerald-700 mb-1.5">Guest Voice</label>
                           <div className="space-y-1.5">
                             {QWEN_TTS_VOICES.map((v) => (
-                              <button
+                              <div
                                 key={v.id}
+                                role="button"
+                                tabIndex={0}
                                 onClick={() => setSelectedGuestVoice(v.id)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault()
+                                    setSelectedGuestVoice(v.id)
+                                  }
+                                }}
                                 className={`w-full p-2 rounded-lg border text-left transition-all ${
                                   selectedGuestVoice === v.id
                                     ? 'border-emerald-500 bg-emerald-50 ring-1 ring-emerald-500'
@@ -1285,7 +1301,7 @@ export function Step7GenerateContent({
                                     </button>
                                   )}
                                 </div>
-                              </button>
+                              </div>
                             ))}
                           </div>
                         </div>
@@ -1295,9 +1311,17 @@ export function Step7GenerateContent({
                         <label className="block text-xs font-semibold text-foreground mb-1.5">Select Voice</label>
                         <div className="grid grid-cols-3 gap-1.5">
                           {QWEN_TTS_VOICES.map((v) => (
-                            <button
+                            <div
                               key={v.id}
+                              role="button"
+                              tabIndex={0}
                               onClick={() => setSelectedVoice(v.id)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault()
+                                  setSelectedVoice(v.id)
+                                }
+                              }}
                               className={`p-2 rounded-lg border text-left transition-all ${
                                 selectedVoice === v.id
                                   ? 'border-primary bg-primary/5 ring-1 ring-primary'
@@ -1326,7 +1350,7 @@ export function Step7GenerateContent({
                                   </button>
                                 )}
                               </div>
-                            </button>
+                            </div>
                           ))}
                         </div>
                       </>

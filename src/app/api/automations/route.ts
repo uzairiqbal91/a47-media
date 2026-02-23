@@ -125,6 +125,13 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid House Lens' }, { status: 400 })
     }
 
+    // Validate topic_description length
+    if (body.selection_criteria?.topic_description &&
+        typeof body.selection_criteria.topic_description === 'string' &&
+        body.selection_criteria.topic_description.length > 500) {
+      return NextResponse.json({ error: 'Topic description must be 500 characters or less' }, { status: 400 })
+    }
+
     // Create automation
     const { data: automation, error } = await supabase
       .from('automations')

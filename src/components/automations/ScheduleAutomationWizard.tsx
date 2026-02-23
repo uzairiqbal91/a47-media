@@ -10,14 +10,11 @@ import {
   Calendar,
   Sparkles,
   FileText,
-  Eye as LensIcon,
   Hash,
   CheckCircle,
   Check,
   ChevronLeft,
   ChevronRight,
-  X,
-  Plus,
   Lock,
   Bell,
   Share2,
@@ -45,7 +42,7 @@ interface WizardData {
 
   // Step 4: Topics
   categories: string[]
-  keywords: string[]
+  topic_description: string
 
   // Step 5: Confirm
   name: string
@@ -142,11 +139,9 @@ export function ScheduleAutomationWizard({
     lens_id: '',
     format_spec_id: '',
     categories: [],
-    keywords: [],
+    topic_description: '',
     name: '',
   })
-
-  const [keywordInput, setKeywordInput] = useState('')
 
   // --- Updaters ---
 
@@ -172,17 +167,6 @@ export function ScheduleAutomationWizard({
     }))
   }, [])
 
-  const addKeyword = useCallback(() => {
-    const kw = keywordInput.trim()
-    if (kw && !wizardData.keywords.includes(kw)) {
-      setWizardData(prev => ({ ...prev, keywords: [...prev.keywords, kw] }))
-      setKeywordInput('')
-    }
-  }, [keywordInput, wizardData.keywords])
-
-  const removeKeyword = useCallback((kw: string) => {
-    setWizardData(prev => ({ ...prev, keywords: prev.keywords.filter(k => k !== kw) }))
-  }, [])
 
   // --- Auto-generate name ---
 
@@ -559,55 +543,23 @@ export function ScheduleAutomationWizard({
         </div>
       </div>
 
-      {/* Keywords */}
+      {/* Topic Description */}
       <div>
-        <Label className="text-sm font-semibold text-foreground mb-2 block">Keywords</Label>
-        <div className="flex gap-2">
-          <Input
-            value={keywordInput}
-            onChange={e => setKeywordInput(e.target.value)}
-            onKeyDown={e => {
-              if (e.key === 'Enter') {
-                e.preventDefault()
-                addKeyword()
-              }
-            }}
-            placeholder="Add a keyword..."
-            className="flex-1"
-          />
-          <Button type="button" variant="outline" onClick={addKeyword} disabled={!keywordInput.trim()}>
-            <Plus className="w-4 h-4" />
-          </Button>
-        </div>
-        {wizardData.keywords.length > 0 && (
-          <div className="flex flex-wrap gap-2 mt-3">
-            {wizardData.keywords.map(kw => (
-              <span
-                key={kw}
-                className="inline-flex items-center gap-1.5 pl-3 pr-2 py-1.5 bg-primary/10 text-primary rounded-full text-sm font-medium"
-              >
-                {kw}
-                <button
-                  type="button"
-                  onClick={() => removeKeyword(kw)}
-                  className="hover:bg-primary/20 rounded-full p-0.5 transition-colors"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              </span>
-            ))}
-          </div>
-        )}
+        <Label className="text-sm font-semibold text-foreground mb-2 block">
+          Topic Description
+        </Label>
+        <textarea
+          value={wizardData.topic_description}
+          onChange={e => updateField('topic_description', e.target.value)}
+          placeholder="Describe the stories you want this automation to find, e.g. 'US-China trade policy and how tariffs affect Southeast Asian supply chains'"
+          maxLength={500}
+          rows={3}
+          className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring resize-none font-['Montserrat',sans-serif]"
+        />
+        <p className="text-xs text-muted-foreground mt-1 text-right">
+          {wizardData.topic_description.length}/500
+        </p>
       </div>
-
-      {(wizardData.categories.length > 0 || wizardData.keywords.length > 0) && (
-        <div className="rounded-lg border bg-muted/50 p-3">
-          <p className="text-xs text-muted-foreground">
-            {wizardData.categories.length + wizardData.keywords.length} filter
-            {wizardData.categories.length + wizardData.keywords.length !== 1 ? 's' : ''} selected
-          </p>
-        </div>
-      )}
     </div>
   )
 
@@ -617,8 +569,6 @@ export function ScheduleAutomationWizard({
     const selectedLens = lenses.find(l => l.id === wizardData.lens_id)
     const selectedFormat = formatSpecs.find(f => f.id === wizardData.format_spec_id)
     const tzLabel = TIMEZONE_OPTIONS.find(t => t.value === wizardData.timezone)?.label || wizardData.timezone
-    const allFilters = [...wizardData.categories, ...wizardData.keywords]
-
     return (
       <div className="space-y-6">
         <div>
@@ -679,10 +629,12 @@ export function ScheduleAutomationWizard({
             <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1">
               Story Criteria
             </h3>
-            {allFilters.length > 0 ? (
+            {wizardData.topic_description ? (
+              <p className="text-sm text-foreground">{wizardData.topic_description}</p>
+            ) : wizardData.categories.length > 0 ? (
               <div className="flex flex-wrap gap-2">
-                {allFilters.map(f => (
-                  <Badge key={f} variant="outline">{f}</Badge>
+                {wizardData.categories.map(c => (
+                  <Badge key={c} variant="outline">{c}</Badge>
                 ))}
               </div>
             ) : (

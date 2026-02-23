@@ -10,8 +10,8 @@ import { Step1SelectArticle } from './Step1SelectArticle'
 import { Step2SelectLens } from './Step2SelectLens'
 import { Step3SelectFormat } from './Step3SelectFormat'
 import { Step4GenerateAngles } from './Step4GenerateAngles'
-import { Step6ReviewStoryboard } from './Step6ReviewStoryboard'
-import { Step7GenerateContent } from './Step7GenerateContent'
+import { Step5ReviewStoryboard } from './Step5ReviewStoryboard'
+import { Step6GenerateContent } from './Step6GenerateContent'
 import type {
   WizardArticle,
   WizardLens,
@@ -237,7 +237,7 @@ export function ContentWizard({
         )
       case 'storyboard':
         return (
-          <Step6ReviewStoryboard
+          <Step5ReviewStoryboard
             wizardData={wizardData}
             updateWizardData={updateWizardData}
             nextStep={nextStep}
@@ -247,7 +247,7 @@ export function ContentWizard({
         )
       case 'content':
         return (
-          <Step7GenerateContent
+          <Step6GenerateContent
             wizardData={wizardData}
             updateWizardData={updateWizardData}
             onRightPanelUpdate={updateRightPanel}

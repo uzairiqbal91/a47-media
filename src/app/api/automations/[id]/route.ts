@@ -112,6 +112,11 @@ export async function PATCH(
     }
 
     if (body.selection_criteria !== undefined) {
+      if (body.selection_criteria?.topic_description &&
+          typeof body.selection_criteria.topic_description === 'string' &&
+          body.selection_criteria.topic_description.length > 500) {
+        return NextResponse.json({ error: 'Topic description must be 500 characters or less' }, { status: 400 })
+      }
       updates.selection_criteria = body.selection_criteria
     }
 

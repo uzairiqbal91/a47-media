@@ -407,7 +407,8 @@ export type RecencyHours = 6 | 12 | 24 | 48
 
 export interface SelectionCriteria {
   categories?: string[]
-  keywords?: string[]
+  keywords?: string[]              // legacy — kept for backward compat
+  topic_description?: string       // natural language topic input (replaces keywords)
   min_trending_velocity?: TrendingVelocityFilter
   recency_hours?: RecencyHours
   source_preferences?: string[]
