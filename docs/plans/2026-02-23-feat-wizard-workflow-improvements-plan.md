@@ -451,18 +451,18 @@ export const carouselSlide = {
 - Direction calculated from index delta: `direction = newIndex > oldIndex ? 1 : -1`
 
 **Acceptance criteria**:
-- [ ] Shows one card at a time with smooth horizontal transition (150ms)
-- [ ] Arrow buttons navigate between cards
-- [ ] Pagination dots show current position
-- [ ] Single-card case: no arrows, no dots, card centered
-- [ ] Empty case: shows muted empty state text
-- [ ] `activeIndex` controlled by parent — NO internal state (strictly controlled)
-- [ ] P3: Keyboard navigation — Left/Right arrow keys navigate between cards
-- [ ] P3: ARIA roles — container: `role="region" aria-roledescription="carousel"`, each card: `role="group" aria-roledescription="slide"`, dots: `role="tablist"` with `role="tab"` per dot
-- [ ] P3: Respects `prefers-reduced-motion` — disable slide animations when user prefers reduced motion
-- [ ] `custom` prop set on both AnimatePresence and motion.div
-- [ ] `mode="wait"` prevents overlapping exit/enter animations
-- [ ] `initial={false}` suppresses first-mount animation
+- [x] Shows one card at a time with smooth horizontal transition (150ms)
+- [x] Arrow buttons navigate between cards
+- [x] Pagination dots show current position
+- [x] Single-card case: no arrows, no dots, card centered
+- [x] Empty case: shows muted empty state text
+- [x] `activeIndex` controlled by parent — NO internal state (strictly controlled)
+- [x] P3: Keyboard navigation — Left/Right arrow keys navigate between cards
+- [x] P3: ARIA roles — container: `role="region" aria-roledescription="carousel"`, each card: `role="group" aria-roledescription="slide"`, dots: `role="tablist"` with `role="tab"` per dot
+- [x] P3: Respects `prefers-reduced-motion` — disable slide animations when user prefers reduced motion
+- [x] `custom` prop set on both AnimatePresence and motion.div
+- [x] `mode="wait"` prevents overlapping exit/enter animations
+- [x] `initial={false}` suppresses first-mount animation
 
 ---
 
