@@ -54,11 +54,13 @@ erDiagram
     cloned_voices {
         uuid id PK
         uuid publisher_id FK
-        text name
+        text name "user-given label"
+        text dashscope_voice_id "reusable voice ID from DashScope"
+        text dashscope_model "qwen3-tts-vc-2026-01-22"
+        text preferred_name "DashScope preferred_name (max 16 chars)"
         text status "registering | ready | failed"
-        text voice_clone_prompt "cached DashScope embedding"
         text ref_audio_path "Supabase storage path"
-        text ref_text "transcript of reference audio"
+        text ref_text "transcript of reference audio (optional)"
         float sample_duration_seconds
         text error_message "null unless status=failed"
         timestamptz created_at
@@ -69,33 +71,38 @@ erDiagram
     }
 ```
 
-**Key decisions**:
-- `voice_clone_prompt` stores the cached embedding from DashScope's `create_voice_clone_prompt()`. This eliminates sending `ref_audio` on every synthesis call — the raw audio is only needed at registration time.
-- `ref_audio_path` stores the permanent Supabase storage path (not a signed URL), so we can re-register if needed.
-- `status` field handles async registration: UI only shows voices with `status = 'ready'` in the picker.
-- `brand_kits.cloned_voice_id` is a nullable FK with `ON DELETE SET NULL` — deleting a voice safely unlinks it.
+**Key decisions (validated via prototype 2026-02-23)**:
+- `dashscope_voice_id` stores the reusable voice ID returned by DashScope (e.g., `qwen-tts-vc-myvoice-voice-20260223...`). No embeddings or cached prompts needed — DashScope stores the voice server-side.
+- **Synthesis uses the same endpoint as stock TTS** — just with `model: 'qwen3-tts-vc-2026-01-22'` and `voice: dashscope_voice_id` instead of a stock voice name.
+- `ref_audio_path` stores the permanent Supabase storage path, so we can re-register if the DashScope voice is deleted.
+- `ref_text` is optional per DashScope API (improves quality if provided).
+- `preferred_name` must be ≤16 chars, letters/digits/underscores only (DashScope constraint).
+- Registration is synchronous (~2-5 seconds) — no polling needed.
+- `brand_kits.cloned_voice_id` is a nullable FK with `ON DELETE SET NULL`.
 
 #### Voice Type Discrimination
 
 ```typescript
-// src/lib/ai/dashscope-tts.ts
+// src/lib/ai/dashscope-tts.ts — simplified after API validation
 
 type VoiceConfig =
   | { type: 'stock'; voiceId: QwenTTSVoice }
-  | { type: 'clone'; voiceClonePrompt: string }
+  | { type: 'clone'; dashscopeVoiceId: string; model: string }
 
-async function synthesizeSpeechWithConfig(
-  text: string,
-  config: VoiceConfig,
-  options?: { language?: string; instructions?: string }
-): Promise<SynthesizeResult> {
-  if (config.type === 'stock') {
-    return synthesizeSpeech({ text, voice: config.voiceId, ...options })
-  } else {
-    return synthesizeCloneSpeech({ text, voiceClonePrompt: config.voiceClonePrompt, ...options })
-  }
-}
+// No separate synthesizeCloneSpeech() needed — same API shape as stock TTS.
+// Just pass different model + voice values to the existing synthesizeSpeech().
 ```
+
+#### DashScope API Endpoints (validated)
+
+| Operation | Endpoint | Model |
+|---|---|---|
+| Create voice | `POST /api/v1/services/audio/tts/customization` | `qwen-voice-enrollment` |
+| List voices | Same endpoint, `action: 'list'` | `qwen-voice-enrollment` |
+| Delete voice | Same endpoint, `action: 'delete'` | `qwen-voice-enrollment` |
+| Synthesize | `POST /api/v1/services/aigc/multimodal-generation/generation` | `qwen3-tts-vc-2026-01-22` |
+
+Audio input for create: base64 data URI (`data:audio/wav;base64,...`), max 60s, ≥24kHz, <10MB.
 
 #### Supabase Storage
 
@@ -110,11 +117,11 @@ async function synthesizeSpeechWithConfig(
 **Goal**: Schema, RLS, storage bucket policies — no UI yet.
 
 **Tasks**:
-- [ ] Create `cloned_voices` table with columns defined above
-- [ ] Add RLS policies: `SELECT/INSERT/UPDATE/DELETE WHERE publisher_id = auth.uid()`
-- [ ] Add `cloned_voice_id` nullable FK column to `brand_kits` with `ON DELETE SET NULL`
-- [ ] Update `voice-samples` bucket RLS to allow publisher-scoped writes under `{publisher_id}/clones/`
-- [ ] Update TypeScript types in `src/types/database.ts`:
+- [x] Create `cloned_voices` table with columns defined above
+- [x] Add RLS policies: `SELECT/INSERT/UPDATE/DELETE WHERE publisher_id = auth.uid()`
+- [x] Add `cloned_voice_id` nullable FK column to `brand_kits` with `ON DELETE SET NULL`
+- [x] Update `voice-samples` bucket RLS to allow publisher-scoped writes under `{publisher_id}/clones/`
+- [x] Update TypeScript types in `src/types/database.ts`:
   - Add `ClonedVoice` interface
   - Add `cloned_voice_id` to `BrandKit` type
 
@@ -132,17 +139,17 @@ async function synthesizeSpeechWithConfig(
 **Goal**: Server-side registration and synthesis functions.
 
 **Tasks**:
-- [ ] Add `synthesizeCloneSpeech()` function to `src/lib/ai/dashscope-tts.ts`
-  - Uses `Qwen3-TTS-12Hz-1.7B-Base` model
-  - Accepts `voiceClonePrompt` (cached embedding) + `text`
-  - Same retry logic as existing `synthesizeSpeech()` (3 retries, exponential backoff)
-  - Same 600-char chunking via `chunkTextForTTS()`
-- [ ] Add `registerVoiceClone()` function to `src/lib/ai/dashscope-tts.ts`
-  - Accepts audio buffer + transcript text
-  - Calls DashScope `create_voice_clone_prompt` equivalent API
-  - Returns the cached prompt string for storage
-- [ ] Add `VoiceConfig` discriminated union type
-- [ ] Add `synthesizeSpeechWithConfig()` routing function
+- [x] Add `synthesizeCloneSpeech()` function to `src/lib/ai/dashscope-tts.ts`
+  - Uses `qwen3-tts-vc-2026-01-22` model (not Base — DashScope hosted model)
+  - Accepts `dashscopeVoiceId` (server-stored voice ID) + `text`
+  - Shares `synthesizeTTS()` retry logic with stock path (3 retries, exponential backoff)
+- [x] Add `registerVoiceClone()` function to `src/lib/ai/dashscope-tts.ts`
+  - Accepts audio buffer (base64 data URI) + preferred name + optional transcript
+  - Calls DashScope customization endpoint with `action: 'create'`
+  - Returns the voice ID string for storage
+- [x] Add `VoiceConfig` discriminated union type
+- [x] Add `synthesizeSpeechWithConfig()` routing function
+- [x] Add `listDashScopeVoices()` and `deleteDashScopeVoice()` management functions
 - [ ] Validate WAV output format compatibility between models (sample rate, bit depth, channels)
   - If formats differ, add a resampling step before `concatenateWavBuffers()`
 
@@ -158,36 +165,17 @@ async function synthesizeSpeechWithConfig(
 **Goal**: Users can upload/record voice samples and manage cloned voices.
 
 **API Routes**:
-- [ ] `POST /api/voices` — Upload audio file + transcript, register with DashScope, create `cloned_voices` row
-  - Accept multipart form data: `audio` (file), `name` (string), `ref_text` (string)
-  - Validate: file format (WAV, MP3, M4A, WEBM), duration (10s-2min), size (max 20MB)
-  - Upload raw audio to `voice-samples/{publisher_id}/clones/{voice_id}/original.{ext}`
-  - Call `registerVoiceClone()` → store `voice_clone_prompt` in DB
-  - Set `status = 'ready'` on success, `status = 'failed'` with `error_message` on failure
-- [ ] `GET /api/voices` — List user's cloned voices (only `status = 'ready'` by default)
-- [ ] `DELETE /api/voices/[id]` — Delete voice + storage file
-  - Cascade: sets `brand_kits.cloned_voice_id = null` (handled by DB FK constraint)
-  - Delete audio file from Supabase storage
-- [ ] `POST /api/voices/[id]/preview` — Generate a fresh signed URL for the stored audio sample
-- [ ] `PATCH /api/voices/[id]/link` — Link/unlink voice to a brand kit
-  - Updates `brand_kits.cloned_voice_id`
+- [x] `POST /api/voices` — Upload audio file + transcript, register with DashScope, create `cloned_voices` row
+- [x] `GET /api/voices` — List user's cloned voices
+- [x] `DELETE /api/voices/[id]` — Delete voice + DashScope registration + storage file
+- [ ] `POST /api/voices/[id]/preview` — Generate a fresh signed URL (deferred — not blocking)
+- [x] `PATCH /api/voices/[id]/link` — Link/unlink voice to a brand kit
 
 **UI (Voices Tab on Templates page)**:
-- [ ] Add "Voices" tab to `/src/app/dashboard/templates/page.tsx` using existing `useSearchParams()` pattern (`?tab=voices`)
-- [ ] Create `src/components/voices/VoiceManager.tsx` — Main tab content
-  - Empty state: "No cloned voices yet. Upload or record a sample to create your brand voice."
-  - Voice card: name, duration, status badge, play preview button, delete button, link-to-brand-kit dropdown
-- [ ] Create `src/components/voices/VoiceUploader.tsx` — Upload + record UI
-  - File upload: drag-and-drop zone + file picker (WAV, MP3, M4A, WEBM, max 20MB)
-  - In-app recorder: MediaRecorder API with start/stop/playback controls
-  - Transcript input: textarea for `ref_text` (required)
-  - Duration display + validation feedback
-  - Submit button → shows spinner during DashScope registration
-- [ ] Create `src/components/voices/VoiceRecorder.tsx` — Browser microphone recording
-  - Request microphone permission
-  - Visual waveform or timer during recording
-  - Playback recorded audio before submitting
-  - Output format: WEBM (browser default) — server converts if needed
+- [x] Add "Voices" tab to Templates page using `useSearchParams()` pattern (`?tab=voices`)
+- [x] Create `VoiceManager.tsx` — Main tab content with empty state, voice cards, link/delete actions
+- [x] Create `VoiceUploader.tsx` — Upload + in-app recording + transcript input + DashScope registration
+- [x] Recording integrated into VoiceUploader (no separate VoiceRecorder component needed)
 
 **Files**:
 - `src/app/api/voices/route.ts` (GET, POST)
@@ -206,20 +194,20 @@ async function synthesizeSpeechWithConfig(
 **Goal**: Cloned voices appear in Step 6 picker, auto-select when lens is linked.
 
 **Tasks**:
-- [ ] Fetch user's cloned voices (`status = 'ready'`) on wizard mount
-- [ ] Extend voice picker grid in `Step6GenerateContent.tsx`:
+- [x] Fetch user's cloned voices (`status = 'ready'`) on wizard mount
+- [x] Extend voice picker grid in `Step6GenerateContent.tsx`:
   - "Your Voices" section at top (if any exist) — visually distinct from stock voices
   - Show cloned voice card: name, "Cloned" badge, play preview, select
   - Stock voices section below (unchanged)
-- [ ] Auto-select logic:
+- [x] Auto-select logic:
   - When lens is selected (Step 2), resolve: lens → publisher → brand_kit → `cloned_voice_id`
   - If found, set `selectedVoice` to the cloned voice ID on picker render
   - If user overrides to stock, don't re-auto-select on navigation (store override in wizard state)
-- [ ] Podcast dual-voice picker:
+- [x] Podcast dual-voice picker:
   - Both Host and Guest columns show "Your Voices" section + stock voices
   - User can assign cloned voice to either role (or both, or neither)
-- [ ] Update `handleGenerateAudio()` to pass `VoiceConfig` instead of plain voice ID string
-- [ ] Update `POST /api/runs/[id]/audio` route:
+- [x] Update `handleGenerateAudio()` to pass `VoiceConfig` instead of plain voice ID string
+- [x] Update `POST /api/runs/[id]/audio` route:
   - Accept `voiceConfig: VoiceConfig` in request body (discriminated union)
   - Route to `synthesizeSpeechWithConfig()` for each segment/dialogue turn
 
@@ -234,12 +222,12 @@ async function synthesizeSpeechWithConfig(
 **Goal**: Automated runs use cloned voices when available.
 
 **Tasks**:
-- [ ] Update `synthesizeAudioForRun()` in `src/lib/automation/pipeline.ts`:
+- [x] Update `synthesizeAudioForRun()` in `src/lib/automation/pipeline.ts`:
   - Before using `DEFAULT_VOICE`, look up: automation → `lens_id` → publisher → `brand_kits` → `cloned_voice_id` → `cloned_voices`
-  - If cloned voice exists and `status = 'ready'`, build `VoiceConfig { type: 'clone', voiceClonePrompt }`
+  - If cloned voice exists and `status = 'ready'`, build `VoiceConfig { type: 'clone', dashscopeVoiceId }`
   - If not, fall back to stock `VoiceConfig { type: 'stock', voiceId: 'Neil' }`
   - For podcasts: clone voice as host, stock as guest (or configurable later)
-- [ ] Update `AudioFileMetadata.model` field to reflect actual model used (`qwen3-tts-instruct-flash` or `Qwen3-TTS-12Hz-1.7B-Base`)
+- [x] Update `AudioFileMetadata.model` field to reflect actual model used (`qwen3-tts-instruct-flash` or `qwen3-tts-vc-2026-01-22`)
 
 **Files**:
 - `src/lib/automation/pipeline.ts` (extend `synthesizeAudioForRun()`)

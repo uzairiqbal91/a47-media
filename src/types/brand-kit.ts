@@ -38,8 +38,9 @@ export interface BrandKit {
   publisher_id: string
   colors: BrandColors
   templates: BrandKitTemplate[]
-  guidelines?: string  // Optional brand guidelines text
-  avatar_url?: string  // AI avatar image URL
+  guidelines?: string          // Optional brand guidelines text
+  avatar_url?: string          // AI avatar image URL
+  cloned_voice_id?: string | null  // FK to cloned_voices table
   created_at: string
   updated_at: string
 }

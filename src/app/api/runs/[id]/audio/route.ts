@@ -1,14 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { synthesizeSpeech, chunkTextForTTS, stripPacingCues, concatenateWavBuffers, interleaveWithSilence } from '@/lib/ai/dashscope-tts'
+import { synthesizeSpeechWithConfig, chunkTextForTTS, stripPacingCues, concatenateWavBuffers, interleaveWithSilence } from '@/lib/ai/dashscope-tts'
 import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
-import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
+import type { VoiceConfig } from '@/lib/ai/dashscope-tts'
 import type { AudioFileMetadata } from '@/types/database'
 
 /**
  * TTS synthesis endpoint — generates a single combined WAV from all script segments
  * POST /api/runs/[id]/audio
- * Body: { voice: QwenTTSVoice, instructions?: string }
+ * Body: { voiceConfig: VoiceConfig, guestVoiceConfig?: VoiceConfig, instructions?: string }
  */
 export async function POST(
   request: NextRequest,
@@ -17,11 +17,13 @@ export async function POST(
   try {
     const { id: runId } = await params
     const body = await request.json()
-    const { voice = 'Cherry', guestVoice, instructions } = body as {
-      voice?: QwenTTSVoice
-      guestVoice?: QwenTTSVoice
-      instructions?: string
-    }
+
+    // Support both new VoiceConfig format and legacy { voice, guestVoice } format
+    const hostConfig: VoiceConfig = body.voiceConfig
+      || { type: 'stock', voiceId: body.voice || 'Cherry' }
+    const guestConfig: VoiceConfig | undefined = body.guestVoiceConfig
+      || (body.guestVoice ? { type: 'stock', voiceId: body.guestVoice } : undefined)
+    const instructions: string | undefined = body.instructions
 
     // Auth check
     const supabase = await createClient()
@@ -75,20 +77,17 @@ export async function POST(
     if (isPodcast) {
       // Podcast: iterate segments → dialogue turns, alternate voices per speaker
       const podcastScript = contentOutput.content as import('@/types/audio-content').PodcastScriptOutput
-      const hostVoice: QwenTTSVoice = voice
-      const guestVoiceId: QwenTTSVoice = guestVoice || 'Neil'
+      const guestVoiceConfig: VoiceConfig = guestConfig || { type: 'stock', voiceId: 'Neil' }
 
       for (const segment of podcastScript.script.segments) {
         for (const turn of segment.dialogue) {
-          const turnVoice = turn.speaker === 'HOST' ? hostVoice : guestVoiceId
+          const turnConfig = turn.speaker === 'HOST' ? hostConfig : guestVoiceConfig
           const cleanText = stripPacingCues(turn.text)
           const textChunks = chunkTextForTTS(cleanText)
 
           const chunkBuffers: ArrayBuffer[] = []
           for (const chunk of textChunks) {
-            const result = await synthesizeSpeech({
-              text: chunk,
-              voice: turnVoice,
+            const result = await synthesizeSpeechWithConfig(chunk, turnConfig, {
               instructions: finalInstructions,
             })
             chunkBuffers.push(result.audioBuffer)
@@ -113,9 +112,7 @@ export async function POST(
 
         const chunkBuffers: ArrayBuffer[] = []
         for (const chunk of textChunks) {
-          const result = await synthesizeSpeech({
-            text: chunk,
-            voice,
+          const result = await synthesizeSpeechWithConfig(chunk, hostConfig, {
             instructions: finalInstructions,
           })
           chunkBuffers.push(result.audioBuffer)
@@ -171,12 +168,19 @@ export async function POST(
         )
       : (contentOutput.content as import('@/types/audio-content').AudioScriptOutput).script.segments.length
 
+    // Derive voice IDs for metadata
+    const hostVoiceLabel = hostConfig.type === 'stock' ? hostConfig.voiceId : `clone:${hostConfig.dashscopeVoiceId}`
+    const guestVoiceLabel = guestConfig
+      ? guestConfig.type === 'stock' ? guestConfig.voiceId : `clone:${guestConfig.dashscopeVoiceId}`
+      : undefined
+    const modelUsed = hostConfig.type === 'clone' ? 'qwen3-tts-vc-2026-01-22' : 'qwen3-tts-instruct-flash'
+
     const audioFileMetadata: AudioFileMetadata = {
       file_url: signedUrlData.signedUrl,
       storage_path: storagePath,
-      voice_id: voice,
-      guest_voice_id: isPodcast ? (guestVoice || 'Neil') : undefined,
-      model: 'qwen3-tts-instruct-flash',
+      voice_id: hostVoiceLabel,
+      guest_voice_id: isPodcast ? (guestVoiceLabel || 'Neil') : undefined,
+      model: modelUsed,
       generated_at: new Date().toISOString(),
       total_segments: totalSegments,
       news_id: run?.news_id || '',
