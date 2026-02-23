@@ -859,15 +859,15 @@ if (count !== null && count >= 3) {
 ```
 
 **Acceptance criteria**:
-- [ ] Zustand store tracks active generation jobs with status
-- [ ] `persist` middleware saves to localStorage (survives hard refresh)
-- [ ] Poller runs every 5s ONLY when active jobs exist
-- [ ] Poller is visibility-gated (pauses when tab hidden)
-- [ ] Enforces max 3 concurrent generations (client-side)
-- [ ] Server-side concurrency check added to content API route
-- [ ] Completed jobs auto-expire from localStorage after 24h
-- [ ] P3: Rehydration staleness check — on page load, any job still `generating` with `startedAt` older than 30 minutes is marked `stale` and immediately polled for actual server status
-- [ ] No React Context Provider needed in layout
+- [x] Zustand store tracks active generation jobs with status
+- [x] `persist` middleware saves to localStorage (survives hard refresh)
+- [x] Poller runs every 5s ONLY when active jobs exist
+- [x] Poller is visibility-gated (pauses when tab hidden)
+- [x] Enforces max 3 concurrent generations (client-side)
+- [x] Server-side concurrency check added to content API route
+- [x] Completed jobs auto-expire from localStorage after 24h
+- [x] P3: Rehydration staleness check — on page load, any job still `generating` with `startedAt` older than 30 minutes is marked `stale` and immediately polled for actual server status
+- [x] No React Context Provider needed in layout
 
 #### Task 5.2: Toast Notification System (Sonner)
 
@@ -904,12 +904,12 @@ toast.error(`${formatName} generation failed`, {
 - Sonner is shadcn-compatible (use `@/components/ui/sonner` theme if available)
 
 **Acceptance criteria**:
-- [ ] `sonner` installed and `<Toaster />` added to dashboard layout
-- [ ] Loading toast appears when generation starts (stable ID per runId)
-- [ ] Success toast with "View Result" action when generation completes
-- [ ] Error toast (persistent) with "View Details" action on failure
-- [ ] Updating toast by ID (loading → success) instead of stacking new toasts
-- [ ] Toasts work on any dashboard page (not just wizard)
+- [x] `sonner` installed and `<Toaster />` added to dashboard layout
+- [x] Loading toast appears when generation starts (stable ID per runId)
+- [x] Success toast with "View Result" action when generation completes
+- [x] Error toast (persistent) with "View Details" action on failure
+- [x] Updating toast by ID (loading → success) instead of stacking new toasts
+- [x] Toasts work on any dashboard page (not just wizard)
 
 #### Task 5.3: Unlock Navigation During Generation
 

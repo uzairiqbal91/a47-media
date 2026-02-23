@@ -114,8 +114,22 @@ export async function POST(
       )
     }
 
-    // Deduct 1 credit before generation (atomic — prevents race conditions)
+    // Server-side concurrency check (max 3 concurrent generations per publisher)
     const serviceClient = await createServiceClient()
+    const { count: activeCount } = await serviceClient
+      .from('content_outputs')
+      .select('*, runs!inner(publisher_id)', { count: 'exact', head: true })
+      .eq('runs.publisher_id', run.publisher_id)
+      .eq('status', 'processing')
+
+    if (activeCount !== null && activeCount >= 3) {
+      return NextResponse.json(
+        { error: 'Max concurrent generations reached. Please wait for current jobs to finish.' },
+        { status: 429 }
+      )
+    }
+
+    // Deduct 1 credit before generation (atomic — prevents race conditions)
     const { data: deductResult, error: deductError } = await serviceClient.rpc('deduct_credit', {
       p_publisher_id: run.publisher_id,
       p_run_id: runId,
