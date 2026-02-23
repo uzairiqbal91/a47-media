@@ -28,10 +28,22 @@ export function downloadText(content: string, filename: string) {
 export async function downloadAsZip(urls: string[], filename: string) {
   const JSZip = (await import('jszip')).default
   const zip = new JSZip()
-  for (let i = 0; i < urls.length; i++) {
-    const blob = await (await fetch(urls[i])).blob()
-    zip.file(`slide-${String(i + 1).padStart(2, '0')}.png`, blob)
+
+  // Fetch all images in parallel (concurrency limited to 4)
+  const CONCURRENCY = 4
+  const results: { index: number; blob: Blob }[] = []
+  for (let i = 0; i < urls.length; i += CONCURRENCY) {
+    const batch = urls.slice(i, i + CONCURRENCY).map(async (url, j) => {
+      const blob = await (await fetch(url)).blob()
+      return { index: i + j, blob }
+    })
+    results.push(...await Promise.all(batch))
   }
+
+  for (const { index, blob } of results) {
+    zip.file(`slide-${String(index + 1).padStart(2, '0')}.png`, blob)
+  }
+
   const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' })
   const url = URL.createObjectURL(zipBlob)
   const link = document.createElement('a')

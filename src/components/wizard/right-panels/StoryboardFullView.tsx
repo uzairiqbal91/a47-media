@@ -48,10 +48,6 @@ export const StoryboardFullView = React.memo(function StoryboardFullView({
               onCancelEdit={onCancelEdit}
               onSaveEdit={onSaveEdit}
               onUpdateField={(path, value) => onUpdateField(section.id, path, value)}
-              hasPrevious={false}
-              hasNext={false}
-              onPrevious={() => {}}
-              onNext={() => {}}
             />
           </div>
           {index < sections.length - 1 && <Separator className="my-4" />}

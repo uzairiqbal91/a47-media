@@ -82,10 +82,6 @@ interface StoryboardSectionViewProps {
   onCancelEdit: () => void
   onSaveEdit: () => void
   onUpdateField: (path: string, value: any) => void
-  hasPrevious: boolean
-  hasNext: boolean
-  onPrevious: () => void
-  onNext: () => void
 }
 
 export const StoryboardSectionView = React.memo(function StoryboardSectionView({
@@ -97,10 +93,6 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
   onCancelEdit,
   onSaveEdit,
   onUpdateField,
-  hasPrevious,
-  hasNext,
-  onPrevious,
-  onNext,
 }: StoryboardSectionViewProps) {
   const renderContent = () => {
     switch (section.type) {
@@ -560,29 +552,6 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
           </motion.div>
         )}
 
-        {/* Section Navigation */}
-        <motion.div variants={sectionCardItem} className="flex items-center justify-between pt-4 border-t border-muted">
-          <button
-            onClick={onPrevious}
-            disabled={!hasPrevious}
-            className="flex items-center gap-1 px-3 py-2 rounded-lg text-sm font-medium text-muted-foreground hover:bg-muted disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-          >
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-            </svg>
-            Previous
-          </button>
-          <button
-            onClick={onNext}
-            disabled={!hasNext}
-            className="flex items-center gap-1 px-3 py-2 rounded-lg text-sm font-medium text-muted-foreground hover:bg-muted disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-          >
-            Next
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-            </svg>
-          </button>
-        </motion.div>
       </motion.div>
     </div>
   )

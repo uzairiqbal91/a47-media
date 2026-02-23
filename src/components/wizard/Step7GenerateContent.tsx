@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { triggerGraphicGenerationWebhook } from '@/lib/webhooks/n8n'
 import { renderTemplate, getTemplate as getFigmaTemplate } from '@/lib/figma/api'
 import { mapSlideToTemplateInputs, mapContentToTemplateInputs } from '@/lib/figma/content-mapper'
+import { Spinner } from '@/components/ui/spinner'
 import { isStructuredTextContent } from '@/types/text-content'
 import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
 import { QWEN_TTS_VOICES, type QwenTTSVoice } from '@/lib/ai/dashscope-tts'
@@ -118,10 +119,7 @@ export function Step7GenerateContent({
     if (isGenerating) {
       onRightPanelUpdate(
         <div className="p-6 flex flex-col items-center justify-center py-20">
-          <svg className="animate-spin h-16 w-16 text-primary mb-6" fill="none" viewBox="0 0 24 24">
-            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-          </svg>
+          <Spinner className="h-16 w-16 text-primary mb-6" />
           <p className="text-xl font-bold text-foreground mb-3 font-['Saira_Semi_Condensed',sans-serif]">
             {generatingStatus || (isInfographicFormat ? 'Generating Your Infographic...' : 'Generating Your Content...')}
           </p>
@@ -531,10 +529,10 @@ export function Step7GenerateContent({
       } catch (figmaErr) {
         console.error('[Step7] Figma auto-render error:', figmaErr)
       }
-    } catch (error: any) {
-      if (error.name === 'AbortError') return // deliberate cancellation
+    } catch (error: unknown) {
+      if (error instanceof DOMException && error.name === 'AbortError') return // deliberate cancellation
       console.error('Error generating content:', error)
-      setError(error.message || 'Failed to generate content. Please try again.')
+      setError(error instanceof Error ? error.message : 'Failed to generate content. Please try again.')
       setIsGenerating(false)
     }
   }
@@ -588,9 +586,9 @@ export function Step7GenerateContent({
       router.refresh()
 
       await fetchAllVersions()
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error refining content:', error)
-      setError(error.message || 'Failed to refine content. Please try again.')
+      setError(error instanceof Error ? error.message : 'Failed to refine content. Please try again.')
     } finally {
       setIsRefining(false)
       setRefiningPreset(null)
@@ -779,9 +777,9 @@ export function Step7GenerateContent({
       setAudioProgress(null)
 
       await fetchAllVersions()
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error generating audio:', error)
-      setAudioError(error.message || 'Failed to generate audio. Please try again.')
+      setAudioError(error instanceof Error ? error.message : 'Failed to generate audio. Please try again.')
       setAudioProgress(null)
     } finally {
       setIsGeneratingAudio(false)
@@ -894,10 +892,7 @@ export function Step7GenerateContent({
         <>
           {/* Desktop: compact status */}
           <div className="hidden md:flex items-center gap-3 py-8">
-            <svg className="animate-spin h-8 w-8 text-primary" fill="none" viewBox="0 0 24 24">
-              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-            </svg>
+            <Spinner className="h-8 w-8 text-primary" />
             <div>
               <p className="font-semibold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
                 {generatingStatus || (isInfographicFormat ? 'Generating Infographic...' : 'Generating Content...')}
@@ -907,10 +902,7 @@ export function Step7GenerateContent({
           </div>
           {/* Mobile: full generating spinner */}
           <div className="md:hidden flex flex-col items-center justify-center py-20">
-            <svg className="animate-spin h-16 w-16 text-primary mb-6" fill="none" viewBox="0 0 24 24">
-              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-            </svg>
+            <Spinner className="h-16 w-16 text-primary mb-6" />
             <p className="text-xl font-bold text-foreground mb-3 font-['Saira_Semi_Condensed',sans-serif]">
               {isInfographicFormat ? 'Generating Your Infographic...' : 'Generating Your Content...'}
             </p>
@@ -926,10 +918,7 @@ export function Step7GenerateContent({
       {/* Video Processing State */}
       {videoPollingState === 'polling' && (
         <div className="flex flex-col items-center justify-center py-20">
-          <svg className="animate-spin h-16 w-16 text-primary mb-6" fill="none" viewBox="0 0 24 24">
-            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-          </svg>
+          <Spinner className="h-16 w-16 text-primary mb-6" />
           <p className="text-xl font-bold text-foreground mb-3">
             Generating Your Video...
           </p>
@@ -1089,10 +1078,7 @@ export function Step7GenerateContent({
                       className="justify-start text-xs"
                     >
                       {isThisRefining ? (
-                        <svg className="animate-spin w-3.5 h-3.5" fill="none" viewBox="0 0 24 24">
-                          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-                        </svg>
+                        <Spinner className="w-3.5 h-3.5" />
                       ) : (
                         <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
@@ -1132,10 +1118,7 @@ export function Step7GenerateContent({
                       className="justify-start text-xs"
                     >
                       {isThisRefining ? (
-                        <svg className="animate-spin w-3.5 h-3.5" fill="none" viewBox="0 0 24 24">
-                          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-                        </svg>
+                        <Spinner className="w-3.5 h-3.5" />
                       ) : (
                         <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
@@ -1259,10 +1242,7 @@ export function Step7GenerateContent({
                   >
                     {isGeneratingAudio ? (
                       <>
-                        <svg className="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24">
-                          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-                        </svg>
+                        <Spinner className="w-4 h-4" />
                         {audioProgress || `Synthesising ${totalTurns} ${isPodcast ? 'dialogue turns' : 'segments'}...`}
                       </>
                     ) : (

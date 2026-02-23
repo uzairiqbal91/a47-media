@@ -3,7 +3,8 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
-import type { WizardData } from '@/types/wizard'
+import { Spinner } from '@/components/ui/spinner'
+import type { WizardData, WizardAngle, ArtifactVersion } from '@/types/wizard'
 import { AngleDetailView } from './right-panels/AngleDetailView'
 
 interface Step4Props {
@@ -25,7 +26,7 @@ export function Step4GenerateAngles({
 }: Step4Props) {
   const [isGenerating, setIsGenerating] = useState(false)
   const [loadingStep, setLoadingStep] = useState(1)
-  const [angles, setAngles] = useState<any[] | null>(wizardData.angles)
+  const [angles, setAngles] = useState<WizardAngle[] | null>(wizardData.angles)
   const [selectedAngleIndex, setSelectedAngleIndex] = useState<number | null>(
     wizardData.selectedAngle
   )
@@ -34,7 +35,7 @@ export function Step4GenerateAngles({
   // Version navigation state
   const [currentVersionNumber, setCurrentVersionNumber] = useState(1)
   const [totalVersions, setTotalVersions] = useState(1)
-  const [allVersions, setAllVersions] = useState<any[]>([])
+  const [allVersions, setAllVersions] = useState<ArtifactVersion[]>([])
   const [isLoadingVersions, setIsLoadingVersions] = useState(false)
   const [showSwitchWarning, setShowSwitchWarning] = useState(false)
   const [pendingVersionSwitch, setPendingVersionSwitch] = useState<number | null>(null)
@@ -125,7 +126,7 @@ export function Step4GenerateAngles({
         if (activeVersion) {
           setCurrentVersionNumber(activeVersion.version_number)
           // Load active version's angles
-          const angleMenu = activeVersion.content.angle_menu || []
+          const angleMenu = (activeVersion.content.angle_menu || []) as WizardAngle[]
           setAngles(angleMenu)
         }
       }
@@ -139,7 +140,7 @@ export function Step4GenerateAngles({
   const loadVersion = (versionNumber: number) => {
     const version = allVersions.find(v => v.version_number === versionNumber)
     if (version) {
-      const angleMenu = version.content.angle_menu || []
+      const angleMenu = (version.content.angle_menu || []) as WizardAngle[]
       setAngles(angleMenu)
       setCurrentVersionNumber(versionNumber)
       // Reset selection for new version
@@ -276,9 +277,9 @@ export function Step4GenerateAngles({
 
       // Refresh versions to show new version
       await fetchAllVersions()
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error generating angles:', error)
-      setError(error.message || 'Failed to generate angles. Please try again.')
+      setError(error instanceof Error ? error.message : 'Failed to generate angles. Please try again.')
     } finally {
       setIsGenerating(false)
     }
@@ -357,10 +358,7 @@ export function Step4GenerateAngles({
       {/* Generating State with Progress Steps */}
       {isGenerating && (
         <div className="flex flex-col items-center justify-center py-20">
-          <svg className="animate-spin h-12 w-12 text-primary mb-6" fill="none" viewBox="0 0 24 24">
-            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-          </svg>
+          <Spinner className="h-12 w-12 text-primary mb-6" />
 
           {/* Progress Steps */}
           <div className="space-y-3 mb-4">

@@ -256,17 +256,20 @@ export function Step1SelectArticle({
                   {article['Geo region']}
                 </span>
               )}
-              {article.trending_velocity && (
-                <span className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-semibold ${
-                  getViralityLevel(article.trending_velocity) === 'high'
-                    ? 'bg-rose-50 text-rose-600'
-                    : getViralityLevel(article.trending_velocity) === 'medium'
-                    ? 'bg-amber-50 text-amber-600'
-                    : 'bg-muted/50 text-muted-foreground'
-                }`}>
-                  {getViralityLevel(article.trending_velocity).charAt(0).toUpperCase() + getViralityLevel(article.trending_velocity).slice(1)} Virality
-                </span>
-              )}
+              {article.trending_velocity && (() => {
+                const level = getViralityLevel(article.trending_velocity)
+                return (
+                  <span className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-semibold ${
+                    level === 'high'
+                      ? 'bg-rose-50 text-rose-600'
+                      : level === 'medium'
+                      ? 'bg-amber-50 text-amber-600'
+                      : 'bg-muted/50 text-muted-foreground'
+                  }`}>
+                    {level.charAt(0).toUpperCase() + level.slice(1)} Virality
+                  </span>
+                )
+              })()}
               <span className="text-xs text-muted-foreground ml-auto">
                 {new Date(article.date || article.created_at || '').toLocaleDateString('en-US', {
                   year: 'numeric', month: 'long', day: 'numeric'

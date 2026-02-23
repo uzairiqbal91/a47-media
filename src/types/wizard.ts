@@ -59,7 +59,17 @@ export interface WizardAngle {
   one_sentence_thesis?: string
   description?: string
   tags?: string[]
+  is_recommended?: boolean
   [key: string]: unknown
+}
+
+/** Artifact version returned from the DB (angles, storyboards, content_outputs) */
+export interface ArtifactVersion {
+  id: string
+  version_number: number
+  content: Record<string, unknown>
+  is_active: boolean
+  created_at: string
 }
 
 export interface WizardContent {
