@@ -208,7 +208,7 @@ export async function callOpenRouterStream(
  */
 const IMAGE_MODEL = 'google/gemini-3-pro-image-preview'
 
-export async function callOpenRouterImageGen(prompt: string): Promise<{
+export async function callOpenRouterImageGen(prompt: string, aspectRatio: string = '9:16'): Promise<{
   base64Data: string
   mimeType: string
   textResponse?: string
@@ -217,7 +217,7 @@ export async function callOpenRouterImageGen(prompt: string): Promise<{
     model: IMAGE_MODEL,
     messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
     modalities: ['image', 'text'],
-    image_config: { aspect_ratio: '9:16' },
+    image_config: { aspect_ratio: aspectRatio },
     stream: false,
   }
 

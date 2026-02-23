@@ -39,7 +39,7 @@ export async function POST(
   try {
     const { id: runId } = await params
     const body = await request.json()
-    const { instruction } = body
+    const { instruction, aspect_ratio: aspectRatio } = body
 
     if (!instruction) {
       return NextResponse.json(
@@ -113,7 +113,7 @@ export async function POST(
       const refinedPrompt = `${originalPrompt}\n\nAdditional instruction: ${instruction}`
 
       // Generate new image with refined prompt
-      const { base64Data, mimeType, textResponse } = await callOpenRouterImageGen(refinedPrompt)
+      const { base64Data, mimeType, textResponse } = await callOpenRouterImageGen(refinedPrompt, aspectRatio || '9:16')
 
       // Convert base64 to Uint8Array
       const imageBuffer = Buffer.from(base64Data, 'base64')

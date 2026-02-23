@@ -62,6 +62,9 @@ export function Step6GenerateContent({
   const [selectedVoice, setSelectedVoice] = useState<QwenTTSVoice>('Neil')
   const [selectedGuestVoice, setSelectedGuestVoice] = useState<QwenTTSVoice>('Elias')
 
+  // Infographic aspect ratio state
+  const [selectedAspectRatio, setSelectedAspectRatio] = useState('9:16')
+
   // AbortController for content generation
   const generationAbortRef = useRef<AbortController | null>(null)
 
@@ -200,6 +203,10 @@ export function Step6GenerateContent({
 
       const response = await fetch(`/api/runs/${runId}/content`, {
         method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...(isInfographicFormat ? { aspect_ratio: selectedAspectRatio } : {}),
+        }),
         signal: abortController.signal,
       })
 
@@ -392,7 +399,8 @@ export function Step6GenerateContent({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          instruction: preset.instruction
+          instruction: preset.instruction,
+          ...(isInfographicFormat ? { aspect_ratio: selectedAspectRatio } : {}),
         })
       })
 
@@ -837,6 +845,37 @@ export function Step6GenerateContent({
                     <span className="font-semibold text-foreground text-xs">{content.metadata.format}</span>
                   </div>
                 )}
+              </div>
+            </div>
+          )}
+
+          {/* Infographic Aspect Ratio Selector */}
+          {isInfographicFormat && (
+            <div className="mb-6">
+              <h4 className="text-sm font-bold text-foreground mb-3 font-['Saira_Semi_Condensed',sans-serif]">
+                Aspect Ratio
+              </h4>
+              <div className="grid grid-cols-5 gap-1.5">
+                {[
+                  { label: '9:16', description: 'Story' },
+                  { label: '1:1', description: 'Square' },
+                  { label: '3:4', description: 'Portrait' },
+                  { label: '4:3', description: 'Landscape' },
+                  { label: '16:9', description: 'Wide' },
+                ].map((ratio) => (
+                  <button
+                    key={ratio.label}
+                    onClick={() => setSelectedAspectRatio(ratio.label)}
+                    className={`flex flex-col items-center gap-0.5 px-2 py-2 rounded-lg border text-xs transition-colors ${
+                      selectedAspectRatio === ratio.label
+                        ? 'border-primary bg-primary/10 text-primary font-semibold'
+                        : 'border-border bg-background text-muted-foreground hover:bg-muted/50'
+                    }`}
+                  >
+                    <span className="font-semibold">{ratio.label}</span>
+                    <span className="text-[10px] opacity-70">{ratio.description}</span>
+                  </button>
+                ))}
               </div>
             </div>
           )}

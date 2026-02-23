@@ -16,6 +16,8 @@ export async function POST(
 ) {
   try {
     const { id: runId } = await params
+    const body = await request.json().catch(() => ({}))
+    const aspectRatio: string | undefined = body.aspect_ratio
     const supabase = await createClient()
 
     // Fetch run with all related data including news article
@@ -153,15 +155,27 @@ export async function POST(
         )
       }
 
+      // Resolve dimensions from aspect ratio (shortest edge = 2160px)
+      const RATIO_DIMENSIONS: Record<string, { width: number; height: number }> = {
+        '9:16': { width: 2160, height: 3840 },
+        '1:1':  { width: 2160, height: 2160 },
+        '3:4':  { width: 2160, height: 2880 },
+        '4:3':  { width: 2880, height: 2160 },
+        '16:9': { width: 3840, height: 2160 },
+      }
+      const ratioKey = aspectRatio || '9:16'
+      const dims = RATIO_DIMENSIONS[ratioKey] || RATIO_DIMENSIONS['9:16']
+
       // Build the image generation prompt
       const prompt = GENERATE_INFOGRAPHIC_PROMPT(
         graphicStructure,
         news?.title || 'Untitled Article',
-        news?.summary || ''
+        news?.summary || '',
+        { width: dims.width, height: dims.height, label: ratioKey }
       )
 
       // Generate image via OpenRouter (Gemini 3 Pro Image)
-      const { base64Data, mimeType, textResponse } = await callOpenRouterImageGen(prompt)
+      const { base64Data, mimeType, textResponse } = await callOpenRouterImageGen(prompt, ratioKey)
 
       // Convert base64 to Uint8Array for storage upload
       const imageBuffer = Buffer.from(base64Data, 'base64')

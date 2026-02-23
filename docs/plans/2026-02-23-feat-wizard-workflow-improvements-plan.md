@@ -638,7 +638,7 @@ const REFINEMENT_PRESETS: Record<string, Array<{label: string; instruction: stri
 - [x] Audio formats: no refinement presets shown. Show "Regenerate Script" button instead
 - [x] Carousel/graphic formats: no refinement presets. Show "Regenerate" button
 - [x] Video formats: no refinement presets. Show only download/status
-- [ ] Infographic: show aspect ratio selector (Task 4.3)
+- [x] Infographic: show aspect ratio selector (Task 4.3)
 
 #### Task 4.2: Audio Display — Collapsible Script + Player
 
@@ -689,13 +689,13 @@ const REFINEMENT_PRESETS: Record<string, Array<{label: string; instruction: stri
 6. Aspect ratio persists across refinements (if user refines, same ratio used)
 
 **Acceptance criteria**:
-- [ ] Aspect ratio dropdown/selector appears on left panel for Infographic format only
-- [ ] Default is 9:16
-- [ ] All 5 ratios available: 1:1, 3:4, 4:3, 9:16, 16:9
-- [ ] Selected ratio passed to API and used in image generation prompt
-- [ ] Shortest edge is always 2160px (dimensions calculated correctly)
-- [ ] Ratio persists across regenerations and refinements
-- [ ] Ratio selector hidden for non-infographic formats
+- [x] Aspect ratio dropdown/selector appears on left panel for Infographic format only
+- [x] Default is 9:16
+- [x] All 5 ratios available: 1:1, 3:4, 4:3, 9:16, 16:9
+- [x] Selected ratio passed to API and used in image generation prompt
+- [x] Shortest edge is always 2160px (dimensions calculated correctly)
+- [x] Ratio persists across regenerations and refinements
+- [x] Ratio selector hidden for non-infographic formats
 
 ---
 
