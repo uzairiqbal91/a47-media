@@ -20,6 +20,7 @@ import type {
   VideoType,
 } from '@/types/wizard'
 import { STEP_DOWNSTREAM_FIELDS } from '@/types/wizard'
+import { shouldSkipStoryboard } from '@/lib/wizard/format-config'
 
 interface ContentWizardProps {
   userId: string
@@ -47,12 +48,6 @@ const ALL_STEPS: StepDef[] = [
   { id: 'content', title: 'Generate', description: 'Create final output' },
 ]
 
-// Text, audio, and graphics formats skip the storyboard step (angle → content directly)
-// Only video formats show explicit Step 5 storyboard
-function shouldSkipStoryboard(format: WizardFormatSpec | null): boolean {
-  const f = (format?.format || '').toLowerCase()
-  return f === 'text' || f === 'audio' || f === 'graphics'
-}
 
 export function ContentWizard({
   userId,
@@ -100,7 +95,7 @@ export function ContentWizard({
 
   // Compute active steps based on selected format
   const steps = useMemo(() => {
-    if (shouldSkipStoryboard(wizardData.format)) {
+    if (shouldSkipStoryboard(wizardData.format?.format)) {
       return ALL_STEPS.filter(s => s.id !== 'storyboard')
     }
     return ALL_STEPS

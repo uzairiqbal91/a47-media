@@ -2,8 +2,7 @@
 
 import { useRef, useCallback } from 'react'
 import type { WizardData } from '@/types/wizard'
-
-const SKIP_STORYBOARD_ENTIRELY = ['Quote Card', 'Single-page carousel']
+import { SKIP_STORYBOARD_ENTIRELY } from '@/lib/wizard/format-config'
 
 interface UseSilentStoryboardOptions {
   wizardData: WizardData

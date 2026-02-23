@@ -4,9 +4,7 @@ import { callOpenRouter, callOpenRouterImageGen, parseAIResponse, GENERATE_CONTE
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { parseDurationSeconds } from '@/lib/ai/duration-parser'
 import { getTemplatesForCarousel, formatTemplatesForPrompt } from '@/lib/templates'
-
-// Carousel format spec names that trigger two-step generation
-const CAROUSEL_FORMATS = ['Carousel 5', 'Carousel 7', 'Carousel 10', 'Quote Card', 'Single-page carousel']
+import { CAROUSEL_FORMATS } from '@/lib/wizard/format-config'
 
 /**
  * Generate final content for a run based on approved storyboard

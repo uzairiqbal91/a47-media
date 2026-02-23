@@ -316,9 +316,9 @@ export const FORMAT_CONFIG = {
 Also fix: `STEP_DOWNSTREAM_FIELDS.format` is missing `videoType` and `aspectRatio` — add both so format changes correctly clear the video type and infographic ratio.
 
 **Acceptance criteria**:
-- [ ] Single source of truth for format categories, skip logic, refinement presets
-- [ ] `STEP_DOWNSTREAM_FIELDS.format` includes `videoType`
-- [ ] All existing consumers import from `format-config.ts`
+- [x] Single source of truth for format categories, skip logic, refinement presets
+- [x] `STEP_DOWNSTREAM_FIELDS.format` includes `videoType`
+- [x] All existing consumers import from `format-config.ts`
 
 ---
 

@@ -16,6 +16,7 @@ import type { AudioFileMetadata } from '@/types/database'
 import { ContentOutputView } from './right-panels/ContentOutputView'
 import { Play, Pause } from 'lucide-react'
 import type { WizardData } from '@/types/wizard'
+import { CAROUSEL_FORMATS, REFINEMENT_PRESETS, type RefinementPreset } from '@/lib/wizard/format-config'
 import { useImagePolling } from './hooks/useImagePolling'
 import { useVideoPolling } from './hooks/useVideoPolling'
 import { useAudioGeneration } from './hooks/useAudioGeneration'
@@ -27,16 +28,6 @@ interface Step6Props {
   onRightPanelUpdate: (content: React.ReactNode, key: string) => void
 }
 
-const CAROUSEL_FORMATS = ['Carousel 5', 'Carousel 7', 'Carousel 10', 'Quote Card', 'Single-page carousel']
-
-const REFINEMENT_PRESETS = [
-  { label: 'Shorter', instruction: 'Make the content more concise and punchy' },
-  { label: 'Longer', instruction: 'Add more depth and detail to the content' },
-  { label: 'More Casual', instruction: 'Make the tone more conversational and relaxed' },
-  { label: 'More Formal', instruction: 'Increase formality and professionalism' },
-  { label: 'Add Data', instruction: 'Include more statistics and evidence' },
-  { label: 'More Story', instruction: 'Add more narrative elements and examples' },
-]
 
 export function Step6GenerateContent({
   wizardData,
@@ -385,7 +376,7 @@ export function Step6GenerateContent({
     }
   }
 
-  const handleRefine = async (preset: typeof REFINEMENT_PRESETS[0]) => {
+  const handleRefine = async (preset: RefinementPreset) => {
     setIsRefining(true)
     setRefiningPreset(preset.label)
     setError(null)

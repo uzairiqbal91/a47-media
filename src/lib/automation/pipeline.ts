@@ -44,9 +44,7 @@ import type { AudioFileMetadata } from '@/types/database'
 import type { AudioScriptOutput, PodcastScriptOutput, PodcastSegment } from '@/types/audio-content'
 import { selectArticle } from './article-selector'
 import { selectBestAngle } from './angle-selector'
-
-// Carousel format spec names that trigger two-step generation
-const CAROUSEL_FORMATS = ['Carousel 5', 'Carousel 7', 'Carousel 10', 'Quote Card', 'Single-page carousel']
+import { CAROUSEL_FORMATS } from '@/lib/wizard/format-config'
 
 // Map spec_name to graphic_format identifier for AI
 const GRAPHIC_FORMAT_MAP: Record<string, string> = {
