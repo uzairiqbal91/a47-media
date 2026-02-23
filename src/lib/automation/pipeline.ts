@@ -761,8 +761,8 @@ Transform this storyboard into publish-ready content that matches the creator's 
 // ============================================
 
 /** Default voices for automated TTS when no user is present to choose */
-const DEFAULT_VOICE: QwenTTSVoice = 'Cherry'
-const DEFAULT_GUEST_VOICE: QwenTTSVoice = 'Neil'
+const DEFAULT_VOICE: QwenTTSVoice = 'Neil'
+const DEFAULT_GUEST_VOICE: QwenTTSVoice = 'Elias'
 
 /**
  * Synthesize audio (TTS) for a completed audio run.
