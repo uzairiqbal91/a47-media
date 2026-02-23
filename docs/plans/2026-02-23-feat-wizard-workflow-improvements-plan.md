@@ -595,12 +595,12 @@ const handlePreviewArticle = (article: Article) => {
 3. Sync left panel selection with carousel position (bidirectional)
 
 **Acceptance criteria**:
-- [ ] Left panel shows full angle text (title + thesis) without truncation
-- [ ] Right panel shows angle as visual card in carousel
-- [ ] Card shows: title, thesis, rationale excerpt, engagement/alignment badges
-- [ ] Recommended angle auto-selected and auto-scrolled to in carousel
-- [ ] Left-right sync: clicking left list item → shows that card in carousel and vice versa
-- [ ] Version navigation (previous/next angle generations) still works
+- [x] Left panel shows full angle text (title + thesis) without truncation
+- [x] Right panel shows angle as visual card in carousel
+- [x] Card shows: title, thesis, rationale excerpt, engagement/alignment badges
+- [x] Recommended angle auto-selected and auto-scrolled to in carousel
+- [x] Left-right sync: clicking left list item → shows that card in carousel and vice versa
+- [x] Version navigation (previous/next angle generations) still works
 
 ---
 

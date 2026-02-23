@@ -2,10 +2,13 @@
 
 import React, { useState, useEffect, useRef } from 'react'
 import { createClient } from '@/lib/supabase/client'
+import { Lightbulb } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import type { WizardData, WizardAngle, ArtifactVersion } from '@/types/wizard'
-import { AngleDetailView } from './right-panels/AngleDetailView'
+import { WizardCard } from './right-panels/WizardCard'
+import { CardSlider } from './right-panels/CardSlider'
+import { RightPanelLayout } from './right-panels/RightPanelLayout'
 
 interface Step4Props {
   wizardData: WizardData
@@ -66,14 +69,49 @@ export function Step4GenerateAngles({
     }
   }, [angles])
 
-  // Push selected angle detail to right panel (desktop)
+  // Push angle cards to right panel (desktop)
   useEffect(() => {
-    if (angles && selectedAngleIndex !== null && angles[selectedAngleIndex]) {
-      onRightPanelUpdate(
-        <AngleDetailView angle={angles[selectedAngleIndex]} />,
-        `angle-detail-${selectedAngleIndex}-v${currentVersionNumber}`
+    if (!angles || angles.length === 0 || selectedAngleIndex === null) return
+
+    const cards = angles.map((angle, index) => {
+      const badges: Array<{ label: string; variant: 'primary' | 'secondary' | 'accent' | 'muted' }> = []
+      const engagement = typeof angle.engagement_potential === 'string' ? angle.engagement_potential : null
+      const alignment = typeof angle.lens_alignment === 'string' ? angle.lens_alignment : null
+      if (engagement) {
+        badges.push({ label: engagement, variant: 'accent' })
+      }
+      if (alignment) {
+        badges.push({ label: alignment, variant: 'secondary' })
+      }
+      if (angle.is_recommended) {
+        badges.push({ label: 'Recommended', variant: 'primary' })
+      }
+
+      return (
+        <WizardCard
+          key={index}
+          icon={<Lightbulb className="w-5 h-5" />}
+          title={angle.angle_title || angle.title || `Angle ${index + 1}`}
+          subtitle={angle.one_sentence_thesis}
+          description={(typeof angle.rationale === 'string' ? angle.rationale : null) || angle.description}
+          badges={badges}
+          selected={selectedAngleIndex === index}
+          onClick={() => handleSelectAngle(index)}
+        />
       )
-    }
+    })
+
+    onRightPanelUpdate(
+      <RightPanelLayout label="Story Angles">
+        <CardSlider
+          activeIndex={selectedAngleIndex}
+          onIndexChange={(i) => handleSelectAngle(i)}
+        >
+          {cards}
+        </CardSlider>
+      </RightPanelLayout>,
+      `angle-carousel-${selectedAngleIndex}-v${currentVersionNumber}`
+    )
   }, [selectedAngleIndex, angles, currentVersionNumber, onRightPanelUpdate])
 
   // Push loading skeleton to right panel during generation
@@ -428,29 +466,27 @@ export function Step4GenerateAngles({
                     </div>
 
                     <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2">
-                        <h4 className="text-sm font-semibold text-foreground truncate flex-1 font-['Saira_Semi_Condensed',sans-serif]">
+                      <div className="flex items-start gap-2">
+                        <h4 className="text-sm font-semibold text-foreground flex-1 font-['Saira_Semi_Condensed',sans-serif]">
                           {angle.angle_title || angle.title}
                         </h4>
                         {angle.is_recommended && (
-                          <span className="flex-shrink-0 inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-gradient-to-r from-primary to-teal-600 text-white">
+                          <span className="flex-shrink-0 inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-gradient-to-r from-primary to-teal-600 text-white mt-0.5">
                             ★
                           </span>
                         )}
                       </div>
+                      {angle.one_sentence_thesis && (
+                        <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed font-['Montserrat',sans-serif]">
+                          {angle.one_sentence_thesis}
+                        </p>
+                      )}
                     </div>
                   </div>
                 </button>
               )
             })}
           </div>
-
-          {/* Mobile-only: show selected angle detail inline */}
-          {selectedAngleIndex !== null && angles[selectedAngleIndex] && (
-            <div className="md:hidden mb-6 border rounded-xl overflow-hidden">
-              <AngleDetailView angle={angles[selectedAngleIndex]} />
-            </div>
-          )}
 
           {/* Regenerate Button */}
           <div className="mb-6 text-center">
