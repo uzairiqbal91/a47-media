@@ -1,6 +1,7 @@
 'use client'
 
 import { useRef, useCallback } from 'react'
+import { createClient } from '@/lib/supabase/client'
 import type { WizardData } from '@/types/wizard'
 import { SKIP_STORYBOARD_ENTIRELY } from '@/lib/wizard/format-config'
 
@@ -32,6 +33,22 @@ export function useSilentStoryboard({
 
     const runId = wizardData.runId
     if (!runId) return
+
+    // Cache check: use existing storyboard if one already exists for this run
+    const supabase = createClient()
+    const { data: existing } = await supabase
+      .from('artifacts')
+      .select('content')
+      .eq('run_id', runId)
+      .eq('artifact_type', 'storyboard')
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle()
+
+    if (existing?.content) {
+      updateWizardData({ storyboard: existing.content })
+      return
+    }
 
     setGeneratingStatus('Preparing content structure...')
     const storyboardController = new AbortController()

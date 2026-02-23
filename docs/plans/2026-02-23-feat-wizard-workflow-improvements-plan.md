@@ -966,10 +966,10 @@ toast.error(`${formatName} generation failed`, {
 > **Note (Simplicity Review)**: Task 6.2 (Prefetch Storyboard) from the original plan has been **removed**. The Simplicity Review found it to be premature optimization — it only benefits video format, adds complexity (AbortController cancellation doesn't cancel server-side work, costs credits on abandoned prefetches), and the storyboard cache in Task 6.1 already handles re-runs. If storyboard latency proves to be a user pain point after the other improvements ship, revisit then.
 
 **Acceptance criteria**:
-- [ ] Silent storyboard generation checks for existing storyboard first
-- [ ] If storyboard exists in DB for this run, skip generation
+- [x] Silent storyboard generation checks for existing storyboard first
+- [x] If storyboard exists in DB for this run, skip generation
 - [ ] Optionally use faster model for silent storyboard (configurable)
-- [ ] Content generation quality unaffected
+- [x] Content generation quality unaffected
 
 ---
 
