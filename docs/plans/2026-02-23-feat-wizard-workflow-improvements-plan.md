@@ -569,13 +569,13 @@ const handlePreviewArticle = (article: Article) => {
 5. **Run creation**: Deferred until Continue is clicked (current behavior)
 
 **Acceptance criteria**:
-- [ ] Left panel shows 4 category buttons (not accordion)
-- [ ] Right panel shows sub-format cards in carousel when category selected
-- [ ] Clicking a card selects the format (visual feedback on card)
-- [ ] Continue button enabled only when a sub-format card is selected
-- [ ] Video type automatically set from selected card (no secondary selector)
-- [ ] Category switching resets sub-format selection
-- [ ] Format data (spec_name, format, spec_details) correctly passed to wizard state
+- [x] Left panel shows 4 category buttons (not accordion)
+- [x] Right panel shows sub-format cards in carousel when category selected
+- [x] Clicking a card selects the format (visual feedback on card)
+- [x] Continue button enabled only when a sub-format card is selected
+- [x] Video type automatically set from selected card (no secondary selector)
+- [x] Category switching resets sub-format selection
+- [x] Format data (spec_name, format, spec_details) correctly passed to wizard state
 - [ ] **Mobile note**: On mobile, sub-format cards should display inline below the selected category (not in a hidden right panel). Deferred to mobile layout follow-up if needed, but ensure the layout doesn't completely break on narrow screens.
 
 #### Task 3.4: Step 4 Full Angle Text + Card Design
