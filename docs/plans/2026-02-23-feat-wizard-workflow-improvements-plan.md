@@ -264,11 +264,11 @@ async function uploadWithRetry(
 **Research insight (Frontend Races Review)**: Also apply retry to scene-level uploads in `scene-processor.ts`, not just the final video upload. Scene audio and image uploads to Supabase are equally vulnerable to transient 520s.
 
 **Acceptance criteria**:
-- [ ] Transient 520/502/503 errors retry up to 3 times with 5s/15s/45s delays
-- [ ] Non-retryable errors (401, 403, 413) fail immediately
-- [ ] Progress reporter shows "Upload retry X/3..." during retries
-- [ ] If all retries fail, video status set to `'failed'` with descriptive error message
-- [ ] Successful uploads on retry still complete the full pipeline (URL update, status update)
+- [x] Transient 520/502/503 errors retry up to 3 times with 5s/15s/45s delays
+- [x] Non-retryable errors (401, 403, 413) fail immediately
+- [x] Progress reporter shows "Upload retry X/3..." during retries
+- [x] If all retries fail, video status set to `'failed'` with descriptive error message
+- [x] Successful uploads on retry still complete the full pipeline (URL update, status update)
 
 ---
 
