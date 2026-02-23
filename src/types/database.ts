@@ -142,7 +142,7 @@ export interface FormatSpec {
 export interface Run {
   id: string
   publisher_id: string
-  news_id: string
+  news_id: string | null // null for skipped runs with no matching article
   lens_version_id: string
   format_spec_id: string
   status: 'pending' | 'generating' | 'complete' | 'completed' | 'failed' | 'skipped'

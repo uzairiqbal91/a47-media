@@ -137,15 +137,19 @@ async function executeAutomation(
 
     if (!article) {
       console.log(`[AutomationExecute] No matching articles for "${automation.name}"`)
-      // Create skipped run record
-      await client.from('runs').insert({
+      // Create skipped run record (news_id is null — no article was found)
+      const { error: skipInsertError } = await client.from('runs').insert({
         publisher_id: automation.publisher_id,
+        news_id: null,
         lens_version_id: lensVersion.id,
         format_spec_id: automation.format_spec_id,
         status: 'skipped',
         skip_reason: 'No articles matched keyword criteria in the selected time period.',
         automation_id: automationId,
       })
+      if (skipInsertError) {
+        console.error(`[AutomationExecute] Failed to insert skipped run for "${automation.name}":`, skipInsertError)
+      }
       await createNotification(client, {
         publisherId: automation.publisher_id,
         type: 'system',
@@ -169,7 +173,7 @@ async function executeAutomation(
     if (duplicateCount && duplicateCount > 0) {
       console.log(`[AutomationExecute] Skipping "${automation.name}" — duplicate article "${article.title}"`)
       // Create skipped run record
-      await client.from('runs').insert({
+      const { error: dupSkipError } = await client.from('runs').insert({
         publisher_id: automation.publisher_id,
         news_id: article.news_id,
         lens_version_id: lensVersion.id,
@@ -178,6 +182,9 @@ async function executeAutomation(
         skip_reason: `Article "${article.title}" was already used in the last 24 hours.`,
         automation_id: automationId,
       })
+      if (dupSkipError) {
+        console.error(`[AutomationExecute] Failed to insert skipped run for "${automation.name}":`, dupSkipError)
+      }
       await createNotification(client, {
         publisherId: automation.publisher_id,
         type: 'system',

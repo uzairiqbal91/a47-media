@@ -132,12 +132,6 @@ export function AutomationForm({
       if (!name.trim()) {
         throw new Error('Name is required')
       }
-      if (selectedCategories.length === 0) {
-        throw new Error('Please select at least one category')
-      }
-      if (keywords.length === 0) {
-        throw new Error('Please add at least one keyword')
-      }
       if (!lensId) {
         throw new Error('Please select a House Lens')
       }

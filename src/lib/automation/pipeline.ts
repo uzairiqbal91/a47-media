@@ -357,6 +357,15 @@ export async function generateContentForRun(
   const isCarouselFormat = CAROUSEL_FORMATS.includes(format.spec_name)
   const isAudioFormat = format.format === 'audio'
 
+  console.log(`[generateContentForRun] Format debug:`, {
+    format_id: format.id,
+    spec_name: format.spec_name,
+    format_category: format.format,
+    isAudioFormat,
+    isCarouselFormat,
+    isInfographicFormat,
+  })
+
   let contentData: any
   let insertPayload: Record<string, any>
 
@@ -546,6 +555,16 @@ Generate the copy now.
     const audioPrompt = isAudioFormat ? getAudioFormatPrompt(format.spec_name) : null
     const textPrompt = isTextFormat ? getTextFormatPrompt(format.spec_name) : null
 
+    console.log(`[generateContentForRun] Branch debug:`, {
+      formatCategory,
+      isTextFormat,
+      hasAudioPrompt: !!audioPrompt,
+      hasTextPrompt: !!textPrompt,
+      willUseAudioBranch: !!(audioPrompt && isAudioFormat),
+      willUseTextBranch: !!(textPrompt && isTextFormat),
+      willUseFallback: !(audioPrompt && isAudioFormat) && !(textPrompt && isTextFormat),
+    })
+
     let userPrompt: string
     let systemPrompt: string
     let maxTokens: number
@@ -683,6 +702,14 @@ Transform this storyboard into publish-ready content that matches the creator's 
     })
 
     const parsed = parseAIResponse(aiResponse)
+
+    console.log(`[generateContentForRun] AI output schema:`, {
+      topLevelKeys: Object.keys(parsed || {}),
+      hasScript: !!parsed?.script,
+      hasScriptSegments: !!parsed?.script?.segments,
+      hasContent: !!parsed?.content,
+      hasSSML: typeof parsed?.content?.script_with_ssml === 'string',
+    })
 
     contentData = parsed
     insertPayload = {
