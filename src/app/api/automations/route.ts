@@ -55,8 +55,8 @@ export async function GET() {
 
         return {
           ...automation,
-          run_count: Math.max(automation.run_count || 0, liveRunCount || 0),
-          last_run_at: automation.last_run_at || latestRun?.created_at || null,
+          run_count: liveRunCount || 0,
+          last_run_at: latestRun?.created_at || null,
         }
       })
     )

@@ -1014,6 +1014,10 @@ export interface ExecutionResult {
   error?: string
 }
 
+interface AutomationStatsUpdateOptions {
+  incrementRunCount?: boolean
+}
+
 interface NotificationParams {
   publisherId: string
   type: 'automation_complete' | 'automation_failed' | 'system'
@@ -1063,7 +1067,7 @@ export async function executeAutomation(
         message: 'Edit this automation to select a House Lens.',
         automationId,
       })
-      await updateAutomationStats(automationId, client)
+      await updateAutomationStats(automationId, client, { incrementRunCount: false })
       return { automationId, runId: null, success: false, error: 'no House Lens configured' }
     }
 
@@ -1089,7 +1093,7 @@ export async function executeAutomation(
         message: 'The selected House Lens may have been deleted. Edit this automation to select a new one.',
         automationId,
       })
-      await updateAutomationStats(automationId, client)
+      await updateAutomationStats(automationId, client, { incrementRunCount: false })
       return { automationId, runId: null, success: false, error: 'House Lens not found' }
     }
 
@@ -1118,7 +1122,7 @@ export async function executeAutomation(
           : 'No articles matched your criteria in the selected time period.',
         automationId,
       })
-      await updateAutomationStats(automationId, client)
+      await updateAutomationStats(automationId, client, { incrementRunCount: false })
       return { automationId, runId: null, success: true, error: 'skipped: no matching articles' }
     }
 
@@ -1142,7 +1146,7 @@ export async function executeAutomation(
         message: `Article "${article.title}" was already used in the last 24 hours.`,
         automationId,
       })
-      await updateAutomationStats(automationId, client)
+      await updateAutomationStats(automationId, client, { incrementRunCount: false })
       return { automationId, runId: null, success: true, error: 'skipped: duplicate article' }
     }
 
@@ -1260,7 +1264,7 @@ export async function executeAutomation(
 
     // Update stats if this execution path didn't already do it after run creation.
     if (!statsUpdatedForThisExecution) {
-      await updateAutomationStats(automationId, client).catch((statsErr: Error) => {
+      await updateAutomationStats(automationId, client, { incrementRunCount: !!runId }).catch((statsErr: Error) => {
         console.error('[AutomationExecute] Failed to update stats after failure:', statsErr.message)
       })
     }
@@ -1281,7 +1285,11 @@ export async function executeAutomation(
   }
 }
 
-export async function updateAutomationStats(automationId: string, client: SupabaseClient): Promise<void> {
+export async function updateAutomationStats(
+  automationId: string,
+  client: SupabaseClient,
+  options?: AutomationStatsUpdateOptions
+): Promise<void> {
   const { data: automation } = await client
     .from('automations')
     .select('run_count, schedule_type, schedule_time, timezone')
@@ -1289,6 +1297,7 @@ export async function updateAutomationStats(automationId: string, client: Supaba
     .single()
 
   const currentCount = automation?.run_count || 0
+  const incrementRunCount = options?.incrementRunCount ?? true
 
   let nextRunAt: string | null = null
   if (automation) {
@@ -1306,7 +1315,7 @@ export async function updateAutomationStats(automationId: string, client: Supaba
     .update({
       last_run_at: new Date().toISOString(),
       next_run_at: nextRunAt,
-      run_count: currentCount + 1,
+      run_count: incrementRunCount ? currentCount + 1 : currentCount,
       updated_at: new Date().toISOString(),
     })
     .eq('id', automationId)
