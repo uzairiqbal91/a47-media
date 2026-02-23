@@ -119,7 +119,7 @@ Score each article 0-10 for relevance to the topic description above.`
   try {
     const response = await callOpenRouter(systemPrompt, userPrompt, {
       temperature: 0.3,
-      maxTokens: 512,
+      maxTokens: 2048,
     })
 
     const parsed = parseAIResponse(response)
