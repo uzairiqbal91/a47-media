@@ -293,9 +293,9 @@ src/components/wizard/hooks/
 ```
 
 **Acceptance criteria**:
-- [ ] Each hook is self-contained with its own state
-- [ ] Step6 file reduced by ~300 lines
-- [ ] All existing generation flows still work after extraction
+- [x] Each hook is self-contained with its own state
+- [x] Step6 file reduced by ~300 lines (1565→1305, 260 lines moved to 4 hooks)
+- [x] All existing generation flows still work after extraction
 
 #### Task 1.5: Centralize Format Configuration
 
