@@ -1,14 +1,8 @@
-import dynamic from 'next/dynamic'
 import { createClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import { DashboardNav } from '@/components/dashboard/DashboardNav'
 import { DashboardHeader } from '@/components/dashboard/DashboardHeader'
 import { FAQChatWidget } from '@/components/help/FAQChatWidget'
-
-const FAQChatWidget = dynamic(
-  () => import('@/components/help/FAQChatWidget').then(mod => mod.FAQChatWidget),
-  { ssr: false }
-)
 
 export default async function DashboardLayout({
   children,
