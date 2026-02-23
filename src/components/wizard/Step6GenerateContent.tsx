@@ -17,6 +17,8 @@ import { ContentOutputView } from './right-panels/ContentOutputView'
 import { Play, Pause } from 'lucide-react'
 import type { WizardData } from '@/types/wizard'
 import { CAROUSEL_FORMATS, getRefinementPresets, type RefinementPreset } from '@/lib/wizard/format-config'
+import { toast } from 'sonner'
+import { useBackgroundJobs } from '@/stores/background-jobs'
 import { useImagePolling } from './hooks/useImagePolling'
 import { useVideoPolling } from './hooks/useVideoPolling'
 import { useAudioGeneration } from './hooks/useAudioGeneration'
@@ -64,6 +66,10 @@ export function Step6GenerateContent({
 
   // Infographic aspect ratio state
   const [selectedAspectRatio, setSelectedAspectRatio] = useState('9:16')
+
+  // Background generation tracking
+  const addJob = useBackgroundJobs(state => state.addJob)
+  const updateJob = useBackgroundJobs(state => state.updateJob)
 
   // AbortController for content generation
   const generationAbortRef = useRef<AbortController | null>(null)
@@ -197,6 +203,11 @@ export function Step6GenerateContent({
         throw new Error('No run ID found. Please go back and try again.')
       }
 
+      // Track in background jobs store + show loading toast
+      const formatName = wizardData.format?.spec_name || 'Content'
+      addJob(runId, formatName)
+      toast.loading(`Generating ${formatName}...`, { id: `gen-${runId}` })
+
       // Silent storyboard generation for formats that skip Step 5 but need a storyboard
       await silentStoryboard.generateSilentStoryboard(abortController.signal)
       if (abortController.signal.aborted) return
@@ -320,6 +331,12 @@ export function Step6GenerateContent({
       // Release spinner before Figma rendering (non-blocking)
       setIsGenerating(false)
 
+      // Update background job status + dismiss loading toast
+      if (runId) {
+        updateJob(runId, { status: 'completed' })
+        toast.success(`${formatName} is ready!`, { id: `gen-${runId}`, duration: 4000 })
+      }
+
       // Bail if aborted during post-generation work
       if (abortController.signal.aborted) return
 
@@ -380,6 +397,13 @@ export function Step6GenerateContent({
       console.error('Error generating content:', error)
       setError(error instanceof Error ? error.message : 'Failed to generate content. Please try again.')
       setIsGenerating(false)
+
+      // Update background job status + show error toast
+      const runId = wizardData.runId
+      if (runId) {
+        updateJob(runId, { status: 'failed' })
+        toast.error('Content generation failed', { id: `gen-${runId}` })
+      }
     }
   }
 

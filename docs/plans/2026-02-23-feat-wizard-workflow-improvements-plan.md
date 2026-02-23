@@ -941,15 +941,15 @@ toast.error(`${formatName} generation failed`, {
 - When old generation completes, toast shows. User can click to view it in Library.
 
 **Acceptance criteria**:
-- [ ] User can open/close accordion steps during generation (read-only)
-- [ ] User can navigate via sidebar to other dashboard pages
-- [ ] Generate/Refine/Back buttons remain disabled during generation
-- [ ] Progress indicator visible in wizard header during generation
-- [ ] Navigating away and back preserves generation state (Zustand persist)
-- [ ] Hard refresh preserves generation state (localStorage)
-- [ ] Starting a new wizard run doesn't cancel the old generation
-- [ ] Toast fires when background generation completes
-- [ ] Changing format doesn't cancel active background generation
+- [x] User can open/close accordion steps during generation (read-only)
+- [x] User can navigate via sidebar to other dashboard pages
+- [x] Generate/Refine/Back buttons remain disabled during generation
+- [x] Progress indicator visible in wizard header during generation
+- [x] Navigating away and back preserves generation state (Zustand persist)
+- [x] Hard refresh preserves generation state (localStorage)
+- [x] Starting a new wizard run doesn't cancel the old generation
+- [x] Toast fires when background generation completes
+- [x] Changing format doesn't cancel active background generation
 
 ---
 
