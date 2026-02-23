@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { X, AlertCircle } from 'lucide-react'
+import { AlertCircle } from 'lucide-react'
 import type { FormatSpec, SelectionCriteria, ScheduleType, TrendingVelocityFilter, RecencyHours } from '@/types/database'
 
 interface AutomationFormProps {
@@ -91,10 +91,10 @@ export function AutomationForm({
   const [selectedCategories, setSelectedCategories] = useState<string[]>(
     automation?.selection_criteria.categories || []
   )
-  const [keywords, setKeywords] = useState<string[]>(
-    automation?.selection_criteria.keywords || []
+  const [topicDescription, setTopicDescription] = useState<string>(
+    automation?.selection_criteria.topic_description
+      || (automation?.selection_criteria.keywords?.join(', ') || '')
   )
-  const [keywordInput, setKeywordInput] = useState('')
   const [minVelocity, setMinVelocity] = useState<TrendingVelocityFilter>(
     automation?.selection_criteria.min_trending_velocity || 'low'
   )
@@ -102,17 +102,6 @@ export function AutomationForm({
     automation?.selection_criteria.recency_hours || 24
   )
 
-  const handleAddKeyword = () => {
-    const keyword = keywordInput.trim()
-    if (keyword && !keywords.includes(keyword)) {
-      setKeywords([...keywords, keyword])
-      setKeywordInput('')
-    }
-  }
-
-  const handleRemoveKeyword = (keyword: string) => {
-    setKeywords(keywords.filter(k => k !== keyword))
-  }
 
   const handleCategoryToggle = (category: string) => {
     setSelectedCategories(prev =>
@@ -146,7 +135,7 @@ export function AutomationForm({
         timezone,
         selection_criteria: {
           categories: selectedCategories.length > 0 ? selectedCategories : undefined,
-          keywords: keywords.length > 0 ? keywords : undefined,
+          topic_description: topicDescription.trim() || undefined,
           min_trending_velocity: minVelocity !== 'low' ? minVelocity : undefined,
           recency_hours: recencyHours,
         },
@@ -294,47 +283,22 @@ export function AutomationForm({
           )}
         </div>
 
-        {/* Keywords */}
+        {/* Topic Description */}
         <div className="mb-6">
           <label className="block text-sm font-semibold text-foreground mb-2">
-            Keywords
+            Topic Description
           </label>
-          <div className="flex gap-2 mb-2">
-            <Input
-              type="text"
-              value={keywordInput}
-              onChange={(e) => setKeywordInput(e.target.value)}
-              onKeyPress={(e) => e.key === 'Enter' && (e.preventDefault(), handleAddKeyword())}
-              placeholder="Add keyword..."
-              className="flex-1"
-            />
-            <Button
-              type="button"
-              variant="outline"
-              onClick={handleAddKeyword}
-            >
-              Add
-            </Button>
-          </div>
-          {keywords.length > 0 && (
-            <div className="flex flex-wrap gap-2">
-              {keywords.map((keyword) => (
-                <span
-                  key={keyword}
-                  className="inline-flex items-center gap-1 px-3 py-1 bg-primary/10 text-primary rounded-full text-sm"
-                >
-                  {keyword}
-                  <button
-                    type="button"
-                    onClick={() => handleRemoveKeyword(keyword)}
-                    className="hover:text-primary/70"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
+          <textarea
+            value={topicDescription}
+            onChange={(e) => setTopicDescription(e.target.value)}
+            placeholder="Describe the stories you want this automation to find, e.g. 'US-China trade policy and how tariffs affect Southeast Asian supply chains'"
+            maxLength={500}
+            rows={3}
+            className="w-full px-4 py-3 border border-input rounded-lg focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent resize-none text-sm"
+          />
+          <p className="text-xs text-muted-foreground mt-1 text-right">
+            {topicDescription.length}/500
+          </p>
         </div>
 
         {/* Trending Velocity */}

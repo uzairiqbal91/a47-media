@@ -998,51 +998,7 @@ export async function executeAutomation(
       return { automationId, runId: null, success: true, error: 'skipped: run in progress' }
     }
 
-    // Step 1: Select article
-    const article = await selectArticle(
-      automation.selection_criteria,
-      automation.publisher_id,
-      client
-    )
-
-    if (!article) {
-      console.log(`[AutomationExecute] No matching articles for "${automation.name}"`)
-      await createNotification(client, {
-        publisherId: automation.publisher_id,
-        type: 'system',
-        title: `${automation.name} skipped`,
-        message: 'No articles matched your keyword criteria in the selected time period.',
-        automationId,
-      })
-      await updateAutomationStats(automationId, client)
-      return { automationId, runId: null, success: true, error: 'skipped: no matching articles' }
-    }
-
-    // Guard: check if this article was already used by this automation recently
-    // Exclude failed runs so the same article can be retried after fixing issues
-    const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000)
-    const { count: duplicateCount } = await client
-      .from('runs')
-      .select('*', { count: 'exact', head: true })
-      .eq('automation_id', automationId)
-      .eq('news_id', article.news_id)
-      .gte('created_at', twentyFourHoursAgo.toISOString())
-      .neq('status', 'failed')
-
-    if (duplicateCount && duplicateCount > 0) {
-      console.log(`[AutomationExecute] Skipping "${automation.name}" — duplicate article "${article.title}"`)
-      await createNotification(client, {
-        publisherId: automation.publisher_id,
-        type: 'system',
-        title: `${automation.name} skipped`,
-        message: `Article "${article.title}" was already used in the last 24 hours.`,
-        automationId,
-      })
-      await updateAutomationStats(automationId, client)
-      return { automationId, runId: null, success: true, error: 'skipped: duplicate article' }
-    }
-
-    // Step 2: Load the automation's House Lens
+    // Step 1: Load the automation's House Lens (needed for AI article scoring)
     if (!automation.lens_id) {
       console.log(`[AutomationExecute] No lens_id set for "${automation.name}"`)
       await createNotification(client, {
@@ -1083,6 +1039,57 @@ export async function executeAutomation(
     }
 
     const lensVersion = lensData.lens_versions[0]
+    const lensMarkdown = lensVersion.json_payload
+      ? lensDataToMarkdown(lensVersion.json_payload)
+      : '(No creator lens defined)'
+
+    // Step 2: Select article (with lens context for AI scoring)
+    const article = await selectArticle(
+      automation.selection_criteria,
+      automation.publisher_id,
+      client,
+      lensMarkdown
+    )
+
+    if (!article) {
+      const criteria = automation.selection_criteria
+      console.log(`[AutomationExecute] No matching articles for "${automation.name}"`)
+      await createNotification(client, {
+        publisherId: automation.publisher_id,
+        type: 'system',
+        title: `${automation.name} skipped`,
+        message: criteria.topic_description
+          ? 'No articles matched your topic criteria in the selected time period.'
+          : 'No articles matched your criteria in the selected time period.',
+        automationId,
+      })
+      await updateAutomationStats(automationId, client)
+      return { automationId, runId: null, success: true, error: 'skipped: no matching articles' }
+    }
+
+    // Guard: check if this article was already used by this automation recently
+    // Exclude failed runs so the same article can be retried after fixing issues
+    const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000)
+    const { count: duplicateCount } = await client
+      .from('runs')
+      .select('*', { count: 'exact', head: true })
+      .eq('automation_id', automationId)
+      .eq('news_id', article.news_id)
+      .gte('created_at', twentyFourHoursAgo.toISOString())
+      .neq('status', 'failed')
+
+    if (duplicateCount && duplicateCount > 0) {
+      console.log(`[AutomationExecute] Skipping "${automation.name}" — duplicate article "${article.title}"`)
+      await createNotification(client, {
+        publisherId: automation.publisher_id,
+        type: 'system',
+        title: `${automation.name} skipped`,
+        message: `Article "${article.title}" was already used in the last 24 hours.`,
+        automationId,
+      })
+      await updateAutomationStats(automationId, client)
+      return { automationId, runId: null, success: true, error: 'skipped: duplicate article' }
+    }
 
     // Step 3: Create run record
     const { data: run, error: runError } = await client
@@ -1110,11 +1117,7 @@ export async function executeAutomation(
     const anglesResult = await generateAnglesForRun(currentRunId, client)
     console.log(`[AutomationExecute] Angles generated (${anglesResult.data.angle_menu?.length || 0} angles)`)
 
-    // Step 5: AI selects best angle
-    const lensMarkdown = lensVersion.json_payload
-      ? lensDataToMarkdown(lensVersion.json_payload)
-      : '(No creator lens defined)'
-
+    // Step 5: AI selects best angle (reuse lensMarkdown from Step 1)
     const selectedIndex = await selectBestAngle(anglesResult.data, lensMarkdown)
 
     await client

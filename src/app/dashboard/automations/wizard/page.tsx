@@ -138,7 +138,7 @@ export default function AutomationWizardPage() {
                 lens_id: data.lens_id,
                 selection_criteria: {
                   categories: data.categories.length > 0 ? data.categories : undefined,
-                  keywords: data.keywords.length > 0 ? data.keywords : undefined,
+                  topic_description: data.topic_description?.trim() || undefined,
                 },
               }),
             })
