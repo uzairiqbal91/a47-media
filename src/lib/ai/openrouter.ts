@@ -32,9 +32,10 @@ export async function callOpenRouter(
     temperature?: number
     maxTokens?: number
     model?: string
+    timeout?: number
   } = {}
 ): Promise<string> {
-  const { temperature = 0.7, maxTokens = 4096, model } = options
+  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000 } = options
 
   const payload: OpenRouterRequest = {
     model: model || MODEL,
@@ -60,7 +61,7 @@ export async function callOpenRouter(
           'X-Title': 'Publisher Lens',
         },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(120_000), // 120s timeout
+        signal: AbortSignal.timeout(timeout),
       })
 
       if (!response.ok) {
@@ -131,7 +132,7 @@ export async function callOpenRouterStream(
           'X-Title': 'Publisher Lens',
         },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(120_000), // 120s timeout for streaming
+        signal: AbortSignal.timeout(180_000), // 180s timeout for streaming
       })
 
       if (!response.ok) {

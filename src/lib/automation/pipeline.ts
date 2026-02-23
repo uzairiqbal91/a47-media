@@ -272,6 +272,7 @@ Make it actionable for content creators to execute from.
   const aiResponse = await callOpenRouter(GENERATE_STORYBOARD, userPrompt, {
     temperature: 0.7,
     maxTokens: 6144,
+    timeout: 240_000,
   })
 
   const parsed = parseAIResponse(aiResponse)
@@ -707,6 +708,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
     const aiResponse = await callOpenRouter(systemPrompt, userPrompt, {
       temperature: 0.7,
       maxTokens,
+      timeout: 240_000,
     })
 
     const parsed = parseAIResponse(aiResponse)
