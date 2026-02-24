@@ -49,8 +49,9 @@ export async function synthesizeAudio(
       for (const turn of segment.dialogue) {
         segmentIndex++
         const voiceId = turn.speaker === 'HOST' ? config.tts.voice : config.tts.guestVoice
+        const instructions = turn.tts_instructions || ttsInstructions
         const buffer = await synthesizeText(
-          turn.text, voiceId, chunkSize, ttsInstructions, provider,
+          turn.text, voiceId, chunkSize, instructions, provider,
           `segment ${segmentIndex}/${totalTurns} (${turn.speaker})`
         )
         totalChunks += buffer.chunks
@@ -63,8 +64,9 @@ export async function synthesizeAudio(
 
     for (const segment of audioScript.script.segments) {
       segmentIndex++
+      const instructions = segment.tts_instructions || ttsInstructions
       const buffer = await synthesizeText(
-        segment.script, config.tts.voice, chunkSize, ttsInstructions, provider,
+        segment.script, config.tts.voice, chunkSize, instructions, provider,
         `segment ${segmentIndex}/${totalSegs} (${segment.segment_name})`
       )
       totalChunks += buffer.chunks

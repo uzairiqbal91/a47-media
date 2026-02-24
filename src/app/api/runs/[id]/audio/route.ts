@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { synthesizeSpeechWithConfig, chunkTextForTTS, stripPacingCues, concatenateWavBuffers, interleaveWithSilence } from '@/lib/ai/dashscope-tts'
+import { synthesizeSpeechWithConfig, chunkTextForTTS, prepareTTSText, concatenateWavBuffers, interleaveWithSilence } from '@/lib/ai/dashscope-tts'
 import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
+import { getTTSInstructions } from '@/lib/ai'
 import type { VoiceConfig } from '@/lib/ai/dashscope-tts'
 import type { AudioFileMetadata } from '@/types/database'
 
@@ -69,7 +70,10 @@ export async function POST(
       .eq('id', runId)
       .single()
 
-    const finalInstructions = instructions || undefined
+    // Derive TTS instructions: user override > format-specific default
+    const contentMeta = (contentOutput.content as Record<string, unknown>)?.generation_meta as Record<string, unknown> | undefined
+    const formatName = (contentMeta?.format as string) || ''
+    const finalInstructions = instructions || getTTSInstructions(formatName)
 
     // Synthesize all segments, collecting WAV buffers
     const allSegmentBuffers: ArrayBuffer[] = []
@@ -82,13 +86,14 @@ export async function POST(
       for (const segment of podcastScript.script.segments) {
         for (const turn of segment.dialogue) {
           const turnConfig = turn.speaker === 'HOST' ? hostConfig : guestVoiceConfig
-          const cleanText = stripPacingCues(turn.text)
+          const turnInstructions = turn.tts_instructions || finalInstructions
+          const cleanText = prepareTTSText(turn.text)
           const textChunks = chunkTextForTTS(cleanText)
 
           const chunkBuffers: ArrayBuffer[] = []
           for (const chunk of textChunks) {
             const result = await synthesizeSpeechWithConfig(chunk, turnConfig, {
-              instructions: finalInstructions,
+              instructions: turnInstructions,
             })
             chunkBuffers.push(result.audioBuffer)
           }
@@ -107,13 +112,14 @@ export async function POST(
 
       for (let i = 0; i < segments.length; i++) {
         const segment = segments[i]
-        const cleanText = stripPacingCues(segment.script)
+        const segmentInstructions = segment.tts_instructions || finalInstructions
+        const cleanText = prepareTTSText(segment.script)
         const textChunks = chunkTextForTTS(cleanText)
 
         const chunkBuffers: ArrayBuffer[] = []
         for (const chunk of textChunks) {
           const result = await synthesizeSpeechWithConfig(chunk, hostConfig, {
-            instructions: finalInstructions,
+            instructions: segmentInstructions,
           })
           chunkBuffers.push(result.audioBuffer)
         }
@@ -128,16 +134,26 @@ export async function POST(
 
     // Insert silence gaps between segments, then stitch into one final WAV
     // Long audio gets longer pauses (1s) for documentary pacing; podcast shorter (0.5s) for dialogue flow
-    const contentMeta = (contentOutput.content as Record<string, unknown>)?.generation_meta as Record<string, unknown> | undefined
-    const isLongAudio = contentMeta?.format === 'Audio Essay'
+    const isLongAudio = formatName === 'Audio Essay'
     const silenceDuration = isPodcast ? 0.5 : isLongAudio ? 1.0 : 0.75
     const withSilence = interleaveWithSilence(allSegmentBuffers, silenceDuration)
     const finalBuffer = withSilence.length === 1
       ? withSilence[0]
       : concatenateWavBuffers(withSilence)
 
-    // Upload single WAV to Supabase storage
-    const storagePath = `${user.id}/${runId}/v${contentOutput.version_number}/audio.wav`
+    // Create a new content_outputs version for this audio regeneration
+    const { data: latestVersionRow } = await supabase
+      .from('content_outputs')
+      .select('version_number')
+      .eq('run_id', runId)
+      .order('version_number', { ascending: false })
+      .limit(1)
+      .maybeSingle()
+
+    const nextVersionNumber = (latestVersionRow?.version_number || 0) + 1
+
+    // Upload single WAV to Supabase storage (new version path)
+    const storagePath = `${user.id}/${runId}/v${nextVersionNumber}/audio.wav`
 
     const { error: uploadError } = await serviceClient.storage
       .from('audio-files')
@@ -184,19 +200,48 @@ export async function POST(
       generated_at: new Date().toISOString(),
       total_segments: totalSegments,
       news_id: run?.news_id || '',
-      content_version: contentOutput.version_number,
+      content_version: nextVersionNumber,
     }
 
-    // Store in content_outputs.audio_file
-    const { error: updateError } = await supabase
+    // Mark old current row as not current
+    const { error: clearCurrentError } = await supabase
       .from('content_outputs')
-      .update({ audio_file: audioFileMetadata })
-      .eq('id', contentOutput.id)
+      .update({ is_current: false })
+      .eq('run_id', runId)
+      .eq('is_current', true)
 
-    if (updateError) {
-      console.error('[Audio TTS] Failed to save audio metadata:', updateError)
+    if (clearCurrentError) {
+      console.error('[Audio TTS] Failed to clear current content version:', clearCurrentError)
       return NextResponse.json(
-        { error: 'Failed to save audio metadata. Audio file is uploaded.' },
+        { error: 'Failed to save audio version. Audio file is uploaded.' },
+        { status: 500 }
+      )
+    }
+
+    // Insert new content output row with voice-specific audio metadata
+    const { error: insertError } = await supabase
+      .from('content_outputs')
+      .insert({
+        run_id: runId,
+        content: contentOutput.content,
+        infographic_image: contentOutput.infographic_image,
+        carousel_structure: contentOutput.carousel_structure,
+        carousel_copy: contentOutput.carousel_copy,
+        generated_image_urls: contentOutput.generated_image_urls,
+        video_url: contentOutput.video_url,
+        video_status: contentOutput.video_status,
+        video_progress: contentOutput.video_progress,
+        video_stage: contentOutput.video_stage,
+        status: 'final',
+        version_number: nextVersionNumber,
+        is_current: true,
+        audio_file: audioFileMetadata,
+      })
+
+    if (insertError) {
+      console.error('[Audio TTS] Failed to insert new audio version:', insertError)
+      return NextResponse.json(
+        { error: 'Failed to save audio version metadata. Audio file is uploaded.' },
         { status: 500 }
       )
     }
@@ -204,6 +249,7 @@ export async function POST(
     return NextResponse.json({
       success: true,
       audio_file: audioFileMetadata,
+      version: nextVersionNumber,
     })
   } catch (error) {
     console.error('[Audio TTS] Synthesis error:', error)

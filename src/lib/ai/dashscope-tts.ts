@@ -27,6 +27,7 @@ const VOICE_ENROLLMENT_MODEL = 'qwen-voice-enrollment'
 const VOICE_SAMPLES_BASE = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/voice-samples/previews`
 
 export const QWEN_TTS_VOICES = [
+  // --- Original 9 voices ---
   { id: 'Neil', label: 'Neil', description: 'Professional news anchor', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/neil.wav` },
   { id: 'Cherry', label: 'Cherry', description: 'Sunny, friendly, natural', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/cherry.wav` },
   { id: 'Ethan', label: 'Ethan', description: 'Warm and energetic', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/ethan.wav` },
@@ -36,6 +37,23 @@ export const QWEN_TTS_VOICES = [
   { id: 'Eldric Sage', label: 'Eldric Sage', description: 'Calm, wise elder', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/eldric-sage.wav` },
   { id: 'Kai', label: 'Kai', description: 'Soothing', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/kai.wav` },
   { id: 'Maia', label: 'Maia', description: 'Intellect and gentleness', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/maia.wav` },
+  // --- Additional 16 voices ---
+  { id: 'Chelsie', label: 'Chelsie', description: 'Virtual girlfriend, broad range', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/chelsie.wav` },
+  { id: 'Momo', label: 'Momo', description: 'Playful and mischievous', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/momo.wav` },
+  { id: 'Vivian', label: 'Vivian', description: 'Confident, cute, slightly feisty', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/vivian.wav` },
+  { id: 'Moon', label: 'Moon', description: 'Bold and handsome', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/moon.wav` },
+  { id: 'Nofish', label: 'Nofish', description: 'Designer, casual style', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/nofish.wav` },
+  { id: 'Bella', label: 'Bella', description: 'Whimsical little girl', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/bella.wav` },
+  { id: 'Mia', label: 'Mia', description: 'Gentle as spring water', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/mia.wav` },
+  { id: 'Mochi', label: 'Mochi', description: 'Quick-witted, childlike innocence', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/mochi.wav` },
+  { id: 'Bellona', label: 'Bellona', description: 'Powerful, clear, heroic diction', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/bellona.wav` },
+  { id: 'Vincent', label: 'Vincent', description: 'Raspy, smoky, grand narratives', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/vincent.wav` },
+  { id: 'Bunny', label: 'Bunny', description: 'Cute little girl', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/bunny.wav` },
+  { id: 'Nini', label: 'Nini', description: 'Soft, sweet, endearing', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/nini.wav` },
+  { id: 'Ebona', label: 'Ebona', description: 'Mysterious, dark whisper', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/ebona.wav` },
+  { id: 'Seren', label: 'Seren', description: 'Gentle, soothing, relaxing', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/seren.wav` },
+  { id: 'Pip', label: 'Pip', description: 'Playful, mischievous boy', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/pip.wav` },
+  { id: 'Stella', label: 'Stella', description: 'Teenage, sweet to empowered', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/stella.wav` },
 ] as const
 
 export type QwenTTSVoice = typeof QWEN_TTS_VOICES[number]['id']
@@ -506,6 +524,37 @@ export function stripPacingCues(text: string): string {
     .replace(/(?:\.{3}\s*){2,}/g, '... ')
     // Collapse multiple spaces into one
     .replace(/\s{2,}/g, ' ')
+    .trim()
+}
+
+/**
+ * Prepare script text for TTS synthesis — enhances naturalness.
+ * Instead of stripping pacing information, this function ADDS cues
+ * that Qwen3-TTS interprets as natural pauses and breathing.
+ *
+ * Enhancements:
+ * - Converts (PAUSE)/(BEAT) → "..." (ellipsis = ~0.5-1s pause)
+ * - Removes unsupported cues like (SLOWER), (LOUDER)
+ * - Adds line breaks after sentences (natural breathing pauses)
+ * - Adds ellipsis before em dashes (enhanced mid-sentence pauses)
+ * - Normalizes excessive newlines/ellipses
+ */
+export function prepareTTSText(text: string): string {
+  return text
+    // Convert parenthetical pause cues to ellipsis
+    .replace(/\((?:PAUSE|LONGER\s+PAUSE|BEAT)\)/gi, '...')
+    // Remove unsupported cues
+    .replace(/\((?:SLOWER|FASTER|SOFTER|LOUDER|EMPHASIZE(?::\s*(?:"[^"]*"|'[^']*'))?)\)/gi, '')
+    // Add line break after sentence-ending punctuation for natural breathing
+    .replace(/([.!?])\s+/g, '$1\n')
+    // Add ellipsis before em dashes for enhanced mid-sentence pauses
+    .replace(/\s*—\s*/g, '... — ')
+    // Collapse excessive ellipses (2+ consecutive)
+    .replace(/(?:\.{3}\s*){2,}/g, '... ')
+    // Collapse excessive newlines
+    .replace(/\n{3,}/g, '\n\n')
+    // Clean up spaces
+    .replace(/ {2,}/g, ' ')
     .trim()
 }
 

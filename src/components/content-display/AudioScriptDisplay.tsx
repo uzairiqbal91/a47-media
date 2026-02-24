@@ -94,6 +94,18 @@ export function AudioScriptDisplay({ data }: AudioScriptDisplayProps) {
                 </div>
               </div>
 
+              {/* Per-segment TTS instructions */}
+              {segment.tts_instructions && (
+                <div className="px-5 pb-4">
+                  <div className="bg-blue-50 border border-blue-200 rounded-lg px-3 py-2">
+                    <p className="text-xs font-semibold text-blue-700 mb-1">TTS Instructions</p>
+                    <p className="text-xs text-blue-900/90 leading-relaxed whitespace-pre-wrap">
+                      {segment.tts_instructions}
+                    </p>
+                  </div>
+                </div>
+              )}
+
               {/* Pacing cues panel */}
               {segment.pacing_cues && segment.pacing_cues.length > 0 && (
                 <div className="px-5 pb-4">
