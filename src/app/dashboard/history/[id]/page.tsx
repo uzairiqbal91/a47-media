@@ -652,6 +652,7 @@ export default async function HistoryDetailPage({ params }: PageProps) {
             generatedImageUrls={contentOutputs?.generated_image_urls || null}
             formatSpecName={format?.spec_name || ''}
             audioFile={audioFile}
+            heroImage={contentOutputs?.hero_image || null}
           />
         </div>
       </details>

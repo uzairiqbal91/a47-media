@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { FormatContentDisplay, AudioPlayer } from '@/components/content-display'
 import { isStructuredTextContent } from '@/types/text-content'
 import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
-import type { AudioFileMetadata } from '@/types/database'
+import type { AudioFileMetadata, HeroImageMetadata } from '@/types/database'
 
 interface FinalContentDisplayProps {
   contentData: any
@@ -24,6 +24,7 @@ interface FinalContentDisplayProps {
   generatedImageUrls: string[] | null
   formatSpecName: string
   audioFile?: AudioFileMetadata | null
+  heroImage?: HeroImageMetadata | null
 }
 
 export function FinalContentDisplay({
@@ -34,6 +35,7 @@ export function FinalContentDisplay({
   generatedImageUrls,
   formatSpecName,
   audioFile,
+  heroImage,
 }: FinalContentDisplayProps) {
   const [currentSlide, setCurrentSlide] = useState(0)
   const [modalOpen, setModalOpen] = useState(false)
@@ -375,13 +377,55 @@ export function FinalContentDisplay({
 
   // ===== D) REGULAR CONTENT (text/video/audio) =====
 
+  // D0) Hero image for text formats (rendered above text content)
+  const heroImageBlock = heroImage?.status === 'completed' && heroImage.image_url ? (
+    <div className="relative group w-full rounded-xl overflow-hidden border bg-muted shadow-sm mb-4">
+      <img
+        src={heroImage.image_url}
+        alt="Hero illustration"
+        className="w-full h-auto"
+        style={{ aspectRatio: '4/3' }}
+      />
+      <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-3">
+        <button
+          onClick={() => {
+            if (!heroImage.image_url) return
+            const link = document.createElement('a')
+            link.href = heroImage.image_url
+            link.download = 'hero-image.png'
+            link.target = '_blank'
+            link.click()
+          }}
+          className="px-4 py-2 bg-white text-foreground rounded-lg text-sm font-semibold hover:bg-muted transition-colors flex items-center gap-2"
+        >
+          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+          </svg>
+          Download
+        </button>
+        <button
+          onClick={() => window.open(heroImage.image_url, '_blank')}
+          className="px-4 py-2 bg-white/90 text-foreground rounded-lg text-sm font-semibold hover:bg-white transition-colors flex items-center gap-2"
+        >
+          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+          </svg>
+          Full Size
+        </button>
+      </div>
+    </div>
+  ) : null
+
   // D1) Structured text content — use FormatContentDisplay
   if (contentData && isStructuredTextContent(contentData)) {
     return (
-      <FormatContentDisplay
-        content={contentData}
-        formatSpecName={formatSpecName}
-      />
+      <>
+        {heroImageBlock}
+        <FormatContentDisplay
+          content={contentData}
+          formatSpecName={formatSpecName}
+        />
+      </>
     )
   }
 
