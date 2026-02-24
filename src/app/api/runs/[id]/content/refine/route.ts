@@ -315,12 +315,14 @@ Apply this refinement to the content. Return the complete refined content in the
     }
 
     // Insert new refined version (audio_file explicitly null — stale audio not carried over)
+    // hero_image carried over from current version (user can manually regenerate if needed)
     const { error: insertError } = await supabase
       .from('content_outputs')
       .insert({
         run_id: runId,
         content: refined,
         audio_file: null,
+        hero_image: currentContent.hero_image || null,
         version_number: nextVersion,
         is_current: true,
         status: 'final'
