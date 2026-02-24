@@ -1,11 +1,12 @@
 /**
  * DashScope Qwen3-TTS REST API client
  *
- * Supports two models:
- * - Stock voices: qwen3-tts-instruct-flash (Neil, Cherry, etc.)
+ * Supports three models:
+ * - Stock voices (instruct): qwen3-tts-instruct-flash — supports instruction prompts for tone control
+ * - Stock voices (flash): qwen3-tts-flash — more voices but no instruction support
  * - Cloned voices: qwen3-tts-vc-2026-01-22 (user-registered voices via DashScope)
  *
- * Both use the same synthesis endpoint and response format.
+ * All use the same synthesis endpoint and response format.
  * Voice cloning management uses a separate customization endpoint.
  *
  * Synthesis endpoint: POST /api/v1/services/aigc/multimodal-generation/generation
@@ -18,7 +19,8 @@ const MAX_RETRIES = 3
 const RETRY_BASE_DELAY_MS = 1000
 
 // Default models
-const STOCK_TTS_MODEL = 'qwen3-tts-instruct-flash'
+const STOCK_TTS_MODEL_INSTRUCT = 'qwen3-tts-instruct-flash'
+const STOCK_TTS_MODEL_FLASH = 'qwen3-tts-flash'
 const CLONE_TTS_MODEL = 'qwen3-tts-vc-2026-01-22'
 const VOICE_ENROLLMENT_MODEL = 'qwen-voice-enrollment'
 
@@ -26,37 +28,65 @@ const VOICE_ENROLLMENT_MODEL = 'qwen-voice-enrollment'
 // Full list at: https://www.alibabacloud.com/help/en/model-studio/qwen-tts
 const VOICE_SAMPLES_BASE = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/voice-samples/previews`
 
+const I = STOCK_TTS_MODEL_INSTRUCT  // shorthand for the array below
+const F = STOCK_TTS_MODEL_FLASH
+
 export const QWEN_TTS_VOICES = [
-  // --- Original 9 voices ---
-  { id: 'Neil', label: 'Neil', description: 'Professional news anchor', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/neil.wav` },
-  { id: 'Cherry', label: 'Cherry', description: 'Sunny, friendly, natural', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/cherry.wav` },
-  { id: 'Ethan', label: 'Ethan', description: 'Warm and energetic', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/ethan.wav` },
-  { id: 'Serena', label: 'Serena', description: 'Gentle young woman', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/serena.wav` },
-  { id: 'Elias', label: 'Elias', description: 'Academic storytelling style', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/elias.wav` },
-  { id: 'Arthur', label: 'Arthur', description: 'Earthy, time-worn storyteller', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/arthur.wav` },
-  { id: 'Eldric Sage', label: 'Eldric Sage', description: 'Calm, wise elder', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/eldric-sage.wav` },
-  { id: 'Kai', label: 'Kai', description: 'Soothing', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/kai.wav` },
-  { id: 'Maia', label: 'Maia', description: 'Intellect and gentleness', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/maia.wav` },
-  // --- Additional 16 voices ---
-  { id: 'Chelsie', label: 'Chelsie', description: 'Virtual girlfriend, broad range', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/chelsie.wav` },
-  { id: 'Momo', label: 'Momo', description: 'Playful and mischievous', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/momo.wav` },
-  { id: 'Vivian', label: 'Vivian', description: 'Confident, cute, slightly feisty', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/vivian.wav` },
-  { id: 'Moon', label: 'Moon', description: 'Bold and handsome', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/moon.wav` },
-  { id: 'Nofish', label: 'Nofish', description: 'Designer, casual style', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/nofish.wav` },
-  { id: 'Bella', label: 'Bella', description: 'Whimsical little girl', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/bella.wav` },
-  { id: 'Mia', label: 'Mia', description: 'Gentle as spring water', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/mia.wav` },
-  { id: 'Mochi', label: 'Mochi', description: 'Quick-witted, childlike innocence', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/mochi.wav` },
-  { id: 'Bellona', label: 'Bellona', description: 'Powerful, clear, heroic diction', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/bellona.wav` },
-  { id: 'Vincent', label: 'Vincent', description: 'Raspy, smoky, grand narratives', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/vincent.wav` },
-  { id: 'Bunny', label: 'Bunny', description: 'Cute little girl', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/bunny.wav` },
-  { id: 'Nini', label: 'Nini', description: 'Soft, sweet, endearing', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/nini.wav` },
-  { id: 'Ebona', label: 'Ebona', description: 'Mysterious, dark whisper', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/ebona.wav` },
-  { id: 'Seren', label: 'Seren', description: 'Gentle, soothing, relaxing', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/seren.wav` },
-  { id: 'Pip', label: 'Pip', description: 'Playful, mischievous boy', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/pip.wav` },
-  { id: 'Stella', label: 'Stella', description: 'Teenage, sweet to empowered', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/stella.wav` },
+  // --- Instruct model voices (25) — support instruction prompts ---
+  { id: 'Neil', label: 'Neil', description: 'Professional news anchor', gender: 'male', model: I, preview_url: `${VOICE_SAMPLES_BASE}/neil.wav` },
+  { id: 'Cherry', label: 'Cherry', description: 'Sunny, friendly, natural', gender: 'female', model: I, preview_url: `${VOICE_SAMPLES_BASE}/cherry.wav` },
+  { id: 'Ethan', label: 'Ethan', description: 'Warm and energetic', gender: 'male', model: I, preview_url: `${VOICE_SAMPLES_BASE}/ethan.wav` },
+  { id: 'Serena', label: 'Serena', description: 'Gentle young woman', gender: 'female', model: I, preview_url: `${VOICE_SAMPLES_BASE}/serena.wav` },
+  { id: 'Elias', label: 'Elias', description: 'Academic storytelling style', gender: 'female', model: I, preview_url: `${VOICE_SAMPLES_BASE}/elias.wav` },
+  { id: 'Arthur', label: 'Arthur', description: 'Earthy, time-worn storyteller', gender: 'male', model: I, preview_url: `${VOICE_SAMPLES_BASE}/arthur.wav` },
+  { id: 'Eldric Sage', label: 'Eldric Sage', description: 'Calm, wise elder', gender: 'male', model: I, preview_url: `${VOICE_SAMPLES_BASE}/eldric-sage.wav` },
+  { id: 'Kai', label: 'Kai', description: 'Soothing', gender: 'male', model: I, preview_url: `${VOICE_SAMPLES_BASE}/kai.wav` },
+  { id: 'Maia', label: 'Maia', description: 'Intellect and gentleness', gender: 'female', model: I, preview_url: `${VOICE_SAMPLES_BASE}/maia.wav` },
+  { id: 'Chelsie', label: 'Chelsie', description: 'Virtual girlfriend, broad range', gender: 'female', model: I, preview_url: `${VOICE_SAMPLES_BASE}/chelsie.wav` },
+  { id: 'Momo', label: 'Momo', description: 'Playful and mischievous', gender: 'female', model: I, preview_url: `${VOICE_SAMPLES_BASE}/momo.wav` },
+  { id: 'Vivian', label: 'Vivian', description: 'Confident, cute, slightly feisty', gender: 'female', model: I, preview_url: `${VOICE_SAMPLES_BASE}/vivian.wav` },
+  { id: 'Moon', label: 'Moon', description: 'Bold and handsome', gender: 'male', model: I, preview_url: `${VOICE_SAMPLES_BASE}/moon.wav` },
+  { id: 'Nofish', label: 'Nofish', description: 'Designer, casual style', gender: 'male', model: I, preview_url: `${VOICE_SAMPLES_BASE}/nofish.wav` },
+  { id: 'Bella', label: 'Bella', description: 'Whimsical little girl', gender: 'female', model: I, preview_url: `${VOICE_SAMPLES_BASE}/bella.wav` },
+  { id: 'Mia', label: 'Mia', description: 'Gentle as spring water', gender: 'female', model: I, preview_url: `${VOICE_SAMPLES_BASE}/mia.wav` },
+  { id: 'Mochi', label: 'Mochi', description: 'Quick-witted, childlike innocence', gender: 'male', model: I, preview_url: `${VOICE_SAMPLES_BASE}/mochi.wav` },
+  { id: 'Bellona', label: 'Bellona', description: 'Powerful, clear, heroic diction', gender: 'female', model: I, preview_url: `${VOICE_SAMPLES_BASE}/bellona.wav` },
+  { id: 'Vincent', label: 'Vincent', description: 'Raspy, smoky, grand narratives', gender: 'male', model: I, preview_url: `${VOICE_SAMPLES_BASE}/vincent.wav` },
+  { id: 'Bunny', label: 'Bunny', description: 'Cute little girl', gender: 'female', model: I, preview_url: `${VOICE_SAMPLES_BASE}/bunny.wav` },
+  { id: 'Nini', label: 'Nini', description: 'Soft, sweet, endearing', gender: 'female', model: I, preview_url: `${VOICE_SAMPLES_BASE}/nini.wav` },
+  { id: 'Ebona', label: 'Ebona', description: 'Mysterious, dark whisper', gender: 'female', model: I, preview_url: `${VOICE_SAMPLES_BASE}/ebona.wav` },
+  { id: 'Seren', label: 'Seren', description: 'Gentle, soothing, relaxing', gender: 'female', model: I, preview_url: `${VOICE_SAMPLES_BASE}/seren.wav` },
+  { id: 'Pip', label: 'Pip', description: 'Playful, mischievous boy', gender: 'male', model: I, preview_url: `${VOICE_SAMPLES_BASE}/pip.wav` },
+  { id: 'Stella', label: 'Stella', description: 'Teenage, sweet to empowered', gender: 'female', model: I, preview_url: `${VOICE_SAMPLES_BASE}/stella.wav` },
+  // --- Flash-only voices (14) — no instruction support, more international variety ---
+  { id: 'Ryan', label: 'Ryan', description: 'Dramatic flair, rhythmic', gender: 'male', model: F, preview_url: `${VOICE_SAMPLES_BASE}/ryan.wav` },
+  { id: 'Aiden', label: 'Aiden', description: 'American English young man', gender: 'male', model: F, preview_url: `${VOICE_SAMPLES_BASE}/aiden.wav` },
+  { id: 'Andre', label: 'Andre', description: 'Magnetic, natural, steady', gender: 'male', model: F, preview_url: `${VOICE_SAMPLES_BASE}/andre.wav` },
+  { id: 'Bodega', label: 'Bodega', description: 'Passionate Spanish man', gender: 'male', model: F, preview_url: `${VOICE_SAMPLES_BASE}/bodega.wav` },
+  { id: 'Alek', label: 'Alek', description: 'Cold Russian spirit, warm heart', gender: 'male', model: F, preview_url: `${VOICE_SAMPLES_BASE}/alek.wav` },
+  { id: 'Dolce', label: 'Dolce', description: 'Laid-back Italian man', gender: 'male', model: F, preview_url: `${VOICE_SAMPLES_BASE}/dolce.wav` },
+  { id: 'Lenn', label: 'Lenn', description: 'German post-punk youth', gender: 'male', model: F, preview_url: `${VOICE_SAMPLES_BASE}/lenn.wav` },
+  { id: 'Emilien', label: 'Emilien', description: 'Romantic French big brother', gender: 'male', model: F, preview_url: `${VOICE_SAMPLES_BASE}/emilien.wav` },
+  { id: 'Radio Gol', label: 'Radio Gol', description: 'Football commentator style', gender: 'male', model: F, preview_url: `${VOICE_SAMPLES_BASE}/radio-gol.wav` },
+  { id: 'Jennifer', label: 'Jennifer', description: 'Premium cinematic American English', gender: 'female', model: F, preview_url: `${VOICE_SAMPLES_BASE}/jennifer.wav` },
+  { id: 'Katerina', label: 'Katerina', description: 'Mature woman, rich rhythm', gender: 'female', model: F, preview_url: `${VOICE_SAMPLES_BASE}/katerina.wav` },
+  { id: 'Sonrisa', label: 'Sonrisa', description: 'Cheerful Latin American woman', gender: 'female', model: F, preview_url: `${VOICE_SAMPLES_BASE}/sonrisa.wav` },
+  { id: 'Sohee', label: 'Sohee', description: 'Warm, cheerful Korean', gender: 'female', model: F, preview_url: `${VOICE_SAMPLES_BASE}/sohee.wav` },
+  { id: 'Ono Anna', label: 'Ono Anna', description: 'Spirited Japanese childhood friend', gender: 'female', model: F, preview_url: `${VOICE_SAMPLES_BASE}/ono-anna.wav` },
 ] as const
 
 export type QwenTTSVoice = typeof QWEN_TTS_VOICES[number]['id']
+
+/** Look up the model for a given voice ID. */
+export function getModelForVoice(voiceId: string): string {
+  const entry = QWEN_TTS_VOICES.find(v => v.id === voiceId)
+  return entry?.model ?? STOCK_TTS_MODEL_INSTRUCT
+}
+
+/** Whether a voice supports the instructions parameter. */
+export function voiceSupportsInstructions(voiceId: string): boolean {
+  return getModelForVoice(voiceId) === STOCK_TTS_MODEL_INSTRUCT
+}
 
 // ============================================
 // VOICE CONFIG (stock vs cloned voice routing)
@@ -69,6 +99,8 @@ export type VoiceConfig =
 interface SynthesizeOptions {
   text: string
   voice?: QwenTTSVoice
+  /** Override the model (e.g. from DB). Falls back to hardcoded lookup if omitted. */
+  model?: string
   language?: string
   instructions?: string
   optimizeInstructions?: boolean
@@ -81,13 +113,15 @@ interface SynthesizeResult {
 
 /**
  * Synthesize speech using DashScope TTS.
- * Supports both stock voices (qwen3-tts-instruct-flash) and cloned voices (qwen3-tts-vc-*).
+ * Automatically selects the correct model (instruct vs flash) based on the voice.
+ * Instructions are only sent for instruct-model voices.
  * Downloads the WAV binary immediately (URL has 24h TTL).
  */
 export async function synthesizeSpeech(options: SynthesizeOptions): Promise<SynthesizeResult> {
   const {
     text,
     voice = 'Cherry',
+    model: modelOverride,
     language = 'English',
     instructions,
     optimizeInstructions = true,
@@ -98,13 +132,16 @@ export async function synthesizeSpeech(options: SynthesizeOptions): Promise<Synt
     throw new Error('DASHSCOPE_API_KEY is not configured')
   }
 
+  const model = modelOverride ?? getModelForVoice(voice)
+  const supportsInstructions = model === STOCK_TTS_MODEL_INSTRUCT
+
   const requestBody: Record<string, unknown> = {
-    model: STOCK_TTS_MODEL,
+    model,
     input: {
       text,
       voice,
       language_type: language,
-      ...(instructions ? { instructions, optimize_instructions: optimizeInstructions } : {}),
+      ...(supportsInstructions && instructions ? { instructions, optimize_instructions: optimizeInstructions } : {}),
     },
   }
 
