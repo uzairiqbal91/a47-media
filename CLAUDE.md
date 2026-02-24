@@ -59,7 +59,10 @@ vercel ls                  # Check deployment status (linked to a47-media team)
 - **FFmpeg `-shortest` is unreliable**: Never use `-shortest` with `-c:v copy` for duration control. Use explicit `trimToExactDuration()` (FFmpeg `-t` flag) instead. See `docs/solutions/runtime-errors/ffmpeg-shortest-flag-unreliable-video-duration.md`.
 - **B-roll trimming**: All 3 scene modes (presenter/voiceover/kinetic) trim concatenated clips to target duration before audio replacement.
 - **A/V sync**: All timing goes through `timing-orchestrator.ts` — never accumulate offsets manually. FFmpeg requires `setpts=PTS-STARTPTS` on both video+audio filters. See `docs/solutions/integration-issues/av-sync-drift-ffmpeg-whisper-timing.md`.
+- **YouTube Data API v3**: `searchYouTube()` calls official Google API for video IDs (works from any IP). yt-dlp then downloads via direct URL. Quota: 100 searches/day free tier (~11 videos/day). Module-level flags: `ytApiAvailable`, `ytQuotaExhausted` (reset per run).
+- **YouTube downloads blocked from Hostinger**: yt-dlp `ytsearch1:` and direct downloads are bot-blocked from Hostinger IP (`72.62.254.27`). GCP IPs work. **GCP proxy planned** — see `docs/plans/2026-02-24-feat-gcp-youtube-download-proxy-plan.md`.
 - **YouTube cookies**: yt-dlp needs `cookies.txt` at `/opt/a47-video-worker/cookies.txt` (Netscape format). `COOKIES_AVAILABLE` is evaluated once at module load — must restart PM2 after placing/updating the file.
+- **yt-dlp `--js-runtimes node`**: Required flag for YouTube extraction on VPS — without it, downloads fail silently.
 - **CSP for video playback**: `next.config.js` includes `https://*.supabase.co` in `media-src` and `https://va.vercel-scripts.com` in `script-src`.
 
 ### Figma Integration
@@ -170,7 +173,6 @@ All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 - `/worker/run-logger.ts` — Structured JSON run log (uploaded to Supabase)
 - `/worker/presenters.ts` — AI presenter configs (Ali, Aisha)
 - `/worker/timing-orchestrator.ts` — Master timeline: scene offsets, whisper word chunks, A/V sync
-- `/worker/pipeline/clip-acquirer.ts` — B-roll clip acquisition (YouTube → Pexels → T2I+Ken Burns fallback)
 - `/worker/pipeline/whisper.ts` — Whisper.cpp word-level timestamps for captions
 - `/worker/pipeline/dashscope-client.ts` — DashScope API (TTS, I2V, T2I)
 - `/worker/pipeline/text-to-image.ts` — wan2.6-image SSE text-to-image
@@ -257,6 +259,9 @@ All server-side only:
 - `VIDEO_WORKER_URL=http://72.62.254.27:3100` — VPS video worker endpoint
 - `VIDEO_WORKER_SECRET` — Shared secret for worker authentication
 - `PEXELS_API_KEY` — Pexels API key for B-roll video clip search (optional, graceful degradation to T2I)
+- `YOUTUBE_API_KEY` — YouTube Data API v3 key for B-roll clip search (optional, skips YouTube if missing)
+- `YT_PROXY_URL` — GCP YouTube download proxy URL (planned, not yet deployed)
+- `YT_PROXY_SECRET` — Shared secret for GCP proxy auth (planned, not yet deployed)
 - `createServiceClient()` — Uses service role key to bypass RLS
 
 ---
@@ -292,6 +297,8 @@ Verify complete workflow and edge cases:
 - Verify n8n image generation (download individual/all, different formats)
 
 **Recently Completed**:
+- GCP YouTube download proxy plan: Architecture, VM setup guide, security hardening — pending user VM creation. See `docs/plans/2026-02-24-feat-gcp-youtube-download-proxy-plan.md` (Feb 24, 2026)
+- YouTube Data API v3 for B-roll: `searchYouTube()` uses official API for video IDs → yt-dlp direct URL download. Zod validation, quota exhaustion flag, multi-result retry (3 video IDs). Deployed to VPS. See `docs/plans/2026-02-24-feat-youtube-data-api-clip-acquisition-plan.md` (Feb 24, 2026)
 - YouTube cookies fix: yt-dlp `--cookies` flag deployed + cookies.txt on VPS + PM2 restart to pick up file (Feb 24, 2026)
 - A/V sync timing orchestrator: `timing-orchestrator.ts` as single source of truth for scene offsets, whisper.cpp word-level timestamps, FFmpeg PTS reset flags, replaced 3 independent offset accumulators (Feb 24, 2026)
 - Performance analysis documented: 7 bottlenecks identified (Remotion re-bundle 15-30s, sequential scenes 60-120s, redundant normalizeVideo 20-40s) — see `video-pipeline-performance.md` memory file (Feb 24, 2026)
@@ -350,7 +357,7 @@ Verify complete workflow and edge cases:
 2. Storyboard generates video-specific structure (`video_structure` with scenes/beats)
 3. Content route fires-and-forgets to VPS worker (`POST /jobs`)
 4. VPS worker: script expansion → TTS → I2V + clip acquisition → FFmpeg stitch → Remotion overlays → upload
-   - **Clip acquisition** (per clip): YouTube (yt-dlp) → Pexels API → T2I+Ken Burns fallback
+   - **Clip acquisition** (per clip): YouTube Data API search → yt-dlp direct URL download → Pexels API → T2I+Ken Burns fallback
    - AI generates `brollVideoQueries` per scene; clip-acquirer tries each source in priority order
 5. Frontend polls `content_outputs` for `video_status`, `video_progress`, `video_stage`
 6. When complete: video player with download/open buttons (history page + Step 7)
