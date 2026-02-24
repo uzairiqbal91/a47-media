@@ -10,9 +10,9 @@ import { mapSlideToTemplateInputs, mapContentToTemplateInputs } from '@/lib/figm
 import { Spinner } from '@/components/ui/spinner'
 import { isStructuredTextContent } from '@/types/text-content'
 import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
-import { QWEN_TTS_VOICES, type QwenTTSVoice } from '@/lib/ai/dashscope-tts'
+import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import { downloadFile, downloadText, downloadAsZip } from '@/lib/downloads'
-import type { AudioFileMetadata, ClonedVoice, HeroImageMetadata } from '@/types/database'
+import type { AudioFileMetadata, ClonedVoice, StockVoice, HeroImageMetadata } from '@/types/database'
 import { ContentOutputView } from './right-panels/ContentOutputView'
 import { Play, Pause } from 'lucide-react'
 import type { WizardData, WizardContent } from '@/types/wizard'
@@ -78,6 +78,7 @@ export function Step6GenerateContent({
     || 0
 
   // Audio voice state (kept here since it's UI state, not hook logic)
+  const [stockVoices, setStockVoices] = useState<StockVoice[]>([])
   const [selectedVoice, setSelectedVoice] = useState<QwenTTSVoice>('Neil')
   const [selectedGuestVoice, setSelectedGuestVoice] = useState<QwenTTSVoice>('Elias')
   const [clonedVoices, setClonedVoices] = useState<ClonedVoice[]>([])
@@ -163,19 +164,30 @@ export function Step6GenerateContent({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wizardData.runId])
 
-  // Fetch cloned voices for audio format + auto-select brand kit voice
+  // Fetch stock + cloned voices for audio format + auto-select brand kit voice
   useEffect(() => {
     if (!isAudioFormat) return
 
-    const fetchClonedVoices = async () => {
+    const fetchVoices = async () => {
       try {
-        const res = await fetch('/api/voices')
-        const data = await res.json()
-        // Handle both { success, voices } wrapper and raw array responses
-        const voicesArr = Array.isArray(data) ? data : (data.voices || [])
+        // Fetch stock voices from DB and cloned voices in parallel
+        const [stockRes, clonedRes] = await Promise.all([
+          fetch('/api/voices/stock'),
+          fetch('/api/voices'),
+        ])
+
+        // Stock voices
+        const stockData = await stockRes.json()
+        if (Array.isArray(stockData.voices)) {
+          setStockVoices(stockData.voices)
+        }
+
+        // Cloned voices
+        const clonedData = await clonedRes.json()
+        const voicesArr = Array.isArray(clonedData) ? clonedData : (clonedData.voices || [])
         if (Array.isArray(voicesArr)) {
           const readyVoices = voicesArr.filter((v: ClonedVoice) => v.status === 'ready')
-          console.log('[Step6] Cloned voices fetched:', readyVoices.length, 'ready of', voicesArr.length, 'total')
+          console.log('[Step6] Voices fetched:', stockData.voices?.length || 0, 'stock,', readyVoices.length, 'cloned')
           setClonedVoices(readyVoices)
 
           // Auto-select brand kit linked voice
@@ -192,11 +204,11 @@ export function Step6GenerateContent({
           }
         }
       } catch (err) {
-        console.error('[Step6] Failed to fetch cloned voices:', err)
+        console.error('[Step6] Failed to fetch voices:', err)
       }
     }
 
-    fetchClonedVoices()
+    fetchVoices()
   }, [isAudioFormat])
 
   // ── Right panel: push loading skeleton during generation ──
@@ -1135,43 +1147,43 @@ export function Step6GenerateContent({
                                 <div className="text-[10px] text-muted-foreground">Cloned voice</div>
                               </div>
                             ))}
-                            {QWEN_TTS_VOICES.map((v) => (
+                            {stockVoices.map((v) => (
                               <div
-                                key={v.id}
+                                key={v.voice_id}
                                 role="button"
                                 tabIndex={0}
                                 onClick={() => {
                                   setUseClonedVoice(false)
-                                  setSelectedVoice(v.id)
+                                  setSelectedVoice(v.voice_id as QwenTTSVoice)
                                 }}
                                 onKeyDown={(e) => {
                                   if (e.key === 'Enter' || e.key === ' ') {
                                     e.preventDefault()
                                     setUseClonedVoice(false)
-                                    setSelectedVoice(v.id)
+                                    setSelectedVoice(v.voice_id as QwenTTSVoice)
                                   }
                                 }}
                                 className={`w-full p-2 rounded-lg border text-left transition-all ${
-                                  !useClonedVoice && selectedVoice === v.id
+                                  !useClonedVoice && selectedVoice === v.voice_id
                                     ? 'border-blue-500 bg-blue-50 ring-1 ring-blue-500'
                                     : 'border hover:border-foreground/20'
                                 }`}
                               >
                                 <div className="flex items-center justify-between">
                                   <div className="min-w-0">
-                                    <div className="text-xs font-semibold text-foreground">{v.label}</div>
+                                    <div className="text-xs font-semibold text-foreground">{v.voice_label}</div>
                                     <div className="text-[10px] text-muted-foreground truncate">{v.description}</div>
                                   </div>
-                                  {v.preview_url && (
+                                  {v.public_url && (
                                     <button
                                       onClick={(e) => {
                                         e.stopPropagation()
-                                        audioGen.playVoicePreview(v.preview_url, v.id)
+                                        audioGen.playVoicePreview(v.public_url, v.voice_id)
                                       }}
                                       className="p-1 rounded-full hover:bg-muted transition-colors flex-shrink-0 ml-1"
-                                      aria-label={`Preview ${v.label} voice`}
+                                      aria-label={`Preview ${v.voice_label} voice`}
                                     >
-                                      {audioGen.previewingVoice === v.id ? (
+                                      {audioGen.previewingVoice === v.voice_id ? (
                                         <Pause className="w-3 h-3 text-primary" />
                                       ) : (
                                         <Play className="w-3 h-3 text-muted-foreground" />
@@ -1212,43 +1224,43 @@ export function Step6GenerateContent({
                                 <div className="text-[10px] text-muted-foreground">Cloned voice</div>
                               </div>
                             ))}
-                            {QWEN_TTS_VOICES.map((v) => (
+                            {stockVoices.map((v) => (
                               <div
-                                key={v.id}
+                                key={v.voice_id}
                                 role="button"
                                 tabIndex={0}
                                 onClick={() => {
                                   setUseClonedGuestVoice(false)
-                                  setSelectedGuestVoice(v.id)
+                                  setSelectedGuestVoice(v.voice_id as QwenTTSVoice)
                                 }}
                                 onKeyDown={(e) => {
                                   if (e.key === 'Enter' || e.key === ' ') {
                                     e.preventDefault()
                                     setUseClonedGuestVoice(false)
-                                    setSelectedGuestVoice(v.id)
+                                    setSelectedGuestVoice(v.voice_id as QwenTTSVoice)
                                   }
                                 }}
                                 className={`w-full p-2 rounded-lg border text-left transition-all ${
-                                  !useClonedGuestVoice && selectedGuestVoice === v.id
+                                  !useClonedGuestVoice && selectedGuestVoice === v.voice_id
                                     ? 'border-emerald-500 bg-emerald-50 ring-1 ring-emerald-500'
                                     : 'border hover:border-foreground/20'
                                 }`}
                               >
                                 <div className="flex items-center justify-between">
                                   <div className="min-w-0">
-                                    <div className="text-xs font-semibold text-foreground">{v.label}</div>
+                                    <div className="text-xs font-semibold text-foreground">{v.voice_label}</div>
                                     <div className="text-[10px] text-muted-foreground truncate">{v.description}</div>
                                   </div>
-                                  {v.preview_url && (
+                                  {v.public_url && (
                                     <button
                                       onClick={(e) => {
                                         e.stopPropagation()
-                                        audioGen.playVoicePreview(v.preview_url, v.id)
+                                        audioGen.playVoicePreview(v.public_url, v.voice_id)
                                       }}
                                       className="p-1 rounded-full hover:bg-muted transition-colors flex-shrink-0 ml-1"
-                                      aria-label={`Preview ${v.label} voice`}
+                                      aria-label={`Preview ${v.voice_label} voice`}
                                     >
-                                      {audioGen.previewingVoice === v.id ? (
+                                      {audioGen.previewingVoice === v.voice_id ? (
                                         <Pause className="w-3 h-3 text-primary" />
                                       ) : (
                                         <Play className="w-3 h-3 text-muted-foreground" />
@@ -1302,43 +1314,43 @@ export function Step6GenerateContent({
                           {clonedVoices.length > 0 ? 'Stock Voices' : 'Select Voice'}
                         </label>
                         <div className="grid grid-cols-3 gap-1.5">
-                          {QWEN_TTS_VOICES.map((v) => (
+                          {stockVoices.map((v) => (
                             <div
-                              key={v.id}
+                              key={v.voice_id}
                               role="button"
                               tabIndex={0}
                               onClick={() => {
                                 setUseClonedVoice(false)
-                                setSelectedVoice(v.id)
+                                setSelectedVoice(v.voice_id as QwenTTSVoice)
                               }}
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter' || e.key === ' ') {
                                   e.preventDefault()
                                   setUseClonedVoice(false)
-                                  setSelectedVoice(v.id)
+                                  setSelectedVoice(v.voice_id as QwenTTSVoice)
                                 }
                               }}
                               className={`p-2 rounded-lg border text-left transition-all ${
-                                !useClonedVoice && selectedVoice === v.id
+                                !useClonedVoice && selectedVoice === v.voice_id
                                   ? 'border-primary bg-primary/5 ring-1 ring-primary'
                                   : 'border hover:border-foreground/20'
                               }`}
                             >
                               <div className="flex items-center justify-between">
                                 <div className="min-w-0">
-                                  <div className="text-xs font-semibold text-foreground">{v.label}</div>
+                                  <div className="text-xs font-semibold text-foreground">{v.voice_label}</div>
                                   <div className="text-[10px] text-muted-foreground truncate">{v.description}</div>
                                 </div>
-                                {v.preview_url && (
+                                {v.public_url && (
                                   <button
                                     onClick={(e) => {
                                       e.stopPropagation()
-                                      audioGen.playVoicePreview(v.preview_url, v.id)
+                                      audioGen.playVoicePreview(v.public_url, v.voice_id)
                                     }}
                                     className="p-1 rounded-full hover:bg-muted transition-colors flex-shrink-0 ml-1"
-                                    aria-label={`Preview ${v.label} voice`}
+                                    aria-label={`Preview ${v.voice_label} voice`}
                                   >
-                                    {audioGen.previewingVoice === v.id ? (
+                                    {audioGen.previewingVoice === v.voice_id ? (
                                       <Pause className="w-3 h-3 text-primary" />
                                     ) : (
                                       <Play className="w-3 h-3 text-muted-foreground" />

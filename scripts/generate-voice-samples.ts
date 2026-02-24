@@ -15,7 +15,7 @@
 
 import { config } from 'dotenv'
 import { createClient } from '@supabase/supabase-js'
-import { QWEN_TTS_VOICES, synthesizeSpeech } from '../src/lib/ai/dashscope-tts'
+import { QWEN_TTS_VOICES, synthesizeSpeech, voiceSupportsInstructions } from '../src/lib/ai/dashscope-tts'
 import { getTTSInstructions } from '../src/lib/ai/audio-prompts'
 
 // Load .env.local so the script picks up API keys
@@ -41,7 +41,6 @@ const SAMPLE_TEXT =
   'Welcome to A47 News. Here is your daily briefing on the stories that matter most, delivered with clarity and insight.'
 
 const SAMPLE_FORMAT = 'Audio Short'
-const MODEL = 'qwen3-tts-instruct-flash'
 const STORAGE_BUCKET = 'voice-samples'
 
 function slugifyVoiceId(voiceId: string): string {
@@ -91,12 +90,13 @@ async function main() {
 
   for (const voice of voicesToGenerate) {
     try {
-      console.log(`  Synthesizing ${voice.id}...`)
+      const supportsInstructions = voiceSupportsInstructions(voice.id)
+      console.log(`  Synthesizing ${voice.id} (${voice.model})${supportsInstructions ? '' : ' [no instructions]'}...`)
 
       const { audioBuffer } = await synthesizeSpeech({
         text: SAMPLE_TEXT,
         voice: voice.id,
-        instructions: instructionPrompt,
+        ...(supportsInstructions ? { instructions: instructionPrompt } : {}),
       })
 
       const slug = slugifyVoiceId(voice.id)
@@ -122,11 +122,11 @@ async function main() {
         voice_label: voice.label,
         slug,
         provider: 'dashscope',
-        model: MODEL,
+        model: voice.model,
         gender: voice.gender,
         description: voice.description,
         sample_text: SAMPLE_TEXT,
-        instructions_prompt: instructionPrompt,
+        instructions_prompt: supportsInstructions ? instructionPrompt : '',
         storage_bucket: STORAGE_BUCKET,
         storage_path: path,
         public_url: urlData.publicUrl,

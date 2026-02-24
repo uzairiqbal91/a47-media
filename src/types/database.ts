@@ -208,6 +208,21 @@ export interface ClonedVoice {
 }
 
 // ============================================
+// STOCK VOICE (from voice_samples table)
+// ============================================
+
+export interface StockVoice {
+  voice_id: string
+  voice_label: string
+  slug: string
+  description: string
+  gender: string
+  public_url: string
+  provider: string
+  model: string
+}
+
+// ============================================
 // AUDIO FILE TYPE DEFINITIONS (TTS output)
 // ============================================
 

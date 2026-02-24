@@ -1,18 +1,10 @@
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
-import { QWEN_TTS_VOICES } from '@/lib/ai/dashscope-tts'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
+import type { StockVoice } from '@/types/database'
 
-interface VoiceSampleCatalogRow {
-  voice_id: string
-  voice_label: string
-  slug: string
-  description: string
-  gender: string
-  public_url: string
-  provider: string
-  model: string
+type VoiceSampleCatalogRow = StockVoice & {
   sample_text: string
   generated_at: string
 }
@@ -32,22 +24,7 @@ export default async function VoiceCatalogPage() {
     .select('voice_id, voice_label, slug, description, gender, public_url, provider, model, sample_text, generated_at')
     .order('voice_label', { ascending: true })
 
-  const dbRows = !error ? ((data || []) as VoiceSampleCatalogRow[]) : []
-
-  const fallbackRows: VoiceSampleCatalogRow[] = QWEN_TTS_VOICES.map(voice => ({
-    voice_id: voice.id,
-    voice_label: voice.label,
-    slug: voice.id.toLowerCase().replace(/\s+/g, '-'),
-    description: voice.description,
-    gender: voice.gender,
-    public_url: voice.preview_url,
-    provider: 'dashscope',
-    model: 'qwen3-tts-instruct-flash',
-    sample_text: 'Welcome to A47 News. Here is your daily briefing on the stories that matter most, delivered with clarity and insight.',
-    generated_at: '',
-  }))
-
-  const rows = dbRows.length > 0 ? dbRows : fallbackRows
+  const rows = !error ? ((data || []) as VoiceSampleCatalogRow[]) : []
 
   return (
     <div className="max-w-6xl mx-auto space-y-6">
@@ -59,6 +36,15 @@ export default async function VoiceCatalogPage() {
           Browse and preview all stock voice samples used for audio generation.
         </p>
       </div>
+
+      {rows.length === 0 && (
+        <Card className="border-dashed">
+          <CardContent className="p-6 text-center text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+            <p className="font-semibold text-foreground mb-1">No voice samples generated yet</p>
+            <p>Run <code className="bg-muted px-1.5 py-0.5 rounded text-xs">npx tsx scripts/generate-voice-samples.ts</code> to seed stock voice previews.</p>
+          </CardContent>
+        </Card>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
         {rows.map(voice => (
