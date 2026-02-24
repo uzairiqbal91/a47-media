@@ -1,6 +1,34 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 
+const MAX_FILE_SIZE = 10 * 1024 * 1024 // 10 MB — safe for serverless memory limits
+
+/** Block private/internal IPs to prevent SSRF */
+function validateExternalURL(url: string): void {
+  const parsed = new URL(url)
+
+  if (!['http:', 'https:'].includes(parsed.protocol)) {
+    throw new Error('Only HTTP and HTTPS URLs are supported')
+  }
+
+  const hostname = parsed.hostname.toLowerCase()
+  const blockedPatterns = [
+    /^localhost$/,
+    /^127\./,
+    /^10\./,
+    /^172\.(1[6-9]|2\d|3[01])\./,
+    /^192\.168\./,
+    /^169\.254\./,
+    /^\[::1\]$/,
+    /^0\./,
+    /^metadata\.google\./,
+  ]
+
+  if (blockedPatterns.some(p => p.test(hostname))) {
+    throw new Error('Internal or private URLs are not allowed')
+  }
+}
+
 /**
  * Upload brand documents (PDF/DOCX via FormData, URL/YouTube via JSON)
  * POST /api/rag/upload
@@ -25,6 +53,14 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'No file provided' }, { status: 400 })
       }
 
+      // Server-side file size enforcement
+      if (file.size > MAX_FILE_SIZE) {
+        return NextResponse.json(
+          { error: `File too large. Maximum size is ${MAX_FILE_SIZE / (1024 * 1024)} MB.` },
+          { status: 413 }
+        )
+      }
+
       const fileName = file.name
       const fileType = fileName.endsWith('.pdf') ? 'pdf' : fileName.endsWith('.docx') ? 'docx' : null
 
@@ -35,8 +71,11 @@ export async function POST(request: NextRequest) {
         )
       }
 
-      // Upload to Supabase Storage
-      const storagePath = `${user.id}/${Date.now()}-${fileName}`
+      // Sanitize filename for storage path
+      const sanitizedName = fileName
+        .replace(/[^a-zA-Z0-9._-]/g, '_')
+        .slice(0, 100)
+      const storagePath = `${user.id}/${Date.now()}-${sanitizedName}`
       const buffer = Buffer.from(await file.arrayBuffer())
 
       const { error: uploadError } = await supabase.storage
@@ -96,6 +135,16 @@ export async function POST(request: NextRequest) {
         )
       }
 
+      // Validate URL is external (not internal/private)
+      try {
+        validateExternalURL(url)
+      } catch (err) {
+        return NextResponse.json(
+          { error: err instanceof Error ? err.message : 'Invalid URL' },
+          { status: 400 }
+        )
+      }
+
       // Derive a file name from the URL
       const fileName = file_type === 'youtube'
         ? `YouTube: ${url.slice(0, 60)}`
@@ -126,7 +175,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     console.error('Upload error:', error)
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Upload failed' },
+      { error: 'Upload failed' },
       { status: 500 }
     )
   }

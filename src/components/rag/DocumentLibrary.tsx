@@ -65,19 +65,19 @@ export function DocumentLibrary({ documents, onRefresh }: DocumentLibraryProps) 
 
   if (documents.length === 0) {
     return (
-      <div className="bg-white/60 backdrop-blur-sm rounded-2xl border border-white/80 p-12 text-center">
-        <Inbox className="w-12 h-12 text-neutral-200 mx-auto mb-4" />
-        <h4 className="text-base font-semibold text-neutral-700 mb-1">No documents yet</h4>
-        <p className="text-sm text-neutral-500 max-w-sm mx-auto">Upload your first brand document above and the AI will start learning your voice, values, and style.</p>
+      <div className="bg-card rounded-2xl border p-12 text-center">
+        <Inbox className="w-12 h-12 text-muted-foreground/30 mx-auto mb-4" />
+        <h4 className="text-base font-semibold text-foreground mb-1">No documents yet</h4>
+        <p className="text-sm text-muted-foreground max-w-sm mx-auto">Upload your first brand document above and the AI will start learning your voice, values, and style.</p>
       </div>
     )
   }
 
   return (
-    <div className="bg-white/60 backdrop-blur-sm rounded-2xl border border-white/80 p-6">
+    <div className="bg-card rounded-2xl border p-6">
       <div className="flex items-center justify-between mb-4">
-        <h3 className="text-lg font-semibold text-neutral-900">Your Documents <span className="ml-2 text-sm font-normal text-neutral-400">({documents.length})</span></h3>
-        <button onClick={onRefresh} className="flex items-center gap-1.5 text-sm text-neutral-500 hover:text-a47-red transition-colors"><RefreshCw className="w-3.5 h-3.5" />Refresh</button>
+        <h3 className="text-lg font-semibold text-foreground">Your Documents <span className="ml-2 text-sm font-normal text-muted-foreground">({documents.length})</span></h3>
+        <button onClick={onRefresh} className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-primary transition-colors"><RefreshCw className="w-3.5 h-3.5" />Refresh</button>
       </div>
 
       <div className="space-y-2.5">
@@ -87,28 +87,28 @@ export function DocumentLibrary({ documents, onRefresh }: DocumentLibraryProps) 
           const Icon = fileConfig.icon
           const isDeleting = deleting === doc.id
           return (
-            <div key={doc.id} className="flex items-center gap-4 p-4 rounded-xl border border-neutral-100 bg-white/80 hover:border-neutral-200 transition-all group">
+            <div key={doc.id} className="flex items-center gap-4 p-4 rounded-xl border bg-card hover:border-primary/20 transition-all group">
               <div className={`w-10 h-10 rounded-lg ${fileConfig.bg} flex items-center justify-center shrink-0`}><Icon className={`w-5 h-5 ${fileConfig.color}`} /></div>
               <div className="flex-1 min-w-0">
-                <p className="text-sm font-medium text-neutral-900 truncate">{doc.file_name}</p>
-                <div className="flex items-center gap-3 text-xs text-neutral-400 mt-1">
+                <p className="text-sm font-medium text-foreground truncate">{doc.file_name}</p>
+                <div className="flex items-center gap-3 text-xs text-muted-foreground mt-1">
                   <span className="uppercase">{doc.file_type}</span>
                   {doc.file_size ? <span>{formatFileSize(doc.file_size)}</span> : null}
                   {doc.chunk_count > 0 && <span>{doc.chunk_count} chunks</span>}
                   <span>{formatDate(doc.created_at)}</span>
                 </div>
-                {doc.error_message && <p className="text-xs text-red-600 mt-1 truncate">{doc.error_message}</p>}
+                {doc.error_message && <p className="text-xs text-destructive mt-1 truncate">{doc.error_message}</p>}
               </div>
               <span className={`px-2.5 py-1 rounded-full text-xs font-medium shrink-0 ${statusConfig.color}`}>
                 {doc.status === 'processing' && <Loader2 className="inline w-3 h-3 mr-1 animate-spin" />}
                 {statusConfig.label}
               </span>
               {(doc.status === 'pending' || doc.status === 'failed') && (
-                <button onClick={() => handleRetry(doc.id)} disabled={retrying === doc.id} className="p-2 text-neutral-400 hover:text-a47-red transition-colors shrink-0 disabled:opacity-50" title="Retry processing">
+                <button onClick={() => handleRetry(doc.id)} disabled={retrying === doc.id} className="p-2 text-muted-foreground hover:text-primary transition-colors shrink-0 disabled:opacity-50" title="Retry processing">
                   {retrying === doc.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <RotateCcw className="w-4 h-4" />}
                 </button>
               )}
-              <button onClick={() => handleDelete(doc.id)} disabled={isDeleting} className="p-2 text-neutral-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-all shrink-0 disabled:opacity-50" title="Remove document">
+              <button onClick={() => handleDelete(doc.id)} disabled={isDeleting} className="p-2 text-muted-foreground/50 hover:text-destructive opacity-0 group-hover:opacity-100 transition-all shrink-0 disabled:opacity-50" title="Remove document">
                 {isDeleting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
               </button>
             </div>

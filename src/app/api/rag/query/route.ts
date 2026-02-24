@@ -23,39 +23,37 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Missing or invalid query' }, { status: 400 })
     }
 
+    if (query.length > 2000) {
+      return NextResponse.json({ error: 'Query too long (max 2000 characters)' }, { status: 400 })
+    }
+
+    // Clamp parameters to safe bounds
+    const safeMatchCount = Math.max(1, Math.min(typeof match_count === 'number' ? match_count : 5, 20))
+    const safeThreshold = Math.max(0.1, Math.min(typeof match_threshold === 'number' ? match_threshold : 0.3, 1.0))
+
     // Generate embedding for the query
     const queryEmbedding = await generateEmbedding(query)
 
-    // Call the vector search function
+    // Call the vector search function (service client needed for RPC)
     const serviceClient = await createServiceClient()
 
     const { data: results, error: searchError } = await serviceClient
       .rpc('search_brand_knowledge', {
         query_embedding: JSON.stringify(queryEmbedding),
         match_user_id: user.id,
-        match_count,
-        match_threshold,
+        match_count: safeMatchCount,
+        match_threshold: safeThreshold,
       })
 
     if (searchError) {
       console.error('Vector search error:', searchError)
       return NextResponse.json(
-        { error: 'Search failed: ' + searchError.message },
+        { error: 'Search failed' },
         { status: 500 }
       )
     }
 
     const searchResults: RAGSearchResult[] = results || []
-
-    // Log the query
-    await supabase
-      .from('rag_query_logs')
-      .insert({
-        user_id: user.id,
-        query_text: query,
-        results_count: searchResults.length,
-        top_similarity: searchResults.length > 0 ? searchResults[0].similarity : null,
-      })
 
     return NextResponse.json({
       success: true,
@@ -65,7 +63,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     console.error('RAG query error:', error)
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Query failed' },
+      { error: 'Query failed' },
       { status: 500 }
     )
   }

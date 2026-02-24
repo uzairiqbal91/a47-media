@@ -1,15 +1,30 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { after } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { extractText } from '@/lib/rag/extractors'
 import { chunkText } from '@/lib/rag/chunker'
 import { generateEmbeddingsBatched } from '@/lib/rag/embeddings'
+import type { DocumentFileType } from '@/types/brand-rag'
+
+interface ProcessableDocument {
+  id: string
+  file_type: DocumentFileType
+  file_name: string
+  storage_path: string | null
+  source_url: string | null
+  metadata: Record<string, unknown>
+  status: string
+}
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /**
- * Process a brand document: extract → chunk → embed → store
+ * Process a brand document: extract -> chunk -> embed -> store
  * POST /api/rag/process
  * Body: { document_id: string }
  *
  * Uses service client for chunk insertion to bypass RLS.
+ * Uses next/server `after()` to keep execution alive after response.
  */
 export async function POST(request: NextRequest) {
   try {
@@ -22,14 +37,14 @@ export async function POST(request: NextRequest) {
 
     const { document_id } = await request.json()
 
-    if (!document_id) {
-      return NextResponse.json({ error: 'Missing document_id' }, { status: 400 })
+    if (!document_id || !UUID_REGEX.test(document_id)) {
+      return NextResponse.json({ error: 'Invalid document_id' }, { status: 400 })
     }
 
     // Fetch the document (RLS ensures ownership)
     const { data: doc, error: docError } = await supabase
       .from('brand_documents')
-      .select('*')
+      .select('id, file_type, file_name, storage_path, source_url, metadata, status')
       .eq('id', document_id)
       .single()
 
@@ -47,38 +62,47 @@ export async function POST(request: NextRequest) {
       .update({ status: 'processing', error_message: null })
       .eq('id', document_id)
 
-    // Return immediately — process in background
-    // Note: In production, use Edge Functions or a queue. For now, we process inline
-    // but return a 202 to indicate the request has been accepted.
-    const processPromise = processDocument(doc, user.id)
-
-    // Fire-and-forget: don't await, but handle errors
-    processPromise.catch(async (err) => {
-      console.error('Document processing failed:', err)
-      const serviceClient = await createServiceClient()
-      await serviceClient
-        .from('brand_documents')
-        .update({
-          status: 'failed',
-          error_message: err instanceof Error ? err.message : 'Processing failed',
-        })
-        .eq('id', document_id)
+    // Use after() to keep the serverless function alive after response
+    after(async () => {
+      try {
+        await processDocument(doc as ProcessableDocument, user.id)
+      } catch (err) {
+        console.error('Document processing failed:', err)
+        try {
+          const serviceClient = await createServiceClient()
+          await serviceClient
+            .from('brand_documents')
+            .update({
+              status: 'failed',
+              error_message: err instanceof Error ? err.message : 'Processing failed',
+            })
+            .eq('id', document_id)
+        } catch (updateErr) {
+          console.error('Failed to mark document as failed:', updateErr)
+        }
+      }
     })
 
     return NextResponse.json({ success: true, status: 'processing' }, { status: 202 })
   } catch (error) {
     console.error('Process route error:', error)
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Processing failed' },
+      { error: 'Processing failed' },
       { status: 500 }
     )
   }
 }
 
-async function processDocument(doc: any, userId: string) {
+async function processDocument(doc: ProcessableDocument, userId: string) {
   const serviceClient = await createServiceClient()
 
   try {
+    // 0. Clean up any partial chunks from a previous failed attempt
+    await serviceClient
+      .from('document_chunks')
+      .delete()
+      .eq('document_id', doc.id)
+
     // 1. Extract text
     let input: Buffer | string
 
@@ -86,7 +110,7 @@ async function processDocument(doc: any, userId: string) {
       // Download from storage
       const { data: fileData, error: downloadError } = await serviceClient.storage
         .from('brand-documents')
-        .download(doc.storage_path)
+        .download(doc.storage_path!)
 
       if (downloadError || !fileData) {
         throw new Error(`Failed to download file: ${downloadError?.message}`)
@@ -95,7 +119,7 @@ async function processDocument(doc: any, userId: string) {
       input = Buffer.from(await fileData.arrayBuffer())
     } else {
       // URL or YouTube
-      input = doc.source_url
+      input = doc.source_url!
     }
 
     console.log(`[RAG Process] Extracting text from ${doc.file_type}: ${doc.file_name}`)
@@ -139,9 +163,9 @@ async function processDocument(doc: any, userId: string) {
       },
     }))
 
-    // Insert in batches of 50 to avoid payload limits
-    for (let i = 0; i < chunkRows.length; i += 50) {
-      const batch = chunkRows.slice(i, i + 50)
+    // Insert in batches of 25 to avoid payload limits
+    for (let i = 0; i < chunkRows.length; i += 25) {
+      const batch = chunkRows.slice(i, i + 25)
       const { error: insertError } = await serviceClient
         .from('document_chunks')
         .insert(batch)
@@ -160,7 +184,7 @@ async function processDocument(doc: any, userId: string) {
         status: 'completed',
         chunk_count: chunks.length,
         metadata: {
-          ...doc.metadata,
+          ...(doc.metadata as Record<string, unknown>),
           extraction: extraction.metadata,
           total_characters: extraction.text.length,
         },

@@ -2,7 +2,35 @@ import type { DocumentFileType } from '@/types/brand-rag'
 
 interface ExtractionResult {
   text: string
-  metadata: Record<string, any>
+  metadata: Record<string, unknown>
+}
+
+const MAX_URL_BODY_SIZE = 5 * 1024 * 1024 // 5 MB
+
+/** Block private/internal IPs to prevent SSRF */
+function validateExternalURL(url: string): void {
+  const parsed = new URL(url)
+
+  if (!['http:', 'https:'].includes(parsed.protocol)) {
+    throw new Error('Only HTTP and HTTPS URLs are supported')
+  }
+
+  const hostname = parsed.hostname.toLowerCase()
+  const blockedPatterns = [
+    /^localhost$/,
+    /^127\./,
+    /^10\./,
+    /^172\.(1[6-9]|2\d|3[01])\./,
+    /^192\.168\./,
+    /^169\.254\./,
+    /^\[::1\]$/,
+    /^0\./,
+    /^metadata\.google\./,
+  ]
+
+  if (blockedPatterns.some(p => p.test(hostname))) {
+    throw new Error('Internal or private URLs are not allowed')
+  }
 }
 
 /**
@@ -51,6 +79,8 @@ async function extractDOCX(buffer: Buffer): Promise<ExtractionResult> {
 }
 
 async function extractURL(url: string): Promise<ExtractionResult> {
+  validateExternalURL(url)
+
   const response = await fetch(url, {
     headers: { 'User-Agent': 'A47-RAG-Bot/1.0' },
     signal: AbortSignal.timeout(15000),
@@ -60,7 +90,23 @@ async function extractURL(url: string): Promise<ExtractionResult> {
     throw new Error(`Failed to fetch URL: ${response.status} ${response.statusText}`)
   }
 
-  const html = await response.text()
+  // Stream response with size limit to prevent memory exhaustion
+  const reader = response.body?.getReader()
+  if (!reader) throw new Error('No response body')
+
+  let totalSize = 0
+  const chunks: Uint8Array[] = []
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    totalSize += value.length
+    if (totalSize > MAX_URL_BODY_SIZE) {
+      reader.cancel()
+      throw new Error('URL response exceeds maximum allowed size (5 MB)')
+    }
+    chunks.push(value)
+  }
+  const html = new TextDecoder().decode(Buffer.concat(chunks))
 
   // Basic HTML to text extraction
   const text = html
@@ -88,7 +134,7 @@ async function extractYouTube(url: string): Promise<ExtractionResult> {
   const { YoutubeTranscript } = await import('youtube-transcript')
   const transcript = await YoutubeTranscript.fetchTranscript(url)
 
-  const text = transcript.map((t: any) => t.text).join(' ')
+  const text = transcript.map((t: { text: string }) => t.text).join(' ')
 
   return {
     text,

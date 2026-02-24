@@ -12,7 +12,7 @@ export interface BrandDocument {
   status: DocumentStatus
   error_message: string | null
   chunk_count: number
-  metadata: Record<string, any>
+  metadata: Record<string, unknown>
   created_at: string
   updated_at: string
 }
@@ -26,29 +26,7 @@ export interface DocumentChunk {
   chunk_index: number
   char_start: number | null
   char_end: number | null
-  metadata: Record<string, any>
-  created_at: string
-}
-
-export interface BrandMemory {
-  id: string
-  user_id: string
-  key: string
-  value: string
-  source_document_id: string | null
-  category: string
-  created_at: string
-  updated_at: string
-}
-
-export interface RAGQueryLog {
-  id: string
-  user_id: string
-  query_text: string
-  results_count: number
-  top_similarity: number | null
-  run_id: string | null
-  metadata: Record<string, any>
+  metadata: Record<string, unknown>
   created_at: string
 }
 
@@ -57,17 +35,8 @@ export interface RAGSearchResult {
   document_id: string
   content: string
   similarity: number
-  metadata: Record<string, any>
+  metadata: Record<string, unknown>
   chunk_index: number
   file_name: string
   file_type: DocumentFileType
-}
-
-export interface ChunkMetadata {
-  page_number?: number
-  section_title?: string
-  source_file?: string
-  char_start: number
-  char_end: number
-  chunk_index: number
 }

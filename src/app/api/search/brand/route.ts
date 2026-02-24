@@ -3,11 +3,40 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse, GENERATE_BRAND_QUERIES_PROMPT, BRAND_SEARCH_SYSTEM_PROMPT } from '@/lib/ai'
 import { generateEmbedding } from '@/lib/rag/embeddings'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
+import type { LensData } from '@/components/lens/StructuredLensEditor'
 
 const GROK_MODEL = 'x-ai/grok-4.1-fast:online'
 
-// Allow up to 120 seconds for this route (1 Claude + 3 Grok + URL verification)
+// Allow up to 120 seconds for this route (1 Claude + 3 Grok)
 export const maxDuration = 120
+
+interface LensVersionRow {
+  id: string
+  version_number: number
+  is_current: boolean
+  is_definitive: boolean
+  json_payload: Record<string, unknown>
+}
+
+interface GrokSearchArticle {
+  title?: string
+  summary?: string
+  executive_summary?: string
+  url?: string
+  source_name?: string
+  published_date?: string
+  relevance_score?: number
+}
+
+interface BrandSearchResult {
+  title: string
+  summary: string
+  executive_summary: string
+  url: string
+  source_name: string
+  published_date: string
+  relevance_score: number
+}
 
 /**
  * Brand Search — auto-discovers brand-relevant trending news.
@@ -57,8 +86,8 @@ export async function POST(request: NextRequest) {
     }
 
     const lens = lenses[0]
-    const lensVersion = (lens.lens_versions as any[])?.[0]
-    const lensData = lensVersion?.json_payload
+    const lensVersion = (lens.lens_versions as LensVersionRow[])?.[0]
+    const lensData = lensVersion?.json_payload as unknown as LensData | undefined
 
     if (!lensData) {
       return NextResponse.json(
@@ -93,7 +122,7 @@ export async function POST(request: NextRequest) {
 
         if (ragResults && ragResults.length > 0) {
           brandContext = ragResults
-            .map((r: any) => r.content)
+            .map((r: { content: string }) => r.content)
             .join('\n\n---\n\n')
           console.log(`[BrandSearch] Found ${ragResults.length} brand knowledge chunks`)
         }
@@ -103,8 +132,9 @@ export async function POST(request: NextRequest) {
     }
 
     // 3. Generate search queries using Claude
-    const topicInstruction = topic
-      ? `\n\nThe user is specifically interested in trending social news about: "${topic}". Incorporate this topic into the search queries while keeping them aligned with the brand.`
+    const sanitizedTopic = topic?.slice(0, 200)?.replace(/["\n\r]/g, ' ')?.trim()
+    const topicInstruction = sanitizedTopic
+      ? `\n\nThe user is specifically interested in trending social news about: "${sanitizedTopic}". Incorporate this topic into the search queries while keeping them aligned with the brand.`
       : ''
 
     const queryGenInput = `## House Lens (Brand Identity)\n\n${lensMarkdown}${
@@ -120,7 +150,8 @@ export async function POST(request: NextRequest) {
 
     let searchQueries: string[] = []
     try {
-      searchQueries = parseAIResponse(queryGenResponse) as string[]
+      const parsed = parseAIResponse(queryGenResponse)
+      if (Array.isArray(parsed)) searchQueries = parsed as string[]
     } catch {
       const arrayMatch = queryGenResponse.match(/\[[\s\S]*\]/)
       if (arrayMatch) {
@@ -152,9 +183,10 @@ export async function POST(request: NextRequest) {
           }
         )
 
-        let results: any[] = []
+        let results: GrokSearchArticle[] = []
         try {
-          results = parseAIResponse(response) as any[]
+          const parsed = parseAIResponse(response)
+          if (Array.isArray(parsed)) results = parsed as GrokSearchArticle[]
         } catch {
           const arrayMatch = response.match(/\[[\s\S]*\]/)
           if (arrayMatch) {
@@ -174,7 +206,7 @@ export async function POST(request: NextRequest) {
     const searchResults = await Promise.allSettled(searchPromises)
 
     // 5. Merge and deduplicate
-    const allResults: any[] = []
+    const allResults: BrandSearchResult[] = []
     const seenUrls = new Set<string>()
 
     for (const result of searchResults) {
@@ -198,51 +230,14 @@ export async function POST(request: NextRequest) {
 
     // Sort by relevance, cap at 15
     allResults.sort((a, b) => b.relevance_score - a.relevance_score)
-    const cappedResults = allResults.slice(0, 15)
+    const validResults = allResults.slice(0, 15)
 
-    console.log(`[BrandSearch] ${allResults.length} unique results, capped to ${cappedResults.length}`)
+    console.log(`[BrandSearch] ${allResults.length} unique results, returning ${validResults.length}`)
 
-    // 6. Verify URLs (3s timeout, skip if too many results to save time)
-    let validResults = cappedResults
-    if (cappedResults.length > 0 && cappedResults.length <= 15) {
-      console.log('[BrandSearch] Verifying', cappedResults.length, 'URLs...')
-      const verificationResults = await Promise.allSettled(
-        cappedResults.map(async (r) => {
-          const controller = new AbortController()
-          const timeout = setTimeout(() => controller.abort(), 3000)
-          try {
-            const res = await fetch(r.url, {
-              method: 'HEAD',
-              signal: controller.signal,
-              redirect: 'follow',
-            })
-            clearTimeout(timeout)
-            return res.status < 400 || res.status === 405
-          } catch {
-            clearTimeout(timeout)
-            // Accept URLs that timeout — they might still be valid
-            return true
-          }
-        })
-      )
-
-      validResults = cappedResults.filter((_, i) => {
-        const result = verificationResults[i]
-        return result.status === 'fulfilled' && result.value === true
-      })
-
-      const dropped = cappedResults.length - validResults.length
-      if (dropped > 0) {
-        console.log(`[BrandSearch] Dropped ${dropped} unreachable URLs`)
-      }
-    }
-
-    // 7. Build brand context summary
+    // 6. Build brand context summary
     const brandContextSummary = brandContext
       ? `Brand knowledge from ${seenUrls.size > 0 ? 'documents and lens' : 'lens'} was used to generate ${searchQueries.length} targeted search queries.`
       : `Search queries were generated from your House Lens profile.`
-
-    console.log('[BrandSearch] Returning', validResults.length, 'verified results')
 
     return NextResponse.json({
       success: true,
@@ -254,7 +249,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     console.error('[BrandSearch] Error:', error)
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Brand search failed' },
+      { error: 'Brand search failed' },
       { status: 500 }
     )
   }

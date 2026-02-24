@@ -6,6 +6,12 @@
 const OPENROUTER_EMBEDDINGS_URL = 'https://openrouter.ai/api/v1/embeddings'
 const EMBEDDING_MODEL = 'openai/text-embedding-3-small' // Native output: 1536 dimensions
 
+interface EmbeddingResponseItem {
+  index: number
+  embedding: number[]
+  object: string
+}
+
 /**
  * Generate embeddings for a single text string.
  */
@@ -36,8 +42,9 @@ export async function generateEmbeddings(texts: string[]): Promise<number[][]> {
   })
 
   if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}))
-    throw new Error(`Embedding API error: ${response.status} - ${JSON.stringify(errorData)}`)
+    const status = response.status
+    console.error('Embedding API error:', status)
+    throw new Error(`Embedding API error: ${status}`)
   }
 
   const data = await response.json()
@@ -47,8 +54,8 @@ export async function generateEmbeddings(texts: string[]): Promise<number[][]> {
   }
 
   // Sort by index to ensure correct order
-  const sorted = data.data.sort((a: any, b: any) => a.index - b.index)
-  return sorted.map((item: any) => item.embedding)
+  const sorted = (data.data as EmbeddingResponseItem[]).sort((a, b) => a.index - b.index)
+  return sorted.map((item) => item.embedding)
 }
 
 /**

@@ -1,5 +1,5 @@
--- Brand RAG Content Studio - Database Setup
--- Run this in Supabase SQL Editor
+-- Brand RAG Knowledge System - Database Setup
+-- Squashed migration: initial setup + vector dimension fix (1536)
 
 -- 1. Enable pgvector extension
 CREATE EXTENSION IF NOT EXISTS vector;
@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS brand_documents (
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- 3. Document Chunks table (with vector embeddings)
+-- 3. Document Chunks table (with vector embeddings — 1536 dims for text-embedding-3-small)
 CREATE TABLE IF NOT EXISTS document_chunks (
   id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
   document_id UUID NOT NULL REFERENCES brand_documents(id) ON DELETE CASCADE,
@@ -31,54 +31,23 @@ CREATE TABLE IF NOT EXISTS document_chunks (
   chunk_index INTEGER NOT NULL,
   char_start INTEGER,
   char_end INTEGER,
-  metadata JSONB DEFAULT '{}', -- page_number, section_title, etc.
-  created_at TIMESTAMPTZ DEFAULT NOW()
-);
-
--- 4. Brand Memory table (persistent extracted insights)
-CREATE TABLE IF NOT EXISTS brand_memory (
-  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
-  user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
-  key TEXT NOT NULL,
-  value TEXT NOT NULL,
-  source_document_id UUID REFERENCES brand_documents(id) ON DELETE SET NULL,
-  category TEXT DEFAULT 'general', -- brand_voice, values, guidelines, terminology, etc.
-  created_at TIMESTAMPTZ DEFAULT NOW(),
-  updated_at TIMESTAMPTZ DEFAULT NOW()
-);
-
--- 5. RAG Query Logs table (for debugging/analytics)
-CREATE TABLE IF NOT EXISTS rag_query_logs (
-  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
-  user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
-  query_text TEXT NOT NULL,
-  results_count INTEGER DEFAULT 0,
-  top_similarity FLOAT,
-  run_id UUID, -- optional link to content wizard run
   metadata JSONB DEFAULT '{}',
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- 6. Indexes
+-- 4. Indexes
 CREATE INDEX IF NOT EXISTS idx_brand_documents_user_id ON brand_documents(user_id);
 CREATE INDEX IF NOT EXISTS idx_brand_documents_status ON brand_documents(status);
 CREATE INDEX IF NOT EXISTS idx_document_chunks_document_id ON document_chunks(document_id);
 CREATE INDEX IF NOT EXISTS idx_document_chunks_user_id ON document_chunks(user_id);
-CREATE INDEX IF NOT EXISTS idx_brand_memory_user_id ON brand_memory(user_id);
-CREATE INDEX IF NOT EXISTS idx_brand_memory_category ON brand_memory(category);
-CREATE INDEX IF NOT EXISTS idx_rag_query_logs_user_id ON rag_query_logs(user_id);
 
--- Vector similarity search index (IVFFlat with cosine distance)
--- Note: IVFFlat requires data to be present before creating the index.
--- For initial setup, use HNSW which works on empty tables.
+-- Vector similarity search index (HNSW with cosine distance)
 CREATE INDEX IF NOT EXISTS idx_document_chunks_embedding ON document_chunks
   USING hnsw (embedding vector_cosine_ops);
 
--- 7. RLS Policies
+-- 5. RLS Policies
 ALTER TABLE brand_documents ENABLE ROW LEVEL SECURITY;
 ALTER TABLE document_chunks ENABLE ROW LEVEL SECURITY;
-ALTER TABLE brand_memory ENABLE ROW LEVEL SECURITY;
-ALTER TABLE rag_query_logs ENABLE ROW LEVEL SECURITY;
 
 -- brand_documents: users can only access their own documents
 CREATE POLICY "Users can view own documents"
@@ -110,33 +79,7 @@ CREATE POLICY "Users can delete own chunks"
   ON document_chunks FOR DELETE
   USING (auth.uid() = user_id);
 
--- brand_memory: users can only access their own memory
-CREATE POLICY "Users can view own memory"
-  ON brand_memory FOR SELECT
-  USING (auth.uid() = user_id);
-
-CREATE POLICY "Users can insert own memory"
-  ON brand_memory FOR INSERT
-  WITH CHECK (auth.uid() = user_id);
-
-CREATE POLICY "Users can update own memory"
-  ON brand_memory FOR UPDATE
-  USING (auth.uid() = user_id);
-
-CREATE POLICY "Users can delete own memory"
-  ON brand_memory FOR DELETE
-  USING (auth.uid() = user_id);
-
--- rag_query_logs: users can only access their own logs
-CREATE POLICY "Users can view own query logs"
-  ON rag_query_logs FOR SELECT
-  USING (auth.uid() = user_id);
-
-CREATE POLICY "Users can insert own query logs"
-  ON rag_query_logs FOR INSERT
-  WITH CHECK (auth.uid() = user_id);
-
--- 8. Vector similarity search function
+-- 6. Vector similarity search function
 CREATE OR REPLACE FUNCTION search_brand_knowledge(
   query_embedding vector(1536),
   match_user_id UUID,
@@ -176,7 +119,7 @@ BEGIN
 END;
 $$;
 
--- 9. Updated_at trigger function (reuse if exists)
+-- 7. Updated_at trigger
 CREATE OR REPLACE FUNCTION update_updated_at_column()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -189,9 +132,29 @@ CREATE TRIGGER update_brand_documents_updated_at
   BEFORE UPDATE ON brand_documents
   FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
 
-CREATE TRIGGER update_brand_memory_updated_at
-  BEFORE UPDATE ON brand_memory
-  FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+-- 8. Storage bucket for brand documents
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('brand-documents', 'brand-documents', false)
+ON CONFLICT (id) DO NOTHING;
 
--- 10. Storage bucket for brand documents (run separately if needed)
--- INSERT INTO storage.buckets (id, name, public) VALUES ('brand-documents', 'brand-documents', false);
+-- Storage RLS: users can only access their own folder
+CREATE POLICY "Users can upload to own folder"
+  ON storage.objects FOR INSERT
+  WITH CHECK (
+    bucket_id = 'brand-documents'
+    AND (storage.foldername(name))[1] = auth.uid()::text
+  );
+
+CREATE POLICY "Users can read own files"
+  ON storage.objects FOR SELECT
+  USING (
+    bucket_id = 'brand-documents'
+    AND (storage.foldername(name))[1] = auth.uid()::text
+  );
+
+CREATE POLICY "Users can delete own files"
+  ON storage.objects FOR DELETE
+  USING (
+    bucket_id = 'brand-documents'
+    AND (storage.foldername(name))[1] = auth.uid()::text
+  );
