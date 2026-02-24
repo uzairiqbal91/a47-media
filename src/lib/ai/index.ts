@@ -50,7 +50,7 @@ export { FAQ_CHATBOT_SYSTEM_PROMPT } from './help-prompts'
 export { callOpenRouter, callOpenRouterImageGen, parseAIResponse } from './openrouter'
 
 // TTS provider abstraction
-export { getProvider, getVoiceIdFromConfig, getProviderName } from './tts-provider'
+export { getProvider, getVoiceIdFromConfig, getProviderName, validateVoiceConfig } from './tts-provider'
 export type { TTSProvider, TTSOptions } from './tts-provider'
 
 // ElevenLabs TTS

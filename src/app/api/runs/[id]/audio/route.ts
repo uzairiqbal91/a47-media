@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { chunkTextForTTS, concatenateWavBuffers, interleaveWithSilence } from '@/lib/ai/dashscope-tts'
-import { getProvider, getVoiceIdFromConfig, getProviderName } from '@/lib/ai/tts-provider'
+import { getProvider, getVoiceIdFromConfig, getProviderName, validateVoiceConfig } from '@/lib/ai/tts-provider'
 import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
 import { getTTSInstructions } from '@/lib/ai'
 import type { VoiceConfig } from '@/lib/ai/dashscope-tts'
@@ -27,7 +27,19 @@ export async function POST(
       || (body.guestVoice ? { type: 'stock', voiceId: body.guestVoice } : undefined)
     const instructions: string | undefined = body.instructions
 
-    // Validate: both speakers must use the same provider for podcasts
+    // Validate VoiceConfig structure and voice IDs
+    const hostError = validateVoiceConfig(hostConfig)
+    if (hostError) {
+      return NextResponse.json({ error: `Invalid host voice: ${hostError}` }, { status: 400 })
+    }
+    if (guestConfig) {
+      const guestError = validateVoiceConfig(guestConfig)
+      if (guestError) {
+        return NextResponse.json({ error: `Invalid guest voice: ${guestError}` }, { status: 400 })
+      }
+    }
+
+    // Validate: both speakers must use the same provider for podcasts (WAV format compatibility)
     if (guestConfig) {
       const hostProvider = getProviderName(hostConfig)
       const guestProvider = getProviderName(guestConfig)
