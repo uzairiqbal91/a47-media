@@ -44,9 +44,7 @@ import type { AudioFileMetadata } from '@/types/database'
 import type { AudioScriptOutput, PodcastScriptOutput, PodcastSegment } from '@/types/audio-content'
 import { selectArticle } from './article-selector'
 import { selectBestAngle } from './angle-selector'
-
-// Carousel format spec names that trigger two-step generation
-const CAROUSEL_FORMATS = ['Carousel 5', 'Carousel 7', 'Carousel 10', 'Quote Card', 'Single-page carousel']
+import { CAROUSEL_FORMATS } from '@/lib/wizard/format-config'
 
 // Map spec_name to graphic_format identifier for AI
 const GRAPHIC_FORMAT_MAP: Record<string, string> = {
@@ -134,9 +132,13 @@ Generate 3-5 distinct story angles for this article based on the creator lens an
   const aiResponse = await callOpenRouter(GENERATE_ANGLES, userPrompt, {
     temperature: 0.8,
     maxTokens: 4096,
+    responseFormat: { type: 'json_object' },
   })
 
   const parsed = parseAIResponse(aiResponse)
+  if (!parsed) {
+    throw new Error('Failed to parse angles: AI returned invalid JSON')
+  }
 
   // Version management: always version 1 for automation (first-time generation)
   const { error: insertError } = await client
@@ -273,9 +275,13 @@ Make it actionable for content creators to execute from.
     temperature: 0.7,
     maxTokens: 6144,
     timeout: 240_000,
+    responseFormat: { type: 'json_object' },
   })
 
   const parsed = parseAIResponse(aiResponse)
+  if (!parsed) {
+    throw new Error('Failed to parse storyboard: AI returned invalid JSON')
+  }
 
   // Version 1 for automation (first-time generation)
   const { error: artifactError } = await client
@@ -472,10 +478,13 @@ Generate the carousel content now.
     const structureResponse = await callOpenRouter(
       GENERATE_CAROUSEL_STRUCTURE_DYNAMIC(templateContext),
       structurePrompt,
-      { temperature: 0.7, maxTokens: 4096 }
+      { temperature: 0.7, maxTokens: 4096, responseFormat: { type: 'json_object' } }
     )
 
     const carouselStructure = parseAIResponse(structureResponse)
+    if (!carouselStructure) {
+      throw new Error('Failed to parse carousel structure: AI returned invalid JSON')
+    }
     carouselStructure.news_id = news.id
     carouselStructure.artifact_id = storyboardArtifact.id
 
@@ -541,9 +550,13 @@ Generate the copy now.
     const copyResponse = await callOpenRouter(GENERATE_CAROUSEL_COPY, copyPrompt, {
       temperature: 0.7,
       maxTokens: 4096,
+      responseFormat: { type: 'json_object' },
     })
 
     const carouselCopy = parseAIResponse(copyResponse)
+    if (!carouselCopy) {
+      throw new Error('Failed to parse carousel copy: AI returned invalid JSON')
+    }
     carouselCopy.news_id = news.id
     carouselCopy.artifact_id = storyboardArtifact.id
 
@@ -709,9 +722,13 @@ Transform this storyboard into publish-ready content that matches the creator's 
       temperature: 0.7,
       maxTokens,
       timeout: 240_000,
+      responseFormat: { type: 'json_object' },
     })
 
     const parsed = parseAIResponse(aiResponse)
+    if (!parsed) {
+      throw new Error('Failed to parse content: AI returned invalid JSON')
+    }
 
     console.log(`[generateContentForRun] AI output schema:`, {
       topLevelKeys: Object.keys(parsed || {}),

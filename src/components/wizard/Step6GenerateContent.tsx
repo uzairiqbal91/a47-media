@@ -15,7 +15,27 @@ import { downloadFile, downloadText, downloadAsZip } from '@/lib/downloads'
 import type { AudioFileMetadata } from '@/types/database'
 import { ContentOutputView } from './right-panels/ContentOutputView'
 import { Play, Pause } from 'lucide-react'
-import type { WizardData } from '@/types/wizard'
+import type { WizardData, WizardContent } from '@/types/wizard'
+import { CAROUSEL_FORMATS, getRefinementPresets, type RefinementPreset } from '@/lib/wizard/format-config'
+import { toast } from 'sonner'
+import { useBackgroundJobs } from '@/stores/background-jobs'
+import { useImagePolling } from './hooks/useImagePolling'
+import { useVideoPolling } from './hooks/useVideoPolling'
+import { useAudioGeneration } from './hooks/useAudioGeneration'
+import { useSilentStoryboard } from './hooks/useSilentStoryboard'
+
+/** Lightweight shape of a content_outputs row used for version switching */
+interface ContentOutputRow {
+  version_number: number
+  is_current: boolean
+  created_at: string
+  content: Record<string, any> | null
+  carousel_structure?: Record<string, any> | null
+  carousel_copy?: Record<string, any> | null
+  generated_image_urls?: string[] | null
+  infographic_image?: { image_url: string; [key: string]: unknown } | null
+  audio_file?: AudioFileMetadata | null
+}
 
 interface Step6Props {
   wizardData: WizardData
@@ -23,21 +43,6 @@ interface Step6Props {
   onRightPanelUpdate: (content: React.ReactNode, key: string) => void
 }
 
-const CAROUSEL_FORMATS = ['Carousel 5', 'Carousel 7', 'Carousel 10', 'Quote Card', 'Single-page carousel']
-
-const REFINEMENT_PRESETS = [
-  { label: 'Shorter', instruction: 'Make the content more concise and punchy' },
-  { label: 'Longer', instruction: 'Add more depth and detail to the content' },
-  { label: 'More Casual', instruction: 'Make the tone more conversational and relaxed' },
-  { label: 'More Formal', instruction: 'Increase formality and professionalism' },
-  { label: 'Add Data', instruction: 'Include more statistics and evidence' },
-  { label: 'More Story', instruction: 'Add more narrative elements and examples' },
-]
-
-const POLL_INTERVAL_MS = 5000
-const POLL_TIMEOUT_MS = 180000
-const VIDEO_POLL_INTERVAL_MS = 8000
-const VIDEO_POLL_TIMEOUT_MS = 1800000 // 30 minutes — video generation takes 15-25 min
 
 export function Step6GenerateContent({
   wizardData,
@@ -46,80 +51,23 @@ export function Step6GenerateContent({
 }: Step6Props) {
   const router = useRouter()
   const [isGenerating, setIsGenerating] = useState(false)
-  const [content, setContent] = useState<any | null>(wizardData.content)
+  // Content shape varies by format (carousel, infographic, text, audio, video)
+  // so we use Record<string, any> for the local working copy
+  const [content, setContent] = useState<Record<string, any> | null>(wizardData.content as Record<string, any> | null)
   const [isRefining, setIsRefining] = useState(false)
   const [isDownloading, setIsDownloading] = useState(false)
   const [refiningPreset, setRefiningPreset] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [insufficientCredits, setInsufficientCredits] = useState(false)
   const [currentVersion, setCurrentVersion] = useState(1)
-  const [allVersions, setAllVersions] = useState<any[]>([])
+  const [allVersions, setAllVersions] = useState<ContentOutputRow[]>([])
   const [showVersionComparison, setShowVersionComparison] = useState(false)
+  const [generatingStatus, setGeneratingStatus] = useState<string | null>(null)
 
-  // Image polling state
-  const [imagePollingState, setImagePollingState] = useState<'idle' | 'polling' | 'ready' | 'timeout'>('idle')
-  const [generatedImageUrls, setGeneratedImageUrls] = useState<string[] | null>(null)
-  const [pollingElapsed, setPollingElapsed] = useState(0)
-  const pollingRef = useRef<NodeJS.Timeout | null>(null)
-  const elapsedRef = useRef<NodeJS.Timeout | null>(null)
-
-  // Audio TTS state
+  // Format detection
+  const isTextFormat = (wizardData.format?.format || '').toLowerCase() === 'text'
   const isAudioFormat = (wizardData.format?.format || '').toLowerCase() === 'audio'
-  const [selectedVoice, setSelectedVoice] = useState<QwenTTSVoice>('Neil')
-  const [selectedGuestVoice, setSelectedGuestVoice] = useState<QwenTTSVoice>('Elias')
-  const [isGeneratingAudio, setIsGeneratingAudio] = useState(false)
-  const [audioFile, setAudioFile] = useState<AudioFileMetadata | null>(null)
-  const [audioProgress, setAudioProgress] = useState<string | null>(null)
-  const [audioError, setAudioError] = useState<string | null>(null)
-
-  // Voice preview playback state
-  const [previewingVoice, setPreviewingVoice] = useState<string | null>(null)
-  const previewAudioRef = useRef<HTMLAudioElement | null>(null)
-
-  const playVoicePreview = useCallback((previewUrl: string, voiceId: string) => {
-    if (!previewUrl) return
-
-    // Stop current audio
-    if (previewAudioRef.current) {
-      previewAudioRef.current.pause()
-      previewAudioRef.current = null
-    }
-
-    // Toggle off if same voice
-    if (previewingVoice === voiceId) {
-      setPreviewingVoice(null)
-      return
-    }
-
-    const audio = new Audio(previewUrl)
-    previewAudioRef.current = audio
-    setPreviewingVoice(voiceId)
-
-    audio.onended = () => {
-      setPreviewingVoice(null)
-      previewAudioRef.current = null
-    }
-    audio.onerror = () => {
-      setPreviewingVoice(null)
-      previewAudioRef.current = null
-    }
-
-    audio.play().catch(() => {
-      setPreviewingVoice(null)
-      previewAudioRef.current = null
-    })
-  }, [previewingVoice])
-
-  // Video polling state
   const isVideoFormat = (wizardData.format?.format || '').toLowerCase() === 'video'
-  const [videoPollingState, setVideoPollingState] = useState<'idle' | 'polling' | 'ready' | 'failed'>('idle')
-  const [videoUrl, setVideoUrl] = useState<string | null>(null)
-  const [videoProgress, setVideoProgress] = useState(0)
-  const [videoStage, setVideoStage] = useState('')
-  const videoPollingRef = useRef<NodeJS.Timeout | null>(null)
-  const videoElapsedRef = useRef<NodeJS.Timeout | null>(null)
-  const [videoPollingElapsed, setVideoPollingElapsed] = useState(0)
-
   const isCarouselFormat = CAROUSEL_FORMATS.includes(wizardData.format?.spec_name || '')
   const isInfographicFormat = wizardData.format?.spec_name === 'Infographic'
   const isGraphicsFormat = isCarouselFormat || isInfographicFormat
@@ -127,34 +75,81 @@ export function Step6GenerateContent({
     || content?.carousel_copy?.slides?.length
     || 0
 
-  // AbortController for silent storyboard generation (abortable on unmount)
-  const storyboardAbortRef = useRef<AbortController | null>(null)
-  // AbortController for content generation (abortable on regenerate/unmount)
+  // Audio voice state (kept here since it's UI state, not hook logic)
+  const [selectedVoice, setSelectedVoice] = useState<QwenTTSVoice>('Neil')
+  const [selectedGuestVoice, setSelectedGuestVoice] = useState<QwenTTSVoice>('Elias')
+
+  // Infographic aspect ratio state
+  const [selectedAspectRatio, setSelectedAspectRatio] = useState('9:16')
+
+  // Background generation tracking
+  const addJob = useBackgroundJobs(state => state.addJob)
+  const updateJob = useBackgroundJobs(state => state.updateJob)
+
+  // AbortController for content generation
   const generationAbortRef = useRef<AbortController | null>(null)
 
-  const [generatingStatus, setGeneratingStatus] = useState<string | null>(null)
+  // ── Extracted hooks ──
+
+  const fetchAllVersions = useCallback(async () => {
+    try {
+      const supabase = createClient()
+      const { data, error } = await supabase
+        .from('content_outputs')
+        .select('*')
+        .eq('run_id', wizardData.runId)
+        .order('version_number', { ascending: true })
+
+      if (error) throw error
+      setAllVersions(data || [])
+    } catch (error) {
+      console.error('Error fetching versions:', error)
+    }
+  }, [wizardData.runId])
+
+  const imagePolling = useImagePolling({
+    runId: wizardData.runId,
+    expectedSlideCount,
+  })
+
+  const videoPolling = useVideoPolling({
+    runId: wizardData.runId,
+  })
+
+  const audioGen = useAudioGeneration({
+    runId: wizardData.runId,
+    content,
+    selectedVoice,
+    selectedGuestVoice,
+    onVersionsRefresh: fetchAllVersions,
+  })
+
+  const silentStoryboard = useSilentStoryboard({
+    wizardData,
+    updateWizardData,
+    setGeneratingStatus,
+  })
 
   // Abort all in-flight operations on unmount
   useEffect(() => {
     return () => {
-      storyboardAbortRef.current?.abort()
+      silentStoryboard.abortRef.current?.abort()
       generationAbortRef.current?.abort()
-      if (previewAudioRef.current) {
-        previewAudioRef.current.pause()
-        previewAudioRef.current = null
-      }
+      audioGen.stopVoicePreview()
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   // Abort all operations when runId is cleared (back-navigation)
   useEffect(() => {
     if (!wizardData.runId) {
-      storyboardAbortRef.current?.abort()
+      silentStoryboard.abortRef.current?.abort()
       generationAbortRef.current?.abort()
-      setImagePollingState('idle')
-      setVideoPollingState('idle')
+      imagePolling.setImagePollingState('idle')
+      videoPolling.setVideoPollingState('idle')
       setIsGenerating(false)
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wizardData.runId])
 
   // ── Right panel: push loading skeleton during generation ──
@@ -187,11 +182,11 @@ export function Step6GenerateContent({
           isCarouselFormat={isCarouselFormat}
           isInfographicFormat={isInfographicFormat}
           isAudioFormat={isAudioFormat}
-          imagePollingState={imagePollingState}
-          generatedImageUrls={generatedImageUrls}
+          imagePollingState={imagePolling.imagePollingState}
+          generatedImageUrls={imagePolling.generatedImageUrls}
           expectedSlideCount={expectedSlideCount}
           onCheckAgain={handleCheckAgain}
-          audioFile={audioFile}
+          audioFile={audioGen.audioFile}
           currentVersion={currentVersion}
           runId={wizardData.runId}
         />,
@@ -199,166 +194,13 @@ export function Step6GenerateContent({
       )
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isGenerating, content, error, currentVersion, imagePollingState, generatedImageUrls, audioFile, onRightPanelUpdate])
+  }, [isGenerating, content, error, currentVersion, imagePolling.imagePollingState, imagePolling.generatedImageUrls, audioGen.audioFile, onRightPanelUpdate])
 
   useEffect(() => {
     if (!content && !isGenerating && wizardData.runId) {
       generateContent()
     }
   }, [])
-
-  // Ref to track current runId for polling (avoids stale closures)
-  const activeRunIdRef = useRef(wizardData.runId)
-  useEffect(() => { activeRunIdRef.current = wizardData.runId }, [wizardData.runId])
-
-  // Ref to track expectedSlideCount for polling completeness check
-  const expectedSlideCountRef = useRef(expectedSlideCount)
-  useEffect(() => { expectedSlideCountRef.current = expectedSlideCount }, [expectedSlideCount])
-
-  // Polling loop for carousel images
-  useEffect(() => {
-    if (imagePollingState !== 'polling') return
-
-    const pollForImages = async () => {
-      const currentRunId = activeRunIdRef.current
-      if (!currentRunId) return // run was cleared, bail out
-      try {
-        const supabase = createClient()
-        const { data, error } = await supabase
-          .from('content_outputs')
-          .select('generated_image_urls')
-          .eq('run_id', currentRunId)
-          .eq('is_current', true)
-          .limit(1)
-          .maybeSingle()
-
-        if (error) {
-          console.error('[Step6] Poll error:', error.message)
-          return
-        }
-
-        if (data?.generated_image_urls && Array.isArray(data.generated_image_urls) && data.generated_image_urls.length > 0) {
-          const urls = data.generated_image_urls
-          const expected = expectedSlideCountRef.current
-          console.log('[Step6] Images arrived:', urls.length, 'of', expected)
-          setGeneratedImageUrls(urls)
-
-          if (urls.length >= expected && expected > 0) {
-            setImagePollingState('ready')
-          }
-        }
-      } catch (err) {
-        console.error('[Step6] Poll exception:', err)
-      }
-    }
-
-    pollForImages()
-    pollingRef.current = setInterval(pollForImages, POLL_INTERVAL_MS)
-
-    elapsedRef.current = setInterval(() => {
-      setPollingElapsed(prev => {
-        const next = prev + 1000
-        if (next >= POLL_TIMEOUT_MS) {
-          setImagePollingState('timeout')
-        }
-        return next
-      })
-    }, 1000)
-
-    return () => {
-      if (pollingRef.current) clearInterval(pollingRef.current)
-      if (elapsedRef.current) clearInterval(elapsedRef.current)
-    }
-  }, [imagePollingState, wizardData.runId])
-
-  // Cleanup polling when state changes away from 'polling'
-  useEffect(() => {
-    if (imagePollingState !== 'polling') {
-      if (pollingRef.current) { clearInterval(pollingRef.current); pollingRef.current = null }
-      if (elapsedRef.current) { clearInterval(elapsedRef.current); elapsedRef.current = null }
-    }
-  }, [imagePollingState])
-
-  // Video polling loop
-  useEffect(() => {
-    if (videoPollingState !== 'polling') return
-
-    const pollForVideo = async () => {
-      const currentRunId = activeRunIdRef.current
-      if (!currentRunId) return // run was cleared, bail out
-      try {
-        const supabase = createClient()
-        const { data, error } = await supabase
-          .from('content_outputs')
-          .select('video_status, video_url, video_progress, video_stage')
-          .eq('run_id', currentRunId)
-          .eq('is_current', true)
-          .limit(1)
-          .maybeSingle()
-
-        if (error) {
-          console.error('[Step6] Video poll error:', error.message)
-          return
-        }
-
-        if (data) {
-          setVideoProgress(data.video_progress || 0)
-          setVideoStage(data.video_stage || '')
-
-          if (data.video_status === 'completed' && data.video_url) {
-            setVideoUrl(data.video_url)
-            setVideoPollingState('ready')
-          } else if (data.video_status === 'failed') {
-            setVideoPollingState('failed')
-          }
-        }
-      } catch (err) {
-        console.error('[Step6] Video poll exception:', err)
-      }
-    }
-
-    pollForVideo()
-    videoPollingRef.current = setInterval(pollForVideo, VIDEO_POLL_INTERVAL_MS)
-
-    videoElapsedRef.current = setInterval(() => {
-      setVideoPollingElapsed(prev => {
-        const next = prev + 1000
-        if (next >= VIDEO_POLL_TIMEOUT_MS) {
-          setVideoPollingState('failed')
-        }
-        return next
-      })
-    }, 1000)
-
-    return () => {
-      if (videoPollingRef.current) clearInterval(videoPollingRef.current)
-      if (videoElapsedRef.current) clearInterval(videoElapsedRef.current)
-    }
-  }, [videoPollingState, wizardData.runId])
-
-  // Cleanup video polling
-  useEffect(() => {
-    if (videoPollingState !== 'polling') {
-      if (videoPollingRef.current) { clearInterval(videoPollingRef.current); videoPollingRef.current = null }
-      if (videoElapsedRef.current) { clearInterval(videoElapsedRef.current); videoElapsedRef.current = null }
-    }
-  }, [videoPollingState])
-
-  const fetchAllVersions = async () => {
-    try {
-      const supabase = createClient()
-      const { data, error } = await supabase
-        .from('content_outputs')
-        .select('*')
-        .eq('run_id', wizardData.runId)
-        .order('version_number', { ascending: true })
-
-      if (error) throw error
-      setAllVersions(data || [])
-    } catch (error) {
-      console.error('Error fetching versions:', error)
-    }
-  }
 
   const generateContent = async () => {
     // Abort any prior in-flight generation
@@ -376,31 +218,23 @@ export function Step6GenerateContent({
         throw new Error('No run ID found. Please go back and try again.')
       }
 
-      // Silent storyboard generation for graphics formats
-      if (isGraphicsFormat && !wizardData.storyboard) {
-        setGeneratingStatus('Preparing content structure...')
-        const storyboardController = new AbortController()
-        storyboardAbortRef.current = storyboardController
-        // Also abort if the main generation is aborted
-        abortController.signal.addEventListener('abort', () => storyboardController.abort())
-        const storyboardRes = await fetch(`/api/runs/${runId}/storyboard`, {
-          method: 'POST',
-          signal: storyboardController.signal,
-        })
-        storyboardAbortRef.current = null
-        if (abortController.signal.aborted) return
-        if (!storyboardRes.ok) {
-          throw new Error('Failed to prepare content structure. Please try again.')
-        }
-        const storyboardResult = await storyboardRes.json()
-        if (storyboardResult.data) {
-          updateWizardData({ storyboard: storyboardResult.data })
-        }
-        setGeneratingStatus(null)
+      // Track in background jobs store + show loading toast
+      const formatName = wizardData.format?.spec_name || 'Content'
+      const jobAdded = addJob(runId, formatName)
+      if (jobAdded) {
+        toast.loading(`Generating ${formatName}...`, { id: `gen-${runId}` })
       }
+
+      // Silent storyboard generation for formats that skip Step 5 but need a storyboard
+      await silentStoryboard.generateSilentStoryboard(abortController.signal)
+      if (abortController.signal.aborted) return
 
       const response = await fetch(`/api/runs/${runId}/content`, {
         method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...(isInfographicFormat ? { aspect_ratio: selectedAspectRatio } : {}),
+        }),
         signal: abortController.signal,
       })
 
@@ -424,8 +258,7 @@ export function Step6GenerateContent({
       if (contentData.video_status === 'processing') {
         setContent({ video_status: 'processing', content_output_id: contentData.content_output_id })
         updateWizardData({ content: contentData })
-        setVideoPollingElapsed(0)
-        setVideoPollingState('polling')
+        videoPolling.startPolling()
         return // Skip n8n webhook / image polling / figma rendering
       }
 
@@ -438,7 +271,7 @@ export function Step6GenerateContent({
       setCurrentVersion(1)
       updateWizardData({ content: contentData })
 
-      // Mark run as completed (single source of truth — consolidated from storyboard step)
+      // Mark run as completed
       try {
         const supabase = createClient()
         await supabase
@@ -473,14 +306,13 @@ export function Step6GenerateContent({
 
           if (expected > 0 && urls.length >= expected) {
             console.log('[Step6] All images already exist in DB:', urls.length, 'of', expected, '— skipping webhook/polling')
-            setGeneratedImageUrls(urls)
-            setImagePollingState('ready')
+            imagePolling.setGeneratedImageUrls(urls)
+            imagePolling.setImagePollingState('ready')
             return
           } else if (urls.length > 0) {
             console.log('[Step6] Partial images in DB:', urls.length, 'of', expected, '— resuming polling (no webhook)')
-            setGeneratedImageUrls(urls)
-            setPollingElapsed(0)
-            setImagePollingState('polling')
+            imagePolling.setGeneratedImageUrls(urls)
+            imagePolling.startPolling()
             return
           }
         }
@@ -507,8 +339,7 @@ export function Step6GenerateContent({
 
         if (webhookResult.success) {
           console.log('[Step6] n8n webhook triggered successfully — starting image polling')
-          setPollingElapsed(0)
-          setImagePollingState('polling')
+          imagePolling.startPolling()
         } else if (webhookResult.error) {
           console.error('[Step6] Webhook error:', webhookResult.error)
         }
@@ -516,6 +347,11 @@ export function Step6GenerateContent({
 
       // Release spinner before Figma rendering (non-blocking)
       setIsGenerating(false)
+
+      // Update background job status (poller handles toast resolution)
+      if (runId) {
+        updateJob(runId, { status: 'completed' })
+      }
 
       // Bail if aborted during post-generation work
       if (abortController.signal.aborted) return
@@ -577,10 +413,16 @@ export function Step6GenerateContent({
       console.error('Error generating content:', error)
       setError(error instanceof Error ? error.message : 'Failed to generate content. Please try again.')
       setIsGenerating(false)
+
+      // Update background job status (poller handles toast resolution)
+      const runId = wizardData.runId
+      if (runId) {
+        updateJob(runId, { status: 'failed' })
+      }
     }
   }
 
-  const handleRefine = async (preset: typeof REFINEMENT_PRESETS[0]) => {
+  const handleRefine = async (preset: RefinementPreset) => {
     setIsRefining(true)
     setRefiningPreset(preset.label)
     setError(null)
@@ -596,7 +438,8 @@ export function Step6GenerateContent({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          instruction: preset.instruction
+          instruction: preset.instruction,
+          ...(isInfographicFormat ? { aspect_ratio: selectedAspectRatio } : {}),
         })
       })
 
@@ -646,12 +489,12 @@ export function Step6GenerateContent({
 
       if (content.infographic_image?.image_url) {
         await downloadFile(content.infographic_image.image_url, `infographic-${runSlug}.png`)
-      } else if (isCarouselFormat && generatedImageUrls && generatedImageUrls.length > 0) {
-        await downloadAsZip(generatedImageUrls, `carousel-${runSlug}.zip`)
-      } else if (audioFile?.file_url) {
-        await downloadFile(audioFile.file_url, `audio-${runSlug}.wav`)
-      } else if (videoUrl) {
-        await downloadFile(videoUrl, `video-${runSlug}.mp4`)
+      } else if (isCarouselFormat && imagePolling.generatedImageUrls && imagePolling.generatedImageUrls.length > 0) {
+        await downloadAsZip(imagePolling.generatedImageUrls, `carousel-${runSlug}.zip`)
+      } else if (audioGen.audioFile?.file_url) {
+        await downloadFile(audioGen.audioFile.file_url, `audio-${runSlug}.wav`)
+      } else if (videoPolling.videoUrl) {
+        await downloadFile(videoPolling.videoUrl, `video-${runSlug}.mp4`)
       } else {
         // Text-based content
         let text: string
@@ -712,14 +555,12 @@ export function Step6GenerateContent({
     setError(null)
     setInsufficientCredits(false)
     setGeneratingStatus(null)
-    setGeneratedImageUrls(null)
-    setImagePollingState('idle')
-    setPollingElapsed(0)
-    setVideoPollingState('idle')
-    setVideoUrl(null)
-    setVideoProgress(0)
-    setVideoStage('')
-    setVideoPollingElapsed(0)
+    imagePolling.setGeneratedImageUrls(null)
+    imagePolling.setImagePollingState('idle')
+    imagePolling.setPollingElapsed(0)
+    videoPolling.setVideoPollingState('idle')
+    videoPolling.setVideoUrl(null)
+    videoPolling.setVideoPollingElapsed(0)
     generateContent()
   }
 
@@ -737,14 +578,13 @@ export function Step6GenerateContent({
       if (data?.generated_image_urls && Array.isArray(data.generated_image_urls) && data.generated_image_urls.length > 0) {
         const urls = data.generated_image_urls
         console.log('[Step6] Check Again: images found!', urls.length, 'of', expectedSlideCount)
-        setGeneratedImageUrls(urls)
+        imagePolling.setGeneratedImageUrls(urls)
 
         if (expectedSlideCount > 0 && urls.length >= expectedSlideCount) {
-          setImagePollingState('ready')
+          imagePolling.setImagePollingState('ready')
           return
         }
-        setPollingElapsed(0)
-        setImagePollingState('polling')
+        imagePolling.startPolling()
         return
       }
     } catch (err) {
@@ -777,63 +617,7 @@ export function Step6GenerateContent({
       }
     }
 
-    setPollingElapsed(0)
-    setImagePollingState('polling')
-  }
-
-  const handleGenerateAudio = async () => {
-    if (!wizardData.runId || !content) return
-
-    // Stop any playing voice preview
-    if (previewAudioRef.current) {
-      previewAudioRef.current.pause()
-      previewAudioRef.current = null
-      setPreviewingVoice(null)
-    }
-
-    setIsGeneratingAudio(true)
-    setAudioError(null)
-    setAudioProgress('Starting synthesis...')
-
-    try {
-      const totalSegments = isAudioScriptOutput(content)
-        ? content.script.segments.length
-        : 0
-
-      setAudioProgress(`Synthesising ${totalSegments} segments...`)
-
-      const isPodcast = isPodcastScriptOutput(content)
-      const response = await fetch(`/api/runs/${wizardData.runId}/audio`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          voice: selectedVoice,
-          ...(isPodcast ? { guestVoice: selectedGuestVoice } : {}),
-        }),
-      })
-
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}))
-        throw new Error(errorData.error || 'Failed to generate audio')
-      }
-
-      const result = await response.json()
-
-      if (!result.success || !result.audio_file) {
-        throw new Error('No audio generated. Please try again.')
-      }
-
-      setAudioFile(result.audio_file)
-      setAudioProgress(null)
-
-      await fetchAllVersions()
-    } catch (error: unknown) {
-      console.error('Error generating audio:', error)
-      setAudioError(error instanceof Error ? error.message : 'Failed to generate audio. Please try again.')
-      setAudioProgress(null)
-    } finally {
-      setIsGeneratingAudio(false)
-    }
+    imagePolling.startPolling()
   }
 
   const handleVersionSwitch = (versionNumber: number) => {
@@ -847,19 +631,19 @@ export function Step6GenerateContent({
           carousel_copy: version.carousel_copy
         })
         if (version.generated_image_urls && Array.isArray(version.generated_image_urls) && version.generated_image_urls.length > 0) {
-          setGeneratedImageUrls(version.generated_image_urls)
-          setImagePollingState('ready')
+          imagePolling.setGeneratedImageUrls(version.generated_image_urls)
+          imagePolling.setImagePollingState('ready')
         } else {
-          setGeneratedImageUrls(null)
-          setImagePollingState('idle')
+          imagePolling.setGeneratedImageUrls(null)
+          imagePolling.setImagePollingState('idle')
         }
       } else {
         setContent(version.content)
       }
       if (version.audio_file) {
-        setAudioFile(version.audio_file)
+        audioGen.setAudioFile(version.audio_file)
       } else {
-        setAudioFile(null)
+        audioGen.setAudioFile(null)
       }
       setCurrentVersion(versionNumber)
     }
@@ -966,31 +750,31 @@ export function Step6GenerateContent({
       )}
 
       {/* Video Processing State */}
-      {videoPollingState === 'polling' && (
+      {videoPolling.videoPollingState === 'polling' && (
         <div className="flex flex-col items-center justify-center py-20">
           <Spinner className="h-16 w-16 text-primary mb-6" />
           <p className="text-xl font-bold text-foreground mb-3">
             Generating Your Video...
           </p>
           <p className="text-muted-foreground text-center max-w-md mb-6">
-            {videoStage || 'Processing scenes with AI...'}
+            {videoPolling.videoStage || 'Processing scenes with AI...'}
           </p>
           <div className="w-full max-w-xs">
             <div className="h-2 bg-muted rounded-full overflow-hidden">
               <div
                 className="h-full bg-primary rounded-full transition-all duration-1000 ease-linear"
-                style={{ width: `${videoProgress}%` }}
+                style={{ width: `${videoPolling.videoProgress}%` }}
               />
             </div>
             <p className="text-xs text-muted-foreground text-center mt-2">
-              {videoProgress}% — {Math.floor(videoPollingElapsed / 1000)}s elapsed
+              {videoPolling.videoProgress}% — {Math.floor(videoPolling.videoPollingElapsed / 1000)}s elapsed
             </p>
           </div>
         </div>
       )}
 
       {/* Video Ready State */}
-      {videoPollingState === 'ready' && videoUrl && (
+      {videoPolling.videoPollingState === 'ready' && videoPolling.videoUrl && (
         <div className="mb-6 space-y-4">
           <div className="bg-primary/5 rounded-xl p-4 border border-primary/20">
             <div className="flex items-center gap-2 mb-1">
@@ -1005,7 +789,7 @@ export function Step6GenerateContent({
           </div>
           <div className="flex justify-center">
             <video
-              src={videoUrl}
+              src={videoPolling.videoUrl}
               controls
               className="w-full max-w-sm rounded-xl border shadow-sm"
               style={{ aspectRatio: '9/16' }}
@@ -1015,7 +799,7 @@ export function Step6GenerateContent({
             <Button
               variant="default"
               size="sm"
-              onClick={() => downloadFile(videoUrl, `video-${wizardData.runId?.slice(0, 8) || 'output'}.mp4`)}
+              onClick={() => downloadFile(videoPolling.videoUrl!, `video-${wizardData.runId?.slice(0, 8) || 'output'}.mp4`)}
             >
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
@@ -1027,7 +811,7 @@ export function Step6GenerateContent({
       )}
 
       {/* Video Failed State */}
-      {videoPollingState === 'failed' && (
+      {videoPolling.videoPollingState === 'failed' && (
         <div className="bg-destructive/5 border border-destructive/20 rounded-xl p-6 mb-6">
           <div className="flex items-start gap-3">
             <svg className="w-6 h-6 text-destructive flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -1036,7 +820,7 @@ export function Step6GenerateContent({
             <div className="flex-1">
               <p className="font-semibold text-destructive mb-1">Video Generation Failed</p>
               <p className="text-sm text-destructive/80">
-                {videoStage || 'The video generation process encountered an error or timed out.'}
+                {videoPolling.videoStage || 'The video generation process encountered an error or timed out.'}
               </p>
               <Button
                 variant="outline"
@@ -1052,7 +836,7 @@ export function Step6GenerateContent({
       )}
 
       {/* Content Display */}
-      {!isGenerating && content && !error && videoPollingState !== 'polling' && (
+      {!isGenerating && content && !error && videoPolling.videoPollingState !== 'polling' && (
         <>
           {/* Mobile-only: content output inline */}
           <div className="md:hidden mb-6">
@@ -1062,18 +846,18 @@ export function Step6GenerateContent({
               isCarouselFormat={isCarouselFormat}
               isInfographicFormat={isInfographicFormat}
               isAudioFormat={isAudioFormat}
-              imagePollingState={imagePollingState}
-              generatedImageUrls={generatedImageUrls}
+              imagePollingState={imagePolling.imagePollingState}
+              generatedImageUrls={imagePolling.generatedImageUrls}
               expectedSlideCount={expectedSlideCount}
               onCheckAgain={handleCheckAgain}
-              audioFile={audioFile}
+              audioFile={audioGen.audioFile}
               currentVersion={currentVersion}
               runId={wizardData.runId}
             />
           </div>
 
-          {/* Metadata Bar — skip for carousel formats and structured text content */}
-          {!isCarouselFormat && !isStructuredTextContent(content) && content.metadata && (
+          {/* Metadata Bar — skip for carousel, structured text, and audio formats */}
+          {!isCarouselFormat && !isAudioFormat && !isStructuredTextContent(content) && content.metadata && (
             <div className="bg-primary/5 rounded-xl p-4 border border-primary/20 mb-6">
               <div className="flex items-center gap-4 text-sm">
                 {content.metadata.word_count && (
@@ -1100,6 +884,37 @@ export function Step6GenerateContent({
                     <span className="font-semibold text-foreground text-xs">{content.metadata.format}</span>
                   </div>
                 )}
+              </div>
+            </div>
+          )}
+
+          {/* Infographic Aspect Ratio Selector */}
+          {isInfographicFormat && (
+            <div className="mb-6">
+              <h4 className="text-sm font-bold text-foreground mb-3 font-['Saira_Semi_Condensed',sans-serif]">
+                Aspect Ratio
+              </h4>
+              <div className="grid grid-cols-5 gap-1.5">
+                {[
+                  { label: '9:16', description: 'Story' },
+                  { label: '1:1', description: 'Square' },
+                  { label: '3:4', description: 'Portrait' },
+                  { label: '4:3', description: 'Landscape' },
+                  { label: '16:9', description: 'Wide' },
+                ].map((ratio) => (
+                  <button
+                    key={ratio.label}
+                    onClick={() => setSelectedAspectRatio(ratio.label)}
+                    className={`flex flex-col items-center gap-0.5 px-2 py-2 rounded-lg border text-xs transition-colors ${
+                      selectedAspectRatio === ratio.label
+                        ? 'border-primary bg-primary/10 text-primary font-semibold'
+                        : 'border-border bg-background text-muted-foreground hover:bg-muted/50'
+                    }`}
+                  >
+                    <span className="font-semibold">{ratio.label}</span>
+                    <span className="text-[10px] opacity-70">{ratio.description}</span>
+                  </button>
+                ))}
               </div>
             </div>
           )}
@@ -1149,41 +964,45 @@ export function Step6GenerateContent({
                 To regenerate carousel content with different templates or copy, use the Regenerate button below.
               </p>
             </div>
-          ) : (
-            <div className="mb-6">
-              <h4 className="text-sm font-bold text-foreground mb-3 font-['Saira_Semi_Condensed',sans-serif]">
-                Quick Refinements
-                {isRefining && <span className="ml-2 text-primary">(Refining...)</span>}
-              </h4>
-              <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
-                {REFINEMENT_PRESETS.map((preset) => {
-                  const isThisRefining = refiningPreset === preset.label
-                  return (
-                    <Button
-                      key={preset.label}
-                      variant="outline"
-                      size="sm"
-                      onClick={() => handleRefine(preset)}
-                      disabled={isRefining}
-                      className="justify-start text-xs"
-                    >
-                      {isThisRefining ? (
-                        <Spinner className="w-3.5 h-3.5" />
-                      ) : (
-                        <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                        </svg>
-                      )}
-                      {preset.label}
-                    </Button>
-                  )
-                })}
+          ) : (() => {
+            const presets = getRefinementPresets(wizardData.format?.format)
+            if (presets.length === 0) return null
+            return (
+              <div className="mb-6">
+                <h4 className="text-sm font-bold text-foreground mb-3 font-['Saira_Semi_Condensed',sans-serif]">
+                  Quick Refinements
+                  {isRefining && <span className="ml-2 text-primary">(Refining...)</span>}
+                </h4>
+                <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
+                  {presets.map((preset) => {
+                    const isThisRefining = refiningPreset === preset.label
+                    return (
+                      <Button
+                        key={preset.label}
+                        variant="outline"
+                        size="sm"
+                        onClick={() => handleRefine(preset)}
+                        disabled={isRefining}
+                        className="justify-start text-xs"
+                      >
+                        {isThisRefining ? (
+                          <Spinner className="w-3.5 h-3.5" />
+                        ) : (
+                          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                          </svg>
+                        )}
+                        {preset.label}
+                      </Button>
+                    )
+                  })}
+                </div>
+                <p className="text-xs text-muted-foreground mt-2 font-['Montserrat',sans-serif]">
+                  Each refinement creates a new version you can compare.
+                </p>
               </div>
-              <p className="text-xs text-muted-foreground mt-2 font-['Montserrat',sans-serif]">
-                Each refinement creates a new version you can compare.
-              </p>
-            </div>
-          )}
+            )
+          })()}
 
           {/* Audio Generation — voice selector + Generate TTS */}
           {isAudioFormat && content && (isAudioScriptOutput(content) || isPodcastScriptOutput(content)) && (() => {
@@ -1207,7 +1026,7 @@ export function Step6GenerateContent({
                 </h4>
 
                 {/* Voice Picker(s) */}
-                {!audioFile && (
+                {!audioGen.audioFile && (
                   <div className="mb-3">
                     {isPodcast ? (
                       <div className="grid grid-cols-2 gap-3">
@@ -1241,12 +1060,12 @@ export function Step6GenerateContent({
                                     <button
                                       onClick={(e) => {
                                         e.stopPropagation()
-                                        playVoicePreview(v.preview_url, v.id)
+                                        audioGen.playVoicePreview(v.preview_url, v.id)
                                       }}
                                       className="p-1 rounded-full hover:bg-muted transition-colors flex-shrink-0 ml-1"
                                       aria-label={`Preview ${v.label} voice`}
                                     >
-                                      {previewingVoice === v.id ? (
+                                      {audioGen.previewingVoice === v.id ? (
                                         <Pause className="w-3 h-3 text-primary" />
                                       ) : (
                                         <Play className="w-3 h-3 text-muted-foreground" />
@@ -1288,12 +1107,12 @@ export function Step6GenerateContent({
                                     <button
                                       onClick={(e) => {
                                         e.stopPropagation()
-                                        playVoicePreview(v.preview_url, v.id)
+                                        audioGen.playVoicePreview(v.preview_url, v.id)
                                       }}
                                       className="p-1 rounded-full hover:bg-muted transition-colors flex-shrink-0 ml-1"
                                       aria-label={`Preview ${v.label} voice`}
                                     >
-                                      {previewingVoice === v.id ? (
+                                      {audioGen.previewingVoice === v.id ? (
                                         <Pause className="w-3 h-3 text-primary" />
                                       ) : (
                                         <Play className="w-3 h-3 text-muted-foreground" />
@@ -1337,12 +1156,12 @@ export function Step6GenerateContent({
                                   <button
                                     onClick={(e) => {
                                       e.stopPropagation()
-                                      playVoicePreview(v.preview_url, v.id)
+                                      audioGen.playVoicePreview(v.preview_url, v.id)
                                     }}
                                     className="p-1 rounded-full hover:bg-muted transition-colors flex-shrink-0 ml-1"
                                     aria-label={`Preview ${v.label} voice`}
                                   >
-                                    {previewingVoice === v.id ? (
+                                    {audioGen.previewingVoice === v.id ? (
                                       <Pause className="w-3 h-3 text-primary" />
                                     ) : (
                                       <Play className="w-3 h-3 text-muted-foreground" />
@@ -1359,25 +1178,25 @@ export function Step6GenerateContent({
                 )}
 
                 {/* Audio error */}
-                {audioError && (
+                {audioGen.audioError && (
                   <div className="mb-3 px-3 py-2 bg-destructive/5 border border-destructive/20 rounded-lg text-xs text-destructive">
-                    {audioError}
+                    {audioGen.audioError}
                   </div>
                 )}
 
                 {/* Generate button */}
-                {!audioFile && (
+                {!audioGen.audioFile && (
                   <Button
                     variant="default"
                     size="default"
-                    onClick={handleGenerateAudio}
-                    disabled={isGeneratingAudio}
+                    onClick={audioGen.handleGenerateAudio}
+                    disabled={audioGen.isGeneratingAudio}
                     className="w-full"
                   >
-                    {isGeneratingAudio ? (
+                    {audioGen.isGeneratingAudio ? (
                       <>
                         <Spinner className="w-4 h-4" />
-                        {audioProgress || `Synthesising ${totalTurns} ${isPodcast ? 'dialogue turns' : 'segments'}...`}
+                        {audioGen.audioProgress || `Synthesising ${totalTurns} ${isPodcast ? 'dialogue turns' : 'segments'}...`}
                       </>
                     ) : (
                       <>
@@ -1391,9 +1210,9 @@ export function Step6GenerateContent({
                 )}
 
                 {/* Re-generate link (when audio already generated) */}
-                {audioFile && (
+                {audioGen.audioFile && (
                   <button
-                    onClick={() => { setAudioFile(null); setAudioError(null) }}
+                    onClick={() => { audioGen.setAudioFile(null); audioGen.setAudioError(null) }}
                     className="text-xs text-primary hover:text-primary/80 font-semibold"
                   >
                     Re-generate with different voice{isPodcast ? 's' : ''}

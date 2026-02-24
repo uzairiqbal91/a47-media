@@ -133,4 +133,23 @@
     box-shadow: 0 0 0 1px hsl(var(--primary) / 0.1),
                 0 4px 16px hsl(var(--primary) / 0.08);
   }
+
+  /* Wizard card shimmer sweep on hover */
+  .wizard-card-shimmer {
+    position: relative;
+    overflow: hidden;
+  }
+  .wizard-card-shimmer::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(120deg, transparent 0%, transparent 40%, hsl(var(--primary) / 0.08) 50%, transparent 60%, transparent 100%);
+    transform: translateX(-100%);
+    transition: transform 0s;
+    pointer-events: none;
+  }
+  .wizard-card-shimmer:hover::after {
+    transform: translateX(100%);
+    transition: transform 0.6s ease-out;
+  }
 }

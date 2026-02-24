@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter, callOpenRouterImageGen, parseAIResponse } from '@/lib/ai/openrouter'
+import { VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
 
 function getFormatConstraints(specName: string): string {
   const constraints: Record<string, string> = {
@@ -39,11 +40,24 @@ export async function POST(
   try {
     const { id: runId } = await params
     const body = await request.json()
-    const { instruction } = body
+    const { instruction, aspect_ratio: aspectRatio } = body
 
-    if (!instruction) {
+    if (!instruction || typeof instruction !== 'string') {
       return NextResponse.json(
         { error: 'Refinement instruction is required' },
+        { status: 400 }
+      )
+    }
+
+    // Sanitize instruction: limit length and strip control characters
+    const sanitizedInstruction = instruction
+      .slice(0, 500)
+      .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
+      .trim()
+
+    if (!sanitizedInstruction) {
+      return NextResponse.json(
+        { error: 'Invalid refinement instruction' },
         { status: 400 }
       )
     }
@@ -76,6 +90,15 @@ export async function POST(
       )
     }
 
+    // Auth + ownership check
+    const { data: { user } } = await supabase.auth.getUser()
+    if (!user || run.publisher_id !== user.id) {
+      return NextResponse.json(
+        { error: 'Unauthorized' },
+        { status: 401 }
+      )
+    }
+
     // Fetch current content
     const { data: currentContent, error: contentError } = await supabase
       .from('content_outputs')
@@ -96,7 +119,7 @@ export async function POST(
     const { data: deductResult, error: deductError } = await serviceClient.rpc('deduct_credit', {
       p_publisher_id: run.publisher_id,
       p_run_id: runId,
-      p_description: `Content refinement: ${run.format_specs.spec_name} (${instruction})`
+      p_description: `Content refinement: ${run.format_specs.spec_name} (${sanitizedInstruction})`
     })
 
     if (deductError) {
@@ -110,10 +133,11 @@ export async function POST(
     // Check if this is an infographic refinement
     if (currentContent.infographic_image) {
       const originalPrompt = currentContent.infographic_image.prompt_used
-      const refinedPrompt = `${originalPrompt}\n\nAdditional instruction: ${instruction}`
+      const refinedPrompt = `${originalPrompt}\n\nAdditional instruction: ${sanitizedInstruction}`
 
       // Generate new image with refined prompt
-      const { base64Data, mimeType, textResponse } = await callOpenRouterImageGen(refinedPrompt)
+      const validRatio = aspectRatio && VALID_ASPECT_RATIOS.includes(aspectRatio) ? aspectRatio : '9:16'
+      const { base64Data, mimeType, textResponse } = await callOpenRouterImageGen(refinedPrompt, validRatio)
 
       // Convert base64 to Uint8Array
       const imageBuffer = Buffer.from(base64Data, 'base64')
@@ -245,7 +269,7 @@ Spec Details: ${JSON.stringify(format.spec_details, null, 2)}
 ---
 
 Refinement Instruction:
-${instruction}
+${sanitizedInstruction}
 
 ---
 
@@ -258,12 +282,19 @@ Apply this refinement to the content. Return the complete refined content in the
       userPrompt,
       {
         temperature: 0.7,
-        maxTokens: 8192
+        maxTokens: 8192,
+        responseFormat: { type: 'json_object' },
       }
     )
 
     // Parse the AI response
     const refined = parseAIResponse(aiResponse)
+    if (!refined) {
+      return NextResponse.json(
+        { error: 'Failed to parse refined content. Please try again.' },
+        { status: 500 }
+      )
+    }
 
     // Get next version number
     const nextVersion = currentContent.version_number + 1

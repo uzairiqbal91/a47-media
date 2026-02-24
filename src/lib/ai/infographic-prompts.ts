@@ -7,8 +7,12 @@ import type { GraphicStructure } from '@/types/database'
 export const GENERATE_INFOGRAPHIC_PROMPT = (
   graphicStructure: GraphicStructure,
   articleTitle: string,
-  articleSummary: string
+  articleSummary: string,
+  dimensions?: { width: number; height: number; label: string }
 ): string => {
+  const w = dimensions?.width ?? 1080
+  const h = dimensions?.height ?? 1920
+  const ratioLabel = dimensions?.label ?? '9:16'
   const { visual_hierarchy, slides_or_sections, design_specs } = graphicStructure
 
   const sectionsText = slides_or_sections
@@ -26,7 +30,7 @@ export const GENERATE_INFOGRAPHIC_PROMPT = (
   const typography = design_specs.typography || 'Modern sans-serif'
   const iconStyle = design_specs.icon_style || 'flat'
 
-  return `Create a single vertical infographic image (1080x1920 pixels, 9:16 aspect ratio) for an Instagram Story.
+  return `Create a single infographic image (${w}x${h} pixels, ${ratioLabel} aspect ratio).
 
 TOPIC: "${articleTitle}"
 SUMMARY: ${articleSummary}

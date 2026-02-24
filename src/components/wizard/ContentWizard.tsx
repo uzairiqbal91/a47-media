@@ -20,6 +20,9 @@ import type {
   VideoType,
 } from '@/types/wizard'
 import { STEP_DOWNSTREAM_FIELDS } from '@/types/wizard'
+import { shouldSkipStoryboard } from '@/lib/wizard/format-config'
+import { useBackgroundJobs, selectActiveJobs } from '@/stores/background-jobs'
+import { Spinner } from '@/components/ui/spinner'
 
 interface ContentWizardProps {
   userId: string
@@ -47,11 +50,6 @@ const ALL_STEPS: StepDef[] = [
   { id: 'content', title: 'Generate', description: 'Create final output' },
 ]
 
-// Text and graphics formats skip the storyboard step (angle → content directly)
-function shouldSkipStoryboard(format: WizardFormatSpec | null): boolean {
-  const f = (format?.format || '').toLowerCase()
-  return f === 'text' || f === 'graphics'
-}
 
 export function ContentWizard({
   userId,
@@ -63,6 +61,7 @@ export function ContentWizard({
   videoTypes = [],
 }: ContentWizardProps) {
   const router = useRouter()
+  const activeJobs = useBackgroundJobs(selectActiveJobs)
   const [currentStepIndex, setCurrentStepIndex] = useState(0)
   const [maxStepReached, setMaxStepReached] = useState(0)
   const [wizardData, setWizardData] = useState<WizardData>({
@@ -78,16 +77,6 @@ export function ContentWizard({
     videoType: null,
   })
 
-  // Warn before unload when a run is in progress
-  useEffect(() => {
-    if (!wizardData.runId) return
-    const handler = (e: BeforeUnloadEvent) => {
-      e.preventDefault()
-    }
-    window.addEventListener('beforeunload', handler)
-    return () => window.removeEventListener('beforeunload', handler)
-  }, [wizardData.runId])
-
   // Right panel state
   const [rightPanelContent, setRightPanelContent] = useState<ReactNode>(null)
   const [rightPanelKey, setRightPanelKey] = useState<string>('')
@@ -99,7 +88,7 @@ export function ContentWizard({
 
   // Compute active steps based on selected format
   const steps = useMemo(() => {
-    if (shouldSkipStoryboard(wizardData.format)) {
+    if (shouldSkipStoryboard(wizardData.format?.format)) {
       return ALL_STEPS.filter(s => s.id !== 'storyboard')
     }
     return ALL_STEPS
@@ -272,9 +261,17 @@ export function ContentWizard({
         <h1 className="text-lg font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground">
           Content Creation Wizard
         </h1>
-        <span className="text-xs font-['Montserrat',sans-serif] font-semibold bg-muted px-3 py-1.5 rounded-full text-muted-foreground">
-          Step {currentStepIndex + 1} of {steps.length}
-        </span>
+        <div className="flex items-center gap-3">
+          {activeJobs.length > 0 && (
+            <span className="flex items-center gap-1.5 text-xs font-['Montserrat',sans-serif] font-semibold bg-primary/10 text-primary px-3 py-1.5 rounded-full">
+              <Spinner className="w-3 h-3" />
+              Generating {activeJobs[0].formatName}...
+            </span>
+          )}
+          <span className="text-xs font-['Montserrat',sans-serif] font-semibold bg-muted px-3 py-1.5 rounded-full text-muted-foreground">
+            Step {currentStepIndex + 1} of {steps.length}
+          </span>
+        </div>
       </div>
 
       {/* Two-panel layout */}

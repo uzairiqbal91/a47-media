@@ -1,7 +1,8 @@
 'use client'
 
-import React from 'react'
+import React, { useState, useEffect } from 'react'
 import { motion } from 'motion/react'
+import { ChevronDown, ChevronUp } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { FinalContentDisplay } from '@/components/history/FinalContentDisplay'
@@ -65,7 +66,7 @@ export const ContentOutputView = React.memo(function ContentOutputView({
                 </svg>
                 <h4 className="font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">Infographic</h4>
                 <span className="text-xs bg-purple-200 text-purple-700 px-2 py-0.5 rounded-full font-semibold">
-                  1080 x 1920
+                  {content.infographic_image.aspect_ratio || '9:16'}
                 </span>
               </div>
               <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
@@ -79,7 +80,7 @@ export const ContentOutputView = React.memo(function ContentOutputView({
                   src={content.infographic_image.image_url}
                   alt="Generated infographic"
                   className="w-full h-auto"
-                  style={{ aspectRatio: '9/16' }}
+                  style={{ aspectRatio: (content.infographic_image.aspect_ratio || '9:16').replace(':', '/') }}
                 />
                 <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-3">
                   <Button variant="default" size="sm" onClick={handleDownloadInfographic}>
@@ -245,20 +246,73 @@ export const ContentOutputView = React.memo(function ContentOutputView({
           </motion.div>
         )}
 
-        {/* Regular Content Display (non-carousel, non-infographic) */}
-        {!content.carousel_structure && !content.carousel_copy && !content.infographic_image && (
-          <motion.div variants={sectionCardItem}>
-            <FormatContentDisplay content={content} formatSpecName={formatSpecName} />
-          </motion.div>
-        )}
-
-        {/* Audio Player — shown after synthesis */}
-        {isAudioFormat && audioFile && (
-          <motion.div variants={sectionCardItem} className="mt-4">
-            <AudioPlayer audioFile={audioFile} />
-          </motion.div>
+        {/* Audio: Collapsible Script + Player */}
+        {isAudioFormat && !content.carousel_structure && !content.carousel_copy && !content.infographic_image ? (
+          <AudioScriptSection
+            content={content}
+            formatSpecName={formatSpecName}
+            audioFile={audioFile}
+          />
+        ) : (
+          <>
+            {/* Regular Content Display (non-carousel, non-infographic) */}
+            {!content.carousel_structure && !content.carousel_copy && !content.infographic_image && (
+              <motion.div variants={sectionCardItem}>
+                <FormatContentDisplay content={content} formatSpecName={formatSpecName} />
+              </motion.div>
+            )}
+          </>
         )}
       </motion.div>
     </div>
   )
 })
+
+/** Collapsible script + audio player for audio formats */
+function AudioScriptSection({
+  content,
+  formatSpecName,
+  audioFile,
+}: {
+  content: any
+  formatSpecName: string
+  audioFile: AudioFileMetadata | null
+}) {
+  const [scriptExpanded, setScriptExpanded] = useState(true)
+
+  // Auto-collapse script when audio is synthesized
+  useEffect(() => {
+    if (audioFile) setScriptExpanded(false)
+  }, [audioFile])
+
+  return (
+    <>
+      <motion.div variants={sectionCardItem}>
+        <button
+          onClick={() => setScriptExpanded(!scriptExpanded)}
+          className="w-full flex items-center justify-between px-4 py-3 rounded-xl bg-muted/50 border hover:bg-muted/80 transition-colors"
+        >
+          <span className="text-sm font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
+            Script
+          </span>
+          {scriptExpanded ? (
+            <ChevronUp className="w-4 h-4 text-muted-foreground" />
+          ) : (
+            <ChevronDown className="w-4 h-4 text-muted-foreground" />
+          )}
+        </button>
+        {scriptExpanded && (
+          <div className="mt-2">
+            <FormatContentDisplay content={content} formatSpecName={formatSpecName} />
+          </div>
+        )}
+      </motion.div>
+
+      {audioFile && (
+        <motion.div variants={sectionCardItem} className="mt-4">
+          <AudioPlayer audioFile={audioFile} />
+        </motion.div>
+      )}
+    </>
+  )
+}
