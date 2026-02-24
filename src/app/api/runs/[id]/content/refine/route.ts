@@ -76,6 +76,15 @@ export async function POST(
       )
     }
 
+    // Auth + ownership check
+    const { data: { user } } = await supabase.auth.getUser()
+    if (!user || run.publisher_id !== user.id) {
+      return NextResponse.json(
+        { error: 'Unauthorized' },
+        { status: 401 }
+      )
+    }
+
     // Fetch current content
     const { data: currentContent, error: contentError } = await supabase
       .from('content_outputs')

@@ -50,10 +50,13 @@ export function useSilentStoryboard({
       return
     }
 
+    // Check abort after the DB query (not wired to signal)
+    if (parentSignal.aborted) return
+
     setGeneratingStatus('Preparing content structure...')
     const storyboardController = new AbortController()
     abortRef.current = storyboardController
-    parentSignal.addEventListener('abort', () => storyboardController.abort())
+    parentSignal.addEventListener('abort', () => storyboardController.abort(), { once: true })
 
     const res = await fetch(`/api/runs/${runId}/storyboard`, {
       method: 'POST',

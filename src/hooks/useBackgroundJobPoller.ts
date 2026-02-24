@@ -11,25 +11,38 @@ const STALE_THRESHOLD_MS = 30 * 60 * 1000 // 30 minutes
 /**
  * Polls Supabase for status updates on active background generation jobs.
  * Mount at dashboard layout level so polling persists across page navigations.
+ *
+ * Reads store via getState() inside the async poll callback to avoid
+ * stale closures — the effect only re-mounts when the active-job count
+ * transitions between zero and non-zero.
  */
 export function useBackgroundJobPoller() {
-  const activeJobs = useBackgroundJobs(selectActiveJobs)
-  const updateJob = useBackgroundJobs(state => state.updateJob)
-  const removeJob = useBackgroundJobs(state => state.removeJob)
+  const hasActiveJobs = useBackgroundJobs(state => selectActiveJobs(state).length > 0)
   const router = useRouter()
 
   useEffect(() => {
-    if (activeJobs.length === 0) return
+    if (!hasActiveJobs) return
 
     let timeoutId: NodeJS.Timeout
+    let isPolling = false
 
     const poll = async () => {
-      if (document.hidden) {
+      if (document.hidden || isPolling) {
         timeoutId = setTimeout(poll, 5000)
         return
       }
 
+      isPolling = true
+
       try {
+        const { jobs, updateJob, removeJob } = useBackgroundJobs.getState()
+        const activeJobs = jobs.filter(j => j.status === 'generating')
+
+        if (activeJobs.length === 0) {
+          isPolling = false
+          return
+        }
+
         const supabase = createClient()
         const runIds = activeJobs.map(j => j.runId)
 
@@ -75,13 +88,15 @@ export function useBackgroundJobPoller() {
         }
       } catch {
         // Silent failure — next poll will retry
+      } finally {
+        isPolling = false
       }
 
       timeoutId = setTimeout(poll, 5000)
     }
 
     const handleVisibility = () => {
-      if (!document.hidden) poll()
+      if (!document.hidden && !isPolling) poll()
     }
     document.addEventListener('visibilitychange', handleVisibility)
 
@@ -91,5 +106,5 @@ export function useBackgroundJobPoller() {
       clearTimeout(timeoutId)
       document.removeEventListener('visibilitychange', handleVisibility)
     }
-  }, [activeJobs.length]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [hasActiveJobs, router])
 }

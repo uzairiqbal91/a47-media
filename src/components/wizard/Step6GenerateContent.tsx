@@ -15,7 +15,7 @@ import { downloadFile, downloadText, downloadAsZip } from '@/lib/downloads'
 import type { AudioFileMetadata } from '@/types/database'
 import { ContentOutputView } from './right-panels/ContentOutputView'
 import { Play, Pause } from 'lucide-react'
-import type { WizardData } from '@/types/wizard'
+import type { WizardData, WizardContent } from '@/types/wizard'
 import { CAROUSEL_FORMATS, getRefinementPresets, type RefinementPreset } from '@/lib/wizard/format-config'
 import { toast } from 'sonner'
 import { useBackgroundJobs } from '@/stores/background-jobs'
@@ -23,6 +23,19 @@ import { useImagePolling } from './hooks/useImagePolling'
 import { useVideoPolling } from './hooks/useVideoPolling'
 import { useAudioGeneration } from './hooks/useAudioGeneration'
 import { useSilentStoryboard } from './hooks/useSilentStoryboard'
+
+/** Lightweight shape of a content_outputs row used for version switching */
+interface ContentOutputRow {
+  version_number: number
+  is_current: boolean
+  created_at: string
+  content: Record<string, any> | null
+  carousel_structure?: Record<string, any> | null
+  carousel_copy?: Record<string, any> | null
+  generated_image_urls?: string[] | null
+  infographic_image?: { image_url: string; [key: string]: unknown } | null
+  audio_file?: AudioFileMetadata | null
+}
 
 interface Step6Props {
   wizardData: WizardData
@@ -38,14 +51,16 @@ export function Step6GenerateContent({
 }: Step6Props) {
   const router = useRouter()
   const [isGenerating, setIsGenerating] = useState(false)
-  const [content, setContent] = useState<any | null>(wizardData.content)
+  // Content shape varies by format (carousel, infographic, text, audio, video)
+  // so we use Record<string, any> for the local working copy
+  const [content, setContent] = useState<Record<string, any> | null>(wizardData.content as Record<string, any> | null)
   const [isRefining, setIsRefining] = useState(false)
   const [isDownloading, setIsDownloading] = useState(false)
   const [refiningPreset, setRefiningPreset] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [insufficientCredits, setInsufficientCredits] = useState(false)
   const [currentVersion, setCurrentVersion] = useState(1)
-  const [allVersions, setAllVersions] = useState<any[]>([])
+  const [allVersions, setAllVersions] = useState<ContentOutputRow[]>([])
   const [showVersionComparison, setShowVersionComparison] = useState(false)
   const [generatingStatus, setGeneratingStatus] = useState<string | null>(null)
 
@@ -331,10 +346,9 @@ export function Step6GenerateContent({
       // Release spinner before Figma rendering (non-blocking)
       setIsGenerating(false)
 
-      // Update background job status + dismiss loading toast
+      // Update background job status (poller handles toast resolution)
       if (runId) {
         updateJob(runId, { status: 'completed' })
-        toast.success(`${formatName} is ready!`, { id: `gen-${runId}`, duration: 4000 })
       }
 
       // Bail if aborted during post-generation work
@@ -398,11 +412,10 @@ export function Step6GenerateContent({
       setError(error instanceof Error ? error.message : 'Failed to generate content. Please try again.')
       setIsGenerating(false)
 
-      // Update background job status + show error toast
+      // Update background job status (poller handles toast resolution)
       const runId = wizardData.runId
       if (runId) {
         updateJob(runId, { status: 'failed' })
-        toast.error('Content generation failed', { id: `gen-${runId}` })
       }
     }
   }

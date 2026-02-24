@@ -4,10 +4,11 @@ import { useState, useRef, useCallback } from 'react'
 import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import type { AudioFileMetadata } from '@/types/database'
+import type { WizardContent } from '@/types/wizard'
 
 interface UseAudioGenerationOptions {
   runId: string | null
-  content: any | null
+  content: WizardContent | null
   selectedVoice: QwenTTSVoice
   selectedGuestVoice: QwenTTSVoice
   onVersionsRefresh: () => Promise<void>
