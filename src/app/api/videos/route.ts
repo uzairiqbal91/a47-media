@@ -53,7 +53,6 @@ export async function POST(request: Request) {
       .from('videos')
       .getPublicUrl(fileName)
 
-    // Insert using the authenticated client (respects RLS)
     const { data, error } = await supabase
       .from('videos')
       .insert([{

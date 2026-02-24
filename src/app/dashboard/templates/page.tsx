@@ -13,12 +13,14 @@ import { BrandKitAvatar } from '@/components/brand-kit/BrandKitAvatar'
 import { BrandKitFigmaLinks } from '@/components/brand-kit/BrandKitFigmaLinks'
 import { DEFAULT_BRAND_COLORS } from '@/types/brand-kit'
 import type { BrandKit, BrandColors, BrandKitTemplate } from '@/types/brand-kit'
+import { VoiceManager } from '@/components/voices/VoiceManager'
 import Link from 'next/link'
 import { Download, Upload, AlertCircle, LayoutGrid, Loader2, Palette } from 'lucide-react'
 
 export default function TemplatesPage() {
   const searchParams = useSearchParams()
-  const initialTab = searchParams.get('tab') === 'brand-kit' ? 'brand-kit' : 'design-templates'
+  const tabParam = searchParams.get('tab')
+  const initialTab = tabParam === 'brand-kit' ? 'brand-kit' : tabParam === 'voices' ? 'voices' : 'design-templates'
 
   // Figma templates state
   const [templates, setTemplates] = useState<BackendTemplateListItem[]>([])
@@ -89,7 +91,7 @@ export default function TemplatesPage() {
 
       {/* Tabs */}
       <Tabs defaultValue={initialTab} className="space-y-6">
-        <TabsList className="bg-card p-1 rounded-lg border grid grid-cols-2 w-full max-w-sm">
+        <TabsList className="bg-card p-1 rounded-lg border grid grid-cols-3 w-full max-w-md">
           <TabsTrigger
             value="design-templates"
             className="data-[state=active]:bg-primary data-[state=active]:text-white rounded-md"
@@ -101,6 +103,12 @@ export default function TemplatesPage() {
             className="data-[state=active]:bg-primary data-[state=active]:text-white rounded-md"
           >
             Brand Kit
+          </TabsTrigger>
+          <TabsTrigger
+            value="voices"
+            className="data-[state=active]:bg-primary data-[state=active]:text-white rounded-md"
+          >
+            Voices
           </TabsTrigger>
         </TabsList>
 
@@ -196,6 +204,11 @@ export default function TemplatesPage() {
               <BrandKitAvatar avatarUrl={avatarUrl} onAvatarUrlChange={setAvatarUrl} />
             </>
           )}
+        </TabsContent>
+
+        {/* Voices Tab */}
+        <TabsContent value="voices" className="space-y-8">
+          <VoiceManager />
         </TabsContent>
       </Tabs>
     </div>

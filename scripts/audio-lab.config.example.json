@@ -1,0 +1,20 @@
+{
+  "format": "Audio Short",
+  "script": {
+    "model": "anthropic/claude-sonnet-4.5",
+    "temperature": 0.7,
+    "maxTokens": 4096,
+    "systemPromptOverride": null
+  },
+  "tts": {
+    "provider": "dashscope",
+    "voice": "Neil",
+    "guestVoice": "Elias",
+    "silenceGapSeconds": 0.75,
+    "chunkSize": 500
+  },
+  "output": {
+    "dir": null,
+    "play": false
+  }
+}

@@ -25,18 +25,19 @@ import {
   getTextFormatMaxTokens,
   getAudioFormatPrompt,
   getAudioFormatMaxTokens,
+  getTTSInstructions,
   buildHeroImagePrompt,
 } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { getTemplatesForCarousel, formatTemplatesForPrompt } from '@/lib/templates'
 import {
-  synthesizeSpeech,
+  synthesizeSpeechWithConfig,
   chunkTextForTTS,
-  stripPacingCues,
+  prepareTTSText,
   concatenateWavBuffers,
   interleaveWithSilence,
 } from '@/lib/ai/dashscope-tts'
-import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
+import type { QwenTTSVoice, VoiceConfig } from '@/lib/ai/dashscope-tts'
 import {
   isAudioScriptOutput,
   isPodcastScriptOutput,
@@ -843,14 +844,54 @@ Transform this storyboard into publish-ready content that matches the creator's 
 // AUDIO TTS SYNTHESIS
 // ============================================
 
-/** Default voices for automated TTS when no user is present to choose */
+/** Default voices for automated TTS when no cloned voice is configured */
 const DEFAULT_VOICE: QwenTTSVoice = 'Neil'
 const DEFAULT_GUEST_VOICE: QwenTTSVoice = 'Elias'
+
+/**
+ * Look up the publisher's brand kit cloned voice, if linked.
+ * Returns a VoiceConfig for the cloned voice, or a stock fallback.
+ */
+async function resolveAutomationVoice(
+  publisherId: string,
+  client: SupabaseClient
+): Promise<VoiceConfig> {
+  try {
+    const { data: brandKit } = await client
+      .from('brand_kits')
+      .select('cloned_voice_id')
+      .eq('publisher_id', publisherId)
+      .single()
+
+    if (brandKit?.cloned_voice_id) {
+      const { data: voice } = await client
+        .from('cloned_voices')
+        .select('dashscope_voice_id, dashscope_model, status')
+        .eq('id', brandKit.cloned_voice_id)
+        .eq('status', 'ready')
+        .single()
+
+      if (voice?.dashscope_voice_id) {
+        return {
+          type: 'clone',
+          dashscopeVoiceId: voice.dashscope_voice_id,
+          model: voice.dashscope_model,
+        }
+      }
+    }
+  } catch {
+    // Non-fatal — fall back to stock voice
+  }
+
+  return { type: 'stock', voiceId: DEFAULT_VOICE }
+}
 
 /**
  * Synthesize audio (TTS) for a completed audio run.
  * Mirrors the logic in /api/runs/[id]/audio/route.ts but runs server-side
  * with service client (no cookie auth needed).
+ *
+ * Automatically uses the publisher's brand kit cloned voice if available.
  */
 export async function synthesizeAudioForRun(
   runId: string,
@@ -883,6 +924,21 @@ export async function synthesizeAudioForRun(
     .eq('id', runId)
     .single()
 
+  // Resolve voice: prefer cloned voice from brand kit, fall back to stock
+  const hostConfig = await resolveAutomationVoice(publisherId, client)
+  const guestConfig: VoiceConfig = { type: 'stock', voiceId: DEFAULT_GUEST_VOICE }
+
+  // Derive TTS instructions from format name
+  const audioContentMeta = (contentOutput.content as Record<string, unknown>)?.generation_meta as Record<string, unknown> | undefined
+  const audioFormatName = (audioContentMeta?.format as string) || ''
+  const ttsInstructions = getTTSInstructions(audioFormatName)
+
+  console.log(`[synthesizeAudioForRun] Voice config:`, {
+    host: hostConfig.type === 'clone' ? `clone:${hostConfig.dashscopeVoiceId}` : `stock:${hostConfig.voiceId}`,
+    guest: `stock:${guestConfig.voiceId}`,
+    instructions: ttsInstructions ? `${audioFormatName} default` : 'none',
+  })
+
   // Synthesize all segments
   const allSegmentBuffers: ArrayBuffer[] = []
 
@@ -890,13 +946,16 @@ export async function synthesizeAudioForRun(
     const podcastScript = contentOutput.content as PodcastScriptOutput
     for (const segment of podcastScript.script.segments) {
       for (const turn of segment.dialogue) {
-        const turnVoice = turn.speaker === 'HOST' ? DEFAULT_VOICE : DEFAULT_GUEST_VOICE
-        const cleanText = stripPacingCues(turn.text)
+        const turnConfig = turn.speaker === 'HOST' ? hostConfig : guestConfig
+        const turnInstructions = turn.tts_instructions || ttsInstructions
+        const cleanText = prepareTTSText(turn.text)
         const textChunks = chunkTextForTTS(cleanText)
 
         const chunkBuffers: ArrayBuffer[] = []
         for (const chunk of textChunks) {
-          const result = await synthesizeSpeech({ text: chunk, voice: turnVoice })
+          const result = await synthesizeSpeechWithConfig(chunk, turnConfig, {
+            instructions: turnInstructions,
+          })
           chunkBuffers.push(result.audioBuffer)
         }
 
@@ -910,12 +969,15 @@ export async function synthesizeAudioForRun(
   } else {
     const audioScript = contentOutput.content as AudioScriptOutput
     for (const segment of audioScript.script.segments) {
-      const cleanText = stripPacingCues(segment.script)
+      const segmentInstructions = segment.tts_instructions || ttsInstructions
+      const cleanText = prepareTTSText(segment.script)
       const textChunks = chunkTextForTTS(cleanText)
 
       const chunkBuffers: ArrayBuffer[] = []
       for (const chunk of textChunks) {
-        const result = await synthesizeSpeech({ text: chunk, voice: DEFAULT_VOICE })
+        const result = await synthesizeSpeechWithConfig(chunk, hostConfig, {
+          instructions: segmentInstructions,
+        })
         chunkBuffers.push(result.audioBuffer)
       }
 
@@ -966,12 +1028,15 @@ export async function synthesizeAudioForRun(
       )
     : (contentOutput.content as AudioScriptOutput).script.segments.length
 
+  const hostVoiceLabel = hostConfig.type === 'stock' ? hostConfig.voiceId : `clone:${hostConfig.dashscopeVoiceId}`
+  const modelUsed = hostConfig.type === 'clone' ? 'qwen3-tts-vc-2026-01-22' : 'qwen3-tts-instruct-flash'
+
   const audioFileMetadata: AudioFileMetadata = {
     file_url: signedUrlData.signedUrl,
     storage_path: storagePath,
-    voice_id: DEFAULT_VOICE,
+    voice_id: hostVoiceLabel,
     guest_voice_id: isPodcast ? DEFAULT_GUEST_VOICE : undefined,
-    model: 'qwen3-tts-instruct-flash',
+    model: modelUsed,
     generated_at: new Date().toISOString(),
     total_segments: totalSegments,
     news_id: run?.news_id || '',
@@ -1043,6 +1108,10 @@ export interface ExecutionResult {
   error?: string
 }
 
+interface AutomationStatsUpdateOptions {
+  incrementRunCount?: boolean
+}
+
 interface NotificationParams {
   publisherId: string
   type: 'automation_complete' | 'automation_failed' | 'system'
@@ -1065,6 +1134,7 @@ export async function executeAutomation(
 ): Promise<ExecutionResult> {
   const automationId = automation.id
   let runId: string | null = null
+  let statsUpdatedForThisExecution = false
 
   console.log(`[AutomationExecute] Running automation "${automation.name}" (${automationId})`)
 
@@ -1091,7 +1161,7 @@ export async function executeAutomation(
         message: 'Edit this automation to select a House Lens.',
         automationId,
       })
-      await updateAutomationStats(automationId, client)
+      await updateAutomationStats(automationId, client, { incrementRunCount: false })
       return { automationId, runId: null, success: false, error: 'no House Lens configured' }
     }
 
@@ -1117,7 +1187,7 @@ export async function executeAutomation(
         message: 'The selected House Lens may have been deleted. Edit this automation to select a new one.',
         automationId,
       })
-      await updateAutomationStats(automationId, client)
+      await updateAutomationStats(automationId, client, { incrementRunCount: false })
       return { automationId, runId: null, success: false, error: 'House Lens not found' }
     }
 
@@ -1146,7 +1216,7 @@ export async function executeAutomation(
           : 'No articles matched your criteria in the selected time period.',
         automationId,
       })
-      await updateAutomationStats(automationId, client)
+      await updateAutomationStats(automationId, client, { incrementRunCount: false })
       return { automationId, runId: null, success: true, error: 'skipped: no matching articles' }
     }
 
@@ -1170,7 +1240,7 @@ export async function executeAutomation(
         message: `Article "${article.title}" was already used in the last 24 hours.`,
         automationId,
       })
-      await updateAutomationStats(automationId, client)
+      await updateAutomationStats(automationId, client, { incrementRunCount: false })
       return { automationId, runId: null, success: true, error: 'skipped: duplicate article' }
     }
 
@@ -1195,6 +1265,11 @@ export async function executeAutomation(
     runId = run.id
     const currentRunId: string = run.id
     console.log(`[AutomationExecute] Run created: ${currentRunId}`)
+
+    // Count this execution attempt immediately after creating a run record.
+    // This avoids stale dashboard stats if execution is interrupted mid-pipeline.
+    await updateAutomationStats(automationId, client)
+    statsUpdatedForThisExecution = true
 
     // Step 4: Generate angles
     const anglesResult = await generateAnglesForRun(currentRunId, client)
@@ -1263,9 +1338,6 @@ export async function executeAutomation(
       },
     })
 
-    // Step 10: Update automation stats
-    await updateAutomationStats(automationId, client)
-
     console.log(`[AutomationExecute] Automation "${automation.name}" completed successfully`)
     return { automationId, runId, success: true }
 
@@ -1284,10 +1356,12 @@ export async function executeAutomation(
         })
     }
 
-    // Always update stats to prevent infinite retry loop on persistent errors
-    await updateAutomationStats(automationId, client).catch((statsErr: Error) => {
-      console.error('[AutomationExecute] Failed to update stats after failure:', statsErr.message)
-    })
+    // Update stats if this execution path didn't already do it after run creation.
+    if (!statsUpdatedForThisExecution) {
+      await updateAutomationStats(automationId, client, { incrementRunCount: !!runId }).catch((statsErr: Error) => {
+        console.error('[AutomationExecute] Failed to update stats after failure:', statsErr.message)
+      })
+    }
 
     // Create failure notification (with runId so user can navigate to partial run)
     await createNotification(client, {
@@ -1305,7 +1379,11 @@ export async function executeAutomation(
   }
 }
 
-export async function updateAutomationStats(automationId: string, client: SupabaseClient): Promise<void> {
+export async function updateAutomationStats(
+  automationId: string,
+  client: SupabaseClient,
+  options?: AutomationStatsUpdateOptions
+): Promise<void> {
   const { data: automation } = await client
     .from('automations')
     .select('run_count, schedule_type, schedule_time, timezone')
@@ -1313,6 +1391,7 @@ export async function updateAutomationStats(automationId: string, client: Supaba
     .single()
 
   const currentCount = automation?.run_count || 0
+  const incrementRunCount = options?.incrementRunCount ?? true
 
   let nextRunAt: string | null = null
   if (automation) {
@@ -1330,7 +1409,7 @@ export async function updateAutomationStats(automationId: string, client: Supaba
     .update({
       last_run_at: new Date().toISOString(),
       next_run_at: nextRunAt,
-      run_count: currentCount + 1,
+      run_count: incrementRunCount ? currentCount + 1 : currentCount,
       updated_at: new Date().toISOString(),
     })
     .eq('id', automationId)

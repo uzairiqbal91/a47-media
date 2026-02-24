@@ -49,3 +49,6 @@ test_run_*.txt
 test_run_*.json
 n8n_workflow_builder.js
 news_prod.json
+
+# Audio lab experiments (large WAV files)
+experiments/

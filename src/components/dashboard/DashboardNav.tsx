@@ -16,6 +16,7 @@ import {
   Wand2,
   Video,
   BookOpen,
+  Mic,
   HelpCircle,
   Menu,
 } from 'lucide-react'
@@ -29,6 +30,7 @@ const navItems = [
   { label: 'Automations', href: '/dashboard/automations', icon: Wand2 },
   { label: 'Video', href: '/dashboard/video', icon: Video },
   { label: 'Brand Knowledge', href: '/dashboard/brand-rag', icon: BookOpen },
+  { label: 'Voices', href: '/dashboard/voices', icon: Mic },
 ]
 
 function isRouteActive(pathname: string | null, href: string): boolean {

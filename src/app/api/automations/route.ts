@@ -36,9 +36,34 @@ export async function GET() {
       return NextResponse.json({ error: 'Failed to fetch automations' }, { status: 500 })
     }
 
+    const automationsWithLiveStats = await Promise.all(
+      (automations || []).map(async (automation: any) => {
+        const { count: liveRunCount } = await supabase
+          .from('runs')
+          .select('*', { count: 'exact', head: true })
+          .eq('publisher_id', user.id)
+          .eq('automation_id', automation.id)
+
+        const { data: latestRun } = await supabase
+          .from('runs')
+          .select('created_at')
+          .eq('publisher_id', user.id)
+          .eq('automation_id', automation.id)
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle()
+
+        return {
+          ...automation,
+          run_count: liveRunCount || 0,
+          last_run_at: latestRun?.created_at || null,
+        }
+      })
+    )
+
     return NextResponse.json({
       success: true,
-      automations: automations || [],
+      automations: automationsWithLiveStats,
     })
   } catch (error) {
     console.error('Error in GET /api/automations:', error)

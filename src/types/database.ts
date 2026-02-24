@@ -179,10 +179,33 @@ export interface ContentOutput {
   carousel_copy?: CarouselCopy | null
   generated_image_urls?: string[] | null
   audio_file?: AudioFileMetadata | null
+  hero_image?: HeroImageMetadata | null
   video_url?: string | null
   video_status?: 'processing' | 'completed' | 'failed' | null
   video_progress?: number | null
   video_stage?: string | null
+}
+
+// ============================================
+// CLONED VOICE TYPE DEFINITIONS
+// ============================================
+
+export type ClonedVoiceStatus = 'registering' | 'ready' | 'failed'
+
+export interface ClonedVoice {
+  id: string
+  publisher_id: string
+  name: string
+  dashscope_voice_id: string | null
+  dashscope_model: string              // e.g. "qwen3-tts-vc-2026-01-22"
+  preferred_name: string               // DashScope preferred_name (max 16 chars, alphanumeric + underscore)
+  status: ClonedVoiceStatus
+  ref_audio_path: string | null        // Supabase storage path
+  ref_text: string | null              // Transcript of reference audio
+  sample_duration_seconds: number | null
+  error_message: string | null
+  created_at: string
+  updated_at: string
 }
 
 // ============================================
