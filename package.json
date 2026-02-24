@@ -35,8 +35,10 @@
     "jsonrepair": "^3.13.2",
     "jszip": "^3.10.1",
     "lucide-react": "^0.574.0",
+    "mammoth": "^1.11.0",
     "motion": "^12.34.1",
     "next": "16.1.6",
+    "pdf-parse": "^2.4.5",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-markdown": "^10.1.0",
@@ -46,6 +48,7 @@
     "tailwind-merge": "^2.2.0",
     "tailwindcss-animate": "^1.0.7",
     "uuid": "^13.0.0",
+    "youtube-transcript": "^1.2.1",
     "zod": "^4.3.6",
     "zustand": "^4.5.0"
   },
