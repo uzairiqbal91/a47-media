@@ -179,6 +179,7 @@ export interface ContentOutput {
   carousel_copy?: CarouselCopy | null
   generated_image_urls?: string[] | null
   audio_file?: AudioFileMetadata | null
+  hero_image?: HeroImageMetadata | null
   video_url?: string | null
   video_status?: 'processing' | 'completed' | 'failed' | null
   video_progress?: number | null

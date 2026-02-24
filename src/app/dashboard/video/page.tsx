@@ -10,16 +10,14 @@ export default async function VideoPage() {
     data: { user },
   } = await supabase.auth.getUser()
 
-  if (!user) {
-    redirect('/auth/login')
-  }
+  if (!user) redirect('/auth')
 
-  // Fetch recent articles with privacy filter
+  // Fetch articles for the user (editorial + user's own)
   const { data: articles } = await supabase
     .from('news')
     .select('news_id, title, summary, category, date, created_at, trending_velocity, image_scrape_url, "Geo region", source_type, publisher_id')
     .or(`source_type.eq.editorial,publisher_id.eq.${user.id}`)
-    .order('date', { ascending: false })
+    .order('created_at', { ascending: false })
     .limit(100)
 
   // Fetch user's videos
@@ -30,11 +28,9 @@ export default async function VideoPage() {
     .order('created_at', { ascending: false })
 
   return (
-    <div className="max-w-7xl mx-auto space-y-6">
-      <VideoStudio
-        articles={articles || []}
-        videos={(videos || []) as VideoRecord[]}
-      />
-    </div>
+    <VideoStudio
+      articles={articles ?? []}
+      videos={(videos as VideoRecord[]) ?? []}
+    />
   )
 }
