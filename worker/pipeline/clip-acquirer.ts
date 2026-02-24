@@ -28,11 +28,19 @@ const DEFAULT_CLIP_DURATION_SEC = 5;
 const PEXELS_API_URL = 'https://api.pexels.com/videos/search';
 const PEXELS_MAX_FILE_BYTES = 100 * 1024 * 1024; // 100MB
 const PEXELS_ALLOWED_HOSTS = ['videos.pexels.com', 'player.vimeo.com'];
+const COOKIES_PATH = process.env.YOUTUBE_COOKIES_PATH || '/opt/a47-video-worker/cookies.txt';
+const COOKIES_AVAILABLE = existsSync(COOKIES_PATH);
+const YOUTUBE_API_KEY = process.env.YOUTUBE_API_KEY || '';
+
+// Fast-fail flags (reset per run in acquireSceneClips)
+let ytBotBlocked = false;
+let ytApiAvailable = !!YOUTUBE_API_KEY;
+let ytQuotaExhausted = false;
 
 // ── Pexels Response Validation ──────────────────────────────────────
 
 const PexelsVideoFileSchema = z.object({
-  quality: z.string(),
+  quality: z.string().nullable(),
   file_type: z.string(),
   link: z.string().url(),
 });
@@ -45,6 +53,14 @@ const PexelsVideoSchema = z.object({
 
 const PexelsResponseSchema = z.object({
   videos: z.array(PexelsVideoSchema).default([]),
+});
+
+// ── YouTube Data API v3 Response Validation ─────────────────────────
+
+const YouTubeSearchResponseSchema = z.object({
+  items: z.array(z.object({
+    id: z.object({ videoId: z.string() }),
+  })).default([]),
 });
 
 // ── Types ───────────────────────────────────────────────────────────
@@ -92,7 +108,55 @@ async function isYtDlpAvailable(): Promise<boolean> {
   return ytDlpAvailable;
 }
 
-// ── YouTube Download (yt-dlp via execFile) ──────────────────────────
+// ── YouTube Data API v3 Search ───────────────────────────────────────
+
+async function searchYouTube(query: string): Promise<string[]> {
+  if (!ytApiAvailable || ytQuotaExhausted) return [];
+
+  try {
+    const url = new URL('https://www.googleapis.com/youtube/v3/search');
+    url.searchParams.set('part', 'id');
+    url.searchParams.set('q', query);
+    url.searchParams.set('type', 'video');
+    url.searchParams.set('videoEmbeddable', 'true');
+    url.searchParams.set('videoDuration', 'short');
+    url.searchParams.set('maxResults', '3');
+    url.searchParams.set('order', 'relevance');
+    url.searchParams.set('safeSearch', 'moderate');
+    url.searchParams.set('key', YOUTUBE_API_KEY);
+
+    const res = await fetch(url.toString(), { signal: AbortSignal.timeout(5_000) });
+
+    if (!res.ok) {
+      if (res.status === 403) {
+        const body = await res.json().catch(() => ({}));
+        const reason = (body as { error?: { errors?: Array<{ reason?: string }> } })
+          ?.error?.errors?.[0]?.reason;
+        if (reason === 'quotaExceeded' || reason === 'dailyLimitExceeded') {
+          ytQuotaExhausted = true;
+          logger.warn('YouTube API quota exhausted for today — falling back to Pexels');
+        }
+      }
+      logger.info({ status: res.status }, 'YouTube API search failed');
+      return [];
+    }
+
+    const parsed = YouTubeSearchResponseSchema.safeParse(await res.json());
+    if (!parsed.success) {
+      logger.warn({ error: parsed.error.message }, 'YouTube API response validation failed');
+      return [];
+    }
+
+    const videoIds = parsed.data.items.map(item => item.id.videoId);
+    logger.info({ query, resultCount: videoIds.length }, 'YouTube API search completed');
+    return videoIds;
+  } catch (err) {
+    logger.info({ error: (err as Error).message }, 'YouTube API search error');
+    return [];
+  }
+}
+
+// ── YouTube Download (API search + yt-dlp direct URL) ────────────────
 
 async function downloadYouTube(
   query: string,
@@ -102,36 +166,67 @@ async function downloadYouTube(
   const sanitized = sanitizeQuery(query);
   if (!sanitized) return { ok: false, error: 'Empty query after sanitization' };
 
+  if (ytBotBlocked) {
+    return { ok: false, error: 'YouTube blocked (bot detection active for this run)' };
+  }
+
   if (!await isYtDlpAvailable()) {
     return { ok: false, error: 'yt-dlp not installed' };
   }
 
-  try {
-    const { stderr } = await execFilePromise('yt-dlp', [
-      `ytsearch1:${sanitized}`,
-      '--download-sections', '*0:05-0:10',
-      '-f', 'bestvideo[height<=720][ext=mp4]/best[height<=720][ext=mp4]',
-      '--no-warnings', '--quiet',
-      '--socket-timeout', '15',
-      '--retries', '2',
-      '--max-filesize', '100M',
-      '-o', outputPath,
-    ], timeoutMs);
-
-    if (!existsSync(outputPath)) {
-      return { ok: false, error: stderr || 'No output file produced' };
-    }
-
-    const stats = await stat(outputPath);
-    if (stats.size < 10_000) {
-      await unlink(outputPath).catch(() => {});
-      return { ok: false, error: `File too small: ${stats.size} bytes` };
-    }
-
-    return { ok: true, videoUrl: `ytsearch1:${sanitized}`, videoId: sanitized };
-  } catch (err) {
-    return { ok: false, error: (err as Error).message };
+  // Step 1: Search via YouTube Data API v3
+  const videoIds = await searchYouTube(sanitized);
+  if (videoIds.length === 0) {
+    return { ok: false, error: 'No YouTube results (API search returned empty)' };
   }
+
+  // Step 2: Try each video ID with yt-dlp direct URL download
+  for (const videoId of videoIds) {
+    const directUrl = `https://www.youtube.com/watch?v=${videoId}`;
+
+    try {
+      const args = [
+        directUrl,
+        '--download-sections', '*0:05-0:10',
+        '-f', 'bestvideo[height<=720][ext=mp4]/best[height<=720][ext=mp4]',
+        '--quiet', '--no-warnings',
+        '--socket-timeout', '15',
+        '--retries', '2',
+        '--max-filesize', '100M',
+        '--js-runtimes', 'node',
+        ...(COOKIES_AVAILABLE ? ['--cookies', COOKIES_PATH] : []),
+        '-o', outputPath,
+      ];
+      const { stderr } = await execFilePromise('yt-dlp', args, timeoutMs);
+
+      if (!existsSync(outputPath)) {
+        if (stderr && /sign in to confirm|sign in to continue|bot detection|captcha/i.test(stderr)) {
+          ytBotBlocked = true;
+          logger.warn({ stderr: stderr.slice(0, 300) }, 'YouTube bot detection — skipping YouTube for remaining clips');
+          return { ok: false, error: 'Bot detection on direct URL download' };
+        }
+        // Video unavailable/geoblocked — try next result
+        logger.info({ videoId, error: stderr?.slice(0, 200) || 'no output file' }, 'yt-dlp failed for video, trying next');
+        continue;
+      }
+
+      const stats = await stat(outputPath);
+      if (stats.size < 10_000) {
+        await unlink(outputPath).catch(() => {});
+        logger.info({ videoId, size: stats.size }, 'Downloaded file too small, trying next');
+        continue;
+      }
+
+      logger.info({ videoId }, 'YouTube clip downloaded successfully');
+      return { ok: true, videoUrl: directUrl, videoId };
+    } catch (err) {
+      logger.info({ videoId, error: (err as Error).message }, 'yt-dlp error, trying next');
+      await unlink(outputPath).catch(() => {});
+      continue;
+    }
+  }
+
+  return { ok: false, error: `All ${videoIds.length} YouTube videos failed to download` };
 }
 
 // ── Pexels Download ─────────────────────────────────────────────────
@@ -364,6 +459,9 @@ export async function acquireSceneClips(
   deps: { dashScopeClient: DashScopeClient; runId: string },
   onProgress?: (msg: string) => void,
 ): Promise<{ clipPaths: string[]; totalDurationSec: number; clipLogs: AcquiredClip[] }> {
+  // Reset per-run flags so new video generations retry YouTube
+  ytBotBlocked = false;
+  ytQuotaExhausted = false;
   const clipDuration = options.targetDurationSec || DEFAULT_CLIP_DURATION_SEC;
   const numClips = Math.max(1, Math.ceil(totalDurationSec / clipDuration));
 

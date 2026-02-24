@@ -11,6 +11,7 @@ import { generateImage, T2I_MODEL } from './pipeline/text-to-image.js';
 import { downloadFile } from './pipeline/downloader.js';
 import { uploadToSupabase } from './pipeline/upload.js';
 import { acquireSceneClips, type AcquiredClip } from './pipeline/clip-acquirer.js';
+import { transcribeWordTimestamps } from './pipeline/whisper.js';
 import * as video from './pipeline/video.js';
 import { logger } from './logger.js';
 
@@ -239,11 +240,15 @@ async function processPresenterScene(
     elapsedMs: Date.now() - ttsStart,
   };
 
-  // 2. Split audio
-  logger.info({ sceneId: scene.id }, '[2/11] Split audio');
+  // 2. Split audio + Whisper STT (parallel — both read same file independently)
+  logger.info({ sceneId: scene.id }, '[2/11] Split audio + Whisper STT');
   const onCamAudioPath = resolve(workDir, `${prefix}_tts_oncam.wav`);
   const brollAudioPath = resolve(workDir, `${prefix}_tts_broll.wav`);
-  await video.splitAudio(fullAudioPath, effectiveOnCamSec, onCamAudioPath, brollAudioPath);
+
+  const [, wordTimestamps] = await Promise.all([
+    video.splitAudio(fullAudioPath, effectiveOnCamSec, onCamAudioPath, brollAudioPath),
+    transcribeWordTimestamps(fullAudioPath, workDir, prefix),
+  ]);
 
   // 3. Upload on-cam audio
   logger.info({ sceneId: scene.id }, '[3/11] Upload on-cam audio');
@@ -364,6 +369,7 @@ async function processPresenterScene(
       fullAudioPath,
       fullAudioUrl: supabaseFullAudioUrl,
       elapsedMs,
+      wordTimestamps: wordTimestamps ?? undefined,
     },
     sceneLog,
   };
@@ -404,10 +410,11 @@ async function processVoiceoverScene(
   const audioMeta = await video.probeAudio(fullAudioPath);
   const fullDuration = audioMeta.duration;
 
-  const supabaseFullAudioUrl = await uploadToSupabase(
-    fullAudioPath,
-    `runs/${runId}/audio/${prefix}_full.wav`,
-  );
+  // Upload + Whisper STT in parallel (both read same file independently)
+  const [supabaseFullAudioUrl, wordTimestamps] = await Promise.all([
+    uploadToSupabase(fullAudioPath, `runs/${runId}/audio/${prefix}_full.wav`),
+    transcribeWordTimestamps(fullAudioPath, workDir, prefix),
+  ]);
 
   sceneLog.tts = {
     model: TTS_MODEL,
@@ -482,6 +489,7 @@ async function processVoiceoverScene(
       fullAudioPath,
       fullAudioUrl: supabaseFullAudioUrl,
       elapsedMs,
+      wordTimestamps: wordTimestamps ?? undefined,
     },
     sceneLog,
   };

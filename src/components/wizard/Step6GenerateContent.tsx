@@ -319,6 +319,7 @@ export function Step6GenerateContent({
       if (contentData.video_status === 'processing') {
         setContent({ video_status: 'processing', content_output_id: contentData.content_output_id })
         updateWizardData({ content: contentData })
+        setIsGenerating(false)
         videoPolling.startPolling()
         return // Skip n8n webhook / image polling / figma rendering
       }

@@ -155,6 +155,7 @@ export interface SceneResult {
   fullAudioPath: string;
   fullAudioUrl: string;
   elapsedMs: number;
+  wordTimestamps?: WordChunk[];  // From whisper.cpp (undefined = use even-spacing fallback)
 }
 
 // ── Progress Callback ───────────────────────────────────────────────

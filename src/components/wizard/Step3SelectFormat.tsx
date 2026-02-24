@@ -246,6 +246,10 @@ export function Step3SelectFormat({
     try {
       const supabase = createClient()
 
+      const videoType = isVideoCategory
+        ? videoTypes.find((vt) => vt.id === selectedVideoTypeId) ?? null
+        : null
+
       const { data: run, error: runError } = await supabase
         .from('runs')
         .insert({
@@ -254,15 +258,12 @@ export function Step3SelectFormat({
           format_spec_id: format.id,
           news_id: wizardData.article?.news_id,
           status: 'draft',
+          ...(videoType ? { video_type_id: videoType.id } : {}),
         })
         .select()
         .single()
 
       if (runError) throw runError
-
-      const videoType = isVideoCategory
-        ? videoTypes.find(vt => vt.id === selectedVideoTypeId) ?? null
-        : null
 
       updateWizardData({ format, videoType, runId: run.id })
       nextStep()

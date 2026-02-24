@@ -4,7 +4,7 @@ AI-powered content automation platform that transforms verified news articles in
 
 **Stack**: Next.js 14 + React 18 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
 
-**Last Updated**: February 23, 2026
+**Last Updated**: February 24, 2026
 
 *See [HISTORY.md](../docs/HISTORY.md) for full session logs and resolved issues.*
 
@@ -54,6 +54,13 @@ vercel ls                  # Check deployment status (linked to a47-media team)
 ### n8n Webhooks
 - **Fire-and-forget**: Step 7 triggers webhook, DB trigger auto-populates `generated_image_urls`, frontend polls progressively.
 - **Smart retrigger**: "Check Again" button retriggers webhook only when zero images exist (partial = still working, don't retrigger).
+
+### Video Pipeline (VPS)
+- **FFmpeg `-shortest` is unreliable**: Never use `-shortest` with `-c:v copy` for duration control. Use explicit `trimToExactDuration()` (FFmpeg `-t` flag) instead. See `docs/solutions/runtime-errors/ffmpeg-shortest-flag-unreliable-video-duration.md`.
+- **B-roll trimming**: All 3 scene modes (presenter/voiceover/kinetic) trim concatenated clips to target duration before audio replacement.
+- **A/V sync**: All timing goes through `timing-orchestrator.ts` — never accumulate offsets manually. FFmpeg requires `setpts=PTS-STARTPTS` on both video+audio filters. See `docs/solutions/integration-issues/av-sync-drift-ffmpeg-whisper-timing.md`.
+- **YouTube cookies**: yt-dlp needs `cookies.txt` at `/opt/a47-video-worker/cookies.txt` (Netscape format). `COOKIES_AVAILABLE` is evaluated once at module load — must restart PM2 after placing/updating the file.
+- **CSP for video playback**: `next.config.js` includes `https://*.supabase.co` in `media-src` and `https://va.vercel-scripts.com` in `script-src`.
 
 ### Figma Integration
 - **Body size limit**: `next.config.js` has `experimental.serverActions.bodySizeLimit: '50mb'` for large template JSONs.
@@ -153,6 +160,7 @@ All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 - `/worker/server.ts` — Express server, job queue, FFmpeg pipeline
 - `/worker/script-expander.ts` — AI expands storyboard beats → scene instructions
 - `/worker/scene-processor.ts` — TTS + I2V/T2I per scene (presenter/voiceover/kinetic modes)
+- `/worker/pipeline/clip-acquirer.ts` — B-roll clip acquisition (YouTube → Pexels → T2I+Ken Burns fallback)
 - `/worker/types.ts` — VideoTypeConfig, SceneInstruction, OverlayIntent types
 - `/worker/remotion/` — Remotion compositions (captions, text cards, overlays)
 - `/worker/remotion/MasterComposition.tsx` — Unified overlay renderer
@@ -161,6 +169,9 @@ All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 - `/worker/sheets-logger.ts` — Google Sheets cost/run logging
 - `/worker/run-logger.ts` — Structured JSON run log (uploaded to Supabase)
 - `/worker/presenters.ts` — AI presenter configs (Ali, Aisha)
+- `/worker/timing-orchestrator.ts` — Master timeline: scene offsets, whisper word chunks, A/V sync
+- `/worker/pipeline/clip-acquirer.ts` — B-roll clip acquisition (YouTube → Pexels → T2I+Ken Burns fallback)
+- `/worker/pipeline/whisper.ts` — Whisper.cpp word-level timestamps for captions
 - `/worker/pipeline/dashscope-client.ts` — DashScope API (TTS, I2V, T2I)
 - `/worker/pipeline/text-to-image.ts` — wan2.6-image SSE text-to-image
 
@@ -245,6 +256,7 @@ All server-side only:
 - `N8N_GRAPHIC_WEBHOOK_URL` — n8n graphic generation webhook
 - `VIDEO_WORKER_URL=http://72.62.254.27:3100` — VPS video worker endpoint
 - `VIDEO_WORKER_SECRET` — Shared secret for worker authentication
+- `PEXELS_API_KEY` — Pexels API key for B-roll video clip search (optional, graceful degradation to T2I)
 - `createServiceClient()` — Uses service role key to bypass RLS
 
 ---
@@ -280,6 +292,13 @@ Verify complete workflow and edge cases:
 - Verify n8n image generation (download individual/all, different formats)
 
 **Recently Completed**:
+- YouTube cookies fix: yt-dlp `--cookies` flag deployed + cookies.txt on VPS + PM2 restart to pick up file (Feb 24, 2026)
+- A/V sync timing orchestrator: `timing-orchestrator.ts` as single source of truth for scene offsets, whisper.cpp word-level timestamps, FFmpeg PTS reset flags, replaced 3 independent offset accumulators (Feb 24, 2026)
+- Performance analysis documented: 7 bottlenecks identified (Remotion re-bundle 15-30s, sequential scenes 60-120s, redundant normalizeVideo 20-40s) — see `video-pipeline-performance.md` memory file (Feb 24, 2026)
+- B-roll duration trim fix: explicit `trimToExactDuration()` after `concatClips()` in all 3 modes — FFmpeg `-shortest` is unreliable with `-c:v copy` (Feb 24, 2026)
+- Vercel Analytics CSP fix: added `https://va.vercel-scripts.com` to `script-src` in `next.config.js` (Feb 24, 2026)
+- Video polling UI fix: `setIsGenerating(false)` before `startPolling()` in Step6 video branch (Feb 24, 2026)
+- B-roll clip acquisition: YouTube (yt-dlp) → Pexels API → T2I+Ken Burns per-clip fallback chain, streaming downloads, Zod API validation, URL allowlist, yt-dlp cache, query sanitization (Feb 24, 2026)
 - News detail page improvements: title from deep research, expandable origin, 500-word extraction limit, relevance signals strip (Feb 23, 2026)
 - Automation wireup: wizard 8→5 steps, Run Now, validation before toggle, execution engine with article/angle selection, help docs, credit system, onboarding checklist, FAQ chatbot (Feb 22, 2026)
 - Wizard right panel redesign: 40/60 split layout, AnimatePresence transitions, RecipeCard context accumulator, per-step detail views (Feb 22, 2026)
@@ -330,7 +349,9 @@ Verify complete workflow and edge cases:
 1. Select article → lens → angle → **Video** format + video type (presenter/voiceover/kinetic)
 2. Storyboard generates video-specific structure (`video_structure` with scenes/beats)
 3. Content route fires-and-forgets to VPS worker (`POST /jobs`)
-4. VPS worker: script expansion → TTS → I2V/T2I → Ken Burns → FFmpeg stitch → Remotion overlays → upload
+4. VPS worker: script expansion → TTS → I2V + clip acquisition → FFmpeg stitch → Remotion overlays → upload
+   - **Clip acquisition** (per clip): YouTube (yt-dlp) → Pexels API → T2I+Ken Burns fallback
+   - AI generates `brollVideoQueries` per scene; clip-acquirer tries each source in priority order
 5. Frontend polls `content_outputs` for `video_status`, `video_progress`, `video_stage`
 6. When complete: video player with download/open buttons (history page + Step 7)
 7. CSP `media-src` includes `https://*.supabase.co` for video playback

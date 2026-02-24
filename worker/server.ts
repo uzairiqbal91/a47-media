@@ -13,6 +13,9 @@ import { processScene } from './scene-processor.js';
 import { reportProgress, reportCompletion, reportError } from './progress-reporter.js';
 import { uploadToSupabase } from './pipeline/upload.js';
 import { evenSpacingFallback, chunksToOverlayItems } from './pipeline/captions.js';
+import { checkWhisper } from './pipeline/whisper.js';
+import { buildMasterTimeline, getSceneWordChunks } from './timing-orchestrator.js';
+import type { MasterTimeline } from './timing-orchestrator.js';
 import { renderOverlays, renderTextCards, renderMasterOverlays } from './remotion/render.js';
 import { RunLogger } from './run-logger.js';
 import { logToSheets } from './sheets-logger.js';
@@ -51,21 +54,23 @@ function convertOverlayIntents(
   sceneResults: SceneResult[],
   totalDurationSec: number,
   fps: number,
+  masterTimeline: MasterTimeline,
 ): unknown[] {
   const elements: unknown[] = [];
-  let cumulativeOffset = 0;
 
   for (let i = 0; i < scenes.length; i++) {
     const scene = scenes[i];
     const result = sceneResults[i];
     const intents = scene.overlayIntents || [];
+    const cumulativeOffset = masterTimeline.sceneOffsets[i];
 
     for (const intent of intents) {
       // Skip title-cards (disabled for now)
       if (intent.type === 'title-card') continue;
       if (intent.type === 'caption') {
-        // Build word chunks from actual dialogue + TTS duration
-        const chunks = evenSpacingFallback(result.dialogue, result.totalDurationSec);
+        // Use whisper timestamps if available, else even-spacing fallback
+        const { chunks, source } = getSceneWordChunks(result, evenSpacingFallback);
+        logger.info({ sceneId: result.sceneId, captionSource: source, wordCount: chunks.length }, 'Caption chunks');
         const captionChunks = chunks.map((c) => ({
           text: c.text,
           startFrame: Math.round((cumulativeOffset + c.startMs / 1000) * fps),
@@ -87,8 +92,6 @@ function convertOverlayIntents(
         elements.push({ ...rest, startFrame, endFrame });
       }
     }
-
-    cumulativeOffset += result.totalDurationSec;
   }
 
   // Auto-add logo-bug for full video
@@ -196,6 +199,9 @@ async function processJob(job: WorkerJob): Promise<void> {
     const stitchedMeta = await video.probe(stitchedPath);
     logger.info({ duration: stitchedMeta.duration }, 'Scenes stitched');
 
+    // Build master timeline from probed scene durations
+    const masterTimeline = buildMasterTimeline(sceneResults, stitchedMeta.duration);
+
     // Phase 4: Captions (skip for kinetic — no dialogue)
     const remotionFrames = Math.ceil(stitchedMeta.duration * FPS);
     let finalPath: string;
@@ -209,18 +215,18 @@ async function processJob(job: WorkerJob): Promise<void> {
         stage: 'Rendering text cards...',
       });
 
-      // Build text card items from scene instructions + timing
+      // Build text card items from scene instructions + masterTimeline offsets
       const textCardItems: { headline: string; subtitle?: string; startFrame: number; endFrame: number }[] = [];
-      let cumulativeOffset = 0;
 
       for (let i = 0; i < sceneResults.length; i++) {
         const scene = scenes[i];
         const result = sceneResults[i];
+        const sceneOffset = masterTimeline.sceneOffsets[i] ?? 0;
 
         if (scene.textCards && scene.textCards.length > 0) {
           const cardDuration = result.totalDurationSec / scene.textCards.length;
           for (let j = 0; j < scene.textCards.length; j++) {
-            const startSec = cumulativeOffset + j * cardDuration;
+            const startSec = sceneOffset + j * cardDuration;
             const endSec = startSec + cardDuration;
             textCardItems.push({
               headline: scene.textCards[j].headline,
@@ -230,7 +236,6 @@ async function processJob(job: WorkerJob): Promise<void> {
             });
           }
         }
-        cumulativeOffset += result.totalDurationSec;
       }
 
       runLog.setAssembly({
@@ -270,7 +275,7 @@ async function processJob(job: WorkerJob): Promise<void> {
           stage: 'Building visual effects...',
         });
 
-        const elements = convertOverlayIntents(scenes, sceneResults, stitchedMeta.duration, FPS);
+        const elements = convertOverlayIntents(scenes, sceneResults, stitchedMeta.duration, FPS, masterTimeline);
 
         runLog.setAssembly({
           totalDurationSec: stitchedMeta.duration,
@@ -307,13 +312,14 @@ async function processJob(job: WorkerJob): Promise<void> {
         });
 
         const allOverlays: OverlayItem[] = [];
-        let cumulativeOffset = 0;
 
-        for (const result of sceneResults) {
-          const chunks = evenSpacingFallback(result.dialogue, result.totalDurationSec);
+        for (let i = 0; i < sceneResults.length; i++) {
+          const result = sceneResults[i];
+          const cumulativeOffset = masterTimeline.sceneOffsets[i];
+          const { chunks, source } = getSceneWordChunks(result, evenSpacingFallback);
+          logger.info({ sceneId: result.sceneId, captionSource: source, wordCount: chunks.length }, 'Legacy caption chunks');
           const overlays = chunksToOverlayItems(chunks, cumulativeOffset, FPS);
           allOverlays.push(...overlays);
-          cumulativeOffset += result.totalDurationSec;
         }
 
         runLog.setAssembly({
@@ -432,11 +438,18 @@ app.get('/health', (_req, res) => {
 });
 
 // Submit job
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 app.post('/jobs', authMiddleware, (req, res) => {
   const job = req.body as WorkerJob;
 
   if (!job.runId || !job.contentOutputId || !job.videoStructure) {
     res.status(400).json({ error: 'Missing required fields: runId, contentOutputId, videoStructure' });
+    return;
+  }
+
+  if (!UUID_RE.test(job.runId)) {
+    res.status(400).json({ error: 'Invalid runId format' });
     return;
   }
 
@@ -480,7 +493,19 @@ if (!process.env.PEXELS_API_KEY) {
   logger.warn('PEXELS_API_KEY not set — Pexels clip acquisition will be skipped');
 }
 
+if (process.env.YOUTUBE_API_KEY) {
+  logger.info('YOUTUBE_API_KEY configured — YouTube Data API search enabled');
+} else {
+  logger.warn('YOUTUBE_API_KEY not set — YouTube search disabled, using Pexels as primary');
+}
+
+const cookiesPath = process.env.YOUTUBE_COOKIES_PATH || '/opt/a47-video-worker/cookies.txt';
+if (!existsSync(cookiesPath)) {
+  logger.warn({ cookiesPath }, 'cookies.txt not found — YouTube may be blocked by bot detection');
+}
+
 checkYtDlp();
+checkWhisper();
 
 app.listen(PORT, () => {
   logger.info({ port: PORT }, 'Video worker ready');
