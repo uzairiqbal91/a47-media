@@ -48,3 +48,10 @@ export { FAQ_CHATBOT_SYSTEM_PROMPT } from './help-prompts'
 
 // OpenRouter client
 export { callOpenRouter, callOpenRouterImageGen, parseAIResponse } from './openrouter'
+
+// TTS provider abstraction
+export { getProvider, getVoiceIdFromConfig, getProviderName } from './tts-provider'
+export type { TTSProvider, TTSOptions } from './tts-provider'
+
+// ElevenLabs TTS
+export { ElevenLabsProvider, ELEVENLABS_VOICES, prepareElevenLabsText } from './elevenlabs-tts'

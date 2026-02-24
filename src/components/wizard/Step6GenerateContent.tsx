@@ -10,7 +10,7 @@ import { mapSlideToTemplateInputs, mapContentToTemplateInputs } from '@/lib/figm
 import { Spinner } from '@/components/ui/spinner'
 import { isStructuredTextContent } from '@/types/text-content'
 import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
-import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
+import type { VoiceConfig } from '@/lib/ai/dashscope-tts'
 import { downloadFile, downloadText, downloadAsZip } from '@/lib/downloads'
 import type { AudioFileMetadata, ClonedVoice, StockVoice, HeroImageMetadata } from '@/types/database'
 import { ContentOutputView } from './right-panels/ContentOutputView'
@@ -79,13 +79,32 @@ export function Step6GenerateContent({
 
   // Audio voice state (kept here since it's UI state, not hook logic)
   const [stockVoices, setStockVoices] = useState<StockVoice[]>([])
-  const [selectedVoice, setSelectedVoice] = useState<QwenTTSVoice>('Neil')
-  const [selectedGuestVoice, setSelectedGuestVoice] = useState<QwenTTSVoice>('Elias')
+  const [selectedVoice, setSelectedVoice] = useState<string>('Neil')
+  const [selectedGuestVoice, setSelectedGuestVoice] = useState<string>('Elias')
+  const [selectedProvider, setSelectedProvider] = useState<'dashscope' | 'elevenlabs'>('dashscope')
   const [clonedVoices, setClonedVoices] = useState<ClonedVoice[]>([])
   const [selectedClonedVoice, setSelectedClonedVoice] = useState<string | null>(null)
   const [selectedGuestClonedVoice, setSelectedGuestClonedVoice] = useState<string | null>(null)
   const [useClonedVoice, setUseClonedVoice] = useState(false)
   const [useClonedGuestVoice, setUseClonedGuestVoice] = useState(false)
+
+  // Build VoiceConfig from UI state
+  const buildVoiceConfig = useCallback((voiceId: string, isCloned: boolean, clonedId: string | null): VoiceConfig => {
+    if (isCloned && clonedId) {
+      // Find the cloned voice to get the DashScope voice ID
+      const cv = clonedVoices.find(v => v.id === clonedId)
+      if (cv?.dashscope_voice_id) {
+        return { type: 'clone', dashscopeVoiceId: cv.dashscope_voice_id, model: cv.dashscope_model || undefined }
+      }
+    }
+    if (selectedProvider === 'elevenlabs') {
+      return { type: 'elevenlabs', voiceId }
+    }
+    return { type: 'stock', voiceId: voiceId as import('@/lib/ai/dashscope-tts').QwenTTSVoice }
+  }, [clonedVoices, selectedProvider])
+
+  const hostVoiceConfig = buildVoiceConfig(selectedVoice, useClonedVoice, selectedClonedVoice)
+  const guestVoiceConfig = buildVoiceConfig(selectedGuestVoice, useClonedGuestVoice, selectedGuestClonedVoice)
 
   // Infographic aspect ratio state
   const [selectedAspectRatio, setSelectedAspectRatio] = useState('9:16')
@@ -127,8 +146,8 @@ export function Step6GenerateContent({
   const audioGen = useAudioGeneration({
     runId: wizardData.runId,
     content,
-    selectedVoice,
-    selectedGuestVoice,
+    voiceConfig: hostVoiceConfig,
+    guestVoiceConfig: guestVoiceConfig,
     onVersionsRefresh: fetchAllVersions,
   })
 
@@ -1116,12 +1135,40 @@ export function Step6GenerateContent({
                 {/* Voice Picker(s) */}
                 {!audioGen.audioFile && (
                   <div className="mb-3">
-                    {isPodcast ? (
+                    {/* Provider Toggle */}
+                    <div className="flex gap-1 mb-3 p-0.5 bg-muted rounded-lg">
+                      <button
+                        onClick={() => { setSelectedProvider('dashscope'); setUseClonedVoice(false); setUseClonedGuestVoice(false) }}
+                        className={`flex-1 px-3 py-1.5 text-xs font-semibold rounded-md transition-all ${
+                          selectedProvider === 'dashscope'
+                            ? 'bg-background text-foreground shadow-sm'
+                            : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        DashScope
+                      </button>
+                      <button
+                        onClick={() => { setSelectedProvider('elevenlabs'); setUseClonedVoice(false); setUseClonedGuestVoice(false) }}
+                        className={`flex-1 px-3 py-1.5 text-xs font-semibold rounded-md transition-all ${
+                          selectedProvider === 'elevenlabs'
+                            ? 'bg-background text-foreground shadow-sm'
+                            : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        ElevenLabs
+                      </button>
+                    </div>
+
+                    {(() => {
+                      const filteredVoices = stockVoices.filter(v => v.provider === selectedProvider)
+                      const showClonedVoices = selectedProvider === 'dashscope'
+
+                      return isPodcast ? (
                       <div className="grid grid-cols-2 gap-3">
                         <div>
                           <label className="block text-xs font-semibold text-blue-700 mb-1.5">Host Voice</label>
                           <div className="space-y-1.5">
-                            {clonedVoices.map((cv) => (
+                            {showClonedVoices && clonedVoices.map((cv) => (
                               <div
                                 key={`host-clone-${cv.id}`}
                                 role="button"
@@ -1147,20 +1194,20 @@ export function Step6GenerateContent({
                                 <div className="text-[10px] text-muted-foreground">Cloned voice</div>
                               </div>
                             ))}
-                            {stockVoices.map((v) => (
+                            {filteredVoices.map((v) => (
                               <div
                                 key={v.voice_id}
                                 role="button"
                                 tabIndex={0}
                                 onClick={() => {
                                   setUseClonedVoice(false)
-                                  setSelectedVoice(v.voice_id as QwenTTSVoice)
+                                  setSelectedVoice(v.voice_id)
                                 }}
                                 onKeyDown={(e) => {
                                   if (e.key === 'Enter' || e.key === ' ') {
                                     e.preventDefault()
                                     setUseClonedVoice(false)
-                                    setSelectedVoice(v.voice_id as QwenTTSVoice)
+                                    setSelectedVoice(v.voice_id)
                                   }
                                 }}
                                 className={`w-full p-2 rounded-lg border text-left transition-all ${
@@ -1198,7 +1245,7 @@ export function Step6GenerateContent({
                         <div>
                           <label className="block text-xs font-semibold text-emerald-700 mb-1.5">Guest Voice</label>
                           <div className="space-y-1.5">
-                            {clonedVoices.map((cv) => (
+                            {showClonedVoices && clonedVoices.map((cv) => (
                               <div
                                 key={`guest-clone-${cv.id}`}
                                 role="button"
@@ -1224,20 +1271,20 @@ export function Step6GenerateContent({
                                 <div className="text-[10px] text-muted-foreground">Cloned voice</div>
                               </div>
                             ))}
-                            {stockVoices.map((v) => (
+                            {filteredVoices.map((v) => (
                               <div
                                 key={v.voice_id}
                                 role="button"
                                 tabIndex={0}
                                 onClick={() => {
                                   setUseClonedGuestVoice(false)
-                                  setSelectedGuestVoice(v.voice_id as QwenTTSVoice)
+                                  setSelectedGuestVoice(v.voice_id)
                                 }}
                                 onKeyDown={(e) => {
                                   if (e.key === 'Enter' || e.key === ' ') {
                                     e.preventDefault()
                                     setUseClonedGuestVoice(false)
-                                    setSelectedGuestVoice(v.voice_id as QwenTTSVoice)
+                                    setSelectedGuestVoice(v.voice_id)
                                   }
                                 }}
                                 className={`w-full p-2 rounded-lg border text-left transition-all ${
@@ -1275,8 +1322,8 @@ export function Step6GenerateContent({
                       </div>
                     ) : (
                       <>
-                        {/* Cloned Voices Section */}
-                        {clonedVoices.length > 0 && (
+                        {/* Cloned Voices Section (DashScope only) */}
+                        {showClonedVoices && clonedVoices.length > 0 && (
                           <>
                             <label className="block text-xs font-semibold text-foreground mb-1.5">Your Voices</label>
                             <div className="grid grid-cols-3 gap-1.5 mb-3">
@@ -1311,23 +1358,23 @@ export function Step6GenerateContent({
                         )}
 
                         <label className="block text-xs font-semibold text-foreground mb-1.5">
-                          {clonedVoices.length > 0 ? 'Stock Voices' : 'Select Voice'}
+                          {showClonedVoices && clonedVoices.length > 0 ? 'Stock Voices' : 'Select Voice'}
                         </label>
                         <div className="grid grid-cols-3 gap-1.5">
-                          {stockVoices.map((v) => (
+                          {filteredVoices.map((v) => (
                             <div
                               key={v.voice_id}
                               role="button"
                               tabIndex={0}
                               onClick={() => {
                                 setUseClonedVoice(false)
-                                setSelectedVoice(v.voice_id as QwenTTSVoice)
+                                setSelectedVoice(v.voice_id)
                               }}
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter' || e.key === ' ') {
                                   e.preventDefault()
                                   setUseClonedVoice(false)
-                                  setSelectedVoice(v.voice_id as QwenTTSVoice)
+                                  setSelectedVoice(v.voice_id)
                                 }
                               }}
                               className={`p-2 rounded-lg border text-left transition-all ${
@@ -1362,7 +1409,8 @@ export function Step6GenerateContent({
                           ))}
                         </div>
                       </>
-                    )}
+                    )
+                    })()}
                   </div>
                 )}
 

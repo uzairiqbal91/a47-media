@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { synthesizeSpeechWithConfig, chunkTextForTTS, prepareTTSText, concatenateWavBuffers, interleaveWithSilence } from '@/lib/ai/dashscope-tts'
+import { chunkTextForTTS, concatenateWavBuffers, interleaveWithSilence } from '@/lib/ai/dashscope-tts'
+import { getProvider, getVoiceIdFromConfig, getProviderName } from '@/lib/ai/tts-provider'
 import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
 import { getTTSInstructions } from '@/lib/ai'
 import type { VoiceConfig } from '@/lib/ai/dashscope-tts'
@@ -25,6 +26,18 @@ export async function POST(
     const guestConfig: VoiceConfig | undefined = body.guestVoiceConfig
       || (body.guestVoice ? { type: 'stock', voiceId: body.guestVoice } : undefined)
     const instructions: string | undefined = body.instructions
+
+    // Validate: both speakers must use the same provider for podcasts
+    if (guestConfig) {
+      const hostProvider = getProviderName(hostConfig)
+      const guestProvider = getProviderName(guestConfig)
+      if (hostProvider !== guestProvider) {
+        return NextResponse.json(
+          { error: 'Both speakers must use the same TTS provider. Please select voices from the same provider.' },
+          { status: 400 }
+        )
+      }
+    }
 
     // Auth check
     const supabase = await createClient()
@@ -75,6 +88,10 @@ export async function POST(
     const formatName = (contentMeta?.format as string) || ''
     const finalInstructions = instructions || getTTSInstructions(formatName)
 
+    // Get the provider and voice ID for the host
+    const hostProvider = getProvider(hostConfig)
+    const hostVoiceId = getVoiceIdFromConfig(hostConfig)
+
     // Synthesize all segments, collecting WAV buffers
     const allSegmentBuffers: ArrayBuffer[] = []
 
@@ -82,20 +99,22 @@ export async function POST(
       // Podcast: iterate segments → dialogue turns, alternate voices per speaker
       const podcastScript = contentOutput.content as import('@/types/audio-content').PodcastScriptOutput
       const guestVoiceConfig: VoiceConfig = guestConfig || { type: 'stock', voiceId: 'Neil' }
+      const guestVoiceId = getVoiceIdFromConfig(guestVoiceConfig)
 
       for (const segment of podcastScript.script.segments) {
         for (const turn of segment.dialogue) {
-          const turnConfig = turn.speaker === 'HOST' ? hostConfig : guestVoiceConfig
+          const isHost = turn.speaker === 'HOST'
+          const voiceId = isHost ? hostVoiceId : guestVoiceId
           const turnInstructions = turn.tts_instructions || finalInstructions
-          const cleanText = prepareTTSText(turn.text)
-          const textChunks = chunkTextForTTS(cleanText)
+          const cleanText = hostProvider.prepareText(turn.text)
+          const textChunks = chunkTextForTTS(cleanText, hostProvider.defaultChunkSize)
 
           const chunkBuffers: ArrayBuffer[] = []
           for (const chunk of textChunks) {
-            const result = await synthesizeSpeechWithConfig(chunk, turnConfig, {
+            const buffer = await hostProvider.synthesize(chunk, voiceId, {
               instructions: turnInstructions,
             })
-            chunkBuffers.push(result.audioBuffer)
+            chunkBuffers.push(buffer)
           }
 
           const turnBuffer = chunkBuffers.length === 1
@@ -113,15 +132,15 @@ export async function POST(
       for (let i = 0; i < segments.length; i++) {
         const segment = segments[i]
         const segmentInstructions = segment.tts_instructions || finalInstructions
-        const cleanText = prepareTTSText(segment.script)
-        const textChunks = chunkTextForTTS(cleanText)
+        const cleanText = hostProvider.prepareText(segment.script)
+        const textChunks = chunkTextForTTS(cleanText, hostProvider.defaultChunkSize)
 
         const chunkBuffers: ArrayBuffer[] = []
         for (const chunk of textChunks) {
-          const result = await synthesizeSpeechWithConfig(chunk, hostConfig, {
+          const buffer = await hostProvider.synthesize(chunk, hostVoiceId, {
             instructions: segmentInstructions,
           })
-          chunkBuffers.push(result.audioBuffer)
+          chunkBuffers.push(buffer)
         }
 
         const segmentBuffer = chunkBuffers.length === 1
@@ -133,7 +152,6 @@ export async function POST(
     }
 
     // Insert silence gaps between segments, then stitch into one final WAV
-    // Long audio gets longer pauses (1s) for documentary pacing; podcast shorter (0.5s) for dialogue flow
     const isLongAudio = formatName === 'Audio Essay'
     const silenceDuration = isPodcast ? 0.5 : isLongAudio ? 1.0 : 0.75
     const withSilence = interleaveWithSilence(allSegmentBuffers, silenceDuration)
@@ -184,18 +202,20 @@ export async function POST(
         )
       : (contentOutput.content as import('@/types/audio-content').AudioScriptOutput).script.segments.length
 
-    // Derive voice IDs for metadata
-    const hostVoiceLabel = hostConfig.type === 'stock' ? hostConfig.voiceId : `clone:${hostConfig.dashscopeVoiceId}`
-    const guestVoiceLabel = guestConfig
-      ? guestConfig.type === 'stock' ? guestConfig.voiceId : `clone:${guestConfig.dashscopeVoiceId}`
-      : undefined
-    const modelUsed = hostConfig.type === 'clone' ? 'qwen3-tts-vc-2026-01-22' : 'qwen3-tts-instruct-flash'
+    // Derive voice labels and provider info for metadata
+    const providerName = getProviderName(hostConfig)
+    const hostVoiceLabel = getVoiceIdFromConfig(hostConfig)
+    const guestVoiceLabel = guestConfig ? getVoiceIdFromConfig(guestConfig) : undefined
+    const modelUsed = providerName === 'elevenlabs'
+      ? 'eleven_multilingual_v2'
+      : hostConfig.type === 'clone' ? 'qwen3-tts-vc-2026-01-22' : 'qwen3-tts-instruct-flash'
 
     const audioFileMetadata: AudioFileMetadata = {
       file_url: signedUrlData.signedUrl,
       storage_path: storagePath,
       voice_id: hostVoiceLabel,
       guest_voice_id: isPodcast ? (guestVoiceLabel || 'Neil') : undefined,
+      provider: providerName,
       model: modelUsed,
       generated_at: new Date().toISOString(),
       total_segments: totalSegments,

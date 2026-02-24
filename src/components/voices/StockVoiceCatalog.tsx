@@ -11,7 +11,17 @@ interface StockVoicesResponse {
   voices: StockVoice[]
 }
 
-export function StockVoiceCatalog() {
+interface StockVoiceCatalogProps {
+  provider?: string
+  title?: string
+  description?: string
+}
+
+export function StockVoiceCatalog({
+  provider,
+  title = 'Stock Voice Catalog',
+  description = 'Preview all available stock voices used in audio generation.',
+}: StockVoiceCatalogProps) {
   const [voices, setVoices] = useState<StockVoice[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -20,7 +30,10 @@ export function StockVoiceCatalog() {
     setLoading(true)
     setError(null)
     try {
-      const res = await fetch('/api/voices/stock')
+      const url = provider
+        ? `/api/voices/stock?provider=${encodeURIComponent(provider)}`
+        : '/api/voices/stock'
+      const res = await fetch(url)
       const data = await res.json() as StockVoicesResponse | { error?: string }
 
       if (!res.ok) {
@@ -37,15 +50,14 @@ export function StockVoiceCatalog() {
 
   useEffect(() => {
     loadVoices()
-  }, [])
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [provider])
 
   return (
     <section className="space-y-4">
       <div>
-        <h3 className="text-lg font-display font-semibold text-foreground">Stock Voice Catalog</h3>
-        <p className="text-sm text-muted-foreground">
-          Preview all available stock voices used in audio generation.
-        </p>
+        <h3 className="text-lg font-display font-semibold text-foreground">{title}</h3>
+        <p className="text-sm text-muted-foreground">{description}</p>
       </div>
 
       {loading && (
@@ -72,9 +84,11 @@ export function StockVoiceCatalog() {
         <Card className="border-dashed">
           <CardContent className="p-8 flex flex-col items-center text-center">
             <Mic2 className="w-10 h-10 text-muted-foreground/50 mb-3" />
-            <p className="text-sm font-medium text-foreground mb-1">No stock voice samples yet</p>
+            <p className="text-sm font-medium text-foreground mb-1">No voices available</p>
             <p className="text-xs text-muted-foreground">
-              Run the voice sample generation script to seed catalog previews.
+              {provider
+                ? `No ${provider} voice samples have been seeded yet.`
+                : 'Run the voice sample generation script to seed catalog previews.'}
             </p>
           </CardContent>
         </Card>
@@ -90,7 +104,12 @@ export function StockVoiceCatalog() {
                     <h4 className="text-base font-semibold text-foreground">{voice.voice_label}</h4>
                     <p className="text-xs text-muted-foreground">{voice.description}</p>
                   </div>
-                  <Badge variant="secondary" className="capitalize">{voice.gender}</Badge>
+                  <div className="flex gap-1.5">
+                    <Badge variant="secondary" className="capitalize">{voice.gender}</Badge>
+                    {!provider && (
+                      <Badge variant="outline" className="text-[10px]">{voice.provider}</Badge>
+                    )}
+                  </div>
                 </div>
 
                 <audio controls preload="none" className="w-full">
@@ -101,7 +120,6 @@ export function StockVoiceCatalog() {
                 <div className="text-xs text-muted-foreground space-y-1">
                   <p><span className="font-medium text-foreground">Voice ID:</span> {voice.voice_id}</p>
                   <p><span className="font-medium text-foreground">Model:</span> {voice.model}</p>
-                  <p><span className="font-medium text-foreground">Provider:</span> {voice.provider}</p>
                 </div>
               </CardContent>
             </Card>

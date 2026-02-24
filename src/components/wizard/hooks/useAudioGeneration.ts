@@ -2,15 +2,15 @@
 
 import { useState, useRef, useCallback } from 'react'
 import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
-import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
+import type { VoiceConfig } from '@/lib/ai/dashscope-tts'
 import type { AudioFileMetadata } from '@/types/database'
 import type { WizardContent } from '@/types/wizard'
 
 interface UseAudioGenerationOptions {
   runId: string | null
   content: WizardContent | null
-  selectedVoice: QwenTTSVoice
-  selectedGuestVoice: QwenTTSVoice
+  voiceConfig: VoiceConfig
+  guestVoiceConfig?: VoiceConfig
   onVersionsRefresh: () => Promise<void>
 }
 
@@ -30,8 +30,8 @@ interface UseAudioGenerationReturn {
 export function useAudioGeneration({
   runId,
   content,
-  selectedVoice,
-  selectedGuestVoice,
+  voiceConfig,
+  guestVoiceConfig,
   onVersionsRefresh,
 }: UseAudioGenerationOptions): UseAudioGenerationReturn {
   const [isGeneratingAudio, setIsGeneratingAudio] = useState(false)
@@ -102,8 +102,8 @@ export function useAudioGeneration({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          voice: selectedVoice,
-          ...(isPodcast ? { guestVoice: selectedGuestVoice } : {}),
+          voiceConfig,
+          ...(isPodcast && guestVoiceConfig ? { guestVoiceConfig } : {}),
         }),
       })
 
@@ -129,7 +129,7 @@ export function useAudioGeneration({
     } finally {
       setIsGeneratingAudio(false)
     }
-  }, [runId, content, selectedVoice, selectedGuestVoice, stopVoicePreview, onVersionsRefresh])
+  }, [runId, content, voiceConfig, guestVoiceConfig, stopVoicePreview, onVersionsRefresh])
 
   return {
     isGeneratingAudio,

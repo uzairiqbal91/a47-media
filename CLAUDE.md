@@ -89,7 +89,8 @@ vercel ls                  # Check deployment status (linked to a47-media team)
 - **Search**: Grok 4.1 Fast (`:online` for live web)
 - **Deep research**: Grok 4.1 Fast (multi-turn)
 - **Summarization**: Claude Sonnet 4.5
-- **TTS**: Qwen3-TTS-Instruct-Flash via DashScope (audio synthesis)
+- **TTS (DashScope)**: Qwen3-TTS-Instruct-Flash via DashScope (audio synthesis, 500 char chunks)
+- **TTS (ElevenLabs)**: eleven_multilingual_v2 via ElevenLabs API (audio synthesis, 2000 char chunks)
 
 ### Prompt Structure
 All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
@@ -241,6 +242,7 @@ All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 All server-side only:
 - `OPENROUTER_API_KEY` — OpenRouter API access
 - `DASHSCOPE_API_KEY` — Alibaba DashScope API key for Qwen3-TTS audio synthesis
+- `ELEVENLABS_API_KEY` — ElevenLabs API key for TTS audio synthesis (optional, enables ElevenLabs voices)
 - `FIGMA_API_URL=http://72.62.254.27:8200` — Figma backend proxy
 - `N8N_GRAPHIC_WEBHOOK_URL` — n8n graphic generation webhook
 - `VIDEO_WORKER_URL=http://72.62.254.27:3100` — VPS video worker endpoint
