@@ -480,6 +480,21 @@ export interface InfographicImageMetadata {
 }
 
 // ============================================
+// HERO IMAGE TYPE DEFINITIONS
+// ============================================
+
+export interface HeroImageMetadata {
+  status: 'generating' | 'completed' | 'failed'
+  image_url?: string
+  storage_path?: string
+  prompt_used?: string
+  model?: string
+  mime_type?: string
+  generated_at?: string
+  error?: string
+}
+
+// ============================================
 // CAROUSEL TYPE DEFINITIONS
 // ============================================
 

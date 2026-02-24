@@ -12,7 +12,7 @@ import { isStructuredTextContent } from '@/types/text-content'
 import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
 import { QWEN_TTS_VOICES, type QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import { downloadFile, downloadText, downloadAsZip } from '@/lib/downloads'
-import type { AudioFileMetadata } from '@/types/database'
+import type { AudioFileMetadata, HeroImageMetadata } from '@/types/database'
 import { ContentOutputView } from './right-panels/ContentOutputView'
 import { Play, Pause } from 'lucide-react'
 import type { WizardData, WizardContent } from '@/types/wizard'
@@ -22,6 +22,7 @@ import { useBackgroundJobs } from '@/stores/background-jobs'
 import { useImagePolling } from './hooks/useImagePolling'
 import { useVideoPolling } from './hooks/useVideoPolling'
 import { useAudioGeneration } from './hooks/useAudioGeneration'
+import { useHeroImagePolling } from './hooks/useHeroImagePolling'
 import { useSilentStoryboard } from './hooks/useSilentStoryboard'
 
 /** Lightweight shape of a content_outputs row used for version switching */
@@ -35,6 +36,7 @@ interface ContentOutputRow {
   generated_image_urls?: string[] | null
   infographic_image?: { image_url: string; [key: string]: unknown } | null
   audio_file?: AudioFileMetadata | null
+  hero_image?: HeroImageMetadata | null
 }
 
 interface Step6Props {
@@ -124,6 +126,10 @@ export function Step6GenerateContent({
     onVersionsRefresh: fetchAllVersions,
   })
 
+  const heroImagePolling = useHeroImagePolling({
+    runId: wizardData.runId,
+  })
+
   const silentStoryboard = useSilentStoryboard({
     wizardData,
     updateWizardData,
@@ -189,12 +195,14 @@ export function Step6GenerateContent({
           audioFile={audioGen.audioFile}
           currentVersion={currentVersion}
           runId={wizardData.runId}
+          heroImage={heroImagePolling.heroImage}
+          onRegenerateHeroImage={heroImagePolling.regenerate}
         />,
         `step6-v${currentVersion}`
       )
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isGenerating, content, error, currentVersion, imagePolling.imagePollingState, imagePolling.generatedImageUrls, audioGen.audioFile, onRightPanelUpdate])
+  }, [isGenerating, content, error, currentVersion, imagePolling.imagePollingState, imagePolling.generatedImageUrls, audioGen.audioFile, heroImagePolling.heroImage, onRightPanelUpdate])
 
   useEffect(() => {
     if (!content && !isGenerating && wizardData.runId) {
@@ -270,6 +278,12 @@ export function Step6GenerateContent({
       }
       setCurrentVersion(1)
       updateWizardData({ content: contentData })
+
+      // Start hero image polling for text formats (image generates in background)
+      if (isTextFormat) {
+        heroImagePolling.setHeroImage({ status: 'generating' })
+        heroImagePolling.startPolling()
+      }
 
       // Mark run as completed
       try {
@@ -472,6 +486,21 @@ export function Step6GenerateContent({
       router.refresh()
 
       await fetchAllVersions()
+
+      // Hero image is carried over during refinement — refresh from DB
+      if (isTextFormat && heroImagePolling.heroImage) {
+        const supabase = createClient()
+        const { data: refreshed } = await supabase
+          .from('content_outputs')
+          .select('hero_image')
+          .eq('run_id', runId)
+          .eq('is_current', true)
+          .limit(1)
+          .maybeSingle()
+        if (refreshed?.hero_image) {
+          heroImagePolling.setHeroImage(refreshed.hero_image as HeroImageMetadata)
+        }
+      }
     } catch (error: unknown) {
       console.error('Error refining content:', error)
       setError(error instanceof Error ? error.message : 'Failed to refine content. Please try again.')
@@ -644,6 +673,12 @@ export function Step6GenerateContent({
         audioGen.setAudioFile(version.audio_file)
       } else {
         audioGen.setAudioFile(null)
+      }
+      // Sync hero image state for version
+      if (version.hero_image) {
+        heroImagePolling.setHeroImage(version.hero_image as HeroImageMetadata)
+      } else {
+        heroImagePolling.setHeroImage(null)
       }
       setCurrentVersion(versionNumber)
     }
