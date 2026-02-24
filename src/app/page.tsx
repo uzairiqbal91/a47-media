@@ -89,27 +89,6 @@ export default function HomePage() {
               Media Workbench
             </span>
           </div>
-
-<div className="flex items-center gap-6">
-  <Link
-    href="/privacy-policy"
-    className="text-sm font-semibold text-gray-500 hover:text-[#FF3C51] transition-colors hidden md:block"
-  >
-    Privacy Policy
-  </Link>
-  <Link
-    href="/terms-of-service"
-    className="text-sm font-semibold text-gray-500 hover:text-[#FF3C51] transition-colors hidden md:block"
-  >
-    Terms of Service
-  </Link>
-  <Link
-    href="/auth/sign-up"
-    className="text-sm font-semibold hover:text-[#FF3C51] transition-colors"
-  >
-    SIGN IN
-  </Link>
-</div>
           <div className="flex items-center gap-6">
             <Link
               href="/auth/login"
@@ -378,8 +357,8 @@ export default function HomePage() {
             <span className="font-bold text-white">Media Workbench</span>
           </div>
           <div className="flex items-center gap-6">
-            <span className="hover:text-white transition-colors cursor-pointer">Privacy Policy</span>
-            <span className="hover:text-white transition-colors cursor-pointer">Terms of Service</span>
+            <Link href="/privacy-policy" className="hover:text-white transition-colors">Privacy Policy</Link>
+            <Link href="/terms-of-service" className="hover:text-white transition-colors">Terms of Service</Link>
           </div>
           <p>&copy; 2026 A47 Media Workbench. All rights reserved.</p>
         </div>
