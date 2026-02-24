@@ -62,7 +62,7 @@ export function useBackgroundJobPoller() {
               id: `gen-${row.run_id}`,
               action: {
                 label: 'View Result',
-                onClick: () => router.push(`/dashboard/library?run=${row.run_id}`),
+                onClick: () => router.push(`/dashboard/history/${row.run_id}`),
               },
               duration: 8000,
             })

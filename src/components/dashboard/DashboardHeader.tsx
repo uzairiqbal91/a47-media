@@ -32,6 +32,7 @@ const PAGE_TITLES: Record<string, string> = {
   '/dashboard/automations': 'Schedule & Automate',
   '/dashboard/video': 'Video Studio',
   '/dashboard/analytics': 'Analytics',
+  '/dashboard/history': 'Content Detail',
 }
 
 function getPageTitle(pathname: string | null): string {

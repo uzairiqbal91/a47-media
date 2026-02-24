@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, lazy, Suspense } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import Link from 'next/link'
@@ -9,6 +9,12 @@ import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { LibraryFilterBar } from '@/components/library/LibraryFilterBar'
+import type {
+  LibraryRun,
+  LibraryContentOutput,
+  LibraryFormatSpec,
+} from '@/types/library'
 import {
   Search,
   Loader2,
@@ -16,17 +22,32 @@ import {
   Calendar,
   Globe,
   Lightbulb,
-  Zap,
   Clock,
   Plus,
   ArrowRight,
   Bookmark,
   BookmarkX,
+  FileText,
+  Mic,
+  Video,
+  ImageIcon,
+  BarChart3,
 } from 'lucide-react'
+
+const LibraryAnalytics = lazy(() =>
+  import('@/components/library/LibraryAnalytics').then((m) => ({
+    default: m.LibraryAnalytics,
+  }))
+)
 
 const ITEMS_PER_PAGE = 9
 
-function getViralityBadge(trendingVelocity: string | null | undefined): { level: string; variant: 'default' | 'secondary' | 'destructive' | 'outline' } {
+function getViralityBadge(
+  trendingVelocity: string | null | undefined
+): {
+  level: string
+  variant: 'default' | 'secondary' | 'destructive' | 'outline'
+} {
   if (!trendingVelocity) return { level: 'Low', variant: 'outline' }
   const lower = trendingVelocity.toLowerCase()
   if (lower.includes('high') || lower.includes('explosive'))
@@ -36,96 +57,214 @@ function getViralityBadge(trendingVelocity: string | null | undefined): { level:
   return { level: 'Low', variant: 'outline' }
 }
 
+/** Resolve the best thumbnail URL for a Generated content card */
+function getCardThumbnailUrl(
+  co: LibraryContentOutput | null,
+  articleImageUrl?: string | null
+): string | null {
+  if (!co) return articleImageUrl ?? null
+  if (co.infographic_image?.image_url) return co.infographic_image.image_url
+  if (co.generated_image_urls?.[0]) return co.generated_image_urls[0]
+  if (
+    co.hero_image?.status === 'completed' &&
+    co.hero_image?.image_url
+  )
+    return co.hero_image.image_url
+  return articleImageUrl ?? null
+}
+
+/** Format-specific fallback icon when no thumbnail is available */
+function FormatIcon({ format }: { format?: string }) {
+  const cls = 'w-8 h-8 text-muted-foreground/40'
+  switch (format) {
+    case 'audio':
+      return <Mic className={cls} />
+    case 'video':
+      return <Video className={cls} />
+    case 'text':
+      return <FileText className={cls} />
+    case 'graphic':
+      return <ImageIcon className={cls} />
+    default:
+      return <Calendar className={cls} />
+  }
+}
+
 export default function LibraryPage() {
   const searchParams = useSearchParams()
-  const initialTab = searchParams.get('tab') === 'saved' ? 'saved' : 'generated'
+  const tabParam = searchParams.get('tab')
+  const initialTab =
+    tabParam === 'saved'
+      ? 'saved'
+      : tabParam === 'analytics'
+        ? 'analytics'
+        : 'generated'
 
   const [loading, setLoading] = useState(true)
 
   // Generated (History) state
-  const [runs, setRuns] = useState<any[]>([])
+  const [runs, setRuns] = useState<LibraryRun[]>([])
   const [runSearch, setRunSearch] = useState('')
   const [runVisibleCount, setRunVisibleCount] = useState(ITEMS_PER_PAGE)
+
+  // Filter state
+  const [selectedFormat, setSelectedFormat] = useState<string | null>(null)
+  const [selectedLens, setSelectedLens] = useState<string | null>(null)
 
   // Saved Articles state
   const [savedArticles, setSavedArticles] = useState<any[]>([])
   const [savedSearch, setSavedSearch] = useState('')
   const [savedVisibleCount, setSavedVisibleCount] = useState(ITEMS_PER_PAGE)
-  const [unsavingId, setUnsavingId] = useState<string | null>(null)
+  const [unsavingIds, setUnsavingIds] = useState<Set<string>>(new Set())
 
+  // Data fetching with AbortController
   useEffect(() => {
-    fetchData()
-  }, [])
+    const controller = new AbortController()
+    let canceled = false
 
-  const fetchData = async () => {
-    const supabase = createClient()
-    const { data: { user } } = await supabase.auth.getUser()
-    if (!user) {
+    const fetchData = async () => {
+      const supabase = createClient()
+      const {
+        data: { user },
+      } = await supabase.auth.getUser()
+      if (!user || canceled) {
+        setLoading(false)
+        return
+      }
+
+      const [runsResult, savedResult] = await Promise.allSettled([
+        supabase
+          .from('runs')
+          .select(
+            `
+            id,
+            status,
+            created_at,
+            completed_at,
+            automation_id,
+            news!runs_news_id_fkey (
+              news_id,
+              title,
+              category,
+              image_scrape_url
+            ),
+            lens_versions!runs_lens_version_id_fkey (
+              id,
+              lenses!lens_versions_lens_id_fkey (
+                id,
+                name
+              )
+            ),
+            format_specs!runs_format_spec_id_fkey (
+              id,
+              spec_name,
+              format
+            ),
+            content_outputs!content_outputs_run_id_fkey (
+              id,
+              status,
+              is_current,
+              hero_image,
+              infographic_image,
+              generated_image_urls,
+              video_url,
+              video_status
+            )
+          `
+          )
+          .eq('publisher_id', user.id)
+          .eq('status', 'completed')
+          .not('content_outputs', 'is', null)
+          .order('created_at', { ascending: false })
+          .abortSignal(controller.signal),
+        fetch('/api/saved-articles', { signal: controller.signal }).then((r) =>
+          r.ok ? r.json() : []
+        ),
+      ])
+
+      if (canceled) return
+
+      if (
+        runsResult.status === 'fulfilled' &&
+        runsResult.value.data
+      ) {
+        setRuns(runsResult.value.data as unknown as LibraryRun[])
+      }
+      if (
+        savedResult.status === 'fulfilled' &&
+        Array.isArray(savedResult.value)
+      ) {
+        setSavedArticles(savedResult.value)
+      }
       setLoading(false)
-      return
     }
 
-    const [runsResult, savedResult] = await Promise.all([
-      supabase
-        .from('runs')
-        .select(`
-          id,
-          status,
-          created_at,
-          completed_at,
-          automation_id,
-          news!runs_news_id_fkey (
-            news_id,
-            title,
-            category
-          ),
-          lens_versions!runs_lens_version_id_fkey (
-            id,
-            lenses!lens_versions_lens_id_fkey (
-              id,
-              name
-            )
-          ),
-          format_specs!runs_format_spec_id_fkey (
-            id,
-            spec_name,
-            format
-          ),
-          content_outputs!content_outputs_run_id_fkey (
-            id,
-            status
-          )
-        `)
-        .eq('publisher_id', user.id)
-        .eq('status', 'completed')
-        .not('content_outputs', 'is', null)
-        .order('created_at', { ascending: false }),
-      fetch('/api/saved-articles').then(r => r.ok ? r.json() : [])
-    ])
+    fetchData()
+    return () => {
+      canceled = true
+      controller.abort()
+    }
+  }, [])
 
-    if (runsResult.data) setRuns(runsResult.data)
-    if (Array.isArray(savedResult)) setSavedArticles(savedResult)
-    setLoading(false)
-  }
-
-  // Run filters
-  const filteredRuns = useMemo(() => {
-    return runs.filter(run => {
-      const article = run.news as any
-      return runSearch === '' ||
-        article?.title?.toLowerCase().includes(runSearch.toLowerCase())
+  // Derived filter options from loaded data
+  const formatSpecs = useMemo(() => {
+    const unique = new Map<string, LibraryFormatSpec>()
+    runs.forEach((r) => {
+      const f = r.format_specs
+      if (f) unique.set(f.spec_name, f)
     })
-  }, [runs, runSearch])
+    return Array.from(unique.values()).sort((a, b) =>
+      a.spec_name.localeCompare(b.spec_name)
+    )
+  }, [runs])
+
+  const lenses = useMemo(() => {
+    const lensMap = new Map<string, string>()
+    runs.forEach((r) => {
+      const lens = r.lens_versions?.lenses
+      if (lens?.id && lens?.name) lensMap.set(lens.id, lens.name)
+    })
+    return Array.from(lensMap.entries())
+      .map(([id, name]) => ({ id, name }))
+      .sort((a, b) => a.name.localeCompare(b.name))
+  }, [runs])
+
+  // Filtered runs
+  const filteredRuns = useMemo(() => {
+    return runs.filter((run) => {
+      const article = run.news
+      const format = run.format_specs
+      const lens = run.lens_versions?.lenses
+
+      if (
+        runSearch &&
+        !article?.title?.toLowerCase().includes(runSearch.toLowerCase())
+      )
+        return false
+      if (selectedFormat && format?.spec_name !== selectedFormat) return false
+      if (selectedLens && lens?.id !== selectedLens) return false
+
+      return true
+    })
+  }, [runs, runSearch, selectedFormat, selectedLens])
+
+  // Reset pagination when filters change
+  const filterFingerprint = `${selectedFormat}|${selectedLens}|${runSearch}`
+  useEffect(() => {
+    setRunVisibleCount(ITEMS_PER_PAGE)
+  }, [filterFingerprint])
 
   const visibleRuns = filteredRuns.slice(0, runVisibleCount)
   const hasMoreRuns = runVisibleCount < filteredRuns.length
 
   // Saved filters
   const filteredSaved = useMemo(() => {
-    return savedArticles.filter(saved => {
+    return savedArticles.filter((saved) => {
       const article = saved.news as any
-      return savedSearch === '' ||
+      return (
+        savedSearch === '' ||
         article?.title?.toLowerCase().includes(savedSearch.toLowerCase())
+      )
     })
   }, [savedArticles, savedSearch])
 
@@ -133,14 +272,22 @@ export default function LibraryPage() {
   const hasMoreSaved = savedVisibleCount < filteredSaved.length
 
   const handleUnsave = async (articleId: string) => {
-    setUnsavingId(articleId)
+    setUnsavingIds((prev) => new Set(prev).add(articleId))
     try {
-      const res = await fetch(`/api/saved-articles/${articleId}`, { method: 'DELETE' })
+      const res = await fetch(`/api/saved-articles/${articleId}`, {
+        method: 'DELETE',
+      })
       if (res.ok) {
-        setSavedArticles(prev => prev.filter(s => (s.news as any)?.news_id !== articleId))
+        setSavedArticles((prev) =>
+          prev.filter((s) => (s.news as any)?.news_id !== articleId)
+        )
       }
     } finally {
-      setUnsavingId(null)
+      setUnsavingIds((prev) => {
+        const next = new Set(prev)
+        next.delete(articleId)
+        return next
+      })
     }
   }
 
@@ -161,18 +308,23 @@ export default function LibraryPage() {
         <h1 className="text-3xl lg:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-1">
           My Library
         </h1>
-        <p className="text-sm text-muted-foreground">Your generated content and saved articles</p>
+        <p className="text-sm text-muted-foreground">
+          Your generated content and saved articles
+        </p>
       </div>
 
       {/* Tabs */}
       <Tabs defaultValue={initialTab} className="space-y-6">
-        <TabsList className="bg-card p-1 rounded-lg border grid grid-cols-2 w-full max-w-sm">
+        <TabsList className="bg-card p-1 rounded-lg border grid grid-cols-3 w-full max-w-md">
           <TabsTrigger
             value="generated"
             className="data-[state=active]:bg-primary data-[state=active]:text-white rounded-md"
           >
             Generated
-            <Badge variant="secondary" className="ml-2 h-5 px-1.5 text-[10px] data-[state=active]:bg-white/20 data-[state=active]:text-white">
+            <Badge
+              variant="secondary"
+              className="ml-2 h-5 px-1.5 text-[10px] data-[state=active]:bg-white/20 data-[state=active]:text-white"
+            >
               {runs.length}
             </Badge>
           </TabsTrigger>
@@ -181,35 +333,42 @@ export default function LibraryPage() {
             className="data-[state=active]:bg-primary data-[state=active]:text-white rounded-md"
           >
             Saved
-            <Badge variant="secondary" className="ml-2 h-5 px-1.5 text-[10px]">
+            <Badge
+              variant="secondary"
+              className="ml-2 h-5 px-1.5 text-[10px]"
+            >
               {savedArticles.length}
             </Badge>
+          </TabsTrigger>
+          <TabsTrigger
+            value="analytics"
+            className="data-[state=active]:bg-primary data-[state=active]:text-white rounded-md"
+          >
+            <BarChart3 className="w-3.5 h-3.5 mr-1.5" />
+            Analytics
           </TabsTrigger>
         </TabsList>
 
         {/* Generated Tab */}
         <TabsContent value="generated" className="space-y-5">
-          {/* Search */}
-          <div className="flex items-center gap-3">
-            <div className="relative flex-1">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-              <Input
-                value={runSearch}
-                onChange={(e) => {
-                  setRunSearch(e.target.value)
-                  setRunVisibleCount(ITEMS_PER_PAGE)
-                }}
-                placeholder="Search generated content..."
-                className="pl-9"
-              />
-            </div>
-            <p className="text-xs text-muted-foreground whitespace-nowrap">
-              <span className="font-semibold text-foreground">{filteredRuns.length}</span> pieces
-            </p>
-          </div>
+          {/* Filters — only show when there is content */}
+          {runs.length > 0 && (
+            <LibraryFilterBar
+              search={runSearch}
+              onSearchChange={setRunSearch}
+              formatSpecs={formatSpecs}
+              selectedFormat={selectedFormat}
+              onFormatChange={setSelectedFormat}
+              lenses={lenses}
+              selectedLens={selectedLens}
+              onLensChange={setSelectedLens}
+              filteredCount={filteredRuns.length}
+              totalCount={runs.length}
+            />
+          )}
 
-          {/* Runs List */}
-          {filteredRuns.length === 0 ? (
+          {/* Empty state: no content at all */}
+          {runs.length === 0 && (
             <div className="py-16 text-center">
               <Clock className="w-12 h-12 text-muted-foreground/40 mx-auto mb-3" />
               <h3 className="text-lg font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-2">
@@ -225,39 +384,91 @@ export default function LibraryPage() {
                 </Button>
               </Link>
             </div>
-          ) : (
+          )}
+
+          {/* Empty state: filters active but no results */}
+          {runs.length > 0 && filteredRuns.length === 0 && (
+            <div className="py-16 text-center">
+              <Search className="w-12 h-12 text-muted-foreground/40 mx-auto mb-3" />
+              <h3 className="text-lg font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-2">
+                No results match your filters
+              </h3>
+              <p className="text-sm text-muted-foreground mb-6">
+                Try adjusting your search or clearing filters
+              </p>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setRunSearch('')
+                  setSelectedFormat(null)
+                  setSelectedLens(null)
+                }}
+              >
+                Clear All Filters
+              </Button>
+            </div>
+          )}
+
+          {/* Runs Grid */}
+          {filteredRuns.length > 0 && (
             <>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-                {visibleRuns.map((run) => {
-                  const article = run.news as any
-                  const lensVersion = run.lens_versions as any
-                  const lens = lensVersion?.lenses
-                  const format = run.format_specs as any
+                {visibleRuns.map((run, index) => {
+                  const article = run.news
+                  const lens = run.lens_versions?.lenses
+                  const format = run.format_specs
+                  const currentOutput =
+                    run.content_outputs.find((co) => co.is_current) ??
+                    run.content_outputs[0] ??
+                    null
+                  const thumbnailUrl = getCardThumbnailUrl(
+                    currentOutput,
+                    article?.image_scrape_url
+                  )
 
                   return (
                     <Link
                       key={run.id}
                       href={`/dashboard/history/${run.id}`}
-                      className="group flex flex-col rounded-[4px] border bg-card overflow-hidden hover:shadow-xl transition-all duration-300"
+                      className="group flex flex-col rounded-[4px] border bg-card overflow-hidden hover:shadow-xl transition-all duration-200"
                     >
-                      {/* Card Header */}
-                      <div className="p-4 flex-1 flex flex-col gap-3">
-                        <div className="flex items-center justify-between">
-                          <Badge variant="secondary" className="gap-1 text-[10px]">
-                            <Zap className="w-3 h-3" />
-                            {format?.spec_name || 'Unknown Format'}
-                          </Badge>
-                          <Badge variant="outline" className="text-[10px] text-primary border-primary/20 bg-primary/5 font-semibold">
-                            Completed
+                      {/* Thumbnail area */}
+                      <div className="relative aspect-video bg-muted overflow-hidden">
+                        {thumbnailUrl ? (
+                          <Image
+                            src={thumbnailUrl}
+                            alt=""
+                            fill
+                            priority={index < 3}
+                            className="object-cover group-hover:scale-105 transition-transform duration-200"
+                            sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center">
+                            <FormatIcon format={format?.format} />
+                          </div>
+                        )}
+                        <div className="absolute top-2 left-2">
+                          <Badge
+                            variant="secondary"
+                            className="bg-card/90 backdrop-blur-sm text-[10px]"
+                          >
+                            {format?.spec_name ?? 'Unknown'}
                           </Badge>
                         </div>
+                      </div>
 
+                      {/* Card Body */}
+                      <div className="p-4 flex-1 flex flex-col gap-2">
                         <h3 className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground text-lg leading-tight line-clamp-2 group-hover:text-primary transition-colors">
                           {article?.title || 'Untitled Article'}
                         </h3>
 
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <Badge variant="secondary" className="gap-1 text-[10px]">
+                          <Badge
+                            variant="secondary"
+                            className="gap-1 text-[10px]"
+                          >
                             <Lightbulb className="w-3 h-3" />
                             {lens?.name || 'Unknown Lens'}
                           </Badge>
@@ -266,8 +477,11 @@ export default function LibraryPage() {
                               {article.category}
                             </Badge>
                           )}
-                          {(run as any).automation_id && (
-                            <Badge variant="default" className="text-[10px] bg-violet-500">
+                          {run.automation_id && (
+                            <Badge
+                              variant="default"
+                              className="text-[10px] bg-violet-500"
+                            >
                               Automated
                             </Badge>
                           )}
@@ -278,7 +492,9 @@ export default function LibraryPage() {
                       <div className="px-4 py-3 bg-muted/50 border-t flex items-center justify-between">
                         <span className="text-[10px] text-muted-foreground flex items-center gap-1">
                           <Clock className="w-3 h-3" />
-                          {new Date(run.completed_at || run.created_at).toLocaleDateString('en-US', {
+                          {new Date(
+                            run.completed_at || run.created_at
+                          ).toLocaleDateString('en-US', {
                             month: 'short',
                             day: 'numeric',
                           })}
@@ -294,7 +510,9 @@ export default function LibraryPage() {
                 <div className="flex justify-center py-4">
                   <Button
                     variant="outline"
-                    onClick={() => setRunVisibleCount(prev => prev + ITEMS_PER_PAGE)}
+                    onClick={() =>
+                      setRunVisibleCount((prev) => prev + ITEMS_PER_PAGE)
+                    }
                     className="gap-2"
                   >
                     Load More
@@ -323,7 +541,11 @@ export default function LibraryPage() {
           </div>
 
           <p className="text-xs text-muted-foreground">
-            Showing <span className="font-semibold text-foreground">{filteredSaved.length}</span> saved articles
+            Showing{' '}
+            <span className="font-semibold text-foreground">
+              {filteredSaved.length}
+            </span>{' '}
+            saved articles
           </p>
 
           {filteredSaved.length === 0 ? (
@@ -347,12 +569,13 @@ export default function LibraryPage() {
                 {visibleSaved.map((saved) => {
                   const article = saved.news as any
                   if (!article) return null
-                  const { level: viralityLevel, variant: viralityVariant } = getViralityBadge(article.trending_velocity)
+                  const { level: viralityLevel, variant: viralityVariant } =
+                    getViralityBadge(article.trending_velocity)
 
                   return (
                     <div
                       key={saved.id}
-                      className="group flex flex-col rounded-[4px] border bg-card overflow-hidden hover:shadow-xl transition-all duration-300"
+                      className="group flex flex-col rounded-[4px] border bg-card overflow-hidden hover:shadow-xl transition-all duration-200"
                     >
                       <Link href={`/dashboard/articles/${article.news_id}`}>
                         <div className="relative aspect-[16/9] bg-muted overflow-hidden">
@@ -361,7 +584,7 @@ export default function LibraryPage() {
                               src={article.image_scrape_url}
                               alt=""
                               fill
-                              className="object-cover group-hover:scale-105 transition-transform duration-700"
+                              className="object-cover group-hover:scale-105 transition-transform duration-200"
                               sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
                             />
                           ) : (
@@ -371,7 +594,10 @@ export default function LibraryPage() {
                           )}
                           {article.category && (
                             <div className="absolute top-2 left-2">
-                              <Badge variant="secondary" className="bg-card/90 backdrop-blur-sm text-foreground text-[10px] font-semibold rounded-[16px]">
+                              <Badge
+                                variant="secondary"
+                                className="bg-card/90 backdrop-blur-sm text-foreground text-[10px] font-semibold rounded-[16px]"
+                              >
                                 {article.category}
                               </Badge>
                             </div>
@@ -386,11 +612,16 @@ export default function LibraryPage() {
                           </h3>
                         </Link>
                         <div className="flex items-center gap-2 mt-auto pt-2 border-t border-border">
-                          <Badge variant={viralityVariant} className="text-[10px]">
+                          <Badge
+                            variant={viralityVariant}
+                            className="text-[10px]"
+                          >
                             {viralityLevel}
                           </Badge>
                           <span className="text-[10px] text-muted-foreground">
-                            {new Date(article.date || article.created_at).toLocaleDateString('en-US', {
+                            {new Date(
+                              article.date || article.created_at
+                            ).toLocaleDateString('en-US', {
                               month: 'short',
                               day: 'numeric',
                             })}
@@ -403,7 +634,7 @@ export default function LibraryPage() {
                           )}
                           <button
                             onClick={() => handleUnsave(article.news_id)}
-                            disabled={unsavingId === article.news_id}
+                            disabled={unsavingIds.has(article.news_id)}
                             className="ml-auto p-1 text-primary hover:text-primary/85 transition-colors disabled:opacity-50"
                             title="Remove from saved"
                           >
@@ -420,7 +651,9 @@ export default function LibraryPage() {
                 <div className="flex justify-center py-4">
                   <Button
                     variant="outline"
-                    onClick={() => setSavedVisibleCount(prev => prev + ITEMS_PER_PAGE)}
+                    onClick={() =>
+                      setSavedVisibleCount((prev) => prev + ITEMS_PER_PAGE)
+                    }
                     className="gap-2"
                   >
                     Load More
@@ -430,6 +663,19 @@ export default function LibraryPage() {
               )}
             </>
           )}
+        </TabsContent>
+
+        {/* Analytics Tab */}
+        <TabsContent value="analytics">
+          <Suspense
+            fallback={
+              <div className="flex items-center justify-center h-64">
+                <Loader2 className="w-8 h-8 animate-spin text-primary" />
+              </div>
+            }
+          >
+            <LibraryAnalytics runs={runs} />
+          </Suspense>
         </TabsContent>
       </Tabs>
     </div>
