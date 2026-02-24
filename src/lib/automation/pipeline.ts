@@ -25,6 +25,7 @@ import {
   getTextFormatMaxTokens,
   getAudioFormatPrompt,
   getAudioFormatMaxTokens,
+  buildHeroImagePrompt,
 } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { getTemplatesForCarousel, formatTemplatesForPrompt } from '@/lib/templates'
@@ -371,6 +372,7 @@ export async function generateContentForRun(
   const isInfographicFormat = format.spec_name === 'Infographic'
   const isCarouselFormat = CAROUSEL_FORMATS.includes(format.spec_name)
   const isAudioFormat = format.format === 'audio'
+  const isTextFormat = (format.format || '').toLowerCase() === 'text'
 
   console.log(`[generateContentForRun] Format debug:`, {
     format_id: format.id,
@@ -572,13 +574,11 @@ Generate the copy now.
     }
   } else {
     // TEXT / AUDIO / VIDEO: Format-specific branching (mirrors wizard route)
-    const formatCategory = (format.format || '').toLowerCase()
-    const isTextFormat = formatCategory === 'text'
     const audioPrompt = isAudioFormat ? getAudioFormatPrompt(format.spec_name) : null
     const textPrompt = isTextFormat ? getTextFormatPrompt(format.spec_name) : null
 
     console.log(`[generateContentForRun] Branch debug:`, {
-      formatCategory,
+      formatCategory: format.format,
       isTextFormat,
       hasAudioPrompt: !!audioPrompt,
       hasTextPrompt: !!textPrompt,
@@ -745,16 +745,80 @@ Transform this storyboard into publish-ready content that matches the creator's 
       version_number: 1,
       is_current: true,
       status: 'final',
+      ...(isTextFormat ? { hero_image: { status: 'generating' as const } } : {}),
     }
   }
 
   // Insert content output
-  const { error: contentError } = await client
+  const { data: insertedRow, error: contentError } = await client
     .from('content_outputs')
     .insert(insertPayload)
+    .select('id')
+    .single()
 
-  if (contentError) {
-    throw new Error(`Failed to save content: ${contentError.message}`)
+  if (contentError || !insertedRow) {
+    throw new Error(`Failed to save content: ${contentError?.message}`)
+  }
+
+  // Generate hero image for text formats (awaited — no timeout constraint in automation)
+  if (isTextFormat && insertedRow.id) {
+    try {
+      const headline = contentData?.title || contentData?.headline || news?.title || 'Untitled'
+      const themes: string[] = contentData?.tags || contentData?.key_themes || []
+      const prompt = buildHeroImagePrompt(
+        news?.title || 'Untitled Article',
+        news?.summary || '',
+        headline,
+        themes,
+        lensMarkdown
+      )
+
+      const { base64Data, mimeType } = await callOpenRouterImageGen(prompt, '4:3')
+      const imageBuffer = Buffer.from(base64Data, 'base64')
+      const imageBytes = new Uint8Array(imageBuffer)
+
+      const ext = mimeType === 'image/jpeg' ? 'jpg' : 'png'
+      const storagePath = `${runId}/hero-v1.${ext}`
+
+      const { error: uploadError } = await client.storage
+        .from('hero-images')
+        .upload(storagePath, imageBytes, { contentType: mimeType, upsert: false })
+
+      if (uploadError) {
+        throw new Error(`Upload failed: ${uploadError.message}`)
+      }
+
+      const { data: urlData } = client.storage.from('hero-images').getPublicUrl(storagePath)
+
+      await client
+        .from('content_outputs')
+        .update({
+          hero_image: {
+            status: 'completed',
+            image_url: urlData.publicUrl,
+            storage_path: storagePath,
+            prompt_used: prompt,
+            model: 'google/gemini-3-pro-image-preview',
+            mime_type: mimeType,
+            generated_at: new Date().toISOString(),
+          },
+        })
+        .eq('id', insertedRow.id)
+
+      console.log(`[generateContentForRun] Hero image generated for run ${runId}`)
+    } catch (heroErr) {
+      console.error(`[generateContentForRun] Hero image failed for run ${runId}:`, heroErr)
+      await client
+        .from('content_outputs')
+        .update({
+          hero_image: {
+            status: 'failed',
+            error: heroErr instanceof Error ? heroErr.message : 'Hero image generation failed',
+          },
+        })
+        .eq('id', insertedRow.id)
+      // Don't throw — text content was saved successfully
+    }
   }
 
   // Mark run as completed
