@@ -13,7 +13,7 @@ import { BrandKitAvatar } from '@/components/brand-kit/BrandKitAvatar'
 import { BrandKitFigmaLinks } from '@/components/brand-kit/BrandKitFigmaLinks'
 import { DEFAULT_BRAND_COLORS } from '@/types/brand-kit'
 import type { BrandKit, BrandColors, BrandKitTemplate } from '@/types/brand-kit'
-import { VoiceManager } from '@/components/voices/VoiceManager'
+import { VoicesHub } from '@/components/voices/VoicesHub'
 import Link from 'next/link'
 import { Download, Upload, AlertCircle, LayoutGrid, Loader2, Palette } from 'lucide-react'
 
@@ -208,7 +208,7 @@ export default function TemplatesPage() {
 
         {/* Voices Tab */}
         <TabsContent value="voices" className="space-y-8">
-          <VoiceManager />
+          <VoicesHub />
         </TabsContent>
       </Tabs>
     </div>
