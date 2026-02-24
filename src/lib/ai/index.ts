@@ -34,6 +34,7 @@ export {
   GENERATE_PODCAST_SCRIPT,
   getAudioFormatPrompt,
   getAudioFormatMaxTokens,
+  getTTSInstructions,
 } from './audio-prompts'
 
 // Article extraction prompts

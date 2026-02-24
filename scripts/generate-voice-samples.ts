@@ -1,110 +1,154 @@
 /**
- * One-time script to generate voice preview samples for all Qwen TTS voices.
+ * One-time script to generate voice preview samples for all Qwen stock voices,
+ * upload them to Supabase Storage, and persist metadata to Postgres.
  *
  * Prerequisites:
  *   1. Create a public Supabase Storage bucket called "voice-samples"
- *   2. Ensure DASHSCOPE_API_KEY is set in .env.local
- *   3. Ensure SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are set in .env.local
+ *   2. Run migrations so `voice_samples` table exists
+ *   3. Ensure DASHSCOPE_API_KEY is set in .env.local
+ *   4. Ensure SUPABASE_URL (or NEXT_PUBLIC_SUPABASE_URL) and SUPABASE_SERVICE_ROLE_KEY are set
  *
  * Usage:
  *   npx tsx scripts/generate-voice-samples.ts
+ *   npx tsx scripts/generate-voice-samples.ts --new-only
  */
 
 import { config } from 'dotenv'
 import { createClient } from '@supabase/supabase-js'
+import { QWEN_TTS_VOICES, synthesizeSpeech } from '../src/lib/ai/dashscope-tts'
+import { getTTSInstructions } from '../src/lib/ai/audio-prompts'
 
 // Load .env.local so the script picks up API keys
 config({ path: '.env.local' })
 
-const DASHSCOPE_ENDPOINT = 'https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation'
+type VoiceSampleRow = {
+  voice_id: string
+  voice_label: string
+  slug: string
+  provider: 'dashscope'
+  model: string
+  gender: string
+  description: string
+  sample_text: string
+  instructions_prompt: string
+  storage_bucket: string
+  storage_path: string
+  public_url: string
+  generated_at: string
+}
 
 const SAMPLE_TEXT =
   'Welcome to A47 News. Here is your daily briefing on the stories that matter most, delivered with clarity and insight.'
 
-const VOICES = [
-  { id: 'Neil', slug: 'neil' },
-  { id: 'Cherry', slug: 'cherry' },
-  { id: 'Ethan', slug: 'ethan' },
-  { id: 'Serena', slug: 'serena' },
-  { id: 'Elias', slug: 'elias' },
-  { id: 'Arthur', slug: 'arthur' },
-  { id: 'Eldric Sage', slug: 'eldric-sage' },
-  { id: 'Kai', slug: 'kai' },
-  { id: 'Maia', slug: 'maia' },
-]
+const SAMPLE_FORMAT = 'Audio Short'
+const MODEL = 'qwen3-tts-instruct-flash'
+const STORAGE_BUCKET = 'voice-samples'
 
-async function synthesize(voiceId: string, apiKey: string): Promise<ArrayBuffer> {
-  const response = await fetch(DASHSCOPE_ENDPOINT, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model: 'qwen3-tts-instruct-flash',
-      input: {
-        text: SAMPLE_TEXT,
-        voice: voiceId,
-        language_type: 'English',
-      },
-    }),
-  })
-
-  if (!response.ok) {
-    const body = await response.text().catch(() => '')
-    throw new Error(`DashScope API error ${response.status}: ${body}`)
-  }
-
-  const data = await response.json()
-  const audioUrl = data?.output?.audio?.url
-  if (!audioUrl) throw new Error('DashScope response missing audio URL')
-
-  const audioResponse = await fetch(audioUrl)
-  if (!audioResponse.ok) throw new Error(`Failed to download WAV: ${audioResponse.status}`)
-
-  return audioResponse.arrayBuffer()
+function slugifyVoiceId(voiceId: string): string {
+  return voiceId.toLowerCase().replace(/\s+/g, '-')
 }
 
 async function main() {
-  const dashscopeKey = process.env.DASHSCOPE_API_KEY
+  const newOnly = process.argv.includes('--new-only')
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL
   const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY
 
-  if (!dashscopeKey) throw new Error('DASHSCOPE_API_KEY not set')
+  if (!process.env.DASHSCOPE_API_KEY) throw new Error('DASHSCOPE_API_KEY not set')
   if (!supabaseUrl) throw new Error('SUPABASE_URL not set')
   if (!supabaseServiceKey) throw new Error('SUPABASE_SERVICE_ROLE_KEY not set')
 
+  const instructionPrompt = getTTSInstructions(SAMPLE_FORMAT)
+  if (!instructionPrompt) {
+    throw new Error(`No TTS instruction prompt found for format: ${SAMPLE_FORMAT}`)
+  }
+
   const supabase = createClient(supabaseUrl, supabaseServiceKey)
 
-  console.log(`Generating ${VOICES.length} voice samples...\n`)
+  let existingVoiceIds = new Set<string>()
+  if (newOnly) {
+    const { data, error } = await supabase
+      .from('voice_samples')
+      .select('voice_id')
 
-  for (const voice of VOICES) {
+    if (error) {
+      throw new Error(
+        `Failed to read existing voice_samples rows. Ensure migrations are applied. ${error.message}`
+      )
+    }
+
+    existingVoiceIds = new Set((data || []).map((row: { voice_id: string }) => row.voice_id))
+  }
+
+  const voicesToGenerate = newOnly
+    ? QWEN_TTS_VOICES.filter(v => !existingVoiceIds.has(v.id))
+    : QWEN_TTS_VOICES
+
+  console.log(
+    `Generating ${voicesToGenerate.length} voice samples${newOnly ? ' (new only)' : ''} using a consistent prompt...\n`
+  )
+
+  let successCount = 0
+
+  for (const voice of voicesToGenerate) {
     try {
       console.log(`  Synthesizing ${voice.id}...`)
-      const buffer = await synthesize(voice.id, dashscopeKey)
 
-      const path = `previews/${voice.slug}.wav`
-      const { error } = await supabase.storage
-        .from('voice-samples')
-        .upload(path, buffer, {
+      const { audioBuffer } = await synthesizeSpeech({
+        text: SAMPLE_TEXT,
+        voice: voice.id,
+        instructions: instructionPrompt,
+      })
+
+      const slug = slugifyVoiceId(voice.id)
+      const path = `previews/${slug}.wav`
+
+      const { error: uploadError } = await supabase.storage
+        .from(STORAGE_BUCKET)
+        .upload(path, audioBuffer, {
           contentType: 'audio/wav',
           upsert: true,
         })
 
-      if (error) {
-        console.error(`  FAILED ${voice.id}: ${error.message}`)
-      } else {
-        const { data: urlData } = supabase.storage
-          .from('voice-samples')
-          .getPublicUrl(path)
-        console.log(`  OK ${voice.id} → ${urlData.publicUrl}`)
+      if (uploadError) {
+        throw new Error(`Storage upload failed: ${uploadError.message}`)
       }
+
+      const { data: urlData } = supabase.storage
+        .from(STORAGE_BUCKET)
+        .getPublicUrl(path)
+
+      const row: VoiceSampleRow = {
+        voice_id: voice.id,
+        voice_label: voice.label,
+        slug,
+        provider: 'dashscope',
+        model: MODEL,
+        gender: voice.gender,
+        description: voice.description,
+        sample_text: SAMPLE_TEXT,
+        instructions_prompt: instructionPrompt,
+        storage_bucket: STORAGE_BUCKET,
+        storage_path: path,
+        public_url: urlData.publicUrl,
+        generated_at: new Date().toISOString(),
+      }
+
+      const { error: upsertError } = await supabase
+        .from('voice_samples')
+        .upsert(row, { onConflict: 'voice_id' })
+
+      if (upsertError) {
+        throw new Error(`DB upsert failed: ${upsertError.message}`)
+      }
+
+      successCount += 1
+      console.log(`  OK ${voice.id} → ${urlData.publicUrl}`)
     } catch (err) {
       console.error(`  ERROR ${voice.id}:`, err instanceof Error ? err.message : err)
     }
   }
 
-  console.log('\nDone.')
+  console.log(`\nDone. ${successCount}/${voicesToGenerate.length} voices generated and persisted.`)
 }
 
 main().catch(console.error)

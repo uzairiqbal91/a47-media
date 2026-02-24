@@ -1,21 +1,33 @@
 /**
  * DashScope Qwen3-TTS REST API client
  *
- * Endpoint: POST https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation
- * Model: qwen3-tts-instruct-flash
- * Response: WAV URL (signed, 24h TTL) — downloaded immediately before returning
- * Limit: input text max 600 characters per request
+ * Supports two models:
+ * - Stock voices: qwen3-tts-instruct-flash (Neil, Cherry, etc.)
+ * - Cloned voices: qwen3-tts-vc-2026-01-22 (user-registered voices via DashScope)
+ *
+ * Both use the same synthesis endpoint and response format.
+ * Voice cloning management uses a separate customization endpoint.
+ *
+ * Synthesis endpoint: POST /api/v1/services/aigc/multimodal-generation/generation
+ * Customization endpoint: POST /api/v1/services/audio/tts/customization
  */
 
 const DASHSCOPE_ENDPOINT = 'https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation'
+const DASHSCOPE_CUSTOMIZATION_ENDPOINT = 'https://dashscope-intl.aliyuncs.com/api/v1/services/audio/tts/customization'
 const MAX_RETRIES = 3
 const RETRY_BASE_DELAY_MS = 1000
+
+// Default models
+const STOCK_TTS_MODEL = 'qwen3-tts-instruct-flash'
+const CLONE_TTS_MODEL = 'qwen3-tts-vc-2026-01-22'
+const VOICE_ENROLLMENT_MODEL = 'qwen-voice-enrollment'
 
 // Voices suitable for news/broadcast content
 // Full list at: https://www.alibabacloud.com/help/en/model-studio/qwen-tts
 const VOICE_SAMPLES_BASE = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/voice-samples/previews`
 
 export const QWEN_TTS_VOICES = [
+  // --- Original 9 voices ---
   { id: 'Neil', label: 'Neil', description: 'Professional news anchor', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/neil.wav` },
   { id: 'Cherry', label: 'Cherry', description: 'Sunny, friendly, natural', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/cherry.wav` },
   { id: 'Ethan', label: 'Ethan', description: 'Warm and energetic', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/ethan.wav` },
@@ -25,9 +37,34 @@ export const QWEN_TTS_VOICES = [
   { id: 'Eldric Sage', label: 'Eldric Sage', description: 'Calm, wise elder', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/eldric-sage.wav` },
   { id: 'Kai', label: 'Kai', description: 'Soothing', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/kai.wav` },
   { id: 'Maia', label: 'Maia', description: 'Intellect and gentleness', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/maia.wav` },
+  // --- Additional 16 voices ---
+  { id: 'Chelsie', label: 'Chelsie', description: 'Virtual girlfriend, broad range', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/chelsie.wav` },
+  { id: 'Momo', label: 'Momo', description: 'Playful and mischievous', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/momo.wav` },
+  { id: 'Vivian', label: 'Vivian', description: 'Confident, cute, slightly feisty', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/vivian.wav` },
+  { id: 'Moon', label: 'Moon', description: 'Bold and handsome', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/moon.wav` },
+  { id: 'Nofish', label: 'Nofish', description: 'Designer, casual style', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/nofish.wav` },
+  { id: 'Bella', label: 'Bella', description: 'Whimsical little girl', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/bella.wav` },
+  { id: 'Mia', label: 'Mia', description: 'Gentle as spring water', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/mia.wav` },
+  { id: 'Mochi', label: 'Mochi', description: 'Quick-witted, childlike innocence', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/mochi.wav` },
+  { id: 'Bellona', label: 'Bellona', description: 'Powerful, clear, heroic diction', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/bellona.wav` },
+  { id: 'Vincent', label: 'Vincent', description: 'Raspy, smoky, grand narratives', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/vincent.wav` },
+  { id: 'Bunny', label: 'Bunny', description: 'Cute little girl', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/bunny.wav` },
+  { id: 'Nini', label: 'Nini', description: 'Soft, sweet, endearing', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/nini.wav` },
+  { id: 'Ebona', label: 'Ebona', description: 'Mysterious, dark whisper', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/ebona.wav` },
+  { id: 'Seren', label: 'Seren', description: 'Gentle, soothing, relaxing', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/seren.wav` },
+  { id: 'Pip', label: 'Pip', description: 'Playful, mischievous boy', gender: 'male', preview_url: `${VOICE_SAMPLES_BASE}/pip.wav` },
+  { id: 'Stella', label: 'Stella', description: 'Teenage, sweet to empowered', gender: 'female', preview_url: `${VOICE_SAMPLES_BASE}/stella.wav` },
 ] as const
 
 export type QwenTTSVoice = typeof QWEN_TTS_VOICES[number]['id']
+
+// ============================================
+// VOICE CONFIG (stock vs cloned voice routing)
+// ============================================
+
+export type VoiceConfig =
+  | { type: 'stock'; voiceId: QwenTTSVoice }
+  | { type: 'clone'; dashscopeVoiceId: string; model?: string }
 
 interface SynthesizeOptions {
   text: string
@@ -43,7 +80,8 @@ interface SynthesizeResult {
 }
 
 /**
- * Synthesize speech using DashScope Qwen3-TTS-Instruct-Flash.
+ * Synthesize speech using DashScope TTS.
+ * Supports both stock voices (qwen3-tts-instruct-flash) and cloned voices (qwen3-tts-vc-*).
  * Downloads the WAV binary immediately (URL has 24h TTL).
  */
 export async function synthesizeSpeech(options: SynthesizeOptions): Promise<SynthesizeResult> {
@@ -61,7 +99,7 @@ export async function synthesizeSpeech(options: SynthesizeOptions): Promise<Synt
   }
 
   const requestBody: Record<string, unknown> = {
-    model: 'qwen3-tts-instruct-flash',
+    model: STOCK_TTS_MODEL,
     input: {
       text,
       voice,
@@ -70,6 +108,63 @@ export async function synthesizeSpeech(options: SynthesizeOptions): Promise<Synt
     },
   }
 
+  return synthesizeTTS(requestBody, apiKey)
+}
+
+/**
+ * Synthesize speech using a cloned voice.
+ * Uses the same DashScope endpoint but with the voice clone model and a DashScope voice ID.
+ */
+export async function synthesizeCloneSpeech(options: {
+  text: string
+  dashscopeVoiceId: string
+  model?: string
+}): Promise<SynthesizeResult> {
+  const { text, dashscopeVoiceId, model = CLONE_TTS_MODEL } = options
+
+  const apiKey = process.env.DASHSCOPE_API_KEY
+  if (!apiKey) {
+    throw new Error('DASHSCOPE_API_KEY is not configured')
+  }
+
+  const requestBody: Record<string, unknown> = {
+    model,
+    input: {
+      text,
+      voice: dashscopeVoiceId,
+    },
+  }
+
+  return synthesizeTTS(requestBody, apiKey)
+}
+
+/**
+ * Route synthesis to stock or clone model based on VoiceConfig.
+ */
+export async function synthesizeSpeechWithConfig(
+  text: string,
+  config: VoiceConfig,
+  options?: { language?: string; instructions?: string }
+): Promise<SynthesizeResult> {
+  if (config.type === 'stock') {
+    return synthesizeSpeech({ text, voice: config.voiceId, ...options })
+  } else {
+    return synthesizeCloneSpeech({
+      text,
+      dashscopeVoiceId: config.dashscopeVoiceId,
+      model: config.model,
+    })
+  }
+}
+
+/**
+ * Shared TTS synthesis with retry logic.
+ * Both stock and clone models use the same endpoint and response format.
+ */
+async function synthesizeTTS(
+  requestBody: Record<string, unknown>,
+  apiKey: string
+): Promise<SynthesizeResult> {
   let lastError: Error | null = null
 
   for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
@@ -119,6 +214,187 @@ export async function synthesizeSpeech(options: SynthesizeOptions): Promise<Synt
   }
 
   throw lastError || new Error('DashScope TTS synthesis failed after retries')
+}
+
+// ============================================
+// VOICE CLONE MANAGEMENT (create, list, delete)
+// ============================================
+
+export interface DashScopeVoiceInfo {
+  voice: string
+  target_model: string
+  language: string
+  gmt_create: string
+  gmt_modified: string
+}
+
+interface RegisterVoiceResult {
+  voiceId: string
+  targetModel: string
+  requestId: string
+}
+
+interface ListVoicesResult {
+  voices: DashScopeVoiceInfo[]
+  totalCount: number
+  requestId: string
+}
+
+/**
+ * Register a cloned voice with DashScope.
+ * Audio is sent as a base64 data URI. Returns a reusable voice ID.
+ *
+ * Constraints:
+ * - preferredName: max 16 chars, letters/digits/underscores only
+ * - audio: max 60s, >=24kHz sample rate, <10MB
+ * - text (ref_text): optional, improves quality if provided
+ */
+export async function registerVoiceClone(options: {
+  audioBuffer: Buffer | ArrayBuffer
+  mimeType: string
+  preferredName: string
+  refText?: string
+  language?: string
+  targetModel?: string
+}): Promise<RegisterVoiceResult> {
+  const {
+    audioBuffer,
+    mimeType,
+    preferredName,
+    refText,
+    language = 'en',
+    targetModel = CLONE_TTS_MODEL,
+  } = options
+
+  const apiKey = process.env.DASHSCOPE_API_KEY
+  if (!apiKey) {
+    throw new Error('DASHSCOPE_API_KEY is not configured')
+  }
+
+  // Convert to base64 data URI
+  const buf = audioBuffer instanceof ArrayBuffer ? Buffer.from(new Uint8Array(audioBuffer)) : audioBuffer
+  const base64 = buf.toString('base64')
+  const dataUri = `data:${mimeType};base64,${base64}`
+
+  const requestBody = {
+    model: VOICE_ENROLLMENT_MODEL,
+    input: {
+      action: 'create',
+      target_model: targetModel,
+      preferred_name: preferredName,
+      audio: { data: dataUri },
+      language,
+      ...(refText ? { text: refText } : {}),
+    },
+  }
+
+  const response = await fetch(DASHSCOPE_CUSTOMIZATION_ENDPOINT, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify(requestBody),
+  })
+
+  if (!response.ok) {
+    const errorBody = await response.text().catch(() => '')
+    throw new Error(`DashScope voice registration error ${response.status}: ${errorBody}`)
+  }
+
+  const data = await response.json()
+  const voiceId = data?.output?.voice
+
+  if (!voiceId) {
+    throw new Error(`DashScope voice registration failed: ${JSON.stringify(data)}`)
+  }
+
+  return {
+    voiceId,
+    targetModel: data.output.target_model || targetModel,
+    requestId: data.request_id || '',
+  }
+}
+
+/**
+ * List cloned voices registered with DashScope for this API key.
+ */
+export async function listDashScopeVoices(options?: {
+  pageSize?: number
+  pageIndex?: number
+}): Promise<ListVoicesResult> {
+  const { pageSize = 20, pageIndex = 0 } = options || {}
+
+  const apiKey = process.env.DASHSCOPE_API_KEY
+  if (!apiKey) {
+    throw new Error('DASHSCOPE_API_KEY is not configured')
+  }
+
+  const requestBody = {
+    model: VOICE_ENROLLMENT_MODEL,
+    input: {
+      action: 'list',
+      page_size: pageSize,
+      page_index: pageIndex,
+    },
+  }
+
+  const response = await fetch(DASHSCOPE_CUSTOMIZATION_ENDPOINT, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify(requestBody),
+  })
+
+  if (!response.ok) {
+    const errorBody = await response.text().catch(() => '')
+    throw new Error(`DashScope list voices error ${response.status}: ${errorBody}`)
+  }
+
+  const data = await response.json()
+
+  return {
+    voices: data?.output?.voice_list || [],
+    totalCount: data?.output?.total_count || 0,
+    requestId: data.request_id || '',
+  }
+}
+
+/**
+ * Delete a cloned voice from DashScope.
+ */
+export async function deleteDashScopeVoice(voiceId: string): Promise<string> {
+  const apiKey = process.env.DASHSCOPE_API_KEY
+  if (!apiKey) {
+    throw new Error('DASHSCOPE_API_KEY is not configured')
+  }
+
+  const requestBody = {
+    model: VOICE_ENROLLMENT_MODEL,
+    input: {
+      action: 'delete',
+      voice: voiceId,
+    },
+  }
+
+  const response = await fetch(DASHSCOPE_CUSTOMIZATION_ENDPOINT, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify(requestBody),
+  })
+
+  if (!response.ok) {
+    const errorBody = await response.text().catch(() => '')
+    throw new Error(`DashScope delete voice error ${response.status}: ${errorBody}`)
+  }
+
+  const data = await response.json()
+  return data.request_id || ''
 }
 
 /**
@@ -248,6 +524,37 @@ export function stripPacingCues(text: string): string {
     .replace(/(?:\.{3}\s*){2,}/g, '... ')
     // Collapse multiple spaces into one
     .replace(/\s{2,}/g, ' ')
+    .trim()
+}
+
+/**
+ * Prepare script text for TTS synthesis — enhances naturalness.
+ * Instead of stripping pacing information, this function ADDS cues
+ * that Qwen3-TTS interprets as natural pauses and breathing.
+ *
+ * Enhancements:
+ * - Converts (PAUSE)/(BEAT) → "..." (ellipsis = ~0.5-1s pause)
+ * - Removes unsupported cues like (SLOWER), (LOUDER)
+ * - Adds line breaks after sentences (natural breathing pauses)
+ * - Adds ellipsis before em dashes (enhanced mid-sentence pauses)
+ * - Normalizes excessive newlines/ellipses
+ */
+export function prepareTTSText(text: string): string {
+  return text
+    // Convert parenthetical pause cues to ellipsis
+    .replace(/\((?:PAUSE|LONGER\s+PAUSE|BEAT)\)/gi, '...')
+    // Remove unsupported cues
+    .replace(/\((?:SLOWER|FASTER|SOFTER|LOUDER|EMPHASIZE(?::\s*(?:"[^"]*"|'[^']*'))?)\)/gi, '')
+    // Add line break after sentence-ending punctuation for natural breathing
+    .replace(/([.!?])\s+/g, '$1\n')
+    // Add ellipsis before em dashes for enhanced mid-sentence pauses
+    .replace(/\s*—\s*/g, '... — ')
+    // Collapse excessive ellipses (2+ consecutive)
+    .replace(/(?:\.{3}\s*){2,}/g, '... ')
+    // Collapse excessive newlines
+    .replace(/\n{3,}/g, '\n\n')
+    // Clean up spaces
+    .replace(/ {2,}/g, ' ')
     .trim()
 }
 

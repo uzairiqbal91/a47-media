@@ -36,6 +36,82 @@ LENS ALIGNMENT (mandatory):
 - Maintain the creator's stance and credibility posture
 `.trim()
 
+const TTS_INSTRUCTION_RULES = `
+TTS DELIVERY INSTRUCTIONS (mandatory for each segment):
+Each segment (or dialogue turn) MUST include a "tts_instructions" field — a short natural-language description
+telling the TTS engine HOW to deliver that specific segment's text.
+
+Write instructions using these four dimensions:
+1. PITCH: high, medium-high, medium, low (e.g. "Medium-high pitch")
+2. SPEED: fast-paced, medium-paced, slow-paced (e.g. "fast-paced")
+3. EMOTION: energetic, calm, cheerful, serious, gentle, lively, composed, urgent, contemplative (e.g. "energetic and lively tone")
+4. CHARACTERISTICS: crisp, mellow, warm, deep, powerful, magnetic, smooth, hoarse, sweet (e.g. "crisp and precise articulation")
+
+Rules:
+- Cover ALL four dimensions in every instruction — pitch, speed, emotion, characteristics
+- Tailor instructions to match the segment's content and emotional intent
+- A dramatic reveal needs different delivery than a calm analysis
+- Keep instructions to 1–2 sentences (concise, every word earns its spot)
+- Do NOT describe a persona (e.g. "young adult voice") — describe sound qualities only
+- Do NOT reference specific people to imitate
+
+Example tts_instructions values:
+- Hook: "Medium-high pitch, fast-paced, crisp articulation. Energetic and urgent tone with confident projection."
+- Analysis: "Medium pitch, slow-paced, warm and mellow tone. Composed delivery with deliberate pauses."
+- Reveal: "Low pitch rising to medium-high, slow building to fast. Deep resonance shifting to powerful, energetic delivery."
+- Close: "Medium pitch, medium-paced, smooth and warm. Calm, composed tone with gentle finality."
+`.trim()
+
+const TTS_FORMATTING_RULES = `
+TTS FORMATTING (critical — the script text is fed DIRECTLY to Qwen3-TTS):
+Your output text IS the TTS input. The TTS engine interprets punctuation and whitespace as pacing cues.
+Follow these rules precisely to produce natural-sounding speech:
+
+LINE BREAKS = breathing pauses:
+- Put each sentence on its OWN LINE (\\n after every sentence-ending . ! or ?)
+- Use a BLANK LINE (\\n\\n) between paragraphs or before/after a major shift in tone — this creates a longer pause
+- The TTS engine treats line breaks as natural breathing points
+
+ELLIPSIS = deliberate pauses:
+- Use "..." to insert a 0.5–1 second pause wherever you want the speaker to breathe or let a point land
+- Place "..." AFTER a key statement for dramatic effect: "Ten billion dollars...\\nGone in a single quarter."
+- Place "..." BEFORE a reveal: "And the answer is... not what anyone expected."
+- Use "..." between short punchy phrases: "Fast... cheap... reliable... pick two."
+
+PUNCTUATION as a mixing board:
+- Periods = full stops (clean sentence breaks)
+- Question marks = rising intonation + pause: "Sound familiar?\\n"
+- Exclamation marks = energy spike (use sparingly — one per segment max)
+- Commas = micro-pauses within a sentence (use naturally, don't over-comma)
+- Em dashes = mid-sentence beat: "and here's the thing — nobody saw it coming"
+
+SENTENCE LENGTH for rhythm:
+- Alternate short and long sentences to create natural cadence
+- Use standalone short sentences for punch: "Ten times.\\nThe original goal."
+- Follow a long explanatory sentence with a short reactive one
+
+STRICTLY FORBIDDEN:
+- NO parenthetical cues: (PAUSE), (BEAT), (SLOWER), (EMPHASIZE), (LOUDER) — TTS reads these as literal words
+- NO stage directions: (laughs), (nods), (sighs) — TTS reads these as literal words
+- NO ALL CAPS for emphasis — TTS doesn't interpret capitalization
+- NO special markup or SSML tags — plain text with punctuation only
+
+EXAMPLE of well-formatted TTS script:
+"""
+Here's something that might surprise you...
+The fastest-growing economy in Southeast Asia isn't Singapore.
+It's not Vietnam either.
+
+It's the Philippines.
+
+And the numbers are staggering — GDP growth hit six point eight percent last quarter.
+That's nearly double the regional average.
+
+But here's what makes this interesting...
+The growth isn't coming from where you'd expect.
+"""
+`.trim()
+
 // ============================================
 // AUDIO SHORT (1-3 min, word-for-word script)
 // ============================================
@@ -55,15 +131,9 @@ AUDIO-SPECIFIC RULES:
 - This is a SHORT clip — be punchy, direct, and high-impact
 - Get to the point fast — every second counts
 
-TTS PACING (critical — this is how you control the voice):
-The script text IS the TTS input. Control pacing through punctuation and structure:
-- Use "..." (ellipsis) to create a brief pause (0.5–1 sec)
-- Use a period followed by a new sentence for natural breathing pauses
-- Use short, punchy standalone sentences for emphasis: "Ten times. The original goal."
-- Use question marks to create natural rising intonation and pauses: "Reasonable target, right? ..."
-- Use em dashes for mid-sentence pauses: "and here's why — the probe delivered ten terabytes"
-- DO NOT use parenthetical cues like (PAUSE), (SLOWER), (EMPHASIZE) — the TTS engine reads them literally
-- Think of punctuation as your mixing board — periods are stops, ellipses are breaths, dashes are beats
+${TTS_FORMATTING_RULES}
+
+${TTS_INSTRUCTION_RULES}
 
 SEGMENT STRUCTURE:
 - 3–5 segments for Audio Short
@@ -92,6 +162,7 @@ OUTPUT JSON (strict schema — follow exactly):
         "timing": "<e.g. 0:00–0:30>",
         "duration_minutes": <decimal, e.g. 0.5>,
         "script": "<word-for-word TTS-ready copy — pauses via punctuation, no annotations>",
+        "tts_instructions": "<delivery instructions for this segment — pitch, speed, emotion, characteristics>",
         "article_anchor": "<optional: which part of the article this draws from>"
       }
     ],
@@ -137,15 +208,9 @@ PODCAST-SPECIFIC RULES:
 - Include natural conversational markers: "Right...", "Exactly.", "That's interesting because...", "So what you're saying is..."
 - Interruptions and agreements feel natural: "Yeah, and...", "But here's the thing..."
 
-TTS PACING (critical — this is how you control the voice):
-The dialogue text IS the TTS input. Control pacing through punctuation and structure:
-- Use "..." (ellipsis) to create a brief pause (0.5–1 sec)
-- Use a period followed by a new sentence for natural breathing pauses
-- Use short, punchy standalone sentences for emphasis: "Ten times. The original goal."
-- Use question marks to create natural rising intonation and pauses
-- Use em dashes for mid-sentence pauses: "and here's why — the data showed"
-- DO NOT use parenthetical cues like (PAUSE), (SLOWER), (EMPHASIZE) — the TTS engine reads them literally
-- DO NOT use stage directions like (laughs), (nods) — TTS will read them literally
+${TTS_FORMATTING_RULES}
+
+${TTS_INSTRUCTION_RULES}
 
 SEGMENT STRUCTURE:
 - 4–6 segments for Podcast
@@ -184,11 +249,13 @@ OUTPUT JSON (strict schema — follow exactly):
           {
             "speaker": "HOST",
             "text": "<word-for-word TTS-ready dialogue — pauses via punctuation, no annotations>",
+            "tts_instructions": "<delivery instructions for this turn — pitch, speed, emotion, characteristics>",
             "article_anchor": "<optional: which part of the article this draws from>"
           },
           {
             "speaker": "GUEST",
-            "text": "<word-for-word TTS-ready dialogue>"
+            "text": "<word-for-word TTS-ready dialogue>",
+            "tts_instructions": "<delivery instructions for this turn>"
           }
         ]
       }
@@ -239,16 +306,14 @@ NARRATIVE TECHNIQUES:
 - Build toward a climactic insight or revelation in the later segments
 - Close with a forward-looking perspective that gives the listener something to think about
 
-TTS PACING (critical — this is how you control the voice):
-The script text IS the TTS input. Control pacing through punctuation and structure:
-- Use "..." (ellipsis) to create a brief pause (0.5–1 sec)
-- Use a period followed by a new sentence for natural breathing pauses
-- Use short, punchy standalone sentences for emphasis: "Ten times. The original goal."
-- Use question marks to create natural rising intonation and pauses: "But what if that number is wrong? ..."
-- Use em dashes for mid-sentence pauses: "and here's why — the data tells a different story"
-- DO NOT use parenthetical cues like (PAUSE), (SLOWER), (EMPHASIZE) — the TTS engine reads them literally
-- Think of punctuation as your mixing board — periods are stops, ellipses are breaths, dashes are beats
-- For long-form content, use paragraph breaks within segments to create natural breathing sections
+${TTS_FORMATTING_RULES}
+
+LONG-FORM PACING (additional for Audio Essay):
+- Use blank lines (paragraph breaks) liberally within segments to create natural breathing sections
+- Vary pacing across the essay: tighter sentences for exciting developments, longer flowing sentences for analysis
+- Use "..." more generously at section transitions to give the listener time to absorb
+
+${TTS_INSTRUCTION_RULES}
 
 SEGMENT STRUCTURE:
 - 6–12 segments for Audio Essay
@@ -280,6 +345,7 @@ OUTPUT JSON (strict schema — follow exactly):
         "timing": "<e.g. 0:00–2:00>",
         "duration_minutes": <decimal, e.g. 2.0>,
         "script": "<word-for-word TTS-ready copy — pauses via punctuation, no annotations>",
+        "tts_instructions": "<delivery instructions for this segment — pitch, speed, emotion, characteristics>",
         "article_anchor": "<optional: which part of the article this draws from>"
       }
     ],
@@ -315,6 +381,27 @@ export function getAudioFormatPrompt(specName: string): string | null {
     k => k.toLowerCase() === specName.toLowerCase()
   )
   return key ? AUDIO_FORMAT_PROMPTS[key] : null
+}
+
+// ============================================
+// TTS VOICE INSTRUCTIONS (per-format defaults)
+// Sent to Qwen3-TTS-Instruct-Flash's `instructions` param
+// to control pitch, speed, emotion, and expressiveness.
+// Only supported on stock voices — cloned voices ignore this.
+// ============================================
+
+export const TTS_INSTRUCTIONS: Record<string, string> = {
+  'Audio Short': 'Medium-high pitch, fast-paced, crisp and precise articulation. Energetic and lively tone with clear emphasis on key points. Powerful delivery with confident projection.',
+  'Audio Essay': 'Low pitch, slow-paced, deep and mellow tone. Calm and composed delivery with deliberate pauses for emphasis. Clear articulation with warm, rich resonance.',
+  'Podcast (2-person, 5-10 min)': 'Medium pitch, medium-paced, gentle and warm tone. Relaxed and cheerful delivery with natural conversational rhythm. Smooth transitions with slight rising intonation for engagement.',
+}
+
+export function getTTSInstructions(formatName: string): string | undefined {
+  if (TTS_INSTRUCTIONS[formatName]) return TTS_INSTRUCTIONS[formatName]
+  const key = Object.keys(TTS_INSTRUCTIONS).find(
+    k => k.toLowerCase() === formatName.toLowerCase()
+  )
+  return key ? TTS_INSTRUCTIONS[key] : undefined
 }
 
 export function getAudioFormatMaxTokens(specName: string): number {
