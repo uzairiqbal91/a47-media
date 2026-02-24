@@ -1,6 +1,6 @@
 'use client'
 
-import { useRef } from 'react'
+import { useRef, useEffect } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { carouselSlide } from '@/lib/animations'
@@ -22,11 +22,13 @@ export function CardSlider({
   const directionRef = useRef(1)
   const prevIndexRef = useRef(activeIndex)
 
-  // Calculate direction from index delta
-  if (activeIndex !== prevIndexRef.current) {
-    directionRef.current = activeIndex > prevIndexRef.current ? 1 : -1
-    prevIndexRef.current = activeIndex
-  }
+  // Calculate direction from index delta — in useEffect to avoid mutating refs during render
+  useEffect(() => {
+    if (activeIndex !== prevIndexRef.current) {
+      directionRef.current = activeIndex > prevIndexRef.current ? 1 : -1
+      prevIndexRef.current = activeIndex
+    }
+  }, [activeIndex])
 
   const count = children.length
 

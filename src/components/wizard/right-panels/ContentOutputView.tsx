@@ -66,7 +66,7 @@ export const ContentOutputView = React.memo(function ContentOutputView({
                 </svg>
                 <h4 className="font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">Infographic</h4>
                 <span className="text-xs bg-purple-200 text-purple-700 px-2 py-0.5 rounded-full font-semibold">
-                  1080 x 1920
+                  {content.infographic_image.aspect_ratio || '9:16'}
                 </span>
               </div>
               <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
@@ -80,7 +80,7 @@ export const ContentOutputView = React.memo(function ContentOutputView({
                   src={content.infographic_image.image_url}
                   alt="Generated infographic"
                   className="w-full h-auto"
-                  style={{ aspectRatio: '9/16' }}
+                  style={{ aspectRatio: (content.infographic_image.aspect_ratio || '9:16').replace(':', '/') }}
                 />
                 <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-3">
                   <Button variant="default" size="sm" onClick={handleDownloadInfographic}>

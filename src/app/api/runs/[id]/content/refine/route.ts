@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter, callOpenRouterImageGen, parseAIResponse } from '@/lib/ai/openrouter'
+import { VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
 
 function getFormatConstraints(specName: string): string {
   const constraints: Record<string, string> = {
@@ -41,9 +42,22 @@ export async function POST(
     const body = await request.json()
     const { instruction, aspect_ratio: aspectRatio } = body
 
-    if (!instruction) {
+    if (!instruction || typeof instruction !== 'string') {
       return NextResponse.json(
         { error: 'Refinement instruction is required' },
+        { status: 400 }
+      )
+    }
+
+    // Sanitize instruction: limit length and strip control characters
+    const sanitizedInstruction = instruction
+      .slice(0, 500)
+      .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
+      .trim()
+
+    if (!sanitizedInstruction) {
+      return NextResponse.json(
+        { error: 'Invalid refinement instruction' },
         { status: 400 }
       )
     }
@@ -105,7 +119,7 @@ export async function POST(
     const { data: deductResult, error: deductError } = await serviceClient.rpc('deduct_credit', {
       p_publisher_id: run.publisher_id,
       p_run_id: runId,
-      p_description: `Content refinement: ${run.format_specs.spec_name} (${instruction})`
+      p_description: `Content refinement: ${run.format_specs.spec_name} (${sanitizedInstruction})`
     })
 
     if (deductError) {
@@ -119,10 +133,11 @@ export async function POST(
     // Check if this is an infographic refinement
     if (currentContent.infographic_image) {
       const originalPrompt = currentContent.infographic_image.prompt_used
-      const refinedPrompt = `${originalPrompt}\n\nAdditional instruction: ${instruction}`
+      const refinedPrompt = `${originalPrompt}\n\nAdditional instruction: ${sanitizedInstruction}`
 
       // Generate new image with refined prompt
-      const { base64Data, mimeType, textResponse } = await callOpenRouterImageGen(refinedPrompt, aspectRatio || '9:16')
+      const validRatio = aspectRatio && VALID_ASPECT_RATIOS.includes(aspectRatio) ? aspectRatio : '9:16'
+      const { base64Data, mimeType, textResponse } = await callOpenRouterImageGen(refinedPrompt, validRatio)
 
       // Convert base64 to Uint8Array
       const imageBuffer = Buffer.from(base64Data, 'base64')
@@ -254,7 +269,7 @@ Spec Details: ${JSON.stringify(format.spec_details, null, 2)}
 ---
 
 Refinement Instruction:
-${instruction}
+${sanitizedInstruction}
 
 ---
 

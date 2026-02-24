@@ -220,8 +220,10 @@ export function Step6GenerateContent({
 
       // Track in background jobs store + show loading toast
       const formatName = wizardData.format?.spec_name || 'Content'
-      addJob(runId, formatName)
-      toast.loading(`Generating ${formatName}...`, { id: `gen-${runId}` })
+      const jobAdded = addJob(runId, formatName)
+      if (jobAdded) {
+        toast.loading(`Generating ${formatName}...`, { id: `gen-${runId}` })
+      }
 
       // Silent storyboard generation for formats that skip Step 5 but need a storyboard
       await silentStoryboard.generateSilentStoryboard(abortController.signal)

@@ -4,7 +4,7 @@ import { callOpenRouter, callOpenRouterImageGen, parseAIResponse, GENERATE_CONTE
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { parseDurationSeconds } from '@/lib/ai/duration-parser'
 import { getTemplatesForCarousel, formatTemplatesForPrompt } from '@/lib/templates'
-import { CAROUSEL_FORMATS } from '@/lib/wizard/format-config'
+import { CAROUSEL_FORMATS, isStoryboardExempt, ASPECT_RATIO_DIMENSIONS, VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
 
 /**
  * Generate final content for a run based on approved storyboard
@@ -75,10 +75,7 @@ export async function POST(
     const isTextFormat = formatCategory === 'text'
     const isAudioFormat = formatCategory === 'audio'
 
-    // Formats that skip storyboard entirely (no silent generation needed)
-    const STORYBOARD_EXEMPT_FORMATS = ['Quote Card', 'Single-page carousel']
-    const isStoryboardExempt = isTextFormat || isAudioFormat
-      || STORYBOARD_EXEMPT_FORMATS.includes(format.spec_name)
+    const storyboardExempt = isStoryboardExempt(formatCategory, format.spec_name)
 
     // Debug logging for format detection
     console.log('[Content Route] Format detection:', {
@@ -87,7 +84,7 @@ export async function POST(
       formatCategory,
       isTextFormat,
       isAudioFormat,
-      isStoryboardExempt,
+      storyboardExempt,
     })
 
     // Fetch storyboard artifact (optional for exempt formats)
@@ -100,7 +97,7 @@ export async function POST(
       .limit(1)
       .maybeSingle()
 
-    if (!isStoryboardExempt && (storyboardError || !storyboardArtifact)) {
+    if (!storyboardExempt && (storyboardError || !storyboardArtifact)) {
       return NextResponse.json(
         { error: 'Storyboard not found. Please generate storyboard first.' },
         { status: 404 }
@@ -116,7 +113,7 @@ export async function POST(
 
     const isRegeneration = (existingContentCount || 0) > 0
 
-    if (!isStoryboardExempt && !isRegeneration && run.status !== 'complete') {
+    if (!storyboardExempt && !isRegeneration && run.status !== 'complete') {
       return NextResponse.json(
         { error: 'Storyboard must be approved before generating content.' },
         { status: 400 }
@@ -179,15 +176,8 @@ export async function POST(
       }
 
       // Resolve dimensions from aspect ratio (shortest edge = 2160px)
-      const RATIO_DIMENSIONS: Record<string, { width: number; height: number }> = {
-        '9:16': { width: 2160, height: 3840 },
-        '1:1':  { width: 2160, height: 2160 },
-        '3:4':  { width: 2160, height: 2880 },
-        '4:3':  { width: 2880, height: 2160 },
-        '16:9': { width: 3840, height: 2160 },
-      }
-      const ratioKey = aspectRatio || '9:16'
-      const dims = RATIO_DIMENSIONS[ratioKey] || RATIO_DIMENSIONS['9:16']
+      const ratioKey = aspectRatio && VALID_ASPECT_RATIOS.includes(aspectRatio) ? aspectRatio : '9:16'
+      const dims = ASPECT_RATIO_DIMENSIONS[ratioKey]
 
       // Build the image generation prompt
       const prompt = GENERATE_INFOGRAPHIC_PROMPT(

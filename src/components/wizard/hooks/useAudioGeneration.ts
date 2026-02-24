@@ -25,7 +25,6 @@ interface UseAudioGenerationReturn {
   handleGenerateAudio: () => Promise<void>
   playVoicePreview: (previewUrl: string, voiceId: string) => void
   stopVoicePreview: () => void
-  previewAudioRef: React.RefObject<HTMLAudioElement | null>
 }
 
 export function useAudioGeneration({
@@ -42,6 +41,9 @@ export function useAudioGeneration({
   const [previewingVoice, setPreviewingVoice] = useState<string | null>(null)
   const previewAudioRef = useRef<HTMLAudioElement | null>(null)
 
+  // Monotonic counter to tag each audio instance — prevents stale cleanup
+  const audioInstanceIdRef = useRef(0)
+
   const playVoicePreview = useCallback((previewUrl: string, voiceId: string) => {
     if (!previewUrl) return
 
@@ -55,23 +57,21 @@ export function useAudioGeneration({
       return
     }
 
+    const instanceId = ++audioInstanceIdRef.current
     const audio = new Audio(previewUrl)
     previewAudioRef.current = audio
     setPreviewingVoice(voiceId)
 
-    audio.onended = () => {
-      setPreviewingVoice(null)
-      previewAudioRef.current = null
-    }
-    audio.onerror = () => {
+    const cleanup = () => {
+      // Only act if this is still the active instance
+      if (audioInstanceIdRef.current !== instanceId) return
       setPreviewingVoice(null)
       previewAudioRef.current = null
     }
 
-    audio.play().catch(() => {
-      setPreviewingVoice(null)
-      previewAudioRef.current = null
-    })
+    audio.onended = cleanup
+    audio.onerror = cleanup
+    audio.play().catch(cleanup)
   }, [previewingVoice])
 
   const stopVoicePreview = useCallback(() => {
@@ -142,6 +142,5 @@ export function useAudioGeneration({
     handleGenerateAudio,
     playVoicePreview,
     stopVoicePreview,
-    previewAudioRef,
   }
 }

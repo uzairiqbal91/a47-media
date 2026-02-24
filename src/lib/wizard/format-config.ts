@@ -39,9 +39,6 @@ export const REFINEMENT_PRESETS_BY_CATEGORY: Record<string, RefinementPreset[]> 
     { label: 'Add Data', instruction: 'Include more statistics and evidence' },
     { label: 'More Story', instruction: 'Add more narrative elements and examples' },
   ],
-  audio: [],
-  graphics: [],
-  video: [],
 }
 
 /** Get refinement presets for a format category */
@@ -50,5 +47,20 @@ export function getRefinementPresets(formatCategory: string | null | undefined):
   return REFINEMENT_PRESETS_BY_CATEGORY[key] || []
 }
 
-/** @deprecated Use getRefinementPresets() instead */
-export const REFINEMENT_PRESETS: RefinementPreset[] = REFINEMENT_PRESETS_BY_CATEGORY.text
+/** Aspect ratio dimensions map — shortest edge is 2160px */
+export const ASPECT_RATIO_DIMENSIONS: Record<string, { width: number; height: number }> = {
+  '9:16': { width: 2160, height: 3840 },
+  '1:1':  { width: 2160, height: 2160 },
+  '3:4':  { width: 2160, height: 2880 },
+  '4:3':  { width: 2880, height: 2160 },
+  '16:9': { width: 3840, height: 2160 },
+}
+
+/** Valid aspect ratio keys */
+export const VALID_ASPECT_RATIOS = Object.keys(ASPECT_RATIO_DIMENSIONS)
+
+/** Formats that are exempt from needing a storyboard (text, audio, plus specific graphic formats) */
+export function isStoryboardExempt(formatCategory: string, specName: string): boolean {
+  const f = formatCategory.toLowerCase()
+  return f === 'text' || f === 'audio' || SKIP_STORYBOARD_ENTIRELY.includes(specName)
+}

@@ -41,9 +41,11 @@ export function useVideoPolling({ runId }: UseVideoPollingOptions): UseVideoPoll
     setVideoPollingState('polling')
   }, [])
 
-  // Polling loop
+  // Polling loop — uses setTimeout chains to prevent overlapping polls
   useEffect(() => {
     if (videoPollingState !== 'polling') return
+
+    let cancelled = false
 
     const pollForVideo = async () => {
       const currentRunId = activeRunIdRef.current
@@ -70,18 +72,26 @@ export function useVideoPolling({ runId }: UseVideoPollingOptions): UseVideoPoll
           if (data.video_status === 'completed' && data.video_url) {
             setVideoUrl(data.video_url)
             setVideoPollingState('ready')
+            return // stop scheduling
           } else if (data.video_status === 'failed') {
             setVideoPollingState('failed')
+            return // stop scheduling
           }
         }
       } catch (err) {
         console.error('[useVideoPolling] Poll exception:', err)
       }
+
+      // Schedule next poll only after current completes
+      if (!cancelled) {
+        videoPollingRef.current = setTimeout(pollForVideo, VIDEO_POLL_INTERVAL_MS)
+      }
     }
 
+    // Start first poll immediately
     pollForVideo()
-    videoPollingRef.current = setInterval(pollForVideo, VIDEO_POLL_INTERVAL_MS)
 
+    // Elapsed timer
     videoElapsedRef.current = setInterval(() => {
       setVideoPollingElapsed(prev => {
         const next = prev + 1000
@@ -93,16 +103,9 @@ export function useVideoPolling({ runId }: UseVideoPollingOptions): UseVideoPoll
     }, 1000)
 
     return () => {
-      if (videoPollingRef.current) clearInterval(videoPollingRef.current)
+      cancelled = true
+      if (videoPollingRef.current) clearTimeout(videoPollingRef.current)
       if (videoElapsedRef.current) clearInterval(videoElapsedRef.current)
-    }
-  }, [videoPollingState])
-
-  // Cleanup when state changes away from 'polling'
-  useEffect(() => {
-    if (videoPollingState !== 'polling') {
-      if (videoPollingRef.current) { clearInterval(videoPollingRef.current); videoPollingRef.current = null }
-      if (videoElapsedRef.current) { clearInterval(videoElapsedRef.current); videoElapsedRef.current = null }
     }
   }, [videoPollingState])
 

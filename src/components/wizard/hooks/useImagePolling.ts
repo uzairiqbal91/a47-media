@@ -42,9 +42,11 @@ export function useImagePolling({ runId, expectedSlideCount }: UseImagePollingOp
     setImagePollingState('polling')
   }, [])
 
-  // Polling loop
+  // Polling loop — uses setTimeout chains to prevent overlapping polls
   useEffect(() => {
     if (imagePollingState !== 'polling') return
+
+    let cancelled = false
 
     const pollForImages = async () => {
       const currentRunId = activeRunIdRef.current
@@ -72,16 +74,23 @@ export function useImagePolling({ runId, expectedSlideCount }: UseImagePollingOp
 
           if (urls.length >= expected && expected > 0) {
             setImagePollingState('ready')
+            return // stop scheduling
           }
         }
       } catch (err) {
         console.error('[useImagePolling] Poll exception:', err)
       }
+
+      // Schedule next poll only after current completes
+      if (!cancelled) {
+        pollingRef.current = setTimeout(pollForImages, POLL_INTERVAL_MS)
+      }
     }
 
+    // Start first poll immediately
     pollForImages()
-    pollingRef.current = setInterval(pollForImages, POLL_INTERVAL_MS)
 
+    // Elapsed timer
     elapsedRef.current = setInterval(() => {
       setPollingElapsed(prev => {
         const next = prev + 1000
@@ -93,16 +102,9 @@ export function useImagePolling({ runId, expectedSlideCount }: UseImagePollingOp
     }, 1000)
 
     return () => {
-      if (pollingRef.current) clearInterval(pollingRef.current)
+      cancelled = true
+      if (pollingRef.current) clearTimeout(pollingRef.current)
       if (elapsedRef.current) clearInterval(elapsedRef.current)
-    }
-  }, [imagePollingState])
-
-  // Cleanup when state changes away from 'polling'
-  useEffect(() => {
-    if (imagePollingState !== 'polling') {
-      if (pollingRef.current) { clearInterval(pollingRef.current); pollingRef.current = null }
-      if (elapsedRef.current) { clearInterval(elapsedRef.current); elapsedRef.current = null }
     }
   }, [imagePollingState])
 

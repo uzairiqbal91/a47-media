@@ -68,12 +68,7 @@ const CATEGORIES: { key: string; meta: CategoryMeta }[] = [
   },
 ]
 
-/** Map video type names to format spec names for combined video sub-cards */
-const VIDEO_TYPE_MAP: Record<string, string> = {
-  presenter: 'presenter',
-  voiceover: 'voiceover',
-  kinetic: 'kinetic',
-}
+
 
 export function Step3SelectFormat({
   wizardData,
