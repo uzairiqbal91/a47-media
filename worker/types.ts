@@ -1,3 +1,15 @@
+import { z } from 'zod';
+
+// ── Scene Config (from video_types.scene_config JSONB) ──────────────
+
+export const SceneConfigSchema = z.object({
+  brollAudioVolume: z.number().min(0).max(1).default(0),
+  clipDurationSec: z.number().min(2).max(15).default(5),
+  cardDurationSec: z.number().min(2).max(15).optional(),
+}).strip(); // reject unknown keys to catch config typos
+
+export type SceneConfig = z.infer<typeof SceneConfigSchema>;
+
 // ── Worker Job ──────────────────────────────────────────────────────
 
 export type VideoWorkerMode = 'presenter' | 'voiceover' | 'kinetic';
@@ -74,6 +86,7 @@ export interface SceneInstruction {
   videoPrompt: string;
   brollQueries: string[];
   brollImagePrompts: string[];
+  brollVideoQueries?: string[];
   onCamDurationSec: number;
   presenter: 'ali' | 'aisha';
   textCards?: {

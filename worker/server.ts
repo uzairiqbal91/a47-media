@@ -2,8 +2,10 @@ import 'dotenv/config';
 import express from 'express';
 import { resolve } from 'node:path';
 import { mkdirSync, existsSync, rmSync } from 'node:fs';
+import { execFile } from 'node:child_process';
 
 import type { WorkerJob, SceneResult, SceneInstruction, OverlayItem, OverlayIntent, VideoWorkerMode } from './types.js';
+import { SceneConfigSchema } from './types.js';
 import { DashScopeClient } from './pipeline/dashscope-client.js';
 import { TaskPoller } from './pipeline/task-poller.js';
 import { expandStoryboard } from './script-expander.js';
@@ -145,7 +147,7 @@ async function processJob(job: WorkerJob): Promise<void> {
     });
 
     const workerMode: VideoWorkerMode = job.videoType?.worker_mode || 'presenter';
-    const sceneConfig = job.videoType?.scene_config || {};
+    const sceneConfig = SceneConfigSchema.parse(job.videoType?.scene_config || {});
 
     const { scenes, expansionLog } = await expandStoryboard({
       videoStructure: job.videoStructure,
@@ -462,6 +464,23 @@ if (missing.length > 0) {
   logger.fatal({ missing }, 'Missing required environment variables');
   process.exit(1);
 }
+
+// Startup checks for B-roll clip acquisition
+function checkYtDlp(): void {
+  execFile('yt-dlp', ['--version'], (err: Error | null, stdout: string) => {
+    if (err) {
+      logger.warn('yt-dlp not found — YouTube clip acquisition will be skipped (T2I fallback only)');
+    } else {
+      logger.info({ version: stdout.trim() }, 'yt-dlp available');
+    }
+  });
+}
+
+if (!process.env.PEXELS_API_KEY) {
+  logger.warn('PEXELS_API_KEY not set — Pexels clip acquisition will be skipped');
+}
+
+checkYtDlp();
 
 app.listen(PORT, () => {
   logger.info({ port: PORT }, 'Video worker ready');
