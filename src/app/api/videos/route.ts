@@ -50,7 +50,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Failed to generate video URL' }, { status: 500 });
     }
 
-    const { data, error } = await supabase
+    const { data, error, status, statusText } = await supabase
       .from('videos')
       .insert([{
         id: uuidv4(),
