@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { FinalContentDisplay } from '@/components/history/FinalContentDisplay'
 import { FormatContentDisplay, AudioPlayer } from '@/components/content-display'
-import type { AudioFileMetadata } from '@/types/database'
+import type { AudioFileMetadata, HeroImageMetadata } from '@/types/database'
 import { sectionCardStagger, sectionCardItem } from '@/lib/animations'
 
 interface ContentOutputViewProps {
@@ -23,6 +23,8 @@ interface ContentOutputViewProps {
   audioFile: AudioFileMetadata | null
   currentVersion: number
   runId: string | null | undefined
+  heroImage?: HeroImageMetadata | null
+  onRegenerateHeroImage?: () => void
 }
 
 export const ContentOutputView = React.memo(function ContentOutputView({
@@ -38,6 +40,8 @@ export const ContentOutputView = React.memo(function ContentOutputView({
   audioFile,
   currentVersion,
   runId,
+  heroImage,
+  onRegenerateHeroImage,
 }: ContentOutputViewProps) {
   const imageCount = generatedImageUrls?.length || 0
   const pollingProgressPercent = expectedSlideCount > 0
@@ -243,6 +247,62 @@ export const ContentOutputView = React.memo(function ContentOutputView({
                 </div>
               </div>
             )}
+          </motion.div>
+        )}
+
+        {/* Hero Image for Text Formats */}
+        {heroImage && !isCarouselFormat && !isInfographicFormat && !isAudioFormat && (
+          <motion.div variants={sectionCardItem}>
+            {heroImage.status === 'completed' && heroImage.image_url ? (
+              <div className="relative group w-full rounded-xl overflow-hidden border bg-muted shadow-sm">
+                <img
+                  src={heroImage.image_url}
+                  alt="Hero illustration"
+                  className="w-full h-auto"
+                  style={{ aspectRatio: '4/3' }}
+                />
+                <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-3">
+                  <Button
+                    variant="default"
+                    size="sm"
+                    onClick={() => {
+                      if (!heroImage.image_url) return
+                      const link = document.createElement('a')
+                      link.href = heroImage.image_url
+                      link.download = `hero-image-v${currentVersion}.png`
+                      link.target = '_blank'
+                      link.click()
+                    }}
+                  >
+                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                    </svg>
+                    Download
+                  </Button>
+                  {onRegenerateHeroImage && (
+                    <Button variant="outline" size="sm" onClick={onRegenerateHeroImage} className="bg-white/90">
+                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                      </svg>
+                      Regenerate
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ) : heroImage.status === 'generating' ? (
+              <div className="w-full rounded-xl border bg-muted shadow-sm animate-pulse" style={{ aspectRatio: '4/3' }} />
+            ) : heroImage.status === 'failed' ? (
+              <div className="w-full rounded-xl border border-destructive/20 bg-destructive/5 flex flex-col items-center justify-center gap-2 py-8">
+                <p className="text-xs text-destructive font-['Montserrat',sans-serif]">
+                  Image generation failed
+                </p>
+                {onRegenerateHeroImage && (
+                  <Button variant="outline" size="sm" onClick={onRegenerateHeroImage}>
+                    Generate Image
+                  </Button>
+                )}
+              </div>
+            ) : null}
           </motion.div>
         )}
 
