@@ -1,10 +1,87 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { callOpenRouter, callOpenRouterImageGen, parseAIResponse, GENERATE_CONTENT, GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY, GENERATE_INFOGRAPHIC_PROMPT, getTextFormatPrompt, getTextFormatMaxTokens, getAudioFormatPrompt, getAudioFormatMaxTokens } from '@/lib/ai'
+import { callOpenRouter, callOpenRouterImageGen, parseAIResponse, GENERATE_CONTENT, GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY, GENERATE_INFOGRAPHIC_PROMPT, buildHeroImagePrompt, getTextFormatPrompt, getTextFormatMaxTokens, getAudioFormatPrompt, getAudioFormatMaxTokens } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { parseDurationSeconds } from '@/lib/ai/duration-parser'
 import { getTemplatesForCarousel, formatTemplatesForPrompt } from '@/lib/templates'
 import { CAROUSEL_FORMATS, isStoryboardExempt, ASPECT_RATIO_DIMENSIONS, VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
+
+/**
+ * Fire-and-forget hero image generation for text content outputs.
+ * Generates an editorial illustration and updates the content_outputs row.
+ * Targets row by specific ID to avoid race conditions with version changes.
+ */
+async function generateHeroImageBackground(
+  contentOutputId: string,
+  runId: string,
+  prompt: string,
+  versionNumber: number
+): Promise<void> {
+  try {
+    const { base64Data, mimeType } = await callOpenRouterImageGen(prompt, '4:3')
+
+    const imageBuffer = Buffer.from(base64Data, 'base64')
+    const imageBytes = new Uint8Array(imageBuffer)
+
+    const ext = mimeType === 'image/jpeg' ? 'jpg' : 'png'
+    const storagePath = `${runId}/hero-v${versionNumber}.${ext}`
+
+    const serviceClient = await createServiceClient()
+
+    const { error: uploadError } = await serviceClient.storage
+      .from('hero-images')
+      .upload(storagePath, imageBytes, {
+        contentType: mimeType,
+        upsert: false,
+      })
+
+    if (uploadError) {
+      console.error('[Hero Image] Upload failed:', uploadError)
+      await serviceClient
+        .from('content_outputs')
+        .update({ hero_image: { status: 'failed', error: 'Upload failed' } })
+        .eq('id', contentOutputId)
+      return
+    }
+
+    const { data: urlData } = serviceClient.storage
+      .from('hero-images')
+      .getPublicUrl(storagePath)
+
+    await serviceClient
+      .from('content_outputs')
+      .update({
+        hero_image: {
+          status: 'completed',
+          image_url: urlData.publicUrl,
+          storage_path: storagePath,
+          prompt_used: prompt,
+          model: 'google/gemini-3-pro-image-preview',
+          mime_type: mimeType,
+          generated_at: new Date().toISOString(),
+        },
+      })
+      .eq('id', contentOutputId)
+
+    console.log('[Hero Image] Generated successfully for content_output:', contentOutputId)
+  } catch (error) {
+    console.error('[Hero Image] Generation failed:', error)
+    try {
+      const serviceClient = await createServiceClient()
+      await serviceClient
+        .from('content_outputs')
+        .update({
+          hero_image: {
+            status: 'failed',
+            error: error instanceof Error ? error.message : 'Image generation failed',
+          },
+        })
+        .eq('id', contentOutputId)
+    } catch (updateErr) {
+      console.error('[Hero Image] Failed to update status to failed:', updateErr)
+    }
+  }
+}
 
 /**
  * Generate final content for a run based on approved storyboard
@@ -806,17 +883,21 @@ Transform this storyboard into publish-ready content that matches the creator's 
       }
 
       // Save to content_outputs table
-      const { error: contentError } = await supabase
+      // For text formats, include hero_image: { status: 'generating' } placeholder
+      const { data: insertedOutput, error: contentError } = await supabase
         .from('content_outputs')
         .insert({
           run_id: runId,
           content: parsed,
+          ...(isTextFormat ? { hero_image: { status: 'generating' } } : {}),
           version_number: nextRegularVersion,
           is_current: true,
           status: 'final'
         })
+        .select('id')
+        .single()
 
-      if (contentError) {
+      if (contentError || !insertedOutput) {
         console.error('Failed to save content:', contentError)
         return NextResponse.json(
           { error: 'Failed to save content. Please try again.' },
@@ -832,6 +913,36 @@ Transform this storyboard into publish-ready content that matches the creator's 
           completed_at: new Date().toISOString()
         })
         .eq('id', runId)
+
+      // Fire-and-forget hero image generation for text formats
+      if (isTextFormat) {
+        const contentOutputId = insertedOutput.id
+        const articleTitle = news?.title || 'Untitled Article'
+        const articleSummary = news?.summary || news?.deep_research_article?.slice(0, 500) || ''
+
+        // Extract headline and themes from the generated text content
+        const generatedHeadline = parsed.content?.title
+          || parsed.content?.hook
+          || parsed.content?.subject_line
+          || parsed.content?.thread_hook
+          || articleTitle
+        const keyThemes: string[] = parsed.content?.tags
+          || parsed.content?.keywords
+          || parsed.quality_checks?.key_themes
+          || []
+
+        const heroPrompt = buildHeroImagePrompt(
+          articleTitle,
+          articleSummary,
+          generatedHeadline,
+          Array.isArray(keyThemes) ? keyThemes : [],
+          lensMarkdown !== '(No creator lens defined)' ? lensMarkdown.slice(0, 300) : undefined
+        )
+
+        // Spawn background task — don't await
+        generateHeroImageBackground(contentOutputId, runId, heroPrompt, nextRegularVersion)
+          .catch(err => console.error('[Content Route] Hero image background generation failed:', err))
+      }
 
       return NextResponse.json({
         success: true,
