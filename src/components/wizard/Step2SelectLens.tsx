@@ -6,7 +6,10 @@ import { Dna, Check } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import type { WizardData, WizardLens } from '@/types/wizard'
 import { isLensUsable } from '@/lib/lens/lens-validation'
-import { LensDetailView } from './right-panels/LensDetailView'
+import { getCardSummary } from '@/lib/lens/types'
+import { WizardCard } from './right-panels/WizardCard'
+import { CardSlider } from './right-panels/CardSlider'
+import { RightPanelLayout } from './right-panels/RightPanelLayout'
 
 const ICON_COLORS = ['#FF3C51', '#1A7F7F', '#7B3FF2', '#FFD600', '#12122E', '#0D9B9E']
 
@@ -43,17 +46,53 @@ export function Step2SelectLens({
     })
   }, [lenses])
 
-  // Push LensDetailView to right panel when lens selection changes
+  const selectedIndex = validLenses.findIndex(l => l.id === selectedLensId)
+
+  // Push CardSlider to right panel when lens selection changes
   useEffect(() => {
-    const selectedLens = validLenses.find(l => l.id === selectedLensId)
-    if (selectedLens) {
-      const colorIndex = validLenses.indexOf(selectedLens) % ICON_COLORS.length
-      onRightPanelUpdate(
-        <LensDetailView lens={selectedLens} iconColor={ICON_COLORS[colorIndex]} />,
-        `step2-lens-${selectedLensId}`
+    if (validLenses.length === 0) return
+
+    const cards = validLenses.map((lens, index) => {
+      const currentVersion = lens.lens_versions?.[0]
+      const payload = (currentVersion?.json_payload || {}) as Record<string, unknown>
+      const cardSummary = getCardSummary(payload)
+      const color = ICON_COLORS[index % ICON_COLORS.length]
+
+      const badges: Array<{ label: string; variant: 'primary' | 'secondary' | 'accent' | 'muted' }> = []
+      if (cardSummary?.topics) {
+        cardSummary.topics.slice(0, 3).forEach(topic => {
+          badges.push({ label: topic, variant: 'secondary' })
+        })
+      }
+
+      return (
+        <WizardCard
+          key={lens.id}
+          icon={
+            <Dna className="w-5 h-5" style={{ color }} />
+          }
+          title={lens.name}
+          subtitle={cardSummary?.tone || undefined}
+          description={cardSummary?.summary || undefined}
+          badges={badges}
+          selected={selectedLensId === lens.id}
+          onClick={() => setSelectedLensId(lens.id)}
+        />
       )
-    }
-  }, [selectedLensId, validLenses, onRightPanelUpdate])
+    })
+
+    onRightPanelUpdate(
+      <RightPanelLayout label="House Lens">
+        <CardSlider
+          activeIndex={Math.max(0, selectedIndex)}
+          onIndexChange={(i) => setSelectedLensId(validLenses[i]?.id || null)}
+        >
+          {cards}
+        </CardSlider>
+      </RightPanelLayout>,
+      `step2-lens-carousel-${selectedLensId}`
+    )
+  }, [selectedLensId, selectedIndex, validLenses, onRightPanelUpdate])
 
   const handleContinue = () => {
     const selectedLens = validLenses.find(l => l.id === selectedLensId)

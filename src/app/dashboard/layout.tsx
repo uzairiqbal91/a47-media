@@ -1,8 +1,10 @@
 import { createClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
+import { Toaster } from 'sonner'
 import { DashboardNav } from '@/components/dashboard/DashboardNav'
 import { DashboardHeader } from '@/components/dashboard/DashboardHeader'
 import { FAQChatWidget } from '@/components/help/FAQChatWidget'
+import { BackgroundJobManager } from '@/components/BackgroundJobManager'
 
 export default async function DashboardLayout({
   children,
@@ -46,6 +48,10 @@ export default async function DashboardLayout({
 
       {/* FAQ Chat Widget — lazy-loaded, persists across page navigations */}
       <FAQChatWidget />
+
+      {/* Background job polling + toast notifications */}
+      <BackgroundJobManager />
+      <Toaster position="bottom-right" richColors closeButton />
     </div>
   )
 }

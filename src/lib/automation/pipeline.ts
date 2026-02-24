@@ -26,6 +26,7 @@ import {
   getAudioFormatPrompt,
   getAudioFormatMaxTokens,
   getTTSInstructions,
+  buildHeroImagePrompt,
 } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { getTemplatesForCarousel, formatTemplatesForPrompt } from '@/lib/templates'
@@ -45,9 +46,7 @@ import type { AudioFileMetadata } from '@/types/database'
 import type { AudioScriptOutput, PodcastScriptOutput, PodcastSegment } from '@/types/audio-content'
 import { selectArticle } from './article-selector'
 import { selectBestAngle } from './angle-selector'
-
-// Carousel format spec names that trigger two-step generation
-const CAROUSEL_FORMATS = ['Carousel 5', 'Carousel 7', 'Carousel 10', 'Quote Card', 'Single-page carousel']
+import { CAROUSEL_FORMATS } from '@/lib/wizard/format-config'
 
 // Map spec_name to graphic_format identifier for AI
 const GRAPHIC_FORMAT_MAP: Record<string, string> = {
@@ -135,9 +134,13 @@ Generate 3-5 distinct story angles for this article based on the creator lens an
   const aiResponse = await callOpenRouter(GENERATE_ANGLES, userPrompt, {
     temperature: 0.8,
     maxTokens: 4096,
+    responseFormat: { type: 'json_object' },
   })
 
   const parsed = parseAIResponse(aiResponse)
+  if (!parsed) {
+    throw new Error('Failed to parse angles: AI returned invalid JSON')
+  }
 
   // Version management: always version 1 for automation (first-time generation)
   const { error: insertError } = await client
@@ -274,9 +277,13 @@ Make it actionable for content creators to execute from.
     temperature: 0.7,
     maxTokens: 6144,
     timeout: 240_000,
+    responseFormat: { type: 'json_object' },
   })
 
   const parsed = parseAIResponse(aiResponse)
+  if (!parsed) {
+    throw new Error('Failed to parse storyboard: AI returned invalid JSON')
+  }
 
   // Version 1 for automation (first-time generation)
   const { error: artifactError } = await client
@@ -366,6 +373,7 @@ export async function generateContentForRun(
   const isInfographicFormat = format.spec_name === 'Infographic'
   const isCarouselFormat = CAROUSEL_FORMATS.includes(format.spec_name)
   const isAudioFormat = format.format === 'audio'
+  const isTextFormat = (format.format || '').toLowerCase() === 'text'
 
   console.log(`[generateContentForRun] Format debug:`, {
     format_id: format.id,
@@ -473,10 +481,13 @@ Generate the carousel content now.
     const structureResponse = await callOpenRouter(
       GENERATE_CAROUSEL_STRUCTURE_DYNAMIC(templateContext),
       structurePrompt,
-      { temperature: 0.7, maxTokens: 4096 }
+      { temperature: 0.7, maxTokens: 4096, responseFormat: { type: 'json_object' } }
     )
 
     const carouselStructure = parseAIResponse(structureResponse)
+    if (!carouselStructure) {
+      throw new Error('Failed to parse carousel structure: AI returned invalid JSON')
+    }
     carouselStructure.news_id = news.id
     carouselStructure.artifact_id = storyboardArtifact.id
 
@@ -542,9 +553,13 @@ Generate the copy now.
     const copyResponse = await callOpenRouter(GENERATE_CAROUSEL_COPY, copyPrompt, {
       temperature: 0.7,
       maxTokens: 4096,
+      responseFormat: { type: 'json_object' },
     })
 
     const carouselCopy = parseAIResponse(copyResponse)
+    if (!carouselCopy) {
+      throw new Error('Failed to parse carousel copy: AI returned invalid JSON')
+    }
     carouselCopy.news_id = news.id
     carouselCopy.artifact_id = storyboardArtifact.id
 
@@ -560,13 +575,11 @@ Generate the copy now.
     }
   } else {
     // TEXT / AUDIO / VIDEO: Format-specific branching (mirrors wizard route)
-    const formatCategory = (format.format || '').toLowerCase()
-    const isTextFormat = formatCategory === 'text'
     const audioPrompt = isAudioFormat ? getAudioFormatPrompt(format.spec_name) : null
     const textPrompt = isTextFormat ? getTextFormatPrompt(format.spec_name) : null
 
     console.log(`[generateContentForRun] Branch debug:`, {
-      formatCategory,
+      formatCategory: format.format,
       isTextFormat,
       hasAudioPrompt: !!audioPrompt,
       hasTextPrompt: !!textPrompt,
@@ -710,9 +723,13 @@ Transform this storyboard into publish-ready content that matches the creator's 
       temperature: 0.7,
       maxTokens,
       timeout: 240_000,
+      responseFormat: { type: 'json_object' },
     })
 
     const parsed = parseAIResponse(aiResponse)
+    if (!parsed) {
+      throw new Error('Failed to parse content: AI returned invalid JSON')
+    }
 
     console.log(`[generateContentForRun] AI output schema:`, {
       topLevelKeys: Object.keys(parsed || {}),
@@ -729,16 +746,80 @@ Transform this storyboard into publish-ready content that matches the creator's 
       version_number: 1,
       is_current: true,
       status: 'final',
+      ...(isTextFormat ? { hero_image: { status: 'generating' as const } } : {}),
     }
   }
 
   // Insert content output
-  const { error: contentError } = await client
+  const { data: insertedRow, error: contentError } = await client
     .from('content_outputs')
     .insert(insertPayload)
+    .select('id')
+    .single()
 
-  if (contentError) {
-    throw new Error(`Failed to save content: ${contentError.message}`)
+  if (contentError || !insertedRow) {
+    throw new Error(`Failed to save content: ${contentError?.message}`)
+  }
+
+  // Generate hero image for text formats (awaited — no timeout constraint in automation)
+  if (isTextFormat && insertedRow.id) {
+    try {
+      const headline = contentData?.title || contentData?.headline || news?.title || 'Untitled'
+      const themes: string[] = contentData?.tags || contentData?.key_themes || []
+      const prompt = buildHeroImagePrompt(
+        news?.title || 'Untitled Article',
+        news?.summary || '',
+        headline,
+        themes,
+        lensMarkdown
+      )
+
+      const { base64Data, mimeType } = await callOpenRouterImageGen(prompt, '4:3')
+      const imageBuffer = Buffer.from(base64Data, 'base64')
+      const imageBytes = new Uint8Array(imageBuffer)
+
+      const ext = mimeType === 'image/jpeg' ? 'jpg' : 'png'
+      const storagePath = `${runId}/hero-v1.${ext}`
+
+      const { error: uploadError } = await client.storage
+        .from('hero-images')
+        .upload(storagePath, imageBytes, { contentType: mimeType, upsert: false })
+
+      if (uploadError) {
+        throw new Error(`Upload failed: ${uploadError.message}`)
+      }
+
+      const { data: urlData } = client.storage.from('hero-images').getPublicUrl(storagePath)
+
+      await client
+        .from('content_outputs')
+        .update({
+          hero_image: {
+            status: 'completed',
+            image_url: urlData.publicUrl,
+            storage_path: storagePath,
+            prompt_used: prompt,
+            model: 'google/gemini-3-pro-image-preview',
+            mime_type: mimeType,
+            generated_at: new Date().toISOString(),
+          },
+        })
+        .eq('id', insertedRow.id)
+
+      console.log(`[generateContentForRun] Hero image generated for run ${runId}`)
+    } catch (heroErr) {
+      console.error(`[generateContentForRun] Hero image failed for run ${runId}:`, heroErr)
+      await client
+        .from('content_outputs')
+        .update({
+          hero_image: {
+            status: 'failed',
+            error: heroErr instanceof Error ? heroErr.message : 'Hero image generation failed',
+          },
+        })
+        .eq('id', insertedRow.id)
+      // Don't throw — text content was saved successfully
+    }
   }
 
   // Mark run as completed

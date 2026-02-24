@@ -1,12 +1,87 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { callOpenRouter, callOpenRouterImageGen, parseAIResponse, GENERATE_CONTENT, GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY, GENERATE_INFOGRAPHIC_PROMPT, getTextFormatPrompt, getTextFormatMaxTokens, getAudioFormatPrompt, getAudioFormatMaxTokens } from '@/lib/ai'
+import { callOpenRouter, callOpenRouterImageGen, parseAIResponse, GENERATE_CONTENT, GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY, GENERATE_INFOGRAPHIC_PROMPT, buildHeroImagePrompt, getTextFormatPrompt, getTextFormatMaxTokens, getAudioFormatPrompt, getAudioFormatMaxTokens } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { parseDurationSeconds } from '@/lib/ai/duration-parser'
 import { getTemplatesForCarousel, formatTemplatesForPrompt } from '@/lib/templates'
+import { CAROUSEL_FORMATS, isStoryboardExempt, ASPECT_RATIO_DIMENSIONS, VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
 
-// Carousel format spec names that trigger two-step generation
-const CAROUSEL_FORMATS = ['Carousel 5', 'Carousel 7', 'Carousel 10', 'Quote Card', 'Single-page carousel']
+/**
+ * Fire-and-forget hero image generation for text content outputs.
+ * Generates an editorial illustration and updates the content_outputs row.
+ * Targets row by specific ID to avoid race conditions with version changes.
+ */
+async function generateHeroImageBackground(
+  contentOutputId: string,
+  runId: string,
+  prompt: string,
+  versionNumber: number
+): Promise<void> {
+  try {
+    const { base64Data, mimeType } = await callOpenRouterImageGen(prompt, '4:3')
+
+    const imageBuffer = Buffer.from(base64Data, 'base64')
+    const imageBytes = new Uint8Array(imageBuffer)
+
+    const ext = mimeType === 'image/jpeg' ? 'jpg' : 'png'
+    const storagePath = `${runId}/hero-v${versionNumber}.${ext}`
+
+    const serviceClient = await createServiceClient()
+
+    const { error: uploadError } = await serviceClient.storage
+      .from('hero-images')
+      .upload(storagePath, imageBytes, {
+        contentType: mimeType,
+        upsert: false,
+      })
+
+    if (uploadError) {
+      console.error('[Hero Image] Upload failed:', uploadError)
+      await serviceClient
+        .from('content_outputs')
+        .update({ hero_image: { status: 'failed', error: 'Upload failed' } })
+        .eq('id', contentOutputId)
+      return
+    }
+
+    const { data: urlData } = serviceClient.storage
+      .from('hero-images')
+      .getPublicUrl(storagePath)
+
+    await serviceClient
+      .from('content_outputs')
+      .update({
+        hero_image: {
+          status: 'completed',
+          image_url: urlData.publicUrl,
+          storage_path: storagePath,
+          prompt_used: prompt,
+          model: 'google/gemini-3-pro-image-preview',
+          mime_type: mimeType,
+          generated_at: new Date().toISOString(),
+        },
+      })
+      .eq('id', contentOutputId)
+
+    console.log('[Hero Image] Generated successfully for content_output:', contentOutputId)
+  } catch (error) {
+    console.error('[Hero Image] Generation failed:', error)
+    try {
+      const serviceClient = await createServiceClient()
+      await serviceClient
+        .from('content_outputs')
+        .update({
+          hero_image: {
+            status: 'failed',
+            error: error instanceof Error ? error.message : 'Image generation failed',
+          },
+        })
+        .eq('id', contentOutputId)
+    } catch (updateErr) {
+      console.error('[Hero Image] Failed to update status to failed:', updateErr)
+    }
+  }
+}
 
 /**
  * Generate final content for a run based on approved storyboard
@@ -18,6 +93,8 @@ export async function POST(
 ) {
   try {
     const { id: runId } = await params
+    const body = await request.json().catch(() => ({}))
+    const aspectRatio: string | undefined = body.aspect_ratio
     const supabase = await createClient()
 
     // Fetch run with all related data including news article
@@ -59,12 +136,23 @@ export async function POST(
       )
     }
 
+    // Auth + ownership check
+    const { data: { user } } = await supabase.auth.getUser()
+    if (!user || run.publisher_id !== user.id) {
+      return NextResponse.json(
+        { error: 'Unauthorized' },
+        { status: 401 }
+      )
+    }
+
     const lensVersion = run.lens_versions
     const format = run.format_specs
     const news = run.news
     const formatCategory = (format.format || '').toLowerCase()
     const isTextFormat = formatCategory === 'text'
     const isAudioFormat = formatCategory === 'audio'
+
+    const storyboardExempt = isStoryboardExempt(formatCategory, format.spec_name)
 
     // Debug logging for format detection
     console.log('[Content Route] Format detection:', {
@@ -73,9 +161,10 @@ export async function POST(
       formatCategory,
       isTextFormat,
       isAudioFormat,
+      storyboardExempt,
     })
 
-    // Fetch storyboard artifact (optional for text/audio formats which skip storyboard)
+    // Fetch storyboard artifact (optional for exempt formats)
     const { data: storyboardArtifact, error: storyboardError } = await supabase
       .from('artifacts')
       .select('id, content')
@@ -85,7 +174,7 @@ export async function POST(
       .limit(1)
       .maybeSingle()
 
-    if (!isTextFormat && (storyboardError || !storyboardArtifact)) {
+    if (!storyboardExempt && (storyboardError || !storyboardArtifact)) {
       return NextResponse.json(
         { error: 'Storyboard not found. Please generate storyboard first.' },
         { status: 404 }
@@ -101,15 +190,29 @@ export async function POST(
 
     const isRegeneration = (existingContentCount || 0) > 0
 
-    if (!isTextFormat && !isRegeneration && run.status !== 'complete') {
+    if (!storyboardExempt && !isRegeneration && run.status !== 'complete') {
       return NextResponse.json(
         { error: 'Storyboard must be approved before generating content.' },
         { status: 400 }
       )
     }
 
-    // Deduct 1 credit before generation (atomic — prevents race conditions)
+    // Server-side concurrency check (max 3 concurrent generations per publisher)
     const serviceClient = await createServiceClient()
+    const { count: activeCount } = await serviceClient
+      .from('content_outputs')
+      .select('*, runs!inner(publisher_id)', { count: 'exact', head: true })
+      .eq('runs.publisher_id', run.publisher_id)
+      .eq('status', 'processing')
+
+    if (activeCount !== null && activeCount >= 3) {
+      return NextResponse.json(
+        { error: 'Max concurrent generations reached. Please wait for current jobs to finish.' },
+        { status: 429 }
+      )
+    }
+
+    // Deduct 1 credit before generation (atomic — prevents race conditions)
     const { data: deductResult, error: deductError } = await serviceClient.rpc('deduct_credit', {
       p_publisher_id: run.publisher_id,
       p_run_id: runId,
@@ -149,15 +252,20 @@ export async function POST(
         )
       }
 
+      // Resolve dimensions from aspect ratio (shortest edge = 2160px)
+      const ratioKey = aspectRatio && VALID_ASPECT_RATIOS.includes(aspectRatio) ? aspectRatio : '9:16'
+      const dims = ASPECT_RATIO_DIMENSIONS[ratioKey]
+
       // Build the image generation prompt
       const prompt = GENERATE_INFOGRAPHIC_PROMPT(
         graphicStructure,
         news?.title || 'Untitled Article',
-        news?.summary || ''
+        news?.summary || '',
+        { width: dims.width, height: dims.height, label: ratioKey }
       )
 
       // Generate image via OpenRouter (Gemini 3 Pro Image)
-      const { base64Data, mimeType, textResponse } = await callOpenRouterImageGen(prompt)
+      const { base64Data, mimeType, textResponse } = await callOpenRouterImageGen(prompt, ratioKey)
 
       // Convert base64 to Uint8Array for storage upload
       const imageBuffer = Buffer.from(base64Data, 'base64')
@@ -313,11 +421,18 @@ Generate the carousel content now.
         structurePrompt,
         {
           temperature: 0.7,
-          maxTokens: 4096
+          maxTokens: 4096,
+          responseFormat: { type: 'json_object' },
         }
       )
 
       const carouselStructure = parseAIResponse(structureResponse)
+      if (!carouselStructure) {
+        return NextResponse.json(
+          { error: 'Failed to parse carousel structure. Please try again.' },
+          { status: 500 }
+        )
+      }
       // Inject source IDs for traceability
       carouselStructure.news_id = news.id
       carouselStructure.artifact_id = storyboardArtifact?.id
@@ -366,11 +481,18 @@ Generate the copy now.
         copyPrompt,
         {
           temperature: 0.7,
-          maxTokens: 4096
+          maxTokens: 4096,
+          responseFormat: { type: 'json_object' },
         }
       )
 
       const carouselCopy = parseAIResponse(copyResponse)
+      if (!carouselCopy) {
+        return NextResponse.json(
+          { error: 'Failed to parse carousel copy. Please try again.' },
+          { status: 500 }
+        )
+      }
       // Inject source IDs for traceability
       carouselCopy.news_id = news.id
       carouselCopy.artifact_id = storyboardArtifact?.id
@@ -725,12 +847,19 @@ Transform this storyboard into publish-ready content that matches the creator's 
         userPrompt,
         {
           temperature: 0.7,
-          maxTokens: maxTokens
+          maxTokens: maxTokens,
+          responseFormat: { type: 'json_object' },
         }
       )
 
       // Parse the AI response
       const parsed = parseAIResponse(aiResponse)
+      if (!parsed) {
+        return NextResponse.json(
+          { error: 'Failed to parse content. Please try again.' },
+          { status: 500 }
+        )
+      }
 
       // Determine next version number
       const { data: existingRegularOutputs } = await supabase
@@ -754,17 +883,21 @@ Transform this storyboard into publish-ready content that matches the creator's 
       }
 
       // Save to content_outputs table
-      const { error: contentError } = await supabase
+      // For text formats, include hero_image: { status: 'generating' } placeholder
+      const { data: insertedOutput, error: contentError } = await supabase
         .from('content_outputs')
         .insert({
           run_id: runId,
           content: parsed,
+          ...(isTextFormat ? { hero_image: { status: 'generating' } } : {}),
           version_number: nextRegularVersion,
           is_current: true,
           status: 'final'
         })
+        .select('id')
+        .single()
 
-      if (contentError) {
+      if (contentError || !insertedOutput) {
         console.error('Failed to save content:', contentError)
         return NextResponse.json(
           { error: 'Failed to save content. Please try again.' },
@@ -780,6 +913,36 @@ Transform this storyboard into publish-ready content that matches the creator's 
           completed_at: new Date().toISOString()
         })
         .eq('id', runId)
+
+      // Fire-and-forget hero image generation for text formats
+      if (isTextFormat) {
+        const contentOutputId = insertedOutput.id
+        const articleTitle = news?.title || 'Untitled Article'
+        const articleSummary = news?.summary || news?.deep_research_article?.slice(0, 500) || ''
+
+        // Extract headline and themes from the generated text content
+        const generatedHeadline = parsed.content?.title
+          || parsed.content?.hook
+          || parsed.content?.subject_line
+          || parsed.content?.thread_hook
+          || articleTitle
+        const keyThemes: string[] = parsed.content?.tags
+          || parsed.content?.keywords
+          || parsed.quality_checks?.key_themes
+          || []
+
+        const heroPrompt = buildHeroImagePrompt(
+          articleTitle,
+          articleSummary,
+          generatedHeadline,
+          Array.isArray(keyThemes) ? keyThemes : [],
+          lensMarkdown !== '(No creator lens defined)' ? lensMarkdown.slice(0, 300) : undefined
+        )
+
+        // Spawn background task — don't await
+        generateHeroImageBackground(contentOutputId, runId, heroPrompt, nextRegularVersion)
+          .catch(err => console.error('[Content Route] Hero image background generation failed:', err))
+      }
 
       return NextResponse.json({
         success: true,

@@ -54,6 +54,15 @@ export async function POST(
       )
     }
 
+    // Auth + ownership check
+    const { data: { user } } = await supabase.auth.getUser()
+    if (!user || run.publisher_id !== user.id) {
+      return NextResponse.json(
+        { error: 'Unauthorized' },
+        { status: 401 }
+      )
+    }
+
     // Fetch angles artifact
     const { data: anglesArtifact, error: anglesError } = await supabase
       .from('artifacts')
@@ -237,18 +246,20 @@ Make it actionable for content creators to execute from.
       userPrompt,
       {
         temperature: 0.7,
-        maxTokens: isVideo ? 8192 : 6144
+        maxTokens: isVideo ? 8192 : 6144,
+        responseFormat: { type: 'json_object' },
       }
     )
 
     // Parse the AI response
-    let parsed: any
-    try {
-      parsed = parseAIResponse(aiResponse)
-    } catch (parseError) {
+    const parsed = parseAIResponse(aiResponse)
+    if (!parsed) {
       console.error('[Storyboard] JSON parse failed. Raw response (first 1000 chars):', aiResponse.substring(0, 1000))
       console.error('[Storyboard] Raw response (last 500 chars):', aiResponse.substring(Math.max(0, aiResponse.length - 500)))
-      throw parseError
+      return NextResponse.json(
+        { error: 'Storyboard generation failed: AI returned invalid JSON format' },
+        { status: 500 }
+      )
     }
 
     // Log word budget validation for video storyboards

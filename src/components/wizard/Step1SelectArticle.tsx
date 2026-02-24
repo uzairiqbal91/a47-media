@@ -18,12 +18,14 @@ type Step1View =
   | { view: 'browsing' }
   | { view: 'searching' }
   | { view: 'detail'; article: WizardArticle; returnTo: 'browsing' | 'searching' }
+  | { view: 'searchPreview'; article: WizardArticle }
   | { view: 'selected' }
 
 type Step1Action =
   | { type: 'browse' }
   | { type: 'search' }
   | { type: 'viewDetail'; article: WizardArticle; returnTo: 'browsing' | 'searching' }
+  | { type: 'searchPreview'; article: WizardArticle }
   | { type: 'select' }
   | { type: 'back' }
   | { type: 'reset' }
@@ -36,10 +38,13 @@ function step1Reducer(state: Step1View, action: Step1Action): Step1View {
       return { view: 'searching' }
     case 'viewDetail':
       return { view: 'detail', article: action.article, returnTo: action.returnTo }
+    case 'searchPreview':
+      return { view: 'searchPreview', article: action.article }
     case 'select':
       return { view: 'selected' }
     case 'back':
       if (state.view === 'detail') return { view: state.returnTo }
+      if (state.view === 'searchPreview') return { view: 'searching' }
       if (state.view === 'browsing' || state.view === 'searching') return { view: 'tiles' }
       if (state.view === 'selected') return { view: 'tiles' }
       return state
@@ -200,6 +205,55 @@ export function Step1SelectArticle({
     }
   }, [state, onRightPanelUpdate, updateWizardData])
 
+  // Right panel for search preview (processed article detail)
+  useEffect(() => {
+    if (state.view === 'searchPreview') {
+      const previewArticle = state.article
+      onRightPanelUpdate(
+        <RightPanelLayout label="Article preview">
+          {/* Article header */}
+          <div>
+            <h3 className="text-lg font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif] mb-2">
+              {previewArticle.title}
+            </h3>
+            {previewArticle.image_scrape_url && (
+              <ArticleImage
+                src={previewArticle.image_scrape_url}
+                alt={previewArticle.title}
+                className="relative w-full h-40 rounded-lg overflow-hidden mb-3"
+              />
+            )}
+            {previewArticle.summary && (
+              <p className="text-sm text-muted-foreground leading-relaxed mb-4">
+                {previewArticle.summary}
+              </p>
+            )}
+          </div>
+
+          {/* Extracted content */}
+          <ArticleDetailClient
+            articleId={previewArticle.news_id}
+            cachedData={null}
+          />
+
+          {/* Actions */}
+          <div className="sticky bottom-0 bg-background/95 backdrop-blur-sm border-t py-4 flex gap-3">
+            <Button
+              variant="default"
+              onClick={() => {
+                updateWizardData({ article: previewArticle })
+                dispatch({ type: 'select' })
+              }}
+            >
+              Use This Article
+            </Button>
+          </div>
+        </RightPanelLayout>,
+        `step1-search-preview-${previewArticle.news_id}`
+      )
+    }
+  }, [state, onRightPanelUpdate, updateWizardData])
+
   useEffect(() => {
     if (state.view === 'selected' && article) {
       onRightPanelUpdate(
@@ -309,17 +363,20 @@ export function Step1SelectArticle({
             </Button>
           </div>
         </div>
-      ) : state.view === 'searching' ? (
-        /* Keyword search panel */
+      ) : (state.view === 'searching' || state.view === 'searchPreview') ? (
+        /* Keyword search panel — stays visible during preview */
         <div className="mb-8">
           <KeywordSearchPanel
             onArticleSelected={(selectedArticle) => {
               updateWizardData({ article: selectedArticle })
               dispatch({ type: 'select' })
             }}
+            onArticleProcessed={(processedArticle) => {
+              dispatch({ type: 'searchPreview', article: processedArticle })
+            }}
             onClose={() => dispatch({ type: 'back' })}
             userId={userId}
-            onRightPanelUpdate={onRightPanelUpdate}
+            onRightPanelUpdate={state.view === 'searchPreview' ? undefined : onRightPanelUpdate}
           />
         </div>
       ) : (

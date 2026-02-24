@@ -7,6 +7,9 @@ export { GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY } from './c
 // Infographic prompts
 export { GENERATE_INFOGRAPHIC_PROMPT } from './infographic-prompts'
 
+// Hero image prompts (editorial illustrations for text content)
+export { buildHeroImagePrompt } from './hero-image-prompts'
+
 // Lens prompts
 export { SAMPLE_EXTRACTION_PROMPT, QA_GENERATION_PROMPT, TEST_TRANSFORM_PROMPT, CARD_SUMMARY_PROMPT } from './lens-prompts'
 

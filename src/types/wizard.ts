@@ -102,7 +102,7 @@ export interface WizardStepProps {
 export const STEP_DOWNSTREAM_FIELDS: Record<string, (keyof WizardData)[]> = {
   article: ['lens', 'format', 'angles', 'storyboard', 'content', 'runId', 'generatedImages', 'videoType'],
   lens: ['format', 'angles', 'storyboard', 'content', 'runId', 'generatedImages', 'videoType'],
-  format: ['angles', 'storyboard', 'content', 'runId', 'generatedImages'],
+  format: ['angles', 'storyboard', 'content', 'runId', 'generatedImages', 'videoType'],
   angles: ['storyboard', 'content', 'generatedImages'],
   storyboard: ['content', 'generatedImages'],
 }

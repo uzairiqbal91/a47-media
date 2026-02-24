@@ -1,12 +1,13 @@
 'use client'
 
-import React from 'react'
+import React, { useState, useEffect } from 'react'
 import { motion } from 'motion/react'
+import { ChevronDown, ChevronUp } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { FinalContentDisplay } from '@/components/history/FinalContentDisplay'
 import { FormatContentDisplay, AudioPlayer } from '@/components/content-display'
-import type { AudioFileMetadata } from '@/types/database'
+import type { AudioFileMetadata, HeroImageMetadata } from '@/types/database'
 import { sectionCardStagger, sectionCardItem } from '@/lib/animations'
 
 interface ContentOutputViewProps {
@@ -22,6 +23,8 @@ interface ContentOutputViewProps {
   audioFile: AudioFileMetadata | null
   currentVersion: number
   runId: string | null | undefined
+  heroImage?: HeroImageMetadata | null
+  onRegenerateHeroImage?: () => void
 }
 
 export const ContentOutputView = React.memo(function ContentOutputView({
@@ -37,6 +40,8 @@ export const ContentOutputView = React.memo(function ContentOutputView({
   audioFile,
   currentVersion,
   runId,
+  heroImage,
+  onRegenerateHeroImage,
 }: ContentOutputViewProps) {
   const imageCount = generatedImageUrls?.length || 0
   const pollingProgressPercent = expectedSlideCount > 0
@@ -65,7 +70,7 @@ export const ContentOutputView = React.memo(function ContentOutputView({
                 </svg>
                 <h4 className="font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">Infographic</h4>
                 <span className="text-xs bg-purple-200 text-purple-700 px-2 py-0.5 rounded-full font-semibold">
-                  1080 x 1920
+                  {content.infographic_image.aspect_ratio || '9:16'}
                 </span>
               </div>
               <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
@@ -79,7 +84,7 @@ export const ContentOutputView = React.memo(function ContentOutputView({
                   src={content.infographic_image.image_url}
                   alt="Generated infographic"
                   className="w-full h-auto"
-                  style={{ aspectRatio: '9/16' }}
+                  style={{ aspectRatio: (content.infographic_image.aspect_ratio || '9:16').replace(':', '/') }}
                 />
                 <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-3">
                   <Button variant="default" size="sm" onClick={handleDownloadInfographic}>
@@ -245,20 +250,129 @@ export const ContentOutputView = React.memo(function ContentOutputView({
           </motion.div>
         )}
 
-        {/* Regular Content Display (non-carousel, non-infographic) */}
-        {!content.carousel_structure && !content.carousel_copy && !content.infographic_image && (
+        {/* Hero Image for Text Formats */}
+        {heroImage && !isCarouselFormat && !isInfographicFormat && !isAudioFormat && (
           <motion.div variants={sectionCardItem}>
-            <FormatContentDisplay content={content} formatSpecName={formatSpecName} />
+            {heroImage.status === 'completed' && heroImage.image_url ? (
+              <div className="relative group w-full rounded-xl overflow-hidden border bg-muted shadow-sm">
+                <img
+                  src={heroImage.image_url}
+                  alt="Hero illustration"
+                  className="w-full h-auto"
+                  style={{ aspectRatio: '4/3' }}
+                />
+                <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-3">
+                  <Button
+                    variant="default"
+                    size="sm"
+                    onClick={() => {
+                      if (!heroImage.image_url) return
+                      const link = document.createElement('a')
+                      link.href = heroImage.image_url
+                      link.download = `hero-image-v${currentVersion}.png`
+                      link.target = '_blank'
+                      link.click()
+                    }}
+                  >
+                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                    </svg>
+                    Download
+                  </Button>
+                  {onRegenerateHeroImage && (
+                    <Button variant="outline" size="sm" onClick={onRegenerateHeroImage} className="bg-white/90">
+                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                      </svg>
+                      Regenerate
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ) : heroImage.status === 'generating' ? (
+              <div className="w-full rounded-xl border bg-muted shadow-sm animate-pulse" style={{ aspectRatio: '4/3' }} />
+            ) : heroImage.status === 'failed' ? (
+              <div className="w-full rounded-xl border border-destructive/20 bg-destructive/5 flex flex-col items-center justify-center gap-2 py-8">
+                <p className="text-xs text-destructive font-['Montserrat',sans-serif]">
+                  Image generation failed
+                </p>
+                {onRegenerateHeroImage && (
+                  <Button variant="outline" size="sm" onClick={onRegenerateHeroImage}>
+                    Generate Image
+                  </Button>
+                )}
+              </div>
+            ) : null}
           </motion.div>
         )}
 
-        {/* Audio Player — shown after synthesis */}
-        {isAudioFormat && audioFile && (
-          <motion.div variants={sectionCardItem} className="mt-4">
-            <AudioPlayer audioFile={audioFile} />
-          </motion.div>
+        {/* Audio: Collapsible Script + Player */}
+        {isAudioFormat && !content.carousel_structure && !content.carousel_copy && !content.infographic_image ? (
+          <AudioScriptSection
+            content={content}
+            formatSpecName={formatSpecName}
+            audioFile={audioFile}
+          />
+        ) : (
+          <>
+            {/* Regular Content Display (non-carousel, non-infographic) */}
+            {!content.carousel_structure && !content.carousel_copy && !content.infographic_image && (
+              <motion.div variants={sectionCardItem}>
+                <FormatContentDisplay content={content} formatSpecName={formatSpecName} />
+              </motion.div>
+            )}
+          </>
         )}
       </motion.div>
     </div>
   )
 })
+
+/** Collapsible script + audio player for audio formats */
+function AudioScriptSection({
+  content,
+  formatSpecName,
+  audioFile,
+}: {
+  content: any
+  formatSpecName: string
+  audioFile: AudioFileMetadata | null
+}) {
+  const [scriptExpanded, setScriptExpanded] = useState(true)
+
+  // Auto-collapse script when audio is synthesized
+  useEffect(() => {
+    if (audioFile) setScriptExpanded(false)
+  }, [audioFile])
+
+  return (
+    <>
+      <motion.div variants={sectionCardItem}>
+        <button
+          onClick={() => setScriptExpanded(!scriptExpanded)}
+          className="w-full flex items-center justify-between px-4 py-3 rounded-xl bg-muted/50 border hover:bg-muted/80 transition-colors"
+        >
+          <span className="text-sm font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
+            Script
+          </span>
+          {scriptExpanded ? (
+            <ChevronUp className="w-4 h-4 text-muted-foreground" />
+          ) : (
+            <ChevronDown className="w-4 h-4 text-muted-foreground" />
+          )}
+        </button>
+        {scriptExpanded && (
+          <div className="mt-2">
+            <FormatContentDisplay content={content} formatSpecName={formatSpecName} />
+          </div>
+        )}
+      </motion.div>
+
+      {audioFile && (
+        <motion.div variants={sectionCardItem} className="mt-4">
+          <AudioPlayer audioFile={audioFile} />
+        </motion.div>
+      )}
+    </>
+  )
+}

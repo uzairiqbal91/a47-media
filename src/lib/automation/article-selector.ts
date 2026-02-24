@@ -120,9 +120,11 @@ Score each article 0-10 for relevance to the topic description above.`
     const response = await callOpenRouter(systemPrompt, userPrompt, {
       temperature: 0.3,
       maxTokens: 2048,
+      responseFormat: { type: 'json_object' },
     })
 
     const parsed = parseAIResponse(response)
+    if (!parsed) return null
     const scores: Array<{ index: number; score: number; reason: string }> = parsed.scores || []
 
     // Find highest scoring article above threshold
