@@ -1,0 +1,71 @@
+/**
+ * Embedding generation via OpenRouter API.
+ * Reuses the existing OPENROUTER_API_KEY — no new credentials needed.
+ */
+
+const OPENROUTER_EMBEDDINGS_URL = 'https://openrouter.ai/api/v1/embeddings'
+const EMBEDDING_MODEL = 'openai/text-embedding-3-small' // Native output: 1536 dimensions
+
+/**
+ * Generate embeddings for a single text string.
+ */
+export async function generateEmbedding(text: string): Promise<number[]> {
+  const results = await generateEmbeddings([text])
+  return results[0]
+}
+
+/**
+ * Generate embeddings for multiple text strings in a single API call.
+ * OpenRouter supports batched embedding requests.
+ */
+export async function generateEmbeddings(texts: string[]): Promise<number[][]> {
+  if (texts.length === 0) return []
+
+  const response = await fetch(OPENROUTER_EMBEDDINGS_URL, {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${process.env.OPENROUTER_API_KEY}`,
+      'Content-Type': 'application/json',
+      'HTTP-Referer': process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000',
+      'X-Title': 'Publisher Lens',
+    },
+    body: JSON.stringify({
+      model: EMBEDDING_MODEL,
+      input: texts,
+    }),
+  })
+
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => ({}))
+    throw new Error(`Embedding API error: ${response.status} - ${JSON.stringify(errorData)}`)
+  }
+
+  const data = await response.json()
+
+  if (!data.data || !Array.isArray(data.data)) {
+    throw new Error('Invalid embedding response format')
+  }
+
+  // Sort by index to ensure correct order
+  const sorted = data.data.sort((a: any, b: any) => a.index - b.index)
+  return sorted.map((item: any) => item.embedding)
+}
+
+/**
+ * Generate embeddings in batches to avoid API limits.
+ * Processes chunks in groups of `batchSize`.
+ */
+export async function generateEmbeddingsBatched(
+  texts: string[],
+  batchSize: number = 20
+): Promise<number[][]> {
+  const allEmbeddings: number[][] = []
+
+  for (let i = 0; i < texts.length; i += batchSize) {
+    const batch = texts.slice(i, i + batchSize)
+    const embeddings = await generateEmbeddings(batch)
+    allEmbeddings.push(...embeddings)
+  }
+
+  return allEmbeddings
+}

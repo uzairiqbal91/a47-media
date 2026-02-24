@@ -15,6 +15,7 @@ import {
   LayoutTemplate,
   Wand2,
   Video,
+  BookOpen,
   HelpCircle,
   Menu,
 } from 'lucide-react'
@@ -27,6 +28,7 @@ const navItems = [
   { label: 'Templates', href: '/dashboard/templates', icon: LayoutTemplate },
   { label: 'Automations', href: '/dashboard/automations', icon: Wand2 },
   { label: 'Video', href: '/dashboard/video', icon: Video },
+  { label: 'Brand Knowledge', href: '/dashboard/brand-rag', icon: BookOpen },
 ]
 
 function isRouteActive(pathname: string | null, href: string): boolean {
