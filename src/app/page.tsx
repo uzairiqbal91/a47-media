@@ -89,6 +89,27 @@ export default function HomePage() {
               Media Workbench
             </span>
           </div>
+
+<div className="flex items-center gap-6">
+  <Link
+    href="/privacy-policy"
+    className="text-sm font-semibold text-gray-500 hover:text-[#FF3C51] transition-colors hidden md:block"
+  >
+    Privacy Policy
+  </Link>
+  <Link
+    href="/terms-of-service"
+    className="text-sm font-semibold text-gray-500 hover:text-[#FF3C51] transition-colors hidden md:block"
+  >
+    Terms of Service
+  </Link>
+  <Link
+    href="/auth/sign-up"
+    className="text-sm font-semibold hover:text-[#FF3C51] transition-colors"
+  >
+    SIGN IN
+  </Link>
+</div>
           <div className="flex items-center gap-6">
             <Link
               href="/auth/login"
