@@ -172,8 +172,11 @@ export function Step6GenerateContent({
       try {
         const res = await fetch('/api/voices')
         const data = await res.json()
-        if (data.success && Array.isArray(data.voices)) {
-          const readyVoices = data.voices.filter((v: ClonedVoice) => v.status === 'ready')
+        // Handle both { success, voices } wrapper and raw array responses
+        const voicesArr = Array.isArray(data) ? data : (data.voices || [])
+        if (Array.isArray(voicesArr)) {
+          const readyVoices = voicesArr.filter((v: ClonedVoice) => v.status === 'ready')
+          console.log('[Step6] Cloned voices fetched:', readyVoices.length, 'ready of', voicesArr.length, 'total')
           setClonedVoices(readyVoices)
 
           // Auto-select brand kit linked voice
@@ -189,8 +192,8 @@ export function Step6GenerateContent({
             }
           }
         }
-      } catch {
-        // Non-fatal — stock voices still available
+      } catch (err) {
+        console.error('[Step6] Failed to fetch cloned voices:', err)
       }
     }
 
@@ -886,6 +889,9 @@ export function Step6GenerateContent({
       setAudioProgress(null)
 
       await fetchAllVersions()
+      if (typeof result.version === 'number') {
+        setCurrentVersion(result.version)
+      }
     } catch (error: unknown) {
       console.error('Error generating audio:', error)
       setAudioError(error instanceof Error ? error.message : 'Failed to generate audio. Please try again.')

@@ -7,6 +7,7 @@ export interface AudioScriptSegment {
   timing: string
   duration_minutes: number
   script: string           // TTS-ready text — pacing via punctuation (ellipses, dashes, short sentences)
+  tts_instructions?: string // Per-segment TTS delivery instructions (pitch, speed, emotion, characteristics)
   pacing_cues?: string[]   // Legacy — kept for backward compat with older scripts
   article_anchor?: string
 }
@@ -43,6 +44,7 @@ export interface AudioScriptOutput {
 export interface PodcastDialogueTurn {
   speaker: 'HOST' | 'GUEST'
   text: string                    // TTS-ready dialogue line
+  tts_instructions?: string       // Per-turn TTS delivery instructions (pitch, speed, emotion, characteristics)
   article_anchor?: string
 }
 

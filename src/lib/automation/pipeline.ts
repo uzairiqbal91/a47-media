@@ -25,13 +25,14 @@ import {
   getTextFormatMaxTokens,
   getAudioFormatPrompt,
   getAudioFormatMaxTokens,
+  getTTSInstructions,
 } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { getTemplatesForCarousel, formatTemplatesForPrompt } from '@/lib/templates'
 import {
   synthesizeSpeechWithConfig,
   chunkTextForTTS,
-  stripPacingCues,
+  prepareTTSText,
   concatenateWavBuffers,
   interleaveWithSilence,
 } from '@/lib/ai/dashscope-tts'
@@ -846,9 +847,15 @@ export async function synthesizeAudioForRun(
   const hostConfig = await resolveAutomationVoice(publisherId, client)
   const guestConfig: VoiceConfig = { type: 'stock', voiceId: DEFAULT_GUEST_VOICE }
 
+  // Derive TTS instructions from format name
+  const audioContentMeta = (contentOutput.content as Record<string, unknown>)?.generation_meta as Record<string, unknown> | undefined
+  const audioFormatName = (audioContentMeta?.format as string) || ''
+  const ttsInstructions = getTTSInstructions(audioFormatName)
+
   console.log(`[synthesizeAudioForRun] Voice config:`, {
     host: hostConfig.type === 'clone' ? `clone:${hostConfig.dashscopeVoiceId}` : `stock:${hostConfig.voiceId}`,
     guest: `stock:${guestConfig.voiceId}`,
+    instructions: ttsInstructions ? `${audioFormatName} default` : 'none',
   })
 
   // Synthesize all segments
@@ -859,12 +866,15 @@ export async function synthesizeAudioForRun(
     for (const segment of podcastScript.script.segments) {
       for (const turn of segment.dialogue) {
         const turnConfig = turn.speaker === 'HOST' ? hostConfig : guestConfig
-        const cleanText = stripPacingCues(turn.text)
+        const turnInstructions = turn.tts_instructions || ttsInstructions
+        const cleanText = prepareTTSText(turn.text)
         const textChunks = chunkTextForTTS(cleanText)
 
         const chunkBuffers: ArrayBuffer[] = []
         for (const chunk of textChunks) {
-          const result = await synthesizeSpeechWithConfig(chunk, turnConfig)
+          const result = await synthesizeSpeechWithConfig(chunk, turnConfig, {
+            instructions: turnInstructions,
+          })
           chunkBuffers.push(result.audioBuffer)
         }
 
@@ -878,12 +888,15 @@ export async function synthesizeAudioForRun(
   } else {
     const audioScript = contentOutput.content as AudioScriptOutput
     for (const segment of audioScript.script.segments) {
-      const cleanText = stripPacingCues(segment.script)
+      const segmentInstructions = segment.tts_instructions || ttsInstructions
+      const cleanText = prepareTTSText(segment.script)
       const textChunks = chunkTextForTTS(cleanText)
 
       const chunkBuffers: ArrayBuffer[] = []
       for (const chunk of textChunks) {
-        const result = await synthesizeSpeechWithConfig(chunk, hostConfig)
+        const result = await synthesizeSpeechWithConfig(chunk, hostConfig, {
+          instructions: segmentInstructions,
+        })
         chunkBuffers.push(result.audioBuffer)
       }
 

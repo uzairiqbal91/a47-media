@@ -28,7 +28,7 @@ export async function GET() {
     return NextResponse.json({ error: 'Failed to fetch voices' }, { status: 500 })
   }
 
-  return NextResponse.json(data)
+  return NextResponse.json({ success: true, voices: data })
 }
 
 /**

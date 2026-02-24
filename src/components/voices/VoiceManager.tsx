@@ -23,7 +23,7 @@ export function VoiceManager() {
       const res = await fetch('/api/voices')
       if (res.ok) {
         const data = await res.json()
-        setVoices(data)
+        setVoices(data.voices || data)
       }
     } catch (err) {
       console.error('Failed to load voices:', err)
@@ -126,8 +126,13 @@ export function VoiceManager() {
                   </div>
                   <p className="text-xs text-muted-foreground">
                     Created {new Date(voice.created_at).toLocaleDateString()}
-                    {voice.sample_duration_seconds && ` \u00B7 ${Math.round(voice.sample_duration_seconds)}s sample`}
+                    {voice.sample_duration_seconds && ` · ${Math.round(voice.sample_duration_seconds)}s sample`}
                   </p>
+                  {voice.dashscope_voice_id && (
+                    <p className="text-xs text-muted-foreground mt-0.5 font-mono">
+                      {voice.dashscope_voice_id}
+                    </p>
+                  )}
                   {voice.error_message && (
                     <p className="text-xs text-destructive mt-1">{voice.error_message}</p>
                   )}

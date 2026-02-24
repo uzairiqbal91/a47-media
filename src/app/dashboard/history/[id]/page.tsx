@@ -1,8 +1,7 @@
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { redirect, notFound } from 'next/navigation'
 import Link from 'next/link'
-import { CopyButton } from '@/components/ui/CopyButton'
-import { FinalContentDisplay } from '@/components/history/FinalContentDisplay'
+import { FinalContentVersionedDisplay } from '@/components/history/FinalContentVersionedDisplay'
 
 interface PageProps {
   params: Promise<{ id: string }>
@@ -65,25 +64,42 @@ export default async function HistoryDetailPage({ params }: PageProps) {
     .eq('is_active', true)
     .order('created_at', { ascending: true })
 
-  // Fetch final content
-  const { data: contentOutputs } = await supabase
+  // Fetch all content versions (newest first)
+  const { data: rawContentVersions } = await supabase
     .from('content_outputs')
     .select('*')
     .eq('run_id', runId)
-    .eq('is_current', true)
-    .single()
+    .order('version_number', { ascending: false })
 
-  // Refresh audio signed URL if present (signed URLs expire after 1 hour)
-  let audioFile = contentOutputs?.audio_file || null
-  if (audioFile?.storage_path) {
-    const serviceClient = await createServiceClient()
-    const { data: signedUrlData } = await serviceClient.storage
-      .from('audio-files')
-      .createSignedUrl(audioFile.storage_path, 3600)
-    if (signedUrlData?.signedUrl) {
-      audioFile = { ...audioFile, file_url: signedUrlData.signedUrl }
+  // Refresh audio signed URLs where present (signed URLs expire after 1 hour)
+  const hasAudioFiles = !!rawContentVersions?.some(version => version.audio_file?.storage_path)
+  const serviceClient = hasAudioFiles ? await createServiceClient() : null
+  const contentVersions = await Promise.all((rawContentVersions || []).map(async (version) => {
+    let audioFile = version.audio_file || null
+    if (audioFile?.storage_path && serviceClient) {
+      const { data: signedUrlData } = await serviceClient.storage
+        .from('audio-files')
+        .createSignedUrl(audioFile.storage_path, 3600)
+      if (signedUrlData?.signedUrl) {
+        audioFile = { ...audioFile, file_url: signedUrlData.signedUrl }
+      }
     }
-  }
+    return { ...version, audio_file: audioFile }
+  }))
+
+  // Fetch cloned voices for display-name mapping in version history UI
+  const { data: clonedVoices } = await supabase
+    .from('cloned_voices')
+    .select('name, preferred_name, dashscope_voice_id')
+    .eq('publisher_id', user.id)
+    .not('dashscope_voice_id', 'is', null)
+
+  const clonedVoiceNameMap = Object.fromEntries(
+    (clonedVoices || []).map((voice: any) => [
+      voice.dashscope_voice_id,
+      voice.name || voice.preferred_name || voice.dashscope_voice_id,
+    ])
+  )
 
   // Extract artifacts by type
   const anglesArtifact = artifacts?.find(a => a.artifact_type === 'angles')
@@ -121,26 +137,6 @@ export default async function HistoryDetailPage({ params }: PageProps) {
   }
 
   const lensDescription = getLensDescription(lensPayload)
-
-  // Extract final content - handle different formats
-  const contentData = contentOutputs?.content
-
-  // Helper to get text representation for copy button
-  const getContentText = (content: any): string => {
-    if (!content) return 'No content available'
-    if (typeof content === 'string') return content
-    if (content.body) return content.body
-    if (content.text) return content.text
-    return JSON.stringify(content, null, 2)
-  }
-
-  const finalContentText = getContentText(contentData)
-
-  // Helper to get storyboard text for copy
-  const getStoryboardText = (sb: any): string => {
-    if (!sb) return 'No storyboard available'
-    return JSON.stringify(sb, null, 2)
-  }
 
   return (
     <div className="max-w-5xl mx-auto">
@@ -577,57 +573,7 @@ export default async function HistoryDetailPage({ params }: PageProps) {
         </details>
       )}
 
-      {/* Video Output */}
-      {contentOutputs?.video_url && contentOutputs?.video_status === 'completed' && (
-        <div className="rounded-lg border bg-card mb-6 p-6">
-          <div className="flex items-center gap-3 mb-4">
-            <svg className="w-6 h-6 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
-            </svg>
-            <h2 className="text-xl font-bold text-foreground">Generated Video</h2>
-          </div>
-          <div className="flex justify-center mb-4">
-            <video
-              src={contentOutputs.video_url}
-              controls
-              className="w-full max-w-sm rounded-xl border shadow-sm"
-              style={{ aspectRatio: '9/16' }}
-            />
-          </div>
-          <div className="flex justify-center gap-3">
-            <a
-              href={contentOutputs.video_url}
-              download={`video-${runId}.mp4`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 px-4 py-2 bg-primary text-white rounded-lg text-sm font-semibold hover:bg-primary/90 transition-colors"
-            >
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-              </svg>
-              Download
-            </a>
-            <a
-              href={contentOutputs.video_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 px-4 py-2 border rounded-lg text-sm font-semibold text-foreground hover:border-primary hover:text-primary transition-colors"
-            >
-              Open in New Tab
-            </a>
-          </div>
-        </div>
-      )}
-
       {/* Final Content - Accordion */}
-      {(() => {
-        const isCarouselFormat = !!(contentOutputs?.carousel_structure || contentOutputs?.carousel_copy)
-        const hasDisplayableContent =
-          contentOutputs?.infographic_image ||
-          (isCarouselFormat && contentOutputs?.generated_image_urls?.length > 0) ||
-          (!isCarouselFormat && contentData && contentOutputs?.video_status !== 'completed')
-        return hasDisplayableContent ? true : false
-      })() && (
       <details className="rounded-lg border bg-card mb-6 group" open>
         <summary className="p-6 cursor-pointer list-none flex items-center justify-between hover:bg-white/20 rounded-2xl transition-colors">
           <div className="flex items-center gap-3">
@@ -636,26 +582,19 @@ export default async function HistoryDetailPage({ params }: PageProps) {
             </svg>
             <h2 className="text-xl font-bold text-foreground">Final Content</h2>
           </div>
-          <div className="flex items-center gap-3">
-            <CopyButton text={finalContentText} />
-            <svg className="w-5 h-5 text-muted-foreground transition-transform group-open:rotate-180" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-            </svg>
-          </div>
+          <svg className="w-5 h-5 text-muted-foreground transition-transform group-open:rotate-180" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+          </svg>
         </summary>
         <div className="px-6 pb-6 pt-2">
-          <FinalContentDisplay
-            contentData={contentOutputs?.content}
-            infographicImage={contentOutputs?.infographic_image || null}
-            carouselStructure={contentOutputs?.carousel_structure || null}
-            carouselCopy={contentOutputs?.carousel_copy || null}
-            generatedImageUrls={contentOutputs?.generated_image_urls || null}
+          <FinalContentVersionedDisplay
+            versions={contentVersions}
             formatSpecName={format?.spec_name || ''}
-            audioFile={audioFile}
+            runId={runId}
+            clonedVoiceNameMap={clonedVoiceNameMap}
           />
         </div>
       </details>
-      )}
 
       {/* Actions */}
       <div className="flex items-center justify-between">
