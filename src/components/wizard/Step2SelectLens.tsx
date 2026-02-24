@@ -1,17 +1,26 @@
 'use client'
 
-import { useState, useMemo } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import Link from 'next/link'
-import { Button } from '@/components/ui/Button'
-import type { WizardData } from './ContentWizard'
+import { Dna, Check } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import type { WizardData, WizardLens } from '@/types/wizard'
 import { isLensUsable } from '@/lib/lens/lens-validation'
+import { getCardSummary } from '@/lib/lens/types'
+import { WizardCard } from './right-panels/WizardCard'
+import { CardSlider } from './right-panels/CardSlider'
+import { RightPanelLayout } from './right-panels/RightPanelLayout'
+
+const ICON_COLORS = ['#FF3C51', '#1A7F7F', '#7B3FF2', '#FFD600', '#12122E', '#0D9B9E']
 
 interface Step2Props {
   wizardData: WizardData
   updateWizardData: (updates: Partial<WizardData>) => void
-  lenses: any[]
+  userId: string
+  lenses: WizardLens[]
   nextStep: () => void
   prevStep: () => void
+  onRightPanelUpdate: (content: React.ReactNode, key: string) => void
 }
 
 export function Step2SelectLens({
@@ -19,7 +28,8 @@ export function Step2SelectLens({
   updateWizardData,
   lenses,
   nextStep,
-  prevStep
+  prevStep,
+  onRightPanelUpdate
 }: Step2Props) {
   const [selectedLensId, setSelectedLensId] = useState<string | null>(
     wizardData.lens?.id || null
@@ -31,144 +41,133 @@ export function Step2SelectLens({
       const currentVersion = lens.lens_versions?.[0]
       if (!currentVersion) return false
 
-      return isLensUsable(currentVersion.json_payload)
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- json_payload is unstructured; isLensUsable validates at runtime
+      return isLensUsable(currentVersion.json_payload as any)
     })
   }, [lenses])
 
-  // Generate a 20-word description from lens data
-  const getLensDescription = (jsonPayload: any): string => {
-    if (!jsonPayload) return 'No description available'
+  const selectedIndex = validLenses.findIndex(l => l.id === selectedLensId)
 
-    // Try to extract from brand_voice first, then target_audience
-    const text = jsonPayload.brand_voice || jsonPayload.target_audience || jsonPayload.editorial_perspective || ''
+  // Push CardSlider to right panel when lens selection changes
+  useEffect(() => {
+    if (validLenses.length === 0) return
 
-    if (!text) return 'No description available'
+    const cards = validLenses.map((lens, index) => {
+      const currentVersion = lens.lens_versions?.[0]
+      const payload = (currentVersion?.json_payload || {}) as Record<string, unknown>
+      const cardSummary = getCardSummary(payload)
+      const color = ICON_COLORS[index % ICON_COLORS.length]
 
-    // Split into words and take first 20
-    const words = text.trim().split(/\s+/)
-    const excerpt = words.slice(0, 20).join(' ')
+      const badges: Array<{ label: string; variant: 'primary' | 'secondary' | 'accent' | 'muted' }> = []
+      if (cardSummary?.topics) {
+        cardSummary.topics.slice(0, 3).forEach(topic => {
+          badges.push({ label: topic, variant: 'secondary' })
+        })
+      }
 
-    return words.length > 20 ? `${excerpt}...` : excerpt
-  }
+      return (
+        <WizardCard
+          key={lens.id}
+          icon={
+            <Dna className="w-5 h-5" style={{ color }} />
+          }
+          title={lens.name}
+          subtitle={cardSummary?.tone || undefined}
+          description={cardSummary?.summary || undefined}
+          badges={badges}
+          selected={selectedLensId === lens.id}
+          onClick={() => setSelectedLensId(lens.id)}
+        />
+      )
+    })
 
-  const handleSelectLens = (lens: any) => {
-    setSelectedLensId(lens.id)
-  }
+    onRightPanelUpdate(
+      <RightPanelLayout label="House Lens">
+        <CardSlider
+          activeIndex={Math.max(0, selectedIndex)}
+          onIndexChange={(i) => setSelectedLensId(validLenses[i]?.id || null)}
+        >
+          {cards}
+        </CardSlider>
+      </RightPanelLayout>,
+      `step2-lens-carousel-${selectedLensId}`
+    )
+  }, [selectedLensId, selectedIndex, validLenses, onRightPanelUpdate])
 
   const handleContinue = () => {
     const selectedLens = validLenses.find(l => l.id === selectedLensId)
-    if (selectedLens) {
-      updateWizardData({ lens: selectedLens })
-      nextStep()
-    }
+    if (!selectedLens) return
+
+    updateWizardData({ lens: selectedLens })
+    nextStep()
   }
 
   return (
     <div className="p-8">
       <div className="mb-6">
-        <h3 className="text-lg font-bold text-neutral-900 mb-2">
+        <h3 className="text-lg font-bold text-foreground mb-2 font-['Saira_Semi_Condensed',sans-serif]">
           Select Your House Lens
         </h3>
-        <p className="text-neutral-600">
+        <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
           Choose the brand voice and style to apply to this content
         </p>
       </div>
 
-      {/* Selected Article Preview */}
-      {wizardData.article && (
-        <div className="bg-neutral-50 rounded-xl p-4 mb-6 border border-neutral-200">
-          <p className="text-xs font-semibold text-neutral-500 mb-1">
-            Transforming Article:
-          </p>
-          <p className="text-sm font-bold text-neutral-900 line-clamp-1">
-            {wizardData.article.title}
-          </p>
-        </div>
-      )}
-
       {/* Empty State */}
       {validLenses.length === 0 && (
-        <div className="bg-yellow-50 border border-yellow-200 rounded-xl p-8 mb-6 text-center">
-          <svg className="w-16 h-16 text-yellow-500 mx-auto mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-          </svg>
-          <h3 className="text-lg font-bold text-neutral-900 mb-2">
+        <div className="bg-muted/50 border rounded-xl p-8 mb-6 text-center">
+          <Dna className="w-12 h-12 text-muted-foreground mx-auto mb-4" />
+          <h3 className="text-lg font-bold text-foreground mb-2 font-['Saira_Semi_Condensed',sans-serif]">
             No Complete Lenses Found
           </h3>
-          <p className="text-neutral-600 mb-4">
+          <p className="text-sm text-muted-foreground mb-4 font-['Montserrat',sans-serif]">
             You need to create a complete lens before generating content. A lens should have at least 3 sections filled with meaningful content.
           </p>
           <Link href="/dashboard/lens/create/qa">
-            <Button variant="primary">
+            <Button variant="default">
               Create Your First Lens
             </Button>
           </Link>
         </div>
       )}
 
-      {/* Lenses Grid */}
+      {/* Lens List — simple vertical list with icon + name */}
       {validLenses.length > 0 && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-8">
-          {validLenses.map((lens) => {
-          const isSelected = selectedLensId === lens.id
-          const currentVersion = lens.lens_versions[0]
+        <div className="space-y-2 mb-8">
+          {validLenses.map((lens, index) => {
+            const isSelected = selectedLensId === lens.id
+            const color = ICON_COLORS[index % ICON_COLORS.length]
 
-          return (
-            <button
-              key={lens.id}
-              onClick={() => handleSelectLens(lens)}
-              className={`
-                text-left p-6 rounded-xl border-2 transition-all
-                ${isSelected
-                  ? 'border-brand bg-brand/5 shadow-lg'
-                  : 'border-neutral-200 hover:border-neutral-300 bg-white/60'
-                }
-              `}
-            >
-              {/* Header */}
-              <div className="flex items-start justify-between mb-4">
-                <div className="flex-1">
-                  <h4 className="font-bold text-neutral-900 mb-1">
-                    {lens.name}
-                  </h4>
-                  <div className="flex items-center gap-2 text-xs text-neutral-500">
-                    <span className="flex items-center gap-1">
-                      <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z" />
-                      </svg>
-                      v{currentVersion?.version_number || 1}
-                    </span>
-                  </div>
+            return (
+              <button
+                key={lens.id}
+                onClick={() => setSelectedLensId(lens.id)}
+                className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-left transition-all ${
+                  isSelected
+                    ? 'bg-primary/5 border-2 border-primary'
+                    : 'bg-background/60 border border-border hover:bg-muted/50 hover:border-muted-foreground/20'
+                }`}
+              >
+                <div
+                  className="w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0"
+                  style={{ backgroundColor: `${color}15` }}
+                >
+                  <Dna className="w-4 h-4" style={{ color }} />
                 </div>
-
-                {isSelected ? (
-                  <svg className="w-6 h-6 text-brand" fill="currentColor" viewBox="0 0 20 20">
-                    <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
-                  </svg>
-                ) : (
-                  <div className="w-6 h-6 rounded-full border-2 border-neutral-300" />
+                <span className="flex-1 text-sm font-semibold text-foreground font-['Saira_Semi_Condensed',sans-serif] truncate">
+                  {lens.name}
+                </span>
+                {isSelected && (
+                  <Check className="w-4 h-4 text-primary flex-shrink-0" />
                 )}
-              </div>
-
-              {/* Description */}
-              <div className="mb-4">
-                <p className="text-sm text-neutral-600 line-clamp-2">
-                  {getLensDescription(currentVersion?.json_payload)}
-                </p>
-              </div>
-
-              {/* Status */}
-              <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-600">
-                Active Lens
-              </span>
-            </button>
-          )
-        })}
+              </button>
+            )
+          })}
         </div>
       )}
 
       {/* Navigation Buttons */}
-      <div className="flex items-center justify-between pt-6 border-t border-neutral-200">
+      <div className="flex items-center justify-between pt-6 border-t">
         <Button variant="ghost" size="lg" onClick={prevStep}>
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
@@ -176,7 +175,7 @@ export function Step2SelectLens({
           Back
         </Button>
         <Button
-          variant="primary"
+          variant="default"
           size="lg"
           onClick={handleContinue}
           disabled={!selectedLensId}

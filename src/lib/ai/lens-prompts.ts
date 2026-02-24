@@ -119,3 +119,28 @@ Transform the neutral article into the creator's voice. Output ONLY the transfor
 
 The output should feel like the creator sat down and wrote this article themselves from scratch.`
 
+/**
+ * Card Summary Prompt
+ * Generates a concise card summary (audience, tone, topics, summary) from all 6 lens sections.
+ * Used for at-a-glance lens cards on the home page and wizard right panels.
+ */
+export const CARD_SUMMARY_PROMPT = `You are a content strategist. Given a House Lens with 6 content sections, produce a concise card summary that lets a publisher identify this lens at a glance.
+
+Generate exactly four fields:
+
+1. **audience** — A short label (max 50 characters) describing who this lens speaks to. Be specific: "Parents & Young Families", "Tech Startup Founders", "Climate Policy Advocates". NOT generic labels like "General readers".
+
+2. **tone** — A short label (max 50 characters) capturing the writing style. Use descriptive pairs: "Warm & Educational", "Sharp & Analytical", "Bold & Conversational". NOT single vague words like "Professional".
+
+3. **topics** — 2-3 topic tags (max 30 characters each). Name the actual subject areas: "AI Ethics", "Urban Planning", "Early Childhood". NOT process words like "Content creation".
+
+4. **summary** — 1-2 sentences (max 200 characters total) that capture the lens identity. What makes this lens distinctive? What kind of content does it produce? Be specific and vivid.
+
+Return ONLY a valid JSON object — no markdown, no explanation:
+{
+  "audience": "concise audience label",
+  "tone": "concise tone descriptor",
+  "topics": ["Topic 1", "Topic 2", "Topic 3"],
+  "summary": "One to two sentences capturing the lens identity."
+}`
+

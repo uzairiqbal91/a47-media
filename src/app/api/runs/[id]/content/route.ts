@@ -1,11 +1,87 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
-import { callOpenRouter, callOpenRouterImageGen, parseAIResponse, GENERATE_CONTENT, GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY, GENERATE_INFOGRAPHIC_PROMPT } from '@/lib/ai'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { callOpenRouter, callOpenRouterImageGen, parseAIResponse, GENERATE_CONTENT, GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY, GENERATE_INFOGRAPHIC_PROMPT, buildHeroImagePrompt, getTextFormatPrompt, getTextFormatMaxTokens, getAudioFormatPrompt, getAudioFormatMaxTokens } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
+import { parseDurationSeconds } from '@/lib/ai/duration-parser'
 import { getTemplatesForCarousel, formatTemplatesForPrompt } from '@/lib/templates'
+import { CAROUSEL_FORMATS, isStoryboardExempt, ASPECT_RATIO_DIMENSIONS, VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
 
-// Carousel format spec names that trigger two-step generation
-const CAROUSEL_FORMATS = ['Carousel 5', 'Carousel 7', 'Carousel 10', 'Quote Card', 'Single-page carousel']
+/**
+ * Fire-and-forget hero image generation for text content outputs.
+ * Generates an editorial illustration and updates the content_outputs row.
+ * Targets row by specific ID to avoid race conditions with version changes.
+ */
+async function generateHeroImageBackground(
+  contentOutputId: string,
+  runId: string,
+  prompt: string,
+  versionNumber: number
+): Promise<void> {
+  try {
+    const { base64Data, mimeType } = await callOpenRouterImageGen(prompt, '4:3')
+
+    const imageBuffer = Buffer.from(base64Data, 'base64')
+    const imageBytes = new Uint8Array(imageBuffer)
+
+    const ext = mimeType === 'image/jpeg' ? 'jpg' : 'png'
+    const storagePath = `${runId}/hero-v${versionNumber}.${ext}`
+
+    const serviceClient = await createServiceClient()
+
+    const { error: uploadError } = await serviceClient.storage
+      .from('hero-images')
+      .upload(storagePath, imageBytes, {
+        contentType: mimeType,
+        upsert: false,
+      })
+
+    if (uploadError) {
+      console.error('[Hero Image] Upload failed:', uploadError)
+      await serviceClient
+        .from('content_outputs')
+        .update({ hero_image: { status: 'failed', error: 'Upload failed' } })
+        .eq('id', contentOutputId)
+      return
+    }
+
+    const { data: urlData } = serviceClient.storage
+      .from('hero-images')
+      .getPublicUrl(storagePath)
+
+    await serviceClient
+      .from('content_outputs')
+      .update({
+        hero_image: {
+          status: 'completed',
+          image_url: urlData.publicUrl,
+          storage_path: storagePath,
+          prompt_used: prompt,
+          model: 'google/gemini-3-pro-image-preview',
+          mime_type: mimeType,
+          generated_at: new Date().toISOString(),
+        },
+      })
+      .eq('id', contentOutputId)
+
+    console.log('[Hero Image] Generated successfully for content_output:', contentOutputId)
+  } catch (error) {
+    console.error('[Hero Image] Generation failed:', error)
+    try {
+      const serviceClient = await createServiceClient()
+      await serviceClient
+        .from('content_outputs')
+        .update({
+          hero_image: {
+            status: 'failed',
+            error: error instanceof Error ? error.message : 'Image generation failed',
+          },
+        })
+        .eq('id', contentOutputId)
+    } catch (updateErr) {
+      console.error('[Hero Image] Failed to update status to failed:', updateErr)
+    }
+  }
+}
 
 /**
  * Generate final content for a run based on approved storyboard
@@ -17,6 +93,8 @@ export async function POST(
 ) {
   try {
     const { id: runId } = await params
+    const body = await request.json().catch(() => ({}))
+    const aspectRatio: string | undefined = body.aspect_ratio
     const supabase = await createClient()
 
     // Fetch run with all related data including news article
@@ -45,7 +123,8 @@ export async function POST(
           summary,
           deep_research_article,
           image_scrape_url
-        )
+        ),
+        video_types (*)
       `)
       .eq('id', runId)
       .single()
@@ -57,7 +136,35 @@ export async function POST(
       )
     }
 
-    // Fetch storyboard artifact
+    // Auth + ownership check
+    const { data: { user } } = await supabase.auth.getUser()
+    if (!user || run.publisher_id !== user.id) {
+      return NextResponse.json(
+        { error: 'Unauthorized' },
+        { status: 401 }
+      )
+    }
+
+    const lensVersion = run.lens_versions
+    const format = run.format_specs
+    const news = run.news
+    const formatCategory = (format.format || '').toLowerCase()
+    const isTextFormat = formatCategory === 'text'
+    const isAudioFormat = formatCategory === 'audio'
+
+    const storyboardExempt = isStoryboardExempt(formatCategory, format.spec_name)
+
+    // Debug logging for format detection
+    console.log('[Content Route] Format detection:', {
+      spec_name: format.spec_name,
+      format: format.format,
+      formatCategory,
+      isTextFormat,
+      isAudioFormat,
+      storyboardExempt,
+    })
+
+    // Fetch storyboard artifact (optional for exempt formats)
     const { data: storyboardArtifact, error: storyboardError } = await supabase
       .from('artifacts')
       .select('id, content')
@@ -65,9 +172,9 @@ export async function POST(
       .eq('artifact_type', 'storyboard')
       .order('created_at', { ascending: false })
       .limit(1)
-      .single()
+      .maybeSingle()
 
-    if (storyboardError || !storyboardArtifact) {
+    if (!storyboardExempt && (storyboardError || !storyboardArtifact)) {
       return NextResponse.json(
         { error: 'Storyboard not found. Please generate storyboard first.' },
         { status: 404 }
@@ -83,18 +190,45 @@ export async function POST(
 
     const isRegeneration = (existingContentCount || 0) > 0
 
-    if (!isRegeneration && run.status !== 'complete') {
+    if (!storyboardExempt && !isRegeneration && run.status !== 'complete') {
       return NextResponse.json(
         { error: 'Storyboard must be approved before generating content.' },
         { status: 400 }
       )
     }
 
+    // Server-side concurrency check (max 3 concurrent generations per publisher)
+    const serviceClient = await createServiceClient()
+    const { count: activeCount } = await serviceClient
+      .from('content_outputs')
+      .select('*, runs!inner(publisher_id)', { count: 'exact', head: true })
+      .eq('runs.publisher_id', run.publisher_id)
+      .eq('status', 'processing')
+
+    if (activeCount !== null && activeCount >= 3) {
+      return NextResponse.json(
+        { error: 'Max concurrent generations reached. Please wait for current jobs to finish.' },
+        { status: 429 }
+      )
+    }
+
+    // Deduct 1 credit before generation (atomic — prevents race conditions)
+    const { data: deductResult, error: deductError } = await serviceClient.rpc('deduct_credit', {
+      p_publisher_id: run.publisher_id,
+      p_run_id: runId,
+      p_description: `Content generation: ${format.spec_name}`
+    })
+
+    if (deductError) {
+      console.error('[Content Route] Credit deduction failed:', deductError)
+      return NextResponse.json(
+        { error: 'Insufficient credits. You need at least 1 credit to generate content.' },
+        { status: 402 }
+      )
+    }
+
     // Build user prompt
-    const storyboard = storyboardArtifact.content
-    const lensVersion = run.lens_versions
-    const format = run.format_specs
-    const news = run.news
+    const storyboard = storyboardArtifact?.content || null
 
     // Convert JSON payload to markdown for AI consumption
     const lensMarkdown = lensVersion.json_payload
@@ -118,15 +252,20 @@ export async function POST(
         )
       }
 
+      // Resolve dimensions from aspect ratio (shortest edge = 2160px)
+      const ratioKey = aspectRatio && VALID_ASPECT_RATIOS.includes(aspectRatio) ? aspectRatio : '9:16'
+      const dims = ASPECT_RATIO_DIMENSIONS[ratioKey]
+
       // Build the image generation prompt
       const prompt = GENERATE_INFOGRAPHIC_PROMPT(
         graphicStructure,
         news?.title || 'Untitled Article',
-        news?.summary || ''
+        news?.summary || '',
+        { width: dims.width, height: dims.height, label: ratioKey }
       )
 
       // Generate image via OpenRouter (Gemini 3 Pro Image)
-      const { base64Data, mimeType, textResponse } = await callOpenRouterImageGen(prompt)
+      const { base64Data, mimeType, textResponse } = await callOpenRouterImageGen(prompt, ratioKey)
 
       // Convert base64 to Uint8Array for storage upload
       const imageBuffer = Buffer.from(base64Data, 'base64')
@@ -180,7 +319,7 @@ export async function POST(
         mime_type: mimeType,
         generated_at: new Date().toISOString(),
         news_id: news?.id || '',
-        artifact_id: storyboardArtifact.id,
+        artifact_id: storyboardArtifact?.id || null,
         text_response: textResponse || null,
       }
 
@@ -282,14 +421,21 @@ Generate the carousel content now.
         structurePrompt,
         {
           temperature: 0.7,
-          maxTokens: 4096
+          maxTokens: 4096,
+          responseFormat: { type: 'json_object' },
         }
       )
 
       const carouselStructure = parseAIResponse(structureResponse)
+      if (!carouselStructure) {
+        return NextResponse.json(
+          { error: 'Failed to parse carousel structure. Please try again.' },
+          { status: 500 }
+        )
+      }
       // Inject source IDs for traceability
       carouselStructure.news_id = news.id
-      carouselStructure.artifact_id = storyboardArtifact.id
+      carouselStructure.artifact_id = storyboardArtifact?.id
 
       // Step 2: Generate carousel copy (actual text content)
       const copyPrompt = `
@@ -335,14 +481,21 @@ Generate the copy now.
         copyPrompt,
         {
           temperature: 0.7,
-          maxTokens: 4096
+          maxTokens: 4096,
+          responseFormat: { type: 'json_object' },
         }
       )
 
       const carouselCopy = parseAIResponse(copyResponse)
+      if (!carouselCopy) {
+        return NextResponse.json(
+          { error: 'Failed to parse carousel copy. Please try again.' },
+          { status: 500 }
+        )
+      }
       // Inject source IDs for traceability
       carouselCopy.news_id = news.id
-      carouselCopy.artifact_id = storyboardArtifact.id
+      carouselCopy.artifact_id = storyboardArtifact?.id
 
       // Determine next version number
       const { data: existingCarouselOutputs } = await supabase
@@ -402,12 +555,271 @@ Generate the copy now.
           carousel_copy: carouselCopy
         }
       })
+    } else if (formatCategory === 'video') {
+      // ========================================
+      // VIDEO FORMAT: Trigger VPS worker (fire-and-forget)
+      // ========================================
+
+      const videoStructure = storyboard?.video_structure
+      if (!videoStructure) {
+        return NextResponse.json(
+          { error: 'Video storyboard required. Please generate a video storyboard first.' },
+          { status: 400 }
+        )
+      }
+
+      const durationSec = parseDurationSeconds(format.spec_details as Record<string, unknown> || {})
+
+      // Determine next version number
+      const { data: existingVideoOutputs } = await supabase
+        .from('content_outputs')
+        .select('version_number')
+        .eq('run_id', runId)
+        .order('version_number', { ascending: false })
+        .limit(1)
+
+      const nextVideoVersion = existingVideoOutputs && existingVideoOutputs.length > 0
+        ? existingVideoOutputs[0].version_number + 1
+        : 1
+
+      // Mark existing versions as not current
+      if (nextVideoVersion > 1) {
+        await supabase
+          .from('content_outputs')
+          .update({ is_current: false })
+          .eq('run_id', runId)
+          .eq('is_current', true)
+      }
+
+      // Create content_outputs row with processing status
+      const { data: output, error: contentError } = await supabase
+        .from('content_outputs')
+        .insert({
+          run_id: runId,
+          content: { format: 'video', spec_name: format.spec_name, status: 'processing' },
+          video_status: 'processing',
+          video_progress: 0,
+          video_stage: 'Queued for processing',
+          version_number: nextVideoVersion,
+          is_current: true,
+          status: 'processing'
+        })
+        .select('id')
+        .single()
+
+      if (contentError || !output) {
+        console.error('Failed to create video content_output:', contentError)
+        return NextResponse.json(
+          { error: 'Failed to initialize video generation.' },
+          { status: 500 }
+        )
+      }
+
+      // Extract angle context for script-expander
+      const { data: videoAnglesArtifact } = await supabase
+        .from('artifacts')
+        .select('content')
+        .eq('run_id', runId)
+        .eq('artifact_type', 'angles')
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle()
+
+      const fullAngle = videoAnglesArtifact?.content?.angle_menu?.[run.selected_angle_index ?? 0]
+        || (Array.isArray(videoAnglesArtifact?.content) ? videoAnglesArtifact.content[run.selected_angle_index ?? 0] : null)
+
+      const selectedAngle = storyboard?.generation_meta
+        ? {
+            angle_id: storyboard.generation_meta.selected_angle_id || '',
+            narrative_strategy: storyboard.narrative_strategy || [],
+            narrative_framework: storyboard.narrative_framework || { name: '', rationale: '' },
+            one_sentence_thesis: fullAngle?.one_sentence_thesis || '',
+            key_focus: fullAngle?.key_focus || [],
+            suggested_hook: fullAngle?.suggested_hook || '',
+            key_quote: fullAngle?.key_quote || '',
+            emotional_arc: fullAngle?.emotional_arc || '',
+          }
+        : null
+
+      // Extract video type config for worker
+      const videoType = run.video_types as any
+      const videoTypePayload = videoType ? {
+        slug: videoType.slug,
+        worker_mode: videoType.worker_mode,
+        scene_config: videoType.scene_config || {},
+        expander_rules: videoType.expander_rules || '',
+      } : null
+
+      // Fire-and-forget POST to worker
+      const workerPayload = {
+        runId,
+        contentOutputId: output.id,
+        videoStructure,
+        storyboard,
+        newsTitle: news?.title || '',
+        newsContent: news?.deep_research_article || news?.summary || '',
+        lensMarkdown,
+        formatSpec: format,
+        durationSec,
+        selectedAngle,
+        videoType: videoTypePayload,
+      }
+
+      const workerUrl = process.env.VIDEO_WORKER_URL
+      if (workerUrl) {
+        fetch(`${workerUrl}/jobs`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${process.env.VIDEO_WORKER_SECRET || ''}`
+          },
+          body: JSON.stringify(workerPayload)
+        }).catch(err => console.error('[Video] Worker trigger error:', err instanceof Error ? err.message : err))
+      } else {
+        console.error('[Video] VIDEO_WORKER_URL not configured')
+      }
+
+      // Update run status
+      await supabase
+        .from('runs')
+        .update({ status: 'generating' })
+        .eq('id', runId)
+
+      return NextResponse.json({
+        success: true,
+        data: {
+          video_status: 'processing',
+          video_progress: 0,
+          content_output_id: output.id
+        }
+      })
     } else {
       // ========================================
       // NON-CAROUSEL FORMAT: Existing behavior
       // ========================================
 
-      const userPrompt = `
+      // Check for format-specific prompts
+      const audioPrompt = isAudioFormat ? getAudioFormatPrompt(format.spec_name) : null
+      const textPrompt = getTextFormatPrompt(format.spec_name)
+
+      let userPrompt: string
+      let systemPrompt: string
+      let maxTokens: number
+
+      console.log('[Content Route] Branch decision:', {
+        isAudioFormat,
+        isTextFormat,
+        hasAudioPrompt: !!audioPrompt,
+        hasTextPrompt: !!textPrompt,
+        spec_name: format.spec_name,
+      })
+
+      if (audioPrompt && isAudioFormat) {
+        // AUDIO FORMAT: Use storyboard as narrative outline
+        systemPrompt = audioPrompt
+        maxTokens = getAudioFormatMaxTokens(format.spec_name)
+
+        const articleContent = news?.deep_research_article || news?.summary || '(No article content available)'
+
+        userPrompt = `
+## SOURCE ARTICLE
+**Title:** ${news?.title || 'Untitled Article'}
+
+${articleContent}
+
+---
+
+## APPROVED STORYBOARD
+${JSON.stringify(storyboard, null, 2)}
+
+---
+
+## CREATOR LENS
+${lensMarkdown}
+
+---
+
+## FORMAT SPECIFICATION
+Format: ${format.spec_name}
+${JSON.stringify(format.spec_details, null, 2)}
+
+---
+
+Using the storyboard as your narrative outline, produce a word-for-word broadcast script following the segment count and duration targets specified in your system prompt. Return structured JSON matching the schema defined in your system prompt.
+`.trim()
+
+      } else if (textPrompt && isTextFormat) {
+        // TEXT FORMAT: Use format-specific prompt with angle data (storyboard optional)
+        systemPrompt = textPrompt
+        maxTokens = getTextFormatMaxTokens(format.spec_name)
+
+        const articleContent = news?.deep_research_article || news?.summary || '(No article content available)'
+
+        // Fetch selected angle if available
+        let angleData = null
+        if (run.selected_angle_index !== null && run.selected_angle_index !== undefined) {
+          const { data: anglesArtifact } = await supabase
+            .from('artifacts')
+            .select('content')
+            .eq('run_id', runId)
+            .eq('artifact_type', 'angles')
+            .order('created_at', { ascending: false })
+            .limit(1)
+            .single()
+
+          if (anglesArtifact) {
+            const angles = anglesArtifact.content as any
+            angleData = angles.angle_menu?.[run.selected_angle_index] || angles[run.selected_angle_index]
+          }
+        }
+
+        // Build angle context
+        const angleContext = angleData ? `
+## SELECTED ANGLE
+- **Angle Type**: ${angleData.angle_type || 'N/A'}
+- **Title**: ${angleData.angle_title || 'N/A'}
+- **Thesis**: ${angleData.one_sentence_thesis || 'N/A'}
+- **Key Focus**: ${(angleData.key_focus || []).join(', ')}
+- **Suggested Hook**: ${angleData.suggested_hook || 'N/A'}
+- **Key Quote**: ${angleData.key_quote || 'N/A'}
+- **Emotional Arc**: ${angleData.emotional_arc || 'N/A'}
+- **Supporting Evidence**: ${(angleData.explicit_support || []).join('; ')}
+` : ''
+
+        // Include storyboard if available (backward compat for old text runs)
+        const storyboardContext = storyboard ? `
+## STORYBOARD (approved outline)
+${JSON.stringify(storyboard, null, 2)}
+` : ''
+
+        userPrompt = `
+## SOURCE ARTICLE
+**Title:** ${news?.title || 'Untitled Article'}
+
+${articleContent}
+
+---
+${angleContext}
+${storyboardContext}
+## CREATOR LENS
+${lensMarkdown}
+
+---
+
+## FORMAT SPECIFICATION
+Format: ${format.spec_name}
+${JSON.stringify(format.spec_details, null, 2)}
+
+---
+
+Generate publish-ready content following the format structure defined in your system prompt. Use the selected angle as your creative brief. Match the creator's lens voice exactly.
+`.trim()
+      } else {
+        // NON-TEXT, NON-AUDIO FORMAT: Use generic GENERATE_CONTENT (video, etc.)
+        systemPrompt = GENERATE_CONTENT
+        maxTokens = 8192
+
+        userPrompt = `
 Approved Storyboard:
 ${JSON.stringify(storyboard, null, 2)}
 
@@ -427,19 +839,27 @@ Spec Details: ${JSON.stringify(format.spec_details, null, 2)}
 
 Transform this storyboard into publish-ready content that matches the creator's voice and the specified format.
 `.trim()
+      }
 
       // Call OpenRouter API (non-streaming)
       const aiResponse = await callOpenRouter(
-        GENERATE_CONTENT,
+        systemPrompt,
         userPrompt,
         {
           temperature: 0.7,
-          maxTokens: 8192
+          maxTokens: maxTokens,
+          responseFormat: { type: 'json_object' },
         }
       )
 
       // Parse the AI response
       const parsed = parseAIResponse(aiResponse)
+      if (!parsed) {
+        return NextResponse.json(
+          { error: 'Failed to parse content. Please try again.' },
+          { status: 500 }
+        )
+      }
 
       // Determine next version number
       const { data: existingRegularOutputs } = await supabase
@@ -463,17 +883,21 @@ Transform this storyboard into publish-ready content that matches the creator's 
       }
 
       // Save to content_outputs table
-      const { error: contentError } = await supabase
+      // For text formats, include hero_image: { status: 'generating' } placeholder
+      const { data: insertedOutput, error: contentError } = await supabase
         .from('content_outputs')
         .insert({
           run_id: runId,
           content: parsed,
+          ...(isTextFormat ? { hero_image: { status: 'generating' } } : {}),
           version_number: nextRegularVersion,
           is_current: true,
           status: 'final'
         })
+        .select('id')
+        .single()
 
-      if (contentError) {
+      if (contentError || !insertedOutput) {
         console.error('Failed to save content:', contentError)
         return NextResponse.json(
           { error: 'Failed to save content. Please try again.' },
@@ -490,6 +914,36 @@ Transform this storyboard into publish-ready content that matches the creator's 
         })
         .eq('id', runId)
 
+      // Fire-and-forget hero image generation for text formats
+      if (isTextFormat) {
+        const contentOutputId = insertedOutput.id
+        const articleTitle = news?.title || 'Untitled Article'
+        const articleSummary = news?.summary || news?.deep_research_article?.slice(0, 500) || ''
+
+        // Extract headline and themes from the generated text content
+        const generatedHeadline = parsed.content?.title
+          || parsed.content?.hook
+          || parsed.content?.subject_line
+          || parsed.content?.thread_hook
+          || articleTitle
+        const keyThemes: string[] = parsed.content?.tags
+          || parsed.content?.keywords
+          || parsed.quality_checks?.key_themes
+          || []
+
+        const heroPrompt = buildHeroImagePrompt(
+          articleTitle,
+          articleSummary,
+          generatedHeadline,
+          Array.isArray(keyThemes) ? keyThemes : [],
+          lensMarkdown !== '(No creator lens defined)' ? lensMarkdown.slice(0, 300) : undefined
+        )
+
+        // Spawn background task — don't await
+        generateHeroImageBackground(contentOutputId, runId, heroPrompt, nextRegularVersion)
+          .catch(err => console.error('[Content Route] Hero image background generation failed:', err))
+      }
+
       return NextResponse.json({
         success: true,
         data: parsed
@@ -497,6 +951,25 @@ Transform this storyboard into publish-ready content that matches the creator's 
     }
   } catch (error) {
     console.error('Content generation error:', error)
+
+    // Refund the credit since generation failed
+    try {
+      const { id: runId } = await params
+      const supabaseForRefund = await createClient()
+      const { data: { user: refundUser } } = await supabaseForRefund.auth.getUser()
+      if (refundUser) {
+        const refundClient = await createServiceClient()
+        await refundClient.rpc('refund_credit', {
+          p_publisher_id: refundUser.id,
+          p_run_id: runId,
+          p_description: 'Generation failed - refund'
+        })
+        console.log('[Content Route] Credit refunded after generation failure')
+      }
+    } catch (refundError) {
+      console.error('[Content Route] Failed to refund credit:', refundError)
+    }
+
     return NextResponse.json(
       { error: 'Platform is facing technical issues. Please try again later.' },
       { status: 500 }

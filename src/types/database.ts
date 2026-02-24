@@ -1,8 +1,62 @@
 export interface Publisher {
   id: string
-  display_name: string
+  publisher_id: string
+  name: string | null
+  display_name: string | null
+  bio: string | null
+  phone: string | null
+  timezone: string | null
+  avatar_url: string | null
+  avatar_color_index: number
+  default_lens_id: string | null
+  default_format: string | null
+  interests: string[]
   created_at: string
   updated_at: string
+}
+
+export interface UserPreferences {
+  id: string
+  publisher_id: string
+  email_notifications: boolean
+  content_alerts: boolean
+  weekly_digest: boolean
+  automation_rule: 'ask_everytime' | 'notify_everytime' | 'dont_ask'
+  created_at: string
+  updated_at: string
+}
+
+export interface SocialConnection {
+  id: string
+  publisher_id: string
+  platform: 'facebook' | 'x' | 'linkedin' | 'instagram' | 'youtube' | 'tiktok'
+  connected: boolean
+  platform_user_id: string | null
+  platform_username: string | null
+  connected_at: string | null
+  expires_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface Credits {
+  id: string
+  publisher_id: string
+  balance: number
+  created_at: string
+  updated_at: string
+}
+
+export interface CreditTransaction {
+  id: string
+  publisher_id: string
+  type: 'purchase' | 'deduction' | 'bonus' | 'refund'
+  amount: number
+  description: string | null
+  related_run_id: string | null
+  stripe_payment_id: string | null
+  balance_after: number
+  created_at: string
 }
 
 export interface Lens {
@@ -88,13 +142,15 @@ export interface FormatSpec {
 export interface Run {
   id: string
   publisher_id: string
-  news_id: string
+  news_id: string | null // null for skipped runs with no matching article
   lens_version_id: string
   format_spec_id: string
-  status: 'pending' | 'generating' | 'complete' | 'completed' | 'failed'
+  status: 'pending' | 'generating' | 'complete' | 'completed' | 'failed' | 'skipped'
   selected_angle_index?: number
   selected_style_index?: number
   automation_id?: string
+  skip_reason?: string
+  video_type_id?: string | null
   created_at: string
   completed_at?: string
 }
@@ -122,6 +178,49 @@ export interface ContentOutput {
   carousel_structure?: CarouselStructure | null
   carousel_copy?: CarouselCopy | null
   generated_image_urls?: string[] | null
+  audio_file?: AudioFileMetadata | null
+  video_url?: string | null
+  video_status?: 'processing' | 'completed' | 'failed' | null
+  video_progress?: number | null
+  video_stage?: string | null
+}
+
+// ============================================
+// AUDIO FILE TYPE DEFINITIONS (TTS output)
+// ============================================
+
+export interface AudioFileMetadata {
+  file_url: string            // Signed URL for playback
+  storage_path: string        // e.g. "user123/run456/v1/audio.wav"
+  voice_id: string            // e.g. "Cherry"
+  guest_voice_id?: string     // e.g. "Neil" — only for podcast (2-person) format
+  model: string               // "qwen3-tts-instruct-flash"
+  generated_at: string
+  total_segments: number      // How many script segments were stitched
+  news_id: string
+  content_version: number     // Which content_outputs version this was synthesised from
+}
+
+// ============================================
+// VIDEO TYPE DEFINITIONS
+// ============================================
+
+export type VideoWorkerMode = 'presenter' | 'voiceover' | 'kinetic'
+
+export interface VideoType {
+  id: string
+  slug: string
+  name: string
+  description: string | null
+  icon: string | null
+  worker_mode: VideoWorkerMode
+  storyboard_rules: string | null
+  expander_rules: string | null
+  scene_config: Record<string, unknown> | null
+  is_active: boolean
+  sort_order: number
+  created_at: string
+  updated_at: string
 }
 
 // ============================================
@@ -302,13 +401,14 @@ export interface Storyboard {
 // ============================================
 
 export type AutomationStatus = 'active' | 'paused'
-export type ScheduleType = 'hourly' | 'daily'
+export type ScheduleType = 'hourly' | 'daily' | 'weekly'
 export type TrendingVelocityFilter = 'low' | 'medium' | 'high'
 export type RecencyHours = 6 | 12 | 24 | 48
 
 export interface SelectionCriteria {
   categories?: string[]
-  keywords?: string[]
+  keywords?: string[]              // legacy — kept for backward compat
+  topic_description?: string       // natural language topic input (replaces keywords)
   min_trending_velocity?: TrendingVelocityFilter
   recency_hours?: RecencyHours
   source_preferences?: string[]
@@ -320,10 +420,12 @@ export interface Automation {
   name: string
   status: AutomationStatus
   schedule_type: ScheduleType
-  schedule_time?: string // HH:MM:SS format for daily schedules
+  schedule_time?: string // HH:MM:SS format for daily/weekly schedules
+  schedule_days?: number[] // [0-6] where 0=Sunday (JS convention), for weekly schedules
   timezone: string
   selection_criteria: SelectionCriteria
   format_spec_id: string
+  lens_id: string
   created_at: string
   updated_at: string
   last_run_at?: string
@@ -333,6 +435,7 @@ export interface Automation {
 
 export interface AutomationWithRelations extends Automation {
   format_specs?: FormatSpec
+  lenses?: Lens
 }
 
 // ============================================
@@ -374,6 +477,21 @@ export interface InfographicImageMetadata {
   news_id: string
   artifact_id: string
   text_response?: string | null
+}
+
+// ============================================
+// HERO IMAGE TYPE DEFINITIONS
+// ============================================
+
+export interface HeroImageMetadata {
+  status: 'generating' | 'completed' | 'failed'
+  image_url?: string
+  storage_path?: string
+  prompt_used?: string
+  model?: string
+  mime_type?: string
+  generated_at?: string
+  error?: string
 }
 
 // ============================================

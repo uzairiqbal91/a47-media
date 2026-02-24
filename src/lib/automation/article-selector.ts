@@ -1,10 +1,12 @@
 /**
  * Article selection for automation runs.
- * Picks the best matching article based on user-defined criteria.
+ * Uses AI-powered semantic scoring to pick the most relevant article
+ * based on the user's topic description and House Lens.
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { SelectionCriteria, NewsArticle } from '@/types/database'
+import { callOpenRouter, parseAIResponse } from '@/lib/ai'
 
 const VELOCITY_RANK: Record<string, number> = {
   high: 3,
@@ -19,7 +21,8 @@ const VELOCITY_RANK: Record<string, number> = {
 export async function selectArticle(
   criteria: SelectionCriteria,
   publisherId: string,
-  client: SupabaseClient
+  client: SupabaseClient,
+  lensMarkdown?: string
 ): Promise<NewsArticle | null> {
   let query = client
     .from('news')
@@ -62,35 +65,83 @@ export async function selectArticle(
     return null
   }
 
-  // If keywords specified, score and re-rank by keyword relevance
-  if (criteria.keywords && criteria.keywords.length > 0) {
-    const scored = articles.map((article) => {
-      const titleLower = (article.title || '').toLowerCase()
-      const summaryLower = (article.summary || '').toLowerCase()
-      let score = 0
-      for (const keyword of criteria.keywords!) {
-        const kw = keyword.toLowerCase()
-        if (titleLower.includes(kw)) score += 3 // Title match is worth more
-        if (summaryLower.includes(kw)) score += 1
-      }
-      // Boost by trending velocity
-      score += VELOCITY_RANK[article.trending_velocity] || 0
-      return { article, score }
+  const typedArticles = articles as NewsArticle[]
+
+  // Resolve topic: prefer topic_description, fall back to keywords join
+  const topic = criteria.topic_description
+    || (criteria.keywords?.length ? criteria.keywords.join(', ') : null)
+
+  // No topic: return most recent (existing behavior)
+  if (!topic) return typedArticles[0]
+
+  // AI scoring (returns null on failure — fall back to most recent)
+  const scored = await scoreArticlesByRelevance(typedArticles, topic, lensMarkdown || '')
+  return scored ?? typedArticles[0]
+}
+
+/**
+ * Use AI to score candidate articles against a topic description and House Lens.
+ * Returns the highest-scoring article above the threshold, or null.
+ */
+async function scoreArticlesByRelevance(
+  articles: NewsArticle[],
+  topicDescription: string,
+  lensMarkdown: string
+): Promise<NewsArticle | null> {
+  const systemPrompt = `You are an editorial relevance scorer. Given candidate news articles, a publisher's topic description, and their brand voice profile, score each article 0-10 for relevance to the topic.
+
+Consider:
+- Direct topical match (highest weight)
+- Thematic relevance (related issues, consequences, context)
+- Audience alignment from the brand voice profile
+- Timeliness and newsworthiness
+
+Respond with ONLY a JSON object:
+{"scores": [{"index": 0, "score": 8, "reason": "brief justification"}, ...]}`
+
+  const articleSummaries = articles.map((a, i) => ({
+    index: i,
+    title: a.title || '(Untitled)',
+    summary: (a as any).summary || (a as any).deep_research_article?.slice(0, 200) || '(No summary)',
+  }))
+
+  const userPrompt = `## Topic Description
+<topic>${topicDescription}</topic>
+
+## Publisher Brand Voice
+${lensMarkdown || '(No lens defined)'}
+
+## Candidate Articles
+${JSON.stringify(articleSummaries, null, 2)}
+
+Score each article 0-10 for relevance to the topic description above.`
+
+  try {
+    const response = await callOpenRouter(systemPrompt, userPrompt, {
+      temperature: 0.3,
+      maxTokens: 2048,
+      responseFormat: { type: 'json_object' },
     })
 
-    scored.sort((a, b) => b.score - a.score)
+    const parsed = parseAIResponse(response)
+    if (!parsed) return null
+    const scores: Array<{ index: number; score: number; reason: string }> = parsed.scores || []
 
-    // Only return if at least one keyword matched
-    const topScore = scored[0].score
-    const velocityBonus = VELOCITY_RANK[scored[0].article.trending_velocity] || 0
-    if (topScore <= velocityBonus) {
-      // Score is only from velocity, no keyword matches
-      return null
-    }
+    // Find highest scoring article above threshold
+    const THRESHOLD = 5
+    const valid = scores
+      .filter(s => typeof s.index === 'number' && s.index >= 0 && s.index < articles.length)
+      .filter(s => typeof s.score === 'number' && s.score >= THRESHOLD)
+      .sort((a, b) => b.score - a.score)
 
-    return scored[0].article as NewsArticle
+    if (valid.length === 0) return null
+
+    const best = valid[0]
+    console.log(`[ArticleSelector] AI selected article index ${best.index} (score: ${best.score}): ${best.reason}`)
+
+    return articles[best.index]
+  } catch (err) {
+    console.warn('[ArticleSelector] AI scoring parse/call failed:', err)
+    return null
   }
-
-  // No keywords: return most recent article (already sorted by date)
-  return articles[0] as NewsArticle
 }

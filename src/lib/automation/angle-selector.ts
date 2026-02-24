@@ -44,9 +44,14 @@ Select the angle (by zero-based index) that best aligns with the creator lens ab
   const response = await callOpenRouter(systemPrompt, userPrompt, {
     temperature: 0.3,
     maxTokens: 128,
+    responseFormat: { type: 'json_object' },
   })
 
   const parsed = parseAIResponse(response)
+  if (!parsed) {
+    console.warn('[AngleSelector] Failed to parse AI response — defaulting to 0')
+    return 0
+  }
 
   const index = parsed.selected_index
   if (typeof index !== 'number' || index < 0 || index >= angleCount) {

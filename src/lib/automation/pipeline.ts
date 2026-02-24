@@ -1,7 +1,13 @@
 /**
- * Content generation pipeline for automation runs.
- * Extracted from the wizard API routes to be callable by both
- * the wizard (cookie auth) and automation scheduler (service role).
+ * Automation pipeline — single source of truth for automated content generation.
+ *
+ * Contains both:
+ *   - Pipeline functions (angles, storyboard, content, audio, n8n)
+ *   - Execution orchestrator (executeAutomation) used by cron + "Run Now"
+ *
+ * Called by:
+ *   - Vercel Cron route (scheduled execution)
+ *   - "Run Now" endpoint (manual trigger)
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -15,12 +21,31 @@ import {
   GENERATE_CAROUSEL_STRUCTURE_DYNAMIC,
   GENERATE_CAROUSEL_COPY,
   GENERATE_INFOGRAPHIC_PROMPT,
+  getTextFormatPrompt,
+  getTextFormatMaxTokens,
+  getAudioFormatPrompt,
+  getAudioFormatMaxTokens,
+  buildHeroImagePrompt,
 } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { getTemplatesForCarousel, formatTemplatesForPrompt } from '@/lib/templates'
-
-// Carousel format spec names that trigger two-step generation
-const CAROUSEL_FORMATS = ['Carousel 5', 'Carousel 7', 'Carousel 10', 'Quote Card', 'Single-page carousel']
+import {
+  synthesizeSpeech,
+  chunkTextForTTS,
+  stripPacingCues,
+  concatenateWavBuffers,
+  interleaveWithSilence,
+} from '@/lib/ai/dashscope-tts'
+import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
+import {
+  isAudioScriptOutput,
+  isPodcastScriptOutput,
+} from '@/types/audio-content'
+import type { AudioFileMetadata } from '@/types/database'
+import type { AudioScriptOutput, PodcastScriptOutput, PodcastSegment } from '@/types/audio-content'
+import { selectArticle } from './article-selector'
+import { selectBestAngle } from './angle-selector'
+import { CAROUSEL_FORMATS } from '@/lib/wizard/format-config'
 
 // Map spec_name to graphic_format identifier for AI
 const GRAPHIC_FORMAT_MAP: Record<string, string> = {
@@ -108,9 +133,13 @@ Generate 3-5 distinct story angles for this article based on the creator lens an
   const aiResponse = await callOpenRouter(GENERATE_ANGLES, userPrompt, {
     temperature: 0.8,
     maxTokens: 4096,
+    responseFormat: { type: 'json_object' },
   })
 
   const parsed = parseAIResponse(aiResponse)
+  if (!parsed) {
+    throw new Error('Failed to parse angles: AI returned invalid JSON')
+  }
 
   // Version management: always version 1 for automation (first-time generation)
   const { error: insertError } = await client
@@ -246,9 +275,14 @@ Make it actionable for content creators to execute from.
   const aiResponse = await callOpenRouter(GENERATE_STORYBOARD, userPrompt, {
     temperature: 0.7,
     maxTokens: 6144,
+    timeout: 240_000,
+    responseFormat: { type: 'json_object' },
   })
 
   const parsed = parseAIResponse(aiResponse)
+  if (!parsed) {
+    throw new Error('Failed to parse storyboard: AI returned invalid JSON')
+  }
 
   // Version 1 for automation (first-time generation)
   const { error: artifactError } = await client
@@ -277,6 +311,7 @@ export interface ContentResult {
   version: number
   format: string
   isCarousel: boolean
+  isAudio: boolean
 }
 
 /**
@@ -336,6 +371,17 @@ export async function generateContentForRun(
 
   const isInfographicFormat = format.spec_name === 'Infographic'
   const isCarouselFormat = CAROUSEL_FORMATS.includes(format.spec_name)
+  const isAudioFormat = format.format === 'audio'
+  const isTextFormat = (format.format || '').toLowerCase() === 'text'
+
+  console.log(`[generateContentForRun] Format debug:`, {
+    format_id: format.id,
+    spec_name: format.spec_name,
+    format_category: format.format,
+    isAudioFormat,
+    isCarouselFormat,
+    isInfographicFormat,
+  })
 
   let contentData: any
   let insertPayload: Record<string, any>
@@ -434,10 +480,13 @@ Generate the carousel content now.
     const structureResponse = await callOpenRouter(
       GENERATE_CAROUSEL_STRUCTURE_DYNAMIC(templateContext),
       structurePrompt,
-      { temperature: 0.7, maxTokens: 4096 }
+      { temperature: 0.7, maxTokens: 4096, responseFormat: { type: 'json_object' } }
     )
 
     const carouselStructure = parseAIResponse(structureResponse)
+    if (!carouselStructure) {
+      throw new Error('Failed to parse carousel structure: AI returned invalid JSON')
+    }
     carouselStructure.news_id = news.id
     carouselStructure.artifact_id = storyboardArtifact.id
 
@@ -503,9 +552,13 @@ Generate the copy now.
     const copyResponse = await callOpenRouter(GENERATE_CAROUSEL_COPY, copyPrompt, {
       temperature: 0.7,
       maxTokens: 4096,
+      responseFormat: { type: 'json_object' },
     })
 
     const carouselCopy = parseAIResponse(copyResponse)
+    if (!carouselCopy) {
+      throw new Error('Failed to parse carousel copy: AI returned invalid JSON')
+    }
     carouselCopy.news_id = news.id
     carouselCopy.artifact_id = storyboardArtifact.id
 
@@ -520,8 +573,130 @@ Generate the copy now.
       status: 'final',
     }
   } else {
-    // TEXT / AUDIO / VIDEO: Standard generation
-    const userPrompt = `
+    // TEXT / AUDIO / VIDEO: Format-specific branching (mirrors wizard route)
+    const audioPrompt = isAudioFormat ? getAudioFormatPrompt(format.spec_name) : null
+    const textPrompt = isTextFormat ? getTextFormatPrompt(format.spec_name) : null
+
+    console.log(`[generateContentForRun] Branch debug:`, {
+      formatCategory: format.format,
+      isTextFormat,
+      hasAudioPrompt: !!audioPrompt,
+      hasTextPrompt: !!textPrompt,
+      willUseAudioBranch: !!(audioPrompt && isAudioFormat),
+      willUseTextBranch: !!(textPrompt && isTextFormat),
+      willUseFallback: !(audioPrompt && isAudioFormat) && !(textPrompt && isTextFormat),
+    })
+
+    let userPrompt: string
+    let systemPrompt: string
+    let maxTokens: number
+
+    if (audioPrompt && isAudioFormat) {
+      // AUDIO FORMAT: Use format-specific audio prompt
+      systemPrompt = audioPrompt
+      maxTokens = getAudioFormatMaxTokens(format.spec_name)
+
+      const articleContent = news?.deep_research_article || news?.summary || '(No article content available)'
+
+      userPrompt = `
+## SOURCE ARTICLE
+**Title:** ${news?.title || 'Untitled Article'}
+
+${articleContent}
+
+---
+
+## APPROVED STORYBOARD
+${JSON.stringify(storyboard, null, 2)}
+
+---
+
+## CREATOR LENS
+${lensMarkdown}
+
+---
+
+## FORMAT SPECIFICATION
+Format: ${format.spec_name}
+${JSON.stringify(format.spec_details, null, 2)}
+
+---
+
+Using the storyboard as your narrative outline, produce a word-for-word broadcast script following the segment count and duration targets specified in your system prompt. Return structured JSON matching the schema defined in your system prompt.
+`.trim()
+
+    } else if (textPrompt && isTextFormat) {
+      // TEXT FORMAT: Use format-specific text prompt with angle context
+      systemPrompt = textPrompt
+      maxTokens = getTextFormatMaxTokens(format.spec_name)
+
+      const articleContent = news?.deep_research_article || news?.summary || '(No article content available)'
+
+      // Fetch selected angle for context
+      let angleContext = ''
+      if (run.selected_angle_index !== null && run.selected_angle_index !== undefined) {
+        const { data: anglesArtifact } = await client
+          .from('artifacts')
+          .select('content')
+          .eq('run_id', runId)
+          .eq('artifact_type', 'angles')
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .single()
+
+        if (anglesArtifact) {
+          const angles = anglesArtifact.content as any
+          const angleData = angles.angle_menu?.[run.selected_angle_index] || angles[run.selected_angle_index]
+          if (angleData) {
+            angleContext = `
+## SELECTED ANGLE
+- **Angle Type**: ${angleData.angle_type || 'N/A'}
+- **Title**: ${angleData.angle_title || 'N/A'}
+- **Thesis**: ${angleData.one_sentence_thesis || 'N/A'}
+- **Key Focus**: ${(angleData.key_focus || []).join(', ')}
+- **Suggested Hook**: ${angleData.suggested_hook || 'N/A'}
+- **Key Quote**: ${angleData.key_quote || 'N/A'}
+- **Emotional Arc**: ${angleData.emotional_arc || 'N/A'}
+- **Supporting Evidence**: ${(angleData.explicit_support || []).join('; ')}
+`
+          }
+        }
+      }
+
+      const storyboardContext = storyboard ? `
+## STORYBOARD (approved outline)
+${JSON.stringify(storyboard, null, 2)}
+` : ''
+
+      userPrompt = `
+## SOURCE ARTICLE
+**Title:** ${news?.title || 'Untitled Article'}
+
+${articleContent}
+
+---
+${angleContext}
+${storyboardContext}
+## CREATOR LENS
+${lensMarkdown}
+
+---
+
+## FORMAT SPECIFICATION
+Format: ${format.spec_name}
+${JSON.stringify(format.spec_details, null, 2)}
+
+---
+
+Generate publish-ready content following the format structure defined in your system prompt. Use the selected angle as your creative brief. Match the creator's lens voice exactly.
+`.trim()
+
+    } else {
+      // VIDEO / OTHER: Generic content generation
+      systemPrompt = GENERATE_CONTENT
+      maxTokens = 8192
+
+      userPrompt = `
 Approved Storyboard:
 ${JSON.stringify(storyboard, null, 2)}
 
@@ -541,13 +716,27 @@ Spec Details: ${JSON.stringify(format.spec_details, null, 2)}
 
 Transform this storyboard into publish-ready content that matches the creator's voice and the specified format.
 `.trim()
+    }
 
-    const aiResponse = await callOpenRouter(GENERATE_CONTENT, userPrompt, {
+    const aiResponse = await callOpenRouter(systemPrompt, userPrompt, {
       temperature: 0.7,
-      maxTokens: 8192,
+      maxTokens,
+      timeout: 240_000,
+      responseFormat: { type: 'json_object' },
     })
 
     const parsed = parseAIResponse(aiResponse)
+    if (!parsed) {
+      throw new Error('Failed to parse content: AI returned invalid JSON')
+    }
+
+    console.log(`[generateContentForRun] AI output schema:`, {
+      topLevelKeys: Object.keys(parsed || {}),
+      hasScript: !!parsed?.script,
+      hasScriptSegments: !!parsed?.script?.segments,
+      hasContent: !!parsed?.content,
+      hasSSML: typeof parsed?.content?.script_with_ssml === 'string',
+    })
 
     contentData = parsed
     insertPayload = {
@@ -556,16 +745,80 @@ Transform this storyboard into publish-ready content that matches the creator's 
       version_number: 1,
       is_current: true,
       status: 'final',
+      ...(isTextFormat ? { hero_image: { status: 'generating' as const } } : {}),
     }
   }
 
   // Insert content output
-  const { error: contentError } = await client
+  const { data: insertedRow, error: contentError } = await client
     .from('content_outputs')
     .insert(insertPayload)
+    .select('id')
+    .single()
 
-  if (contentError) {
-    throw new Error(`Failed to save content: ${contentError.message}`)
+  if (contentError || !insertedRow) {
+    throw new Error(`Failed to save content: ${contentError?.message}`)
+  }
+
+  // Generate hero image for text formats (awaited — no timeout constraint in automation)
+  if (isTextFormat && insertedRow.id) {
+    try {
+      const headline = contentData?.title || contentData?.headline || news?.title || 'Untitled'
+      const themes: string[] = contentData?.tags || contentData?.key_themes || []
+      const prompt = buildHeroImagePrompt(
+        news?.title || 'Untitled Article',
+        news?.summary || '',
+        headline,
+        themes,
+        lensMarkdown
+      )
+
+      const { base64Data, mimeType } = await callOpenRouterImageGen(prompt, '4:3')
+      const imageBuffer = Buffer.from(base64Data, 'base64')
+      const imageBytes = new Uint8Array(imageBuffer)
+
+      const ext = mimeType === 'image/jpeg' ? 'jpg' : 'png'
+      const storagePath = `${runId}/hero-v1.${ext}`
+
+      const { error: uploadError } = await client.storage
+        .from('hero-images')
+        .upload(storagePath, imageBytes, { contentType: mimeType, upsert: false })
+
+      if (uploadError) {
+        throw new Error(`Upload failed: ${uploadError.message}`)
+      }
+
+      const { data: urlData } = client.storage.from('hero-images').getPublicUrl(storagePath)
+
+      await client
+        .from('content_outputs')
+        .update({
+          hero_image: {
+            status: 'completed',
+            image_url: urlData.publicUrl,
+            storage_path: storagePath,
+            prompt_used: prompt,
+            model: 'google/gemini-3-pro-image-preview',
+            mime_type: mimeType,
+            generated_at: new Date().toISOString(),
+          },
+        })
+        .eq('id', insertedRow.id)
+
+      console.log(`[generateContentForRun] Hero image generated for run ${runId}`)
+    } catch (heroErr) {
+      console.error(`[generateContentForRun] Hero image failed for run ${runId}:`, heroErr)
+      await client
+        .from('content_outputs')
+        .update({
+          hero_image: {
+            status: 'failed',
+            error: heroErr instanceof Error ? heroErr.message : 'Hero image generation failed',
+          },
+        })
+        .eq('id', insertedRow.id)
+      // Don't throw — text content was saved successfully
+    }
   }
 
   // Mark run as completed
@@ -582,7 +835,160 @@ Transform this storyboard into publish-ready content that matches the creator's 
     version: 1,
     format: format.spec_name,
     isCarousel: isCarouselFormat,
+    isAudio: isAudioFormat,
   }
+}
+
+// ============================================
+// AUDIO TTS SYNTHESIS
+// ============================================
+
+/** Default voices for automated TTS when no user is present to choose */
+const DEFAULT_VOICE: QwenTTSVoice = 'Neil'
+const DEFAULT_GUEST_VOICE: QwenTTSVoice = 'Elias'
+
+/**
+ * Synthesize audio (TTS) for a completed audio run.
+ * Mirrors the logic in /api/runs/[id]/audio/route.ts but runs server-side
+ * with service client (no cookie auth needed).
+ */
+export async function synthesizeAudioForRun(
+  runId: string,
+  publisherId: string,
+  client: SupabaseClient
+): Promise<AudioFileMetadata> {
+  // Fetch current content output
+  const { data: contentOutput, error: contentError } = await client
+    .from('content_outputs')
+    .select('*')
+    .eq('run_id', runId)
+    .eq('is_current', true)
+    .single()
+
+  if (contentError || !contentOutput) {
+    throw new Error('Content output not found for audio synthesis')
+  }
+
+  const isPodcast = isPodcastScriptOutput(contentOutput.content)
+  const isAudio = isAudioScriptOutput(contentOutput.content)
+
+  if (!isPodcast && !isAudio) {
+    throw new Error('Content is not an audio script format — cannot synthesize')
+  }
+
+  // Fetch run to get news_id
+  const { data: run } = await client
+    .from('runs')
+    .select('news_id')
+    .eq('id', runId)
+    .single()
+
+  // Synthesize all segments
+  const allSegmentBuffers: ArrayBuffer[] = []
+
+  if (isPodcast) {
+    const podcastScript = contentOutput.content as PodcastScriptOutput
+    for (const segment of podcastScript.script.segments) {
+      for (const turn of segment.dialogue) {
+        const turnVoice = turn.speaker === 'HOST' ? DEFAULT_VOICE : DEFAULT_GUEST_VOICE
+        const cleanText = stripPacingCues(turn.text)
+        const textChunks = chunkTextForTTS(cleanText)
+
+        const chunkBuffers: ArrayBuffer[] = []
+        for (const chunk of textChunks) {
+          const result = await synthesizeSpeech({ text: chunk, voice: turnVoice })
+          chunkBuffers.push(result.audioBuffer)
+        }
+
+        const turnBuffer = chunkBuffers.length === 1
+          ? chunkBuffers[0]
+          : concatenateWavBuffers(chunkBuffers)
+
+        allSegmentBuffers.push(turnBuffer)
+      }
+    }
+  } else {
+    const audioScript = contentOutput.content as AudioScriptOutput
+    for (const segment of audioScript.script.segments) {
+      const cleanText = stripPacingCues(segment.script)
+      const textChunks = chunkTextForTTS(cleanText)
+
+      const chunkBuffers: ArrayBuffer[] = []
+      for (const chunk of textChunks) {
+        const result = await synthesizeSpeech({ text: chunk, voice: DEFAULT_VOICE })
+        chunkBuffers.push(result.audioBuffer)
+      }
+
+      const segmentBuffer = chunkBuffers.length === 1
+        ? chunkBuffers[0]
+        : concatenateWavBuffers(chunkBuffers)
+
+      allSegmentBuffers.push(segmentBuffer)
+    }
+  }
+
+  // Interleave silence between segments
+  const contentMeta = (contentOutput.content as Record<string, unknown>)?.generation_meta as Record<string, unknown> | undefined
+  const isLongAudio = contentMeta?.format === 'Audio Essay'
+  const silenceDuration = isPodcast ? 0.5 : isLongAudio ? 1.0 : 0.75
+  const withSilence = interleaveWithSilence(allSegmentBuffers, silenceDuration)
+  const finalBuffer = withSilence.length === 1
+    ? withSilence[0]
+    : concatenateWavBuffers(withSilence)
+
+  // Upload WAV to Supabase storage
+  const storagePath = `${publisherId}/${runId}/v${contentOutput.version_number}/audio.wav`
+
+  const { error: uploadError } = await client.storage
+    .from('audio-files')
+    .upload(storagePath, new Uint8Array(finalBuffer), {
+      contentType: 'audio/wav',
+      upsert: true,
+    })
+
+  if (uploadError) {
+    throw new Error(`Failed to upload audio: ${uploadError.message}`)
+  }
+
+  // Create signed URL for playback (1 hour)
+  const { data: signedUrlData, error: signedUrlError } = await client.storage
+    .from('audio-files')
+    .createSignedUrl(storagePath, 3600)
+
+  if (signedUrlError || !signedUrlData?.signedUrl) {
+    throw new Error('Failed to create audio playback URL')
+  }
+
+  // Build metadata
+  const totalSegments = isPodcast
+    ? (contentOutput.content as PodcastScriptOutput).script.segments.reduce(
+        (acc: number, seg: PodcastSegment) => acc + seg.dialogue.length, 0
+      )
+    : (contentOutput.content as AudioScriptOutput).script.segments.length
+
+  const audioFileMetadata: AudioFileMetadata = {
+    file_url: signedUrlData.signedUrl,
+    storage_path: storagePath,
+    voice_id: DEFAULT_VOICE,
+    guest_voice_id: isPodcast ? DEFAULT_GUEST_VOICE : undefined,
+    model: 'qwen3-tts-instruct-flash',
+    generated_at: new Date().toISOString(),
+    total_segments: totalSegments,
+    news_id: run?.news_id || '',
+    content_version: contentOutput.version_number,
+  }
+
+  // Store in content_outputs.audio_file
+  const { error: updateError } = await client
+    .from('content_outputs')
+    .update({ audio_file: audioFileMetadata })
+    .eq('id', contentOutput.id)
+
+  if (updateError) {
+    throw new Error(`Failed to save audio metadata: ${updateError.message}`)
+  }
+
+  return audioFileMetadata
 }
 
 // ============================================
@@ -624,4 +1030,331 @@ export async function triggerN8nImageGeneration(payload: {
   })
 
   console.log('[Pipeline] n8n webhook triggered for run:', payload.runId)
+}
+
+// ============================================
+// EXECUTION ORCHESTRATOR
+// ============================================
+
+export interface ExecutionResult {
+  automationId: string
+  runId: string | null
+  success: boolean
+  error?: string
+}
+
+interface NotificationParams {
+  publisherId: string
+  type: 'automation_complete' | 'automation_failed' | 'system'
+  title: string
+  message: string
+  runId?: string
+  automationId?: string
+  previewData?: Record<string, any>
+}
+
+/**
+ * Run the full content generation pipeline for an automation.
+ * Used by both Vercel Cron (scheduled) and "Run Now" (manual trigger).
+ *
+ * Status lifecycle: generating → completed (success) | failed (error)
+ */
+export async function executeAutomation(
+  automation: any,
+  client: SupabaseClient
+): Promise<ExecutionResult> {
+  const automationId = automation.id
+  let runId: string | null = null
+
+  console.log(`[AutomationExecute] Running automation "${automation.name}" (${automationId})`)
+
+  try {
+    // Guard: check if a run is already in progress for this automation
+    const { count: inProgressCount } = await client
+      .from('runs')
+      .select('*', { count: 'exact', head: true })
+      .eq('automation_id', automationId)
+      .eq('status', 'generating')
+
+    if (inProgressCount && inProgressCount > 0) {
+      console.log(`[AutomationExecute] Skipping "${automation.name}" — run already in progress`)
+      return { automationId, runId: null, success: true, error: 'skipped: run in progress' }
+    }
+
+    // Step 1: Load the automation's House Lens (needed for AI article scoring)
+    if (!automation.lens_id) {
+      console.log(`[AutomationExecute] No lens_id set for "${automation.name}"`)
+      await createNotification(client, {
+        publisherId: automation.publisher_id,
+        type: 'automation_failed',
+        title: `${automation.name}: No House Lens`,
+        message: 'Edit this automation to select a House Lens.',
+        automationId,
+      })
+      await updateAutomationStats(automationId, client)
+      return { automationId, runId: null, success: false, error: 'no House Lens configured' }
+    }
+
+    const { data: lensData, error: lensError } = await client
+      .from('lenses')
+      .select(`
+        id, name,
+        lens_versions!inner (
+          id, version_number, json_payload
+        )
+      `)
+      .eq('id', automation.lens_id)
+      .eq('lens_versions.is_current', true)
+      .eq('lens_versions.is_definitive', true)
+      .single()
+
+    if (lensError || !lensData) {
+      console.log(`[AutomationExecute] House Lens not found for "${automation.name}" (lens_id: ${automation.lens_id})`)
+      await createNotification(client, {
+        publisherId: automation.publisher_id,
+        type: 'automation_failed',
+        title: `${automation.name}: House Lens not found`,
+        message: 'The selected House Lens may have been deleted. Edit this automation to select a new one.',
+        automationId,
+      })
+      await updateAutomationStats(automationId, client)
+      return { automationId, runId: null, success: false, error: 'House Lens not found' }
+    }
+
+    const lensVersion = lensData.lens_versions[0]
+    const lensMarkdown = lensVersion.json_payload
+      ? lensDataToMarkdown(lensVersion.json_payload)
+      : '(No creator lens defined)'
+
+    // Step 2: Select article (with lens context for AI scoring)
+    const article = await selectArticle(
+      automation.selection_criteria,
+      automation.publisher_id,
+      client,
+      lensMarkdown
+    )
+
+    if (!article) {
+      const criteria = automation.selection_criteria
+      console.log(`[AutomationExecute] No matching articles for "${automation.name}"`)
+      await createNotification(client, {
+        publisherId: automation.publisher_id,
+        type: 'system',
+        title: `${automation.name} skipped`,
+        message: criteria.topic_description
+          ? 'No articles matched your topic criteria in the selected time period.'
+          : 'No articles matched your criteria in the selected time period.',
+        automationId,
+      })
+      await updateAutomationStats(automationId, client)
+      return { automationId, runId: null, success: true, error: 'skipped: no matching articles' }
+    }
+
+    // Guard: check if this article was already used by this automation recently
+    // Exclude failed runs so the same article can be retried after fixing issues
+    const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000)
+    const { count: duplicateCount } = await client
+      .from('runs')
+      .select('*', { count: 'exact', head: true })
+      .eq('automation_id', automationId)
+      .eq('news_id', article.news_id)
+      .gte('created_at', twentyFourHoursAgo.toISOString())
+      .neq('status', 'failed')
+
+    if (duplicateCount && duplicateCount > 0) {
+      console.log(`[AutomationExecute] Skipping "${automation.name}" — duplicate article "${article.title}"`)
+      await createNotification(client, {
+        publisherId: automation.publisher_id,
+        type: 'system',
+        title: `${automation.name} skipped`,
+        message: `Article "${article.title}" was already used in the last 24 hours.`,
+        automationId,
+      })
+      await updateAutomationStats(automationId, client)
+      return { automationId, runId: null, success: true, error: 'skipped: duplicate article' }
+    }
+
+    // Step 3: Create run record
+    const { data: run, error: runError } = await client
+      .from('runs')
+      .insert({
+        publisher_id: automation.publisher_id,
+        news_id: article.news_id,
+        lens_version_id: lensVersion.id,
+        format_spec_id: automation.format_spec_id,
+        status: 'generating',
+        automation_id: automationId,
+      })
+      .select()
+      .single()
+
+    if (runError || !run) {
+      throw new Error(`Failed to create run: ${runError?.message}`)
+    }
+
+    runId = run.id
+    const currentRunId: string = run.id
+    console.log(`[AutomationExecute] Run created: ${currentRunId}`)
+
+    // Step 4: Generate angles
+    const anglesResult = await generateAnglesForRun(currentRunId, client)
+    console.log(`[AutomationExecute] Angles generated (${anglesResult.data.angle_menu?.length || 0} angles)`)
+
+    // Step 5: AI selects best angle (reuse lensMarkdown from Step 1)
+    const selectedIndex = await selectBestAngle(anglesResult.data, lensMarkdown)
+
+    await client
+      .from('runs')
+      .update({ selected_angle_index: selectedIndex })
+      .eq('id', currentRunId)
+
+    console.log(`[AutomationExecute] Angle selected: index ${selectedIndex}`)
+
+    // Step 6: Generate storyboard
+    const storyboardResult = await generateStoryboardForRun(currentRunId, client)
+    console.log(`[AutomationExecute] Storyboard generated`)
+
+    // Step 7: Generate content (sets status to 'completed' internally)
+    const contentResult = await generateContentForRun(currentRunId, client)
+    console.log(`[AutomationExecute] Content generated (${contentResult.format})`)
+
+    // Step 8: Trigger n8n for carousel image generation
+    if (contentResult.isCarousel && contentResult.data.carousel_structure) {
+      const storyboard = storyboardResult.data
+      await triggerN8nImageGeneration({
+        runId: currentRunId,
+        newsId: article.news_id,
+        newsTitle: article.title,
+        formatSpecName: contentResult.format,
+        storyboard: storyboard.graphic_structure || storyboard,
+        narrativeStrategy: storyboard.narrative_strategy || [],
+        lensVersion: {
+          id: lensVersion.id,
+          versionNumber: lensVersion.version_number,
+          jsonPayload: lensVersion.json_payload,
+          lensName: lensData.name,
+        },
+      })
+      console.log(`[AutomationExecute] n8n image generation triggered`)
+    }
+
+    // Step 8b: Synthesize audio (TTS) for audio formats
+    if (contentResult.isAudio) {
+      try {
+        const audioMeta = await synthesizeAudioForRun(currentRunId, automation.publisher_id, client)
+        console.log(`[AutomationExecute] Audio synthesized (${audioMeta.total_segments} segments, voice: ${audioMeta.voice_id})`)
+      } catch (ttsError) {
+        // TTS failure is non-fatal — the script content is still usable
+        console.error(`[AutomationExecute] TTS synthesis failed (non-fatal):`, ttsError instanceof Error ? ttsError.message : ttsError)
+      }
+    }
+
+    // Step 9: Create success notification
+    await createNotification(client, {
+      publisherId: automation.publisher_id,
+      type: 'automation_complete',
+      title: `${automation.name} completed`,
+      message: `New ${contentResult.format} content ready: "${article.title}"`,
+      runId: currentRunId,
+      automationId,
+      previewData: {
+        article_title: article.title,
+        format: contentResult.format,
+      },
+    })
+
+    // Step 10: Update automation stats
+    await updateAutomationStats(automationId, client)
+
+    console.log(`[AutomationExecute] Automation "${automation.name}" completed successfully`)
+    return { automationId, runId, success: true }
+
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : 'Unknown error'
+    console.error(`[AutomationExecute] Automation "${automation.name}" failed:`, errorMessage)
+
+    // Mark the run as failed if it was created (unblocks in-progress guard)
+    if (runId) {
+      await client
+        .from('runs')
+        .update({ status: 'failed', skip_reason: errorMessage })
+        .eq('id', runId)
+        .then(null, (dbErr: Error) => {
+          console.error('[AutomationExecute] Failed to mark run as failed:', dbErr.message)
+        })
+    }
+
+    // Always update stats to prevent infinite retry loop on persistent errors
+    await updateAutomationStats(automationId, client).catch((statsErr: Error) => {
+      console.error('[AutomationExecute] Failed to update stats after failure:', statsErr.message)
+    })
+
+    // Create failure notification (with runId so user can navigate to partial run)
+    await createNotification(client, {
+      publisherId: automation.publisher_id,
+      type: 'automation_failed',
+      title: `${automation.name} failed`,
+      message: errorMessage,
+      runId: runId ?? undefined,
+      automationId,
+    }).catch(notifError => {
+      console.error('[AutomationExecute] Failed to create error notification:', notifError)
+    })
+
+    return { automationId, runId, success: false, error: errorMessage }
+  }
+}
+
+export async function updateAutomationStats(automationId: string, client: SupabaseClient): Promise<void> {
+  const { data: automation } = await client
+    .from('automations')
+    .select('run_count, schedule_type, schedule_time, timezone')
+    .eq('id', automationId)
+    .single()
+
+  const currentCount = automation?.run_count || 0
+
+  let nextRunAt: string | null = null
+  if (automation) {
+    if (automation.schedule_type === 'hourly') {
+      const nextRun = new Date(Date.now() + 60 * 60 * 1000)
+      nextRunAt = nextRun.toISOString()
+    } else if (automation.schedule_type === 'daily') {
+      const nextRun = new Date(Date.now() + 24 * 60 * 60 * 1000)
+      nextRunAt = nextRun.toISOString()
+    }
+  }
+
+  await client
+    .from('automations')
+    .update({
+      last_run_at: new Date().toISOString(),
+      next_run_at: nextRunAt,
+      run_count: currentCount + 1,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', automationId)
+}
+
+export async function createNotification(
+  client: SupabaseClient,
+  params: NotificationParams
+): Promise<void> {
+  const { error } = await client
+    .from('notifications')
+    .insert({
+      publisher_id: params.publisherId,
+      type: params.type,
+      title: params.title,
+      message: params.message,
+      related_run_id: params.runId || null,
+      related_automation_id: params.automationId || null,
+      preview_data: params.previewData || {},
+      is_read: false,
+    })
+
+  if (error) {
+    console.error('[AutomationExecute] Notification insert failed:', error)
+    // Don't throw - notifications are best-effort
+  }
 }

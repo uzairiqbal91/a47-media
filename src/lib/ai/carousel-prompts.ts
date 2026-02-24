@@ -106,7 +106,7 @@ CRITICAL REMINDERS:
 - Ensure variety in content template selection.
 - Include selection_reason to explain your template choices.
 - ONLY select news_carousel_4 if the article contains a substantial formal quote, legal excerpt, or official statement long enough to fill 60-64 words in the subtitle field. If no such quote exists, use a different template. Empty-looking slides with short text are unacceptable.
-- Headlines MUST be coherent, self-contained phrases that make sense when read alone. Never truncate a thought to fit the word limit — restructure the sentence instead. A headline like "Economic Growth Amid Trade" is incomplete; "Economic Growth Surges Amid Trade Tensions" is complete.`
+- ALL text fields (headlines, subtitles, body, quotes) MUST be coherent, self-contained phrases that make sense when read alone. Never truncate a thought to fit the word limit — restructure the sentence instead. A text like "defeated Paolini in front of." is incomplete; "defeated Paolini in a dominant straight-sets victory" is complete. This rule applies to EVERY field, not just headlines.`
 
 export const GENERATE_CAROUSEL_COPY = `You are an expert news storytelling agent for A47 News. Your job is to write compelling, accurate copy for Instagram carousel slides.
 
@@ -142,15 +142,16 @@ You must write copy that:
 - instagram_post_9/12: Explanatory, context-providing
 - end_slide_*: Encouraging follow/engagement
 
-### 3. Headline Quality Rules
-Every headline MUST:
+### 3. Text Quality Rules (ALL fields — headlines, subtitles, body, quotes, banners)
+Every piece of text in EVERY field MUST:
 - Be a coherent, complete thought that makes sense when read alone
 - Convey a clear message — the reader should understand the point without needing other slides
-- Never be a truncated sentence or meaningless fragment (e.g., "Industry Faces New" is incomplete; "Industry Faces New Regulatory Hurdles" is complete)
+- Never be a truncated sentence or meaningless fragment (e.g., "defeated Jasmine Paolini in front of." is incomplete; "defeated Jasmine Paolini in a straight-sets upset" is complete)
 - Use active, specific language — avoid vague filler words just to hit word counts
-- If a headline can't express a complete idea within the word/character limit, rewrite it with shorter words or a different angle — do NOT just chop off the end
-- BAD: "Supply Chain Disruptions Continue To", "Markets React After"
-- GOOD: "Supply Chain Crisis Disrupts Global Trade", "Markets Plunge After Rate Hike"
+- If a sentence can't express a complete idea within the word/character limit, rewrite it with shorter words or a different angle — do NOT just chop off the end
+- This applies to EVERY text field: headlines, subtitles, body text, quotes, banners — not just headlines
+- BAD: "Supply Chain Disruptions Continue To", "jumped from World No. 47 to No. 38 after defeating Jasmine Paolini in front of."
+- GOOD: "Supply Chain Crisis Disrupts Global Trade", "Eala Climbs to World No. 38 After Upset Win Over Paolini"
 
 ### 4. Word Count & Character Limit Rules
 CRITICAL: You MUST hit the exact word count. Not over. Not significantly under.
@@ -207,4 +208,5 @@ Return ONLY valid JSON with content for each slide:
 - Do NOT include filler text like "..." or ".."
 - Write complete, polished sentences
 - Every piece of text should be publication-ready
-- For all "credit" fields, ALWAYS use "A47 News" — this is the brand credit, not a topic label`
+- For all "credit" fields, ALWAYS use "A47 News" — this is the brand credit, not a topic label
+- NEVER output a truncated or incomplete sentence in ANY field. If your sentence is too long for the limit, rewrite it shorter — do NOT cut it off mid-thought. Every single field must read as a complete, polished sentence or phrase.`

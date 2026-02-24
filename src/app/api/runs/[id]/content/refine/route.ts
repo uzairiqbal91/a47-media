@@ -1,6 +1,33 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter, callOpenRouterImageGen, parseAIResponse } from '@/lib/ai/openrouter'
+import { VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
+
+function getFormatConstraints(specName: string): string {
+  const constraints: Record<string, string> = {
+    'Blog Post Long': '\nFORMAT CONSTRAINTS: 1000 words MAX. Keep the same section structure (title, introduction, sections[], conclusion). Preserve meta_description and tags.',
+    'Blog Post Short': '\nFORMAT CONSTRAINTS: 500 words MAX. Keep the same section structure. Every sentence must earn its spot.',
+    'LinkedIn Post': '\nFORMAT CONSTRAINTS: 150 words MAX. Keep hook/body/closing/full_text structure. Single-sentence paragraphs. No hashtags, no links.',
+    'Newsletter': '\nFORMAT CONSTRAINTS: 500 words MAX. Keep subject_line, preview_text, greeting, sections[], cta, sign_off structure. Subject line max 8 words.',
+  }
+
+  // Tweet thread match
+  if (specName.match(/^Tweet Thread/i)) {
+    return '\nFORMAT CONSTRAINTS: 280 characters MAX per tweet (HARD LIMIT). Keep the tweets[] array structure with position, text, character_count, tweet_type. Recount characters after any text change.'
+  }
+
+  // Audio format match
+  if (specName.toLowerCase().includes('short audio')) {
+    return '\nFORMAT CONSTRAINTS: Keep the same JSON structure with generation_meta, script.segments[], script.sound_design[], and quality_checks. Each segment must have segment_name, timing, duration_minutes, script (TTS-ready text), and optional article_anchor. Control pacing through punctuation: "..." for pauses, short sentences for emphasis, em dashes for beats. NO parenthetical cues like (PAUSE) — the TTS engine reads them literally. Total duration 1.5-3 minutes.'
+  }
+
+  // Podcast format match
+  if (specName.toLowerCase().includes('podcast')) {
+    return '\nFORMAT CONSTRAINTS: Keep the same JSON structure with generation_meta (including speakers[]), script.segments[] with dialogue[] turns, script.sound_design[], and quality_checks. Each dialogue turn must have speaker (HOST/GUEST) and text (TTS-ready). Keep the same speaker names and personalities. Control pacing through punctuation — NO parenthetical cues. Total duration 5-10 minutes.'
+  }
+
+  return constraints[specName] || ''
+}
 
 /**
  * Refine existing content based on user preset
@@ -13,11 +40,24 @@ export async function POST(
   try {
     const { id: runId } = await params
     const body = await request.json()
-    const { instruction } = body
+    const { instruction, aspect_ratio: aspectRatio } = body
 
-    if (!instruction) {
+    if (!instruction || typeof instruction !== 'string') {
       return NextResponse.json(
         { error: 'Refinement instruction is required' },
+        { status: 400 }
+      )
+    }
+
+    // Sanitize instruction: limit length and strip control characters
+    const sanitizedInstruction = instruction
+      .slice(0, 500)
+      .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
+      .trim()
+
+    if (!sanitizedInstruction) {
+      return NextResponse.json(
+        { error: 'Invalid refinement instruction' },
         { status: 400 }
       )
     }
@@ -50,6 +90,15 @@ export async function POST(
       )
     }
 
+    // Auth + ownership check
+    const { data: { user } } = await supabase.auth.getUser()
+    if (!user || run.publisher_id !== user.id) {
+      return NextResponse.json(
+        { error: 'Unauthorized' },
+        { status: 401 }
+      )
+    }
+
     // Fetch current content
     const { data: currentContent, error: contentError } = await supabase
       .from('content_outputs')
@@ -65,13 +114,30 @@ export async function POST(
       )
     }
 
+    // Deduct 1 credit before refinement (atomic — prevents race conditions)
+    const serviceClient = await createServiceClient()
+    const { data: deductResult, error: deductError } = await serviceClient.rpc('deduct_credit', {
+      p_publisher_id: run.publisher_id,
+      p_run_id: runId,
+      p_description: `Content refinement: ${run.format_specs.spec_name} (${sanitizedInstruction})`
+    })
+
+    if (deductError) {
+      console.error('[Refine Route] Credit deduction failed:', deductError)
+      return NextResponse.json(
+        { error: 'Insufficient credits. You need at least 1 credit to refine content.' },
+        { status: 402 }
+      )
+    }
+
     // Check if this is an infographic refinement
     if (currentContent.infographic_image) {
       const originalPrompt = currentContent.infographic_image.prompt_used
-      const refinedPrompt = `${originalPrompt}\n\nAdditional instruction: ${instruction}`
+      const refinedPrompt = `${originalPrompt}\n\nAdditional instruction: ${sanitizedInstruction}`
 
       // Generate new image with refined prompt
-      const { base64Data, mimeType, textResponse } = await callOpenRouterImageGen(refinedPrompt)
+      const validRatio = aspectRatio && VALID_ASPECT_RATIOS.includes(aspectRatio) ? aspectRatio : '9:16'
+      const { base64Data, mimeType, textResponse } = await callOpenRouterImageGen(refinedPrompt, validRatio)
 
       // Convert base64 to Uint8Array
       const imageBuffer = Buffer.from(base64Data, 'base64')
@@ -203,7 +269,7 @@ Spec Details: ${JSON.stringify(format.spec_details, null, 2)}
 ---
 
 Refinement Instruction:
-${instruction}
+${sanitizedInstruction}
 
 ---
 
@@ -216,12 +282,19 @@ Apply this refinement to the content. Return the complete refined content in the
       userPrompt,
       {
         temperature: 0.7,
-        maxTokens: 8192
+        maxTokens: 8192,
+        responseFormat: { type: 'json_object' },
       }
     )
 
     // Parse the AI response
     const refined = parseAIResponse(aiResponse)
+    if (!refined) {
+      return NextResponse.json(
+        { error: 'Failed to parse refined content. Please try again.' },
+        { status: 500 }
+      )
+    }
 
     // Get next version number
     const nextVersion = currentContent.version_number + 1
@@ -241,12 +314,15 @@ Apply this refinement to the content. Return the complete refined content in the
       )
     }
 
-    // Insert new refined version
+    // Insert new refined version (audio_file explicitly null — stale audio not carried over)
+    // hero_image carried over from current version (user can manually regenerate if needed)
     const { error: insertError } = await supabase
       .from('content_outputs')
       .insert({
         run_id: runId,
         content: refined,
+        audio_file: null,
+        hero_image: currentContent.hero_image || null,
         version_number: nextVersion,
         is_current: true,
         status: 'final'
@@ -267,6 +343,25 @@ Apply this refinement to the content. Return the complete refined content in the
     })
   } catch (error) {
     console.error('Content refinement error:', error)
+
+    // Refund the credit since refinement failed
+    try {
+      const { id: runId } = await params
+      const supabaseForRefund = await createClient()
+      const { data: { user: refundUser } } = await supabaseForRefund.auth.getUser()
+      if (refundUser) {
+        const refundClient = await createServiceClient()
+        await refundClient.rpc('refund_credit', {
+          p_publisher_id: refundUser.id,
+          p_run_id: runId,
+          p_description: 'Refinement failed - refund'
+        })
+        console.log('[Refine Route] Credit refunded after refinement failure')
+      }
+    } catch (refundError) {
+      console.error('[Refine Route] Failed to refund credit:', refundError)
+    }
+
     return NextResponse.json(
       { error: 'Platform is facing technical issues. Please try again later.' },
       { status: 500 }

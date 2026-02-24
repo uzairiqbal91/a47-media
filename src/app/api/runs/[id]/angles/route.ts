@@ -104,7 +104,8 @@ Generate 3-5 distinct story angles for this article based on the creator lens an
       userPrompt,
       {
         temperature: 0.8,  // Increased for faster, more creative responses
-        maxTokens: 4096    // Reduced to encourage conciseness
+        maxTokens: 4096,   // Reduced to encourage conciseness
+        responseFormat: { type: 'json_object' },
       }
     )
 
@@ -112,6 +113,13 @@ Generate 3-5 distinct story angles for this article based on the creator lens an
 
     // Parse the AI response
     const parsed = parseAIResponse(aiResponse)
+    if (!parsed) {
+      console.error('[Angles API] JSON parse failed. Raw response (first 500 chars):', aiResponse.substring(0, 500))
+      return NextResponse.json(
+        { error: 'Failed to parse AI response. Please try again.' },
+        { status: 500 }
+      )
+    }
     console.log('[Angles API] Response parsed successfully')
 
     // Get existing angle versions to determine next version number

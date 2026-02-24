@@ -7,8 +7,11 @@ export { GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY } from './c
 // Infographic prompts
 export { GENERATE_INFOGRAPHIC_PROMPT } from './infographic-prompts'
 
+// Hero image prompts (editorial illustrations for text content)
+export { buildHeroImagePrompt } from './hero-image-prompts'
+
 // Lens prompts
-export { SAMPLE_EXTRACTION_PROMPT, QA_GENERATION_PROMPT, TEST_TRANSFORM_PROMPT } from './lens-prompts'
+export { SAMPLE_EXTRACTION_PROMPT, QA_GENERATION_PROMPT, TEST_TRANSFORM_PROMPT, CARD_SUMMARY_PROMPT } from './lens-prompts'
 
 // Search prompts (keyword search + deep research + summary)
 export { SEARCH_SYSTEM_PROMPT, DEEP_RESEARCH_SYSTEM, buildDeepResearchUser, SUMMARY_AGENT_SYSTEM } from './search-prompts'
@@ -23,6 +26,24 @@ export {
   getTextFormatPrompt,
   getTextFormatMaxTokens,
 } from './text-prompts'
+
+// Audio format-specific prompts
+export {
+  GENERATE_AUDIO_SHORT,
+  GENERATE_AUDIO_ESSAY,
+  GENERATE_PODCAST_SCRIPT,
+  getAudioFormatPrompt,
+  getAudioFormatMaxTokens,
+} from './audio-prompts'
+
+// Article extraction prompts
+export { ARTICLE_EXTRACTION_PROMPT } from './article-prompts'
+
+// Video-specific storyboard prompt (dynamic builder + backward-compatible static export)
+export { buildVideoStoryboardPrompt, GENERATE_VIDEO_STORYBOARD } from './video-storyboard-prompt'
+
+// Help / FAQ chatbot prompts
+export { FAQ_CHATBOT_SYSTEM_PROMPT } from './help-prompts'
 
 // OpenRouter client
 export { callOpenRouter, callOpenRouterImageGen, parseAIResponse } from './openrouter'

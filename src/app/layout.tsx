@@ -1,20 +1,7 @@
 import type { Metadata } from 'next'
-import { Montserrat, Saira_Semi_Condensed } from 'next/font/google'
 import { Analytics } from '@vercel/analytics/next'
+import { sairaSemiCondensed, montserrat } from './fonts'
 import './globals.css'
-
-const montserrat = Montserrat({
-  subsets: ['latin'],
-  display: 'swap',
-  variable: '--font-montserrat',
-})
-
-const sairaSemiCondensed = Saira_Semi_Condensed({
-  subsets: ['latin'],
-  display: 'swap',
-  weight: ['100', '200', '300', '400', '500', '600', '700', '800', '900'],
-  variable: '--font-saira',
-})
 
 export const metadata: Metadata = {
   title: 'Publisher Lens - Transform News Into Your Content',
@@ -52,7 +39,7 @@ export default function RootLayout({
   children: React.ReactNode
 }) {
   return (
-    <html lang="en" className={`${montserrat.variable} ${sairaSemiCondensed.variable}`}>
+    <html lang="en" className={`${sairaSemiCondensed.variable} ${montserrat.variable}`}>
       <body className={`${montserrat.className} antialiased`}>
         {children}
         <Analytics />

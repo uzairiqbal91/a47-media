@@ -94,9 +94,8 @@ export async function POST(request: NextRequest) {
     )
 
     let summaryData: { title: string; summary: string; category: string; geo_region: string }
-    try {
-      summaryData = parseAIResponse(summaryResponse)
-    } catch {
+    const summaryParsed = parseAIResponse(summaryResponse)
+    if (!summaryParsed) {
       // Fallback defaults if summary parsing fails
       console.warn('[Process] Summary parse failed, using fallback')
       summaryData = {
@@ -105,6 +104,8 @@ export async function POST(request: NextRequest) {
         category: 'Business',
         geo_region: 'Global',
       }
+    } else {
+      summaryData = summaryParsed
     }
     console.log('[Process] Summary complete:', summaryData.title)
 
@@ -142,7 +143,7 @@ export async function POST(request: NextRequest) {
     if (insertError) {
       console.error('[Process] Insert failed:', insertError)
       return NextResponse.json(
-        { error: `Failed to save article: ${insertError.message}` },
+        { error: 'Failed to save article' },
         { status: 500 }
       )
     }
@@ -162,7 +163,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     console.error('[Process] Error:', error)
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Processing failed' },
+      { error: 'Processing failed' },
       { status: 500 }
     )
   }

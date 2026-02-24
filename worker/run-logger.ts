@@ -1,0 +1,254 @@
+import { writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { uploadToSupabase } from './pipeline/upload.js';
+import { logger } from './logger.js';
+
+// ── Per-Scene Logging ──────────────────────────────────────────────────
+
+export interface TTSLog {
+  model: string;
+  voice: string;
+  instructions: string;
+  dialogueText: string;
+  dialogueLength: number;
+  audioUrl: string;
+  fullAudioDurationSec: number;
+  onCamDurationSec: number;
+  brollDurationSec: number;
+  characters: number;
+  elapsedMs: number;
+}
+
+export interface BrollLog {
+  queries: string[];
+  imagePrompts: string[];
+  results: Array<{
+    query: string;
+    imagePrompt: string;
+    imageUrl: string;
+    source: string;
+    relevanceScore: number;
+    t2iModel: string;
+    t2iTaskId: string;
+    t2iElapsedMs: number;
+  }>;
+  fallbackUsed: boolean;
+  totalImages: number;
+}
+
+export interface I2VLog {
+  model: string;
+  prompt: string;
+  negativePrompt: string;
+  portraitUrl: string;
+  audioUrl: string;
+  resolution: string;
+  durationSec: number;
+  taskId: string;
+  videoUrl: string;
+  elapsedMs: number;
+}
+
+export interface SceneLog {
+  sceneId: string;
+  beatRef: string;
+  presenter: string;
+  dialogue: string;
+  ttsVoice: string;
+  ttsInstructions: string;
+  videoPrompt: string;
+  brollQueries: string[];
+  brollImagePrompts: string[];
+  onCamDurationSec: number;
+  tts: TTSLog | null;
+  broll: BrollLog | null;
+  i2v: I2VLog | null;
+  composedDurationSec: number | null;
+  totalElapsedMs: number | null;
+}
+
+// ── Script Expansion Logging ────────────────────────────────────────────
+
+export interface ScriptExpansionLog {
+  model: string;
+  temperature: number;
+  maxTokens: number;
+  systemPrompt: string;
+  userPrompt: string;
+  rawResponse: string;
+  parsedScenes: Array<{
+    id: string;
+    beatRef: string;
+    dialogue: string;
+    ttsVoice: string;
+    ttsInstructions: string;
+    videoPrompt: string;
+    brollQueries: string[];
+    brollImagePrompts: string[];
+    onCamDurationSec: number;
+    presenter: string;
+    overlayIntents?: unknown[];
+  }>;
+  sceneCount: number;
+  elapsedMs: number;
+}
+
+// ── Full Run Log ────────────────────────────────────────────────────────
+
+export interface RunLog {
+  version: number;
+  runId: string;
+  contentOutputId: string;
+  startedAt: string;
+  completedAt: string | null;
+  status: 'running' | 'completed' | 'failed';
+  error: string | null;
+
+  config: {
+    fps: number;
+    width: number;
+    height: number;
+    codec: string;
+    crf: number;
+  };
+
+  input: {
+    newsTitle: string;
+    newsContentPreview: string;
+    lensMarkdownPreview: string;
+    durationSec: number;
+    beatCount: number;
+    acts: Array<{
+      actName: string;
+      beats: Array<{
+        beatNumber: string;
+        timing: string;
+        shotType: string;
+        narration: string;
+        visualDescription: string;
+      }>;
+    }>;
+  };
+
+  scriptExpansion: ScriptExpansionLog | null;
+  scenes: SceneLog[];
+
+  assembly: {
+    totalDurationSec: number | null;
+    captionCount: number | null;
+    remotionFrames: number | null;
+    finalVideoUrl: string | null;
+  };
+
+  uploads: Array<{
+    type: string;
+    path: string;
+    url: string;
+  }>;
+
+  totalElapsedMs: number | null;
+}
+
+// ── RunLogger Class ─────────────────────────────────────────────────────
+
+export class RunLogger {
+  private log: RunLog;
+  private workDir: string;
+  private startMs: number;
+
+  constructor(runId: string, contentOutputId: string, workDir: string) {
+    this.workDir = workDir;
+    this.startMs = Date.now();
+    this.log = {
+      version: 1,
+      runId,
+      contentOutputId,
+      startedAt: new Date().toISOString(),
+      completedAt: null,
+      status: 'running',
+      error: null,
+      config: {
+        fps: 30,
+        width: 720,
+        height: 1280,
+        codec: 'h264',
+        crf: 18,
+      },
+      input: {
+        newsTitle: '',
+        newsContentPreview: '',
+        lensMarkdownPreview: '',
+        durationSec: 0,
+        beatCount: 0,
+        acts: [],
+      },
+      scriptExpansion: null,
+      scenes: [],
+      assembly: {
+        totalDurationSec: null,
+        captionCount: null,
+        remotionFrames: null,
+        finalVideoUrl: null,
+      },
+      uploads: [],
+      totalElapsedMs: null,
+    };
+  }
+
+  setInput(data: RunLog['input']): void {
+    this.log.input = data;
+  }
+
+  setScriptExpansion(expansion: ScriptExpansionLog): void {
+    this.log.scriptExpansion = expansion;
+  }
+
+  addScene(scene: SceneLog): void {
+    this.log.scenes.push(scene);
+  }
+
+  addUpload(type: string, path: string, url: string): void {
+    this.log.uploads.push({ type, path, url });
+  }
+
+  setAssembly(data: Partial<RunLog['assembly']>): void {
+    Object.assign(this.log.assembly, data);
+  }
+
+  setCompleted(finalVideoUrl: string): void {
+    this.log.status = 'completed';
+    this.log.completedAt = new Date().toISOString();
+    this.log.assembly.finalVideoUrl = finalVideoUrl;
+    this.log.totalElapsedMs = Date.now() - this.startMs;
+  }
+
+  setFailed(error: string): void {
+    this.log.status = 'failed';
+    this.log.completedAt = new Date().toISOString();
+    this.log.error = error;
+    this.log.totalElapsedMs = Date.now() - this.startMs;
+  }
+
+  async save(): Promise<string | null> {
+    const filePath = resolve(this.workDir, 'run-log.json');
+    try {
+      writeFileSync(filePath, JSON.stringify(this.log, null, 2));
+
+      const url = await uploadToSupabase(
+        filePath,
+        `runs/${this.log.runId}/run-log.json`,
+        'application/json',
+      );
+
+      logger.info({ runId: this.log.runId, url: url.slice(0, 80) }, 'Run log saved');
+      return url;
+    } catch (err) {
+      logger.warn({ error: (err as Error).message }, 'Failed to save run log');
+      return null;
+    }
+  }
+
+  getLog(): RunLog {
+    return this.log;
+  }
+}

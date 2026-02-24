@@ -1,9 +1,14 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import { createClient } from '@/lib/supabase/client'
-import { Button } from '@/components/ui/Button'
-import type { WizardData } from './ContentWizard'
+import { Lightbulb } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { Spinner } from '@/components/ui/spinner'
+import type { WizardData, WizardAngle, ArtifactVersion } from '@/types/wizard'
+import { WizardCard } from './right-panels/WizardCard'
+import { CardSlider } from './right-panels/CardSlider'
+import { RightPanelLayout } from './right-panels/RightPanelLayout'
 
 interface Step4Props {
   wizardData: WizardData
@@ -11,6 +16,7 @@ interface Step4Props {
   userId: string
   nextStep: () => void
   prevStep: () => void
+  onRightPanelUpdate: (content: React.ReactNode, key: string) => void
 }
 
 export function Step4GenerateAngles({
@@ -18,11 +24,12 @@ export function Step4GenerateAngles({
   updateWizardData,
   userId,
   nextStep,
-  prevStep
+  prevStep,
+  onRightPanelUpdate
 }: Step4Props) {
   const [isGenerating, setIsGenerating] = useState(false)
   const [loadingStep, setLoadingStep] = useState(1)
-  const [angles, setAngles] = useState<any[] | null>(wizardData.angles)
+  const [angles, setAngles] = useState<WizardAngle[] | null>(wizardData.angles)
   const [selectedAngleIndex, setSelectedAngleIndex] = useState<number | null>(
     wizardData.selectedAngle
   )
@@ -31,10 +38,19 @@ export function Step4GenerateAngles({
   // Version navigation state
   const [currentVersionNumber, setCurrentVersionNumber] = useState(1)
   const [totalVersions, setTotalVersions] = useState(1)
-  const [allVersions, setAllVersions] = useState<any[]>([])
+  const [allVersions, setAllVersions] = useState<ArtifactVersion[]>([])
   const [isLoadingVersions, setIsLoadingVersions] = useState(false)
   const [showSwitchWarning, setShowSwitchWarning] = useState(false)
   const [pendingVersionSwitch, setPendingVersionSwitch] = useState<number | null>(null)
+
+  // Ref for progress timer cleanup on unmount
+  const progressTimerRef = useRef<NodeJS.Timeout | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (progressTimerRef.current) clearInterval(progressTimerRef.current)
+    }
+  }, [])
 
   useEffect(() => {
     // If we don't have angles yet, trigger generation
@@ -52,6 +68,70 @@ export function Step4GenerateAngles({
       }
     }
   }, [angles])
+
+  // Push angle cards to right panel (desktop)
+  useEffect(() => {
+    if (!angles || angles.length === 0 || selectedAngleIndex === null) return
+
+    const cards = angles.map((angle, index) => {
+      const badges: Array<{ label: string; variant: 'primary' | 'secondary' | 'accent' | 'muted' }> = []
+      const engagement = typeof angle.engagement_potential === 'string' ? angle.engagement_potential : null
+      const alignment = typeof angle.lens_alignment === 'string' ? angle.lens_alignment : null
+      if (engagement) {
+        badges.push({ label: engagement, variant: 'accent' })
+      }
+      if (alignment) {
+        badges.push({ label: alignment, variant: 'secondary' })
+      }
+      if (angle.is_recommended) {
+        badges.push({ label: 'Recommended', variant: 'primary' })
+      }
+
+      return (
+        <WizardCard
+          key={index}
+          icon={<Lightbulb className="w-5 h-5" />}
+          title={angle.angle_title || angle.title || `Angle ${index + 1}`}
+          subtitle={angle.one_sentence_thesis}
+          description={(typeof angle.rationale === 'string' ? angle.rationale : null) || angle.description}
+          badges={badges}
+          selected={selectedAngleIndex === index}
+          onClick={() => handleSelectAngle(index)}
+        />
+      )
+    })
+
+    onRightPanelUpdate(
+      <RightPanelLayout label="Story Angles">
+        <CardSlider
+          activeIndex={selectedAngleIndex}
+          onIndexChange={(i) => handleSelectAngle(i)}
+        >
+          {cards}
+        </CardSlider>
+      </RightPanelLayout>,
+      `angle-carousel-${selectedAngleIndex}-v${currentVersionNumber}`
+    )
+  }, [selectedAngleIndex, angles, currentVersionNumber, onRightPanelUpdate])
+
+  // Push loading skeleton to right panel during generation
+  useEffect(() => {
+    if (isGenerating) {
+      onRightPanelUpdate(
+        <div className="p-6 space-y-4 animate-pulse">
+          <div className="h-8 bg-muted rounded-lg w-3/4" />
+          <div className="h-4 bg-muted rounded w-1/4" />
+          <div className="h-20 bg-muted rounded-lg w-full mt-4" />
+          <div className="flex gap-3 mt-4">
+            <div className="h-16 bg-muted rounded-xl flex-1" />
+            <div className="h-16 bg-muted rounded-xl flex-1" />
+          </div>
+          <div className="h-32 bg-muted rounded-xl w-full mt-4" />
+        </div>,
+        'angle-generating'
+      )
+    }
+  }, [isGenerating, onRightPanelUpdate])
 
   // Fetch all versions when runId is available
   useEffect(() => {
@@ -84,7 +164,7 @@ export function Step4GenerateAngles({
         if (activeVersion) {
           setCurrentVersionNumber(activeVersion.version_number)
           // Load active version's angles
-          const angleMenu = activeVersion.content.angle_menu || []
+          const angleMenu = (activeVersion.content.angle_menu || []) as WizardAngle[]
           setAngles(angleMenu)
         }
       }
@@ -98,7 +178,7 @@ export function Step4GenerateAngles({
   const loadVersion = (versionNumber: number) => {
     const version = allVersions.find(v => v.version_number === versionNumber)
     if (version) {
-      const angleMenu = version.content.angle_menu || []
+      const angleMenu = (version.content.angle_menu || []) as WizardAngle[]
       setAngles(angleMenu)
       setCurrentVersionNumber(versionNumber)
       // Reset selection for new version
@@ -196,7 +276,7 @@ export function Step4GenerateAngles({
       }
 
       // Simulate progress steps for better UX
-      const progressTimer = setInterval(() => {
+      progressTimerRef.current = setInterval(() => {
         setLoadingStep(prev => (prev < 4 ? prev + 1 : 4))
       }, 8000) // Advance every 8 seconds
 
@@ -205,7 +285,10 @@ export function Step4GenerateAngles({
         method: 'POST'
       })
 
-      clearInterval(progressTimer)
+      if (progressTimerRef.current) {
+        clearInterval(progressTimerRef.current)
+        progressTimerRef.current = null
+      }
       setLoadingStep(4) // Final step
 
       if (!response.ok) {
@@ -232,9 +315,9 @@ export function Step4GenerateAngles({
 
       // Refresh versions to show new version
       await fetchAllVersions()
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Error generating angles:', error)
-      setError(error.message || 'Failed to generate angles. Please try again.')
+      setError(error instanceof Error ? error.message : 'Failed to generate angles. Please try again.')
     } finally {
       setIsGenerating(false)
     }
@@ -279,24 +362,24 @@ export function Step4GenerateAngles({
   return (
     <div className="p-8">
       <div className="mb-6">
-        <h3 className="text-lg font-bold text-neutral-900 mb-2">
+        <h3 className="text-lg font-bold text-foreground mb-2">
           Select Story Angle
         </h3>
-        <p className="text-neutral-600">
+        <p className="text-muted-foreground">
           Choose the perspective and narrative approach for your content
         </p>
       </div>
 
       {/* Error State */}
       {error && (
-        <div className="bg-red-50 border border-red-200 rounded-xl p-6 mb-6">
+        <div className="bg-destructive/5 border border-destructive/20 rounded-xl p-6 mb-6">
           <div className="flex items-start gap-3">
-            <svg className="w-6 h-6 text-red-600 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <svg className="w-6 h-6 text-destructive flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
             </svg>
             <div className="flex-1">
-              <p className="font-semibold text-red-900 mb-1">Generation Failed</p>
-              <p className="text-sm text-red-700">{error}</p>
+              <p className="font-semibold text-destructive mb-1">Generation Failed</p>
+              <p className="text-sm text-destructive/80">{error}</p>
               <Button
                 variant="outline"
                 size="sm"
@@ -313,49 +396,46 @@ export function Step4GenerateAngles({
       {/* Generating State with Progress Steps */}
       {isGenerating && (
         <div className="flex flex-col items-center justify-center py-20">
-          <svg className="animate-spin h-12 w-12 text-brand mb-6" fill="none" viewBox="0 0 24 24">
-            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-          </svg>
+          <Spinner className="h-12 w-12 text-primary mb-6" />
 
           {/* Progress Steps */}
           <div className="space-y-3 mb-4">
             <div className={`flex items-center gap-3 ${loadingStep >= 1 ? 'opacity-100' : 'opacity-30'}`}>
-              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 1 ? 'bg-green-500 text-white' : 'bg-brand text-white'}`}>
+              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 1 ? 'bg-green-500 text-white' : 'bg-primary text-white'}`}>
                 {loadingStep > 1 ? '✓' : '1'}
               </div>
-              <p className="text-sm font-medium text-neutral-800">Analyzing article & creator lens</p>
+              <p className="text-sm font-medium text-foreground">Analyzing article & creator lens</p>
             </div>
             <div className={`flex items-center gap-3 ${loadingStep >= 2 ? 'opacity-100' : 'opacity-30'}`}>
-              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 2 ? 'bg-green-500 text-white' : loadingStep === 2 ? 'bg-brand text-white' : 'bg-neutral-300 text-neutral-600'}`}>
+              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 2 ? 'bg-green-500 text-white' : loadingStep === 2 ? 'bg-primary text-white' : 'bg-muted text-muted-foreground'}`}>
                 {loadingStep > 2 ? '✓' : '2'}
               </div>
-              <p className="text-sm font-medium text-neutral-800">Generating angle options</p>
+              <p className="text-sm font-medium text-foreground">Generating angle options</p>
             </div>
             <div className={`flex items-center gap-3 ${loadingStep >= 3 ? 'opacity-100' : 'opacity-30'}`}>
-              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 3 ? 'bg-green-500 text-white' : loadingStep === 3 ? 'bg-brand text-white' : 'bg-neutral-300 text-neutral-600'}`}>
+              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 3 ? 'bg-green-500 text-white' : loadingStep === 3 ? 'bg-primary text-white' : 'bg-muted text-muted-foreground'}`}>
                 {loadingStep > 3 ? '✓' : '3'}
               </div>
-              <p className="text-sm font-medium text-neutral-800">Scoring engagement potential</p>
+              <p className="text-sm font-medium text-foreground">Scoring engagement potential</p>
             </div>
             <div className={`flex items-center gap-3 ${loadingStep >= 4 ? 'opacity-100' : 'opacity-30'}`}>
-              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep === 4 ? 'bg-brand text-white' : 'bg-neutral-300 text-neutral-600'}`}>
+              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep === 4 ? 'bg-primary text-white' : 'bg-muted text-muted-foreground'}`}>
                 4
               </div>
-              <p className="text-sm font-medium text-neutral-800">Finalizing recommendations</p>
+              <p className="text-sm font-medium text-foreground">Finalizing recommendations</p>
             </div>
           </div>
 
-          <p className="text-sm text-neutral-500 mt-4">
+          <p className="text-sm text-muted-foreground mt-4">
             This usually takes 20-40 seconds
           </p>
         </div>
       )}
 
-      {/* Angles List */}
+      {/* Compact Angle List */}
       {!isGenerating && angles && angles.length > 0 && !error && (
         <>
-          <div className="space-y-4 mb-8">
+          <div className="space-y-1.5 mb-6">
             {angles.map((angle, index) => {
               const isSelected = selectedAngleIndex === index
 
@@ -364,121 +444,42 @@ export function Step4GenerateAngles({
                   key={index}
                   onClick={() => handleSelectAngle(index)}
                   className={`
-                    w-full text-left p-6 rounded-xl border-2 transition-all
+                    w-full text-left px-4 py-3 rounded-lg border transition-all
                     ${isSelected
-                      ? 'border-brand bg-brand/5 shadow-lg'
-                      : 'border-neutral-200 hover:border-neutral-300 bg-white/60'
+                      ? 'border-primary bg-primary/5 shadow-sm'
+                      : 'border-transparent hover:bg-muted/50'
                     }
                   `}
                 >
-                  <div className="flex items-start gap-4">
-                    {/* Selection Indicator */}
-                    <div className="flex-shrink-0 mt-1">
+                  <div className="flex items-start gap-3">
+                    {/* Radio indicator */}
+                    <div className="flex-shrink-0 mt-0.5">
                       {isSelected ? (
-                        <div className="w-6 h-6 rounded-full bg-brand flex items-center justify-center">
-                          <svg className="w-4 h-4 text-white" fill="currentColor" viewBox="0 0 20 20">
+                        <div className="w-5 h-5 rounded-full bg-primary flex items-center justify-center">
+                          <svg className="w-3 h-3 text-white" fill="currentColor" viewBox="0 0 20 20">
                             <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
                           </svg>
                         </div>
                       ) : (
-                        <div className="w-6 h-6 rounded-full border-2 border-neutral-300" />
+                        <div className="w-5 h-5 rounded-full border-2 border-muted-foreground/30" />
                       )}
                     </div>
 
-                    {/* Content */}
-                    <div className="flex-1">
-                      <div className="flex items-start justify-between gap-3 mb-3">
-                        <h4 className="text-lg font-bold text-neutral-900 flex-1">
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-start gap-2">
+                        <h4 className="text-sm font-semibold text-foreground flex-1 font-['Saira_Semi_Condensed',sans-serif]">
                           {angle.angle_title || angle.title}
                         </h4>
-                        <div className="flex items-center gap-2 flex-shrink-0">
-                          {angle.is_recommended && (
-                            <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-gradient-to-r from-brand to-teal-600 text-white">
-                              ⭐ Recommended
-                            </span>
-                          )}
-                          <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-blue-50 text-blue-600">
-                            {angle.angle_type || `Angle ${index + 1}`}
+                        {angle.is_recommended && (
+                          <span className="flex-shrink-0 inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-gradient-to-r from-primary to-teal-600 text-white mt-0.5">
+                            ★
                           </span>
-                        </div>
-                      </div>
-
-                      <p className="text-neutral-700 mb-3 leading-relaxed">
-                        {angle.one_sentence_thesis || angle.description}
-                      </p>
-
-                      {/* Engagement & Lens Alignment Indicators */}
-                      <div className="flex flex-wrap gap-2 mb-3">
-                        {/* Engagement Potential */}
-                        {angle.engagement_potential && (
-                          <div className={`
-                            inline-flex items-start gap-2 px-3 py-2 rounded-lg border text-sm
-                            ${angle.engagement_potential.level === 'high'
-                              ? 'bg-green-50 border-green-200 text-green-900'
-                              : angle.engagement_potential.level === 'medium'
-                              ? 'bg-yellow-50 border-yellow-200 text-yellow-900'
-                              : 'bg-neutral-50 border-neutral-200 text-neutral-700'
-                            }
-                          `}>
-                            <span className="font-bold mt-0.5">
-                              {angle.engagement_potential.level === 'high' ? '🟢' :
-                               angle.engagement_potential.level === 'medium' ? '🟡' : '⚪'}
-                            </span>
-                            <div className="flex-1">
-                              <div className="font-semibold capitalize">{angle.engagement_potential.level} engagement</div>
-                              <div className="text-xs opacity-90 mt-0.5">{angle.engagement_potential.reason}</div>
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Lens Alignment */}
-                        {angle.lens_alignment && (
-                          <div className={`
-                            inline-flex items-start gap-2 px-3 py-2 rounded-lg border text-sm
-                            ${angle.lens_alignment.score === 'strong'
-                              ? 'bg-teal-50 border-teal-200 text-teal-900'
-                              : angle.lens_alignment.score === 'moderate'
-                              ? 'bg-blue-50 border-blue-200 text-blue-900'
-                              : 'bg-neutral-50 border-neutral-200 text-neutral-700'
-                            }
-                          `}>
-                            <span className="font-bold mt-0.5">
-                              {angle.lens_alignment.score === 'strong' ? '✅' :
-                               angle.lens_alignment.score === 'moderate' ? '⚠️' : '❓'}
-                            </span>
-                            <div className="flex-1">
-                              <div className="font-semibold capitalize">{angle.lens_alignment.score} brand fit</div>
-                              <div className="text-xs opacity-90 mt-0.5">{angle.lens_alignment.note}</div>
-                            </div>
-                          </div>
                         )}
                       </div>
-
-                      {angle.key_focus && angle.key_focus.length > 0 && (
-                        <div className="bg-neutral-50 rounded-lg p-3 border border-neutral-200 mb-3">
-                          <p className="text-xs font-semibold text-neutral-500 mb-2">
-                            Key Focus Areas:
-                          </p>
-                          <ul className="space-y-1">
-                            {angle.key_focus.map((focus: string, i: number) => (
-                              <li key={i} className="text-sm text-neutral-600 flex items-start gap-2">
-                                <span className="text-brand mt-1">•</span>
-                                <span>{focus}</span>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-
-                      {(angle.rationale || angle.creator_voice_frame) && (
-                        <div className="bg-neutral-50 rounded-lg p-3 border border-neutral-200">
-                          <p className="text-xs font-semibold text-neutral-500 mb-1">
-                            Why this works:
-                          </p>
-                          <p className="text-sm text-neutral-600">
-                            {angle.rationale || angle.creator_voice_frame?.stance_flavor}
-                          </p>
-                        </div>
+                      {angle.one_sentence_thesis && (
+                        <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed font-['Montserrat',sans-serif]">
+                          {angle.one_sentence_thesis}
+                        </p>
                       )}
                     </div>
                   </div>
@@ -511,20 +512,20 @@ export function Step4GenerateAngles({
           <button
             onClick={handlePreviousVersion}
             disabled={currentVersionNumber === 1}
-            className="flex items-center gap-1 px-3 py-2 rounded-lg text-sm font-medium text-neutral-600 hover:bg-neutral-100 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+            className="flex items-center gap-1 px-3 py-2 rounded-lg text-sm font-medium text-muted-foreground hover:bg-muted disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
           >
             <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
             </svg>
             Previous
           </button>
-          <span className="text-sm font-semibold text-neutral-900">
+          <span className="text-sm font-semibold text-foreground">
             Version {currentVersionNumber} of {totalVersions}
           </span>
           <button
             onClick={handleNextVersion}
             disabled={currentVersionNumber === totalVersions}
-            className="flex items-center gap-1 px-3 py-2 rounded-lg text-sm font-medium text-neutral-600 hover:bg-neutral-100 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+            className="flex items-center gap-1 px-3 py-2 rounded-lg text-sm font-medium text-muted-foreground hover:bg-muted disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
           >
             Next
             <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -535,7 +536,7 @@ export function Step4GenerateAngles({
       )}
 
       {/* Navigation Buttons */}
-      <div className="flex items-center justify-between pt-6 border-t border-neutral-200">
+      <div className="flex items-center justify-between pt-6 border-t">
         <Button variant="ghost" size="lg" onClick={prevStep}>
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
@@ -543,7 +544,7 @@ export function Step4GenerateAngles({
           Back
         </Button>
         <Button
-          variant="primary"
+          variant="default"
           size="lg"
           onClick={handleContinue}
           disabled={selectedAngleIndex === null || isGenerating}
@@ -558,22 +559,22 @@ export function Step4GenerateAngles({
       {/* Switch Version Warning Dialog */}
       {showSwitchWarning && (
         <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6">
+          <div className="bg-card rounded-2xl shadow-2xl max-w-md w-full p-6">
             <div className="flex items-start gap-4 mb-4">
-              <div className="w-12 h-12 rounded-full bg-yellow-100 flex items-center justify-center flex-shrink-0">
-                <svg className="w-6 h-6 text-yellow-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <div className="w-12 h-12 rounded-full bg-primary/10 flex items-center justify-center flex-shrink-0">
+                <svg className="w-6 h-6 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
                 </svg>
               </div>
               <div className="flex-1">
-                <h3 className="text-lg font-bold text-neutral-900 mb-2">
+                <h3 className="text-lg font-bold text-foreground mb-2">
                   Switch to Version {pendingVersionSwitch}?
                 </h3>
-                <p className="text-sm text-neutral-600 mb-4">
+                <p className="text-sm text-muted-foreground mb-4">
                   You have already generated styles or storyboard based on the current active version.
                   Switching versions will require you to regenerate those steps.
                 </p>
-                <p className="text-sm font-semibold text-neutral-900">
+                <p className="text-sm font-semibold text-foreground">
                   Are you sure you want to continue?
                 </p>
               </div>
@@ -582,14 +583,14 @@ export function Step4GenerateAngles({
             <div className="flex items-center gap-3 justify-end">
               <Button
                 variant="ghost"
-                size="md"
+                size="default"
                 onClick={cancelSwitchVersion}
               >
                 Cancel
               </Button>
               <Button
-                variant="primary"
-                size="md"
+                variant="default"
+                size="default"
                 onClick={() => confirmSwitchVersion(pendingVersionSwitch!)}
               >
                 Yes, Switch Version

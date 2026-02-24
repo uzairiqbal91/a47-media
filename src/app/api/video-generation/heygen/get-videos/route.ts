@@ -1,71 +1,35 @@
-import { NextResponse } from 'next/server';
-import https from 'https';
-
-type Video = {
-  video_id: string;
-  status: string;
-  video_title: string;
-  created_at: number;
-  type: string;
-  folder_id: string | null;
-  video_url?: string; // optional added field
-};
+import { NextResponse } from 'next/server'
+import { createClient } from '@/lib/supabase/server'
 
 export async function GET(req: Request): Promise<Response> {
-  const url = new URL(req.url);
-  const token = url.searchParams.get('token') || '';
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const options = {
-    method: 'GET',
-    hostname: 'api.heygen.com',
-    port: null,
-    path: `/v1/video.list?limit=100${token ? `&token=${token}` : ''}`,
-    headers: {
-      accept: 'application/json',
-      'x-api-key': process.env.HEYGEN_API_KEY || '',
-    },
-  };
+  const HEYGEN_API_KEY = process.env.HEYGEN_API_KEY
+  if (!HEYGEN_API_KEY) return NextResponse.json({ error: 'Service unavailable' }, { status: 503 })
 
-  return new Promise((resolve) => {
-    const request = https.request(options, (res) => {
-      const chunks: Uint8Array[] = [];
+  const url = new URL(req.url)
+  const token = url.searchParams.get('token') || ''
 
-      res.on('data', (chunk) => chunks.push(chunk));
+  try {
+    const response = await fetch(
+      `https://api.heygen.com/v1/video.list?limit=100${token ? `&token=${token}` : ''}`,
+      {
+        method: 'GET',
+        headers: { accept: 'application/json', 'x-api-key': HEYGEN_API_KEY },
+      }
+    )
 
-      res.on('end', () => {
-        const body = Buffer.concat(chunks).toString();
-        try {
-          const data = JSON.parse(body);
+    if (!response.ok) {
+      console.error('[heygen/get-videos] HeyGen API error:', response.status)
+      return NextResponse.json({ error: 'Failed to fetch videos' }, { status: response.status })
+    }
 
-          if (res.statusCode !== 200) {
-            console.error('API Error:', data);
-            resolve(
-              NextResponse.json({ error: data.message || 'Unknown error' }, { status: res.statusCode })
-            );
-            return;
-          }
-
-          // Add video URLs
-          if (data?.data?.videos && Array.isArray(data.data.videos)) {
-            data.data.videos = data.data.videos.map((video: Video) => ({
-              ...video,
-              video_url: `https://app.heygen.com/share/${video.video_id}`,
-            }));
-          }
-
-          resolve(NextResponse.json(data));
-        } catch (error) {
-          console.error('Failed to parse response:', error, 'Body:', body);
-          resolve(NextResponse.json({ error: 'Failed to parse response' }, { status: 500 }));
-        }
-      });
-    });
-
-    request.on('error', (error) => {
-      console.error('Request error:', error);
-      resolve(NextResponse.json({ error: 'Request failed' }, { status: 500 }));
-    });
-
-    request.end();
-  });
+    const data = await response.json()
+    return NextResponse.json(data)
+  } catch (error) {
+    console.error('[heygen/get-videos] Error:', error)
+    return NextResponse.json({ error: 'Failed to fetch videos' }, { status: 500 })
+  }
 }

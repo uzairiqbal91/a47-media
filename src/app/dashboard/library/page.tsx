@@ -4,30 +4,54 @@ import { useState, useEffect, useMemo } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import Link from 'next/link'
-import { cn } from '@/lib/utils/cn'
+import Image from 'next/image'
+import { Badge } from '@/components/ui/badge'
+import { Input } from '@/components/ui/input'
+import { Button } from '@/components/ui/button'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import {
+  Search,
+  Loader2,
+  ChevronDown,
+  Calendar,
+  Globe,
+  Lightbulb,
+  Zap,
+  Clock,
+  Plus,
+  ArrowRight,
+  Bookmark,
+  BookmarkX,
+} from 'lucide-react'
 
 const ITEMS_PER_PAGE = 9
 
-type TabType = 'sources' | 'generated'
+function getViralityBadge(trendingVelocity: string | null | undefined): { level: string; variant: 'default' | 'secondary' | 'destructive' | 'outline' } {
+  if (!trendingVelocity) return { level: 'Low', variant: 'outline' }
+  const lower = trendingVelocity.toLowerCase()
+  if (lower.includes('high') || lower.includes('explosive'))
+    return { level: 'High', variant: 'destructive' }
+  if (lower.includes('medium') || lower.includes('moderate'))
+    return { level: 'Medium', variant: 'default' }
+  return { level: 'Low', variant: 'outline' }
+}
 
 export default function LibraryPage() {
   const searchParams = useSearchParams()
-  const initialTab = searchParams.get('tab') === 'generated' ? 'generated' : 'sources'
+  const initialTab = searchParams.get('tab') === 'saved' ? 'saved' : 'generated'
 
-  const [activeTab, setActiveTab] = useState<TabType>(initialTab)
   const [loading, setLoading] = useState(true)
-
-  // Sources (Articles) state
-  const [articles, setArticles] = useState<any[]>([])
-  const [articleSearch, setArticleSearch] = useState('')
-  const [selectedCategory, setSelectedCategory] = useState('all')
-  const [selectedRegion, setSelectedRegion] = useState('all')
-  const [articleVisibleCount, setArticleVisibleCount] = useState(ITEMS_PER_PAGE)
 
   // Generated (History) state
   const [runs, setRuns] = useState<any[]>([])
   const [runSearch, setRunSearch] = useState('')
   const [runVisibleCount, setRunVisibleCount] = useState(ITEMS_PER_PAGE)
+
+  // Saved Articles state
+  const [savedArticles, setSavedArticles] = useState<any[]>([])
+  const [savedSearch, setSavedSearch] = useState('')
+  const [savedVisibleCount, setSavedVisibleCount] = useState(ITEMS_PER_PAGE)
+  const [unsavingId, setUnsavingId] = useState<string | null>(null)
 
   useEffect(() => {
     fetchData()
@@ -35,19 +59,13 @@ export default function LibraryPage() {
 
   const fetchData = async () => {
     const supabase = createClient()
-
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) {
       setLoading(false)
       return
     }
 
-    const [articlesResult, runsResult] = await Promise.all([
-      supabase
-        .from('news')
-        .select('*')
-        .or(`source_type.eq.editorial,publisher_id.eq.${user.id}`)
-        .order('date', { ascending: false }),
+    const [runsResult, savedResult] = await Promise.all([
       supabase
         .from('runs')
         .select(`
@@ -81,324 +99,135 @@ export default function LibraryPage() {
         .eq('publisher_id', user.id)
         .eq('status', 'completed')
         .not('content_outputs', 'is', null)
-        .order('created_at', { ascending: false })
+        .order('created_at', { ascending: false }),
+      fetch('/api/saved-articles').then(r => r.ok ? r.json() : [])
     ])
 
-    if (articlesResult.data) setArticles(articlesResult.data)
     if (runsResult.data) setRuns(runsResult.data)
-
+    if (Array.isArray(savedResult)) setSavedArticles(savedResult)
     setLoading(false)
   }
-
-  // Article filters
-  const categories = useMemo(() => {
-    const cats = new Set(articles.map(a => a.category).filter(Boolean))
-    return ['all', ...Array.from(cats)]
-  }, [articles])
-
-  const regions = useMemo(() => {
-    const regs = new Set(articles.map(a => a['Geo region']).filter(Boolean))
-    return ['all', ...Array.from(regs)]
-  }, [articles])
-
-  const filteredArticles = useMemo(() => {
-    return articles.filter(article => {
-      const matchesSearch = articleSearch === '' ||
-        article.title?.toLowerCase().includes(articleSearch.toLowerCase()) ||
-        article.summary?.toLowerCase().includes(articleSearch.toLowerCase())
-      const matchesCategory = selectedCategory === 'all' || article.category === selectedCategory
-      const matchesRegion = selectedRegion === 'all' || article['Geo region'] === selectedRegion
-      return matchesSearch && matchesCategory && matchesRegion
-    })
-  }, [articles, articleSearch, selectedCategory, selectedRegion])
-
-  const visibleArticles = filteredArticles.slice(0, articleVisibleCount)
-  const hasMoreArticles = articleVisibleCount < filteredArticles.length
 
   // Run filters
   const filteredRuns = useMemo(() => {
     return runs.filter(run => {
       const article = run.news as any
-      const matchesSearch = runSearch === '' ||
+      return runSearch === '' ||
         article?.title?.toLowerCase().includes(runSearch.toLowerCase())
-      return matchesSearch
     })
   }, [runs, runSearch])
 
   const visibleRuns = filteredRuns.slice(0, runVisibleCount)
   const hasMoreRuns = runVisibleCount < filteredRuns.length
 
-  const getViralityBadge = (trendingVelocity: string | null): { level: string; color: string } => {
-    if (!trendingVelocity) return { level: 'Low', color: 'bg-neutral-100 text-neutral-600' }
-    const lower = trendingVelocity.toLowerCase()
-    if (lower.includes('high') || lower.includes('explosive'))
-      return { level: 'High', color: 'bg-rose-100 text-rose-700' }
-    if (lower.includes('medium') || lower.includes('moderate'))
-      return { level: 'Medium', color: 'bg-amber-100 text-amber-700' }
-    return { level: 'Low', color: 'bg-neutral-100 text-neutral-600' }
+  // Saved filters
+  const filteredSaved = useMemo(() => {
+    return savedArticles.filter(saved => {
+      const article = saved.news as any
+      return savedSearch === '' ||
+        article?.title?.toLowerCase().includes(savedSearch.toLowerCase())
+    })
+  }, [savedArticles, savedSearch])
+
+  const visibleSaved = filteredSaved.slice(0, savedVisibleCount)
+  const hasMoreSaved = savedVisibleCount < filteredSaved.length
+
+  const handleUnsave = async (articleId: string) => {
+    setUnsavingId(articleId)
+    try {
+      const res = await fetch(`/api/saved-articles/${articleId}`, { method: 'DELETE' })
+      if (res.ok) {
+        setSavedArticles(prev => prev.filter(s => (s.news as any)?.news_id !== articleId))
+      }
+    } finally {
+      setUnsavingId(null)
+    }
   }
 
   if (loading) {
     return (
       <div className="max-w-7xl mx-auto">
         <div className="flex items-center justify-center h-64">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-brand"></div>
+          <Loader2 className="w-8 h-8 animate-spin text-primary" />
         </div>
       </div>
     )
   }
 
   return (
-    <div className="max-w-7xl mx-auto">
+    <div className="max-w-7xl mx-auto space-y-6">
       {/* Header */}
-      <div className="mb-6">
-        <h1 className="text-2xl font-semibold text-neutral-900 mb-2">Library</h1>
-        <p className="text-neutral-600">Your source articles and generated content</p>
+      <div>
+        <h1 className="text-3xl lg:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-1">
+          My Library
+        </h1>
+        <p className="text-sm text-muted-foreground">Your generated content and saved articles</p>
       </div>
 
-      {/* Tab Switcher */}
-      <div className="glass-card rounded-xl p-1.5 inline-flex mb-6">
-        <button
-          onClick={() => setActiveTab('sources')}
-          className={cn(
-            'px-4 py-2 rounded-lg text-sm font-medium transition-all',
-            activeTab === 'sources'
-              ? 'bg-white text-brand shadow-sm'
-              : 'text-neutral-600 hover:text-neutral-900'
-          )}
-        >
-          Sources
-          <span className="ml-2 px-1.5 py-0.5 text-xs rounded bg-neutral-100 text-neutral-600">
-            {articles.length}
-          </span>
-        </button>
-        <button
-          onClick={() => setActiveTab('generated')}
-          className={cn(
-            'px-4 py-2 rounded-lg text-sm font-medium transition-all',
-            activeTab === 'generated'
-              ? 'bg-white text-brand shadow-sm'
-              : 'text-neutral-600 hover:text-neutral-900'
-          )}
-        >
-          Generated
-          <span className="ml-2 px-1.5 py-0.5 text-xs rounded bg-neutral-100 text-neutral-600">
-            {runs.length}
-          </span>
-        </button>
-      </div>
+      {/* Tabs */}
+      <Tabs defaultValue={initialTab} className="space-y-6">
+        <TabsList className="bg-card p-1 rounded-lg border grid grid-cols-2 w-full max-w-sm">
+          <TabsTrigger
+            value="generated"
+            className="data-[state=active]:bg-primary data-[state=active]:text-white rounded-md"
+          >
+            Generated
+            <Badge variant="secondary" className="ml-2 h-5 px-1.5 text-[10px] data-[state=active]:bg-white/20 data-[state=active]:text-white">
+              {runs.length}
+            </Badge>
+          </TabsTrigger>
+          <TabsTrigger
+            value="saved"
+            className="data-[state=active]:bg-primary data-[state=active]:text-white rounded-md"
+          >
+            Saved
+            <Badge variant="secondary" className="ml-2 h-5 px-1.5 text-[10px]">
+              {savedArticles.length}
+            </Badge>
+          </TabsTrigger>
+        </TabsList>
 
-      {/* Sources Tab */}
-      {activeTab === 'sources' && (
-        <>
-          {/* Search and Filters */}
-          <div className="glass-card rounded-2xl p-6 mb-6">
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div className="md:col-span-1">
-                <label className="block text-sm font-medium text-neutral-700 mb-2">Search</label>
-                <div className="relative">
-                  <input
-                    type="text"
-                    value={articleSearch}
-                    onChange={(e) => {
-                      setArticleSearch(e.target.value)
-                      setArticleVisibleCount(ITEMS_PER_PAGE)
-                    }}
-                    placeholder="Search articles..."
-                    className="w-full bg-white/60 border border-neutral-200 rounded-xl px-4 py-2.5 pl-10 text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 transition-smooth"
-                  />
-                  <svg className="w-5 h-5 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-                  </svg>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-neutral-700 mb-2">Category</label>
-                <select
-                  value={selectedCategory}
-                  onChange={(e) => {
-                    setSelectedCategory(e.target.value)
-                    setArticleVisibleCount(ITEMS_PER_PAGE)
-                  }}
-                  className="w-full bg-white/60 border border-neutral-200 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 transition-smooth"
-                >
-                  {categories.map(cat => (
-                    <option key={cat} value={cat}>
-                      {cat === 'all' ? 'All Categories' : cat}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-neutral-700 mb-2">Region</label>
-                <select
-                  value={selectedRegion}
-                  onChange={(e) => {
-                    setSelectedRegion(e.target.value)
-                    setArticleVisibleCount(ITEMS_PER_PAGE)
-                  }}
-                  className="w-full bg-white/60 border border-neutral-200 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 transition-smooth"
-                >
-                  {regions.map(reg => (
-                    <option key={reg} value={reg}>
-                      {reg === 'all' ? 'All Regions' : reg}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="mt-4 pt-4 border-t border-neutral-200">
-              <p className="text-sm text-neutral-600">
-                Showing <span className="font-semibold text-neutral-900">{visibleArticles.length}</span> of {filteredArticles.length} articles
-              </p>
-            </div>
-          </div>
-
-          {/* Articles Grid */}
-          {filteredArticles.length === 0 ? (
-            <div className="glass-card rounded-2xl p-12 text-center">
-              <div className="w-16 h-16 bg-neutral-100 rounded-full flex items-center justify-center mx-auto mb-4">
-                <svg className="w-8 h-8 text-neutral-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.172 16.172a4 4 0 015.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                </svg>
-              </div>
-              <p className="text-neutral-600 text-lg mb-2">No articles found</p>
-              <p className="text-neutral-500 text-sm">Try adjusting your search or filters</p>
-            </div>
-          ) : (
-            <>
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                {visibleArticles.map((article) => {
-                  const { level: viralityLevel, color: viralityColor } = getViralityBadge(article.trending_velocity)
-
-                  return (
-                    <Link
-                      key={article.news_id}
-                      href={`/dashboard/articles/${article.news_id}`}
-                      className="glass-card rounded-2xl shadow-sm card-lift border-glow-hover group flex flex-col overflow-hidden"
-                    >
-                      <div className="relative w-full h-40 bg-neutral-100">
-                        {article.image_scrape_url ? (
-                          <img
-                            src={article.image_scrape_url}
-                            alt={article.title}
-                            className="w-full h-full object-cover"
-                            onError={(e) => {
-                              e.currentTarget.src = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="400" height="300"%3E%3Crect fill="%23f3f4f6" width="400" height="300"/%3E%3Ctext fill="%239ca3af" font-family="sans-serif" font-size="18" x="50%25" y="50%25" text-anchor="middle" dominant-baseline="middle"%3ENo Image%3C/text%3E%3C/svg%3E'
-                            }}
-                          />
-                        ) : (
-                          <div className="w-full h-full flex items-center justify-center">
-                            <svg className="w-12 h-12 text-neutral-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
-                            </svg>
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="p-5 flex flex-col flex-1">
-                        <div className="flex items-start justify-between mb-2">
-                          <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-brand/10 text-brand">
-                            {article.category || 'News'}
-                          </span>
-                          {article['Geo region'] && (
-                            <span className="text-xs text-neutral-500">
-                              {article['Geo region']}
-                            </span>
-                          )}
-                        </div>
-
-                        <h3 className="text-base font-semibold text-neutral-900 mb-3 line-clamp-2 group-hover:text-brand transition-colors">
-                          {article.title}
-                        </h3>
-
-                        <div className="mt-auto flex items-center justify-between pt-3 border-t border-neutral-100">
-                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium ${viralityColor}`}>
-                            {viralityLevel}
-                          </span>
-                          <span className="text-xs text-neutral-500">
-                            {new Date(article.date || article.created_at).toLocaleDateString('en-US', {
-                              month: 'short',
-                              day: 'numeric',
-                              year: 'numeric'
-                            })}
-                          </span>
-                        </div>
-                      </div>
-                    </Link>
-                  )
-                })}
-              </div>
-
-              {hasMoreArticles && (
-                <div className="flex justify-center mt-8">
-                  <button
-                    onClick={() => setArticleVisibleCount(prev => prev + ITEMS_PER_PAGE)}
-                    className="glass-card hover:bg-white/80 rounded-xl px-8 py-3 text-sm font-medium text-neutral-700 hover:text-brand transition-smooth shadow-sm flex items-center gap-2"
-                  >
-                    Load More
-                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                    </svg>
-                  </button>
-                </div>
-              )}
-            </>
-          )}
-        </>
-      )}
-
-      {/* Generated Tab */}
-      {activeTab === 'generated' && (
-        <>
+        {/* Generated Tab */}
+        <TabsContent value="generated" className="space-y-5">
           {/* Search */}
-          <div className="glass-card rounded-2xl p-6 mb-6">
-            <div className="flex items-center gap-4">
-              <div className="flex-1 relative">
-                <input
-                  type="text"
-                  value={runSearch}
-                  onChange={(e) => {
-                    setRunSearch(e.target.value)
-                    setRunVisibleCount(ITEMS_PER_PAGE)
-                  }}
-                  placeholder="Search generated content..."
-                  className="w-full bg-white/60 border border-neutral-200 rounded-xl px-4 py-2.5 pl-10 text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 transition-smooth"
-                />
-                <svg className="w-5 h-5 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-                </svg>
-              </div>
-              <div className="text-sm text-neutral-600">
-                <span className="font-semibold text-neutral-900">{filteredRuns.length}</span> pieces
-              </div>
+          <div className="flex items-center gap-3">
+            <div className="relative flex-1">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+              <Input
+                value={runSearch}
+                onChange={(e) => {
+                  setRunSearch(e.target.value)
+                  setRunVisibleCount(ITEMS_PER_PAGE)
+                }}
+                placeholder="Search generated content..."
+                className="pl-9"
+              />
             </div>
+            <p className="text-xs text-muted-foreground whitespace-nowrap">
+              <span className="font-semibold text-foreground">{filteredRuns.length}</span> pieces
+            </p>
           </div>
 
           {/* Runs List */}
           {filteredRuns.length === 0 ? (
-            <div className="glass-card rounded-2xl p-12 text-center">
-              <svg className="w-16 h-16 text-neutral-300 mx-auto mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>
-              <h3 className="text-xl font-semibold text-neutral-900 mb-2">No completed content yet</h3>
-              <p className="text-neutral-600 mb-6">Start creating content to see your history here</p>
-              <Link
-                href="/dashboard/create"
-                className="inline-flex items-center gap-2 px-6 py-3 bg-brand text-white rounded-xl font-semibold hover:bg-brand/90 transition-colors"
-              >
-                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6v6m0 0v6m0-6h6m-6 0H6" />
-                </svg>
-                Create Content
+            <div className="py-16 text-center">
+              <Clock className="w-12 h-12 text-muted-foreground/40 mx-auto mb-3" />
+              <h3 className="text-lg font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-2">
+                No completed content yet
+              </h3>
+              <p className="text-sm text-muted-foreground mb-6">
+                Start creating content to see your history here
+              </p>
+              <Link href="/dashboard/create">
+                <Button className="gap-2 bg-primary hover:bg-primary/85">
+                  <Plus className="w-4 h-4" />
+                  Create Content
+                </Button>
               </Link>
             </div>
           ) : (
             <>
-              <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
                 {visibleRuns.map((run) => {
                   const article = run.news as any
                   const lensVersion = run.lens_versions as any
@@ -409,56 +238,52 @@ export default function LibraryPage() {
                     <Link
                       key={run.id}
                       href={`/dashboard/history/${run.id}`}
-                      className="block glass-card rounded-2xl shadow-sm card-lift border-glow-hover p-6 group"
+                      className="group flex flex-col rounded-[4px] border bg-card overflow-hidden hover:shadow-xl transition-all duration-300"
                     >
-                      <div className="flex items-start justify-between gap-4">
-                        <div className="flex-1 min-w-0">
-                          <h3 className="text-lg font-semibold text-neutral-900 mb-2 group-hover:text-brand transition-colors line-clamp-2">
-                            {article?.title || 'Untitled Article'}
-                          </h3>
-
-                          <div className="flex flex-wrap items-center gap-3 text-sm text-neutral-600">
-                            <div className="flex items-center gap-1.5">
-                              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
-                              </svg>
-                              <span>{lens?.name || 'Unknown Lens'}</span>
-                            </div>
-
-                            <div className="flex items-center gap-1.5">
-                              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 4v16M17 4v16M3 8h4m10 0h4M3 12h18M3 16h4m10 0h4M4 20h16a1 1 0 001-1V5a1 1 0 00-1-1H4a1 1 0 00-1 1v14a1 1 0 001 1z" />
-                              </svg>
-                              <span>{format?.spec_name || 'Unknown Format'}</span>
-                            </div>
-
-                            {article?.category && (
-                              <span className="px-2 py-0.5 bg-neutral-100 text-neutral-700 rounded-lg text-xs font-medium">
-                                {article.category}
-                              </span>
-                            )}
-                          </div>
+                      {/* Card Header */}
+                      <div className="p-4 flex-1 flex flex-col gap-3">
+                        <div className="flex items-center justify-between">
+                          <Badge variant="secondary" className="gap-1 text-[10px]">
+                            <Zap className="w-3 h-3" />
+                            {format?.spec_name || 'Unknown Format'}
+                          </Badge>
+                          <Badge variant="outline" className="text-[10px] text-primary border-primary/20 bg-primary/5 font-semibold">
+                            Completed
+                          </Badge>
                         </div>
 
-                        <div className="flex flex-col items-end gap-2 flex-shrink-0">
-                          <div className="flex items-center gap-2">
-                            {(run as any).automation_id && (
-                              <span className="px-2 py-0.5 bg-violet-100 text-violet-700 rounded-lg text-xs font-medium">
-                                Automated
-                              </span>
-                            )}
-                            <span className="px-3 py-1 bg-emerald-100 text-emerald-700 rounded-full text-xs font-semibold">
-                              Completed
-                            </span>
-                          </div>
-                          <span className="text-sm text-neutral-500">
-                            {new Date(run.completed_at || run.created_at).toLocaleDateString('en-US', {
-                              month: 'short',
-                              day: 'numeric',
-                              year: 'numeric',
-                            })}
-                          </span>
+                        <h3 className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground text-lg leading-tight line-clamp-2 group-hover:text-primary transition-colors">
+                          {article?.title || 'Untitled Article'}
+                        </h3>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge variant="secondary" className="gap-1 text-[10px]">
+                            <Lightbulb className="w-3 h-3" />
+                            {lens?.name || 'Unknown Lens'}
+                          </Badge>
+                          {article?.category && (
+                            <Badge variant="outline" className="text-[10px]">
+                              {article.category}
+                            </Badge>
+                          )}
+                          {(run as any).automation_id && (
+                            <Badge variant="default" className="text-[10px] bg-violet-500">
+                              Automated
+                            </Badge>
+                          )}
                         </div>
+                      </div>
+
+                      {/* Card Footer */}
+                      <div className="px-4 py-3 bg-muted/50 border-t flex items-center justify-between">
+                        <span className="text-[10px] text-muted-foreground flex items-center gap-1">
+                          <Clock className="w-3 h-3" />
+                          {new Date(run.completed_at || run.created_at).toLocaleDateString('en-US', {
+                            month: 'short',
+                            day: 'numeric',
+                          })}
+                        </span>
+                        <ArrowRight className="w-3.5 h-3.5 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity" />
                       </div>
                     </Link>
                   )
@@ -466,22 +291,147 @@ export default function LibraryPage() {
               </div>
 
               {hasMoreRuns && (
-                <div className="flex justify-center mt-8">
-                  <button
+                <div className="flex justify-center py-4">
+                  <Button
+                    variant="outline"
                     onClick={() => setRunVisibleCount(prev => prev + ITEMS_PER_PAGE)}
-                    className="glass-card hover:bg-white/80 rounded-xl px-8 py-3 text-sm font-medium text-neutral-700 hover:text-brand transition-smooth shadow-sm flex items-center gap-2"
+                    className="gap-2"
                   >
                     Load More
-                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                    </svg>
-                  </button>
+                    <ChevronDown className="w-4 h-4" />
+                  </Button>
                 </div>
               )}
             </>
           )}
-        </>
-      )}
+        </TabsContent>
+
+        {/* Saved Tab */}
+        <TabsContent value="saved" className="space-y-5">
+          {/* Search */}
+          <div className="relative">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+            <Input
+              value={savedSearch}
+              onChange={(e) => {
+                setSavedSearch(e.target.value)
+                setSavedVisibleCount(ITEMS_PER_PAGE)
+              }}
+              placeholder="Search saved articles..."
+              className="pl-9"
+            />
+          </div>
+
+          <p className="text-xs text-muted-foreground">
+            Showing <span className="font-semibold text-foreground">{filteredSaved.length}</span> saved articles
+          </p>
+
+          {filteredSaved.length === 0 ? (
+            <div className="py-16 text-center">
+              <Bookmark className="w-12 h-12 text-muted-foreground/40 mx-auto mb-3" />
+              <h3 className="text-lg font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-2">
+                No saved articles yet
+              </h3>
+              <p className="text-sm text-muted-foreground mb-6">
+                Save articles from the Sources page to find them here later
+              </p>
+              <Link href="/dashboard/articles">
+                <Button variant="outline" className="gap-2">
+                  Browse Sources
+                </Button>
+              </Link>
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                {visibleSaved.map((saved) => {
+                  const article = saved.news as any
+                  if (!article) return null
+                  const { level: viralityLevel, variant: viralityVariant } = getViralityBadge(article.trending_velocity)
+
+                  return (
+                    <div
+                      key={saved.id}
+                      className="group flex flex-col rounded-[4px] border bg-card overflow-hidden hover:shadow-xl transition-all duration-300"
+                    >
+                      <Link href={`/dashboard/articles/${article.news_id}`}>
+                        <div className="relative aspect-[16/9] bg-muted overflow-hidden">
+                          {article.image_scrape_url ? (
+                            <Image
+                              src={article.image_scrape_url}
+                              alt=""
+                              fill
+                              className="object-cover group-hover:scale-105 transition-transform duration-700"
+                              sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
+                            />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center">
+                              <Calendar className="w-8 h-8 text-muted-foreground/40" />
+                            </div>
+                          )}
+                          {article.category && (
+                            <div className="absolute top-2 left-2">
+                              <Badge variant="secondary" className="bg-card/90 backdrop-blur-sm text-foreground text-[10px] font-semibold rounded-[16px]">
+                                {article.category}
+                              </Badge>
+                            </div>
+                          )}
+                        </div>
+                      </Link>
+
+                      <div className="flex-1 p-4 flex flex-col gap-2">
+                        <Link href={`/dashboard/articles/${article.news_id}`}>
+                          <h3 className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground text-lg leading-tight line-clamp-2 group-hover:text-primary transition-colors">
+                            {article.title}
+                          </h3>
+                        </Link>
+                        <div className="flex items-center gap-2 mt-auto pt-2 border-t border-border">
+                          <Badge variant={viralityVariant} className="text-[10px]">
+                            {viralityLevel}
+                          </Badge>
+                          <span className="text-[10px] text-muted-foreground">
+                            {new Date(article.date || article.created_at).toLocaleDateString('en-US', {
+                              month: 'short',
+                              day: 'numeric',
+                            })}
+                          </span>
+                          {article['Geo region'] && (
+                            <span className="text-[10px] text-muted-foreground ml-auto flex items-center gap-1">
+                              <Globe className="w-3 h-3" />
+                              {article['Geo region']}
+                            </span>
+                          )}
+                          <button
+                            onClick={() => handleUnsave(article.news_id)}
+                            disabled={unsavingId === article.news_id}
+                            className="ml-auto p-1 text-primary hover:text-primary/85 transition-colors disabled:opacity-50"
+                            title="Remove from saved"
+                          >
+                            <BookmarkX className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+
+              {hasMoreSaved && (
+                <div className="flex justify-center py-4">
+                  <Button
+                    variant="outline"
+                    onClick={() => setSavedVisibleCount(prev => prev + ITEMS_PER_PAGE)}
+                    className="gap-2"
+                  >
+                    Load More
+                    <ChevronDown className="w-4 h-4" />
+                  </Button>
+                </div>
+              )}
+            </>
+          )}
+        </TabsContent>
+      </Tabs>
     </div>
   )
 }

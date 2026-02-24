@@ -7,16 +7,25 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
+# Dependencies
 node_modules
+
+# Build output
 dist
 dist-ssr
-*.local
-
-# Next.js build output
 .next
+out
+build
+coverage
 
-# TypeScript build info
-tsconfig.tsbuildinfo
+# TypeScript incremental build cache
+*.tsbuildinfo
+
+# Local environment files
+.env*.local
+.env
+.env.*
+!.env.example
 
 # Editor directories and files
 .vscode/*
@@ -28,5 +37,15 @@ tsconfig.tsbuildinfo
 *.njsproj
 *.sln
 *.sw?
+
+# Deployment
 .vercel
-.env*.local
+
+# Local tool state
+.claude/settings.local.json
+
+# Dev/debug artifacts
+test_run_*.txt
+test_run_*.json
+n8n_workflow_builder.js
+news_prod.json

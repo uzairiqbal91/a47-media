@@ -2,9 +2,18 @@
 
 import { useState, useEffect } from 'react'
 import Link from 'next/link'
-import { createClient } from '@/lib/supabase/client'
+import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from '@/components/ui/dialog'
 import type { AutomationWithRelations } from '@/types/database'
 import { AutomationCard } from '@/components/automations/AutomationCard'
+import { Loader2, AlertCircle, CheckCircle, X, RefreshCw, Info, Plus, Trash2 } from 'lucide-react'
 
 const MAX_AUTOMATIONS = 4
 
@@ -12,6 +21,10 @@ export default function AutomationsPage() {
   const [automations, setAutomations] = useState<AutomationWithRelations[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null)
+  const [isDeleting, setIsDeleting] = useState(false)
+  const [successMessage, setSuccessMessage] = useState<string | null>(null)
+  const [runningId, setRunningId] = useState<string | null>(null)
 
   const fetchAutomations = async () => {
     try {
@@ -53,11 +66,15 @@ export default function AutomationsPage() {
     }
   }
 
-  const handleDelete = async (id: string) => {
-    if (!confirm('Are you sure you want to delete this automation?')) return
+  const handleDeleteClick = (id: string) => {
+    setDeleteTargetId(id)
+  }
 
+  const handleDeleteConfirm = async () => {
+    if (!deleteTargetId) return
+    setIsDeleting(true)
     try {
-      const response = await fetch(`/api/automations/${id}`, {
+      const response = await fetch(`/api/automations/${deleteTargetId}`, {
         method: 'DELETE',
       })
 
@@ -66,9 +83,34 @@ export default function AutomationsPage() {
         throw new Error(data.error || 'Failed to delete automation')
       }
 
-      setAutomations(prev => prev.filter(a => a.id !== id))
+      setAutomations(prev => prev.filter(a => a.id !== deleteTargetId))
+      setDeleteTargetId(null)
     } catch (err: any) {
       setError(err.message)
+    } finally {
+      setIsDeleting(false)
+    }
+  }
+
+  const handleRunNow = async (id: string) => {
+    setRunningId(id)
+    setError(null)
+    setSuccessMessage(null)
+
+    try {
+      const response = await fetch(`/api/automations/${id}/run`, { method: 'POST' })
+      const result = await response.json()
+
+      if (result.success) {
+        setSuccessMessage('Content generated successfully! View in Library.')
+        fetchAutomations() // Refresh to update run_count and last_run_at
+      } else {
+        setError(result.error || 'Automation run failed')
+      }
+    } catch (err: any) {
+      setError('Failed to run automation')
+    } finally {
+      setRunningId(null)
     }
   }
 
@@ -79,7 +121,7 @@ export default function AutomationsPage() {
     return (
       <div className="max-w-5xl mx-auto">
         <div className="flex items-center justify-center h-64">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-brand"></div>
+          <Loader2 className="w-8 h-8 animate-spin text-primary" />
         </div>
       </div>
     )
@@ -90,18 +132,15 @@ export default function AutomationsPage() {
       {/* Header */}
       <div className="flex items-center justify-between mb-8">
         <div>
-          <h1 className="text-3xl font-bold text-neutral-900 mb-2">Automations</h1>
-          <p className="text-neutral-600">
+          <h1 className="text-3xl lg:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-1">Automations</h1>
+          <p className="text-sm text-muted-foreground">
             Set up automatic content generation workflows
           </p>
         </div>
-        <Link
-          href="/dashboard/automations/create"
-          className={`px-6 py-3 rounded-xl text-sm font-semibold transition-colors ${
-            automations.length >= MAX_AUTOMATIONS
-              ? 'bg-neutral-200 text-neutral-500 cursor-not-allowed'
-              : 'bg-brand text-white hover:bg-brand/90'
-          }`}
+        <Button
+          asChild
+          disabled={automations.length >= MAX_AUTOMATIONS}
+          className="gap-2"
           onClick={(e) => {
             if (automations.length >= MAX_AUTOMATIONS) {
               e.preventDefault()
@@ -109,22 +148,34 @@ export default function AutomationsPage() {
             }
           }}
         >
-          + Create Automation
-        </Link>
+          <Link href="/dashboard/automations/wizard">
+            <Plus className="w-4 h-4" />
+            Create Automation
+          </Link>
+        </Button>
       </div>
+
+      {/* Success Message */}
+      {successMessage && (
+        <div className="mb-6 p-4 rounded-lg border border-primary/20 bg-primary/5 text-primary">
+          <div className="flex items-start gap-3">
+            <CheckCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
+            <p className="text-sm font-medium">{successMessage}</p>
+            <button onClick={() => setSuccessMessage(null)} className="ml-auto hover:opacity-70">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Error Message */}
       {error && (
-        <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-xl text-red-800">
+        <div className="mb-6 p-4 rounded-lg border border-destructive/20 bg-destructive/5 text-destructive">
           <div className="flex items-start gap-3">
-            <svg className="w-5 h-5 flex-shrink-0 mt-0.5" fill="currentColor" viewBox="0 0 20 20">
-              <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
-            </svg>
+            <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
             <p className="text-sm font-medium">{error}</p>
-            <button onClick={() => setError(null)} className="ml-auto text-red-600 hover:text-red-800">
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-              </svg>
+            <button onClick={() => setError(null)} className="ml-auto hover:opacity-70">
+              <X className="w-4 h-4" />
             </button>
           </div>
         </div>
@@ -132,36 +183,34 @@ export default function AutomationsPage() {
 
       {/* Stats */}
       <div className="grid grid-cols-3 gap-4 mb-8">
-        <div className="bg-white/40 backdrop-blur-xl rounded-xl border border-white/80 p-4 shadow-lg shadow-black/5">
-          <p className="text-sm text-neutral-500 mb-1">Total Automations</p>
-          <p className="text-2xl font-bold text-neutral-900">{automations.length} / {MAX_AUTOMATIONS}</p>
+        <div className="rounded-lg border bg-card p-4">
+          <p className="text-sm text-muted-foreground mb-1">Total Automations</p>
+          <p className="text-2xl font-bold text-foreground">{automations.length} / {MAX_AUTOMATIONS}</p>
         </div>
-        <div className="bg-white/40 backdrop-blur-xl rounded-xl border border-white/80 p-4 shadow-lg shadow-black/5">
-          <p className="text-sm text-neutral-500 mb-1">Active</p>
-          <p className="text-2xl font-bold text-emerald-600">{activeCount}</p>
+        <div className="rounded-lg border bg-card p-4">
+          <p className="text-sm text-muted-foreground mb-1">Active</p>
+          <p className="text-2xl font-bold text-primary">{activeCount}</p>
         </div>
-        <div className="bg-white/40 backdrop-blur-xl rounded-xl border border-white/80 p-4 shadow-lg shadow-black/5">
-          <p className="text-sm text-neutral-500 mb-1">Total Runs</p>
-          <p className="text-2xl font-bold text-neutral-900">{totalRunCount}</p>
+        <div className="rounded-lg border bg-card p-4">
+          <p className="text-sm text-muted-foreground mb-1">Total Runs</p>
+          <p className="text-2xl font-bold text-foreground">{totalRunCount}</p>
         </div>
       </div>
 
       {/* Automations Grid */}
       {automations.length === 0 ? (
-        <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 p-12 shadow-lg shadow-black/5 text-center">
-          <div className="w-16 h-16 bg-neutral-100 rounded-full flex items-center justify-center mx-auto mb-4">
-            <svg className="w-8 h-8 text-neutral-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-            </svg>
+        <div className="rounded-lg border bg-card p-12 text-center">
+          <div className="w-16 h-16 bg-muted rounded-full flex items-center justify-center mx-auto mb-4">
+            <RefreshCw className="w-8 h-8 text-muted-foreground/40" />
           </div>
-          <p className="text-neutral-600 text-lg mb-2">No automations yet</p>
-          <p className="text-neutral-500 text-sm mb-6">Create your first automation to start generating content automatically</p>
-          <Link
-            href="/dashboard/automations/create"
-            className="inline-flex items-center px-6 py-3 bg-brand text-white rounded-xl text-sm font-semibold hover:bg-brand/90 transition-colors"
-          >
-            + Create Automation
-          </Link>
+          <p className="text-foreground text-lg font-semibold mb-2">No automations yet</p>
+          <p className="text-muted-foreground text-sm mb-6">Create your first automation to start generating content automatically</p>
+          <Button asChild className="gap-2">
+            <Link href="/dashboard/automations/wizard">
+              <Plus className="w-4 h-4" />
+              Create Automation
+            </Link>
+          </Button>
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -170,7 +219,9 @@ export default function AutomationsPage() {
               key={automation.id}
               automation={automation}
               onToggle={handleToggle}
-              onDelete={handleDelete}
+              onDelete={handleDeleteClick}
+              onRunNow={handleRunNow}
+              isRunning={runningId === automation.id}
             />
           ))}
         </div>
@@ -178,20 +229,60 @@ export default function AutomationsPage() {
 
       {/* Info Banner */}
       {automations.length > 0 && automations.length < MAX_AUTOMATIONS && (
-        <div className="mt-8 p-4 bg-blue-50 border border-blue-200 rounded-xl">
+        <div className="mt-8 p-4 rounded-lg border border-primary/20 bg-primary/5">
           <div className="flex items-start gap-3">
-            <svg className="w-5 h-5 text-blue-600 flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-            </svg>
+            <Info className="w-5 h-5 text-primary flex-shrink-0 mt-0.5" />
             <div>
-              <p className="text-sm font-medium text-blue-800">How Automations Work</p>
-              <p className="text-sm text-blue-700 mt-1">
+              <p className="text-sm font-semibold text-foreground">How Automations Work</p>
+              <p className="text-sm text-muted-foreground mt-1">
                 Active automations run on schedule. The system selects matching articles, generates content using your House Lens, and notifies you when new content is ready for review.
               </p>
             </div>
           </div>
         </div>
       )}
+
+      {/* Delete confirmation dialog */}
+      <Dialog open={!!deleteTargetId} onOpenChange={(open) => !open && !isDeleting && setDeleteTargetId(null)}>
+        <DialogContent className="sm:max-w-md bg-card border-border">
+          <DialogHeader>
+            <div className="flex justify-center mb-2">
+              <div className="w-12 h-12 rounded-full bg-destructive/10 flex items-center justify-center">
+                <Trash2 className="w-6 h-6 text-destructive" />
+              </div>
+            </div>
+            <DialogTitle className="text-center font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold text-foreground">
+              Delete this automation?
+            </DialogTitle>
+            <DialogDescription className="text-center font-['Montserrat',sans-serif] text-muted-foreground">
+              Are you sure you want to delete this automation? This action cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="flex gap-3 sm:justify-center">
+            <Button
+              variant="outline"
+              onClick={() => setDeleteTargetId(null)}
+              disabled={isDeleting}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={handleDeleteConfirm}
+              disabled={isDeleting}
+            >
+              {isDeleting ? (
+                <>
+                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                  Deleting...
+                </>
+              ) : (
+                'Delete'
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

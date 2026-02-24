@@ -1,20 +1,26 @@
-import OpenAI from 'openai'
-import { z } from 'zod'
 import { NextResponse } from 'next/server'
-
-const WriteNewsScriptSchema = z.object({
-  articles: z.array(z.record(z.string(), z.any())),
-  limit: z.boolean(),
-  language: z.string().optional().default('english'),
-})
-
-const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
+import { callOpenRouter } from '@/lib/ai'
+import { createClient } from '@/lib/supabase/server'
 
 export async function POST(request: Request) {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
   try {
     const body = await request.json()
-    const parsedRequest = WriteNewsScriptSchema.parse(body)
-    const { articles, limit, language } = parsedRequest
+    const { articles, limit, language = 'english' } = body as {
+      articles: Record<string, any>[]
+      limit: boolean
+      language?: string
+    }
+
+    if (!Array.isArray(articles) || typeof limit !== 'boolean') {
+      return NextResponse.json(
+        { error: 'Invalid request: articles (array) and limit (boolean) are required' },
+        { status: 400 }
+      )
+    }
 
     const maxTokens = limit ? 150 : 500
 
@@ -26,14 +32,11 @@ export async function POST(request: Request) {
           articles
         )} in the language: ${language}. Don't write the scene of the news and headings.`
 
-    const response = await openai.chat.completions.create({
-      model: 'gpt-4o-mini',
-      messages: [{ role: 'user', content: prompt }],
-      max_tokens: maxTokens,
-      temperature: 0.3,
-    })
-
-    const content = response.choices?.[0]?.message?.content ?? ''
+    const content = await callOpenRouter(
+      'You are a professional news script writer.',
+      prompt,
+      { temperature: 0.3, maxTokens }
+    )
 
     const result = content
       .trim()
@@ -42,8 +45,9 @@ export async function POST(request: Request) {
 
     return NextResponse.json(result)
   } catch (error) {
+    console.error('[heygen/script] Error:', error)
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'An unknown error occurred' },
+      { error: 'Failed to generate script' },
       { status: 500 }
     )
   }

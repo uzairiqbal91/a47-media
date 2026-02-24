@@ -143,9 +143,9 @@ export function CanvasPreview({
   }, [isDragging, scale, onUpdateLayer])
 
   return (
-    <div className="flex-1 flex items-center justify-center p-6 bg-neutral-100 rounded-xl border border-neutral-200">
+    <div className="flex-1 flex items-center justify-center p-6 bg-muted rounded-xl border border">
       <div
-        className="relative overflow-hidden rounded-lg border border-neutral-300 transition-all duration-300"
+        className="relative overflow-hidden rounded-lg border border transition-all duration-300"
         style={{
           width: scaledWidth,
           height: scaledHeight,
@@ -227,7 +227,7 @@ export function CanvasPreview({
               )}
               {layer.requiresInput && (
                 <span
-                  className="absolute -top-5 right-0 text-[10px] font-medium px-1.5 py-0.5 rounded whitespace-nowrap flex items-center gap-0.5 bg-brand text-white"
+                  className="absolute -top-5 right-0 text-[10px] font-medium px-1.5 py-0.5 rounded whitespace-nowrap flex items-center gap-0.5 bg-primary text-white"
                 >
                   <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
                     <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />

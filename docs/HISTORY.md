@@ -101,6 +101,12 @@ Users can search the web from Step 1 via Grok (`x-ai/grok-4.1-fast:online`). Flo
 ### Feb 10, 2026 - Carousel Copy Quality Fixes
 Fixed text overflow by enforcing `max_characters` limits (already in DB but not sent to AI). Fixed credit field to always use "A47 News". Added minimum word count enforcement. Gated `news_carousel_4` to only select when article has formal quote of 60-64 words.
 
+### Feb 11-13, 2026 - Text Content Generation (upstream merge)
+Added full text-format content generation pipeline. New formats: Blog Post Long (1000w), Blog Post Short (500w), LinkedIn Post (150w), Newsletter (500w), Tweet Thread (5/8/12 tweets). Text formats skip the storyboard step — angle data substitutes as the creative brief. New files: `src/types/text-content.ts` (types + type guards), `src/lib/ai/text-prompts.ts` (format-specific prompts with shared humanizer + lens preambles), `src/components/content-display/` (5 display components). Updated content route to branch into text path; new refine route with format-specific constraint injection. Carousel headline quality fix: explicit BAD/GOOD examples instruct AI to restructure with shorter words instead of truncating. Auth pages and landing page redesigned.
+
+### Feb 18, 2026 - Documentation
+Documented text content generation logic in `docs/TEXT-CONTENT-GENERATION.md`: wizard flow, API route branch logic, angle-as-storyboard-substitute, prompt architecture (shared preambles + per-format structure), TypeScript types, display routing, refinement constraints, and key design decision (why storyboard is skipped for text).
+
 ---
 
 ## Resolved Issues

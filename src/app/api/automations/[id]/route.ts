@@ -23,6 +23,10 @@ export async function GET(
           id,
           format,
           spec_name
+        ),
+        lenses (
+          id,
+          name
         )
       `)
       .eq('id', id)
@@ -84,7 +88,7 @@ export async function PATCH(
     }
 
     if (body.schedule_type !== undefined) {
-      if (!['hourly', 'daily'].includes(body.schedule_type)) {
+      if (!['hourly', 'daily', 'weekly'].includes(body.schedule_type)) {
         return NextResponse.json({ error: 'Invalid schedule type' }, { status: 400 })
       }
       updates.schedule_type = body.schedule_type
@@ -94,11 +98,25 @@ export async function PATCH(
       updates.schedule_time = body.schedule_time
     }
 
+    if (body.schedule_days !== undefined) {
+      if (body.schedule_days !== null) {
+        if (!Array.isArray(body.schedule_days) || !body.schedule_days.every((d: number) => Number.isInteger(d) && d >= 0 && d <= 6)) {
+          return NextResponse.json({ error: 'Invalid day values in schedule_days' }, { status: 400 })
+        }
+      }
+      updates.schedule_days = body.schedule_days
+    }
+
     if (body.timezone !== undefined) {
       updates.timezone = body.timezone
     }
 
     if (body.selection_criteria !== undefined) {
+      if (body.selection_criteria?.topic_description &&
+          typeof body.selection_criteria.topic_description === 'string' &&
+          body.selection_criteria.topic_description.length > 500) {
+        return NextResponse.json({ error: 'Topic description must be 500 characters or less' }, { status: 400 })
+      }
       updates.selection_criteria = body.selection_criteria
     }
 
@@ -116,6 +134,21 @@ export async function PATCH(
       updates.format_spec_id = body.format_spec_id
     }
 
+    if (body.lens_id !== undefined) {
+      // Validate lens exists and belongs to user
+      const { data: lens } = await supabase
+        .from('lenses')
+        .select('id')
+        .eq('id', body.lens_id)
+        .eq('publisher_id', user.id)
+        .single()
+
+      if (!lens) {
+        return NextResponse.json({ error: 'Invalid House Lens' }, { status: 400 })
+      }
+      updates.lens_id = body.lens_id
+    }
+
     const { data: automation, error } = await supabase
       .from('automations')
       .update(updates)
@@ -127,6 +160,10 @@ export async function PATCH(
           id,
           format,
           spec_name
+        ),
+        lenses (
+          id,
+          name
         )
       `)
       .single()

@@ -1,108 +1,138 @@
-import { NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
-import { v4 as uuidv4 } from 'uuid';
+import { NextResponse } from 'next/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { v4 as uuidv4 } from 'uuid'
 
 export async function POST(request: Request) {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
   try {
-    const formData = await request.formData();
-    const avatar = formData.get('avatar') as string;
-    const platform = formData.get('platform') as string;
-    const title = formData.get('title') as string;
-    const userId = formData.get('user_id') as string;
-    const news_id = formData.get('news_id') as string;
-    const videoUrl = formData.get('video_url') as string;
+    const formData = await request.formData()
+    const avatar = formData.get('avatar') as string
+    const platform = formData.get('platform') as string
+    const title = formData.get('title') as string
+    const news_id = formData.get('news_id') as string
+    const videoUrl = formData.get('video_url') as string
+    const heygen_video_id = formData.get('heygen_video_id') as string | null
+    const thumbnail_url = formData.get('thumbnail_url') as string | null
+    const aspect_ratio = formData.get('aspect_ratio') as string | null
+    const language = formData.get('language') as string | null
+    const voice_id = formData.get('voice_id') as string | null
+    const script_text = formData.get('script_text') as string | null
 
-    if (!avatar || !platform || !title || !userId || !news_id || !videoUrl) {
-      return NextResponse.json({ error: 'Missing required fields' }, { status: 400 });
+    if (!avatar || !platform || !title || !news_id || !videoUrl) {
+      return NextResponse.json({ error: 'Missing required fields' }, { status: 400 })
     }
 
-    const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!
-    );
+    // Use service client for storage operations (bypasses RLS for bucket access)
+    const serviceClient = await createServiceClient()
 
-    const videoResponse = await fetch(videoUrl);
+    const videoResponse = await fetch(videoUrl)
     if (!videoResponse.ok) {
-      return NextResponse.json({ error: 'Failed to download video from provided URL' }, { status: 400 });
+      return NextResponse.json({ error: 'Failed to download video' }, { status: 400 })
     }
 
-    const contentType = videoResponse.headers.get('content-type') || 'video/mp4';
-    const arrayBuffer = await videoResponse.arrayBuffer();
-    const buffer = Buffer.from(arrayBuffer);
+    const contentType = videoResponse.headers.get('content-type') || 'video/mp4'
+    const arrayBuffer = await videoResponse.arrayBuffer()
+    const buffer = Buffer.from(arrayBuffer)
 
-    const urlFileName = videoUrl.split('/').pop()?.split('?')[0] || 'video.mp4';
-    const fileName = `${userId}/${Date.now()}-${urlFileName}`;
+    const urlFileName = videoUrl.split('/').pop()?.split('?')[0] || 'video.mp4'
+    const fileName = `${user.id}/${Date.now()}-${urlFileName}`
 
-    const { error: uploadError } = await supabase.storage
+    const { error: uploadError } = await serviceClient.storage
       .from('videos')
-      .upload(fileName, buffer, { contentType });
+      .upload(fileName, buffer, { contentType })
 
     if (uploadError) {
-      console.error('Error uploading video file:', uploadError);
-      return NextResponse.json({ error: 'Failed to upload video to storage' }, { status: 500 });
+      console.error('[videos] Upload error:', uploadError)
+      return NextResponse.json({ error: 'Failed to upload video' }, { status: 500 })
     }
 
-    const { data: urlData } = supabase.storage
+    const { data: urlData } = serviceClient.storage
       .from('videos')
-      .getPublicUrl(fileName);
+      .getPublicUrl(fileName)
 
-    if (!urlData?.publicUrl) {
-      return NextResponse.json({ error: 'Failed to generate video URL' }, { status: 500 });
-    }
-
-    const { data, error, status, statusText } = await supabase
+    const { data, error } = await supabase
       .from('videos')
       .insert([{
         id: uuidv4(),
-        video_url: videoUrl,
+        video_url: urlData?.publicUrl || videoUrl,
         avatar,
         platform,
         title,
-        user_id: userId,
-        news_id
+        user_id: user.id,
+        news_id,
+        status: 'completed',
+        heygen_video_id,
+        thumbnail_url,
+        aspect_ratio,
+        language,
+        voice_id,
+        script_text,
       }])
-      .select();
-    
+      .select()
+
     if (error) {
-      console.error('Error inserting video data:', error);
-      return NextResponse.json({ error: 'Failed to save video data' }, { status: 500 });
+      console.error('[videos] Insert error:', error)
+      return NextResponse.json({ error: 'Failed to save video' }, { status: 500 })
     }
 
-    return NextResponse.json({ message: 'Video saved successfully', data }, { status: 201 });
+    return NextResponse.json({ message: 'Video saved successfully', data }, { status: 201 })
   } catch (err) {
-    console.error('Unexpected error:', err);
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+    console.error('[videos] Error:', err)
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }
 
-export async function GET(request: Request) {
+export async function GET() {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
   try {
-    const { searchParams } = new URL(request.url);
-    const user_id = searchParams.get('user_id');
-
-    if (!user_id) {
-      return NextResponse.json({ error: 'Missing user_id parameter' }, { status: 400 });
-    }
-
-    const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!
-    )
-    
-    // Fetch videos by user_id
     const { data, error } = await supabase
       .from('videos')
       .select('*')
-      .eq('user_id', user_id);
+      .eq('user_id', user.id)
+      .order('created_at', { ascending: false })
 
     if (error) {
-      console.error('Error fetching videos:', error);
-      return NextResponse.json({ error: 'Failed to fetch videos' }, { status: 500 });
+      console.error('[videos] Fetch error:', error)
+      return NextResponse.json({ error: 'Failed to fetch videos' }, { status: 500 })
     }
 
-    return NextResponse.json({ data }, { status: 200 });
+    return NextResponse.json({ data }, { status: 200 })
   } catch (err) {
-    console.error('Unexpected error:', err);
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+    console.error('[videos] Error:', err)
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+  }
+}
+
+export async function DELETE(request: Request) {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  try {
+    const { id } = await request.json()
+    if (!id) return NextResponse.json({ error: 'Missing video id' }, { status: 400 })
+
+    // RLS ensures user can only delete their own videos
+    const { error } = await supabase
+      .from('videos')
+      .delete()
+      .eq('id', id)
+      .eq('user_id', user.id)
+
+    if (error) {
+      console.error('[videos] Delete error:', error)
+      return NextResponse.json({ error: 'Failed to delete video' }, { status: 500 })
+    }
+
+    return NextResponse.json({ message: 'Video deleted' }, { status: 200 })
+  } catch (err) {
+    console.error('[videos] Error:', err)
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }

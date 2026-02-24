@@ -32,11 +32,13 @@ export async function callOpenRouter(
     temperature?: number
     maxTokens?: number
     model?: string
+    timeout?: number
+    responseFormat?: { type: 'json_object' }
   } = {}
 ): Promise<string> {
-  const { temperature = 0.7, maxTokens = 4096, model } = options
+  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat } = options
 
-  const payload: OpenRouterRequest = {
+  const payload: OpenRouterRequest & { response_format?: { type: string } } = {
     model: model || MODEL,
     messages: [
       { role: 'system', content: systemPrompt },
@@ -45,6 +47,7 @@ export async function callOpenRouter(
     temperature,
     max_tokens: maxTokens,
     stream: false,
+    ...(responseFormat && { response_format: responseFormat }),
   }
 
   let lastError: Error | null = null
@@ -60,6 +63,7 @@ export async function callOpenRouter(
           'X-Title': 'Publisher Lens',
         },
         body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(timeout),
       })
 
       if (!response.ok) {
@@ -130,6 +134,7 @@ export async function callOpenRouterStream(
           'X-Title': 'Publisher Lens',
         },
         body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(180_000), // 180s timeout for streaming
       })
 
       if (!response.ok) {
@@ -203,7 +208,7 @@ export async function callOpenRouterStream(
  */
 const IMAGE_MODEL = 'google/gemini-3-pro-image-preview'
 
-export async function callOpenRouterImageGen(prompt: string): Promise<{
+export async function callOpenRouterImageGen(prompt: string, aspectRatio: string = '9:16'): Promise<{
   base64Data: string
   mimeType: string
   textResponse?: string
@@ -212,7 +217,7 @@ export async function callOpenRouterImageGen(prompt: string): Promise<{
     model: IMAGE_MODEL,
     messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
     modalities: ['image', 'text'],
-    image_config: { aspect_ratio: '9:16' },
+    image_config: { aspect_ratio: aspectRatio },
     stream: false,
   }
 
@@ -229,6 +234,7 @@ export async function callOpenRouterImageGen(prompt: string): Promise<{
           'X-Title': 'Publisher Lens',
         },
         body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(60_000), // 60s timeout
       })
 
       if (!response.ok) {
@@ -289,50 +295,45 @@ export async function callOpenRouterImageGen(prompt: string): Promise<{
 }
 
 /**
- * Parse JSON from AI response (handles markdown code blocks)
+ * Parse JSON from AI response with 3-layer fallback.
+ * Uses generic overload for gradual type safety migration.
+ *
+ * Layer 1: Direct JSON.parse (fastest path)
+ * Layer 2: Strip markdown fences (```json ... ```)
+ * Layer 3: jsonrepair (fixes truncated JSON, missing quotes, trailing commas, extra text)
+ *
+ * Returns null instead of throwing on truly invalid input.
  */
-export function parseAIResponse(response: string): any {
-  // Remove markdown code blocks if present
-  let cleaned = response.trim()
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function parseAIResponse<T = any>(response: string): T | null {
+  const text = response.trim()
 
-  // Remove ```json and ``` markers
-  if (cleaned.startsWith('```json')) {
-    cleaned = cleaned.slice(7)
-  } else if (cleaned.startsWith('```')) {
-    cleaned = cleaned.slice(3)
-  }
-
-  if (cleaned.endsWith('```')) {
-    cleaned = cleaned.slice(0, -3)
-  }
-
-  cleaned = cleaned.trim()
-
-  // Try direct parse first
+  // Layer 1: Direct JSON.parse (fastest path)
   try {
-    return JSON.parse(cleaned)
+    return JSON.parse(text) as T
   } catch {
-    // Fallback: extract the first JSON object or array from the response
-    // This handles cases where the AI adds text before/after the JSON
-    const objectMatch = cleaned.match(/\{[\s\S]*\}/)
-    const arrayMatch = cleaned.match(/\[[\s\S]*\]/)
-
-    // Try whichever starts first in the response
-    const objectIdx = objectMatch ? cleaned.indexOf(objectMatch[0]) : Infinity
-    const arrayIdx = arrayMatch ? cleaned.indexOf(arrayMatch[0]) : Infinity
-
-    const bestMatch = objectIdx <= arrayIdx ? objectMatch?.[0] : arrayMatch?.[0]
-
-    if (bestMatch) {
-      try {
-        return JSON.parse(bestMatch)
-      } catch {
-        // Fall through to error
-      }
-    }
-
-    console.error('Failed to parse AI response as JSON')
-    console.error('Response (first 500 chars):', cleaned.substring(0, 500))
-    throw new Error('AI returned invalid JSON format')
+    // continue to next layer
   }
+
+  // Layer 2: Strip markdown fences (```json ... ```)
+  const fenceMatch = text.match(/```(?:json)?\s*([\s\S]*?)```/)
+  if (fenceMatch) {
+    try {
+      return JSON.parse(fenceMatch[1].trim()) as T
+    } catch {
+      // continue to next layer
+    }
+  }
+
+  // Layer 3: jsonrepair (handles trailing text, missing quotes, truncated JSON, etc.)
+  try {
+    const { jsonrepair } = require('jsonrepair')
+    return JSON.parse(jsonrepair(text)) as T
+  } catch {
+    // all layers exhausted
+  }
+
+  console.error('Failed to parse AI response as JSON after 3-layer fallback')
+  console.error('Response (first 500 chars):', text.substring(0, 500))
+  return null
 }

@@ -1,6 +1,6 @@
 # A47 Media Workbench
 
-*Last Updated: February 12, 2026*
+*Last Updated: February 23, 2026*
 
 AI-powered content automation platform that transforms verified news articles into publish-ready multi-format content while maintaining authentic brand voice through the "House Lens" system.
 
@@ -29,24 +29,39 @@ npm run dev
 ```
 src/
 ├── app/                    # Next.js 14 App Router
-│   ├── api/               # API routes (runs, search, figma, webhook)
+│   ├── api/               # API routes (runs, search, figma, webhook, automations, help)
 │   ├── auth/              # Authentication pages
 │   └── dashboard/         # Main application pages
 ├── components/            # React components
-│   ├── wizard/            # 6-step content creation wizard
+│   ├── wizard/            # 6-step content creation wizard (40/60 split layout)
+│   │   └── right-panels/  # Step-specific right panel views
+│   ├── automations/       # Automation wizard & cards
+│   ├── articles/          # Article detail components
+│   ├── help/              # FAQ chatbot widget
 │   ├── figma/             # Figma template integration
 │   ├── lens/              # House Lens management
-│   └── ui/                # Reusable UI components
+│   └── ui/                # Reusable UI components (shadcn/ui)
 ├── lib/                   # Core utilities
 │   ├── ai/               # AI prompts & OpenRouter client
+│   ├── automation/        # Automation execution engine (scheduler, pipeline, selectors)
 │   ├── templates/         # Template selection & formatting
 │   ├── figma/             # Figma backend integration
 │   ├── supabase/          # Database clients (server & browser)
 │   └── utils/            # Shared utilities
 └── types/                # TypeScript type definitions
 
-docs/                      # Documentation (see below)
-.claude/                   # Claude Code auto memory
+worker/                    # VPS video worker (separate deployment)
+├── server.ts             # Express server, job queue, FFmpeg pipeline
+├── scene-processor.ts    # TTS + I2V/T2I per scene
+├── remotion/             # Remotion video overlay compositions
+└── pipeline/             # DashScope API clients
+
+docs/                      # Documentation
+├── plans/                # Implementation plans (living documents)
+├── solutions/            # Documented solutions (searchable)
+├── brainstorms/          # Feature brainstorm documents
+└── archive/              # Historical reference (may be outdated)
+
 CLAUDE.md                  # AI assistant context (actively maintained)
 README.md                  # This file (actively maintained)
 ```
@@ -94,6 +109,13 @@ N8N_CALLBACK_SECRET=your_secret
 
 # Figma Backend
 FIGMA_API_URL=http://figma-backend:8200
+
+# Video Worker (VPS)
+VIDEO_WORKER_URL=http://video-worker:3100
+VIDEO_WORKER_SECRET=your_worker_secret
+
+# Audio (DashScope)
+DASHSCOPE_API_KEY=your_dashscope_key
 ```
 
 See [CLAUDE.md](CLAUDE.md) for detailed setup and project-specific patterns.
@@ -113,9 +135,13 @@ See [CLAUDE.md](CLAUDE.md) for detailed setup and project-specific patterns.
 **Key Capabilities**:
 - House Lens System - Define brand voice across 6 structured sections
 - Multi-Format Output - Video, audio, text, graphic generation
+- Video Automation - VPS worker pipeline (TTS, I2V/T2I, FFmpeg, Remotion overlays)
 - Keyword Web Search - Grok live search + deep research + summarization
 - Carousel Generation - Dynamic template selection from database
 - Figma Template Integration - Upload JSON, edit layers, render images
+- Automations - Scheduled content generation with article/angle selection
+- Help & Onboarding - FAQ chatbot, documentation, onboarding checklist
+- Credit System - Per-generation credit tracking
 - Progressive Image Loading - n8n generates images with real-time progress
 - Version Control - Track and compare multiple content versions
 
@@ -128,7 +154,8 @@ See [CLAUDE.md](CLAUDE.md) for detailed setup and project-specific patterns.
 - `news` - Source articles (editorial + user-searched, uses `source_type`)
 - `runs`, `artifacts`, `content_outputs` - Content generation pipeline
 - `templates`, `user_templates` - Carousel templates & Figma ownership
-- `brand_kits`, `automations`, `notifications` - Supporting features
+- `video_types` - Video mode configs (presenter, voiceover, kinetic)
+- `brand_kits`, `automations`, `notifications`, `credits` - Supporting features
 
 **Important patterns**:
 - RLS enabled on all tables (service role key for admin operations)

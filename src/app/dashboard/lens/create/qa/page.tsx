@@ -2,7 +2,7 @@ import { LensQAWizard } from '@/components/lens/LensQAWizard'
 
 export default function LensQAPage() {
   return (
-    <div className="max-w-5xl mx-auto">
+    <div className="-mx-4 lg:-mx-8 -my-8">
       <LensQAWizard />
     </div>
   )

@@ -1,5 +1,7 @@
 'use client'
 
+import { Spinner } from '@/components/ui/spinner'
+
 export type ProcessingStage = 'queued' | 'scraping' | 'deep_research' | 'summarizing' | 'saving' | 'done' | 'failed'
 
 export interface ProcessingArticle {
@@ -39,12 +41,12 @@ export function ProcessingOverlay({
   const progressPercent = total > 0 ? Math.round(((completed + failed) / total) * 100) : 0
 
   return (
-    <div className="bg-white/80 backdrop-blur-xl rounded-2xl border border-white/80 p-6 shadow-xl">
+    <div className="rounded-lg border bg-card p-6 shadow-xl">
       {/* Header */}
       <div className="flex items-center justify-between mb-5">
         <div>
-          <h4 className="text-lg font-bold text-neutral-900">Processing Articles</h4>
-          <p className="text-sm text-neutral-500 mt-0.5">
+          <h4 className="text-lg font-bold text-foreground">Processing Articles</h4>
+          <p className="text-sm text-muted-foreground mt-0.5">
             {completed} of {total} complete{failed > 0 ? ` · ${failed} failed` : ''}
           </p>
         </div>
@@ -52,7 +54,7 @@ export function ProcessingOverlay({
         {!isAllDone && (
           <button
             onClick={onCancel}
-            className="text-sm text-neutral-500 hover:text-neutral-700 transition-colors"
+            className="text-sm text-muted-foreground hover:text-foreground transition-colors"
           >
             Cancel
           </button>
@@ -60,9 +62,9 @@ export function ProcessingOverlay({
       </div>
 
       {/* Progress bar */}
-      <div className="w-full h-2 bg-neutral-100 rounded-full mb-6 overflow-hidden">
+      <div className="w-full h-2 bg-muted rounded-full mb-6 overflow-hidden">
         <div
-          className="h-full bg-brand rounded-full transition-all duration-500 ease-out"
+          className="h-full bg-primary rounded-full transition-all duration-500 ease-out"
           style={{ width: `${progressPercent}%` }}
         />
       </div>
@@ -75,8 +77,8 @@ export function ProcessingOverlay({
             className={`
               flex items-center gap-3 p-3 rounded-xl transition-colors
               ${article.stage === 'done' ? 'bg-emerald-50/50' : ''}
-              ${article.stage === 'failed' ? 'bg-red-50/50' : ''}
-              ${article.stage !== 'done' && article.stage !== 'failed' && article.stage !== 'queued' ? 'bg-brand/5' : ''}
+              ${article.stage === 'failed' ? 'bg-destructive/5' : ''}
+              ${article.stage !== 'done' && article.stage !== 'failed' && article.stage !== 'queued' ? 'bg-primary/5' : ''}
             `}
           >
             {/* Status icon */}
@@ -89,34 +91,31 @@ export function ProcessingOverlay({
                 </div>
               )}
               {article.stage === 'failed' && (
-                <div className="w-6 h-6 rounded-full bg-red-500 flex items-center justify-center">
+                <div className="w-6 h-6 rounded-full bg-destructive flex items-center justify-center">
                   <svg className="w-3.5 h-3.5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M6 18L18 6M6 6l12 12" />
                   </svg>
                 </div>
               )}
               {article.stage === 'queued' && (
-                <div className="w-6 h-6 rounded-full bg-neutral-200 flex items-center justify-center">
-                  <span className="text-xs font-bold text-neutral-500">{i + 1}</span>
+                <div className="w-6 h-6 rounded-full bg-muted flex items-center justify-center">
+                  <span className="text-xs font-bold text-muted-foreground">{i + 1}</span>
                 </div>
               )}
               {article.stage !== 'done' && article.stage !== 'failed' && article.stage !== 'queued' && (
                 <div className="w-6 h-6 flex items-center justify-center">
-                  <svg className="w-5 h-5 text-brand animate-spin" fill="none" viewBox="0 0 24 24">
-                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-                  </svg>
+                  <Spinner className="w-5 h-5 text-primary" />
                 </div>
               )}
             </div>
 
             {/* Article info */}
             <div className="flex-1 min-w-0">
-              <p className="text-sm font-medium text-neutral-900 truncate">{article.title}</p>
+              <p className="text-sm font-medium text-foreground truncate">{article.title}</p>
               <p className={`text-xs mt-0.5 ${
-                article.stage === 'failed' ? 'text-red-600' :
+                article.stage === 'failed' ? 'text-destructive' :
                 article.stage === 'done' ? 'text-emerald-600' :
-                'text-neutral-500'
+                'text-muted-foreground'
               }`}>
                 {article.stage === 'failed' && article.error
                   ? article.error
@@ -132,7 +131,7 @@ export function ProcessingOverlay({
       {isAllDone && completed > 0 && (
         <button
           onClick={onComplete}
-          className="mt-6 w-full flex items-center justify-center gap-2 px-6 py-3 bg-brand text-white font-semibold rounded-xl hover:bg-brand/90 transition-colors"
+          className="mt-6 w-full flex items-center justify-center gap-2 px-6 py-3 bg-primary text-white font-semibold rounded-xl hover:bg-primary/90 transition-colors"
         >
           Continue with Article
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -143,10 +142,10 @@ export function ProcessingOverlay({
 
       {isAllDone && completed === 0 && (
         <div className="mt-6 text-center">
-          <p className="text-sm text-red-600 mb-3">All articles failed to process.</p>
+          <p className="text-sm text-destructive mb-3">All articles failed to process.</p>
           <button
             onClick={onCancel}
-            className="text-sm font-medium text-brand hover:underline"
+            className="text-sm font-medium text-primary hover:underline"
           >
             Try a different search
           </button>

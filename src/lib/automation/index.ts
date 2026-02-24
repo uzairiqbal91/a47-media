@@ -5,6 +5,10 @@ export {
   generateAnglesForRun,
   generateStoryboardForRun,
   generateContentForRun,
+  synthesizeAudioForRun,
   triggerN8nImageGeneration,
+  executeAutomation,
+  updateAutomationStats,
+  createNotification,
 } from './pipeline'
-export type { PipelineResult, ContentResult } from './pipeline'
+export type { PipelineResult, ContentResult, ExecutionResult } from './pipeline'
