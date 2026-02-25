@@ -128,7 +128,8 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
     day: 'numeric',
   })
   const displayTitle = parseResearchTitle(article.deep_research_article, article.title)
-  const cleanedOrigin = article.news_origin
+  const isTopicArticle = article.source_type === 'user_topic'
+  const cleanedOrigin = (!isTopicArticle && article.news_origin)
     ? article.news_origin.replace(/\s+on\s+\d{4}-\d{2}-\d{2}.*$/i, '').trim() || 'A47 News Wire'
     : null
   const whyThisMattersHook = article.article_detail_json
@@ -162,9 +163,16 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
                 className="aspect-video w-full relative"
               >
                 <div className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/90 via-black/50 to-transparent p-6 md:p-8 pt-24">
-                  <Badge className="bg-primary text-white hover:bg-primary mb-3 border-none shadow-sm">
-                    {article.category || 'Uncategorized'}
-                  </Badge>
+                  <div className="flex items-center gap-2 mb-3">
+                    {isTopicArticle && (
+                      <Badge className="bg-white/20 backdrop-blur-sm text-white hover:bg-white/30 border-none shadow-sm">
+                        AI-synthesized
+                      </Badge>
+                    )}
+                    <Badge className="bg-primary text-white hover:bg-primary border-none shadow-sm">
+                      {article.category || 'Uncategorized'}
+                    </Badge>
+                  </div>
                   <h1 className="text-2xl md:text-3xl lg:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-white leading-tight mb-3">
                     {displayTitle}
                   </h1>
@@ -185,6 +193,11 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
             ) : (
               <div className="p-6 md:p-8">
                 <div className="flex items-center gap-2 mb-4 flex-wrap">
+                  {isTopicArticle && (
+                    <Badge variant="outline" className="border-primary text-primary bg-primary/5">
+                      AI-synthesized
+                    </Badge>
+                  )}
                   <Badge className="bg-primary text-white hover:bg-primary border-none">
                     {article.category || 'Uncategorized'}
                   </Badge>
@@ -218,6 +231,11 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
               <div className="space-y-3 mb-6">
                 {/* Top row: badges + metadata */}
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm font-['Montserrat',sans-serif]">
+                  {isTopicArticle && (
+                    <Badge variant="outline" className="border-primary text-primary bg-primary/5">
+                      AI-synthesized from topic
+                    </Badge>
+                  )}
                   {trendingLabel && (
                     <Badge
                       variant="outline"
@@ -327,8 +345,8 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
                   </div>
                 )}
 
-                {/* Origin */}
-                {(cleanedOrigin || article.original_url) && (
+                {/* Origin — hidden for synthesized topic articles */}
+                {!isTopicArticle && (cleanedOrigin || article.original_url) && (
                   <div className="flex justify-between items-center text-sm">
                     <span className="text-muted-foreground font-['Montserrat',sans-serif] flex items-center gap-1.5">
                       <Building2 className="h-3.5 w-3.5" />
@@ -351,8 +369,8 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
               </div>
             </Card>
 
-            {/* Source Link */}
-            {article.original_url && (
+            {/* Source Link — hidden for synthesized topic articles */}
+            {article.original_url && !isTopicArticle && (
               <Card className="p-4 border-border bg-card">
                 <h4 className="text-sm font-bold font-['Montserrat',sans-serif] text-foreground mb-3">Original Source</h4>
                 <a

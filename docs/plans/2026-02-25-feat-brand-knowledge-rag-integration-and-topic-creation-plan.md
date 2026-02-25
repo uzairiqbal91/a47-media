@@ -479,16 +479,16 @@ const runSearch = useCallback(async (searchTopic?: string) => {
 
 ##### 3.5 TypeScript type updates
 
-- [ ] Update `src/types/database.ts:128`: `source_type?: 'editorial' | 'user_search' | 'user_topic'`
-- [ ] Create `NewsSourceType` union type in `src/types/wizard.ts`
-- [ ] Update any switch/if statements that exhaustively check `source_type`
+- [x] Update `src/types/database.ts:128`: `source_type?: 'editorial' | 'user_search' | 'user_topic'`
+- [ ] Create `NewsSourceType` union type in `src/types/wizard.ts` — SKIPPED: `WizardArticle.source_type` is `string | null` which is sufficient; no exhaustive checks exist
+- [ ] Update any switch/if statements that exhaustively check `source_type` — N/A: no exhaustive switch/if on source_type found
 
 ##### 3.6 Article display for synthesized content
 
-- [ ] Add badge in article list/detail when `source_type === 'user_topic'`: "AI-synthesized from topic"
-- [ ] Article detail page: hide "news origin" section for synthesized articles (no original URL)
-- [ ] Library: show topic-based articles with distinct indicator
-- [ ] Add acceptance criterion: Topic articles appear correctly in article list, detail page, and video page (verify privacy filter compatibility)
+- [x] Add badge in article list/detail when `source_type === 'user_topic'`: "AI-synthesized from topic"
+- [x] Article detail page: hide "news origin" section for synthesized articles (no original URL)
+- [x] Library: show topic-based articles with distinct indicator
+- [x] Add acceptance criterion: Topic articles appear correctly in article list, detail page, and video page (verify privacy filter compatibility)
 
 **Success criteria**: User types "how flowers are beneficial for you", gets a synthesized article that incorporates their uploaded florist brand documents, then creates a carousel from it through Steps 2-6. User can still search for specific real news articles via keyword search.
 
