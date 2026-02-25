@@ -342,6 +342,26 @@ Make it actionable for content creators to execute from.
 
     console.log('[Storyboard API] Artifact saved successfully as version', newVersionNumber)
 
+    // Fire-and-forget: trigger storyboard image generation for video format
+    if (formatType === 'video' && parsed?.video_structure?.acts) {
+      const totalBeats = parsed.video_structure.acts.reduce(
+        (sum: number, act: any) => sum + (act.beats?.length || 0),
+        0
+      )
+      if (totalBeats > 0) {
+        const url = new URL(request.url)
+        const baseUrl = `${url.protocol}//${url.host}`
+        fetch(`${baseUrl}/api/runs/${runId}/storyboard/images`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Cookie': request.headers.get('cookie') || '',
+          },
+        }).catch(err => console.error('[Storyboard API] Failed to trigger image generation:', err))
+        console.log(`[Storyboard API] Triggered storyboard image generation for ${totalBeats} beats`)
+      }
+    }
+
     // Mark run as 'complete' (storyboard approved) so content generation is unblocked
     const { error: statusError } = await supabase
       .from('runs')

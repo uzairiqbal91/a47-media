@@ -2,11 +2,10 @@
 
 import React, { useState, useEffect, useRef } from 'react'
 import { createClient } from '@/lib/supabase/client'
-import { Lightbulb } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import type { WizardData, WizardAngle, ArtifactVersion } from '@/types/wizard'
-import { WizardCard } from './right-panels/WizardCard'
+import { AngleDetailView } from './right-panels/AngleDetailView'
 import { CardSlider } from './right-panels/CardSlider'
 import { RightPanelLayout } from './right-panels/RightPanelLayout'
 
@@ -73,33 +72,9 @@ export function Step4GenerateAngles({
   useEffect(() => {
     if (!angles || angles.length === 0 || selectedAngleIndex === null) return
 
-    const cards = angles.map((angle, index) => {
-      const badges: Array<{ label: string; variant: 'primary' | 'secondary' | 'accent' | 'muted' }> = []
-      const engagement = typeof angle.engagement_potential === 'string' ? angle.engagement_potential : null
-      const alignment = typeof angle.lens_alignment === 'string' ? angle.lens_alignment : null
-      if (engagement) {
-        badges.push({ label: engagement, variant: 'accent' })
-      }
-      if (alignment) {
-        badges.push({ label: alignment, variant: 'secondary' })
-      }
-      if (angle.is_recommended) {
-        badges.push({ label: 'Recommended', variant: 'primary' })
-      }
-
-      return (
-        <WizardCard
-          key={index}
-          icon={<Lightbulb className="w-5 h-5" />}
-          title={angle.angle_title || angle.title || `Angle ${index + 1}`}
-          subtitle={angle.one_sentence_thesis}
-          description={(typeof angle.rationale === 'string' ? angle.rationale : null) || angle.description}
-          badges={badges}
-          selected={selectedAngleIndex === index}
-          onClick={() => handleSelectAngle(index)}
-        />
-      )
-    })
+    const cards = angles.map((angle, index) => (
+      <AngleDetailView key={index} angle={angle} />
+    ))
 
     onRightPanelUpdate(
       <RightPanelLayout label="Story Angles">

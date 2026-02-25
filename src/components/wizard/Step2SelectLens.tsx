@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import type { WizardData, WizardLens } from '@/types/wizard'
 import { isLensUsable } from '@/lib/lens/lens-validation'
 import { getCardSummary } from '@/lib/lens/types'
-import { WizardCard } from './right-panels/WizardCard'
+import { LensSummaryCard } from '@/components/lens/LensSummaryCard'
 import { CardSlider } from './right-panels/CardSlider'
 import { RightPanelLayout } from './right-panels/RightPanelLayout'
 
@@ -58,25 +58,16 @@ export function Step2SelectLens({
       const cardSummary = getCardSummary(payload)
       const color = ICON_COLORS[index % ICON_COLORS.length]
 
-      const badges: Array<{ label: string; variant: 'primary' | 'secondary' | 'accent' | 'muted' }> = []
-      if (cardSummary?.topics) {
-        cardSummary.topics.slice(0, 3).forEach(topic => {
-          badges.push({ label: topic, variant: 'secondary' })
-        })
-      }
-
       return (
-        <WizardCard
+        <LensSummaryCard
           key={lens.id}
-          icon={
-            <Dna className="w-5 h-5" style={{ color }} />
-          }
-          title={lens.name}
-          subtitle={cardSummary?.tone || undefined}
-          description={cardSummary?.summary || undefined}
-          badges={badges}
-          selected={selectedLensId === lens.id}
-          onClick={() => setSelectedLensId(lens.id)}
+          lensName={lens.name}
+          cardSummary={cardSummary}
+          variant="selection"
+          isSelected={selectedLensId === lens.id}
+          iconColor={color}
+          isAnimated={false}
+          isActive={false}
         />
       )
     })
