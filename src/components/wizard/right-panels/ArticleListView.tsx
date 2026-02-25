@@ -131,6 +131,11 @@ export const ArticleListView = React.memo(function ArticleListView({
                   {article.title}
                 </p>
                 <div className="flex items-center gap-2 mt-1 text-xs text-muted-foreground">
+                  {article.source_type === 'user_topic' && (
+                    <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-primary/10 text-primary text-xs font-medium">
+                      AI-synthesized
+                    </span>
+                  )}
                   {article.category && (
                     <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-muted text-xs font-medium">
                       {article.category}
