@@ -52,7 +52,7 @@ const CATEGORIES: { key: string; meta: CategoryMeta }[] = [
     },
   },
   {
-    key: 'graphics',
+    key: 'graphic',
     meta: {
       icon: <Image className="w-5 h-5" />,
       label: 'Graphics',

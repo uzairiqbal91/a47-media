@@ -16,7 +16,7 @@ export interface PresenterConfig {
 }
 
 /** Format category union */
-export type FormatCategory = 'video' | 'audio' | 'text' | 'graphics'
+export type FormatCategory = 'video' | 'audio' | 'text' | 'graphic'
 
 export interface WizardArticle {
   news_id: string
