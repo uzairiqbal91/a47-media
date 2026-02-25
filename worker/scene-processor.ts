@@ -1,8 +1,9 @@
 import { resolve } from 'node:path';
 import { copyFileSync } from 'node:fs';
-import type { SceneInstruction, SceneResult, VideoWorkerMode } from './types.js';
+import type { SceneInstruction, SceneResult, VideoWorkerMode, SceneConfig } from './types.js';
 import type { SceneLog } from './run-logger.js';
-import { getPresenter } from './presenters.js';
+import { getPresenter, getPresenterFromPayload, type PresenterConfig } from './presenters.js';
+import type { PresenterPayload } from './types.js';
 import { DashScopeClient } from './pipeline/dashscope-client.js';
 import { TaskPoller } from './pipeline/task-poller.js';
 import { generateTTS } from './pipeline/tts.js';
@@ -10,6 +11,8 @@ import { generateI2V } from './pipeline/i2v.js';
 import { generateImage, T2I_MODEL } from './pipeline/text-to-image.js';
 import { downloadFile } from './pipeline/downloader.js';
 import { uploadToSupabase } from './pipeline/upload.js';
+import { acquireSceneClips, type AcquiredClip } from './pipeline/clip-acquirer.js';
+import { transcribeWordTimestamps } from './pipeline/whisper.js';
 import * as video from './pipeline/video.js';
 import { logger } from './logger.js';
 
@@ -95,25 +98,6 @@ async function generateBrollAI(
   return { images, fallbackUsed: false };
 }
 
-// Helper: collect b-roll image local paths from BrollImage array
-async function collectBrollPaths(
-  brollImages: BrollImage[],
-  workDir: string,
-  prefix: string,
-): Promise<string[]> {
-  const paths: string[] = [];
-  for (let i = 0; i < brollImages.length; i++) {
-    if (brollImages[i].localPath) {
-      paths.push(brollImages[i].localPath);
-    } else {
-      const imgPath = resolve(workDir, `${prefix}_broll_fallback_${i}.jpg`);
-      await downloadFile(brollImages[i].supabaseUrl, imgPath);
-      paths.push(imgPath);
-    }
-  }
-  return paths;
-}
-
 // Helper: Ken Burns + concat b-roll images into a single video
 async function kenBurnsConcat(
   imagePaths: string[],
@@ -153,6 +137,32 @@ async function kenBurnsConcat(
   return concatPath;
 }
 
+// Helper: concat video clip paths into a single video (hard cuts)
+async function concatClips(
+  clipPaths: string[],
+  workDir: string,
+  prefix: string,
+): Promise<string> {
+  if (clipPaths.length === 0) {
+    throw new Error('No clips to concatenate');
+  }
+  if (clipPaths.length === 1) {
+    return clipPaths[0]; // single clip — no concat needed
+  }
+
+  // Normalize clips for consistent codec parameters before concat
+  const normPaths: string[] = [];
+  for (let i = 0; i < clipPaths.length; i++) {
+    const normPath = resolve(workDir, `${prefix}_clip_norm_${i}.mp4`);
+    await video.normalizeVideo(clipPaths[i], normPath);
+    normPaths.push(normPath);
+  }
+
+  const concatPath = resolve(workDir, `${prefix}_clips_concat.mp4`);
+  await video.concatCopy(normPaths, concatPath);
+  return concatPath;
+}
+
 // Helper: init scene log from instruction
 function initSceneLog(scene: SceneInstruction): SceneLog {
   return {
@@ -182,10 +192,11 @@ async function processPresenterScene(
   poller: TaskPoller,
   workDir: string,
   runId: string,
+  sceneConfig: SceneConfig,
+  presenter: PresenterConfig,
 ): Promise<ProcessSceneResult> {
   const sceneStart = Date.now();
   const prefix = scene.id.replace(/-/g, '_');
-  const presenter = getPresenter(scene.presenter);
 
   logger.info({ sceneId: scene.id, presenter: presenter.name, mode: 'presenter' }, 'Processing scene');
 
@@ -230,11 +241,15 @@ async function processPresenterScene(
     elapsedMs: Date.now() - ttsStart,
   };
 
-  // 2. Split audio
-  logger.info({ sceneId: scene.id }, '[2/11] Split audio');
+  // 2. Split audio + Whisper STT (parallel — both read same file independently)
+  logger.info({ sceneId: scene.id }, '[2/11] Split audio + Whisper STT');
   const onCamAudioPath = resolve(workDir, `${prefix}_tts_oncam.wav`);
   const brollAudioPath = resolve(workDir, `${prefix}_tts_broll.wav`);
-  await video.splitAudio(fullAudioPath, effectiveOnCamSec, onCamAudioPath, brollAudioPath);
+
+  const [, wordTimestamps] = await Promise.all([
+    video.splitAudio(fullAudioPath, effectiveOnCamSec, onCamAudioPath, brollAudioPath),
+    transcribeWordTimestamps(fullAudioPath, workDir, prefix),
+  ]);
 
   // 3. Upload on-cam audio
   logger.info({ sceneId: scene.id }, '[3/11] Upload on-cam audio');
@@ -248,10 +263,10 @@ async function processPresenterScene(
     `runs/${runId}/audio/${prefix}_full.wav`,
   );
 
-  // 4+5. I2V + T2I in parallel
-  logger.info({ sceneId: scene.id }, '[4+5/11] I2V + T2I b-roll (parallel)');
+  // 4+5. I2V + B-roll clip acquisition in parallel
+  logger.info({ sceneId: scene.id }, '[4+5/9] I2V + B-roll clips (parallel)');
 
-  const [i2vResult, brollResult] = await Promise.all([
+  const [i2vResult, clipResult] = await Promise.all([
     generateI2V(client, poller, {
       prompt: scene.videoPrompt,
       negativePrompt: presenter.negativePrompt,
@@ -259,10 +274,14 @@ async function processPresenterScene(
       audioUrl: supabaseOnCamUrl,
       duration: effectiveOnCamSec,
     }),
-    generateBrollAI(client, scene, workDir, prefix, runId, presenter),
+    acquireSceneClips(
+      scene.brollVideoQueries || [],
+      scene.brollImagePrompts || [],
+      brollDuration,
+      { workDir, prefix, targetDurationSec: sceneConfig.clipDurationSec },
+      { dashScopeClient: client, runId },
+    ),
   ]);
-
-  const { images: brollImages, fallbackUsed } = brollResult;
 
   sceneLog.i2v = {
     model: I2V_MODEL,
@@ -280,29 +299,17 @@ async function processPresenterScene(
   sceneLog.broll = {
     queries: scene.brollQueries,
     imagePrompts: scene.brollImagePrompts || [],
-    results: brollImages.map((img) => ({
-      query: img.query,
-      imagePrompt: img.imagePrompt,
-      imageUrl: img.supabaseUrl,
-      source: img.source,
-      relevanceScore: img.relevanceScore,
-      t2iModel: img.t2iModel,
-      t2iTaskId: img.t2iTaskId,
-      t2iElapsedMs: img.t2iElapsedMs,
-    })),
-    fallbackUsed,
-    totalImages: brollImages.length,
+    results: [],
+    fallbackUsed: clipResult.clipPaths.length === 0,
+    totalImages: 0,
+    clips: clipResult.clipLogs.map((c) => ({ source: c.source, durationSec: c.durationSec })),
   };
 
-  // 6. Download I2V clip
-  logger.info({ sceneId: scene.id }, '[6/11] Downloading I2V clip');
+  // 6. Download I2V clip + trim if duration drifts
+  logger.info({ sceneId: scene.id }, '[6/9] Downloading I2V clip');
   const onCamVideoPath = resolve(workDir, `${prefix}_oncam_raw.mp4`);
   await downloadFile(i2vResult.videoUrl, onCamVideoPath);
 
-  const brollImagePaths = await collectBrollPaths(brollImages, workDir, prefix);
-
-  // 6b. Trim I2V if duration drifts
-  logger.info({ sceneId: scene.id }, '[6b/11] Check I2V duration');
   const i2vMeta = await video.probe(onCamVideoPath);
   let effectiveOnCamPath = onCamVideoPath;
 
@@ -312,21 +319,51 @@ async function processPresenterScene(
     effectiveOnCamPath = trimmedPath;
   }
 
-  // 7-8. Ken Burns + concat
-  logger.info({ sceneId: scene.id }, '[7-8/11] Ken Burns + concat');
-  const brollConcatPath = await kenBurnsConcat(brollImagePaths, brollDuration, workDir, prefix);
+  // 7. Concat B-roll clips
+  logger.info({ sceneId: scene.id, clipCount: clipResult.clipPaths.length }, '[7/9] Concat B-roll clips');
+  let brollConcatPath: string;
 
-  // 9. Replace audio on B-roll video
-  logger.info({ sceneId: scene.id }, '[9/11] B-roll + voiceover');
+  if (clipResult.clipPaths.length > 0) {
+    brollConcatPath = await concatClips(clipResult.clipPaths, workDir, prefix);
+  } else {
+    // All clips failed — generate emergency fallback with presenter portrait
+    logger.warn({ sceneId: scene.id }, 'All B-roll clips failed, using portrait Ken Burns fallback');
+    const fallbackImgPath = resolve(workDir, `${prefix}_broll_fallback.jpg`);
+    await downloadFile(presenter.portraitUrl, fallbackImgPath);
+    brollConcatPath = await kenBurnsConcat([fallbackImgPath], brollDuration, workDir, prefix);
+  }
+
+  // 7b. Trim B-roll video to match B-roll audio duration
+  // B-roll clips can be longer than the TTS b-roll audio. -shortest with -c:v copy
+  // doesn't reliably trim, so we explicitly trim the video to the audio length.
+  const brollConcatMeta = await video.probe(brollConcatPath);
+  let effectiveBrollPath = brollConcatPath;
+  if (brollConcatMeta.duration - brollDuration > 0.1) {
+    logger.info(
+      { sceneId: scene.id, brollVideo: brollConcatMeta.duration, brollAudio: brollDuration },
+      'Trimming B-roll video to match TTS audio duration',
+    );
+    const brollTrimmedPath = resolve(workDir, `${prefix}_broll_trimmed.mp4`);
+    await video.trimToExactDuration(brollConcatPath, brollTrimmedPath, brollDuration);
+    effectiveBrollPath = brollTrimmedPath;
+  }
+
+  // 8a. Replace I2V audio with TTS on-cam audio
+  // I2V generates its own synthesized audio — swap it for the clean TTS voice
+  logger.info({ sceneId: scene.id }, '[8/9] Replace I2V audio + B-roll voiceover');
+  const onCamWithTtsPath = resolve(workDir, `${prefix}_oncam_with_tts.mp4`);
+  await video.replaceAudio(effectiveOnCamPath, onCamAudioPath, onCamWithTtsPath);
+
+  // 8b. Replace audio on B-roll video
   const brollWithAudioPath = resolve(workDir, `${prefix}_broll_with_audio.mp4`);
-  await video.replaceAudio(brollConcatPath, brollAudioPath, brollWithAudioPath);
+  await video.replaceAudio(effectiveBrollPath, brollAudioPath, brollWithAudioPath);
 
-  // 10. Normalize + concat on-cam + B-roll
-  logger.info({ sceneId: scene.id }, '[10/11] Compose scene');
+  // 9. Normalize + concat on-cam + B-roll
+  logger.info({ sceneId: scene.id }, '[9/9] Compose scene');
   const normOnCamPath = resolve(workDir, `${prefix}_oncam_norm.mp4`);
   const normBrollPath = resolve(workDir, `${prefix}_broll_norm.mp4`);
 
-  await video.normalizeVideo(effectiveOnCamPath, normOnCamPath);
+  await video.normalizeVideo(onCamWithTtsPath, normOnCamPath);
   await video.normalizeVideo(brollWithAudioPath, normBrollPath);
 
   const composedPath = resolve(workDir, `${prefix}_composed.mp4`);
@@ -353,6 +390,7 @@ async function processPresenterScene(
       fullAudioPath,
       fullAudioUrl: supabaseFullAudioUrl,
       elapsedMs,
+      wordTimestamps: wordTimestamps ?? undefined,
     },
     sceneLog,
   };
@@ -368,10 +406,11 @@ async function processVoiceoverScene(
   poller: TaskPoller,
   workDir: string,
   runId: string,
+  sceneConfig: SceneConfig,
+  presenter: PresenterConfig,
 ): Promise<ProcessSceneResult> {
   const sceneStart = Date.now();
   const prefix = scene.id.replace(/-/g, '_');
-  const presenter = getPresenter(scene.presenter);
 
   logger.info({ sceneId: scene.id, mode: 'voiceover' }, 'Processing scene');
 
@@ -392,10 +431,11 @@ async function processVoiceoverScene(
   const audioMeta = await video.probeAudio(fullAudioPath);
   const fullDuration = audioMeta.duration;
 
-  const supabaseFullAudioUrl = await uploadToSupabase(
-    fullAudioPath,
-    `runs/${runId}/audio/${prefix}_full.wav`,
-  );
+  // Upload + Whisper STT in parallel (both read same file independently)
+  const [supabaseFullAudioUrl, wordTimestamps] = await Promise.all([
+    uploadToSupabase(fullAudioPath, `runs/${runId}/audio/${prefix}_full.wav`),
+    transcribeWordTimestamps(fullAudioPath, workDir, prefix),
+  ]);
 
   sceneLog.tts = {
     model: TTS_MODEL,
@@ -411,41 +451,58 @@ async function processVoiceoverScene(
     elapsedMs: Date.now() - ttsStart,
   };
 
-  // 2. Generate b-roll images
-  logger.info({ sceneId: scene.id }, '[2/6] T2I b-roll images');
-  const brollResult = await generateBrollAI(client, scene, workDir, prefix, runId, presenter);
-  const { images: brollImages, fallbackUsed } = brollResult;
+  // 2. Acquire B-roll clips (YouTube → Pexels → T2I+Ken Burns fallback)
+  logger.info({ sceneId: scene.id }, '[2/5] Acquiring B-roll clips');
+  const clipResult = await acquireSceneClips(
+    scene.brollVideoQueries || [],
+    scene.brollImagePrompts || [],
+    fullDuration,
+    { workDir, prefix, targetDurationSec: sceneConfig.clipDurationSec },
+    { dashScopeClient: client, runId },
+  );
 
   sceneLog.broll = {
     queries: scene.brollQueries,
     imagePrompts: scene.brollImagePrompts || [],
-    results: brollImages.map((img) => ({
-      query: img.query,
-      imagePrompt: img.imagePrompt,
-      imageUrl: img.supabaseUrl,
-      source: img.source,
-      relevanceScore: img.relevanceScore,
-      t2iModel: img.t2iModel,
-      t2iTaskId: img.t2iTaskId,
-      t2iElapsedMs: img.t2iElapsedMs,
-    })),
-    fallbackUsed,
-    totalImages: brollImages.length,
+    results: [],
+    fallbackUsed: clipResult.clipPaths.length === 0,
+    totalImages: 0,
+    clips: clipResult.clipLogs.map((c) => ({ source: c.source, durationSec: c.durationSec })),
   };
 
-  // 3. Collect b-roll paths
-  const brollImagePaths = await collectBrollPaths(brollImages, workDir, prefix);
+  // 3. Concat B-roll clips
+  logger.info({ sceneId: scene.id, clipCount: clipResult.clipPaths.length }, '[3/5] Concat B-roll clips');
+  let brollConcatPath: string;
 
-  // 4. Ken Burns + concat (full audio duration)
-  logger.info({ sceneId: scene.id, images: brollImagePaths.length, duration: fullDuration }, '[3-4/6] Ken Burns + concat');
-  const brollConcatPath = await kenBurnsConcat(brollImagePaths, fullDuration, workDir, prefix);
+  if (clipResult.clipPaths.length > 0) {
+    brollConcatPath = await concatClips(clipResult.clipPaths, workDir, prefix);
+  } else {
+    // All clips failed — generate emergency fallback with presenter portrait
+    logger.warn({ sceneId: scene.id }, 'All B-roll clips failed, using portrait Ken Burns fallback');
+    const fallbackImgPath = resolve(workDir, `${prefix}_broll_fallback.jpg`);
+    await downloadFile(presenter.portraitUrl, fallbackImgPath);
+    brollConcatPath = await kenBurnsConcat([fallbackImgPath], fullDuration, workDir, prefix);
+  }
 
-  // 5. Replace audio on b-roll video with voiceover
-  logger.info({ sceneId: scene.id }, '[5/6] B-roll + voiceover audio');
+  // 3b. Trim B-roll video to match TTS audio duration
+  const brollConcatMeta = await video.probe(brollConcatPath);
+  let effectiveBrollPath = brollConcatPath;
+  if (brollConcatMeta.duration - fullDuration > 0.1) {
+    logger.info(
+      { sceneId: scene.id, brollVideo: brollConcatMeta.duration, brollAudio: fullDuration },
+      'Trimming B-roll video to match TTS audio duration',
+    );
+    const brollTrimmedPath = resolve(workDir, `${prefix}_broll_trimmed.mp4`);
+    await video.trimToExactDuration(brollConcatPath, brollTrimmedPath, fullDuration);
+    effectiveBrollPath = brollTrimmedPath;
+  }
+
+  // 4. Replace audio on B-roll video with voiceover
+  logger.info({ sceneId: scene.id }, '[4/5] B-roll + voiceover audio');
   const composedPath = resolve(workDir, `${prefix}_composed.mp4`);
-  await video.replaceAudio(brollConcatPath, fullAudioPath, composedPath);
+  await video.replaceAudio(effectiveBrollPath, fullAudioPath, composedPath);
 
-  // 6. Probe final
+  // 5. Probe final
   const composedMeta = await video.probe(composedPath);
   const elapsedMs = Date.now() - sceneStart;
 
@@ -466,6 +523,7 @@ async function processVoiceoverScene(
       fullAudioPath,
       fullAudioUrl: supabaseFullAudioUrl,
       elapsedMs,
+      wordTimestamps: wordTimestamps ?? undefined,
     },
     sceneLog,
   };
@@ -481,62 +539,69 @@ async function processKineticScene(
   poller: TaskPoller,
   workDir: string,
   runId: string,
-  cardDurationSec: number = DEFAULT_CARD_DURATION_SEC,
+  sceneConfig: SceneConfig,
+  presenter: PresenterConfig,
 ): Promise<ProcessSceneResult> {
   const sceneStart = Date.now();
   const prefix = scene.id.replace(/-/g, '_');
-  const presenter = getPresenter(scene.presenter);
+  const cardDurationSec = sceneConfig.cardDurationSec || DEFAULT_CARD_DURATION_SEC;
 
   logger.info({ sceneId: scene.id, mode: 'kinetic', cardDurationSec }, 'Processing scene');
 
   const sceneLog = initSceneLog(scene);
 
-  // 1. Generate background image (1 per scene)
-  logger.info({ sceneId: scene.id }, '[1/3] T2I background image');
-  const brollResult = await generateBrollAI(client, scene, workDir, prefix, runId, presenter);
-  const { images: brollImages, fallbackUsed } = brollResult;
+  const numCards = scene.textCards?.length || 1;
+  const sceneDuration = cardDurationSec * numCards;
+
+  // 1. Acquire background clips (YouTube → Pexels → T2I+Ken Burns fallback)
+  logger.info({ sceneId: scene.id }, '[1/3] Acquiring background clips');
+  const clipResult = await acquireSceneClips(
+    scene.brollVideoQueries || [],
+    scene.brollImagePrompts || [],
+    sceneDuration,
+    { workDir, prefix, targetDurationSec: sceneConfig.clipDurationSec },
+    { dashScopeClient: client, runId },
+  );
 
   sceneLog.broll = {
     queries: scene.brollQueries,
     imagePrompts: scene.brollImagePrompts || [],
-    results: brollImages.map((img) => ({
-      query: img.query,
-      imagePrompt: img.imagePrompt,
-      imageUrl: img.supabaseUrl,
-      source: img.source,
-      relevanceScore: img.relevanceScore,
-      t2iModel: img.t2iModel,
-      t2iTaskId: img.t2iTaskId,
-      t2iElapsedMs: img.t2iElapsedMs,
-    })),
-    fallbackUsed,
-    totalImages: brollImages.length,
+    results: [],
+    fallbackUsed: clipResult.clipPaths.length === 0,
+    totalImages: 0,
+    clips: clipResult.clipLogs.map((c) => ({ source: c.source, durationSec: c.durationSec })),
   };
 
-  // Use the first image as background
-  const bgImagePath = brollImages[0].localPath
-    || resolve(workDir, `${prefix}_bg_fallback.jpg`);
+  // 2. Concat + darken clips for text readability
+  logger.info({ sceneId: scene.id, clipCount: clipResult.clipPaths.length }, '[2/3] Concat + darken background');
+  let bgVideoPath: string;
 
-  if (!brollImages[0].localPath) {
-    await downloadFile(brollImages[0].supabaseUrl, bgImagePath);
+  if (clipResult.clipPaths.length > 0) {
+    const rawBgPath = await concatClips(clipResult.clipPaths, workDir, prefix);
+    // Darken real clips so text cards are readable
+    bgVideoPath = resolve(workDir, `${prefix}_bg_dark.mp4`);
+    await video.darkenVideo(rawBgPath, bgVideoPath, 0.5);
+  } else {
+    // All clips failed — fall back to T2I + Ken Burns
+    logger.warn({ sceneId: scene.id }, 'All clips failed, using T2I + Ken Burns fallback');
+    const brollResult = await generateBrollAI(client, scene, workDir, prefix, runId, presenter);
+    const bgImagePath = brollResult.images[0].localPath
+      || resolve(workDir, `${prefix}_bg_fallback.jpg`);
+    if (!brollResult.images[0].localPath) {
+      await downloadFile(brollResult.images[0].supabaseUrl, bgImagePath);
+    }
+    bgVideoPath = resolve(workDir, `${prefix}_bg_kb.mp4`);
+    await video.kenBurns(bgImagePath, bgVideoPath, sceneDuration, {
+      fps: FPS,
+      width: WIDTH,
+      height: HEIGHT,
+      motion: video.selectMotion(0),
+    });
   }
 
-  // 2. Ken Burns on background for card duration
-  const numCards = scene.textCards?.length || 1;
-  const sceneDuration = cardDurationSec * numCards;
-
-  logger.info({ sceneId: scene.id, duration: sceneDuration }, '[2/3] Ken Burns background');
-  const kbPath = resolve(workDir, `${prefix}_bg_kb.mp4`);
-  await video.kenBurns(bgImagePath, kbPath, sceneDuration, {
-    fps: FPS,
-    width: WIDTH,
-    height: HEIGHT,
-    motion: video.selectMotion(0),
-  });
-
-  // 3. The Ken Burns video IS the composed scene (text overlay added by Remotion later)
+  // 3. The background video IS the composed scene (text overlay added by Remotion later)
   const composedPath = resolve(workDir, `${prefix}_composed.mp4`);
-  copyFileSync(kbPath, composedPath);
+  copyFileSync(bgVideoPath, composedPath);
 
   const composedMeta = await video.probe(composedPath);
   const elapsedMs = Date.now() - sceneStart;
@@ -572,16 +637,20 @@ export async function processScene(
   workDir: string,
   runId: string,
   workerMode: VideoWorkerMode = 'presenter',
-  sceneConfig: Record<string, unknown> = {},
+  sceneConfig: SceneConfig = { brollAudioVolume: 0, clipDurationSec: 5 },
+  presenterPayload?: PresenterPayload | null,
 ): Promise<ProcessSceneResult> {
+  // Resolve presenter once: payload-driven (user-selected) > scene.presenter (AI-assigned) > Ali fallback
+  const resolvedPresenter = presenterPayload
+    ? getPresenterFromPayload(presenterPayload)
+    : getPresenter(scene.presenter);
+
   switch (workerMode) {
     case 'voiceover':
-      return processVoiceoverScene(scene, client, poller, workDir, runId);
-    case 'kinetic': {
-      const cardDurationSec = (sceneConfig.cardDurationSec as number) || DEFAULT_CARD_DURATION_SEC;
-      return processKineticScene(scene, client, poller, workDir, runId, cardDurationSec);
-    }
+      return processVoiceoverScene(scene, client, poller, workDir, runId, sceneConfig, resolvedPresenter);
+    case 'kinetic':
+      return processKineticScene(scene, client, poller, workDir, runId, sceneConfig, resolvedPresenter);
     default:
-      return processPresenterScene(scene, client, poller, workDir, runId);
+      return processPresenterScene(scene, client, poller, workDir, runId, sceneConfig, resolvedPresenter);
   }
 }

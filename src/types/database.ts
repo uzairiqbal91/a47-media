@@ -151,6 +151,9 @@ export interface Run {
   automation_id?: string
   skip_reason?: string
   video_type_id?: string | null
+  presenter_id?: string | null
+  background_id?: string | null
+  voice_name?: string | null
   created_at: string
   completed_at?: string
 }
@@ -259,6 +262,55 @@ export interface VideoType {
   sort_order: number
   created_at: string
   updated_at: string
+}
+
+// ============================================
+// PRESENTER / VOICE / BACKGROUND DEFINITIONS
+// ============================================
+
+export interface Presenter {
+  id: string
+  publisher_id: string | null
+  slug: string
+  name: string
+  gender: 'male' | 'female'
+  default_voice: string
+  video_prompt_base: string
+  negative_prompt: string
+  thumbnail_url: string | null
+  is_active: boolean
+  sort_order: number
+  created_at: string
+}
+
+export interface PresenterBackground {
+  id: string
+  publisher_id: string | null
+  slug: string
+  name: string
+  description: string | null
+  thumbnail_url: string | null
+  prompt_fragment: string
+  is_active: boolean
+  sort_order: number
+  created_at: string
+}
+
+export interface PresenterComposite {
+  id: string
+  presenter_id: string
+  background_id: string
+  composite_url: string
+  is_active: boolean
+}
+
+export interface TtsVoice {
+  id: string
+  name: string
+  gender: 'male' | 'female'
+  description: string | null
+  sample_url: string | null
+  is_active: boolean
 }
 
 // ============================================

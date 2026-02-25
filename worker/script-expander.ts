@@ -1,6 +1,6 @@
 import type { VideoStructure, SceneInstruction, VideoBeat, VideoTypeConfig, VideoWorkerMode, OverlayIntent } from './types.js';
 import type { ScriptExpansionLog } from './run-logger.js';
-import { PRESENTERS } from './presenters.js';
+import { getPresenterFromPayload } from './presenters.js';
 import { logger } from './logger.js';
 
 const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
@@ -52,6 +52,7 @@ interface ExpanderInput {
     emotional_arc?: string;
   } | null;
   videoType?: VideoTypeConfig | null;
+  presenterConfig?: { slug: string; name: string; voice: string; videoPromptBase: string; negativePrompt: string; backgroundPromptFragment: string; compositeUrl: string | null } | null;
 }
 
 async function callOpenRouter(
@@ -126,7 +127,13 @@ const SHARED_RULES = `10. LENS COMPLIANCE: The LENS CONTEXT contains the creator
     - Describe concrete subjects: buildings, objects, landscapes, data, documents, infrastructure
     - NO faces, NO people, NO text overlays, NO photography terms (lens, aperture, f-stop)
     - Include setting, time of day, materials, scale, composition
-    - Each prompt = one clear visual scene tied to the story beat`;
+    - Each prompt = one clear visual scene tied to the story beat
+17. B-ROLL VIDEO QUERIES (brollVideoQueries rules):
+    - Short, YouTube-searchable terms (3-6 words)
+    - ALWAYS include the subject's name or key entity (e.g., "Dubai Marina aerial footage", "Trump tariff announcement")
+    - Use action words: "footage", "timelapse", "aerial", "interview", "press conference"
+    - One query per brollImagePrompt (same count, matching order)
+    - These are used to search YouTube and stock footage libraries for real video clips`;
 
 // ── Presenter mode system prompt ────────────────────────────────────
 
@@ -304,6 +311,7 @@ function buildOutputSchema(mode: VideoWorkerMode): string {
   "videoPrompt": "",
   "brollQueries": ["query1"],
   "brollImagePrompts": ["atmospheric background description"],
+  "brollVideoQueries": ["YouTube search query for background clip"],
   "onCamDurationSec": 0,
   "presenter": "ali",
   "textCards": [{"headline": "Bold text here", "subtitle": "Optional context"}]
@@ -321,6 +329,7 @@ function buildOutputSchema(mode: VideoWorkerMode): string {
   "videoPrompt": "",
   "brollQueries": ["query1", "query2", "query3"],
   "brollImagePrompts": ["scene description 1", "scene description 2", "scene description 3"],
+  "brollVideoQueries": ["YouTube search 1", "YouTube search 2", "YouTube search 3"],
   "onCamDurationSec": 0,
   "presenter": "ali",
   "overlayIntents": [
@@ -345,6 +354,7 @@ OVERLAY INTENTS RULES:
   "videoPrompt": "full DashScope video prompt with appearance + expression + framing",
   "brollQueries": ["query1", "query2"],
   "brollImagePrompts": ["detailed scene description for AI image gen 1", "detailed scene description 2"],
+  "brollVideoQueries": ["YouTube search query 1", "YouTube search query 2"],
   "onCamDurationSec": 3,
   "presenter": "ali",
   "overlayIntents": [
@@ -386,23 +396,21 @@ export async function expandStoryboard(input: ExpanderInput): Promise<ExpanderRe
     effectsRef = await fetchEffectsReference();
   }
 
-  // Read presenter from storyboard generation_meta (set by storyboard AI)
-  const storyboardPresenter = (input.videoStructure as any)?.generation_meta?.presenter || 'ali';
-  const presenterVoice = storyboardPresenter === 'aisha' ? 'Chelsie' : 'Neil';
+  // Resolve presenter from payload (user-selected) or fallback to storyboard/ali
+  const presenter = getPresenterFromPayload(input.presenterConfig);
+  const presenterName = presenter.name;
+  const presenterVoice = presenter.voice;
 
   const presenterSection = workerMode === 'presenter' ? `
-ASSIGNED PRESENTER: ${storyboardPresenter} (voice: ${presenterVoice})
-Use this presenter for ALL scenes. Do NOT switch presenters mid-video.
-
-PRESENTER TEMPLATES:
-Ali: ${PRESENTERS.ali.videoPromptBase}
-Aisha: ${PRESENTERS.aisha.videoPromptBase}
+ASSIGNED PRESENTER: ${presenterName} (voice: ${presenterVoice})
+PRESENTER VISUAL PROMPT: ${presenter.videoPromptBase}
+Use this EXACT visual description for ALL scenes. Do NOT switch presenters mid-video.
 ` : '';
 
   const userPrompt = `Expand these ${allBeats.length} video storyboard beats into pipeline-ready SceneInstruction JSON.
 
 VIDEO MODE: ${workerMode.toUpperCase()}
-ASSIGNED PRESENTER: ${storyboardPresenter} (voice: ${presenterVoice})
+ASSIGNED PRESENTER: ${presenterName} (voice: ${presenterVoice})
 
 NEWS TITLE: ${input.newsTitle}
 TARGET DURATION: ${input.durationSec}s
@@ -470,6 +478,7 @@ ${buildOutputSchema(workerMode)}`;
       videoPrompt: s.videoPrompt,
       brollQueries: s.brollQueries,
       brollImagePrompts: s.brollImagePrompts || [],
+      brollVideoQueries: s.brollVideoQueries || [],
       onCamDurationSec: s.onCamDurationSec,
       presenter: s.presenter,
       overlayIntents: s.overlayIntents || [],

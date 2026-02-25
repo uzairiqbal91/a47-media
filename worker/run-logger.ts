@@ -34,6 +34,11 @@ export interface BrollLog {
   }>;
   fallbackUsed: boolean;
   totalImages: number;
+  // Real clip acquisition logs (when using YouTube/Pexels)
+  clips?: Array<{
+    source: 'youtube' | 'pexels' | 'ai-generated';
+    durationSec: number;
+  }>;
 }
 
 export interface I2VLog {
@@ -85,6 +90,7 @@ export interface ScriptExpansionLog {
     videoPrompt: string;
     brollQueries: string[];
     brollImagePrompts: string[];
+    brollVideoQueries?: string[];
     onCamDurationSec: number;
     presenter: string;
     overlayIntents?: unknown[];

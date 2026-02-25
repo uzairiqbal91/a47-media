@@ -1,13 +1,14 @@
 'use client'
 
-import { useState, useEffect, useRef, useMemo } from 'react'
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { createClient } from '@/lib/supabase/client'
-import { Check, Video, Mic, FileText, Image } from 'lucide-react'
+import { Check, Video, Mic, FileText, Image, ChevronDown } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { WizardCard } from './right-panels/WizardCard'
 import { CardSlider } from './right-panels/CardSlider'
 import { RightPanelLayout } from './right-panels/RightPanelLayout'
-import type { WizardData, WizardFormatSpec, VideoType } from '@/types/wizard'
+import type { WizardData, WizardFormatSpec, VideoType, PresenterConfig } from '@/types/wizard'
+import type { Presenter, PresenterBackground, PresenterComposite, TtsVoice } from '@/types/database'
 
 interface Step3Props {
   wizardData: WizardData
@@ -92,6 +93,94 @@ export function Step3SelectFormat({
   const [isCreatingRun, setIsCreatingRun] = useState(false)
   const isCreatingRunRef = useRef(false)
 
+  // Presenter customization state
+  const [presenters, setPresenters] = useState<Presenter[]>([])
+  const [backgrounds, setBackgrounds] = useState<PresenterBackground[]>([])
+  const [composites, setComposites] = useState<PresenterComposite[]>([])
+  const [voices, setVoices] = useState<TtsVoice[]>([])
+  const [selectedPresenterId, setSelectedPresenterId] = useState<string | null>(
+    wizardData.presenterConfig?.presenterId || null
+  )
+  const [selectedBackgroundId, setSelectedBackgroundId] = useState<string | null>(
+    wizardData.presenterConfig?.backgroundId || null
+  )
+  const [selectedVoiceName, setSelectedVoiceName] = useState<string | null>(
+    wizardData.presenterConfig?.voiceName || null
+  )
+  const [voiceDropdownOpen, setVoiceDropdownOpen] = useState(false)
+
+  // Fetch presenter data when video category is selected
+  useEffect(() => {
+    if (selectedCategory !== 'video') return
+
+    const supabase = createClient()
+
+    async function fetchPresenterData() {
+      const [presenterRes, bgRes, compRes, voiceRes] = await Promise.all([
+        supabase.from('presenters').select('*').eq('is_active', true).order('sort_order'),
+        supabase.from('presenter_backgrounds').select('*').eq('is_active', true).order('sort_order'),
+        supabase.from('presenter_composites').select('*').eq('is_active', true),
+        supabase.from('tts_voices').select('*').eq('is_active', true).order('name'),
+      ])
+
+      if (presenterRes.data) setPresenters(presenterRes.data)
+      if (bgRes.data) setBackgrounds(bgRes.data)
+      if (compRes.data) setComposites(compRes.data)
+      if (voiceRes.data) setVoices(voiceRes.data)
+
+      // Auto-select first presenter if none selected
+      if (!selectedPresenterId && presenterRes.data?.length) {
+        const first = presenterRes.data[0]
+        setSelectedPresenterId(first.id)
+        setSelectedVoiceName(first.default_voice)
+        if (bgRes.data?.length) {
+          setSelectedBackgroundId(bgRes.data[0].id)
+        }
+      }
+    }
+
+    fetchPresenterData()
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedCategory])
+
+  // When presenter changes, update voice to the presenter's default
+  const handleSelectPresenter = useCallback((presenter: Presenter) => {
+    setSelectedPresenterId(presenter.id)
+    setSelectedVoiceName(presenter.default_voice)
+    // Keep current background if set, otherwise select first
+    if (!selectedBackgroundId && backgrounds.length) {
+      setSelectedBackgroundId(backgrounds[0].id)
+    }
+  }, [selectedBackgroundId, backgrounds])
+
+  // Derived: current selected video type's worker mode
+  const selectedVideoType = useMemo(() => {
+    if (!selectedVideoTypeId) return null
+    return videoTypes.find(vt => vt.id === selectedVideoTypeId) ?? null
+  }, [selectedVideoTypeId, videoTypes])
+
+  const workerMode = selectedVideoType?.worker_mode ?? null
+
+  // Show presenter UI for presenter mode, voice-only for voiceover, nothing for kinetic
+  const showPresenterUI = workerMode === 'presenter'
+  const showVoiceOnly = workerMode === 'voiceover'
+  const showCustomization = showPresenterUI || showVoiceOnly
+
+  // Selected presenter object
+  const selectedPresenter = useMemo(
+    () => presenters.find(p => p.id === selectedPresenterId) ?? null,
+    [presenters, selectedPresenterId]
+  )
+
+  // Filtered voices by selected presenter's gender
+  const filteredVoices = useMemo(() => {
+    if (!selectedPresenter) return voices
+    return voices.filter(v => v.gender === selectedPresenter.gender)
+  }, [voices, selectedPresenter])
+
+  // For voiceover mode, show all voices (no gender filter since no avatar)
+  const voiceList = showVoiceOnly ? voices : filteredVoices
+
   // Group formats by category
   const formatsByCategory = useMemo(() => {
     const grouped: Record<string, WizardFormatSpec[]> = {}
@@ -118,8 +207,20 @@ export function Step3SelectFormat({
     return Math.max(0, categoryFormats.findIndex(f => f.id === selectedFormatId))
   }, [isVideoCategory, videoTypes, selectedVideoTypeId, categoryFormats, selectedFormatId])
 
+  // Build presenter config for saving
+  const presenterConfig: PresenterConfig | null = useMemo(() => {
+    if (!showCustomization) return null
+    if (showPresenterUI && selectedPresenterId && selectedBackgroundId && selectedVoiceName) {
+      return { presenterId: selectedPresenterId, backgroundId: selectedBackgroundId, voiceName: selectedVoiceName }
+    }
+    if (showVoiceOnly && selectedVoiceName) {
+      return { presenterId: '', backgroundId: '', voiceName: selectedVoiceName }
+    }
+    return null
+  }, [showCustomization, showPresenterUI, showVoiceOnly, selectedPresenterId, selectedBackgroundId, selectedVoiceName])
+
   const canContinue = isVideoCategory
-    ? (videoFormatSpec && selectedVideoTypeId)
+    ? (videoFormatSpec && selectedVideoTypeId && (!showCustomization || presenterConfig))
     : selectedFormatId
 
   // Push cards to right panel when category or selection changes
@@ -246,6 +347,10 @@ export function Step3SelectFormat({
     try {
       const supabase = createClient()
 
+      const videoType = isVideoCategory
+        ? videoTypes.find((vt) => vt.id === selectedVideoTypeId) ?? null
+        : null
+
       const { data: run, error: runError } = await supabase
         .from('runs')
         .insert({
@@ -254,17 +359,17 @@ export function Step3SelectFormat({
           format_spec_id: format.id,
           news_id: wizardData.article?.news_id,
           status: 'draft',
+          ...(videoType ? { video_type_id: videoType.id } : {}),
+          ...(presenterConfig?.presenterId ? { presenter_id: presenterConfig.presenterId } : {}),
+          ...(presenterConfig?.backgroundId ? { background_id: presenterConfig.backgroundId } : {}),
+          ...(presenterConfig?.voiceName ? { voice_name: presenterConfig.voiceName } : {}),
         })
         .select()
         .single()
 
       if (runError) throw runError
 
-      const videoType = isVideoCategory
-        ? videoTypes.find(vt => vt.id === selectedVideoTypeId) ?? null
-        : null
-
-      updateWizardData({ format, videoType, runId: run.id })
+      updateWizardData({ format, videoType, runId: run.id, presenterConfig })
       nextStep()
     } catch (error) {
       console.error('Error creating run:', error)
@@ -324,6 +429,148 @@ export function Step3SelectFormat({
           )
         })}
       </div>
+
+      {/* Presenter Customization Panel — shown after video type is selected */}
+      {isVideoCategory && selectedVideoTypeId && showCustomization && (
+        <div className="mb-8 space-y-5">
+          <div className="h-px bg-border" />
+
+          {/* Avatar selection (presenter mode only) */}
+          {showPresenterUI && presenters.length > 0 && (
+            <div>
+              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3 font-['Montserrat',sans-serif]">
+                Presenter
+              </p>
+              <div className="flex gap-3">
+                {presenters.map(p => {
+                  const isSelected = selectedPresenterId === p.id
+                  return (
+                    <button
+                      key={p.id}
+                      onClick={() => handleSelectPresenter(p)}
+                      className={`flex flex-col items-center gap-2 p-3 rounded-xl transition-all ${
+                        isSelected
+                          ? 'bg-primary/5 border-2 border-primary'
+                          : 'bg-background/60 border border-border hover:bg-muted/50'
+                      }`}
+                    >
+                      <div className="w-14 h-14 rounded-full bg-muted overflow-hidden flex items-center justify-center">
+                        {p.thumbnail_url ? (
+                          <img src={p.thumbnail_url} alt={p.name} className="w-full h-full object-cover" />
+                        ) : (
+                          <span className="text-lg font-bold text-muted-foreground">{p.name[0]}</span>
+                        )}
+                      </div>
+                      <span className="text-xs font-medium text-foreground font-['Montserrat',sans-serif]">
+                        {p.name}
+                      </span>
+                      {isSelected && <Check className="w-3 h-3 text-primary" />}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Background selection (presenter mode only) */}
+          {showPresenterUI && backgrounds.length > 0 && (
+            <div>
+              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3 font-['Montserrat',sans-serif]">
+                Background
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                {backgrounds.map(bg => {
+                  const isSelected = selectedBackgroundId === bg.id
+                  const composite = composites.find(
+                    c => c.presenter_id === selectedPresenterId && c.background_id === bg.id
+                  )
+                  return (
+                    <button
+                      key={bg.id}
+                      onClick={() => setSelectedBackgroundId(bg.id)}
+                      className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-all ${
+                        isSelected
+                          ? 'bg-primary/5 border-2 border-primary'
+                          : 'bg-background/60 border border-border hover:bg-muted/50'
+                      }`}
+                    >
+                      <div className="w-10 h-10 rounded-lg bg-muted overflow-hidden flex-shrink-0 flex items-center justify-center">
+                        {(composite?.composite_url || bg.thumbnail_url) ? (
+                          <img
+                            src={composite?.composite_url || bg.thumbnail_url || ''}
+                            alt={bg.name}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <span className="text-[10px] text-muted-foreground">{bg.slug}</span>
+                        )}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-xs font-semibold text-foreground font-['Montserrat',sans-serif] truncate">
+                          {bg.name}
+                        </p>
+                        {bg.description && (
+                          <p className="text-[10px] text-muted-foreground truncate">{bg.description}</p>
+                        )}
+                      </div>
+                      {isSelected && <Check className="w-3 h-3 text-primary flex-shrink-0" />}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Voice selection (presenter + voiceover modes) */}
+          {voiceList.length > 0 && (
+            <div>
+              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3 font-['Montserrat',sans-serif]">
+                Voice
+              </p>
+              <div className="relative">
+                <button
+                  onClick={() => setVoiceDropdownOpen(o => !o)}
+                  className="w-full flex items-center justify-between px-4 py-2.5 rounded-xl bg-background/60 border border-border hover:bg-muted/50 transition-all"
+                >
+                  <span className="text-sm text-foreground font-['Montserrat',sans-serif]">
+                    {selectedVoiceName
+                      ? `${selectedVoiceName} — ${voiceList.find(v => v.name === selectedVoiceName)?.description || ''}`
+                      : 'Select a voice'}
+                  </span>
+                  <ChevronDown className={`w-4 h-4 text-muted-foreground transition-transform ${voiceDropdownOpen ? 'rotate-180' : ''}`} />
+                </button>
+
+                {voiceDropdownOpen && (
+                  <div className="absolute z-20 mt-1 w-full max-h-48 overflow-y-auto rounded-xl bg-background border border-border shadow-lg">
+                    {voiceList.map(v => (
+                      <button
+                        key={v.id}
+                        onClick={() => {
+                          setSelectedVoiceName(v.name)
+                          setVoiceDropdownOpen(false)
+                        }}
+                        className={`w-full flex items-center gap-3 px-4 py-2 text-left hover:bg-muted/50 transition-colors ${
+                          selectedVoiceName === v.name ? 'bg-primary/5' : ''
+                        }`}
+                      >
+                        <div className="flex-1 min-w-0">
+                          <span className="text-sm font-medium text-foreground font-['Montserrat',sans-serif]">
+                            {v.name}
+                          </span>
+                          {v.description && (
+                            <span className="text-xs text-muted-foreground ml-2">{v.description}</span>
+                          )}
+                        </div>
+                        {selectedVoiceName === v.name && <Check className="w-3 h-3 text-primary flex-shrink-0" />}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Navigation Buttons */}
       <div className="flex items-center justify-between pt-6 border-t">

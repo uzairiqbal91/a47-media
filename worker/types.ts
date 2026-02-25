@@ -1,3 +1,15 @@
+import { z } from 'zod';
+
+// ── Scene Config (from video_types.scene_config JSONB) ──────────────
+
+export const SceneConfigSchema = z.object({
+  brollAudioVolume: z.number().min(0).max(1).default(0),
+  clipDurationSec: z.number().min(2).max(15).default(5),
+  cardDurationSec: z.number().min(2).max(15).optional(),
+}).strip(); // reject unknown keys to catch config typos
+
+export type SceneConfig = z.infer<typeof SceneConfigSchema>;
+
 // ── Worker Job ──────────────────────────────────────────────────────
 
 export type VideoWorkerMode = 'presenter' | 'voiceover' | 'kinetic';
@@ -7,6 +19,16 @@ export interface VideoTypeConfig {
   worker_mode: VideoWorkerMode;
   scene_config: Record<string, unknown>;
   expander_rules: string;
+}
+
+export interface PresenterPayload {
+  slug: string;
+  name: string;
+  voice: string;
+  videoPromptBase: string;
+  negativePrompt: string;
+  backgroundPromptFragment: string;
+  compositeUrl: string | null;
 }
 
 export interface WorkerJob {
@@ -30,6 +52,7 @@ export interface WorkerJob {
     emotional_arc?: string;
   } | null;
   videoType?: VideoTypeConfig | null;
+  presenterConfig?: PresenterPayload | null;
 }
 
 export interface VideoStructure {
@@ -74,8 +97,9 @@ export interface SceneInstruction {
   videoPrompt: string;
   brollQueries: string[];
   brollImagePrompts: string[];
+  brollVideoQueries?: string[];
   onCamDurationSec: number;
-  presenter: 'ali' | 'aisha';
+  presenter: string;
   textCards?: {
     headline: string;
     subtitle?: string;
@@ -142,6 +166,7 @@ export interface SceneResult {
   fullAudioPath: string;
   fullAudioUrl: string;
   elapsedMs: number;
+  wordTimestamps?: WordChunk[];  // From whisper.cpp (undefined = use even-spacing fallback)
 }
 
 // ── Progress Callback ───────────────────────────────────────────────
