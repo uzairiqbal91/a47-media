@@ -1,6 +1,6 @@
 import type { VideoStructure, SceneInstruction, VideoBeat, VideoTypeConfig, VideoWorkerMode, OverlayIntent } from './types.js';
 import type { ScriptExpansionLog } from './run-logger.js';
-import { PRESENTERS } from './presenters.js';
+import { getPresenterFromPayload } from './presenters.js';
 import { logger } from './logger.js';
 
 const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
@@ -52,6 +52,7 @@ interface ExpanderInput {
     emotional_arc?: string;
   } | null;
   videoType?: VideoTypeConfig | null;
+  presenterConfig?: { slug: string; name: string; voice: string; videoPromptBase: string; negativePrompt: string; backgroundPromptFragment: string; compositeUrl: string | null } | null;
 }
 
 async function callOpenRouter(
@@ -395,23 +396,21 @@ export async function expandStoryboard(input: ExpanderInput): Promise<ExpanderRe
     effectsRef = await fetchEffectsReference();
   }
 
-  // Read presenter from storyboard generation_meta (set by storyboard AI)
-  const storyboardPresenter = (input.videoStructure as any)?.generation_meta?.presenter || 'ali';
-  const presenterVoice = storyboardPresenter === 'aisha' ? 'Chelsie' : 'Neil';
+  // Resolve presenter from payload (user-selected) or fallback to storyboard/ali
+  const presenter = getPresenterFromPayload(input.presenterConfig);
+  const presenterName = presenter.name;
+  const presenterVoice = presenter.voice;
 
   const presenterSection = workerMode === 'presenter' ? `
-ASSIGNED PRESENTER: ${storyboardPresenter} (voice: ${presenterVoice})
-Use this presenter for ALL scenes. Do NOT switch presenters mid-video.
-
-PRESENTER TEMPLATES:
-Ali: ${PRESENTERS.ali.videoPromptBase}
-Aisha: ${PRESENTERS.aisha.videoPromptBase}
+ASSIGNED PRESENTER: ${presenterName} (voice: ${presenterVoice})
+PRESENTER VISUAL PROMPT: ${presenter.videoPromptBase}
+Use this EXACT visual description for ALL scenes. Do NOT switch presenters mid-video.
 ` : '';
 
   const userPrompt = `Expand these ${allBeats.length} video storyboard beats into pipeline-ready SceneInstruction JSON.
 
 VIDEO MODE: ${workerMode.toUpperCase()}
-ASSIGNED PRESENTER: ${storyboardPresenter} (voice: ${presenterVoice})
+ASSIGNED PRESENTER: ${presenterName} (voice: ${presenterVoice})
 
 NEWS TITLE: ${input.newsTitle}
 TARGET DURATION: ${input.durationSec}s

@@ -2,7 +2,8 @@ import { resolve } from 'node:path';
 import { copyFileSync } from 'node:fs';
 import type { SceneInstruction, SceneResult, VideoWorkerMode, SceneConfig } from './types.js';
 import type { SceneLog } from './run-logger.js';
-import { getPresenter } from './presenters.js';
+import { getPresenter, getPresenterFromPayload, type PresenterConfig } from './presenters.js';
+import type { PresenterPayload } from './types.js';
 import { DashScopeClient } from './pipeline/dashscope-client.js';
 import { TaskPoller } from './pipeline/task-poller.js';
 import { generateTTS } from './pipeline/tts.js';
@@ -192,10 +193,10 @@ async function processPresenterScene(
   workDir: string,
   runId: string,
   sceneConfig: SceneConfig,
+  presenter: PresenterConfig,
 ): Promise<ProcessSceneResult> {
   const sceneStart = Date.now();
   const prefix = scene.id.replace(/-/g, '_');
-  const presenter = getPresenter(scene.presenter);
 
   logger.info({ sceneId: scene.id, presenter: presenter.name, mode: 'presenter' }, 'Processing scene');
 
@@ -332,17 +333,37 @@ async function processPresenterScene(
     brollConcatPath = await kenBurnsConcat([fallbackImgPath], brollDuration, workDir, prefix);
   }
 
-  // 8. Replace audio on B-roll video
-  logger.info({ sceneId: scene.id }, '[8/9] B-roll + voiceover');
+  // 7b. Trim B-roll video to match B-roll audio duration
+  // B-roll clips can be longer than the TTS b-roll audio. -shortest with -c:v copy
+  // doesn't reliably trim, so we explicitly trim the video to the audio length.
+  const brollConcatMeta = await video.probe(brollConcatPath);
+  let effectiveBrollPath = brollConcatPath;
+  if (brollConcatMeta.duration - brollDuration > 0.1) {
+    logger.info(
+      { sceneId: scene.id, brollVideo: brollConcatMeta.duration, brollAudio: brollDuration },
+      'Trimming B-roll video to match TTS audio duration',
+    );
+    const brollTrimmedPath = resolve(workDir, `${prefix}_broll_trimmed.mp4`);
+    await video.trimToExactDuration(brollConcatPath, brollTrimmedPath, brollDuration);
+    effectiveBrollPath = brollTrimmedPath;
+  }
+
+  // 8a. Replace I2V audio with TTS on-cam audio
+  // I2V generates its own synthesized audio — swap it for the clean TTS voice
+  logger.info({ sceneId: scene.id }, '[8/9] Replace I2V audio + B-roll voiceover');
+  const onCamWithTtsPath = resolve(workDir, `${prefix}_oncam_with_tts.mp4`);
+  await video.replaceAudio(effectiveOnCamPath, onCamAudioPath, onCamWithTtsPath);
+
+  // 8b. Replace audio on B-roll video
   const brollWithAudioPath = resolve(workDir, `${prefix}_broll_with_audio.mp4`);
-  await video.replaceAudio(brollConcatPath, brollAudioPath, brollWithAudioPath);
+  await video.replaceAudio(effectiveBrollPath, brollAudioPath, brollWithAudioPath);
 
   // 9. Normalize + concat on-cam + B-roll
   logger.info({ sceneId: scene.id }, '[9/9] Compose scene');
   const normOnCamPath = resolve(workDir, `${prefix}_oncam_norm.mp4`);
   const normBrollPath = resolve(workDir, `${prefix}_broll_norm.mp4`);
 
-  await video.normalizeVideo(effectiveOnCamPath, normOnCamPath);
+  await video.normalizeVideo(onCamWithTtsPath, normOnCamPath);
   await video.normalizeVideo(brollWithAudioPath, normBrollPath);
 
   const composedPath = resolve(workDir, `${prefix}_composed.mp4`);
@@ -386,10 +407,10 @@ async function processVoiceoverScene(
   workDir: string,
   runId: string,
   sceneConfig: SceneConfig,
+  presenter: PresenterConfig,
 ): Promise<ProcessSceneResult> {
   const sceneStart = Date.now();
   const prefix = scene.id.replace(/-/g, '_');
-  const presenter = getPresenter(scene.presenter);
 
   logger.info({ sceneId: scene.id, mode: 'voiceover' }, 'Processing scene');
 
@@ -463,10 +484,23 @@ async function processVoiceoverScene(
     brollConcatPath = await kenBurnsConcat([fallbackImgPath], fullDuration, workDir, prefix);
   }
 
+  // 3b. Trim B-roll video to match TTS audio duration
+  const brollConcatMeta = await video.probe(brollConcatPath);
+  let effectiveBrollPath = brollConcatPath;
+  if (brollConcatMeta.duration - fullDuration > 0.1) {
+    logger.info(
+      { sceneId: scene.id, brollVideo: brollConcatMeta.duration, brollAudio: fullDuration },
+      'Trimming B-roll video to match TTS audio duration',
+    );
+    const brollTrimmedPath = resolve(workDir, `${prefix}_broll_trimmed.mp4`);
+    await video.trimToExactDuration(brollConcatPath, brollTrimmedPath, fullDuration);
+    effectiveBrollPath = brollTrimmedPath;
+  }
+
   // 4. Replace audio on B-roll video with voiceover
   logger.info({ sceneId: scene.id }, '[4/5] B-roll + voiceover audio');
   const composedPath = resolve(workDir, `${prefix}_composed.mp4`);
-  await video.replaceAudio(brollConcatPath, fullAudioPath, composedPath);
+  await video.replaceAudio(effectiveBrollPath, fullAudioPath, composedPath);
 
   // 5. Probe final
   const composedMeta = await video.probe(composedPath);
@@ -506,10 +540,10 @@ async function processKineticScene(
   workDir: string,
   runId: string,
   sceneConfig: SceneConfig,
+  presenter: PresenterConfig,
 ): Promise<ProcessSceneResult> {
   const sceneStart = Date.now();
   const prefix = scene.id.replace(/-/g, '_');
-  const presenter = getPresenter(scene.presenter);
   const cardDurationSec = sceneConfig.cardDurationSec || DEFAULT_CARD_DURATION_SEC;
 
   logger.info({ sceneId: scene.id, mode: 'kinetic', cardDurationSec }, 'Processing scene');
@@ -604,13 +638,19 @@ export async function processScene(
   runId: string,
   workerMode: VideoWorkerMode = 'presenter',
   sceneConfig: SceneConfig = { brollAudioVolume: 0, clipDurationSec: 5 },
+  presenterPayload?: PresenterPayload | null,
 ): Promise<ProcessSceneResult> {
+  // Resolve presenter once: payload-driven (user-selected) > scene.presenter (AI-assigned) > Ali fallback
+  const resolvedPresenter = presenterPayload
+    ? getPresenterFromPayload(presenterPayload)
+    : getPresenter(scene.presenter);
+
   switch (workerMode) {
     case 'voiceover':
-      return processVoiceoverScene(scene, client, poller, workDir, runId, sceneConfig);
+      return processVoiceoverScene(scene, client, poller, workDir, runId, sceneConfig, resolvedPresenter);
     case 'kinetic':
-      return processKineticScene(scene, client, poller, workDir, runId, sceneConfig);
+      return processKineticScene(scene, client, poller, workDir, runId, sceneConfig, resolvedPresenter);
     default:
-      return processPresenterScene(scene, client, poller, workDir, runId, sceneConfig);
+      return processPresenterScene(scene, client, poller, workDir, runId, sceneConfig, resolvedPresenter);
   }
 }

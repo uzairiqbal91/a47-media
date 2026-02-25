@@ -58,31 +58,35 @@ function convertOverlayIntents(
 ): unknown[] {
   const elements: unknown[] = [];
 
+  // Collect ALL word-level captions across scenes for TikTok-style rendering
+  const allCaptions: Array<{ text: string; startMs: number; endMs: number; timestampMs: number; confidence: null }> = [];
+  let captionHighlightColor = '#FFD700';
+
   for (let i = 0; i < scenes.length; i++) {
     const scene = scenes[i];
     const result = sceneResults[i];
     const intents = scene.overlayIntents || [];
     const cumulativeOffset = masterTimeline.sceneOffsets[i];
+    const cumulativeOffsetMs = cumulativeOffset * 1000;
 
     for (const intent of intents) {
       // Skip title-cards (disabled for now)
       if (intent.type === 'title-card') continue;
       if (intent.type === 'caption') {
-        // Use whisper timestamps if available, else even-spacing fallback
-        const { chunks, source } = getSceneWordChunks(result, evenSpacingFallback);
-        logger.info({ sceneId: result.sceneId, captionSource: source, wordCount: chunks.length }, 'Caption chunks');
-        const captionChunks = chunks.map((c) => ({
-          text: c.text,
-          startFrame: Math.round((cumulativeOffset + c.startMs / 1000) * fps),
-          endFrame: Math.round((cumulativeOffset + c.endMs / 1000) * fps) - 1,
-        }));
-        elements.push({
-          type: 'caption',
-          chunks: captionChunks,
-          style: intent.style,
-          highlightColor: intent.highlightColor,
-          fontSize: intent.fontSize,
-        });
+        if (intent.highlightColor) captionHighlightColor = intent.highlightColor;
+        // Word-level fallback (chunkSize=1) for TikTok-style word-by-word captions
+        const wordFallback = (dialogue: string, dur: number) => evenSpacingFallback(dialogue, dur, 1);
+        const { chunks, source } = getSceneWordChunks(result, wordFallback);
+        logger.info({ sceneId: result.sceneId, captionSource: source, wordCount: chunks.length }, 'Caption chunks (TikTok)');
+        for (const c of chunks) {
+          allCaptions.push({
+            text: c.text,
+            startMs: cumulativeOffsetMs + c.startMs,
+            endMs: cumulativeOffsetMs + c.endMs,
+            timestampMs: cumulativeOffsetMs + Math.round((c.startMs + c.endMs) / 2),
+            confidence: null,
+          });
+        }
       } else {
         // Convert relative sec → absolute frames
         const startFrame = Math.round((cumulativeOffset + intent.startSec) * fps);
@@ -92,6 +96,15 @@ function convertOverlayIntents(
         elements.push({ ...rest, startFrame, endFrame });
       }
     }
+  }
+
+  // Add consolidated TikTok captions as a single element
+  if (allCaptions.length > 0) {
+    elements.push({
+      type: 'caption',
+      captions: allCaptions,
+      highlightColor: captionHighlightColor,
+    });
   }
 
   // Auto-add logo-bug for full video
@@ -104,7 +117,7 @@ function convertOverlayIntents(
     fontSize: 14,
   });
 
-  logger.info({ elementCount: elements.length, sceneCount: scenes.length }, 'Overlay intents converted to elements');
+  logger.info({ elementCount: elements.length, sceneCount: scenes.length, captionWords: allCaptions.length }, 'Overlay intents converted to elements');
   return elements;
 }
 
@@ -160,6 +173,7 @@ async function processJob(job: WorkerJob): Promise<void> {
       durationSec: job.durationSec,
       selectedAngle: job.selectedAngle || null,
       videoType: job.videoType || undefined,
+      presenterConfig: job.presenterConfig || null,
     });
 
     runLog.setScriptExpansion(expansionLog);
@@ -179,7 +193,7 @@ async function processJob(job: WorkerJob): Promise<void> {
         stage: `Scene ${i + 1}/${scenes.length}: ${scenes[i].id}`,
       });
 
-      const { result, sceneLog } = await processScene(scenes[i], client, poller, workDir, job.runId, workerMode, sceneConfig);
+      const { result, sceneLog } = await processScene(scenes[i], client, poller, workDir, job.runId, workerMode, sceneConfig, job.presenterConfig);
       sceneResults.push(result);
       runLog.addScene(sceneLog);
     }
@@ -497,6 +511,12 @@ if (process.env.YOUTUBE_API_KEY) {
   logger.info('YOUTUBE_API_KEY configured — YouTube Data API search enabled');
 } else {
   logger.warn('YOUTUBE_API_KEY not set — YouTube search disabled, using Pexels as primary');
+}
+
+if (process.env.YT_PROXY_URL && process.env.YT_PROXY_SECRET) {
+  logger.info({ url: process.env.YT_PROXY_URL }, 'YT_PROXY configured — YouTube downloads via GCP proxy');
+} else if (process.env.YOUTUBE_API_KEY) {
+  logger.warn('YT_PROXY not configured — YouTube downloads will use local yt-dlp (may be blocked)');
 }
 
 const cookiesPath = process.env.YOUTUBE_COOKIES_PATH || '/opt/a47-video-worker/cookies.txt';

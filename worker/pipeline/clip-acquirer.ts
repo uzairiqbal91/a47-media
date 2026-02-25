@@ -31,6 +31,9 @@ const PEXELS_ALLOWED_HOSTS = ['videos.pexels.com', 'player.vimeo.com'];
 const COOKIES_PATH = process.env.YOUTUBE_COOKIES_PATH || '/opt/a47-video-worker/cookies.txt';
 const COOKIES_AVAILABLE = existsSync(COOKIES_PATH);
 const YOUTUBE_API_KEY = process.env.YOUTUBE_API_KEY || '';
+const YT_PROXY_URL = process.env.YT_PROXY_URL || '';
+const YT_PROXY_SECRET = process.env.YT_PROXY_SECRET || '';
+const YT_PROXY_AVAILABLE = Boolean(YT_PROXY_URL && YT_PROXY_SECRET);
 
 // Fast-fail flags (reset per run in acquireSceneClips)
 let ytBotBlocked = false;
@@ -156,7 +159,75 @@ async function searchYouTube(query: string): Promise<string[]> {
   }
 }
 
-// ── YouTube Download (API search + yt-dlp direct URL) ────────────────
+// ── GCP Proxy Download ───────────────────────────────────────────────
+
+async function downloadViaProxy(
+  videoId: string,
+  outputPath: string,
+  durationSec: number,
+  startSec: number,
+  requestId: string,
+): Promise<{ ok: true } | { ok: false; error: string; retryable: boolean }> {
+  if (!YT_PROXY_AVAILABLE) {
+    return { ok: false, error: 'Proxy not configured', retryable: false };
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 90_000);
+
+  try {
+    const res = await fetch(`${YT_PROXY_URL}/download`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${YT_PROXY_SECRET}`,
+        'X-Request-ID': requestId,
+      },
+      body: JSON.stringify({ videoId, durationSec, startSec }),
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({})) as {
+        error?: string; code?: string; retryable?: boolean;
+      };
+      // Propagate bot detection from proxy
+      if (body.code === 'BOT_BLOCKED') {
+        ytBotBlocked = true;
+        logger.warn('GCP proxy reports bot detection — skipping YouTube for remaining clips');
+      }
+      return {
+        ok: false,
+        error: body.error || `Proxy HTTP ${res.status}`,
+        retryable: body.retryable ?? (res.status >= 500),
+      };
+    }
+
+    if (!res.body) {
+      return { ok: false, error: 'Empty response body', retryable: true };
+    }
+
+    const fileStream = createWriteStream(outputPath);
+    await pipeline(Readable.fromWeb(res.body as never), fileStream);
+
+    const stats = await stat(outputPath);
+    if (stats.size < 10_000) {
+      await unlink(outputPath).catch(() => {});
+      return { ok: false, error: `File too small: ${stats.size}`, retryable: false };
+    }
+
+    return { ok: true };
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      return { ok: false, error: 'Proxy request timed out', retryable: true };
+    }
+    return { ok: false, error: String(err), retryable: true };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+// ── YouTube Download (API search + GCP proxy or local yt-dlp) ────────
 
 async function downloadYouTube(
   query: string,
@@ -170,19 +241,36 @@ async function downloadYouTube(
     return { ok: false, error: 'YouTube blocked (bot detection active for this run)' };
   }
 
-  if (!await isYtDlpAvailable()) {
-    return { ok: false, error: 'yt-dlp not installed' };
-  }
-
   // Step 1: Search via YouTube Data API v3
   const videoIds = await searchYouTube(sanitized);
   if (videoIds.length === 0) {
     return { ok: false, error: 'No YouTube results (API search returned empty)' };
   }
 
-  // Step 2: Try each video ID with yt-dlp direct URL download
+  const requestId = randomUUID().slice(0, 8);
+
+  // Step 2: Try each video ID — prefer GCP proxy, fallback to local yt-dlp
   for (const videoId of videoIds) {
     const directUrl = `https://www.youtube.com/watch?v=${videoId}`;
+
+    // 2a: Try GCP proxy first (downloads work from GCP IPs)
+    if (YT_PROXY_AVAILABLE && !ytBotBlocked) {
+      const proxyResult = await downloadViaProxy(videoId, outputPath, 5, 5, requestId);
+      if (proxyResult.ok) {
+        logger.info({ videoId, via: 'gcp-proxy' }, 'YouTube clip downloaded via GCP proxy');
+        return { ok: true, videoUrl: directUrl, videoId };
+      }
+      logger.info(
+        { videoId, error: proxyResult.error, retryable: proxyResult.retryable },
+        'GCP proxy download failed',
+      );
+      // If not retryable (bot blocked, video unavailable), skip to next videoId
+      if (!proxyResult.retryable) continue;
+      // If retryable, fall through to local yt-dlp
+    }
+
+    // 2b: Fallback to local yt-dlp (may be blocked from datacenter IPs)
+    if (!await isYtDlpAvailable()) continue;
 
     try {
       const args = [
@@ -205,7 +293,6 @@ async function downloadYouTube(
           logger.warn({ stderr: stderr.slice(0, 300) }, 'YouTube bot detection — skipping YouTube for remaining clips');
           return { ok: false, error: 'Bot detection on direct URL download' };
         }
-        // Video unavailable/geoblocked — try next result
         logger.info({ videoId, error: stderr?.slice(0, 200) || 'no output file' }, 'yt-dlp failed for video, trying next');
         continue;
       }
@@ -217,7 +304,7 @@ async function downloadYouTube(
         continue;
       }
 
-      logger.info({ videoId }, 'YouTube clip downloaded successfully');
+      logger.info({ videoId, via: 'local-ytdlp' }, 'YouTube clip downloaded successfully');
       return { ok: true, videoUrl: directUrl, videoId };
     } catch (err) {
       logger.info({ videoId, error: (err as Error).message }, 'yt-dlp error, trying next');

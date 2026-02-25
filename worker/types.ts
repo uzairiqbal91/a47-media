@@ -21,6 +21,16 @@ export interface VideoTypeConfig {
   expander_rules: string;
 }
 
+export interface PresenterPayload {
+  slug: string;
+  name: string;
+  voice: string;
+  videoPromptBase: string;
+  negativePrompt: string;
+  backgroundPromptFragment: string;
+  compositeUrl: string | null;
+}
+
 export interface WorkerJob {
   runId: string;
   contentOutputId: string;
@@ -42,6 +52,7 @@ export interface WorkerJob {
     emotional_arc?: string;
   } | null;
   videoType?: VideoTypeConfig | null;
+  presenterConfig?: PresenterPayload | null;
 }
 
 export interface VideoStructure {
@@ -88,7 +99,7 @@ export interface SceneInstruction {
   brollImagePrompts: string[];
   brollVideoQueries?: string[];
   onCamDurationSec: number;
-  presenter: 'ali' | 'aisha';
+  presenter: string;
   textCards?: {
     headline: string;
     subtitle?: string;

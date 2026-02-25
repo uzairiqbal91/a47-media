@@ -5,9 +5,8 @@ import type { WordChunk, OverlayItem } from '../types.js';
  * Splits dialogue into N-word chunks distributed evenly across the duration.
  * Used because Paraformer-v2 STT is Beijing-only (not available on intl endpoint).
  */
-export function evenSpacingFallback(dialogue: string, durationSec: number): WordChunk[] {
+export function evenSpacingFallback(dialogue: string, durationSec: number, chunkSize = 4): WordChunk[] {
   const words = dialogue.split(/\s+/).filter(Boolean);
-  const chunkSize = 4;
   const chunks: WordChunk[] = [];
 
   const wordGroups: string[] = [];

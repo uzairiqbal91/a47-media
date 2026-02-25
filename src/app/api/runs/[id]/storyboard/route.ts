@@ -42,7 +42,8 @@ export async function POST(
           format,
           spec_details
         ),
-        video_types (*)
+        video_types (*),
+        presenters (*)
       `)
       .eq('id', runId)
       .single()
@@ -190,7 +191,7 @@ CRITICAL REQUIREMENTS:
 4. Each beat's word count must match its duration at 2.5 words/second. Include word_count per beat.
 5. Write all dialogue in the creator's voice from the lens document.
 6. Ensure timestamps are contiguous and sum to EXACTLY ${durationSec}s.
-7. Include presenter selection in generation_meta.presenter ("ali" or "aisha").
+7. Include presenter name in generation_meta.presenter ("${(run.presenters as any)?.slug || 'ali'}").
 8. Include all universal elements (narrative_framework, narrative_strategy, audience_starting_point, key_facts, pacing_notes, quality_checks).
 `.trim()
       : `

@@ -124,7 +124,9 @@ export async function POST(
           deep_research_article,
           image_scrape_url
         ),
-        video_types (*)
+        video_types (*),
+        presenters (*),
+        presenter_backgrounds (*)
       `)
       .eq('id', runId)
       .single()
@@ -651,6 +653,47 @@ Generate the copy now.
       } : null
 
       // Fire-and-forget POST to worker
+      // Build presenter config for worker
+      const presenterData = run.presenters as any
+      const bgData = run.presenter_backgrounds as any
+      let presenterPayload = null
+      if (presenterData) {
+        // Fetch composite URL for this presenter+background combo
+        let compositeUrl: string | null = null
+        if (run.presenter_id && run.background_id) {
+          const { data: composite } = await supabase
+            .from('presenter_composites')
+            .select('composite_url')
+            .eq('presenter_id', run.presenter_id)
+            .eq('background_id', run.background_id)
+            .eq('is_active', true)
+            .maybeSingle()
+          compositeUrl = composite?.composite_url || null
+        }
+
+        presenterPayload = {
+          slug: presenterData.slug,
+          name: presenterData.name,
+          voice: run.voice_name || presenterData.default_voice,
+          videoPromptBase: presenterData.video_prompt_base,
+          negativePrompt: presenterData.negative_prompt,
+          backgroundPromptFragment: bgData?.prompt_fragment || '',
+          compositeUrl,
+        }
+      } else if (run.voice_name) {
+        // Voiceover mode: no presenter selected but user chose a voice
+        // Build minimal payload so the worker uses the selected voice
+        presenterPayload = {
+          slug: 'ali',
+          name: 'Ali',
+          voice: run.voice_name,
+          videoPromptBase: '',
+          negativePrompt: '',
+          backgroundPromptFragment: '',
+          compositeUrl: null,
+        }
+      }
+
       const workerPayload = {
         runId,
         contentOutputId: output.id,
@@ -663,6 +706,7 @@ Generate the copy now.
         durationSec,
         selectedAngle,
         videoType: videoTypePayload,
+        presenterConfig: presenterPayload,
       }
 
       const workerUrl = process.env.VIDEO_WORKER_URL
