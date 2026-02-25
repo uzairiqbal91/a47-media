@@ -10,30 +10,11 @@ import {
   Database,
   Layers,
 } from 'lucide-react'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import type { BrandDocument } from '@/types/brand-rag'
-
-const LENS_STORAGE_KEY = 'brand-knowledge-lens-id'
-
-interface LensOption {
-  id: string
-  name: string
-}
 
 export default function BrandRAGPage() {
   const [documents, setDocuments] = useState<BrandDocument[]>([])
   const [loading, setLoading] = useState(true)
-  const [lenses, setLenses] = useState<LensOption[]>([])
-  const [selectedLensId, setSelectedLensId] = useState<string | null>(() => {
-    if (typeof window === 'undefined') return null
-    return localStorage.getItem(LENS_STORAGE_KEY)
-  })
   const abortRef = useRef<AbortController | null>(null)
 
   const fetchDocuments = useCallback(async () => {
@@ -55,36 +36,6 @@ export default function BrandRAGPage() {
     }
   }, [])
 
-  // Fetch all user lenses
-  useEffect(() => {
-    async function fetchLenses() {
-      try {
-        const res = await fetch('/api/lens/list')
-        const data = await res.json()
-        if (Array.isArray(data)) {
-          const options: LensOption[] = data.map((l: { id: string; name: string }) => ({
-            id: l.id,
-            name: l.name || 'Untitled Lens',
-          }))
-          setLenses(options)
-
-          // Validate stored lens against fetched list
-          if (options.length > 0) {
-            const storedId = localStorage.getItem(LENS_STORAGE_KEY)
-            const isValid = storedId && options.some(l => l.id === storedId)
-            if (!isValid) {
-              setSelectedLensId(options[0].id)
-              localStorage.setItem(LENS_STORAGE_KEY, options[0].id)
-            }
-          }
-        }
-      } catch (err) {
-        console.error('Failed to fetch lenses:', err)
-      }
-    }
-    fetchLenses()
-  }, [])
-
   useEffect(() => {
     fetchDocuments()
     return () => { abortRef.current?.abort() }
@@ -101,42 +52,19 @@ export default function BrandRAGPage() {
     fetchDocuments()
   }
 
-  const handleLensChange = (lensId: string) => {
-    setSelectedLensId(lensId)
-    localStorage.setItem(LENS_STORAGE_KEY, lensId)
-  }
-
   const completedDocs = documents.filter(d => d.status === 'completed')
   const totalChunks = completedDocs.reduce((sum, d) => sum + (d.chunk_count || 0), 0)
 
   return (
     <div className="max-w-5xl mx-auto">
       <div className="mb-8">
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <h1 className="text-3xl font-bold text-foreground mb-2">Brand Knowledge</h1>
-            <p className="text-muted-foreground leading-relaxed">
-              Teach the AI about your brand. Upload documents, articles, or videos and
-              the system learns your voice, values, and story — so every piece of
-              content feels authentically yours.
-            </p>
-          </div>
-          {lenses.length > 1 && selectedLensId && (
-            <div className="shrink-0 pt-1">
-              <Select value={selectedLensId} onValueChange={handleLensChange}>
-                <SelectTrigger className="w-[200px]">
-                  <SelectValue placeholder="Select lens" />
-                </SelectTrigger>
-                <SelectContent>
-                  {lenses.map(lens => (
-                    <SelectItem key={lens.id} value={lens.id}>
-                      {lens.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          )}
+        <div>
+          <h1 className="text-3xl font-bold text-foreground mb-2">Brand Knowledge</h1>
+          <p className="text-muted-foreground leading-relaxed">
+            Teach the AI about your brand. Upload documents, articles, or videos and
+            the system learns your voice, values, and story — so every piece of
+            content feels authentically yours.
+          </p>
         </div>
       </div>
 
@@ -162,12 +90,12 @@ export default function BrandRAGPage() {
       </div>
 
       <div className="mb-8">
-        <BrandSynthesisPanel lensId={selectedLensId} hasDocuments={completedDocs.length > 0} />
+        <BrandSynthesisPanel hasDocuments={completedDocs.length > 0} />
       </div>
 
       {completedDocs.length > 0 && (
         <div className="mb-8">
-          <BrandNewsDiscovery lensId={selectedLensId} />
+          <BrandNewsDiscovery />
         </div>
       )}
     </div>

@@ -43,15 +43,13 @@ interface BrandSynthesis {
   document_coverage?: string
   generated_at?: string
   document_count?: number
-  lens_used?: boolean
 }
 
 interface BrandSynthesisPanelProps {
-  lensId: string | null
   hasDocuments: boolean
 }
 
-export function BrandSynthesisPanel({ lensId, hasDocuments }: BrandSynthesisPanelProps) {
+export function BrandSynthesisPanel({ hasDocuments }: BrandSynthesisPanelProps) {
   const [synthesis, setSynthesis] = useState<BrandSynthesis | null>(null)
   const [loading, setLoading] = useState(true)
   const [generating, setGenerating] = useState(false)
@@ -82,7 +80,7 @@ export function BrandSynthesisPanel({ lensId, hasDocuments }: BrandSynthesisPane
       const res = await fetch('/api/rag/synthesis', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ lens_id: lensId }),
+        body: JSON.stringify({}),
       })
       const data = await res.json()
       if (!res.ok || !data.success) {

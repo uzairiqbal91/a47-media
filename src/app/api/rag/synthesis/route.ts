@@ -1,23 +1,15 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse, BRAND_SYNTHESIS_SYSTEM_PROMPT } from '@/lib/ai'
 import { generateEmbedding } from '@/lib/rag/embeddings'
-import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
-import type { LensData } from '@/components/lens/StructuredLensEditor'
 
 export const maxDuration = 60
-
-interface LensVersionRow {
-  id: string
-  json_payload: Record<string, unknown>
-}
 
 /**
  * Generate or retrieve brand knowledge synthesis.
  *
  * GET  /api/rag/synthesis           — returns cached synthesis from publishers.brand_synthesis
- * POST /api/rag/synthesis           — regenerates synthesis from RAG chunks + lens, stores in publishers.brand_synthesis
- * Body: { lens_id?: string }
+ * POST /api/rag/synthesis           — regenerates synthesis from RAG chunks, stores in publishers.brand_synthesis
  */
 export async function GET() {
   try {
@@ -48,7 +40,7 @@ export async function GET() {
   }
 }
 
-export async function POST(request: NextRequest) {
+export async function POST() {
   try {
     const supabase = await createClient()
     const { data: { user } } = await supabase.auth.getUser()
@@ -56,9 +48,6 @@ export async function POST(request: NextRequest) {
     if (!user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
-
-    const body = await request.json().catch(() => ({}))
-    const lensId = body.lens_id as string | undefined
 
     // 1. Fetch all brand document chunks via RAG
     const serviceClient = await createServiceClient()
@@ -95,33 +84,7 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // 2. Fetch lens data (optional but enriches synthesis)
-    let lensMarkdown = ''
-    if (lensId) {
-      const { data: lenses } = await supabase
-        .from('lenses')
-        .select(`
-          id, name,
-          lens_versions!inner (
-            id, json_payload
-          )
-        `)
-        .eq('publisher_id', user.id)
-        .eq('id', lensId)
-        .eq('lens_versions.is_current', true)
-        .eq('lens_versions.is_definitive', true)
-        .limit(1)
-
-      if (lenses && lenses.length > 0) {
-        const lensVersion = (lenses[0].lens_versions as LensVersionRow[])?.[0]
-        const lensData = lensVersion?.json_payload as unknown as LensData | undefined
-        if (lensData) {
-          lensMarkdown = lensDataToMarkdown(lensData)
-        }
-      }
-    }
-
-    // 3. Build input for synthesis
+    // 2. Build input for synthesis
     const documentSections = brandChunks
       .map((chunk, i) => `### Document ${i + 1} (${chunk.file_name})\n${chunk.content}`)
       .join('\n\n')
@@ -131,13 +94,11 @@ export async function POST(request: NextRequest) {
       ? documentSections.slice(0, 8000) + '\n\n[... additional documents truncated]'
       : documentSections
 
-    const userInput = `## Uploaded Brand Documents\n\n${cappedDocuments}${
-      lensMarkdown ? `\n\n## House Lens (Brand Voice Profile)\n\n${lensMarkdown}` : ''
-    }\n\nAnalyze these brand documents and produce a structured brand knowledge profile.`
+    const userInput = `## Uploaded Brand Documents\n\n${cappedDocuments}\n\nAnalyze these brand documents and produce a structured brand knowledge profile.`
 
-    console.log(`[BrandSynthesis] Synthesizing from ${brandChunks.length} chunks${lensMarkdown ? ' + lens' : ''}`)
+    console.log(`[BrandSynthesis] Synthesizing from ${brandChunks.length} chunks`)
 
-    // 4. Call Claude for synthesis
+    // 3. Call Claude for synthesis
     const response = await callOpenRouter(
       BRAND_SYNTHESIS_SYSTEM_PROMPT,
       userInput,
@@ -161,9 +122,8 @@ export async function POST(request: NextRequest) {
     // Add metadata
     synthesis.generated_at = new Date().toISOString()
     synthesis.document_count = brandChunks.length
-    synthesis.lens_used = !!lensMarkdown
 
-    // 5. Store in publishers.brand_synthesis
+    // 4. Store in publishers.brand_synthesis
     const { error: updateError } = await supabase
       .from('publishers')
       .update({ brand_synthesis: synthesis })
