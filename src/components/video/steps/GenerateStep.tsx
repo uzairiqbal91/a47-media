@@ -1,5 +1,6 @@
 'use client'
 
+import { useState, useEffect } from 'react'
 import { Button } from '@/components/ui/button'
 import { Loader2, Play, AlertCircle, CheckCircle2, Download } from 'lucide-react'
 
@@ -8,6 +9,7 @@ interface GenerateStepProps {
   articleTitle: string
   generating: boolean
   polling: boolean
+  pollingStartTime: number | null
   saving: boolean
   error: string | null
   result: {
@@ -19,16 +21,36 @@ interface GenerateStepProps {
   onGenerate: () => void
 }
 
+function formatElapsed(ms: number): string {
+  const totalSeconds = Math.floor(ms / 1000)
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  return `${minutes}m ${seconds.toString().padStart(2, '0')}s`
+}
+
 export function GenerateStep({
   wizardData,
   articleTitle,
   generating,
   polling,
+  pollingStartTime,
   saving,
   error,
   result,
   onGenerate,
 }: GenerateStepProps) {
+  const [elapsed, setElapsed] = useState(0)
+
+  useEffect(() => {
+    if (!polling || !pollingStartTime) {
+      setElapsed(0)
+      return
+    }
+    const interval = setInterval(() => {
+      setElapsed(Date.now() - pollingStartTime)
+    }, 1000)
+    return () => clearInterval(interval)
+  }, [polling, pollingStartTime])
   const isProcessing = generating || polling || saving
   const isCompleted = result?.status === 'completed' && result?.video_url
 
@@ -87,8 +109,11 @@ export function GenerateStep({
             <Loader2 className="w-12 h-12 animate-spin text-primary" />
             <div className="text-center">
               <p className="text-sm font-medium text-foreground">Generating your video...</p>
+              {elapsed > 0 && (
+                <p className="text-sm font-mono text-primary mt-1">{formatElapsed(elapsed)}</p>
+              )}
               <p className="text-xs text-muted-foreground mt-1">
-                This may take a few minutes. Please don't close this dialog.
+                This may take a few minutes. Please don&apos;t close this dialog.
               </p>
             </div>
           </>

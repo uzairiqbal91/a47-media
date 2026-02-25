@@ -81,6 +81,7 @@ export function VideoWizardModal({
     thumbnail_url?: string
   } | null>(null)
   const [savingToDb, setSavingToDb] = useState(false)
+  const [pollingStartTime, setPollingStartTime] = useState<number | null>(null)
 
   // Polling cancellation
   const abortRef = useRef<AbortController | null>(null)
@@ -256,6 +257,7 @@ export function VideoWizardModal({
       if (data.data?.video_id) {
         setGeneratingVideo(false)
         setPollingVideo(true)
+        setPollingStartTime(Date.now())
         await pollVideoStatus(data.data.video_id)
       }
     } catch (err) {
@@ -269,7 +271,7 @@ export function VideoWizardModal({
       const controller = new AbortController()
       abortRef.current = controller
       let attempts = 0
-      const maxAttempts = 100
+      const maxAttempts = 200
 
       while (attempts < maxAttempts && !controller.signal.aborted) {
         try {
@@ -293,6 +295,7 @@ export function VideoWizardModal({
 
           if (status === 'completed') {
             setPollingVideo(false)
+            setPollingStartTime(null)
             if (statusData.data?.video_url) {
               await saveVideo(videoId, statusData.data.video_url, statusData.data.thumbnail_url)
             }
@@ -300,6 +303,7 @@ export function VideoWizardModal({
           }
           if (status === 'failed') {
             setPollingVideo(false)
+            setPollingStartTime(null)
             const errorDetail = statusData.data?.error?.detail || statusData.data?.error?.message
             const errorCode = statusData.data?.error?.code || ''
             let message = 'Video generation failed on HeyGen side'
@@ -323,7 +327,8 @@ export function VideoWizardModal({
 
       if (attempts >= maxAttempts) {
         setPollingVideo(false)
-        setVideoError('Timed out after ~5 minutes. Try checking later.')
+        setPollingStartTime(null)
+        setVideoError('Still processing — HeyGen is taking longer than expected. Your video may still complete. Check the Videos tab in a few minutes.')
       }
     },
     []
@@ -418,6 +423,7 @@ export function VideoWizardModal({
     setVideoResult(null)
     setGeneratingVideo(false)
     setPollingVideo(false)
+    setPollingStartTime(null)
     setSavingToDb(false)
     onClose()
   }
@@ -501,6 +507,7 @@ export function VideoWizardModal({
             articleTitle={articleTitle}
             generating={generatingVideo}
             polling={pollingVideo}
+            pollingStartTime={pollingStartTime}
             saving={savingToDb}
             error={videoError}
             result={videoResult}
