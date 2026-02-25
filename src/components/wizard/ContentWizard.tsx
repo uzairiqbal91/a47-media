@@ -75,6 +75,7 @@ export function ContentWizard({
     runId: null,
     generatedImages: null,
     videoType: null,
+    presenterConfig: null,
   })
 
   // Right panel state
