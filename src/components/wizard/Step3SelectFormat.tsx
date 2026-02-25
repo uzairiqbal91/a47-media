@@ -4,7 +4,7 @@ import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { Check, Video, Mic, FileText, Image, ChevronDown } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { WizardCard } from './right-panels/WizardCard'
+import { FormatPreviewCard } from './right-panels/FormatPreviewCard'
 import { CardSlider } from './right-panels/CardSlider'
 import { RightPanelLayout } from './right-panels/RightPanelLayout'
 import type { WizardData, WizardFormatSpec, VideoType, PresenterConfig } from '@/types/wizard'
@@ -247,18 +247,18 @@ export function Step3SelectFormat({
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const details = (videoFormatSpec?.spec_details || {}) as Record<string, any>
 
-        const badges: Array<{ label: string; variant: 'primary' | 'secondary' | 'accent' | 'muted' }> = []
+        const badgeLabels: string[] = []
         if (details.duration_min != null && details.duration_max != null) {
-          badges.push({ label: `${formatDuration(details.duration_min)}–${formatDuration(details.duration_max)}`, variant: 'muted' })
+          badgeLabels.push(`${formatDuration(details.duration_min)}–${formatDuration(details.duration_max)}`)
         }
+        badgeLabels.push('9:16 video')
 
         return (
-          <WizardCard
+          <FormatPreviewCard
             key={vt.id}
-            icon={<Video className="w-5 h-5" />}
             title={vt.name}
             description={vt.description || undefined}
-            badges={badges}
+            badges={badgeLabels}
             selected={selectedVideoTypeId === vt.id}
             onClick={() => setSelectedVideoTypeId(vt.id)}
           />
@@ -270,30 +270,29 @@ export function Step3SelectFormat({
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const details = (format.spec_details || {}) as Record<string, any>
 
-        const badges: Array<{ label: string; variant: 'primary' | 'secondary' | 'accent' | 'muted' }> = []
+        const badgeLabels: string[] = []
         if (details.duration_min != null && details.duration_max != null) {
-          badges.push({ label: `${formatDuration(details.duration_min)}–${formatDuration(details.duration_max)}`, variant: 'muted' })
+          badgeLabels.push(`${formatDuration(details.duration_min)}–${formatDuration(details.duration_max)}`)
         }
         if (details.duration_range) {
-          badges.push({ label: details.duration_range, variant: 'muted' })
+          badgeLabels.push(details.duration_range)
         }
         if (details.word_count_min != null && details.word_count_max != null) {
-          badges.push({ label: `${details.word_count_min}–${details.word_count_max} words`, variant: 'muted' })
+          badgeLabels.push(`${details.word_count_min}–${details.word_count_max} words`)
         }
         if (details.slide_count) {
-          badges.push({ label: `${details.slide_count} slides`, variant: 'muted' })
+          badgeLabels.push(`${details.slide_count} slides`)
         }
         if (details.aspect_ratio) {
-          badges.push({ label: details.aspect_ratio, variant: 'secondary' })
+          badgeLabels.push(details.aspect_ratio)
         }
 
         return (
-          <WizardCard
+          <FormatPreviewCard
             key={format.id}
-            icon={CATEGORIES.find(c => c.key === selectedCategory)?.meta.icon}
             title={format.spec_name}
             description={details.notes || undefined}
-            badges={badges}
+            badges={badgeLabels}
             selected={selectedFormatId === format.id}
             onClick={() => setSelectedFormatId(format.id)}
           />
