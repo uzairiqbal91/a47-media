@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { DocumentUploadZone } from '@/components/rag/DocumentUploadZone'
 import { DocumentLibrary } from '@/components/rag/DocumentLibrary'
 import { BrandNewsDiscovery } from '@/components/rag/BrandNewsDiscovery'
+import { BrandSynthesisPanel } from '@/components/rag/BrandSynthesisPanel'
 import {
   BookOpen,
   Database,
@@ -158,6 +159,10 @@ export default function BrandRAGPage() {
         ) : (
           <DocumentLibrary documents={documents} onRefresh={fetchDocuments} />
         )}
+      </div>
+
+      <div className="mb-8">
+        <BrandSynthesisPanel lensId={selectedLensId} hasDocuments={completedDocs.length > 0} />
       </div>
 
       {completedDocs.length > 0 && (

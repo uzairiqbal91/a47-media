@@ -492,13 +492,15 @@ const runSearch = useCallback(async (searchTopic?: string) => {
 
 **Success criteria**: User types "how flowers are beneficial for you", gets a synthesized article that incorporates their uploaded florist brand documents, then creates a carousel from it through Steps 2-6. User can still search for specific real news articles via keyword search.
 
-#### Phase 4: Brand Knowledge Synthesis (DEFERRED to v2)
+#### Phase 4: Brand Knowledge Synthesis (IMPLEMENTED)
 
-**Decision**: Deferred based on Code Simplicity review. Phase 2 fixes the core problem (brand documents don't influence content). Users will see brand influence through their generated content — that IS the proof. The synthesis view is informational only and doesn't unlock new capability. Build if users ask "what does the AI know about my brand?" after Phase 2 ships.
-
-**When to revisit**: After Phase 2 ships, observe user feedback for 2-4 weeks. If users explicitly request a brand knowledge summary, implement then.
-
-**If implemented later**: Use server-side storage (`publishers.brand_synthesis` JSONB column), not localStorage. Elevate lens selector to page level so synthesis and news discovery use the same lens.
+- [x] Add `brand_synthesis JSONB` column to `publishers` table (migration: `20260226_add_brand_synthesis_to_publishers.sql`)
+- [x] Create `BRAND_SYNTHESIS_SYSTEM_PROMPT` in `src/lib/ai/search-prompts.ts`
+- [x] Create `GET/POST /api/rag/synthesis` route — fetches RAG chunks + lens, calls Claude for structured synthesis, stores in `publishers.brand_synthesis`
+- [x] Create `BrandSynthesisPanel` component (`src/components/rag/BrandSynthesisPanel.tsx`) — displays brand knowledge summary with sections for identity, voice, themes, audience, values, guidelines, and knowledge gaps
+- [x] Integrate synthesis panel into brand-rag page between document library and trending news
+- [x] Server-side storage (`publishers.brand_synthesis` JSONB column) — not localStorage
+- [x] Lens selector already elevated to page level (done in Phase 1) — synthesis and news discovery use the same lens
 
 ### Future: Phase 5 — Visual Brand Analysis
 

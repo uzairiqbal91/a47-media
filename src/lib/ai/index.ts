@@ -14,7 +14,7 @@ export { buildHeroImagePrompt } from './hero-image-prompts'
 export { SAMPLE_EXTRACTION_PROMPT, QA_GENERATION_PROMPT, TEST_TRANSFORM_PROMPT, CARD_SUMMARY_PROMPT } from './lens-prompts'
 
 // Search prompts (keyword search + deep research + summary + brand search + topic creation)
-export { SEARCH_SYSTEM_PROMPT, DEEP_RESEARCH_SYSTEM, buildDeepResearchUser, SUMMARY_AGENT_SYSTEM, GENERATE_BRAND_QUERIES_PROMPT, BRAND_SEARCH_SYSTEM_PROMPT, TOPIC_RESEARCH_SYSTEM_PROMPT, TOPIC_SYNTHESIS_PROMPT } from './search-prompts'
+export { SEARCH_SYSTEM_PROMPT, DEEP_RESEARCH_SYSTEM, buildDeepResearchUser, SUMMARY_AGENT_SYSTEM, GENERATE_BRAND_QUERIES_PROMPT, BRAND_SEARCH_SYSTEM_PROMPT, TOPIC_RESEARCH_SYSTEM_PROMPT, TOPIC_SYNTHESIS_PROMPT, BRAND_SYNTHESIS_SYSTEM_PROMPT } from './search-prompts'
 
 // Text format-specific prompts
 export {
