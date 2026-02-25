@@ -33,6 +33,7 @@ export function VideoStudio({ articles, videos }: VideoStudioProps) {
   const router = useRouter()
   const initialTab = searchParams.get('tab') === 'library' ? 'library' : 'create'
 
+  const [activeTab, setActiveTab] = useState(initialTab)
   const [wizardOpen, setWizardOpen] = useState(false)
   const [selectedArticleId, setSelectedArticleId] = useState<string | null>(null)
 
@@ -50,6 +51,7 @@ export function VideoStudio({ articles, videos }: VideoStudioProps) {
 
   const handleVideoSaved = useCallback(() => {
     router.refresh()
+    setActiveTab('library')
   }, [router])
 
   const handleDeleteVideo = useCallback(async (id: string) => {
@@ -74,7 +76,7 @@ export function VideoStudio({ articles, videos }: VideoStudioProps) {
       </div>
 
       {/* Tabs */}
-      <Tabs defaultValue={initialTab} className="space-y-6">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
         <TabsList className="bg-card p-1 rounded-lg border grid grid-cols-2 w-full max-w-sm">
           <TabsTrigger
             value="create"

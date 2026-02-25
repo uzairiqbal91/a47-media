@@ -21,8 +21,13 @@ export async function POST(request: Request) {
     const voice_id = formData.get('voice_id') as string | null
     const script_text = formData.get('script_text') as string | null
 
-    if (!avatar || !platform || !title || !news_id || !videoUrl) {
-      return NextResponse.json({ error: 'Missing required fields' }, { status: 400 })
+    const missing: string[] = []
+    if (!avatar) missing.push('avatar')
+    if (!platform) missing.push('platform')
+    if (!title) missing.push('title')
+    if (!videoUrl) missing.push('video_url')
+    if (missing.length > 0) {
+      return NextResponse.json({ error: `Missing required fields: ${missing.join(', ')}` }, { status: 400 })
     }
 
     // Use service client for storage operations (bypasses RLS for bucket access)
@@ -62,7 +67,7 @@ export async function POST(request: Request) {
         platform,
         title,
         user_id: user.id,
-        news_id,
+        news_id: news_id || null,
         status: 'completed',
         heygen_video_id,
         thumbnail_url,
@@ -118,12 +123,36 @@ export async function DELETE(request: Request) {
     const { id } = await request.json()
     if (!id) return NextResponse.json({ error: 'Missing video id' }, { status: 400 })
 
+    // Fetch the video record first to get storage path
+    const { data: video } = await supabase
+      .from('videos')
+      .select('video_url')
+      .eq('id', id)
+      .eq('user_id', user.id)
+      .single()
+
     // RLS ensures user can only delete their own videos
     const { error } = await supabase
       .from('videos')
       .delete()
       .eq('id', id)
       .eq('user_id', user.id)
+
+    // Clean up storage file after DB delete
+    if (!error && video?.video_url) {
+      try {
+        const serviceClient = await createServiceClient()
+        // Extract storage path: URL contains /videos/ bucket prefix
+        const urlParts = video.video_url.split('/videos/')
+        if (urlParts.length > 1) {
+          const storagePath = urlParts[urlParts.length - 1].split('?')[0]
+          await serviceClient.storage.from('videos').remove([storagePath])
+        }
+      } catch (cleanupErr) {
+        console.error('[videos] Storage cleanup error:', cleanupErr)
+        // Non-fatal: DB record is already deleted
+      }
+    }
 
     if (error) {
       console.error('[videos] Delete error:', error)

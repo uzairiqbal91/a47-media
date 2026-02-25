@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react'
 import { Button } from '@/components/ui/button'
-import { Loader2, Play, AlertCircle, CheckCircle2, Download } from 'lucide-react'
+import { Loader2, Play, AlertCircle, CheckCircle2, Download, RefreshCw, AlertTriangle } from 'lucide-react'
 
 interface GenerateStepProps {
   wizardData: { script: string }
@@ -19,6 +19,9 @@ interface GenerateStepProps {
     thumbnail_url?: string
   } | null
   onGenerate: () => void
+  saveError: string | null
+  onRetrySave: () => void
+  generatedVideoUrl: string | null
 }
 
 function formatElapsed(ms: number): string {
@@ -38,6 +41,9 @@ export function GenerateStep({
   error,
   result,
   onGenerate,
+  saveError,
+  onRetrySave,
+  generatedVideoUrl,
 }: GenerateStepProps) {
   const [elapsed, setElapsed] = useState(0)
 
@@ -139,7 +145,49 @@ export function GenerateStep({
         {isCompleted && (
           <div className="flex flex-col items-center gap-4 w-full">
             <CheckCircle2 className="w-12 h-12 text-green-500" />
-            <p className="text-sm font-medium text-foreground">Video generated successfully!</p>
+            <p className="text-sm font-medium text-foreground">
+              {saveError ? 'Video generated, but saving failed' : 'Video generated and saved!'}
+            </p>
+
+            {/* Save Error Banner */}
+            {saveError && (
+              <div className="w-full rounded-lg border border-destructive/20 bg-destructive/5 p-4 space-y-3">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-destructive mt-0.5 shrink-0" />
+                  <div className="space-y-1">
+                    <p className="text-sm font-medium text-destructive">Save failed</p>
+                    <p className="text-xs text-muted-foreground">{saveError}</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={onRetrySave}
+                    className="gap-1.5"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Retry Save
+                  </Button>
+                  {generatedVideoUrl && (
+                    <a
+                      href={generatedVideoUrl}
+                      download
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <Button variant="outline" size="sm" className="gap-1.5">
+                        <Download className="w-3.5 h-3.5" />
+                        Download Now
+                      </Button>
+                    </a>
+                  )}
+                </div>
+                <p className="text-[10px] text-muted-foreground">
+                  The video link will expire. Please save or download it now.
+                </p>
+              </div>
+            )}
 
             {/* Video Player */}
             <div className="w-full rounded-lg overflow-hidden border bg-card">
@@ -151,17 +199,19 @@ export function GenerateStep({
               />
             </div>
 
-            <a
-              href={result!.video_url}
-              download
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              <Button variant="outline" className="gap-2">
-                <Download className="w-4 h-4" />
-                Download Video
-              </Button>
-            </a>
+            {!saveError && (
+              <a
+                href={result!.video_url}
+                download
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <Button variant="outline" className="gap-2">
+                  <Download className="w-4 h-4" />
+                  Download Video
+                </Button>
+              </a>
+            )}
           </div>
         )}
       </div>
