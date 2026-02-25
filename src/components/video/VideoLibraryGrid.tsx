@@ -44,6 +44,7 @@ export function VideoLibraryGrid({ videos, onDelete }: VideoLibraryGridProps) {
   const hasMore = visibleCount < filteredVideos.length
 
   const handleDelete = async (id: string) => {
+    if (!window.confirm('Delete this video? This cannot be undone.')) return
     setDeletingId(id)
     try {
       await onDelete(id)
