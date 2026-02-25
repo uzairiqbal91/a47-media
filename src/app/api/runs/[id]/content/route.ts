@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter, callOpenRouterImageGen, parseAIResponse, GENERATE_CONTENT, GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY, GENERATE_INFOGRAPHIC_PROMPT, buildHeroImagePrompt, getTextFormatPrompt, getTextFormatMaxTokens, getAudioFormatPrompt, getAudioFormatMaxTokens } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
+import { getOrCacheBrandContext } from '@/lib/rag/brand-context'
 import { parseDurationSeconds } from '@/lib/ai/duration-parser'
 import { getTemplatesForCarousel, formatTemplatesForPrompt } from '@/lib/templates'
 import { CAROUSEL_FORMATS, isStoryboardExempt, ASPECT_RATIO_DIMENSIONS, VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
@@ -237,6 +238,10 @@ export async function POST(
       ? lensDataToMarkdown(lensVersion.json_payload)
       : '(No creator lens defined)'
 
+    // Fetch brand context from cache (populated by angles route)
+    const queryText = [news?.title, news?.summary].filter(Boolean).join(' ').slice(0, 500)
+    const brandContext = await getOrCacheBrandContext(supabase, runId, queryText, user.id)
+
     // Check format type
     const isInfographicFormat = format.spec_name === 'Infographic'
     const isCarouselFormat = CAROUSEL_FORMATS.includes(format.spec_name)
@@ -403,9 +408,9 @@ ${news?.deep_research_article || news?.summary || '(No article content available
 **Storyboard Context:**
 ${JSON.stringify(storyboard, null, 2)}
 
-**Creator Lens:**
+## CREATOR LENS
 ${lensMarkdown}
-
+${brandContext ? `\n${brandContext}\n` : ''}
 ## INSTRUCTIONS
 1. Analyze the article content, tone, and category
 2. Identify content signals (quotes, timeline, explainer content, etc.)
@@ -461,7 +466,7 @@ ${news?.image_scrape_url || '(No image available)'}
 
 ## CREATOR LENS
 ${lensMarkdown}
-
+${brandContext ? `\n${brandContext}\n` : ''}
 ## INSTRUCTIONS
 1. Read the article carefully
 2. Follow the storyboard's narrative strategy and slide direction
@@ -702,6 +707,7 @@ Generate the copy now.
         newsTitle: news?.title || '',
         newsContent: news?.deep_research_article || news?.summary || '',
         lensMarkdown,
+        brandContext,
         formatSpec: format,
         durationSec,
         selectedAngle,
@@ -780,7 +786,7 @@ ${JSON.stringify(storyboard, null, 2)}
 
 ## CREATOR LENS
 ${lensMarkdown}
-
+${brandContext ? `\n${brandContext}\n` : ''}
 ---
 
 ## FORMAT SPECIFICATION
@@ -847,7 +853,7 @@ ${angleContext}
 ${storyboardContext}
 ## CREATOR LENS
 ${lensMarkdown}
-
+${brandContext ? `\n${brandContext}\n` : ''}
 ---
 
 ## FORMAT SPECIFICATION
@@ -869,8 +875,9 @@ ${JSON.stringify(storyboard, null, 2)}
 
 ---
 
-Creator Lens Document (Full Markdown):
+## CREATOR LENS
 ${lensMarkdown}
+${brandContext ? `\n${brandContext}\n` : ''}
 
 ---
 

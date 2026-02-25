@@ -6,9 +6,10 @@ import { Button } from '@/components/ui/button'
 import { ArticleImage } from '@/components/articles/ArticleImage'
 import { ArticleDetailClient } from '@/components/articles/ArticleDetailClient'
 import { KeywordSearchPanel } from './KeywordSearchPanel'
+import { TopicCreationPanel } from './TopicCreationPanel'
 import { ArticleListView } from './right-panels/ArticleListView'
 import { RightPanelLayout } from './right-panels/RightPanelLayout'
-import { Check } from 'lucide-react'
+import { Check, Lightbulb } from 'lucide-react'
 import type { WizardData, WizardArticle } from '@/types/wizard'
 
 // ── State machine ──
@@ -17,15 +18,19 @@ type Step1View =
   | { view: 'tiles' }
   | { view: 'browsing' }
   | { view: 'searching' }
-  | { view: 'detail'; article: WizardArticle; returnTo: 'browsing' | 'searching' }
+  | { view: 'topic' }
+  | { view: 'detail'; article: WizardArticle; returnTo: 'browsing' | 'searching' | 'topic' }
   | { view: 'searchPreview'; article: WizardArticle }
+  | { view: 'topicPreview'; article: WizardArticle }
   | { view: 'selected' }
 
 type Step1Action =
   | { type: 'browse' }
   | { type: 'search' }
-  | { type: 'viewDetail'; article: WizardArticle; returnTo: 'browsing' | 'searching' }
+  | { type: 'openTopic' }
+  | { type: 'viewDetail'; article: WizardArticle; returnTo: 'browsing' | 'searching' | 'topic' }
   | { type: 'searchPreview'; article: WizardArticle }
+  | { type: 'topicComplete'; article: WizardArticle }
   | { type: 'select' }
   | { type: 'back' }
   | { type: 'reset' }
@@ -36,16 +41,21 @@ function step1Reducer(state: Step1View, action: Step1Action): Step1View {
       return { view: 'browsing' }
     case 'search':
       return { view: 'searching' }
+    case 'openTopic':
+      return { view: 'topic' }
     case 'viewDetail':
       return { view: 'detail', article: action.article, returnTo: action.returnTo }
     case 'searchPreview':
       return { view: 'searchPreview', article: action.article }
+    case 'topicComplete':
+      return { view: 'topicPreview', article: action.article }
     case 'select':
       return { view: 'selected' }
     case 'back':
       if (state.view === 'detail') return { view: state.returnTo }
       if (state.view === 'searchPreview') return { view: 'searching' }
-      if (state.view === 'browsing' || state.view === 'searching') return { view: 'tiles' }
+      if (state.view === 'topicPreview') return { view: 'topic' }
+      if (state.view === 'browsing' || state.view === 'searching' || state.view === 'topic') return { view: 'tiles' }
       if (state.view === 'selected') return { view: 'tiles' }
       return state
     case 'reset':
@@ -254,6 +264,54 @@ export function Step1SelectArticle({
     }
   }, [state, onRightPanelUpdate, updateWizardData])
 
+  // Right panel for topic preview (synthesized article detail)
+  useEffect(() => {
+    if (state.view === 'topicPreview') {
+      const topicArticle = state.article
+      onRightPanelUpdate(
+        <RightPanelLayout label="Synthesized article">
+          {/* Article header */}
+          <div>
+            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-primary/10 text-primary mb-2">
+              AI-synthesized from topic
+            </span>
+            <h3 className="text-lg font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif] mb-2">
+              {topicArticle.title}
+            </h3>
+            {topicArticle.summary && (
+              <p className="text-sm text-muted-foreground leading-relaxed mb-4">
+                {topicArticle.summary}
+              </p>
+            )}
+          </div>
+
+          {/* Full synthesized content */}
+          {topicArticle.deep_research_article && (
+            <div className="prose prose-sm max-w-none text-foreground">
+              <div className="whitespace-pre-line text-sm leading-relaxed">
+                {topicArticle.deep_research_article}
+              </div>
+            </div>
+          )}
+
+          {/* Actions */}
+          <div className="sticky bottom-0 bg-background/95 backdrop-blur-sm border-t py-4 flex gap-3">
+            <Button
+              variant="default"
+              onClick={() => {
+                updateWizardData({ article: topicArticle })
+                dispatch({ type: 'select' })
+              }}
+            >
+              Use This Article
+            </Button>
+          </div>
+        </RightPanelLayout>,
+        `step1-topic-preview-${topicArticle.news_id}`
+      )
+    }
+  }, [state, onRightPanelUpdate, updateWizardData])
+
   useEffect(() => {
     if (state.view === 'selected' && article) {
       onRightPanelUpdate(
@@ -310,6 +368,11 @@ export function Step1SelectArticle({
         <div className="mb-8">
           <div className="bg-muted/50 rounded-xl border-2 border-primary p-6">
             <div className="flex items-center gap-3 mb-4 flex-wrap">
+              {article.source_type === 'user_topic' && (
+                <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-primary/10 text-primary">
+                  AI-synthesized
+                </span>
+              )}
               <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-primary/10 text-primary">
                 {article.category || 'Uncategorized'}
               </span>
@@ -379,29 +442,40 @@ export function Step1SelectArticle({
             onRightPanelUpdate={state.view === 'searchPreview' ? undefined : onRightPanelUpdate}
           />
         </div>
-      ) : (
-        /* Tiles: Browse or Search */
+      ) : (state.view === 'topic' || state.view === 'topicPreview') ? (
+        /* Topic creation panel */
         <div className="mb-8">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <TopicCreationPanel
+            onArticleCreated={(createdArticle) => {
+              updateWizardData({ article: createdArticle })
+              dispatch({ type: 'select' })
+            }}
+            onClose={() => dispatch({ type: 'back' })}
+          />
+        </div>
+      ) : (
+        /* Tiles: Browse, Search, or Create from Topic */
+        <div className="mb-8">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             {/* Browse A47 Articles */}
             <button
               onClick={() => dispatch({ type: 'browse' })}
-              className="bg-muted/50 rounded-xl border-2 border-dashed border p-8 hover:border-primary hover:bg-primary/5 transition-all cursor-pointer group h-full text-left"
+              className="bg-muted/50 rounded-xl border-2 border-dashed border p-6 hover:border-primary hover:bg-primary/5 transition-all cursor-pointer group h-full text-left"
             >
               <div className="text-center">
-                <div className="w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-4 group-hover:bg-primary/20 transition-colors">
-                  <svg className="w-8 h-8 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <div className="w-14 h-14 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-3 group-hover:bg-primary/20 transition-colors">
+                  <svg className="w-7 h-7 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z" />
                   </svg>
                 </div>
-                <h4 className="text-lg font-bold text-foreground mb-2 group-hover:text-primary transition-colors">
+                <h4 className="text-base font-bold text-foreground mb-1.5 group-hover:text-primary transition-colors">
                   Browse A47 Articles
                 </h4>
-                <p className="text-sm text-muted-foreground mb-4">
+                <p className="text-sm text-muted-foreground mb-3">
                   Choose from A47&apos;s curated news feed
                 </p>
                 <div className="inline-flex items-center gap-2 text-primary font-semibold text-sm group-hover:gap-3 transition-all">
-                  Browse Articles
+                  Browse
                   <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
                   </svg>
@@ -412,22 +486,46 @@ export function Step1SelectArticle({
             {/* Search the Web */}
             <button
               onClick={() => dispatch({ type: 'search' })}
-              className="bg-muted/50 rounded-xl border-2 border-dashed border p-8 hover:border-primary hover:bg-primary/5 transition-all cursor-pointer group h-full text-left"
+              className="bg-muted/50 rounded-xl border-2 border-dashed border p-6 hover:border-primary hover:bg-primary/5 transition-all cursor-pointer group h-full text-left"
             >
               <div className="text-center">
-                <div className="w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-4 group-hover:bg-primary/20 transition-colors">
-                  <svg className="w-8 h-8 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <div className="w-14 h-14 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-3 group-hover:bg-primary/20 transition-colors">
+                  <svg className="w-7 h-7 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                   </svg>
                 </div>
-                <h4 className="text-lg font-bold text-foreground mb-2 group-hover:text-primary transition-colors">
+                <h4 className="text-base font-bold text-foreground mb-1.5 group-hover:text-primary transition-colors">
                   Search the Web
                 </h4>
-                <p className="text-sm text-muted-foreground mb-4">
+                <p className="text-sm text-muted-foreground mb-3">
                   Find trending articles on any topic
                 </p>
-                <div className="inline-flex items-center gap-2 text-primary font-semibold text-sm group-hover:gap-3 transition-all mx-auto">
+                <div className="inline-flex items-center gap-2 text-primary font-semibold text-sm group-hover:gap-3 transition-all">
                   Search
+                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+                  </svg>
+                </div>
+              </div>
+            </button>
+
+            {/* Create from Topic */}
+            <button
+              onClick={() => dispatch({ type: 'openTopic' })}
+              className="bg-muted/50 rounded-xl border-2 border-dashed border p-6 hover:border-primary hover:bg-primary/5 transition-all cursor-pointer group h-full text-left"
+            >
+              <div className="text-center">
+                <div className="w-14 h-14 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-3 group-hover:bg-primary/20 transition-colors">
+                  <Lightbulb className="w-7 h-7 text-primary" />
+                </div>
+                <h4 className="text-base font-bold text-foreground mb-1.5 group-hover:text-primary transition-colors">
+                  Create from Topic
+                </h4>
+                <p className="text-sm text-muted-foreground mb-3">
+                  Start from an idea — AI researches and builds a foundation
+                </p>
+                <div className="inline-flex items-center gap-2 text-primary font-semibold text-sm group-hover:gap-3 transition-all">
+                  Create
                   <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
                   </svg>
@@ -450,6 +548,23 @@ export function Step1SelectArticle({
               className="mt-2 text-xs text-muted-foreground hover:text-foreground transition-colors underline"
             >
               Back to options
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Left panel status for topic preview */}
+      {state.view === 'topicPreview' && (
+        <div className="mb-8">
+          <div className="bg-muted/50 rounded-xl border p-4">
+            <p className="text-sm text-muted-foreground">
+              <span className="font-semibold text-foreground">Topic article ready</span> — Review the synthesized article on the right and click &quot;Use This Article&quot; to proceed
+            </p>
+            <button
+              onClick={() => dispatch({ type: 'back' })}
+              className="mt-2 text-xs text-muted-foreground hover:text-foreground transition-colors underline"
+            >
+              Back to topic input
             </button>
           </div>
         </div>

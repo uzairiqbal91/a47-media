@@ -2,6 +2,7 @@ import { google } from "googleapis";
 import * as fs from "fs";
 import * as path from "path";
 import { NextResponse } from "next/server";
+import { createClient } from "@/lib/supabase/server";
 
 const SCOPES = ["https://www.googleapis.com/auth/youtube.upload"];
 const CREDENTIALS_PATH = path.join(process.cwd(), "credentials", "youtube_secret.json");
@@ -14,6 +15,13 @@ function createOAuthClient() {
 
 export async function GET() {
   try {
+    // Auth check
+    const supabase = await createClient();
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
     const oauth2Client = createOAuthClient();
     const authUrl = oauth2Client.generateAuthUrl({
       access_type: "offline",

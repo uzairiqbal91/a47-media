@@ -22,6 +22,23 @@ export async function POST(
 
     const supabase = await createClient()
 
+    // Auth check
+    const { data: { user } } = await supabase.auth.getUser()
+    if (!user) {
+      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 })
+    }
+
+    // Ownership check — verify the run belongs to this user
+    const { data: run } = await supabase
+      .from('runs')
+      .select('publisher_id')
+      .eq('id', runId)
+      .single()
+
+    if (!run || run.publisher_id !== user.id) {
+      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 })
+    }
+
     const { error } = await supabase
       .from('content_outputs')
       .update({ generated_image_urls: imageUrls })

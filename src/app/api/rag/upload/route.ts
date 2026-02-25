@@ -1,33 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { validateExternalURL, checkSocialMediaBlocklist } from '@/lib/rag/extractors'
+import { ExtractionError } from '@/lib/rag/errors'
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024 // 10 MB — safe for serverless memory limits
-
-/** Block private/internal IPs to prevent SSRF */
-function validateExternalURL(url: string): void {
-  const parsed = new URL(url)
-
-  if (!['http:', 'https:'].includes(parsed.protocol)) {
-    throw new Error('Only HTTP and HTTPS URLs are supported')
-  }
-
-  const hostname = parsed.hostname.toLowerCase()
-  const blockedPatterns = [
-    /^localhost$/,
-    /^127\./,
-    /^10\./,
-    /^172\.(1[6-9]|2\d|3[01])\./,
-    /^192\.168\./,
-    /^169\.254\./,
-    /^\[::1\]$/,
-    /^0\./,
-    /^metadata\.google\./,
-  ]
-
-  if (blockedPatterns.some(p => p.test(hostname))) {
-    throw new Error('Internal or private URLs are not allowed')
-  }
-}
 
 /**
  * Upload brand documents (PDF/DOCX via FormData, URL/YouTube via JSON)
@@ -135,10 +111,26 @@ export async function POST(request: NextRequest) {
         )
       }
 
-      // Validate URL is external (not internal/private)
+      // Validate URL is external (not internal/private) and not a blocked platform
       try {
         validateExternalURL(url)
+        if (file_type === 'url') {
+          checkSocialMediaBlocklist(url)
+        }
+        // For YouTube file_type, validate it's actually a YouTube URL
+        if (file_type === 'youtube') {
+          const hostname = new URL(url).hostname.toLowerCase()
+          if (!hostname.includes('youtube.com') && !hostname.includes('youtu.be')) {
+            return NextResponse.json(
+              { error: 'Please provide a valid YouTube URL.' },
+              { status: 400 }
+            )
+          }
+        }
       } catch (err) {
+        if (err instanceof ExtractionError) {
+          return NextResponse.json({ error: err.userMessage }, { status: 400 })
+        }
         return NextResponse.json(
           { error: err instanceof Error ? err.message : 'Invalid URL' },
           { status: 400 }
