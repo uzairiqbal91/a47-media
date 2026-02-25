@@ -84,6 +84,7 @@ interface StoryboardSectionViewProps {
   onSaveEdit: () => void
   onUpdateField: (path: string, value: any) => void
   storyboardImages?: Record<string, string>
+  isImagePolling?: boolean
 }
 
 export const StoryboardSectionView = React.memo(function StoryboardSectionView({
@@ -97,6 +98,7 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
   onSaveEdit,
   onUpdateField,
   storyboardImages,
+  isImagePolling,
 }: StoryboardSectionViewProps) {
   const renderContent = () => {
     switch (section.type) {
@@ -145,7 +147,7 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
         )
 
       case 'video-act':
-        return renderVideoAct(section.act, section.actIndex, sectionId, storyboardImages)
+        return renderVideoAct(section.act, section.actIndex, sectionId, storyboardImages, isImagePolling)
 
       case 'audio-segment':
         return renderAudioSegment(section.segment, section.segmentIndex)
@@ -222,7 +224,7 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
   }
 
   // -- Video Act Renderer --
-  function renderVideoAct(act: any, actIndex: number, actSectionId?: string, images?: Record<string, string>) {
+  function renderVideoAct(act: any, actIndex: number, actSectionId?: string, images?: Record<string, string>, polling?: boolean) {
     return (
       <div className="space-y-5">
         <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
@@ -244,9 +246,11 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
                   loading="lazy"
                 />
               </div>
-            ) : images !== undefined && !imageUrl ? (
-              <div className="w-full aspect-[4/3] rounded-lg bg-muted/50 border border-dashed border-border mb-2 flex items-center justify-center">
-                <span className="text-xs text-muted-foreground">Generating...</span>
+            ) : images !== undefined ? (
+              <div className={`w-full aspect-[4/3] rounded-lg border border-dashed border-border mb-2 flex items-center justify-center ${polling ? 'bg-muted/50 animate-pulse' : 'bg-muted/30'}`}>
+                <span className="text-xs text-muted-foreground">
+                  {polling ? 'Generating...' : 'Image unavailable'}
+                </span>
               </div>
             ) : null}
 
