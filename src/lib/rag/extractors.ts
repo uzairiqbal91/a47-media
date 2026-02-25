@@ -1,4 +1,5 @@
 import type { DocumentFileType } from '@/types/brand-rag'
+import { ExtractionError } from './errors'
 
 interface ExtractionResult {
   text: string
@@ -7,8 +8,10 @@ interface ExtractionResult {
 
 const MAX_URL_BODY_SIZE = 5 * 1024 * 1024 // 5 MB
 
+const BLOCKED_SOCIAL_HOSTNAMES = ['instagram.com', 'tiktok.com']
+
 /** Block private/internal IPs to prevent SSRF */
-function validateExternalURL(url: string): void {
+export function validateExternalURL(url: string): void {
   const parsed = new URL(url)
 
   if (!['http:', 'https:'].includes(parsed.protocol)) {
@@ -30,6 +33,21 @@ function validateExternalURL(url: string): void {
 
   if (blockedPatterns.some(p => p.test(hostname))) {
     throw new Error('Internal or private URLs are not allowed')
+  }
+}
+
+/**
+ * Check if a URL is from a JS-rendered social media platform that can't be extracted.
+ * Throws ExtractionError with BLOCKED_PLATFORM code if blocked.
+ */
+export function checkSocialMediaBlocklist(url: string): void {
+  const hostname = new URL(url).hostname.toLowerCase().replace(/^www\./, '')
+  if (BLOCKED_SOCIAL_HOSTNAMES.some(blocked => hostname === blocked || hostname.endsWith(`.${blocked}`))) {
+    throw new ExtractionError(
+      `Blocked social media platform: ${hostname}`,
+      'BLOCKED_PLATFORM',
+      'This site requires JavaScript rendering and can\'t be extracted. Try copying the content and uploading as a PDF or DOCX instead.'
+    )
   }
 }
 
@@ -131,16 +149,61 @@ async function extractURL(url: string): Promise<ExtractionResult> {
 }
 
 async function extractYouTube(url: string): Promise<ExtractionResult> {
-  const { YoutubeTranscript } = await import('youtube-transcript')
-  const transcript = await YoutubeTranscript.fetchTranscript(url)
+  try {
+    const { YoutubeTranscript } = await import('youtube-transcript')
+    const transcript = await YoutubeTranscript.fetchTranscript(url)
 
-  const text = transcript.map((t: { text: string }) => t.text).join(' ')
+    if (!transcript || transcript.length === 0) {
+      throw new ExtractionError(
+        'YouTube transcript returned empty',
+        'NO_CAPTIONS',
+        "This video doesn't have captions or subtitles available. Only videos with captions are currently supported."
+      )
+    }
 
-  return {
-    text,
-    metadata: {
-      source_url: url,
-      segments: transcript.length,
-    },
+    const text = transcript.map((t: { text: string }) => t.text).join(' ')
+
+    return {
+      text,
+      metadata: {
+        source_url: url,
+        segments: transcript.length,
+      },
+    }
+  } catch (err) {
+    // Re-throw our own ExtractionError
+    if (err instanceof ExtractionError) throw err
+
+    const message = err instanceof Error ? err.message.toLowerCase() : ''
+
+    if (message.includes('disabled') || message.includes('no transcript') || message.includes('caption')) {
+      throw new ExtractionError(
+        `YouTube captions unavailable: ${message}`,
+        'NO_CAPTIONS',
+        "This video doesn't have captions or subtitles available. Only videos with captions are currently supported."
+      )
+    }
+
+    if (message.includes('private') || message.includes('age') || message.includes('restricted')) {
+      throw new ExtractionError(
+        `YouTube video access restricted: ${message}`,
+        'PRIVATE_VIDEO',
+        "This video is private or age-restricted and can't be accessed."
+      )
+    }
+
+    if (message.includes('not found') || message.includes('404') || message.includes('unavailable')) {
+      throw new ExtractionError(
+        `YouTube video not found: ${message}`,
+        'NOT_FOUND',
+        'This YouTube video could not be found. Check the URL and try again.'
+      )
+    }
+
+    throw new ExtractionError(
+      `YouTube extraction failed: ${message}`,
+      'FETCH_FAILED',
+      'Could not extract text from this YouTube video. Please try again later.'
+    )
   }
 }

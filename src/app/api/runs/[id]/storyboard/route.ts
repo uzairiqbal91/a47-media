@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse, GENERATE_STORYBOARD, buildVideoStoryboardPrompt } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { parseDurationSeconds } from '@/lib/ai/duration-parser'
+import { getOrCacheBrandContext } from '@/lib/rag/brand-context'
 
 /**
  * Generate storyboard for a run based on selected angle and style
@@ -148,6 +149,10 @@ WORD-TO-DURATION TABLE:
 `
     }
 
+    // Fetch brand context from cache (populated by angles route)
+    const queryText = [article.title, article.summary].filter(Boolean).join(' ').slice(0, 500)
+    const brandContext = await getOrCacheBrandContext(supabase, runId, queryText, user.id)
+
     // Build format-specific user prompt
     const isVideo = formatType === 'video'
     const videoType = run.video_types as any
@@ -164,9 +169,9 @@ ${article.deep_research_article}
 
 ---
 
-Creator Lens (Brand Voice — match this tone, vocabulary, and perspective in ALL dialogue):
+## CREATOR LENS
 ${lensMarkdown}
-
+${brandContext ? `\n${brandContext}\n` : ''}
 ---
 
 Video Format Specification:
@@ -205,9 +210,9 @@ ${article.deep_research_article}
 
 ---
 
-Creator Lens Document (Full Markdown):
+## CREATOR LENS
 ${lensMarkdown}
-
+${brandContext ? `\n${brandContext}\n` : ''}
 ---
 
 Output Format Specification:
