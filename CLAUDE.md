@@ -61,10 +61,10 @@ vercel ls                  # Check deployment status (linked to a47-media team)
 - **On-cam audio replacement**: I2V generates its own synthesized audio track. `replaceAudio(i2vVideo, ttsOncamAudio)` is called BEFORE normalizing to ensure the TTS voice (not I2V model audio) plays during on-cam segments.
 - **A/V sync**: All timing goes through `timing-orchestrator.ts` — never accumulate offsets manually. FFmpeg requires `setpts=PTS-STARTPTS` on both video+audio filters. See `docs/solutions/integration-issues/av-sync-drift-ffmpeg-whisper-timing.md`.
 - **Presenter selection**: User picks avatar, background, and voice in Step 3. Data flows: `runs` table (presenter_id, background_id, voice_name) → content route joins `presenters`+`presenter_backgrounds`+`presenter_composites` → builds `presenterConfig` payload → VPS worker uses for I2V portrait, TTS voice, script expansion. Fallback: Ali + Neil if no presenter selected.
-- **YouTube Data API v3**: `searchYouTube()` calls official Google API for video IDs (works from any IP). yt-dlp then downloads via direct URL. Quota: 100 searches/day free tier (~11 videos/day). Module-level flags: `ytApiAvailable`, `ytQuotaExhausted` (reset per run).
-- **YouTube downloads blocked from Hostinger**: yt-dlp downloads are bot-blocked from Hostinger IP (`72.62.254.27`). **GCP proxy deployed** — Hostinger calls `POST /download` on GCP VM, which runs yt-dlp and streams the clip back. See `docs/plans/2026-02-24-feat-gcp-youtube-download-proxy-plan.md`.
-- **GCP YouTube Proxy** (`a47-yt-proxy`): Express server on `136.113.202.246:3200`, PM2 managed, Bearer token auth. Firewall: TCP 3200 from `72.62.254.27/32` only. SSH: `gcloud compute ssh a47-yt-proxy --zone=us-central1-c`. Project: `vida47`.
-- **Clip acquisition fallback chain**: YouTube Data API v3 search → GCP proxy download → local yt-dlp fallback → Pexels API → T2I+Ken Burns. Each video ID tries proxy first, then local yt-dlp if proxy returns retryable error.
+- **YouTube downloads blocked from Hostinger**: yt-dlp downloads are bot-blocked from Hostinger IP (`72.62.254.27`). **GCP proxy deployed** — Hostinger calls `POST /search-download` on GCP VM, which runs yt-dlp `ytsearch` and streams the clip back.
+- **GCP YouTube Proxy** (`a47-yt-proxy`): Express server on `136.113.202.246:3200`, PM2 managed, Bearer token auth. Firewall: TCP 3200 from `72.62.254.27/32` only. SSH: `gcloud compute ssh a47-yt-proxy --zone=us-central1-c`. Project: `vida47`. Endpoints: `/search-download` (search + download in one call), `/download` (by video ID, backward compat).
+- **Clip acquisition fallback chain**: GCP proxy search+download → local yt-dlp ytsearch fallback → Pexels API → T2I+Ken Burns. Single network hop — proxy searches and downloads in one call, returns `X-Video-Id` and `X-Video-Title` headers for logging.
+- **B-roll logging**: `AcquiredClip` includes `videoId`, `videoTitle`, `query` fields. These flow through `scene-processor.ts` into `run-log.json` for debugging which YouTube videos were selected per clip.
 - **YouTube cookies**: yt-dlp needs `cookies.txt` at `/opt/a47-video-worker/cookies.txt` (Netscape format). `COOKIES_AVAILABLE` is evaluated once at module load — must restart PM2 after placing/updating the file.
 - **yt-dlp `--js-runtimes node`**: Required flag for YouTube extraction on VPS — without it, downloads fail silently.
 - **CSP for video playback**: `next.config.js` includes `https://*.supabase.co` in `media-src` and `https://va.vercel-scripts.com` in `script-src`.
@@ -266,7 +266,7 @@ All server-side only:
 - `VIDEO_WORKER_URL=http://72.62.254.27:3100` — VPS video worker endpoint
 - `VIDEO_WORKER_SECRET` — Shared secret for worker authentication
 - `PEXELS_API_KEY` — Pexels API key for B-roll video clip search (optional, graceful degradation to T2I)
-- `YOUTUBE_API_KEY` — YouTube Data API v3 key for B-roll clip search (optional, skips YouTube if missing)
+- `YOUTUBE_API_KEY` — **No longer needed** (removed YouTube Data API v3; GCP proxy uses yt-dlp native search instead)
 - `YT_PROXY_URL=http://136.113.202.246:3200` — GCP YouTube download proxy (deployed, `a47-yt-proxy` VM)
 - `YT_PROXY_SECRET` — Shared secret for GCP proxy Bearer auth (deployed)
 - `createServiceClient()` — Uses service role key to bypass RLS
@@ -306,7 +306,7 @@ Verify complete workflow and edge cases:
 **Recently Completed**:
 - GCP YouTube download proxy deployed: Express proxy on `a47-yt-proxy` VM (`136.113.202.246:3200`), PM2 managed, Bearer auth, firewall-restricted to Hostinger IP. clip-acquirer.ts integrated with proxy-first fallback chain. End-to-end tested — 3/5 B-roll clips via proxy in test run. (Feb 25, 2026)
 - GCP YouTube download proxy plan: Architecture, VM setup guide, security hardening. See `docs/plans/2026-02-24-feat-gcp-youtube-download-proxy-plan.md` (Feb 24, 2026)
-- YouTube Data API v3 for B-roll: `searchYouTube()` uses official API for video IDs → yt-dlp direct URL download. Zod validation, quota exhaustion flag, multi-result retry (3 video IDs). Deployed to VPS. See `docs/plans/2026-02-24-feat-youtube-data-api-clip-acquisition-plan.md` (Feb 24, 2026)
+- YouTube Data API v3 replaced with GCP proxy search: Removed `searchYouTube()`, `YOUTUBE_API_KEY`, quota tracking. New `downloadViaProxySearch()` calls `POST /search-download` on GCP proxy — yt-dlp native `ytsearch` (better relevance, no quota). `AcquiredClip` now includes `videoId`, `videoTitle`, `query` for run log traceability. (Feb 25, 2026)
 - YouTube cookies fix: yt-dlp `--cookies` flag deployed + cookies.txt on VPS + PM2 restart to pick up file (Feb 24, 2026)
 - A/V sync timing orchestrator: `timing-orchestrator.ts` as single source of truth for scene offsets, whisper.cpp word-level timestamps, FFmpeg PTS reset flags, replaced 3 independent offset accumulators (Feb 24, 2026)
 - Performance analysis documented: 7 bottlenecks identified (Remotion re-bundle 15-30s, sequential scenes 60-120s, redundant normalizeVideo 20-40s) — see `video-pipeline-performance.md` memory file (Feb 24, 2026)
@@ -365,7 +365,7 @@ Verify complete workflow and edge cases:
 2. Storyboard generates video-specific structure (`video_structure` with scenes/beats)
 3. Content route fires-and-forgets to VPS worker (`POST /jobs`)
 4. VPS worker: script expansion → TTS → I2V + clip acquisition → FFmpeg stitch → Remotion overlays → upload
-   - **Clip acquisition** (per clip): YouTube Data API search → GCP proxy download → local yt-dlp fallback → Pexels API → T2I+Ken Burns
+   - **Clip acquisition** (per clip): GCP proxy search+download → local yt-dlp ytsearch fallback → Pexels API → T2I+Ken Burns
    - AI generates `brollVideoQueries` per scene; clip-acquirer tries each source in priority order
 5. Frontend polls `content_outputs` for `video_status`, `video_progress`, `video_stage`
 6. When complete: video player with download/open buttons (history page + Step 7)

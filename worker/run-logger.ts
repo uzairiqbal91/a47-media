@@ -38,7 +38,15 @@ export interface BrollLog {
   clips?: Array<{
     source: 'youtube' | 'pexels' | 'ai-generated';
     durationSec: number;
+    visualCategory?: string;   // from clip scoring (aerial, indoor, outdoor, etc.)
+    tier?: 'specific' | 'broad';
+    videoId?: string;
+    videoTitle?: string;
+    query?: string;
   }>;
+  // Vision scoring summary (when multi-candidate scoring is used)
+  scoringUsed?: boolean;
+  categoriesAssigned?: string[];
 }
 
 export interface I2VLog {

@@ -10,6 +10,7 @@ import { DashScopeClient } from './pipeline/dashscope-client.js';
 import { TaskPoller } from './pipeline/task-poller.js';
 import { expandStoryboard } from './script-expander.js';
 import { processScene } from './scene-processor.js';
+import type { VisualCategory } from './pipeline/clip-scorer.js';
 import { reportProgress, reportCompletion, reportError } from './progress-reporter.js';
 import { uploadToSupabase } from './pipeline/upload.js';
 import { evenSpacingFallback, chunksToOverlayItems } from './pipeline/captions.js';
@@ -183,6 +184,10 @@ async function processJob(job: WorkerJob): Promise<void> {
     const sceneResults: SceneResult[] = [];
     const progressPerScene = 70 / scenes.length;
 
+    // Cross-scene dedup state for B-roll clip acquisition
+    const usedClipIds = new Set<string>();
+    const usedCategories: VisualCategory[] = [];
+
     for (let i = 0; i < scenes.length; i++) {
       const baseProgress = 10 + Math.round(i * progressPerScene);
 
@@ -193,9 +198,16 @@ async function processJob(job: WorkerJob): Promise<void> {
         stage: `Scene ${i + 1}/${scenes.length}: ${scenes[i].id}`,
       });
 
-      const { result, sceneLog } = await processScene(scenes[i], client, poller, workDir, job.runId, workerMode, sceneConfig, job.presenterConfig);
+      const { result, sceneLog, categories } = await processScene(
+        scenes[i], client, poller, workDir, job.runId,
+        workerMode, sceneConfig, job.presenterConfig,
+        usedClipIds, usedCategories,
+      );
       sceneResults.push(result);
       runLog.addScene(sceneLog);
+
+      // Accumulate visual categories for cross-scene continuity
+      usedCategories.push(...categories);
     }
 
     // Phase 3: Assembly
@@ -507,16 +519,10 @@ if (!process.env.PEXELS_API_KEY) {
   logger.warn('PEXELS_API_KEY not set — Pexels clip acquisition will be skipped');
 }
 
-if (process.env.YOUTUBE_API_KEY) {
-  logger.info('YOUTUBE_API_KEY configured — YouTube Data API search enabled');
-} else {
-  logger.warn('YOUTUBE_API_KEY not set — YouTube search disabled, using Pexels as primary');
-}
-
 if (process.env.YT_PROXY_URL && process.env.YT_PROXY_SECRET) {
-  logger.info({ url: process.env.YT_PROXY_URL }, 'YT_PROXY configured — YouTube downloads via GCP proxy');
-} else if (process.env.YOUTUBE_API_KEY) {
-  logger.warn('YT_PROXY not configured — YouTube downloads will use local yt-dlp (may be blocked)');
+  logger.info({ url: process.env.YT_PROXY_URL }, 'YT_PROXY configured — YouTube search+download via GCP proxy');
+} else {
+  logger.warn('YT_PROXY not configured — YouTube clips disabled, using Pexels as primary');
 }
 
 const cookiesPath = process.env.YOUTUBE_COOKIES_PATH || '/opt/a47-video-worker/cookies.txt';

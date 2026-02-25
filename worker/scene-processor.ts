@@ -12,6 +12,7 @@ import { generateImage, T2I_MODEL } from './pipeline/text-to-image.js';
 import { downloadFile } from './pipeline/downloader.js';
 import { uploadToSupabase } from './pipeline/upload.js';
 import { acquireSceneClips, type AcquiredClip } from './pipeline/clip-acquirer.js';
+import type { VisualCategory } from './pipeline/clip-scorer.js';
 import { transcribeWordTimestamps } from './pipeline/whisper.js';
 import * as video from './pipeline/video.js';
 import { logger } from './logger.js';
@@ -27,6 +28,7 @@ const DEFAULT_CARD_DURATION_SEC = 5;
 export interface ProcessSceneResult {
   result: SceneResult;
   sceneLog: SceneLog;
+  categories: VisualCategory[];  // visual categories of clips used in this scene
 }
 
 interface BrollImage {
@@ -184,6 +186,27 @@ function initSceneLog(scene: SceneInstruction): SceneLog {
   };
 }
 
+// Helper: build broll log from clip acquisition result
+function buildBrollLog(
+  scene: SceneInstruction,
+  clipResult: { clipPaths: string[]; clipLogs: AcquiredClip[] },
+): SceneLog['broll'] {
+  return {
+    queries: scene.brollQueries,
+    imagePrompts: scene.brollImagePrompts || [],
+    results: [],
+    fallbackUsed: clipResult.clipPaths.length === 0,
+    totalImages: 0,
+    clips: clipResult.clipLogs.map((c) => ({
+      source: c.source,
+      durationSec: c.durationSec,
+      videoId: c.videoId,
+      videoTitle: c.videoTitle,
+      query: c.query,
+    })),
+  };
+}
+
 // ── PRESENTER MODE (original 11-step pipeline) ─────────────────────
 
 async function processPresenterScene(
@@ -194,6 +217,8 @@ async function processPresenterScene(
   runId: string,
   sceneConfig: SceneConfig,
   presenter: PresenterConfig,
+  usedClipIds: Set<string>,
+  usedCategories: VisualCategory[],
 ): Promise<ProcessSceneResult> {
   const sceneStart = Date.now();
   const prefix = scene.id.replace(/-/g, '_');
@@ -278,8 +303,11 @@ async function processPresenterScene(
       scene.brollVideoQueries || [],
       scene.brollImagePrompts || [],
       brollDuration,
+      scene.dialogue,
       { workDir, prefix, targetDurationSec: sceneConfig.clipDurationSec },
       { dashScopeClient: client, runId },
+      usedClipIds,
+      usedCategories,
     ),
   ]);
 
@@ -296,14 +324,7 @@ async function processPresenterScene(
     elapsedMs: i2vResult.elapsedMs,
   };
 
-  sceneLog.broll = {
-    queries: scene.brollQueries,
-    imagePrompts: scene.brollImagePrompts || [],
-    results: [],
-    fallbackUsed: clipResult.clipPaths.length === 0,
-    totalImages: 0,
-    clips: clipResult.clipLogs.map((c) => ({ source: c.source, durationSec: c.durationSec })),
-  };
+  sceneLog.broll = buildBrollLog(scene, clipResult);
 
   // 6. Download I2V clip + trim if duration drifts
   logger.info({ sceneId: scene.id }, '[6/9] Downloading I2V clip');
@@ -393,6 +414,7 @@ async function processPresenterScene(
       wordTimestamps: wordTimestamps ?? undefined,
     },
     sceneLog,
+    categories: clipResult.categories,
   };
 }
 
@@ -408,6 +430,8 @@ async function processVoiceoverScene(
   runId: string,
   sceneConfig: SceneConfig,
   presenter: PresenterConfig,
+  usedClipIds: Set<string>,
+  usedCategories: VisualCategory[],
 ): Promise<ProcessSceneResult> {
   const sceneStart = Date.now();
   const prefix = scene.id.replace(/-/g, '_');
@@ -457,18 +481,14 @@ async function processVoiceoverScene(
     scene.brollVideoQueries || [],
     scene.brollImagePrompts || [],
     fullDuration,
+    scene.dialogue,
     { workDir, prefix, targetDurationSec: sceneConfig.clipDurationSec },
     { dashScopeClient: client, runId },
+    usedClipIds,
+    usedCategories,
   );
 
-  sceneLog.broll = {
-    queries: scene.brollQueries,
-    imagePrompts: scene.brollImagePrompts || [],
-    results: [],
-    fallbackUsed: clipResult.clipPaths.length === 0,
-    totalImages: 0,
-    clips: clipResult.clipLogs.map((c) => ({ source: c.source, durationSec: c.durationSec })),
-  };
+  sceneLog.broll = buildBrollLog(scene, clipResult);
 
   // 3. Concat B-roll clips
   logger.info({ sceneId: scene.id, clipCount: clipResult.clipPaths.length }, '[3/5] Concat B-roll clips');
@@ -526,6 +546,7 @@ async function processVoiceoverScene(
       wordTimestamps: wordTimestamps ?? undefined,
     },
     sceneLog,
+    categories: clipResult.categories,
   };
 }
 
@@ -541,6 +562,8 @@ async function processKineticScene(
   runId: string,
   sceneConfig: SceneConfig,
   presenter: PresenterConfig,
+  usedClipIds: Set<string>,
+  usedCategories: VisualCategory[],
 ): Promise<ProcessSceneResult> {
   const sceneStart = Date.now();
   const prefix = scene.id.replace(/-/g, '_');
@@ -559,18 +582,14 @@ async function processKineticScene(
     scene.brollVideoQueries || [],
     scene.brollImagePrompts || [],
     sceneDuration,
+    scene.dialogue || '',
     { workDir, prefix, targetDurationSec: sceneConfig.clipDurationSec },
     { dashScopeClient: client, runId },
+    usedClipIds,
+    usedCategories,
   );
 
-  sceneLog.broll = {
-    queries: scene.brollQueries,
-    imagePrompts: scene.brollImagePrompts || [],
-    results: [],
-    fallbackUsed: clipResult.clipPaths.length === 0,
-    totalImages: 0,
-    clips: clipResult.clipLogs.map((c) => ({ source: c.source, durationSec: c.durationSec })),
-  };
+  sceneLog.broll = buildBrollLog(scene, clipResult);
 
   // 2. Concat + darken clips for text readability
   logger.info({ sceneId: scene.id, clipCount: clipResult.clipPaths.length }, '[2/3] Concat + darken background');
@@ -625,6 +644,7 @@ async function processKineticScene(
       elapsedMs,
     },
     sceneLog,
+    categories: clipResult.categories,
   };
 }
 
@@ -639,6 +659,8 @@ export async function processScene(
   workerMode: VideoWorkerMode = 'presenter',
   sceneConfig: SceneConfig = { brollAudioVolume: 0, clipDurationSec: 5 },
   presenterPayload?: PresenterPayload | null,
+  usedClipIds: Set<string> = new Set(),
+  usedCategories: VisualCategory[] = [],
 ): Promise<ProcessSceneResult> {
   // Resolve presenter once: payload-driven (user-selected) > scene.presenter (AI-assigned) > Ali fallback
   const resolvedPresenter = presenterPayload
@@ -647,10 +669,10 @@ export async function processScene(
 
   switch (workerMode) {
     case 'voiceover':
-      return processVoiceoverScene(scene, client, poller, workDir, runId, sceneConfig, resolvedPresenter);
+      return processVoiceoverScene(scene, client, poller, workDir, runId, sceneConfig, resolvedPresenter, usedClipIds, usedCategories);
     case 'kinetic':
-      return processKineticScene(scene, client, poller, workDir, runId, sceneConfig, resolvedPresenter);
+      return processKineticScene(scene, client, poller, workDir, runId, sceneConfig, resolvedPresenter, usedClipIds, usedCategories);
     default:
-      return processPresenterScene(scene, client, poller, workDir, runId, sceneConfig, resolvedPresenter);
+      return processPresenterScene(scene, client, poller, workDir, runId, sceneConfig, resolvedPresenter, usedClipIds, usedCategories);
   }
 }
