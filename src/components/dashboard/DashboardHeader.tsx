@@ -26,6 +26,7 @@ const PAGE_TITLES: Record<string, string> = {
   '/dashboard/create': 'Create Content',
   '/dashboard/library': 'My Library',
   '/dashboard/lens': 'House Lens',
+  '/dashboard/brand-rag': 'Brand Knowledge',
   '/dashboard/templates': 'Templates',
   '/dashboard/settings': 'Settings',
   '/dashboard/articles': 'Sources',

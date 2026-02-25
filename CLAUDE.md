@@ -241,7 +241,7 @@ All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 - **Dark surfaces**: Inside dark backgrounds (e.g. AudioPlayer), use `bg-white/10`, `bg-white/20` instead of `bg-muted`
 - **Error states**: `bg-destructive/5 border-destructive/20 text-destructive`
 - **Sidebar**: Navy sidebar with `--sidebar-*` CSS tokens, collapsible icon-only mode
-- **Sidebar nav**: 7 items (Dashboard, Create, Library, House Lens, Templates, Automations, Video) + Help link at bottom — no Sources in sidebar
+- **Sidebar nav**: 8 items (Dashboard, Create, Library, House Lens, Brand Knowledge, Templates, Automations, Video) + Help link at bottom — no Sources in sidebar
 - **Card radius**: Dashboard/Sources cards use `rounded-[4px]`, most other cards use default `rounded-lg`
 
 ### CSS Utilities
