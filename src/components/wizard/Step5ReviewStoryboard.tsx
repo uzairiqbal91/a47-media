@@ -279,10 +279,11 @@ export function Step5ReviewStoryboard({
         onSaveEdit={handleSaveEdit}
         onUpdateField={handleUpdateFieldForSection}
         storyboardImages={isVideoFormat ? storyboardImages : undefined}
+        isImagePolling={isVideoFormat ? isImagePolling : undefined}
       />,
-      `storyboard-full-v${currentVersionNumber}-${editingSectionId || 'view'}-img${Object.keys(storyboardImages).length}`
+      `storyboard-full-v${currentVersionNumber}-${editingSectionId || 'view'}-img${Object.keys(storyboardImages).length}-${isImagePolling}`
     )
-  }, [displayStoryboard, formatType, editingSectionId, currentVersionNumber, isGenerating, onRightPanelUpdate, tocItems, storyboardImages])
+  }, [displayStoryboard, formatType, editingSectionId, currentVersionNumber, isGenerating, onRightPanelUpdate, tocItems, storyboardImages, isImagePolling])
 
   // Push loading skeleton during generation
   useEffect(() => {
