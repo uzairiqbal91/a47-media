@@ -75,6 +75,7 @@ export type StoryboardSectionData =
 
 interface StoryboardSectionViewProps {
   section: StoryboardSectionData
+  sectionId?: string
   sectionTitle: string
   isEditing: boolean
   canEdit: boolean
@@ -82,10 +83,12 @@ interface StoryboardSectionViewProps {
   onCancelEdit: () => void
   onSaveEdit: () => void
   onUpdateField: (path: string, value: any) => void
+  storyboardImages?: Record<string, string>
 }
 
 export const StoryboardSectionView = React.memo(function StoryboardSectionView({
   section,
+  sectionId,
   sectionTitle,
   isEditing,
   canEdit,
@@ -93,6 +96,7 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
   onCancelEdit,
   onSaveEdit,
   onUpdateField,
+  storyboardImages,
 }: StoryboardSectionViewProps) {
   const renderContent = () => {
     switch (section.type) {
@@ -141,7 +145,7 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
         )
 
       case 'video-act':
-        return renderVideoAct(section.act, section.actIndex)
+        return renderVideoAct(section.act, section.actIndex, sectionId, storyboardImages)
 
       case 'audio-segment':
         return renderAudioSegment(section.segment, section.segmentIndex)
@@ -218,14 +222,34 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
   }
 
   // -- Video Act Renderer --
-  function renderVideoAct(act: any, actIndex: number) {
+  function renderVideoAct(act: any, actIndex: number, actSectionId?: string, images?: Record<string, string>) {
     return (
       <div className="space-y-5">
         <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
           {act.timing} · {act.beats?.length || 0} beats
         </p>
-        {act.beats?.map((beat: any, beatIndex: number) => (
+        {act.beats?.map((beat: any, beatIndex: number) => {
+          const imageKey = `act-${actIndex}-beat-${beatIndex}`
+          const imageUrl = images?.[imageKey]
+
+          return (
           <div key={beatIndex} className="border-l-4 border-primary pl-4 space-y-2 text-sm">
+            {/* Storyboard image (video beats only) */}
+            {imageUrl ? (
+              <div className="rounded-lg overflow-hidden border border-border mb-2">
+                <img
+                  src={imageUrl}
+                  alt={`Beat ${beat.beat_number} storyboard`}
+                  className="w-full aspect-[4/3] object-cover"
+                  loading="lazy"
+                />
+              </div>
+            ) : images !== undefined && !imageUrl ? (
+              <div className="w-full aspect-[4/3] rounded-lg bg-muted/50 border border-dashed border-border mb-2 flex items-center justify-center">
+                <span className="text-xs text-muted-foreground">Generating...</span>
+              </div>
+            ) : null}
+
             <div className="flex items-start justify-between mb-1">
               <h5 className="font-bold text-primary font-['Saira_Semi_Condensed',sans-serif]">Beat {beat.beat_number}</h5>
               <span className="text-xs font-mono bg-primary/10 text-primary px-2 py-1 rounded">{beat.timing}</span>
@@ -292,7 +316,8 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
               </div>
             )}
           </div>
-        ))}
+          )
+        })}
       </div>
     )
   }
