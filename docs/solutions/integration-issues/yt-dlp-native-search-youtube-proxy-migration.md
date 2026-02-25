@@ -63,7 +63,9 @@ The pipeline was collapsed from two network hops into one by moving YouTube sear
 
 ### 1. GCP Proxy -- Single yt-dlp Call (`worker/deploy/gcp-proxy/server.mjs`)
 
-New `/search-download` endpoint uses a single yt-dlp invocation with `--print id --print title` alongside download args. `runYtDlp()` now returns stdout (was discarded), and metadata is parsed from the first two lines:
+New `/search-download` endpoint uses a single yt-dlp invocation with `--print id --print title --no-simulate` alongside download args. `runYtDlp()` now returns stdout (was discarded), and metadata is parsed from the first two lines:
+
+**Critical**: `--no-simulate` is required when using `--print` alongside download flags. Without it, yt-dlp treats `--print` as a simulate-only action and skips the actual download.
 
 ```javascript
 // runYtDlp now returns stdout for metadata extraction
@@ -74,6 +76,7 @@ const args = [
   searchUrl,
   '--print', 'id',      // prints to stdout before download
   '--print', 'title',   // prints to stdout before download
+  '--no-simulate',      // REQUIRED: forces download when --print is used
   '-f', 'bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]',
   '--download-sections', `*${startSec}-${endSec}`,
   '-o', outPath,

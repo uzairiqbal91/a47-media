@@ -273,6 +273,7 @@ app.post('/search-download', auth, async (req, res) => {
       searchUrl,
       '--print', 'id',
       '--print', 'title',
+      '--no-simulate',
       '-f', 'bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]',
       '--download-sections', `*${startSec}-${endSec}`,
       '-o', outPath,
