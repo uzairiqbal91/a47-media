@@ -1,27 +1,21 @@
 'use client'
 
 import { useState, useEffect, useRef, useCallback } from 'react'
-import { TrendingUp, Search, RefreshCw, ExternalLink, Loader2, AlertCircle, Sparkles, Newspaper } from 'lucide-react'
+import { TrendingUp, Search, RefreshCw, ExternalLink, Loader2, AlertCircle, Newspaper } from 'lucide-react'
 
 interface BrandNewsResult { title: string; summary: string; executive_summary: string; url: string; source_name: string; published_date: string; relevance_score: number }
-interface BrandSearchResponse { success: boolean; lens_name: string; queries_used: string[]; results: BrandNewsResult[]; brand_context_summary: string; error?: string }
-interface CachedData { results: BrandNewsResult[]; lensName: string; queriesUsed: string[]; contextSummary: string; timestamp: number; lensId: string | null }
-
-interface BrandNewsDiscoveryProps {
-  lensId: string | null
-}
+interface BrandSearchResponse { success: boolean; queries_used: string[]; results: BrandNewsResult[]; brand_context_summary: string; error?: string }
+interface CachedData { results: BrandNewsResult[]; queriesUsed: string[]; contextSummary: string; timestamp: number }
 
 const CACHE_KEY = 'brand-news-cache'
 const CACHE_TTL = 30 * 60 * 1000 // 30 minutes
 
-function loadCache(lensId: string | null): CachedData | null {
+function loadCache(): CachedData | null {
   try {
     const raw = sessionStorage.getItem(CACHE_KEY)
     if (!raw) return null
     const data: CachedData = JSON.parse(raw)
     if (Date.now() - data.timestamp > CACHE_TTL) { sessionStorage.removeItem(CACHE_KEY); return null }
-    // Invalidate cache if lens changed
-    if (data.lensId !== lensId) { sessionStorage.removeItem(CACHE_KEY); return null }
     return data
   } catch { return null }
 }
@@ -30,12 +24,11 @@ function saveCache(data: Omit<CachedData, 'timestamp'>) {
   try { sessionStorage.setItem(CACHE_KEY, JSON.stringify({ ...data, timestamp: Date.now() })) } catch {}
 }
 
-export function BrandNewsDiscovery({ lensId }: BrandNewsDiscoveryProps) {
+export function BrandNewsDiscovery() {
   const [results, setResults] = useState<BrandNewsResult[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [topic, setTopic] = useState('')
-  const [lensName, setLensName] = useState('')
   const [queriesUsed, setQueriesUsed] = useState<string[]>([])
   const [contextSummary, setContextSummary] = useState('')
   const [initialized, setInitialized] = useState(false)
@@ -55,7 +48,6 @@ export function BrandNewsDiscovery({ lensId }: BrandNewsDiscoveryProps) {
     try {
       const body: Record<string, string> = {}
       if (searchTopic) body.topic = searchTopic
-      if (lensId) body.lens_id = lensId
 
       const res = await fetch('/api/search/brand', {
         method: 'POST',
@@ -73,12 +65,11 @@ export function BrandNewsDiscovery({ lensId }: BrandNewsDiscoveryProps) {
         return
       }
       setResults(data.results)
-      setLensName(data.lens_name)
       setQueriesUsed(data.queries_used)
       setContextSummary(data.brand_context_summary)
       // Cache only auto-search results (no topic)
       if (!searchTopic) {
-        saveCache({ results: data.results, lensName: data.lens_name, queriesUsed: data.queries_used, contextSummary: data.brand_context_summary, lensId })
+        saveCache({ results: data.results, queriesUsed: data.queries_used, contextSummary: data.brand_context_summary })
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return
@@ -87,7 +78,7 @@ export function BrandNewsDiscovery({ lensId }: BrandNewsDiscoveryProps) {
     } finally {
       if (thisRequestId === requestIdRef.current) setLoading(false)
     }
-  }, [lensId])
+  }, [])
 
   // Cleanup on unmount
   useEffect(() => {
@@ -99,10 +90,9 @@ export function BrandNewsDiscovery({ lensId }: BrandNewsDiscoveryProps) {
     if (hasAutoSearched.current) return
     hasAutoSearched.current = true
 
-    const cached = loadCache(lensId)
+    const cached = loadCache()
     if (cached) {
       setResults(cached.results)
-      setLensName(cached.lensName)
       setQueriesUsed(cached.queriesUsed)
       setContextSummary(cached.contextSummary)
       setInitialized(true)
@@ -111,17 +101,7 @@ export function BrandNewsDiscovery({ lensId }: BrandNewsDiscoveryProps) {
 
     setInitialized(true)
     runSearch()
-  }, [runSearch, lensId])
-
-  // Re-search when lens changes (after initial mount)
-  const prevLensId = useRef(lensId)
-  useEffect(() => {
-    if (prevLensId.current === lensId) return
-    prevLensId.current = lensId
-    // Clear cache for old lens and re-search
-    sessionStorage.removeItem(CACHE_KEY)
-    runSearch(topic.trim() || undefined)
-  }, [lensId, runSearch, topic])
+  }, [runSearch])
 
   const handleRefresh = () => {
     sessionStorage.removeItem(CACHE_KEY)
@@ -144,8 +124,7 @@ export function BrandNewsDiscovery({ lensId }: BrandNewsDiscoveryProps) {
           <div>
             <h3 className="text-lg font-semibold text-foreground">What&apos;s Trending for You</h3>
             <p className="text-sm text-muted-foreground">
-              News and conversations that match your brand
-              {lensName && <span className="ml-1.5 inline-flex items-center gap-1 text-xs font-medium text-primary"><Sparkles className="w-3 h-3" />{lensName}</span>}
+              News and conversations that match your brand documents
             </p>
           </div>
         </div>
