@@ -34,19 +34,28 @@ export interface BrollLog {
   }>;
   fallbackUsed: boolean;
   totalImages: number;
-  // Real clip acquisition logs (when using YouTube/Pexels)
+  // Real clip acquisition logs (when using YouTube/Pexels/Storyblocks)
   clips?: Array<{
-    source: 'youtube' | 'pexels' | 'ai-generated';
+    source: 'youtube' | 'pexels' | 'storyblocks' | 'ai-generated';
     durationSec: number;
     visualCategory?: string;   // from clip scoring (aerial, indoor, outdoor, etc.)
     tier?: 'specific' | 'broad';
     videoId?: string;
     videoTitle?: string;
     query?: string;
+    acquisitionElapsedMs?: number; // Time taken to download this clip
+    orientation?: 'vertical' | 'horizontal'; // Native aspect ratio
   }>;
   // Vision scoring summary (when multi-candidate scoring is used)
   scoringUsed?: boolean;
   categoriesAssigned?: string[];
+  // Vision validation tracking (for multi-orientation acquisition)
+  visionValidation?: {
+    captionDetectionCalls: number;  // Number of caption detection API calls
+    cropValidationCalls: number;    // Number of crop validation API calls
+    rejectedByCaptions: number;     // Clips rejected due to burned-in captions
+    rejectedByCrop: number;         // Clips rejected due to invalid crop
+  };
 }
 
 export interface I2VLog {

@@ -10,6 +10,55 @@ const PRIVATE_KEY = (process.env.GOOGLE_PRIVATE_KEY || '').replace(/\\n/g, '\n')
 const PRICE_I2V_PER_SEC_720P = 0.12;   // OmniHuman 1.5 at 720P
 const PRICE_T2I_PER_IMAGE = 0.03;      // wan2.6-image
 const PRICE_TTS_PER_10K_CHARS = 0.115; // qwen3-tts-instruct-flash
+const PRICE_VISION_PER_CALL = 0.001;   // Claude Haiku 4.5 vision (approx)
+
+function calculateVisionApiCalls(log: RunLog): number {
+  let totalCalls = 0;
+  for (const scene of log.scenes) {
+    // Use tracked vision validation data if available
+    if (scene.broll?.visionValidation) {
+      totalCalls += scene.broll.visionValidation.captionDetectionCalls;
+      totalCalls += scene.broll.visionValidation.cropValidationCalls;
+    }
+  }
+  return totalCalls;
+}
+
+function calculateAvgAcquisitionTime(log: RunLog): number | null {
+  let totalTimeMs = 0;
+  let clipCount = 0;
+
+  for (const scene of log.scenes) {
+    if (scene.broll?.clips) {
+      for (const clip of scene.broll.clips) {
+        if (clip.acquisitionElapsedMs) {
+          totalTimeMs += clip.acquisitionElapsedMs;
+          clipCount++;
+        }
+      }
+    }
+  }
+
+  if (clipCount === 0) return null;
+  return totalTimeMs / 1000 / clipCount; // Convert to seconds
+}
+
+function calculateT2iFallbackRate(log: RunLog): number | null {
+  let totalScenes = 0;
+  let fallbackScenes = 0;
+
+  for (const scene of log.scenes) {
+    if (scene.broll) {
+      totalScenes++;
+      if (scene.broll.fallbackUsed) {
+        fallbackScenes++;
+      }
+    }
+  }
+
+  if (totalScenes === 0) return null;
+  return (fallbackScenes / totalScenes) * 100;
+}
 
 function calculateRunCost(log: RunLog): number {
   let total = 0;
@@ -31,6 +80,10 @@ function calculateRunCost(log: RunLog): number {
       total += (scene.tts.characters / 10_000) * PRICE_TTS_PER_10K_CHARS;
     }
   }
+
+  // Vision API cost — billed per call
+  const visionCalls = calculateVisionApiCalls(log);
+  total += visionCalls * PRICE_VISION_PER_CALL;
 
   return total;
 }
@@ -59,6 +112,10 @@ const RUNS_HEADERS = [
   'Error',
   'Log URL',
   'Total Cost ($)',
+  'Vision API Calls',
+  'Vision API Cost ($)',
+  'Avg Acquisition Time (sec)',
+  'T2I Fallback Rate (%)',
 ];
 
 const SCENES_HEADERS = [
@@ -88,6 +145,11 @@ const SCENES_HEADERS = [
   'Scene Duration (sec)',
   'Scene Time (sec)',
   'Final Video URL',
+  'Vision Caption Checks',
+  'Vision Crop Checks',
+  'Rejected by Captions',
+  'Rejected by Crop',
+  'Clip Orientations',
 ];
 
 async function getAuth() {
@@ -156,6 +218,12 @@ function buildRunRow(log: RunLog, logUrl: string | null): (string | number | nul
     ? (log.totalElapsedMs / 60000).toFixed(1)
     : '';
 
+  // Calculate cost metrics
+  const visionApiCalls = calculateVisionApiCalls(log);
+  const visionApiCost = (visionApiCalls * PRICE_VISION_PER_CALL).toFixed(3);
+  const avgAcquisitionTime = calculateAvgAcquisitionTime(log);
+  const t2iFallbackRate = calculateT2iFallbackRate(log);
+
   return [
     log.runId,
     log.status,
@@ -177,40 +245,64 @@ function buildRunRow(log: RunLog, logUrl: string | null): (string | number | nul
     log.error || '',
     logUrl || '',
     calculateRunCost(log).toFixed(2),
+    visionApiCalls,
+    visionApiCost,
+    avgAcquisitionTime !== null ? avgAcquisitionTime.toFixed(1) : '',
+    t2iFallbackRate !== null ? t2iFallbackRate.toFixed(1) : '',
   ];
 }
 
 function buildSceneRows(log: RunLog): (string | number | null)[][] {
-  return log.scenes.map((scene) => [
-    log.runId,
-    scene.sceneId,
-    scene.beatRef,
-    scene.presenter,
-    scene.dialogue,
-    scene.ttsVoice,
-    scene.ttsInstructions,
-    scene.tts?.model || '',
-    scene.tts?.audioUrl || '',
-    scene.tts?.fullAudioDurationSec ?? '',
-    scene.tts?.characters ?? '',
-    scene.tts?.elapsedMs ?? '',
-    scene.videoPrompt,
-    scene.i2v?.model || '',
-    scene.i2v?.taskId || '',
-    scene.i2v?.videoUrl || '',
-    scene.i2v ? (scene.i2v.elapsedMs / 1000).toFixed(1) : '',
-    scene.broll?.queries.join(', ') || '',
-    scene.broll?.imagePrompts?.join(' | ') || '',
-    scene.broll?.totalImages ?? '',
-    scene.broll?.results.map((r) => r.source).join(', ') || '',
-    scene.broll?.results.reduce((sum, r) => sum + (r.t2iElapsedMs || 0), 0)
-      ? ((scene.broll?.results.reduce((sum, r) => sum + (r.t2iElapsedMs || 0), 0) ?? 0) / 1000).toFixed(1)
-      : '',
-    scene.broll?.fallbackUsed ? 'yes' : 'no',
-    scene.composedDurationSec ?? '',
-    scene.totalElapsedMs ? (scene.totalElapsedMs / 1000).toFixed(1) : '',
-    log.assembly.finalVideoUrl || '',
-  ]);
+  return log.scenes.map((scene) => {
+    // Extract vision validation stats
+    const visionValidation = scene.broll?.visionValidation;
+    const captionChecks = visionValidation?.captionDetectionCalls ?? '';
+    const cropChecks = visionValidation?.cropValidationCalls ?? '';
+    const rejectedByCaptions = visionValidation?.rejectedByCaptions ?? '';
+    const rejectedByCrop = visionValidation?.rejectedByCrop ?? '';
+
+    // Extract clip orientations
+    const orientations = scene.broll?.clips
+      ?.map(c => c.orientation)
+      .filter((o): o is 'vertical' | 'horizontal' => o === 'vertical' || o === 'horizontal')
+      .join(', ') || '';
+
+    return [
+      log.runId,
+      scene.sceneId,
+      scene.beatRef,
+      scene.presenter,
+      scene.dialogue,
+      scene.ttsVoice,
+      scene.ttsInstructions,
+      scene.tts?.model || '',
+      scene.tts?.audioUrl || '',
+      scene.tts?.fullAudioDurationSec ?? '',
+      scene.tts?.characters ?? '',
+      scene.tts?.elapsedMs ?? '',
+      scene.videoPrompt,
+      scene.i2v?.model || '',
+      scene.i2v?.taskId || '',
+      scene.i2v?.videoUrl || '',
+      scene.i2v ? (scene.i2v.elapsedMs / 1000).toFixed(1) : '',
+      scene.broll?.queries.join(', ') || '',
+      scene.broll?.imagePrompts?.join(' | ') || '',
+      scene.broll?.totalImages ?? '',
+      scene.broll?.results.map((r) => r.source).join(', ') || '',
+      scene.broll?.results.reduce((sum, r) => sum + (r.t2iElapsedMs || 0), 0)
+        ? ((scene.broll?.results.reduce((sum, r) => sum + (r.t2iElapsedMs || 0), 0) ?? 0) / 1000).toFixed(1)
+        : '',
+      scene.broll?.fallbackUsed ? 'yes' : 'no',
+      scene.composedDurationSec ?? '',
+      scene.totalElapsedMs ? (scene.totalElapsedMs / 1000).toFixed(1) : '',
+      log.assembly.finalVideoUrl || '',
+      captionChecks,
+      cropChecks,
+      rejectedByCaptions,
+      rejectedByCrop,
+      orientations,
+    ];
+  });
 }
 
 export async function logToSheets(log: RunLog, logUrl: string | null): Promise<void> {
