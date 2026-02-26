@@ -25,8 +25,6 @@ import {
   getTextFormatMaxTokens,
   getAudioFormatPrompt,
   getAudioFormatMaxTokens,
-  getTTSInstructions,
-  buildHeroImagePrompt,
 } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { getTemplatesForCarousel, formatTemplatesForPrompt } from '@/lib/templates'
@@ -1028,20 +1026,14 @@ export async function synthesizeAudioForRun(
       )
     : (contentOutput.content as AudioScriptOutput).script.segments.length
 
-  const hostVoiceLabel = hostConfig.type === 'stock'
-    ? hostConfig.voiceId
-    : hostConfig.type === 'clone'
-      ? `clone:${hostConfig.dashscopeVoiceId}`
-      : hostConfig.voiceId // elevenlabs
+  const hostVoiceLabel = hostConfig.type === 'stock' ? hostConfig.voiceId : `clone:${hostConfig.dashscopeVoiceId}`
   const modelUsed = hostConfig.type === 'clone' ? 'qwen3-tts-vc-2026-01-22' : 'qwen3-tts-instruct-flash'
-  const providerName = hostConfig.type === 'elevenlabs' ? 'elevenlabs' as const : 'dashscope' as const
 
   const audioFileMetadata: AudioFileMetadata = {
     file_url: signedUrlData.signedUrl,
     storage_path: storagePath,
     voice_id: hostVoiceLabel,
     guest_voice_id: isPodcast ? DEFAULT_GUEST_VOICE : undefined,
-    provider: providerName,
     model: modelUsed,
     generated_at: new Date().toISOString(),
     total_segments: totalSegments,
