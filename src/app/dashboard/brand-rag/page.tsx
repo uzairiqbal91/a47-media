@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { DocumentUploadZone } from '@/components/rag/DocumentUploadZone'
 import { DocumentLibrary } from '@/components/rag/DocumentLibrary'
 import { BrandNewsDiscovery } from '@/components/rag/BrandNewsDiscovery'
+import { BrandSynthesisPanel } from '@/components/rag/BrandSynthesisPanel'
 import {
   BookOpen,
   Database,
@@ -17,7 +18,6 @@ export default function BrandRAGPage() {
   const abortRef = useRef<AbortController | null>(null)
 
   const fetchDocuments = useCallback(async () => {
-    // Cancel any in-flight request
     abortRef.current?.abort()
     const controller = new AbortController()
     abortRef.current = controller
@@ -58,12 +58,14 @@ export default function BrandRAGPage() {
   return (
     <div className="max-w-5xl mx-auto">
       <div className="mb-8">
-        <h1 className="text-3xl font-bold text-foreground mb-2">Brand Knowledge</h1>
-        <p className="text-muted-foreground leading-relaxed">
-          Teach the AI about your brand. Upload documents, articles, or videos and
-          the system learns your voice, values, and story — so every piece of
-          content feels authentically yours.
-        </p>
+        <div>
+          <h1 className="text-3xl font-bold text-foreground mb-2">Brand Knowledge</h1>
+          <p className="text-muted-foreground leading-relaxed">
+            Teach the AI about your brand. Upload documents, articles, or videos and
+            the system learns your voice, values, and story — so every piece of
+            content feels authentically yours.
+          </p>
+        </div>
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-3 gap-4 mb-8">
@@ -85,6 +87,10 @@ export default function BrandRAGPage() {
         ) : (
           <DocumentLibrary documents={documents} onRefresh={fetchDocuments} />
         )}
+      </div>
+
+      <div className="mb-8">
+        <BrandSynthesisPanel hasDocuments={completedDocs.length > 0} />
       </div>
 
       {completedDocs.length > 0 && (

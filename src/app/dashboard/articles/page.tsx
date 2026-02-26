@@ -50,7 +50,7 @@ export default function ArticlesPage() {
 
     const { data: articles, error } = await supabase
       .from('news')
-      .select('news_id, title, summary, blurb, category, date, created_at, trending_velocity, image_scrape_url, "Geo region", sonar_vs_grok')
+      .select('news_id, title, summary, blurb, category, date, created_at, trending_velocity, image_scrape_url, "Geo region", sonar_vs_grok, source_type')
       .or(`source_type.eq.editorial,publisher_id.eq.${user?.id}`)
       .order('date', { ascending: false })
       .limit(200)
@@ -211,13 +211,18 @@ export default function ArticlesPage() {
                         <Calendar className="w-8 h-8 text-muted-foreground/40" />
                       </div>
                     )}
-                    {article.category && (
-                      <div className="absolute top-2 left-2">
+                    <div className="absolute top-2 left-2 flex gap-1">
+                      {article.source_type === 'user_topic' && (
+                        <Badge className="bg-primary/90 backdrop-blur-sm text-white rounded-[16px] text-[10px] font-semibold border-none">
+                          AI-synthesized
+                        </Badge>
+                      )}
+                      {article.category && (
                         <Badge variant="secondary" className="bg-card/90 backdrop-blur-sm rounded-[16px] text-foreground text-[10px] font-semibold">
                           {article.category}
                         </Badge>
-                      </div>
-                    )}
+                      )}
+                    </div>
                   </div>
 
                   {/* Content */}

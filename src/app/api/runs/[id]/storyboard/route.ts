@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse, GENERATE_STORYBOARD, buildVideoStoryboardPrompt } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { parseDurationSeconds } from '@/lib/ai/duration-parser'
+import { getOrCacheBrandContext } from '@/lib/rag/brand-context'
 
 /**
  * Generate storyboard for a run based on selected angle and style
@@ -42,7 +43,8 @@ export async function POST(
           format,
           spec_details
         ),
-        video_types (*)
+        video_types (*),
+        presenters (*)
       `)
       .eq('id', runId)
       .single()
@@ -147,6 +149,10 @@ WORD-TO-DURATION TABLE:
 `
     }
 
+    // Fetch brand context from cache (populated by angles route)
+    const queryText = [article.title, article.summary].filter(Boolean).join(' ').slice(0, 500)
+    const brandContext = await getOrCacheBrandContext(supabase, runId, queryText, user.id)
+
     // Build format-specific user prompt
     const isVideo = formatType === 'video'
     const videoType = run.video_types as any
@@ -163,9 +169,9 @@ ${article.deep_research_article}
 
 ---
 
-Creator Lens (Brand Voice — match this tone, vocabulary, and perspective in ALL dialogue):
+## CREATOR LENS
 ${lensMarkdown}
-
+${brandContext ? `\n${brandContext}\n` : ''}
 ---
 
 Video Format Specification:
@@ -190,7 +196,7 @@ CRITICAL REQUIREMENTS:
 4. Each beat's word count must match its duration at 2.5 words/second. Include word_count per beat.
 5. Write all dialogue in the creator's voice from the lens document.
 6. Ensure timestamps are contiguous and sum to EXACTLY ${durationSec}s.
-7. Include presenter selection in generation_meta.presenter ("ali" or "aisha").
+7. Include presenter name in generation_meta.presenter ("${(run.presenters as any)?.slug || 'ali'}").
 8. Include all universal elements (narrative_framework, narrative_strategy, audience_starting_point, key_facts, pacing_notes, quality_checks).
 `.trim()
       : `
@@ -204,9 +210,9 @@ ${article.deep_research_article}
 
 ---
 
-Creator Lens Document (Full Markdown):
+## CREATOR LENS
 ${lensMarkdown}
-
+${brandContext ? `\n${brandContext}\n` : ''}
 ---
 
 Output Format Specification:
@@ -335,6 +341,26 @@ Make it actionable for content creators to execute from.
     }
 
     console.log('[Storyboard API] Artifact saved successfully as version', newVersionNumber)
+
+    // Fire-and-forget: trigger storyboard image generation for video format
+    if (formatType === 'video' && parsed?.video_structure?.acts) {
+      const totalBeats = parsed.video_structure.acts.reduce(
+        (sum: number, act: any) => sum + (act.beats?.length || 0),
+        0
+      )
+      if (totalBeats > 0) {
+        const url = new URL(request.url)
+        const baseUrl = `${url.protocol}//${url.host}`
+        fetch(`${baseUrl}/api/runs/${runId}/storyboard/images`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Cookie': request.headers.get('cookie') || '',
+          },
+        }).catch(err => console.error('[Storyboard API] Failed to trigger image generation:', err))
+        console.log(`[Storyboard API] Triggered storyboard image generation for ${totalBeats} beats`)
+      }
+    }
 
     // Mark run as 'complete' (storyboard approved) so content generation is unblocked
     const { error: statusError } = await supabase

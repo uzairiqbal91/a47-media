@@ -59,6 +59,17 @@ export async function POST(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
+    // Ownership check — verify the run belongs to this user
+    const { data: runCheck } = await supabase
+      .from('runs')
+      .select('publisher_id')
+      .eq('id', runId)
+      .single()
+
+    if (!runCheck || runCheck.publisher_id !== user.id) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+
     // Service client for storage operations (bypasses RLS)
     const serviceClient = await createServiceClient()
 

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter, callOpenRouterImageGen, parseAIResponse, GENERATE_CONTENT, GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY, GENERATE_INFOGRAPHIC_PROMPT, buildHeroImagePrompt, getTextFormatPrompt, getTextFormatMaxTokens, getAudioFormatPrompt, getAudioFormatMaxTokens } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
+import { getOrCacheBrandContext } from '@/lib/rag/brand-context'
 import { parseDurationSeconds } from '@/lib/ai/duration-parser'
 import { getTemplatesForCarousel, formatTemplatesForPrompt } from '@/lib/templates'
 import { CAROUSEL_FORMATS, isStoryboardExempt, ASPECT_RATIO_DIMENSIONS, VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
@@ -124,7 +125,9 @@ export async function POST(
           deep_research_article,
           image_scrape_url
         ),
-        video_types (*)
+        video_types (*),
+        presenters (*),
+        presenter_backgrounds (*)
       `)
       .eq('id', runId)
       .single()
@@ -234,6 +237,10 @@ export async function POST(
     const lensMarkdown = lensVersion.json_payload
       ? lensDataToMarkdown(lensVersion.json_payload)
       : '(No creator lens defined)'
+
+    // Fetch brand context from cache (populated by angles route)
+    const queryText = [news?.title, news?.summary].filter(Boolean).join(' ').slice(0, 500)
+    const brandContext = await getOrCacheBrandContext(supabase, runId, queryText, user.id)
 
     // Check format type
     const isInfographicFormat = format.spec_name === 'Infographic'
@@ -401,9 +408,9 @@ ${news?.deep_research_article || news?.summary || '(No article content available
 **Storyboard Context:**
 ${JSON.stringify(storyboard, null, 2)}
 
-**Creator Lens:**
+## CREATOR LENS
 ${lensMarkdown}
-
+${brandContext ? `\n${brandContext}\n` : ''}
 ## INSTRUCTIONS
 1. Analyze the article content, tone, and category
 2. Identify content signals (quotes, timeline, explainer content, etc.)
@@ -459,7 +466,7 @@ ${news?.image_scrape_url || '(No image available)'}
 
 ## CREATOR LENS
 ${lensMarkdown}
-
+${brandContext ? `\n${brandContext}\n` : ''}
 ## INSTRUCTIONS
 1. Read the article carefully
 2. Follow the storyboard's narrative strategy and slide direction
@@ -651,6 +658,47 @@ Generate the copy now.
       } : null
 
       // Fire-and-forget POST to worker
+      // Build presenter config for worker
+      const presenterData = run.presenters as any
+      const bgData = run.presenter_backgrounds as any
+      let presenterPayload = null
+      if (presenterData) {
+        // Fetch composite URL for this presenter+background combo
+        let compositeUrl: string | null = null
+        if (run.presenter_id && run.background_id) {
+          const { data: composite } = await supabase
+            .from('presenter_composites')
+            .select('composite_url')
+            .eq('presenter_id', run.presenter_id)
+            .eq('background_id', run.background_id)
+            .eq('is_active', true)
+            .maybeSingle()
+          compositeUrl = composite?.composite_url || null
+        }
+
+        presenterPayload = {
+          slug: presenterData.slug,
+          name: presenterData.name,
+          voice: run.voice_name || presenterData.default_voice,
+          videoPromptBase: presenterData.video_prompt_base,
+          negativePrompt: presenterData.negative_prompt,
+          backgroundPromptFragment: bgData?.prompt_fragment || '',
+          compositeUrl,
+        }
+      } else if (run.voice_name) {
+        // Voiceover mode: no presenter selected but user chose a voice
+        // Build minimal payload so the worker uses the selected voice
+        presenterPayload = {
+          slug: 'ali',
+          name: 'Ali',
+          voice: run.voice_name,
+          videoPromptBase: '',
+          negativePrompt: '',
+          backgroundPromptFragment: '',
+          compositeUrl: null,
+        }
+      }
+
       const workerPayload = {
         runId,
         contentOutputId: output.id,
@@ -659,10 +707,12 @@ Generate the copy now.
         newsTitle: news?.title || '',
         newsContent: news?.deep_research_article || news?.summary || '',
         lensMarkdown,
+        brandContext,
         formatSpec: format,
         durationSec,
         selectedAngle,
         videoType: videoTypePayload,
+        presenterConfig: presenterPayload,
       }
 
       const workerUrl = process.env.VIDEO_WORKER_URL
@@ -736,7 +786,7 @@ ${JSON.stringify(storyboard, null, 2)}
 
 ## CREATOR LENS
 ${lensMarkdown}
-
+${brandContext ? `\n${brandContext}\n` : ''}
 ---
 
 ## FORMAT SPECIFICATION
@@ -803,7 +853,7 @@ ${angleContext}
 ${storyboardContext}
 ## CREATOR LENS
 ${lensMarkdown}
-
+${brandContext ? `\n${brandContext}\n` : ''}
 ---
 
 ## FORMAT SPECIFICATION
@@ -825,8 +875,9 @@ ${JSON.stringify(storyboard, null, 2)}
 
 ---
 
-Creator Lens Document (Full Markdown):
+## CREATOR LENS
 ${lensMarkdown}
+${brandContext ? `\n${brandContext}\n` : ''}
 
 ---
 

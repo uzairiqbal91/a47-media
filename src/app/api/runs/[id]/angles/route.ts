@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse, GENERATE_ANGLES } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
+import { getOrCacheBrandContext } from '@/lib/rag/brand-context'
 
 /**
  * Generate story angles for a run
@@ -13,10 +14,13 @@ export async function POST(
 ) {
   try {
     const { id: runId } = await params
-    console.log('[Angles API] POST request received for runId:', runId)
-
     const supabase = await createClient()
-    console.log('[Angles API] Supabase client created')
+
+    // Auth check
+    const { data: { user } } = await supabase.auth.getUser()
+    if (!user) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
 
     // Fetch run with all related data
     const { data: run, error: runError } = await supabase
@@ -59,6 +63,11 @@ export async function POST(
       )
     }
 
+    // Ownership check
+    if (run.publisher_id !== user.id) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+
     // Build user prompt with all context
     const article = run.news
     const lensVersion = run.lens_versions
@@ -69,7 +78,9 @@ export async function POST(
       ? lensDataToMarkdown(lensVersion.json_payload)
       : '(No creator lens defined)'
 
-    console.log('[Angles API] Lens data converted to markdown')
+    // Fetch brand context (first call — fetches + caches on runs table)
+    const queryText = [article.title, article.summary].filter(Boolean).join(' ').slice(0, 500)
+    const brandContext = await getOrCacheBrandContext(supabase, runId, queryText, user.id)
 
     const userPrompt = `
 Base Article:
@@ -82,9 +93,9 @@ ${article.deep_research_article}
 
 ---
 
-Creator Lens Document (Full Markdown):
+## CREATOR LENS
 ${lensMarkdown}
-
+${brandContext ? `\n${brandContext}\n` : ''}
 ---
 
 Output Format Specification:

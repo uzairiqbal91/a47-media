@@ -1,11 +1,11 @@
 'use client'
 
 import { useState, useEffect, useRef, useCallback } from 'react'
-import { TrendingUp, Search, RefreshCw, ExternalLink, Loader2, AlertCircle, Sparkles, Newspaper } from 'lucide-react'
+import { TrendingUp, Search, RefreshCw, ExternalLink, Loader2, AlertCircle, Newspaper } from 'lucide-react'
 
 interface BrandNewsResult { title: string; summary: string; executive_summary: string; url: string; source_name: string; published_date: string; relevance_score: number }
-interface BrandSearchResponse { success: boolean; lens_name: string; queries_used: string[]; results: BrandNewsResult[]; brand_context_summary: string; error?: string }
-interface CachedData { results: BrandNewsResult[]; lensName: string; queriesUsed: string[]; contextSummary: string; timestamp: number }
+interface BrandSearchResponse { success: boolean; queries_used: string[]; results: BrandNewsResult[]; brand_context_summary: string; error?: string }
+interface CachedData { results: BrandNewsResult[]; queriesUsed: string[]; contextSummary: string; timestamp: number }
 
 const CACHE_KEY = 'brand-news-cache'
 const CACHE_TTL = 30 * 60 * 1000 // 30 minutes
@@ -29,35 +29,72 @@ export function BrandNewsDiscovery() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [topic, setTopic] = useState('')
-  const [lensName, setLensName] = useState('')
   const [queriesUsed, setQueriesUsed] = useState<string[]>([])
   const [contextSummary, setContextSummary] = useState('')
   const [initialized, setInitialized] = useState(false)
   const hasAutoSearched = useRef(false)
+  const requestIdRef = useRef(0)
+  const abortRef = useRef<AbortController | null>(null)
 
   const runSearch = useCallback(async (searchTopic?: string) => {
-    setLoading(true); setError(null)
+    // Abort any in-flight request
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+    const thisRequestId = ++requestIdRef.current
+
+    setLoading(true)
+    setError(null)
     try {
-      const res = await fetch('/api/search/brand', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(searchTopic ? { topic: searchTopic } : {}) })
+      const body: Record<string, string> = {}
+      if (searchTopic) body.topic = searchTopic
+
+      const res = await fetch('/api/search/brand', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      })
+
+      // Guard against stale responses
+      if (thisRequestId !== requestIdRef.current) return
+
       const data: BrandSearchResponse = await res.json()
-      if (!res.ok || !data.success) { setError(data.error || 'Could not find relevant news right now.'); return }
-      setResults(data.results); setLensName(data.lens_name); setQueriesUsed(data.queries_used); setContextSummary(data.brand_context_summary)
+      if (!res.ok || !data.success) {
+        setError(data.error || 'Could not find relevant news right now.')
+        return
+      }
+      setResults(data.results)
+      setQueriesUsed(data.queries_used)
+      setContextSummary(data.brand_context_summary)
       // Cache only auto-search results (no topic)
       if (!searchTopic) {
-        saveCache({ results: data.results, lensName: data.lens_name, queriesUsed: data.queries_used, contextSummary: data.brand_context_summary })
+        saveCache({ results: data.results, queriesUsed: data.queries_used, contextSummary: data.brand_context_summary })
       }
-    } catch (err) { setError(err instanceof Error ? err.message : 'Something went wrong.') }
-    finally { setLoading(false) }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return
+      if (thisRequestId !== requestIdRef.current) return
+      setError(err instanceof Error ? err.message : 'Something went wrong.')
+    } finally {
+      if (thisRequestId === requestIdRef.current) setLoading(false)
+    }
   }, [])
 
+  // Cleanup on unmount
+  useEffect(() => {
+    return () => { abortRef.current?.abort() }
+  }, [])
+
+  // Auto-search on mount
   useEffect(() => {
     if (hasAutoSearched.current) return
     hasAutoSearched.current = true
 
-    // Try loading from cache first
     const cached = loadCache()
     if (cached) {
-      setResults(cached.results); setLensName(cached.lensName); setQueriesUsed(cached.queriesUsed); setContextSummary(cached.contextSummary)
+      setResults(cached.results)
+      setQueriesUsed(cached.queriesUsed)
+      setContextSummary(cached.contextSummary)
       setInitialized(true)
       return
     }
@@ -87,8 +124,7 @@ export function BrandNewsDiscovery() {
           <div>
             <h3 className="text-lg font-semibold text-foreground">What&apos;s Trending for You</h3>
             <p className="text-sm text-muted-foreground">
-              News and conversations that match your brand
-              {lensName && <span className="ml-1.5 inline-flex items-center gap-1 text-xs font-medium text-primary"><Sparkles className="w-3 h-3" />{lensName}</span>}
+              News and conversations that match your brand documents
             </p>
           </div>
         </div>

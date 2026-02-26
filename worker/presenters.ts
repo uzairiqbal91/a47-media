@@ -39,3 +39,24 @@ export function getPresenter(name: string): PresenterConfig {
   }
   return presenter;
 }
+
+/**
+ * Build a PresenterConfig from the payload sent by the frontend.
+ * Falls back to hardcoded Ali if no payload is provided (backwards compat).
+ */
+export function getPresenterFromPayload(
+  payload: { slug: string; name: string; voice: string; videoPromptBase: string; negativePrompt: string; backgroundPromptFragment: string; compositeUrl: string | null } | null | undefined,
+): PresenterConfig {
+  if (!payload) {
+    return PRESENTERS.ali;
+  }
+  return {
+    name: payload.name,
+    voice: payload.voice,
+    portraitUrl: payload.compositeUrl || PRESENTERS[payload.slug.toLowerCase() as keyof typeof PRESENTERS]?.portraitUrl || PRESENTERS.ali.portraitUrl,
+    videoPromptBase: payload.videoPromptBase + (payload.backgroundPromptFragment
+      ? `, ${payload.backgroundPromptFragment}`
+      : ', quiet indoor room, soft window light from left'),
+    negativePrompt: payload.negativePrompt || PRESENTERS.ali.negativePrompt,
+  };
+}

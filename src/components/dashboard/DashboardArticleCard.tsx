@@ -73,14 +73,19 @@ export function DashboardArticleCard({ article, compact = false }: { article: Wi
           </div>
         )}
 
-        {/* Category badge */}
-        {article.category && (
-          <div className="absolute top-2 left-2 z-10">
+        {/* Badges */}
+        <div className="absolute top-2 left-2 z-10 flex gap-1">
+          {article.source_type === 'user_topic' && (
+            <div className="bg-primary/90 backdrop-blur-sm px-2 py-0.5 rounded-[16px] shadow-sm">
+              <p className="text-[10px] font-['Montserrat',sans-serif] font-semibold text-white">AI-synthesized</p>
+            </div>
+          )}
+          {article.category && (
             <div className="bg-card/90 backdrop-blur-sm border border-border px-2 py-0.5 rounded-[16px] shadow-sm">
               <p className="text-[10px] font-['Montserrat',sans-serif] font-medium text-card-foreground">{article.category}</p>
             </div>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       {/* Content */}

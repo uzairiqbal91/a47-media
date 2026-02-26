@@ -24,6 +24,8 @@ interface StoryboardFullViewProps {
   onCancelEdit: () => void
   onSaveEdit: () => void
   onUpdateField: (sectionId: string, path: string, value: unknown) => void
+  storyboardImages?: Record<string, string>
+  isImagePolling?: boolean
 }
 
 export const StoryboardFullView = React.memo(function StoryboardFullView({
@@ -33,6 +35,8 @@ export const StoryboardFullView = React.memo(function StoryboardFullView({
   onCancelEdit,
   onSaveEdit,
   onUpdateField,
+  storyboardImages,
+  isImagePolling,
 }: StoryboardFullViewProps) {
   return (
     <RightPanelLayout label="Storyboard">
@@ -41,6 +45,7 @@ export const StoryboardFullView = React.memo(function StoryboardFullView({
           <div id={`storyboard-${section.id}`}>
             <StoryboardSectionView
               section={section.data}
+              sectionId={section.id}
               sectionTitle={section.label}
               isEditing={editingSectionId === section.id}
               canEdit={section.editable}
@@ -48,6 +53,8 @@ export const StoryboardFullView = React.memo(function StoryboardFullView({
               onCancelEdit={onCancelEdit}
               onSaveEdit={onSaveEdit}
               onUpdateField={(path, value) => onUpdateField(section.id, path, value)}
+              storyboardImages={storyboardImages}
+              isImagePolling={isImagePolling}
             />
           </div>
           {index < sections.length - 1 && <Separator className="my-4" />}

@@ -45,6 +45,7 @@ import type { AudioScriptOutput, PodcastScriptOutput, PodcastSegment } from '@/t
 import { selectArticle } from './article-selector'
 import { selectBestAngle } from './angle-selector'
 import { CAROUSEL_FORMATS } from '@/lib/wizard/format-config'
+import { fetchBrandContext } from '@/lib/rag/brand-context'
 
 // Map spec_name to graphic_format identifier for AI
 const GRAPHIC_FORMAT_MAP: Record<string, string> = {
@@ -103,6 +104,8 @@ export async function generateAnglesForRun(
     ? lensDataToMarkdown(lensVersion.json_payload)
     : '(No creator lens defined)'
 
+  const brandContext = run.brand_context_cache || ''
+
   const userPrompt = `
 Base Article:
 Title: ${article.title}
@@ -114,9 +117,9 @@ ${article.deep_research_article}
 
 ---
 
-Creator Lens Document (Full Markdown):
+## CREATOR LENS
 ${lensMarkdown}
-
+${brandContext ? `\n${brandContext}\n` : ''}
 ---
 
 Output Format Specification:
@@ -224,6 +227,7 @@ export async function generateStoryboardForRun(
     ? lensDataToMarkdown(lensVersion.json_payload)
     : '(No creator lens defined)'
 
+  const brandContext = run.brand_context_cache || ''
   const formatType = format.format.toLowerCase()
   const specDetails = format.spec_details || {}
   const targetLength = specDetails.duration || specDetails.length || specDetails.word_count || format.spec_name
@@ -239,9 +243,9 @@ ${article.deep_research_article}
 
 ---
 
-Creator Lens Document (Full Markdown):
+## CREATOR LENS
 ${lensMarkdown}
-
+${brandContext ? `\n${brandContext}\n` : ''}
 ---
 
 Output Format Specification:
@@ -368,6 +372,8 @@ export async function generateContentForRun(
     ? lensDataToMarkdown(lensVersion.json_payload)
     : '(No creator lens defined)'
 
+  const brandContext = run.brand_context_cache || ''
+
   const isInfographicFormat = format.spec_name === 'Infographic'
   const isCarouselFormat = CAROUSEL_FORMATS.includes(format.spec_name)
   const isAudioFormat = format.format === 'audio'
@@ -462,9 +468,9 @@ ${news?.deep_research_article || news?.summary || '(No article content available
 **Storyboard Context:**
 ${JSON.stringify(storyboard, null, 2)}
 
-**Creator Lens:**
+## CREATOR LENS
 ${lensMarkdown}
-
+${brandContext ? `\n${brandContext}\n` : ''}
 ## INSTRUCTIONS
 1. Analyze the article content, tone, and category
 2. Identify content signals (quotes, timeline, explainer content, etc.)
@@ -531,7 +537,7 @@ ${news?.image_scrape_url || '(No image available)'}
 
 ## CREATOR LENS
 ${lensMarkdown}
-
+${brandContext ? `\n${brandContext}\n` : ''}
 ## INSTRUCTIONS
 1. Read the article carefully
 2. Follow the storyboard's narrative strategy and slide direction
@@ -612,7 +618,7 @@ ${JSON.stringify(storyboard, null, 2)}
 
 ## CREATOR LENS
 ${lensMarkdown}
-
+${brandContext ? `\n${brandContext}\n` : ''}
 ---
 
 ## FORMAT SPECIFICATION
@@ -678,7 +684,7 @@ ${angleContext}
 ${storyboardContext}
 ## CREATOR LENS
 ${lensMarkdown}
-
+${brandContext ? `\n${brandContext}\n` : ''}
 ---
 
 ## FORMAT SPECIFICATION
@@ -701,9 +707,9 @@ ${JSON.stringify(storyboard, null, 2)}
 
 ---
 
-Creator Lens Document (Full Markdown):
+## CREATOR LENS
 ${lensMarkdown}
-
+${brandContext ? `\n${brandContext}\n` : ''}
 ---
 
 Output Format Specification:
@@ -1263,6 +1269,14 @@ export async function executeAutomation(
     runId = run.id
     const currentRunId: string = run.id
     console.log(`[AutomationExecute] Run created: ${currentRunId}`)
+
+    // Fetch brand context once and cache on runs table
+    const brandQueryText = [article.title, article.summary].filter(Boolean).join(' ').slice(0, 500)
+    const brandContext = await fetchBrandContext(brandQueryText, automation.publisher_id)
+    if (brandContext) {
+      await client.from('runs').update({ brand_context_cache: brandContext }).eq('id', currentRunId)
+      console.log(`[AutomationExecute] Brand context cached on run`)
+    }
 
     // Count this execution attempt immediately after creating a run record.
     // This avoids stale dashboard stats if execution is interrupted mid-pipeline.

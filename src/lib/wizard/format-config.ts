@@ -21,7 +21,7 @@ export const SKIP_STORYBOARD_ENTIRELY: string[] = [
 /** Format categories that skip the explicit Step 5 storyboard (text, audio, graphics) */
 export function shouldSkipStoryboard(formatCategory: string | null | undefined): boolean {
   const f = (formatCategory || '').toLowerCase()
-  return f === 'text' || f === 'audio' || f === 'graphics'
+  return f === 'text' || f === 'audio'
 }
 
 export interface RefinementPreset {

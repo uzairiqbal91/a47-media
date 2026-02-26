@@ -1,0 +1,333 @@
+import ffmpeg from 'fluent-ffmpeg';
+import ffmpegStatic from 'ffmpeg-static';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { logger } from '../logger.js';
+
+if (ffmpegStatic) {
+  ffmpeg.setFfmpegPath(ffmpegStatic as unknown as string);
+}
+
+const FPS = 30;
+
+export interface VideoMetadata {
+  duration: number;
+  width: number;
+  height: number;
+  fps: number;
+  codec: string;
+}
+
+function parseFps(fpsStr: string | undefined): number {
+  if (!fpsStr) return 30;
+  const parts = fpsStr.split('/');
+  if (parts.length === 2) {
+    const num = Number(parts[0]);
+    const den = Number(parts[1]);
+    if (den > 0 && !isNaN(num)) return num / den;
+  }
+  const parsed = Number(fpsStr);
+  return isNaN(parsed) ? 30 : parsed;
+}
+
+export function probe(filePath: string): Promise<VideoMetadata> {
+  return new Promise((resolve, reject) => {
+    ffmpeg.ffprobe(filePath, (err, metadata) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+
+      const videoStream = metadata.streams.find(
+        (s) => s.codec_type === 'video',
+      );
+
+      resolve({
+        duration: Number(videoStream?.duration) || metadata.format.duration || 0,
+        width: videoStream?.width ?? 0,
+        height: videoStream?.height ?? 0,
+        fps: parseFps(videoStream?.r_frame_rate),
+        codec: videoStream?.codec_name ?? 'unknown',
+      });
+    });
+  });
+}
+
+export function probeAudio(filePath: string): Promise<{ duration: number; sampleRate: number }> {
+  return new Promise((resolve, reject) => {
+    ffmpeg.ffprobe(filePath, (err, metadata) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+
+      const audioStream = metadata.streams.find(
+        (s) => s.codec_type === 'audio',
+      );
+
+      resolve({
+        duration: Number(audioStream?.duration) || metadata.format.duration || 0,
+        sampleRate: Number(audioStream?.sample_rate) || 24000,
+      });
+    });
+  });
+}
+
+export function normalizeVideo(inputPath: string, outputPath: string): Promise<string> {
+  logger.info({ inputPath }, 'Normalizing video');
+
+  return new Promise((resolve, reject) => {
+    ffmpeg(inputPath)
+      .outputOptions([
+        '-c:v', 'libx264',
+        '-crf', '18',
+        '-vf', `setpts=PTS-STARTPTS,fps=${FPS},format=yuv420p`,
+        '-af', 'asetpts=PTS-STARTPTS,aresample=44100,aformat=channel_layouts=stereo',
+        '-c:a', 'aac',
+        '-b:a', '192k',
+        '-vsync', 'cfr',
+      ])
+      .output(outputPath)
+      .on('end', () => {
+        logger.info({ outputPath }, 'Video normalized');
+        resolve(outputPath);
+      })
+      .on('error', (err) => {
+        logger.error({ err }, 'Normalize failed');
+        reject(err);
+      })
+      .run();
+  });
+}
+
+export function concatCopy(inputPaths: string[], outputPath: string): Promise<string> {
+  const segmentsPath = outputPath.replace(/\.[^.]+$/, '_segments.txt');
+  const segmentsContent = inputPaths.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join('\n');
+  writeFileSync(segmentsPath, segmentsContent);
+
+  logger.info({ scenes: inputPaths.length }, 'Concat copy');
+
+  return new Promise((resolve, reject) => {
+    ffmpeg()
+      .input(segmentsPath)
+      .inputOptions(['-f', 'concat', '-safe', '0'])
+      .outputOptions(['-c', 'copy'])
+      .output(outputPath)
+      .on('end', () => {
+        logger.info({ outputPath }, 'Concat copy complete');
+        resolve(outputPath);
+      })
+      .on('error', (err) => {
+        logger.error({ err }, 'Concat copy failed');
+        reject(err);
+      })
+      .run();
+  });
+}
+
+export function replaceAudio(
+  videoPath: string,
+  audioPath: string,
+  outputPath: string,
+): Promise<string> {
+  logger.info({ videoPath, audioPath }, 'Replacing audio track');
+
+  return new Promise((resolve, reject) => {
+    ffmpeg()
+      .input(videoPath)
+      .input(audioPath)
+      .outputOptions([
+        '-c:v', 'copy',
+        '-c:a', 'aac',
+        '-b:a', '192k',
+        '-map', '0:v:0',
+        '-map', '1:a:0',
+        '-shortest',
+      ])
+      .output(outputPath)
+      .on('end', () => {
+        logger.info({ outputPath }, 'Audio replacement complete');
+        resolve(outputPath);
+      })
+      .on('error', (err) => {
+        logger.error({ err }, 'Audio replacement failed');
+        reject(err);
+      })
+      .run();
+  });
+}
+
+export async function splitAudio(
+  inputPath: string,
+  splitAtSec: number,
+  outputPart1: string,
+  outputPart2: string,
+): Promise<void> {
+  logger.info({ inputPath, splitAtSec }, 'Splitting audio');
+
+  // Part 1: from start to splitAtSec
+  await new Promise<void>((res, rej) => {
+    ffmpeg(inputPath)
+      .outputOptions(['-t', String(splitAtSec), '-c', 'copy'])
+      .output(outputPart1)
+      .on('end', () => res())
+      .on('error', (err) => rej(err))
+      .run();
+  });
+
+  // Part 2: from splitAtSec to end
+  await new Promise<void>((res, rej) => {
+    ffmpeg(inputPath)
+      .outputOptions(['-ss', String(splitAtSec), '-c', 'copy'])
+      .output(outputPart2)
+      .on('end', () => res())
+      .on('error', (err) => rej(err))
+      .run();
+  });
+
+  logger.info({ outputPart1, outputPart2 }, 'Audio split complete');
+}
+
+// ── Ken Burns Motion Presets ──────────────────────────────────────────
+
+export type KenBurnsMotion =
+  | 'zoom-in'
+  | 'zoom-out'
+  | 'pan-left'
+  | 'pan-right'
+  | 'zoom-in-left'
+  | 'zoom-in-right';
+
+const MOTION_PRESETS: KenBurnsMotion[] = [
+  'zoom-in',
+  'pan-right',
+  'zoom-out',
+  'pan-left',
+  'zoom-in-right',
+  'zoom-in-left',
+];
+
+export function selectMotion(index: number): KenBurnsMotion {
+  return MOTION_PRESETS[index % MOTION_PRESETS.length];
+}
+
+function buildZoompanFilter(
+  motion: KenBurnsMotion,
+  width: number,
+  height: number,
+  fps: number,
+): string {
+  const s = `${width}x${height}`;
+  switch (motion) {
+    case 'zoom-in':
+      return `zoompan=z='min(zoom+0.003,1.3)':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=${s}:fps=${fps}`;
+    case 'zoom-out':
+      return `zoompan=z='if(eq(on,1),1.3,max(zoom-0.003,1.0))':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=${s}:fps=${fps}`;
+    case 'pan-left':
+      return `zoompan=z='1.15':d=1:x='iw-iw/zoom-on*(iw-iw/zoom)/(duration)':y='ih/2-(ih/zoom/2)':s=${s}:fps=${fps}`;
+    case 'pan-right':
+      return `zoompan=z='1.15':d=1:x='on*(iw-iw/zoom)/(duration)':y='ih/2-(ih/zoom/2)':s=${s}:fps=${fps}`;
+    case 'zoom-in-left':
+      return `zoompan=z='min(zoom+0.003,1.3)':d=1:x='iw/4-(iw/zoom/4)':y='ih/2-(ih/zoom/2)':s=${s}:fps=${fps}`;
+    case 'zoom-in-right':
+      return `zoompan=z='min(zoom+0.003,1.3)':d=1:x='3*iw/4-(iw/zoom*3/4)':y='ih/2-(ih/zoom/2)':s=${s}:fps=${fps}`;
+  }
+}
+
+export function kenBurns(
+  imagePath: string,
+  outputPath: string,
+  durationSec: number,
+  options: { fps?: number; width?: number; height?: number; motion?: KenBurnsMotion } = {},
+): Promise<string> {
+  const { fps = FPS, width = 720, height = 1280, motion = 'zoom-in' } = options;
+
+  logger.info({ imagePath, durationSec, motion }, 'Ken Burns effect');
+
+  const filter = buildZoompanFilter(motion, width, height, fps);
+
+  return new Promise((resolve, reject) => {
+    ffmpeg(imagePath)
+      .inputOptions(['-loop', '1'])
+      .videoFilters(filter)
+      .outputOptions([
+        '-t', String(durationSec),
+        '-c:v', 'libx264',
+        '-pix_fmt', 'yuv420p',
+        '-crf', '18',
+      ])
+      .output(outputPath)
+      .on('end', () => {
+        logger.info({ outputPath }, 'Ken Burns complete');
+        resolve(outputPath);
+      })
+      .on('error', (err) => {
+        logger.error({ err }, 'Ken Burns failed');
+        reject(err);
+      })
+      .run();
+  });
+}
+
+// ── Trim To Exact Duration ───────────────────────────────────────────
+
+export function trimToExactDuration(
+  inputPath: string,
+  outputPath: string,
+  durationSec: number,
+): Promise<string> {
+  logger.info({ inputPath, durationSec }, 'Trimming to exact duration');
+
+  return new Promise((resolve, reject) => {
+    ffmpeg(inputPath)
+      .outputOptions([
+        '-t', String(durationSec),
+        '-c:v', 'libx264',
+        '-crf', '18',
+        '-preset', 'fast',
+        '-c:a', 'aac',
+        '-b:a', '192k',
+      ])
+      .output(outputPath)
+      .on('end', () => {
+        logger.info({ outputPath, durationSec }, 'Trim complete');
+        resolve(outputPath);
+      })
+      .on('error', (err) => {
+        logger.error({ err }, 'Trim failed');
+        reject(err);
+      })
+      .run();
+  });
+}
+
+// ── Darken Video (for kinetic mode text readability) ─────────────────
+
+export function darkenVideo(
+  inputPath: string,
+  outputPath: string,
+  brightness: number = 0.5,
+): Promise<string> {
+  logger.info({ inputPath, brightness }, 'Darkening video');
+
+  return new Promise((resolve, reject) => {
+    ffmpeg(inputPath)
+      .videoFilters(`eq=brightness=${-(1 - brightness)}:saturation=0.8`)
+      .outputOptions([
+        '-c:v', 'libx264',
+        '-crf', '18',
+        '-preset', 'fast',
+        '-an',
+      ])
+      .output(outputPath)
+      .on('end', () => {
+        logger.info({ outputPath }, 'Video darkened');
+        resolve(outputPath);
+      })
+      .on('error', (err) => {
+        logger.error({ err }, 'Darken failed');
+        reject(err);
+      })
+      .run();
+  });
+}

@@ -8,6 +8,7 @@ import type { WizardData } from '@/types/wizard'
 import type { Storyboard } from '@/types/database'
 import { type StoryboardSectionData } from './right-panels/StoryboardSectionView'
 import { StoryboardFullView } from './right-panels/StoryboardFullView'
+import { useStoryboardImagePolling } from './hooks/useStoryboardImagePolling'
 
 interface Step5Props {
   wizardData: WizardData
@@ -208,7 +209,24 @@ export function Step5ReviewStoryboard({
 
   // Detect format type
   const formatType = storyboard?.generation_meta?.format_type || wizardData.format?.format?.toLowerCase() || ''
+  const isVideoFormat = formatType === 'video'
   const displayStoryboard = editedStoryboard || storyboard
+
+  // Storyboard image polling (video format only)
+  const expectedBeatCount = useMemo(() => {
+    if (!isVideoFormat || !displayStoryboard?.video_structure?.acts) return 0
+    return displayStoryboard.video_structure.acts.reduce(
+      (sum: number, act: any) => sum + (act.beats?.length || 0),
+      0
+    )
+  }, [isVideoFormat, displayStoryboard])
+
+  const { images: storyboardImages, isPolling: isImagePolling, startPolling: startImagePolling } =
+    useStoryboardImagePolling({
+      runId: wizardData.runId || null,
+      expectedCount: expectedBeatCount,
+      isVideoFormat,
+    })
 
   // TOC items (memoized to avoid triggering right-panel re-renders)
   const tocItems = useMemo(
@@ -260,10 +278,12 @@ export function Step5ReviewStoryboard({
         onCancelEdit={handleCancelEdit}
         onSaveEdit={handleSaveEdit}
         onUpdateField={handleUpdateFieldForSection}
+        storyboardImages={isVideoFormat ? storyboardImages : undefined}
+        isImagePolling={isVideoFormat ? isImagePolling : undefined}
       />,
-      `storyboard-full-v${currentVersionNumber}-${editingSectionId || 'view'}`
+      `storyboard-full-v${currentVersionNumber}-${editingSectionId || 'view'}-img${Object.keys(storyboardImages).length}-${isImagePolling}`
     )
-  }, [displayStoryboard, formatType, editingSectionId, currentVersionNumber, isGenerating, onRightPanelUpdate, tocItems])
+  }, [displayStoryboard, formatType, editingSectionId, currentVersionNumber, isGenerating, onRightPanelUpdate, tocItems, storyboardImages, isImagePolling])
 
   // Push loading skeleton during generation
   useEffect(() => {
@@ -448,6 +468,9 @@ export function Step5ReviewStoryboard({
       if (result.version) setCurrentVersionNumber(result.version)
       await fetchAllVersions()
       setActiveSectionId('summary')
+
+      // Start polling for storyboard images (video format — server triggers generation)
+      startImagePolling()
     } catch (error: any) {
       console.error('Error generating storyboard:', error)
       setError(error.message || 'Failed to generate storyboard. Please try again.')

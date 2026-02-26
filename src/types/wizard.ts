@@ -4,13 +4,19 @@
  */
 
 import type { ReactNode } from 'react'
-import type { Storyboard, VideoType } from './database'
+import type { Storyboard, VideoType, Presenter, PresenterBackground, PresenterComposite, TtsVoice } from './database'
 
 export type WizardStoryboard = Storyboard
-export type { VideoType }
+export type { VideoType, Presenter, PresenterBackground, PresenterComposite, TtsVoice }
+
+export interface PresenterConfig {
+  presenterId: string
+  backgroundId: string
+  voiceName: string
+}
 
 /** Format category union */
-export type FormatCategory = 'video' | 'audio' | 'text' | 'graphics'
+export type FormatCategory = 'video' | 'audio' | 'text' | 'graphic'
 
 export interface WizardArticle {
   news_id: string
@@ -88,6 +94,7 @@ export interface WizardData {
   runId: string | null
   generatedImages: string[] | null
   videoType: VideoType | null
+  presenterConfig: PresenterConfig | null
 }
 
 /** Shared props for all step components */
@@ -102,7 +109,7 @@ export interface WizardStepProps {
 export const STEP_DOWNSTREAM_FIELDS: Record<string, (keyof WizardData)[]> = {
   article: ['lens', 'format', 'angles', 'storyboard', 'content', 'runId', 'generatedImages', 'videoType'],
   lens: ['format', 'angles', 'storyboard', 'content', 'runId', 'generatedImages', 'videoType'],
-  format: ['angles', 'storyboard', 'content', 'runId', 'generatedImages', 'videoType'],
+  format: ['angles', 'storyboard', 'content', 'runId', 'generatedImages', 'videoType', 'presenterConfig'],
   angles: ['storyboard', 'content', 'generatedImages'],
   storyboard: ['content', 'generatedImages'],
 }

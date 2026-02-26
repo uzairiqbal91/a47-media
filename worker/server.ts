@@ -2,8 +2,10 @@ import 'dotenv/config';
 import express from 'express';
 import { resolve } from 'node:path';
 import { mkdirSync, existsSync, rmSync } from 'node:fs';
+import { execFile } from 'node:child_process';
 
 import type { WorkerJob, SceneResult, SceneInstruction, OverlayItem, OverlayIntent, VideoWorkerMode } from './types.js';
+import { SceneConfigSchema } from './types.js';
 import { DashScopeClient } from './pipeline/dashscope-client.js';
 import { TaskPoller } from './pipeline/task-poller.js';
 import { expandStoryboard } from './script-expander.js';
@@ -11,6 +13,9 @@ import { processScene } from './scene-processor.js';
 import { reportProgress, reportCompletion, reportError } from './progress-reporter.js';
 import { uploadToSupabase } from './pipeline/upload.js';
 import { evenSpacingFallback, chunksToOverlayItems } from './pipeline/captions.js';
+import { checkWhisper } from './pipeline/whisper.js';
+import { buildMasterTimeline, getSceneWordChunks } from './timing-orchestrator.js';
+import type { MasterTimeline } from './timing-orchestrator.js';
 import { renderOverlays, renderTextCards, renderMasterOverlays } from './remotion/render.js';
 import { RunLogger } from './run-logger.js';
 import { logToSheets } from './sheets-logger.js';
@@ -49,33 +54,39 @@ function convertOverlayIntents(
   sceneResults: SceneResult[],
   totalDurationSec: number,
   fps: number,
+  masterTimeline: MasterTimeline,
 ): unknown[] {
   const elements: unknown[] = [];
-  let cumulativeOffset = 0;
+
+  // Collect ALL word-level captions across scenes for TikTok-style rendering
+  const allCaptions: Array<{ text: string; startMs: number; endMs: number; timestampMs: number; confidence: null }> = [];
+  let captionHighlightColor = '#FFD700';
 
   for (let i = 0; i < scenes.length; i++) {
     const scene = scenes[i];
     const result = sceneResults[i];
     const intents = scene.overlayIntents || [];
+    const cumulativeOffset = masterTimeline.sceneOffsets[i];
+    const cumulativeOffsetMs = cumulativeOffset * 1000;
 
     for (const intent of intents) {
       // Skip title-cards (disabled for now)
       if (intent.type === 'title-card') continue;
       if (intent.type === 'caption') {
-        // Build word chunks from actual dialogue + TTS duration
-        const chunks = evenSpacingFallback(result.dialogue, result.totalDurationSec);
-        const captionChunks = chunks.map((c) => ({
-          text: c.text,
-          startFrame: Math.round((cumulativeOffset + c.startMs / 1000) * fps),
-          endFrame: Math.round((cumulativeOffset + c.endMs / 1000) * fps) - 1,
-        }));
-        elements.push({
-          type: 'caption',
-          chunks: captionChunks,
-          style: intent.style,
-          highlightColor: intent.highlightColor,
-          fontSize: intent.fontSize,
-        });
+        if (intent.highlightColor) captionHighlightColor = intent.highlightColor;
+        // Word-level fallback (chunkSize=1) for TikTok-style word-by-word captions
+        const wordFallback = (dialogue: string, dur: number) => evenSpacingFallback(dialogue, dur, 1);
+        const { chunks, source } = getSceneWordChunks(result, wordFallback);
+        logger.info({ sceneId: result.sceneId, captionSource: source, wordCount: chunks.length }, 'Caption chunks (TikTok)');
+        for (const c of chunks) {
+          allCaptions.push({
+            text: c.text,
+            startMs: cumulativeOffsetMs + c.startMs,
+            endMs: cumulativeOffsetMs + c.endMs,
+            timestampMs: cumulativeOffsetMs + Math.round((c.startMs + c.endMs) / 2),
+            confidence: null,
+          });
+        }
       } else {
         // Convert relative sec → absolute frames
         const startFrame = Math.round((cumulativeOffset + intent.startSec) * fps);
@@ -85,8 +96,15 @@ function convertOverlayIntents(
         elements.push({ ...rest, startFrame, endFrame });
       }
     }
+  }
 
-    cumulativeOffset += result.totalDurationSec;
+  // Add consolidated TikTok captions as a single element
+  if (allCaptions.length > 0) {
+    elements.push({
+      type: 'caption',
+      captions: allCaptions,
+      highlightColor: captionHighlightColor,
+    });
   }
 
   // Auto-add logo-bug for full video
@@ -99,7 +117,7 @@ function convertOverlayIntents(
     fontSize: 14,
   });
 
-  logger.info({ elementCount: elements.length, sceneCount: scenes.length }, 'Overlay intents converted to elements');
+  logger.info({ elementCount: elements.length, sceneCount: scenes.length, captionWords: allCaptions.length }, 'Overlay intents converted to elements');
   return elements;
 }
 
@@ -145,7 +163,7 @@ async function processJob(job: WorkerJob): Promise<void> {
     });
 
     const workerMode: VideoWorkerMode = job.videoType?.worker_mode || 'presenter';
-    const sceneConfig = job.videoType?.scene_config || {};
+    const sceneConfig = SceneConfigSchema.parse(job.videoType?.scene_config || {});
 
     const { scenes, expansionLog } = await expandStoryboard({
       videoStructure: job.videoStructure,
@@ -155,6 +173,7 @@ async function processJob(job: WorkerJob): Promise<void> {
       durationSec: job.durationSec,
       selectedAngle: job.selectedAngle || null,
       videoType: job.videoType || undefined,
+      presenterConfig: job.presenterConfig || null,
     });
 
     runLog.setScriptExpansion(expansionLog);
@@ -174,7 +193,7 @@ async function processJob(job: WorkerJob): Promise<void> {
         stage: `Scene ${i + 1}/${scenes.length}: ${scenes[i].id}`,
       });
 
-      const { result, sceneLog } = await processScene(scenes[i], client, poller, workDir, job.runId, workerMode, sceneConfig);
+      const { result, sceneLog } = await processScene(scenes[i], client, poller, workDir, job.runId, workerMode, sceneConfig, job.presenterConfig);
       sceneResults.push(result);
       runLog.addScene(sceneLog);
     }
@@ -194,6 +213,9 @@ async function processJob(job: WorkerJob): Promise<void> {
     const stitchedMeta = await video.probe(stitchedPath);
     logger.info({ duration: stitchedMeta.duration }, 'Scenes stitched');
 
+    // Build master timeline from probed scene durations
+    const masterTimeline = buildMasterTimeline(sceneResults, stitchedMeta.duration);
+
     // Phase 4: Captions (skip for kinetic — no dialogue)
     const remotionFrames = Math.ceil(stitchedMeta.duration * FPS);
     let finalPath: string;
@@ -207,18 +229,18 @@ async function processJob(job: WorkerJob): Promise<void> {
         stage: 'Rendering text cards...',
       });
 
-      // Build text card items from scene instructions + timing
+      // Build text card items from scene instructions + masterTimeline offsets
       const textCardItems: { headline: string; subtitle?: string; startFrame: number; endFrame: number }[] = [];
-      let cumulativeOffset = 0;
 
       for (let i = 0; i < sceneResults.length; i++) {
         const scene = scenes[i];
         const result = sceneResults[i];
+        const sceneOffset = masterTimeline.sceneOffsets[i] ?? 0;
 
         if (scene.textCards && scene.textCards.length > 0) {
           const cardDuration = result.totalDurationSec / scene.textCards.length;
           for (let j = 0; j < scene.textCards.length; j++) {
-            const startSec = cumulativeOffset + j * cardDuration;
+            const startSec = sceneOffset + j * cardDuration;
             const endSec = startSec + cardDuration;
             textCardItems.push({
               headline: scene.textCards[j].headline,
@@ -228,7 +250,6 @@ async function processJob(job: WorkerJob): Promise<void> {
             });
           }
         }
-        cumulativeOffset += result.totalDurationSec;
       }
 
       runLog.setAssembly({
@@ -268,7 +289,7 @@ async function processJob(job: WorkerJob): Promise<void> {
           stage: 'Building visual effects...',
         });
 
-        const elements = convertOverlayIntents(scenes, sceneResults, stitchedMeta.duration, FPS);
+        const elements = convertOverlayIntents(scenes, sceneResults, stitchedMeta.duration, FPS, masterTimeline);
 
         runLog.setAssembly({
           totalDurationSec: stitchedMeta.duration,
@@ -305,13 +326,14 @@ async function processJob(job: WorkerJob): Promise<void> {
         });
 
         const allOverlays: OverlayItem[] = [];
-        let cumulativeOffset = 0;
 
-        for (const result of sceneResults) {
-          const chunks = evenSpacingFallback(result.dialogue, result.totalDurationSec);
+        for (let i = 0; i < sceneResults.length; i++) {
+          const result = sceneResults[i];
+          const cumulativeOffset = masterTimeline.sceneOffsets[i];
+          const { chunks, source } = getSceneWordChunks(result, evenSpacingFallback);
+          logger.info({ sceneId: result.sceneId, captionSource: source, wordCount: chunks.length }, 'Legacy caption chunks');
           const overlays = chunksToOverlayItems(chunks, cumulativeOffset, FPS);
           allOverlays.push(...overlays);
-          cumulativeOffset += result.totalDurationSec;
         }
 
         runLog.setAssembly({
@@ -430,11 +452,18 @@ app.get('/health', (_req, res) => {
 });
 
 // Submit job
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 app.post('/jobs', authMiddleware, (req, res) => {
   const job = req.body as WorkerJob;
 
   if (!job.runId || !job.contentOutputId || !job.videoStructure) {
     res.status(400).json({ error: 'Missing required fields: runId, contentOutputId, videoStructure' });
+    return;
+  }
+
+  if (!UUID_RE.test(job.runId)) {
+    res.status(400).json({ error: 'Invalid runId format' });
     return;
   }
 
@@ -462,6 +491,41 @@ if (missing.length > 0) {
   logger.fatal({ missing }, 'Missing required environment variables');
   process.exit(1);
 }
+
+// Startup checks for B-roll clip acquisition
+function checkYtDlp(): void {
+  execFile('yt-dlp', ['--version'], (err: Error | null, stdout: string) => {
+    if (err) {
+      logger.warn('yt-dlp not found — YouTube clip acquisition will be skipped (T2I fallback only)');
+    } else {
+      logger.info({ version: stdout.trim() }, 'yt-dlp available');
+    }
+  });
+}
+
+if (!process.env.PEXELS_API_KEY) {
+  logger.warn('PEXELS_API_KEY not set — Pexels clip acquisition will be skipped');
+}
+
+if (process.env.YOUTUBE_API_KEY) {
+  logger.info('YOUTUBE_API_KEY configured — YouTube Data API search enabled');
+} else {
+  logger.warn('YOUTUBE_API_KEY not set — YouTube search disabled, using Pexels as primary');
+}
+
+if (process.env.YT_PROXY_URL && process.env.YT_PROXY_SECRET) {
+  logger.info({ url: process.env.YT_PROXY_URL }, 'YT_PROXY configured — YouTube downloads via GCP proxy');
+} else if (process.env.YOUTUBE_API_KEY) {
+  logger.warn('YT_PROXY not configured — YouTube downloads will use local yt-dlp (may be blocked)');
+}
+
+const cookiesPath = process.env.YOUTUBE_COOKIES_PATH || '/opt/a47-video-worker/cookies.txt';
+if (!existsSync(cookiesPath)) {
+  logger.warn({ cookiesPath }, 'cookies.txt not found — YouTube may be blocked by bot detection');
+}
+
+checkYtDlp();
+checkWhisper();
 
 app.listen(PORT, () => {
   logger.info({ port: PORT }, 'Video worker ready');

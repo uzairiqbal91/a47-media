@@ -81,6 +81,11 @@ export function VideoWizardModal({
     thumbnail_url?: string
   } | null>(null)
   const [savingToDb, setSavingToDb] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [generatedVideoUrl, setGeneratedVideoUrl] = useState<string | null>(null)
+  const [generatedVideoId, setGeneratedVideoId] = useState<string | null>(null)
+  const [generatedThumbnailUrl, setGeneratedThumbnailUrl] = useState<string | null>(null)
+  const [pollingStartTime, setPollingStartTime] = useState<number | null>(null)
 
   // Polling cancellation
   const abortRef = useRef<AbortController | null>(null)
@@ -256,6 +261,7 @@ export function VideoWizardModal({
       if (data.data?.video_id) {
         setGeneratingVideo(false)
         setPollingVideo(true)
+        setPollingStartTime(Date.now())
         await pollVideoStatus(data.data.video_id)
       }
     } catch (err) {
@@ -269,7 +275,7 @@ export function VideoWizardModal({
       const controller = new AbortController()
       abortRef.current = controller
       let attempts = 0
-      const maxAttempts = 100
+      const maxAttempts = 200
 
       while (attempts < maxAttempts && !controller.signal.aborted) {
         try {
@@ -293,13 +299,18 @@ export function VideoWizardModal({
 
           if (status === 'completed') {
             setPollingVideo(false)
+            setPollingStartTime(null)
             if (statusData.data?.video_url) {
+              setGeneratedVideoUrl(statusData.data.video_url)
+              setGeneratedVideoId(videoId)
+              setGeneratedThumbnailUrl(statusData.data.thumbnail_url || null)
               await saveVideo(videoId, statusData.data.video_url, statusData.data.thumbnail_url)
             }
             return
           }
           if (status === 'failed') {
             setPollingVideo(false)
+            setPollingStartTime(null)
             const errorDetail = statusData.data?.error?.detail || statusData.data?.error?.message
             const errorCode = statusData.data?.error?.code || ''
             let message = 'Video generation failed on HeyGen side'
@@ -323,7 +334,8 @@ export function VideoWizardModal({
 
       if (attempts >= maxAttempts) {
         setPollingVideo(false)
-        setVideoError('Timed out after ~5 minutes. Try checking later.')
+        setPollingStartTime(null)
+        setVideoError('Still processing — HeyGen is taking longer than expected. Your video may still complete. Check the Videos tab in a few minutes.')
       }
     },
     []
@@ -331,15 +343,21 @@ export function VideoWizardModal({
 
   const saveVideo = useCallback(
     async (videoId: string, videoUrl: string, thumbnailUrl?: string) => {
+      if (!wizardData.avatarId) {
+        setSaveError('Missing avatar selection. Please try generating again.')
+        return
+      }
+
       setSavingToDb(true)
+      setSaveError(null)
       try {
         const formData = new FormData()
         formData.append('video_url', videoUrl)
-        formData.append('avatar', wizardData.avatarId || '')
+        formData.append('avatar', wizardData.avatarId)
         formData.append('platform', 'heygen')
         formData.append('title', articleTitle || 'Generated Video')
-        formData.append('news_id', articleId || '')
         formData.append('heygen_video_id', videoId)
+        if (articleId) formData.append('news_id', articleId)
         if (thumbnailUrl) formData.append('thumbnail_url', thumbnailUrl)
         if (wizardData.aspectRatio) formData.append('aspect_ratio', wizardData.aspectRatio.label)
         if (wizardData.locale) formData.append('language', wizardData.locale)
@@ -347,16 +365,29 @@ export function VideoWizardModal({
         if (wizardData.script) formData.append('script_text', wizardData.script)
 
         const res = await fetch('/api/videos', { method: 'POST', body: formData })
-        if (!res.ok) throw new Error('Failed to save video')
+        if (!res.ok) {
+          const errorData = await res.json().catch(() => ({}))
+          throw new Error(errorData.error || 'Failed to save video')
+        }
+        setSaveError(null)
         onVideoSaved()
       } catch (err) {
         console.error('[VideoWizard] Save error:', err)
+        setSaveError(
+          err instanceof Error ? err.message : 'Failed to save video to your library. You can retry or download it directly.'
+        )
       } finally {
         setSavingToDb(false)
       }
     },
     [wizardData, articleTitle, articleId, onVideoSaved]
   )
+
+  const handleRetrySave = useCallback(() => {
+    if (generatedVideoId && generatedVideoUrl) {
+      saveVideo(generatedVideoId, generatedVideoUrl, generatedThumbnailUrl || undefined)
+    }
+  }, [generatedVideoId, generatedVideoUrl, generatedThumbnailUrl, saveVideo])
 
   // ─── Step Navigation ─────────────────────────────────────
 
@@ -403,6 +434,11 @@ export function VideoWizardModal({
   // ─── Modal Close / Reset ─────────────────────────────────
 
   const handleClose = () => {
+    if (generatingVideo || pollingVideo) {
+      if (!window.confirm('Your video is still being generated. If you close now, you may lose it. Are you sure?')) {
+        return
+      }
+    }
     if (abortRef.current) abortRef.current.abort()
     setWizardData({ ...DEFAULT_WIZARD_DATA, articleId: null })
     setCurrentStep('language')
@@ -418,7 +454,12 @@ export function VideoWizardModal({
     setVideoResult(null)
     setGeneratingVideo(false)
     setPollingVideo(false)
+    setPollingStartTime(null)
     setSavingToDb(false)
+    setSaveError(null)
+    setGeneratedVideoUrl(null)
+    setGeneratedVideoId(null)
+    setGeneratedThumbnailUrl(null)
     onClose()
   }
 
@@ -501,10 +542,14 @@ export function VideoWizardModal({
             articleTitle={articleTitle}
             generating={generatingVideo}
             polling={pollingVideo}
+            pollingStartTime={pollingStartTime}
             saving={savingToDb}
             error={videoError}
             result={videoResult}
             onGenerate={generateVideo}
+            saveError={saveError}
+            onRetrySave={handleRetrySave}
+            generatedVideoUrl={generatedVideoUrl}
           />
         )
     }

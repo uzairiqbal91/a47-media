@@ -25,6 +25,14 @@ interface ContentOutputViewProps {
   runId: string | null | undefined
   heroImage?: HeroImageMetadata | null
   onRegenerateHeroImage?: () => void
+  // Video state
+  isVideoFormat?: boolean
+  videoPollingState?: 'idle' | 'polling' | 'ready' | 'failed'
+  videoUrl?: string | null
+  videoProgress?: number
+  videoStage?: string | null
+  videoPollingElapsed?: number
+  onVideoRetry?: () => void
 }
 
 export const ContentOutputView = React.memo(function ContentOutputView({
@@ -42,6 +50,13 @@ export const ContentOutputView = React.memo(function ContentOutputView({
   runId,
   heroImage,
   onRegenerateHeroImage,
+  isVideoFormat,
+  videoPollingState,
+  videoUrl,
+  videoProgress = 0,
+  videoStage,
+  videoPollingElapsed = 0,
+  onVideoRetry,
 }: ContentOutputViewProps) {
   const imageCount = generatedImageUrls?.length || 0
   const pollingProgressPercent = expectedSlideCount > 0
@@ -60,6 +75,84 @@ export const ContentOutputView = React.memo(function ContentOutputView({
   return (
     <div className="p-6" role="region" aria-label="Generated content output">
       <motion.div variants={sectionCardStagger} initial="hidden" animate="visible" className="space-y-5">
+        {/* Video Polling State */}
+        {isVideoFormat && videoPollingState === 'polling' && (
+          <motion.div variants={sectionCardItem} className="flex flex-col items-center justify-center py-16">
+            <Spinner className="h-16 w-16 text-primary mb-6" />
+            <p className="text-xl font-bold text-foreground mb-3 font-['Saira_Semi_Condensed',sans-serif]">
+              Generating Your Video...
+            </p>
+            <p className="text-muted-foreground text-center max-w-md mb-6 font-['Montserrat',sans-serif]">
+              {videoStage || 'Processing scenes with AI...'}
+            </p>
+            <div className="w-full max-w-xs">
+              <div className="h-2 bg-muted rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-primary rounded-full transition-all duration-1000 ease-linear"
+                  style={{ width: `${videoProgress}%` }}
+                />
+              </div>
+              <p className="text-xs text-muted-foreground text-center mt-2">
+                {videoProgress}% — {Math.floor(videoPollingElapsed / 1000)}s elapsed
+              </p>
+            </div>
+          </motion.div>
+        )}
+
+        {/* Video Ready State */}
+        {isVideoFormat && videoPollingState === 'ready' && videoUrl && (
+          <motion.div variants={sectionCardItem} className="space-y-4">
+            <div className="bg-primary/5 rounded-xl p-4 border border-primary/20">
+              <div className="flex items-center gap-2 mb-1">
+                <svg className="w-5 h-5 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                </svg>
+                <h4 className="font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">Video Ready</h4>
+              </div>
+              <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+                Your video has been generated successfully.
+              </p>
+            </div>
+            <div className="flex justify-center">
+              <video
+                src={videoUrl}
+                controls
+                className="w-full max-w-sm rounded-xl border shadow-sm"
+                style={{ aspectRatio: '9/16' }}
+              />
+            </div>
+          </motion.div>
+        )}
+
+        {/* Video Failed State */}
+        {isVideoFormat && videoPollingState === 'failed' && (
+          <motion.div variants={sectionCardItem}>
+            <div className="bg-destructive/5 border border-destructive/20 rounded-xl p-6">
+              <div className="flex items-start gap-3">
+                <svg className="w-6 h-6 text-destructive flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+                <div className="flex-1">
+                  <p className="font-semibold text-destructive mb-1 font-['Saira_Semi_Condensed',sans-serif]">Video Generation Failed</p>
+                  <p className="text-sm text-destructive/80 font-['Montserrat',sans-serif]">
+                    {videoStage || 'The video generation process encountered an error or timed out.'}
+                  </p>
+                  {onVideoRetry && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={onVideoRetry}
+                      className="mt-3"
+                    >
+                      Try Again
+                    </Button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </motion.div>
+        )}
+
         {/* Infographic Display */}
         {content.infographic_image && (
           <motion.div variants={sectionCardItem} className="space-y-4">

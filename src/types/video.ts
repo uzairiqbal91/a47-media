@@ -125,7 +125,7 @@ export interface VideoRecord {
   status: VideoStatus
   avatar: string
   platform: string
-  news_id: string
+  news_id: string | null
   user_id: string
   heygen_video_id: string | null
   aspect_ratio: string | null

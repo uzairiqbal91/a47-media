@@ -252,10 +252,15 @@ export function Step6GenerateContent({
 
   // ── Right panel: push content output when ready ──
   useEffect(() => {
-    if (!isGenerating && content && !error) {
+    // For video format, push right panel even during polling (to show video progress there)
+    const shouldPushRightPanel = isVideoFormat
+      ? !isGenerating && !error && (content || videoPolling.videoPollingState !== 'idle')
+      : !isGenerating && content && !error
+
+    if (shouldPushRightPanel) {
       onRightPanelUpdate(
         <ContentOutputView
-          content={content}
+          content={content || {}}
           formatSpecName={wizardData.format?.spec_name || ''}
           isCarouselFormat={isCarouselFormat}
           isInfographicFormat={isInfographicFormat}
@@ -269,12 +274,19 @@ export function Step6GenerateContent({
           runId={wizardData.runId}
           heroImage={heroImagePolling.heroImage}
           onRegenerateHeroImage={heroImagePolling.regenerate}
+          isVideoFormat={isVideoFormat}
+          videoPollingState={videoPolling.videoPollingState}
+          videoUrl={videoPolling.videoUrl}
+          videoProgress={videoPolling.videoProgress}
+          videoStage={videoPolling.videoStage}
+          videoPollingElapsed={videoPolling.videoPollingElapsed}
+          onVideoRetry={handleRegenerate}
         />,
-        `step6-v${currentVersion}`
+        `step6-v${currentVersion}-video-${videoPolling.videoPollingState}`
       )
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isGenerating, content, error, currentVersion, imagePolling.imagePollingState, imagePolling.generatedImageUrls, audioGen.audioFile, heroImagePolling.heroImage, onRightPanelUpdate])
+  }, [isGenerating, content, error, currentVersion, imagePolling.imagePollingState, imagePolling.generatedImageUrls, audioGen.audioFile, heroImagePolling.heroImage, videoPolling.videoPollingState, videoPolling.videoUrl, videoPolling.videoProgress, videoPolling.videoStage, videoPolling.videoPollingElapsed, onRightPanelUpdate])
 
   useEffect(() => {
     if (!content && !isGenerating && wizardData.runId) {
@@ -338,6 +350,7 @@ export function Step6GenerateContent({
       if (contentData.video_status === 'processing') {
         setContent({ video_status: 'processing', content_output_id: contentData.content_output_id })
         updateWizardData({ content: contentData })
+        setIsGenerating(false)
         videoPolling.startPolling()
         return // Skip n8n webhook / image polling / figma rendering
       }
@@ -856,94 +869,8 @@ export function Step6GenerateContent({
         </>
       )}
 
-      {/* Video Processing State */}
-      {videoPolling.videoPollingState === 'polling' && (
-        <div className="flex flex-col items-center justify-center py-20">
-          <Spinner className="h-16 w-16 text-primary mb-6" />
-          <p className="text-xl font-bold text-foreground mb-3">
-            Generating Your Video...
-          </p>
-          <p className="text-muted-foreground text-center max-w-md mb-6">
-            {videoPolling.videoStage || 'Processing scenes with AI...'}
-          </p>
-          <div className="w-full max-w-xs">
-            <div className="h-2 bg-muted rounded-full overflow-hidden">
-              <div
-                className="h-full bg-primary rounded-full transition-all duration-1000 ease-linear"
-                style={{ width: `${videoPolling.videoProgress}%` }}
-              />
-            </div>
-            <p className="text-xs text-muted-foreground text-center mt-2">
-              {videoPolling.videoProgress}% — {Math.floor(videoPolling.videoPollingElapsed / 1000)}s elapsed
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* Video Ready State */}
-      {videoPolling.videoPollingState === 'ready' && videoPolling.videoUrl && (
-        <div className="mb-6 space-y-4">
-          <div className="bg-primary/5 rounded-xl p-4 border border-primary/20">
-            <div className="flex items-center gap-2 mb-1">
-              <svg className="w-5 h-5 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
-              </svg>
-              <h4 className="font-bold text-foreground">Video Ready</h4>
-            </div>
-            <p className="text-sm text-muted-foreground">
-              Your video has been generated successfully.
-            </p>
-          </div>
-          <div className="flex justify-center">
-            <video
-              src={videoPolling.videoUrl}
-              controls
-              className="w-full max-w-sm rounded-xl border shadow-sm"
-              style={{ aspectRatio: '9/16' }}
-            />
-          </div>
-          <div className="flex justify-center gap-3">
-            <Button
-              variant="default"
-              size="sm"
-              onClick={() => downloadFile(videoPolling.videoUrl!, `video-${wizardData.runId?.slice(0, 8) || 'output'}.mp4`)}
-            >
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-              </svg>
-              Download
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {/* Video Failed State */}
-      {videoPolling.videoPollingState === 'failed' && (
-        <div className="bg-destructive/5 border border-destructive/20 rounded-xl p-6 mb-6">
-          <div className="flex items-start gap-3">
-            <svg className="w-6 h-6 text-destructive flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-            </svg>
-            <div className="flex-1">
-              <p className="font-semibold text-destructive mb-1">Video Generation Failed</p>
-              <p className="text-sm text-destructive/80">
-                {videoPolling.videoStage || 'The video generation process encountered an error or timed out.'}
-              </p>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={handleRegenerate}
-                className="mt-3"
-              >
-                Try Again
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Content Display */}
-      {!isGenerating && content && !error && videoPolling.videoPollingState !== 'polling' && (
+      {!isGenerating && content && !error && (
         <>
           {/* Mobile-only: content output inline */}
           <div className="md:hidden mb-6">
@@ -960,6 +887,13 @@ export function Step6GenerateContent({
               audioFile={audioGen.audioFile}
               currentVersion={currentVersion}
               runId={wizardData.runId}
+              isVideoFormat={isVideoFormat}
+              videoPollingState={videoPolling.videoPollingState}
+              videoUrl={videoPolling.videoUrl}
+              videoProgress={videoPolling.videoProgress}
+              videoStage={videoPolling.videoStage}
+              videoPollingElapsed={videoPolling.videoPollingElapsed}
+              onVideoRetry={handleRegenerate}
             />
           </div>
 
