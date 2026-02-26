@@ -220,7 +220,14 @@ async function processJob(job: WorkerJob): Promise<void> {
 
     const stitchedPath = resolve(workDir, 'stitched_all_scenes.mp4');
     const composedPaths = sceneResults.map((r) => r.composedVideoPath);
-    await video.concatCopy(composedPaths, stitchedPath);
+
+    // Crossfade for presenter/voiceover (hides OmniHuman pose discontinuities).
+    // Kinetic mode has no audio streams, so use hard-cut concat.
+    if (workerMode === 'kinetic' || composedPaths.length < 2) {
+      await video.concatCopy(composedPaths, stitchedPath);
+    } else {
+      await video.xfadeConcat(composedPaths, stitchedPath, 0.4);
+    }
 
     const stitchedMeta = await video.probe(stitchedPath);
     logger.info({ duration: stitchedMeta.duration }, 'Scenes stitched');

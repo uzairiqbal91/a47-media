@@ -4,7 +4,7 @@ AI-powered content automation platform that transforms verified news articles in
 
 **Stack**: Next.js 14 + React 18 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
 
-**Last Updated**: February 25, 2026
+**Last Updated**: February 26, 2026
 
 *See [HISTORY.md](../docs/HISTORY.md) for full session logs and resolved issues.*
 
@@ -60,7 +60,11 @@ vercel ls                  # Check deployment status (linked to a47-media team)
 - **B-roll trimming**: B-roll concat is explicitly trimmed to TTS audio duration BEFORE `replaceAudio()` in both presenter and voiceover modes. Without this, `-shortest` silently fails and video plays with silence after TTS ends, causing voice inconsistency and caption misalignment.
 - **On-cam audio replacement**: I2V generates its own synthesized audio track. `replaceAudio(i2vVideo, ttsOncamAudio)` is called BEFORE normalizing to ensure the TTS voice (not I2V model audio) plays during on-cam segments.
 - **A/V sync**: All timing goes through `timing-orchestrator.ts` — never accumulate offsets manually. FFmpeg requires `setpts=PTS-STARTPTS` on both video+audio filters. See `docs/solutions/integration-issues/av-sync-drift-ffmpeg-whisper-timing.md`.
-- **Presenter selection**: User picks avatar, background, and voice in Step 3. Data flows: `runs` table (presenter_id, background_id, voice_name) → content route joins `presenters`+`presenter_backgrounds`+`presenter_composites` → builds `presenterConfig` payload → VPS worker uses for I2V portrait, TTS voice, script expansion. Fallback: Ali + Neil if no presenter selected.
+- **Presenter selection**: User picks avatar, background, and voice in Step 3. Data flows: `runs` table (presenter_id, background_id, voice_name) → content route joins `presenters`+`presenter_backgrounds`+`presenter_composites` → builds `presenterConfig` payload → VPS worker uses for OmniHuman portrait, TTS voice, script expansion. Fallback: Ali + Voice Design voice if no presenter selected.
+- **TTS voice routing**: `worker/pipeline/tts.ts` auto-detects voice type from ID prefix: `qwen-tts-vd-*` → Voice Design model (no instructions), `clone:*` → clone model, flash-only set → flash model, else → instruct model with delivery instructions. The `name` column in `tts_voices` IS the DashScope voice ID (e.g., "Neil" for stock, full `qwen-tts-vd-*` ID for Voice Design). Step 3 dropdown shows `description` as primary label for Voice Design voices.
+- **OmniHuman 1.5**: BytePlus audio-driven talking head. Takes static portrait + TTS audio → generates lip-synced video with gestures. API: submit task → poll for result. Concurrency limit: 1 concurrent request (async mutex in `omnihuman.ts`). Per-scene independent generation — no pose continuity between scenes.
+- **Crossfade transitions**: `xfadeConcat()` in `video.ts` uses FFmpeg `xfade` (video) + `acrossfade` (audio) with 0.4s dissolve between scenes. Falls back to hard-cut `concatCopy()` if clips are too short (<0.1s safe transition). Used for presenter/voiceover modes; kinetic uses hard-cut (no audio streams).
+- **Scene duration**: Minimum 7s per presenter scene (storyboard prompt enforced), on-cam 5s per scene (script expander). Longer clips reduce OmniHuman pose discontinuities between scenes.
 - **YouTube downloads blocked from Hostinger**: yt-dlp downloads are bot-blocked from Hostinger IP (`72.62.254.27`). **GCP proxy deployed** — Hostinger calls `POST /search-download` on GCP VM, which runs yt-dlp `ytsearch` and streams the clip back.
 - **GCP YouTube Proxy** (`a47-yt-proxy`): Express server on `136.113.202.246:3200`, PM2 managed, Bearer token auth. Firewall: TCP 3200 from `72.62.254.27/32` only. SSH: `gcloud compute ssh a47-yt-proxy --zone=us-central1-c`. Project: `vida47`. Endpoints: `/search-download` (search + download in one call), `/download` (by video ID, backward compat).
 - **Clip acquisition fallback chain**: GCP proxy search+download → Pexels API → T2I+Ken Burns. Single network hop — proxy searches and downloads in one call, returns `X-Video-Id` and `X-Video-Title` headers for logging. Local yt-dlp ytsearch fallback was removed (always bot-blocked from Hostinger IP).
@@ -69,6 +73,8 @@ vercel ls                  # Check deployment status (linked to a47-media team)
 - **YouTube cookies**: yt-dlp needs `cookies.txt` at `/opt/a47-video-worker/cookies.txt` (Netscape format). `COOKIES_AVAILABLE` is evaluated once at module load — must restart PM2 after placing/updating the file.
 - **yt-dlp `--js-runtimes node`**: Required flag for YouTube extraction on VPS — without it, downloads fail silently.
 - **CSP for video playback**: `next.config.js` includes `https://*.supabase.co` in `media-src` and `https://va.vercel-scripts.com` in `script-src`.
+- **Concurrency limit**: `content_outputs` table has max 3 concurrent `processing` jobs per publisher. Stale `processing` rows (from crashed jobs) block new generations — fix by updating to `failed` status in Supabase.
+- **VPS deploy gotcha**: When SCP'ing the `worker/` directory, it can create nested `worker/worker/` on VPS. Always verify source files on VPS match local, and check `dist/` output after `npm run build`. Use individual file SCP for reliability.
 
 ### Figma Integration
 - **Body size limit**: `next.config.js` has `experimental.serverActions.bodySizeLimit: '50mb'` for large template JSONs.
@@ -104,8 +110,10 @@ vercel ls                  # Check deployment status (linked to a47-media team)
 - **Search**: Grok 4.1 Fast (`:online` for live web)
 - **Deep research**: Grok 4.1 Fast (multi-turn)
 - **Summarization**: Claude Sonnet 4.5
-- **TTS (DashScope)**: Qwen3-TTS-Instruct-Flash via DashScope (audio synthesis, 500 char chunks)
+- **TTS (DashScope stock)**: Qwen3-TTS-Instruct-Flash via DashScope (audio synthesis, supports delivery instructions)
+- **TTS (Voice Design)**: Qwen3-TTS-VD-2026-01-26 via DashScope (custom voices for Ali/Aisha — personality baked in, no instructions needed)
 - **TTS (ElevenLabs)**: eleven_multilingual_v2 via ElevenLabs API (audio synthesis, 2000 char chunks)
+- **I2V (presenter)**: BytePlus OmniHuman 1.5 (audio-driven talking head — replaces DashScope wan2.6-i2v)
 
 ### Prompt Structure
 All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
@@ -183,6 +191,9 @@ All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 - `/worker/pipeline/whisper.ts` — Whisper.cpp word-level timestamps for captions
 - `/worker/pipeline/dashscope-client.ts` — DashScope API (TTS, I2V, T2I)
 - `/worker/pipeline/text-to-image.ts` — wan2.6-image SSE text-to-image
+- `/worker/pipeline/omnihuman.ts` — BytePlus OmniHuman 1.5 API client (audio-driven talking head)
+- `/worker/pipeline/tts.ts` — TTS synthesis with multi-model routing (instruct/flash/design/clone)
+- `/worker/pipeline/byteplus-signer.ts` — HMAC-SHA256 request signing for BytePlus APIs
 
 ### Key API Routes
 - `/src/app/api/runs/[id]/content/refine/route.ts` — Content refinement (6 presets)
@@ -270,6 +281,8 @@ All server-side only:
 - `YOUTUBE_API_KEY` — **No longer needed** (removed YouTube Data API v3; GCP proxy uses yt-dlp native search instead)
 - `YT_PROXY_URL=http://136.113.202.246:3200` — GCP YouTube download proxy (deployed, `a47-yt-proxy` VM)
 - `YT_PROXY_SECRET` — Shared secret for GCP proxy Bearer auth (deployed)
+- `BYTEPLUS_AK` — BytePlus Access Key for OmniHuman 1.5 API (VPS worker)
+- `BYTEPLUS_SK` — BytePlus Secret Key for OmniHuman 1.5 API (VPS worker)
 - `createServiceClient()` — Uses service role key to bypass RLS
 
 ---
@@ -305,6 +318,11 @@ Verify complete workflow and edge cases:
 - Verify n8n image generation (download individual/all, different formats)
 
 **Recently Completed**:
+- Voice Design custom voices for Ali & Aisha: Created via DashScope Voice Design API (`qwen3-tts-vd-2026-01-26`), baked-in personality/prosody. Voice IDs stored in `tts_voices` table, `presenters.default_voice` updated. TTS pipeline auto-routes `qwen-tts-vd-*` voices to Voice Design model. Step 3 dropdown shows description as primary label for design voices, sorted to top. (Feb 26, 2026)
+- OmniHuman 1.5 integration: BytePlus audio-driven talking head replaces DashScope wan2.6-i2v for presenter on-cam clips. `worker/pipeline/omnihuman.ts` handles submit→poll→download with concurrency mutex (1 concurrent request). Signed requests via `byteplus-signer.ts`. (Feb 26, 2026)
+- Crossfade scene transitions: `xfadeConcat()` in `video.ts` — FFmpeg `xfade`+`acrossfade` with 0.4s dissolve between scenes. Hides OmniHuman pose discontinuities. Falls back to hard-cut on failure. Used for presenter/voiceover; kinetic stays hard-cut. (Feb 26, 2026)
+- Longer on-cam clips: `onCamDurationSec` increased from 3→5s in script expander, minimum scene duration raised to 7s in storyboard prompt. Reduces cut frequency by ~40%, giving OmniHuman gestures time to settle. (Feb 26, 2026)
+- Video quality brainstorm: `docs/brainstorms/2026-02-25-video-quality-review-brainstorm.md` — 4 issues (robotic voice, avatar-voice mismatch, hand discontinuity, format variety) with priority matrix and phased improvement plan. (Feb 25-26, 2026)
 - GCP YouTube download proxy deployed: Express proxy on `a47-yt-proxy` VM (`136.113.202.246:3200`), PM2 managed, Bearer auth, firewall-restricted to Hostinger IP. clip-acquirer.ts integrated with proxy-first fallback chain. End-to-end tested — 3/5 B-roll clips via proxy in test run. (Feb 25, 2026)
 - GCP YouTube download proxy plan: Architecture, VM setup guide, security hardening. See `docs/plans/2026-02-24-feat-gcp-youtube-download-proxy-plan.md` (Feb 24, 2026)
 - YouTube Data API v3 replaced with GCP proxy search: Removed `searchYouTube()`, `YOUTUBE_API_KEY`, quota tracking. New `downloadViaProxySearch()` calls `POST /search-download` on GCP proxy — yt-dlp native `ytsearch` (better relevance, no quota). `AcquiredClip` now includes `videoId`, `videoTitle`, `query` for run log traceability. (Feb 25, 2026)
@@ -365,8 +383,8 @@ Verify complete workflow and edge cases:
 1. Select article → lens → angle → **Video** format + video type (presenter/voiceover/kinetic)
 2. Storyboard generates video-specific structure (`video_structure` with scenes/beats)
 3. Content route fires-and-forgets to VPS worker (`POST /jobs`)
-4. VPS worker: script expansion → TTS → I2V + clip acquisition → FFmpeg stitch → Remotion overlays → upload
-   - **Clip acquisition** (per clip): GCP proxy search+download → local yt-dlp ytsearch fallback → Pexels API → T2I+Ken Burns
+4. VPS worker: script expansion → TTS (Voice Design or stock) → OmniHuman I2V + clip acquisition (parallel) → FFmpeg crossfade stitch → Remotion overlays → upload
+   - **Clip acquisition** (per clip): GCP proxy search+download → Pexels API → T2I+Ken Burns
    - AI generates `brollVideoQueries` per scene; clip-acquirer tries each source in priority order
 5. Frontend polls `content_outputs` for `video_status`, `video_progress`, `video_stage`
 6. When complete: video player with download/open buttons (history page + Step 7)

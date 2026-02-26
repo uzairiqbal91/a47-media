@@ -83,13 +83,11 @@ Choose or blend whatever structure serves the story best.
 SCENE RULES (HARD LIMITS):
 
 1. Each scene = one idea = one emotion arc
-2. Duration: 5-10 seconds per scene (NO exceptions)
+2. Duration: 7-10 seconds per scene (NO exceptions). Minimum 7s ensures each scene has both on-camera presenter time AND b-roll cutaways, creating visual variety and smooth transitions.
 3. NARRATION IS THE FINAL SCRIPT: Write complete, natural, speakable dialogue — not summaries or outlines. Every word will be spoken aloud by TTS exactly as written.
 4. Word-to-duration calibration (2.5 words per second):
    | Scene Duration | Target Words |
    |---------------|-------------|
-   | 5s            | 12-13       |
-   | 6s            | 15          |
    | 7s            | 17-18       |
    | 8s            | 20          |
    | 9s            | 22-23       |
@@ -116,12 +114,15 @@ Voice rules:
 - Define jargon immediately — or don't use it
 - No "should/shouldn't" framing — show the mechanism, not the moral
 
-Formatting:
+Formatting (TTS naturalness — this text is fed directly to a TTS engine):
 - Write for speech, not text. Read every line aloud. If you stumble, rewrite.
-- Numbers are spoken: "two hundred billion" not "200B", "sixty-five percent" not "65%"
-- Contractions always: "That's" not "that is", "it's" not "it is"
+- Numbers MUST be spelled out: "two hundred billion" not "200B", "sixty-five percent" not "65%"
+- Spell out abbreviations: "G.D.P." not "GDP", "C.E.O." not "CEO" (dots help TTS pronounce letter by letter)
+- Contractions ALWAYS: "That's" not "that is", "it's" not "it is", "don't" not "do not"
 - One idea per sentence. Max 15 words per sentence.
 - If a sentence has "and" followed by a new concept, split it.
+- Add a comma before "but", "yet", "so", "however" mid-sentence — natural breath point for TTS
+- Use "..." for deliberate pauses: "Ten billion dollars... gone."
 
 BANNED WORDS: massive, shocking, game-changing, unprecedented, breaking, exclusive, bombshell, experts say, slam, blast, skyrocket, plummet
 
@@ -195,12 +196,15 @@ Voice rules:
 - Define jargon immediately — or don't use it
 - No "should/shouldn't" framing — show the mechanism, not the moral
 
-Formatting:
+Formatting (TTS naturalness — this text is fed directly to a TTS engine):
 - Write for speech, not text. Read every line aloud. If you stumble, rewrite.
-- Numbers are spoken: "two hundred billion" not "200B", "sixty-five percent" not "65%"
-- Contractions always: "That's" not "that is", "it's" not "it is"
+- Numbers MUST be spelled out: "two hundred billion" not "200B", "sixty-five percent" not "65%"
+- Spell out abbreviations: "G.D.P." not "GDP", "C.E.O." not "CEO" (dots help TTS pronounce letter by letter)
+- Contractions ALWAYS: "That's" not "that is", "it's" not "it is", "don't" not "do not"
 - One idea per sentence. Max 15 words per sentence.
 - If a sentence has "and" followed by a new concept, split it.
+- Add a comma before "but", "yet", "so", "however" mid-sentence — natural breath point for TTS
+- Use "..." for deliberate pauses: "Ten billion dollars... gone."
 
 BANNED WORDS: massive, shocking, game-changing, unprecedented, breaking, exclusive, bombshell, experts say, slam, blast, skyrocket, plummet
 

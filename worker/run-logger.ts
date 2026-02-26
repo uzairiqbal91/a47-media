@@ -51,11 +51,9 @@ export interface BrollLog {
 
 export interface I2VLog {
   model: string;
-  prompt: string;
-  negativePrompt: string;
   portraitUrl: string;
   audioUrl: string;
-  resolution: string;
+  resolution: number;
   durationSec: number;
   taskId: string;
   videoUrl: string;

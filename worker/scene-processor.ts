@@ -7,7 +7,7 @@ import type { PresenterPayload } from './types.js';
 import { DashScopeClient } from './pipeline/dashscope-client.js';
 import { TaskPoller } from './pipeline/task-poller.js';
 import { generateTTS } from './pipeline/tts.js';
-import { generateI2V } from './pipeline/i2v.js';
+import { generateOmniHuman } from './pipeline/omnihuman.js';
 import { generateImage, T2I_MODEL } from './pipeline/text-to-image.js';
 import { downloadFile } from './pipeline/downloader.js';
 import { uploadToSupabase } from './pipeline/upload.js';
@@ -20,8 +20,7 @@ import { logger } from './logger.js';
 const FPS = 30;
 const WIDTH = 720;
 const HEIGHT = 1280;
-const I2V_MODEL = 'wan2.6-i2v';
-const TTS_MODEL = 'qwen3-tts-instruct-flash';
+const I2V_MODEL = 'omnihuman-1.5';
 const MIN_BROLL_SEC = 1.0;
 const DEFAULT_CARD_DURATION_SEC = 5;
 
@@ -253,7 +252,7 @@ async function processPresenterScene(
   }
 
   sceneLog.tts = {
-    model: TTS_MODEL,
+    model: ttsResult.model,
     voice: presenter.voice,
     instructions: scene.ttsInstructions,
     dialogueText: scene.dialogue,
@@ -292,12 +291,10 @@ async function processPresenterScene(
   logger.info({ sceneId: scene.id }, '[4+5/9] I2V + B-roll clips (parallel)');
 
   const [i2vResult, clipResult] = await Promise.all([
-    generateI2V(client, poller, {
-      prompt: scene.videoPrompt,
-      negativePrompt: presenter.negativePrompt,
-      imgUrl: presenter.portraitUrl,
+    generateOmniHuman({
+      imageUrl: presenter.portraitUrl,
       audioUrl: supabaseOnCamUrl,
-      duration: effectiveOnCamSec,
+      resolution: 720,
     }),
     acquireSceneClips(
       scene.brollVideoQueries || [],
@@ -313,11 +310,9 @@ async function processPresenterScene(
 
   sceneLog.i2v = {
     model: I2V_MODEL,
-    prompt: scene.videoPrompt,
-    negativePrompt: presenter.negativePrompt,
     portraitUrl: presenter.portraitUrl,
     audioUrl: supabaseOnCamUrl,
-    resolution: '720P',
+    resolution: 720,
     durationSec: effectiveOnCamSec,
     taskId: i2vResult.taskId,
     videoUrl: i2vResult.videoUrl,
@@ -462,7 +457,7 @@ async function processVoiceoverScene(
   ]);
 
   sceneLog.tts = {
-    model: TTS_MODEL,
+    model: ttsResult.model,
     voice: presenter.voice,
     instructions: scene.ttsInstructions,
     dialogueText: scene.dialogue,

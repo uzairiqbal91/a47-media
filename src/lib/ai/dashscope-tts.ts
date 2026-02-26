@@ -1,9 +1,10 @@
 /**
  * DashScope Qwen3-TTS REST API client
  *
- * Supports three models:
+ * Supports four voice types:
  * - Stock voices (instruct): qwen3-tts-instruct-flash — supports instruction prompts for tone control
  * - Stock voices (flash): qwen3-tts-flash — more voices but no instruction support
+ * - Voice Design voices: qwen3-tts-vd-2026-01-26 — custom-designed voices with baked-in personality (no instructions)
  * - Cloned voices: qwen3-tts-vc-2026-01-22 (user-registered voices via DashScope)
  *
  * All use the same synthesis endpoint and response format.
@@ -21,6 +22,7 @@ const RETRY_BASE_DELAY_MS = 1000
 // Default models
 const STOCK_TTS_MODEL_INSTRUCT = 'qwen3-tts-instruct-flash'
 const STOCK_TTS_MODEL_FLASH = 'qwen3-tts-flash'
+const VOICE_DESIGN_TTS_MODEL = 'qwen3-tts-vd-2026-01-26'
 const CLONE_TTS_MODEL = 'qwen3-tts-vc-2026-01-22'
 const VOICE_ENROLLMENT_MODEL = 'qwen-voice-enrollment'
 
@@ -77,14 +79,21 @@ export const QWEN_TTS_VOICES = [
 
 export type QwenTTSVoice = typeof QWEN_TTS_VOICES[number]['id']
 
+/** Whether the voice ID is a Voice Design custom voice. */
+export function isVoiceDesignVoice(voiceId: string): boolean {
+  return voiceId.startsWith('qwen-tts-vd-')
+}
+
 /** Look up the model for a given voice ID. */
 export function getModelForVoice(voiceId: string): string {
+  if (isVoiceDesignVoice(voiceId)) return VOICE_DESIGN_TTS_MODEL
   const entry = QWEN_TTS_VOICES.find(v => v.id === voiceId)
   return entry?.model ?? STOCK_TTS_MODEL_INSTRUCT
 }
 
 /** Whether a voice supports the instructions parameter. */
 export function voiceSupportsInstructions(voiceId: string): boolean {
+  if (isVoiceDesignVoice(voiceId)) return false
   return getModelForVoice(voiceId) === STOCK_TTS_MODEL_INSTRUCT
 }
 
@@ -94,6 +103,7 @@ export function voiceSupportsInstructions(voiceId: string): boolean {
 
 export type VoiceConfig =
   | { type: 'stock'; voiceId: QwenTTSVoice }
+  | { type: 'design'; dashscopeVoiceId: string; model?: string }
   | { type: 'clone'; dashscopeVoiceId: string; model?: string }
   | { type: 'elevenlabs'; voiceId: string }
 
@@ -177,7 +187,7 @@ export async function synthesizeCloneSpeech(options: {
 }
 
 /**
- * Route synthesis to stock or clone model based on VoiceConfig.
+ * Route synthesis to stock, design, or clone model based on VoiceConfig.
  * Note: 'elevenlabs' type should be routed via the TTSProvider abstraction
  * in tts-provider.ts, not through this function.
  */
@@ -191,6 +201,15 @@ export async function synthesizeSpeechWithConfig(
   }
   if (config.type === 'stock') {
     return synthesizeSpeech({ text, voice: config.voiceId, ...options })
+  } else if (config.type === 'design') {
+    // Voice Design voices: personality baked in, no instructions supported
+    return synthesizeSpeech({
+      text,
+      voice: config.dashscopeVoiceId as QwenTTSVoice,
+      model: config.model || VOICE_DESIGN_TTS_MODEL,
+      language: options?.language,
+      // instructions intentionally omitted — not supported by Voice Design model
+    })
   } else {
     return synthesizeCloneSpeech({
       text,
@@ -613,28 +632,42 @@ export function stripPacingCues(text: string): string {
 }
 
 /**
- * Prepare script text for TTS synthesis — enhances naturalness.
+ * Prepare script text for TTS synthesis — maximizes naturalness.
  * Instead of stripping pacing information, this function ADDS cues
  * that Qwen3-TTS interprets as natural pauses and breathing.
  *
- * Enhancements:
- * - Converts (PAUSE)/(BEAT) → "..." (ellipsis = ~0.5-1s pause)
- * - Removes unsupported cues like (SLOWER), (LOUDER)
- * - Adds line breaks after sentences (natural breathing pauses)
- * - Adds ellipsis before em dashes (enhanced mid-sentence pauses)
- * - Normalizes excessive newlines/ellipses
+ * Best practices applied:
+ * 1. Convert parenthetical cues to punctuation (TTS reads cues as literal words)
+ * 2. Add line breaks after sentences (natural breathing pauses)
+ * 3. Add ellipsis before em dashes (mid-sentence beat)
+ * 4. Insert commas before mid-sentence conjunctions for micro-pauses
+ * 5. Expand common abbreviations TTS may stumble on
+ * 6. Normalize excessive whitespace and punctuation
  */
 export function prepareTTSText(text: string): string {
   return text
-    // Convert parenthetical pause cues to ellipsis
+    // 1. Convert parenthetical pause cues to ellipsis
     .replace(/\((?:PAUSE|LONGER\s+PAUSE|BEAT)\)/gi, '...')
-    // Remove unsupported cues
+    // Remove unsupported delivery cues (TTS reads these as literal words)
     .replace(/\((?:SLOWER|FASTER|SOFTER|LOUDER|EMPHASIZE(?::\s*(?:"[^"]*"|'[^']*'))?)\)/gi, '')
-    // Add line break after sentence-ending punctuation for natural breathing
+
+    // 2. Add line break after sentence-ending punctuation for natural breathing
     .replace(/([.!?])\s+/g, '$1\n')
-    // Add ellipsis before em dashes for enhanced mid-sentence pauses
+
+    // 3. Add ellipsis before em dashes for enhanced mid-sentence pauses
     .replace(/\s*—\s*/g, '... — ')
-    // Collapse excessive ellipses (2+ consecutive)
+
+    // 4. Insert comma before mid-sentence conjunctions that lack one
+    //    "the data is clear but nobody" → "the data is clear, but nobody"
+    .replace(/(\w)\s+(but|yet|so|however|meanwhile)\s+/gi, '$1, $2 ')
+
+    // 5. Expand abbreviations TTS engines commonly stumble on
+    .replace(/\bGDP\b/g, 'G.D.P.')
+    .replace(/\bCEO\b/g, 'C.E.O.')
+    .replace(/\bIPO\b/g, 'I.P.O.')
+    .replace(/\bIMF\b/g, 'I.M.F.')
+
+    // 6. Collapse excessive ellipses (2+ consecutive)
     .replace(/(?:\.{3}\s*){2,}/g, '... ')
     // Collapse excessive newlines
     .replace(/\n{3,}/g, '\n\n')

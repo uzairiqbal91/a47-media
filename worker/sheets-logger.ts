@@ -6,8 +6,8 @@ const SHEET_ID = process.env.GOOGLE_SHEET_ID || '';
 const SERVICE_EMAIL = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL || '';
 const PRIVATE_KEY = (process.env.GOOGLE_PRIVATE_KEY || '').replace(/\\n/g, '\n');
 
-// ── DashScope Pricing (USD) ─────────────────────────────────────────────
-const PRICE_I2V_PER_SEC_720P = 0.10;   // wan2.6-i2v at 720P
+// ── API Pricing (USD) ───────────────────────────────────────────────────
+const PRICE_I2V_PER_SEC_720P = 0.12;   // OmniHuman 1.5 at 720P
 const PRICE_T2I_PER_IMAGE = 0.03;      // wan2.6-image
 const PRICE_TTS_PER_10K_CHARS = 0.115; // qwen3-tts-instruct-flash
 
