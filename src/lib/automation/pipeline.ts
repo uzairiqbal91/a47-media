@@ -851,8 +851,8 @@ Transform this storyboard into publish-ready content that matches the creator's 
 // ============================================
 
 /** Default voices for automated TTS when no cloned voice is configured */
-const DEFAULT_VOICE: QwenTTSVoice = 'Neil'
-const DEFAULT_GUEST_VOICE: QwenTTSVoice = 'Elias'
+const DEFAULT_VOICE: QwenTTSVoice = 'Aiden'
+const DEFAULT_GUEST_VOICE: QwenTTSVoice = 'Jennifer'
 
 /**
  * Look up the publisher's brand kit cloned voice, if linked.
@@ -1034,14 +1034,29 @@ export async function synthesizeAudioForRun(
       )
     : (contentOutput.content as AudioScriptOutput).script.segments.length
 
-  const hostVoiceLabel = hostConfig.type === 'stock' ? hostConfig.voiceId : `clone:${hostConfig.dashscopeVoiceId}`
-  const modelUsed = hostConfig.type === 'clone' ? 'qwen3-tts-vc-2026-01-22' : 'qwen3-tts-instruct-flash'
+  let hostVoiceLabel: string
+  let provider: 'dashscope' | 'elevenlabs'
+  let modelUsed: string
+  if (hostConfig.type === 'clone') {
+    hostVoiceLabel = `clone:${hostConfig.dashscopeVoiceId}`
+    provider = 'dashscope'
+    modelUsed = 'qwen3-tts-vc-2026-01-22'
+  } else if (hostConfig.type === 'elevenlabs') {
+    hostVoiceLabel = hostConfig.voiceId
+    provider = 'elevenlabs'
+    modelUsed = 'eleven_multilingual_v2'
+  } else {
+    hostVoiceLabel = hostConfig.voiceId
+    provider = 'dashscope'
+    modelUsed = 'qwen3-tts-instruct-flash'
+  }
 
   const audioFileMetadata: AudioFileMetadata = {
     file_url: signedUrlData.signedUrl,
     storage_path: storagePath,
     voice_id: hostVoiceLabel,
     guest_voice_id: isPodcast ? DEFAULT_GUEST_VOICE : undefined,
+    provider,
     model: modelUsed,
     generated_at: new Date().toISOString(),
     total_segments: totalSegments,
@@ -1145,6 +1160,15 @@ export async function executeAutomation(
   console.log(`[AutomationExecute] Running automation "${automation.name}" (${automationId})`)
 
   try {
+    // Expire stale runs stuck in 'generating' for over 10 minutes (e.g., Vercel timeout)
+    const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString()
+    await client
+      .from('runs')
+      .update({ status: 'failed', skip_reason: 'Expired: stuck in generating for over 10 minutes' })
+      .eq('automation_id', automationId)
+      .eq('status', 'generating')
+      .lt('created_at', tenMinutesAgo)
+
     // Guard: check if a run is already in progress for this automation
     const { count: inProgressCount } = await client
       .from('runs')

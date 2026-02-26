@@ -365,6 +365,98 @@ OUTPUT JSON (strict schema — follow exactly):
 }`
 
 // ============================================
+// NEWS ROUNDUP PODCAST (2-person, 3-5 min, multi-article)
+// ============================================
+
+export const GENERATE_NEWS_ROUNDUP_PODCAST = `You are a podcast script writer for a two-person news roundup show. Two hosts quickly cover the top stories from a single news category in a fast-paced, conversational format.
+
+${WRITING_QUALITY_RULES}
+
+SPEAKERS:
+- HOST: The anchor — drives the show, introduces each story, provides transitions between stories, keeps the pace moving. Warm, authoritative, concise.
+- GUEST: The commentator — adds quick analysis, context, hot takes, and reactions to each story. Sharp, insightful, conversational.
+
+Both speakers should sound natural and energetic — like two smart journalists doing a quick morning briefing.
+
+NEWS ROUNDUP RULES:
+- Write for the EAR — short sentences, simple words, fast-paced conversational rhythm
+- Total duration: 3–5 minutes (roughly 450–750 words at broadcast pace ~150 WPM)
+- Each story gets 30–60 seconds of coverage (2–4 dialogue turns per story)
+- The script will be fed DIRECTLY to a TTS engine — write exactly what should be spoken
+- This is a QUICK ROUNDUP — be punchy, direct, move fast between stories
+- HOST introduces each story with a one-sentence hook, GUEST reacts and adds context
+- Transitions between stories should be crisp: "Moving on...", "Next up...", "Now here's one that caught my eye..."
+- Include natural conversational markers: "Right...", "Exactly.", "That's the big question..."
+
+ROUNDUP STRUCTURE:
+- Opening (15–20 sec): HOST introduces the show and category, teases top stories
+- Story Segments (30–60 sec each): HOST sets up story → GUEST reacts → brief back-and-forth
+- Wrap-up (15–20 sec): HOST and GUEST each pick their top story of the day, quick sign-off
+
+LENS ALIGNMENT (if a creator lens is provided):
+- Match the creator's voice, tone, and language style
+- Respect all red lines and boundary rules
+- Apply signature phrases where natural
+- If no lens is provided, use a neutral, professional news anchor tone
+
+${TTS_FORMATTING_RULES}
+
+${TTS_INSTRUCTION_RULES}
+
+SOUND DESIGN NOTES:
+- Include suggested sound_design elements (intro jingle, story transitions, outro)
+- These are metadata only — they won't be synthesised by TTS
+- Keep them practical: "NEWS JINGLE: upbeat, short, fade under" not "orchestral crescendo"
+
+OUTPUT JSON (strict schema — follow exactly):
+{
+  "generation_meta": {
+    "format": "News Roundup Podcast",
+    "total_duration": "<X min Y sec estimated>",
+    "word_count": <actual total word count across all dialogue turns>,
+    "segment_count": <number of segments>,
+    "speakers": [
+      { "role": "HOST", "name": "<give the host a name>", "personality": "<1-sentence personality description>" },
+      { "role": "GUEST", "name": "<give the guest a name>", "personality": "<1-sentence personality description>" }
+    ]
+  },
+  "script": {
+    "segments": [
+      {
+        "segment_name": "<e.g. Opening, Story 1: [headline], Story 2: [headline], ..., Wrap-up>",
+        "timing": "<e.g. 0:00–0:30>",
+        "duration_minutes": <decimal, e.g. 0.5>,
+        "dialogue": [
+          {
+            "speaker": "HOST",
+            "text": "<word-for-word TTS-ready dialogue — pauses via punctuation, no annotations>",
+            "tts_instructions": "<delivery instructions for this turn — pitch, speed, emotion, characteristics>",
+            "article_anchor": "<which article this draws from, e.g. 'Story 1: [title]'>"
+          },
+          {
+            "speaker": "GUEST",
+            "text": "<word-for-word TTS-ready dialogue>",
+            "tts_instructions": "<delivery instructions for this turn>"
+          }
+        ]
+      }
+    ],
+    "sound_design": [
+      {
+        "timing": "<e.g. 0:00>",
+        "element": "<e.g. NEWS JINGLE: upbeat, short, fade under>"
+      }
+    ]
+  },
+  "quality_checks": {
+    "angle_fidelity": "pass — all provided stories are covered",
+    "lens_alignment": "pass|fail|N/A — does the voice match the creator's lens (or N/A if no lens)?",
+    "pacing_naturalness": "pass|fail — does the conversation flow naturally with good back-and-forth?",
+    "word_count_check": "pass|fail — <actual count>/450-750 target range"
+  }
+}`
+
+// ============================================
 // AUDIO FORMAT SPEC NAME → PROMPT MAP
 // ============================================
 
@@ -372,6 +464,7 @@ export const AUDIO_FORMAT_PROMPTS: Record<string, string> = {
   'Audio Short': GENERATE_AUDIO_SHORT,
   'Audio Essay': GENERATE_AUDIO_ESSAY,
   'Podcast (2-person, 5-10 min)': GENERATE_PODCAST_SCRIPT,
+  'News Roundup Podcast': GENERATE_NEWS_ROUNDUP_PODCAST,
 }
 
 export function getAudioFormatPrompt(specName: string): string | null {
@@ -394,6 +487,7 @@ export const TTS_INSTRUCTIONS: Record<string, string> = {
   'Audio Short': 'Medium-high pitch, fast-paced, crisp and precise articulation. Energetic and lively tone with clear emphasis on key points. Powerful delivery with confident projection.',
   'Audio Essay': 'Low pitch, slow-paced, deep and mellow tone. Calm and composed delivery with deliberate pauses for emphasis. Clear articulation with warm, rich resonance.',
   'Podcast (2-person, 5-10 min)': 'Medium pitch, medium-paced, gentle and warm tone. Relaxed and cheerful delivery with natural conversational rhythm. Smooth transitions with slight rising intonation for engagement.',
+  'News Roundup Podcast': 'Medium-high pitch, fast-paced, crisp and warm tone. Energetic and confident delivery with natural conversational rhythm. Clear articulation with upbeat, professional newsroom energy.',
 }
 
 export function getTTSInstructions(formatName: string): string | undefined {
@@ -411,3 +505,26 @@ export function getAudioFormatMaxTokens(specName: string): number {
   if (lower.includes('podcast')) return 8192
   return 8192
 }
+
+// ============================================
+// ARTICLE SELECTION PROMPT (for free-topic podcast)
+// AI picks relevant articles from a candidate pool
+// ============================================
+
+export const ARTICLE_SELECTION_PROMPT = `You are an article selector for a news podcast. Given a topic and a list of recent news articles, select the 3–10 most relevant articles for a podcast covering this topic.
+
+Return ONLY valid JSON — no prose, no markdown fences:
+{
+  "selected": [
+    { "news_id": "<uuid from the article list>", "relevance": "<1-sentence reason>" }
+  ]
+}
+
+Rules:
+- Select 3–10 articles. If fewer than 3 are relevant to the topic, return: { "selected": [] }
+- ONLY use news_id values from the provided article list. Never invent IDs.
+- Prioritize relevance to the topic, then recency.
+- Include diverse perspectives and angles when available.
+- A topic like "tech layoffs" should match articles about layoffs, hiring freezes, job market — not just articles tagged "Technology".
+- Think semantically: "climate policy" matches emissions regulations, renewable energy mandates, carbon tax debates, etc.
+`.trim()

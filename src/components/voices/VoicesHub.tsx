@@ -13,7 +13,17 @@ export function VoicesHub() {
         </p>
       </div>
 
-      <StockVoiceCatalog />
+      <StockVoiceCatalog
+        provider="dashscope"
+        title="DashScope (Qwen3-TTS)"
+        description="Stock voices from Alibaba DashScope with instruction-based tone control."
+      />
+
+      <StockVoiceCatalog
+        provider="elevenlabs"
+        title="ElevenLabs"
+        description="High-quality pre-made voices from ElevenLabs for broadcast-ready audio."
+      />
 
       <section className="space-y-4">
         <div>

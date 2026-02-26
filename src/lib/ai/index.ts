@@ -32,6 +32,8 @@ export {
   GENERATE_AUDIO_SHORT,
   GENERATE_AUDIO_ESSAY,
   GENERATE_PODCAST_SCRIPT,
+  GENERATE_NEWS_ROUNDUP_PODCAST,
+  ARTICLE_SELECTION_PROMPT,
   getAudioFormatPrompt,
   getAudioFormatMaxTokens,
   getTTSInstructions,
@@ -48,3 +50,10 @@ export { FAQ_CHATBOT_SYSTEM_PROMPT } from './help-prompts'
 
 // OpenRouter client
 export { callOpenRouter, callOpenRouterImageGen, parseAIResponse } from './openrouter'
+
+// TTS provider abstraction
+export { getProvider, getVoiceIdFromConfig, getProviderName, validateVoiceConfig } from './tts-provider'
+export type { TTSProvider, TTSOptions } from './tts-provider'
+
+// ElevenLabs TTS
+export { ElevenLabsProvider, ELEVENLABS_VOICES, prepareElevenLabsText } from './elevenlabs-tts'
