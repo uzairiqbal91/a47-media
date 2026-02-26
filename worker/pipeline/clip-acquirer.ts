@@ -25,13 +25,11 @@ import {
   searchStoryblocksHorizontal,
   downloadStoryblocks,
   STORYBLOCKS_AVAILABLE,
-  type StoryblocksVideo,
 } from './storyblocks.js';
 import {
   detectBurnedInCaptions,
   validateHorizontalCrop,
   VisionCostTracker,
-  type ValidationResult,
 } from './clip-validator.js';
 
 const FPS = 30;
@@ -86,6 +84,7 @@ export interface AcquiredClip {
   videoId?: string;
   videoTitle?: string;
   query?: string;
+  acquisitionElapsedMs?: number; // Time taken to download this clip
 }
 
 type DownloadResult =
@@ -354,6 +353,60 @@ async function cropAndNormalize(
   ], 60_000);
 }
 
+// ── Horizontal Crop Thumbnail Extraction ────────────────────────────
+
+/**
+ * Extract dual thumbnails from horizontal (16:9) clip for vision validation:
+ * 1. Full 16:9 frame thumbnail
+ * 2. Center-cropped 9:16 frame thumbnail
+ *
+ * Used to validate that center-cropping preserves the main subject.
+ *
+ * @param inputPath - Path to horizontal video clip (16:9)
+ * @param workDir - Working directory for output files
+ * @param prefix - Filename prefix for generated thumbnails
+ * @returns Object with paths to both thumbnails, or null if extraction fails
+ */
+async function extractDualThumbnails(
+  inputPath: string,
+  workDir: string,
+  prefix: string,
+): Promise<{ fullPath: string; cropPath: string } | null> {
+  try {
+    const fullPath = resolve(workDir, `${prefix}_full.jpg`);
+    const cropPath = resolve(workDir, `${prefix}_crop.jpg`);
+
+    // Extract full 16:9 frame from middle of video
+    await execFilePromise('ffmpeg', [
+      '-ss', '00:00:01', // 1 second in (skip intro)
+      '-i', inputPath,
+      '-frames:v', '1',
+      '-q:v', '2', // High quality JPEG
+      '-y', fullPath,
+    ], 15_000);
+
+    // Extract center-cropped 9:16 frame from same timestamp
+    await execFilePromise('ffmpeg', [
+      '-ss', '00:00:01',
+      '-i', inputPath,
+      '-vf', 'crop=ih*9/16:ih', // Center crop to 9:16 aspect ratio
+      '-frames:v', '1',
+      '-q:v', '2',
+      '-y', cropPath,
+    ], 15_000);
+
+    // Validate both files exist
+    if (!existsSync(fullPath) || !existsSync(cropPath)) {
+      return null;
+    }
+
+    return { fullPath, cropPath };
+  } catch (err) {
+    logger.warn({ err: (err as Error).message, inputPath }, 'Dual thumbnail extraction failed');
+    return null;
+  }
+}
+
 // ── T2I + Ken Burns Fallback ────────────────────────────────────────
 
 async function generateT2IFallback(
@@ -396,6 +449,7 @@ interface ClipCandidate {
   clipTitle: string | null; // Video title (for logging)
   query: string;
   tier: 'specific' | 'broad';
+  acquisitionElapsedMs?: number; // Time taken to download this clip
 }
 
 // ── Single Query Download Helper ─────────────────────────────────────
@@ -405,33 +459,77 @@ async function tryDownloadClip(
   clipIndex: number,
   tier: 'specific' | 'broad',
   candidateIndex: number,
+  orientation: 'vertical' | 'horizontal',
   options: ClipAcquireOptions & { targetDurationSec: number },
   onProgress?: (msg: string) => void,
 ): Promise<ClipCandidate | null> {
-  const { workDir, prefix, timeoutMs = DEFAULT_TIMEOUT_MS } = options;
+  const { workDir, prefix, timeoutMs = DEFAULT_TIMEOUT_MS, targetDurationSec } = options;
   const uid = randomUUID().slice(0, 8);
+  const startTime = Date.now(); // Track acquisition start time
 
-  // YouTube
-  const ytRawPath = resolve(workDir, `${prefix}_cand_yt_${clipIndex}_${candidateIndex}_${uid}.mp4`);
-  onProgress?.(`Clip ${clipIndex + 1} (${tier}): Trying YouTube...`);
-  const ytResult = await downloadYouTube(query, ytRawPath, timeoutMs);
+  // YouTube (always vertical 9:16 via yt-dlp native filtering)
+  if (orientation === 'vertical') {
+    const ytRawPath = resolve(workDir, `${prefix}_cand_yt_${clipIndex}_${candidateIndex}_${uid}.mp4`);
+    onProgress?.(`Clip ${clipIndex + 1} (${tier}): Trying YouTube...`);
+    const ytResult = await downloadYouTube(query, ytRawPath, timeoutMs);
 
-  if (ytResult.ok && await validateClip(ytRawPath)) {
-    const normPath = resolve(workDir, `${prefix}_cand_${clipIndex}_${candidateIndex}.mp4`);
-    await cropAndNormalize(ytRawPath, normPath);
-    await unlink(ytRawPath).catch(() => {});
-    if (await validateClip(normPath)) {
-      const thumbPath = await extractThumbnail(normPath, workDir, `cand_${clipIndex}_${candidateIndex}`);
-      return { localPath: normPath, thumbnailPath: thumbPath, thumbnailCropPath: null, orientation: 'vertical', source: 'youtube', clipId: ytResult.videoId, clipTitle: ytResult.videoTitle || null, query, tier };
+    if (ytResult.ok && await validateClip(ytRawPath)) {
+      const normPath = resolve(workDir, `${prefix}_cand_${clipIndex}_${candidateIndex}.mp4`);
+      await cropAndNormalize(ytRawPath, normPath);
+      await unlink(ytRawPath).catch(() => {});
+      if (await validateClip(normPath)) {
+        const thumbPath = await extractThumbnail(normPath, workDir, `cand_${clipIndex}_${candidateIndex}`);
+        const acquisitionElapsedMs = Date.now() - startTime;
+        return { localPath: normPath, thumbnailPath: thumbPath, thumbnailCropPath: null, orientation: 'vertical', source: 'youtube', clipId: ytResult.videoId, clipTitle: ytResult.videoTitle || null, query, tier, acquisitionElapsedMs };
+      }
+    } else {
+      await unlink(ytRawPath).catch(() => {});
     }
-  } else {
-    await unlink(ytRawPath).catch(() => {});
   }
 
-  // Pexels
+  // Storyblocks (if enabled and available)
+  if (MULTI_ORIENTATION_ENABLED && STORYBLOCKS_AVAILABLE) {
+    const sbRawPath = resolve(workDir, `${prefix}_cand_sb_${clipIndex}_${candidateIndex}_${uid}.mp4`);
+    onProgress?.(`Clip ${clipIndex + 1} (${tier}): Trying Storyblocks...`);
+
+    try {
+      // Search with appropriate orientation
+      const searchFn = orientation === 'vertical' ? searchStoryblocksVertical : searchStoryblocksHorizontal;
+      const searchResult = await searchFn(query, targetDurationSec * 0.8, targetDurationSec * 1.2);
+
+      if (searchResult.ok && searchResult.videos.length > 0) {
+        const firstVideo = searchResult.videos[0];
+        const downloadResult = await downloadStoryblocks({
+          videoId: firstVideo.id,
+          downloadUrl: firstVideo.downloadUrl,
+          destPath: sbRawPath,
+          timeoutMs,
+        });
+
+        if (downloadResult.ok && await validateClip(sbRawPath)) {
+          const normPath = resolve(workDir, `${prefix}_cand_${clipIndex}_${candidateIndex}.mp4`);
+          await cropAndNormalize(sbRawPath, normPath);
+          await unlink(sbRawPath).catch(() => {});
+          if (await validateClip(normPath)) {
+            const thumbPath = await extractThumbnail(normPath, workDir, `cand_${clipIndex}_${candidateIndex}`);
+            const acquisitionElapsedMs = Date.now() - startTime;
+            return { localPath: normPath, thumbnailPath: thumbPath, thumbnailCropPath: null, orientation, source: 'storyblocks', clipId: firstVideo.id, clipTitle: firstVideo.title, query, tier, acquisitionElapsedMs };
+          }
+        } else {
+          await unlink(sbRawPath).catch(() => {});
+        }
+      }
+    } catch (err) {
+      logger.warn({ err: (err as Error).message, query }, 'Storyblocks download failed');
+      await unlink(sbRawPath).catch(() => {});
+    }
+  }
+
+  // Pexels (pass orientation for correct search)
   const pxRawPath = resolve(workDir, `${prefix}_cand_px_${clipIndex}_${candidateIndex}_${uid}.mp4`);
   onProgress?.(`Clip ${clipIndex + 1} (${tier}): Trying Pexels...`);
-  const pxResult = await downloadPexels(query, pxRawPath, timeoutMs);
+  const pexelsOrientation = orientation === 'vertical' ? 'portrait' : 'landscape';
+  const pxResult = await downloadPexels(query, pxRawPath, timeoutMs, pexelsOrientation);
 
   if (pxResult.ok && await validateClip(pxRawPath)) {
     const normPath = resolve(workDir, `${prefix}_cand_${clipIndex}_${candidateIndex}.mp4`);
@@ -439,7 +537,8 @@ async function tryDownloadClip(
     await unlink(pxRawPath).catch(() => {});
     if (await validateClip(normPath)) {
       const thumbPath = await extractThumbnail(normPath, workDir, `cand_${clipIndex}_${candidateIndex}`);
-      return { localPath: normPath, thumbnailPath: thumbPath, thumbnailCropPath: null, orientation: 'vertical', source: 'pexels', clipId: pxResult.videoId, clipTitle: null, query, tier };
+      const acquisitionElapsedMs = Date.now() - startTime;
+      return { localPath: normPath, thumbnailPath: thumbPath, thumbnailCropPath: null, orientation, source: 'pexels', clipId: pxResult.videoId, clipTitle: null, query, tier, acquisitionElapsedMs };
     }
   } else {
     await unlink(pxRawPath).catch(() => {});
@@ -456,18 +555,90 @@ async function acquireCandidates(
   imagePrompt: string,
   clipIndex: number,
   options: ClipAcquireOptions & { targetDurationSec: number },
-  deps: { dashScopeClient: DashScopeClient; runId: string },
+  deps: { dashScopeClient: DashScopeClient; runId: string; costTracker: VisionCostTracker },
   onProgress?: (msg: string) => void,
 ): Promise<ClipCandidate[]> {
   const candidates: ClipCandidate[] = [];
+  const { workDir } = options;
+  const { costTracker } = deps;
 
-  // Try specific query first
-  const c1 = await tryDownloadClip(specificQuery, clipIndex, 'specific', 0, options, onProgress);
-  if (c1) candidates.push(c1);
+  if (MULTI_ORIENTATION_ENABLED) {
+    // 12-candidate acquisition: 2 orientations × 2 tiers × 3 sources (attempted per combo)
+    const orientations: Array<'vertical' | 'horizontal'> = ['vertical', 'horizontal'];
+    const tiers: Array<'specific' | 'broad'> = ['specific', 'broad'];
 
-  // Try broad query — only if different clip from specific result
-  const c2 = await tryDownloadClip(broadQuery, clipIndex, 'broad', 1, options, onProgress);
-  if (c2 && (!c1 || c2.clipId !== c1.clipId)) candidates.push(c2);
+    let candidateIndex = 0;
+
+    for (const orientation of orientations) {
+      for (const tier of tiers) {
+        const query = tier === 'specific' ? specificQuery : broadQuery;
+
+        // Try to download clip (tries YouTube → Storyblocks → Pexels internally)
+        const candidate = await tryDownloadClip(
+          query, clipIndex, tier, candidateIndex, orientation, options, onProgress
+        );
+
+        if (candidate) {
+          let isValid = true;
+
+          // Vision validation: detect burned-in captions on YouTube clips
+          if (candidate.source === 'youtube' && candidate.thumbnailPath) {
+            const validation = await detectBurnedInCaptions(candidate.thumbnailPath, costTracker);
+            if (!validation.valid) {
+              isValid = false;
+              logger.info(
+                { clipIndex, candidateIndex, source: candidate.source, orientation, reason: validation.reason },
+                'Candidate rejected: burned-in captions detected'
+              );
+            }
+          }
+
+          // Vision validation: validate horizontal crops preserve main subject
+          if (candidate.orientation === 'horizontal' && isValid) {
+            const dualThumbs = await extractDualThumbnails(
+              candidate.localPath, workDir, `cand_${clipIndex}_${candidateIndex}`
+            );
+
+            if (dualThumbs) {
+              const validation = await validateHorizontalCrop(
+                dualThumbs.fullPath, dualThumbs.cropPath, costTracker
+              );
+
+              if (!validation.valid) {
+                isValid = false;
+                logger.info(
+                  { clipIndex, candidateIndex, source: candidate.source, orientation, reason: validation.reason },
+                  'Candidate rejected: horizontal crop does not preserve subject'
+                );
+              }
+
+              // Store crop thumbnail path for scoring/debugging
+              candidate.thumbnailCropPath = dualThumbs.cropPath;
+            }
+          }
+
+          // Add to candidates if valid
+          if (isValid) {
+            candidates.push(candidate);
+          } else {
+            // Clean up rejected candidate
+            await unlink(candidate.localPath).catch(() => {});
+            if (candidate.thumbnailPath) await unlink(candidate.thumbnailPath).catch(() => {});
+            if (candidate.thumbnailCropPath) await unlink(candidate.thumbnailCropPath).catch(() => {});
+          }
+        }
+
+        candidateIndex++;
+      }
+    }
+  } else {
+    // Legacy 2-candidate path (vertical only, no vision validation)
+    const c1 = await tryDownloadClip(specificQuery, clipIndex, 'specific', 0, 'vertical', options, onProgress);
+    if (c1) candidates.push(c1);
+
+    const c2 = await tryDownloadClip(broadQuery, clipIndex, 'broad', 1, 'vertical', options, onProgress);
+    if (c2 && (!c1 || c2.clipId !== c1.clipId)) candidates.push(c2);
+  }
 
   // If no real clips, fall back to T2I
   if (candidates.length === 0) {
@@ -505,6 +676,9 @@ export async function acquireSceneClips(
   const clipDuration = options.targetDurationSec || DEFAULT_CLIP_DURATION_SEC;
   const numClips = Math.max(1, Math.ceil(totalDurationSec / clipDuration));
 
+  // Initialize vision cost tracker (per-video budget, not per-scene)
+  const costTracker = new VisionCostTracker(deps.runId);
+
   // Split tiered queries: first 2 = specific, last 2 = broad
   const specificQueries = videoQueries.slice(0, 2);
   const broadQueries = videoQueries.slice(2, 4);
@@ -519,11 +693,11 @@ export async function acquireSceneClips(
     const broad = broadQueries[i % broadQueries.length] || specificQueries[0] || '';
 
     try {
-      // Download up to 2 candidates (specific tier + broad tier)
+      // Download up to 2 candidates (specific tier + broad tier) or 12 if multi-orientation enabled
       const candidates = await acquireCandidates(
         specific, broad, prompts[i], i,
         { ...options, targetDurationSec: clipDuration },
-        deps, onProgress,
+        { ...deps, costTracker }, onProgress,
       );
 
       if (candidates.length === 0) {
@@ -562,6 +736,7 @@ export async function acquireSceneClips(
         videoId: selected.clipId || undefined,
         videoTitle: selected.clipTitle || undefined,
         query: selected.query,
+        acquisitionElapsedMs: selected.acquisitionElapsedMs,
       });
 
       // Track clip ID for cross-scene dedup
