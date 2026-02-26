@@ -940,7 +940,7 @@ export async function synthesizeAudioForRun(
   const ttsInstructions = getTTSInstructions(audioFormatName)
 
   console.log(`[synthesizeAudioForRun] Voice config:`, {
-    host: hostConfig.type === 'clone' ? `clone:${hostConfig.dashscopeVoiceId}` : `stock:${hostConfig.voiceId}`,
+    host: hostConfig.type === 'clone' ? `clone:${hostConfig.dashscopeVoiceId}` : hostConfig.type === 'design' ? `design:${hostConfig.dashscopeVoiceId}` : `stock:${hostConfig.voiceId}`,
     guest: `stock:${guestConfig.voiceId}`,
     instructions: ttsInstructions ? `${audioFormatName} default` : 'none',
   })

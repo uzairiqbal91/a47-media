@@ -1,6 +1,7 @@
 import ffmpeg from 'fluent-ffmpeg';
 import ffmpegStatic from 'ffmpeg-static';
-import { writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { copyFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { logger } from '../logger.js';
 
@@ -329,5 +330,113 @@ export function darkenVideo(
         reject(err);
       })
       .run();
+  });
+}
+
+// ── Crossfade Concat (smooth transitions between scenes) ─────────────
+// Uses FFmpeg xfade (video) + acrossfade (audio) to dissolve between clips.
+// Falls back to concatCopy if clips are too short for transitions.
+
+export async function xfadeConcat(
+  inputPaths: string[],
+  outputPath: string,
+  transitionDurationSec: number = 0.4,
+): Promise<string> {
+  if (inputPaths.length === 0) throw new Error('No clips for xfade concat');
+  if (inputPaths.length === 1) {
+    copyFileSync(inputPaths[0], outputPath);
+    return outputPath;
+  }
+
+  // Probe all clip durations
+  const durations: number[] = [];
+  for (const p of inputPaths) {
+    const meta = await probe(p);
+    durations.push(meta.duration);
+  }
+
+  const N = inputPaths.length;
+
+  // Safety: cap transition at 40% of shortest clip to avoid negative offsets
+  const minDuration = Math.min(...durations);
+  const safeT = Math.min(transitionDurationSec, minDuration * 0.4);
+
+  if (safeT < 0.1) {
+    logger.warn(
+      { minDuration, requestedT: transitionDurationSec },
+      'Clips too short for crossfade, falling back to hard cut',
+    );
+    return concatCopy(inputPaths, outputPath);
+  }
+
+  // Build filter_complex: chain xfade (video) + acrossfade (audio)
+  const filters: string[] = [];
+  let accDuration = durations[0];
+
+  for (let i = 0; i < N - 1; i++) {
+    const offset = Math.max(0, accDuration - safeT);
+
+    const vIn1 = i === 0 ? '[0:v]' : `[xv${i - 1}]`;
+    const vIn2 = `[${i + 1}:v]`;
+    const vOut = i === N - 2 ? '[outv]' : `[xv${i}]`;
+
+    const aIn1 = i === 0 ? '[0:a]' : `[xa${i - 1}]`;
+    const aIn2 = `[${i + 1}:a]`;
+    const aOut = i === N - 2 ? '[outa]' : `[xa${i}]`;
+
+    filters.push(
+      `${vIn1}${vIn2}xfade=transition=fade:duration=${safeT}:offset=${offset.toFixed(3)}${vOut}`,
+    );
+    filters.push(
+      `${aIn1}${aIn2}acrossfade=d=${safeT}${aOut}`,
+    );
+
+    accDuration = offset + durations[i + 1];
+  }
+
+  const filterComplex = filters.join(';');
+
+  const ffmpegPath = ffmpegStatic as unknown as string;
+  if (!ffmpegPath) {
+    logger.warn('ffmpeg-static path not found, falling back to hard cut');
+    return concatCopy(inputPaths, outputPath);
+  }
+
+  const args: string[] = [];
+  for (const p of inputPaths) {
+    args.push('-i', p);
+  }
+  args.push(
+    '-filter_complex', filterComplex,
+    '-map', '[outv]',
+    '-map', '[outa]',
+    '-c:v', 'libx264',
+    '-crf', '18',
+    '-preset', 'fast',
+    '-c:a', 'aac',
+    '-b:a', '192k',
+    '-y',
+    outputPath,
+  );
+
+  logger.info(
+    { scenes: N, transitionSec: safeT, totalExpectedDur: accDuration.toFixed(1) },
+    'Crossfade concat',
+  );
+
+  return new Promise((resolve, reject) => {
+    execFile(ffmpegPath, args, { maxBuffer: 10 * 1024 * 1024 }, (err, _stdout, stderr) => {
+      if (err) {
+        logger.error(
+          { err: err.message, stderr: stderr?.slice(-500) },
+          'Crossfade concat failed, falling back to hard cut',
+        );
+        // Fallback: hard cut concat on failure
+        concatCopy(inputPaths, outputPath).then(resolve).catch(reject);
+        return;
+      }
+      logger.info({ outputPath }, 'Crossfade concat complete');
+      resolve(outputPath);
+    });
   });
 }

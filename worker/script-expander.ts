@@ -129,11 +129,23 @@ const SHARED_RULES = `10. LENS COMPLIANCE: The LENS CONTEXT contains the creator
     - Include setting, time of day, materials, scale, composition
     - Each prompt = one clear visual scene tied to the story beat
 17. B-ROLL VIDEO QUERIES (brollVideoQueries rules):
-    - Short, YouTube-searchable terms (3-6 words)
-    - ALWAYS include the subject's name or key entity (e.g., "Dubai Marina aerial footage", "Trump tariff announcement")
-    - Use action words: "footage", "timelapse", "aerial", "interview", "press conference"
-    - One query per brollImagePrompt (same count, matching order)
-    - These are used to search YouTube and stock footage libraries for real video clips`;
+    Generate EXACTLY 4 queries per scene, organized as 2 TIERS:
+
+    TIER 1 — SPECIFIC (first 2 queries):
+    - Include exact entity names, people, locations, event names from the article
+    - Examples: "ADIPEC 2025 Abu Dhabi exhibition", "Elon Musk Tesla factory tour"
+    - These should find highly relevant, event-specific footage
+
+    TIER 2 — BROAD (next 2 queries):
+    - General visual concepts related to the story beat
+    - Examples: "energy conference exhibition floor", "electric car assembly line"
+    - These should find decent generic footage as fallback
+
+    RULES FOR ALL QUERIES:
+    - 3-6 words, YouTube-searchable
+    - Each query must show a DIFFERENT visual subject (no variations of same shot)
+    - Use action words: "footage", "timelapse", "aerial", "press conference"
+    - Order: [specific1, specific2, broad1, broad2]`;
 
 // ── Presenter mode system prompt ────────────────────────────────────
 
@@ -148,7 +160,7 @@ Each beat from the storyboard becomes a scene instruction with:
 RULES:
 1. Default presenter is Ali unless the beat explicitly mentions Aisha
 2. Ali uses voice "Neil", Aisha uses voice "Chelsie"
-3. On-cam duration is 3 seconds per scene (lip-synced I2V clip)
+3. On-cam duration is 5 seconds per scene (lip-synced I2V clip) — longer clips reduce cut frequency and hide hand/pose discontinuities
 4. B-roll fills the remaining audio duration after on-cam
 5. Video prompts must include physical appearance + expression + environment + framing
 6. brollQueries: short searchable image terms (2-5 words) for logging/reference only
@@ -311,7 +323,7 @@ function buildOutputSchema(mode: VideoWorkerMode): string {
   "videoPrompt": "",
   "brollQueries": ["query1"],
   "brollImagePrompts": ["atmospheric background description"],
-  "brollVideoQueries": ["YouTube search query for background clip"],
+  "brollVideoQueries": ["specific query 1", "specific query 2", "broad query 1", "broad query 2"],
   "onCamDurationSec": 0,
   "presenter": "ali",
   "textCards": [{"headline": "Bold text here", "subtitle": "Optional context"}]
@@ -329,7 +341,7 @@ function buildOutputSchema(mode: VideoWorkerMode): string {
   "videoPrompt": "",
   "brollQueries": ["query1", "query2", "query3"],
   "brollImagePrompts": ["scene description 1", "scene description 2", "scene description 3"],
-  "brollVideoQueries": ["YouTube search 1", "YouTube search 2", "YouTube search 3"],
+  "brollVideoQueries": ["specific entity query 1", "specific entity query 2", "broad visual query 1", "broad visual query 2"],
   "onCamDurationSec": 0,
   "presenter": "ali",
   "overlayIntents": [
@@ -354,8 +366,8 @@ OVERLAY INTENTS RULES:
   "videoPrompt": "full DashScope video prompt with appearance + expression + framing",
   "brollQueries": ["query1", "query2"],
   "brollImagePrompts": ["detailed scene description for AI image gen 1", "detailed scene description 2"],
-  "brollVideoQueries": ["YouTube search query 1", "YouTube search query 2"],
-  "onCamDurationSec": 3,
+  "brollVideoQueries": ["specific entity query 1", "specific entity query 2", "broad visual query 1", "broad visual query 2"],
+  "onCamDurationSec": 5,
   "presenter": "ali",
   "overlayIntents": [
     { "type": "lower-third", "name": "ALI KHALED", "role": "Reporter", "startSec": 1, "endSec": 5 },

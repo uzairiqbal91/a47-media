@@ -42,10 +42,10 @@ Each segment (or dialogue turn) MUST include a "tts_instructions" field — a sh
 telling the TTS engine HOW to deliver that specific segment's text.
 
 Write instructions using these four dimensions:
-1. PITCH: high, medium-high, medium, low (e.g. "Medium-high pitch")
-2. SPEED: fast-paced, medium-paced, slow-paced (e.g. "fast-paced")
-3. EMOTION: energetic, calm, cheerful, serious, gentle, lively, composed, urgent, contemplative (e.g. "energetic and lively tone")
-4. CHARACTERISTICS: crisp, mellow, warm, deep, powerful, magnetic, smooth, hoarse, sweet (e.g. "crisp and precise articulation")
+1. PITCH: high, medium-high, medium, medium-low, low (e.g. "Medium-low pitch")
+2. SPEED: fast-paced, medium-fast, medium-paced, medium-slow, slow-paced (e.g. "medium-fast pace")
+3. EMOTION: energetic, calm, cheerful, serious, gentle, lively, composed, urgent, contemplative, curious, confident, warm (e.g. "confident and composed tone")
+4. CHARACTERISTICS: crisp, mellow, warm, deep, powerful, magnetic, smooth, rich, clear, resonant, precise (e.g. "crisp and precise articulation with clear enunciation")
 
 Rules:
 - Cover ALL four dimensions in every instruction — pitch, speed, emotion, characteristics
@@ -54,12 +54,16 @@ Rules:
 - Keep instructions to 1–2 sentences (concise, every word earns its spot)
 - Do NOT describe a persona (e.g. "young adult voice") — describe sound qualities only
 - Do NOT reference specific people to imitate
+- Include APPLICATION CONTEXT — add "suitable for X" at the end (e.g. "suitable for financial news delivery")
+  This triggers domain-specific tuning in the TTS engine
+- Describe INTONATION PATTERNS when relevant: "falling intonation on statements, rising on questions"
+- Mention PAUSING cues: "deliberate pause before key numbers" or "natural breathing between clauses"
 
 Example tts_instructions values:
-- Hook: "Medium-high pitch, fast-paced, crisp articulation. Energetic and urgent tone with confident projection."
-- Analysis: "Medium pitch, slow-paced, warm and mellow tone. Composed delivery with deliberate pauses."
-- Reveal: "Low pitch rising to medium-high, slow building to fast. Deep resonance shifting to powerful, energetic delivery."
-- Close: "Medium pitch, medium-paced, smooth and warm. Calm, composed tone with gentle finality."
+- Hook: "Medium-high pitch, medium-fast pace, crisp and precise articulation. Confident and energetic tone with rising intonation before the key fact. Suitable for news hook delivery."
+- Analysis: "Medium pitch, medium-slow pace, warm and mellow tone. Composed delivery with falling intonation on conclusions and deliberate pauses before data points. Suitable for financial analysis."
+- Reveal: "Medium-low pitch rising to medium-high, slow building to medium-fast. Rich resonance shifting to powerful, energetic delivery. Brief pause before the reveal. Suitable for investigative storytelling."
+- Close: "Medium pitch, medium-paced, smooth and warm. Calm, composed tone with gentle downward finality. Suitable for news sign-off."
 `.trim()
 
 const TTS_FORMATTING_RULES = `
@@ -70,31 +74,48 @@ Follow these rules precisely to produce natural-sounding speech:
 LINE BREAKS = breathing pauses:
 - Put each sentence on its OWN LINE (\\n after every sentence-ending . ! or ?)
 - Use a BLANK LINE (\\n\\n) between paragraphs or before/after a major shift in tone — this creates a longer pause
-- The TTS engine treats line breaks as natural breathing points
+- The TTS engine treats line breaks as natural breathing points — this is the single most important formatting rule
 
 ELLIPSIS = deliberate pauses:
 - Use "..." to insert a 0.5–1 second pause wherever you want the speaker to breathe or let a point land
 - Place "..." AFTER a key statement for dramatic effect: "Ten billion dollars...\\nGone in a single quarter."
 - Place "..." BEFORE a reveal: "And the answer is... not what anyone expected."
 - Use "..." between short punchy phrases: "Fast... cheap... reliable... pick two."
+- Use SPARINGLY — max 3 ellipses per segment. Overuse makes speech sound hesitant.
 
 PUNCTUATION as a mixing board:
 - Periods = full stops (clean sentence breaks)
 - Question marks = rising intonation + pause: "Sound familiar?\\n"
 - Exclamation marks = energy spike (use sparingly — one per segment max)
-- Commas = micro-pauses within a sentence (use naturally, don't over-comma)
+- Commas = micro-pauses within a sentence. ADD a comma before "but", "yet", "so", "however" mid-sentence — this creates a natural breath point the TTS engine needs
 - Em dashes = mid-sentence beat: "and here's the thing — nobody saw it coming"
+- Semicolons = moderate pause, longer than comma but shorter than period
 
 SENTENCE LENGTH for rhythm:
 - Alternate short and long sentences to create natural cadence
 - Use standalone short sentences for punch: "Ten times.\\nThe original goal."
 - Follow a long explanatory sentence with a short reactive one
+- Max 20 words per sentence — longer sentences sound robotic when synthesized
+- Use 2–3 short sentences (under 8 words) per segment for energy and punch
+
+NUMBERS (critical for speech naturalness):
+- ALWAYS spell out numbers: "two hundred billion" not "200 billion", "six point eight percent" not "6.8%"
+- Spell out currency: "two point four billion dollars" not "$2.4B"
+- Spell out dates: "January fifteenth" not "Jan 15" or "1/15"
+- Spell out abbreviations the first time: "G.D.P." not "GDP" (dots help TTS pronounce letter by letter)
+- Exception: If a number is part of a brand name, keep it: "A47" not "A forty-seven"
+
+CONTRACTIONS (critical — uncontracted speech sounds robotic):
+- ALWAYS use contractions: "That's" not "That is", "it's" not "it is", "don't" not "do not"
+- "Here's" not "Here is", "there's" not "there is", "won't" not "will not"
+- "They're" not "They are", "we're" not "We are", "you're" not "You are"
 
 STRICTLY FORBIDDEN:
 - NO parenthetical cues: (PAUSE), (BEAT), (SLOWER), (EMPHASIZE), (LOUDER) — TTS reads these as literal words
 - NO stage directions: (laughs), (nods), (sighs) — TTS reads these as literal words
 - NO ALL CAPS for emphasis — TTS doesn't interpret capitalization
 - NO special markup or SSML tags — plain text with punctuation only
+- NO run-on sentences joined by "and" — split them
 
 EXAMPLE of well-formatted TTS script:
 """
@@ -104,7 +125,7 @@ It's not Vietnam either.
 
 It's the Philippines.
 
-And the numbers are staggering — GDP growth hit six point eight percent last quarter.
+And the numbers tell the story — G.D.P. growth hit six point eight percent last quarter.
 That's nearly double the regional average.
 
 But here's what makes this interesting...

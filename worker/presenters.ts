@@ -12,7 +12,7 @@ export interface PresenterConfig {
 export const PRESENTERS: Record<'ali' | 'aisha', PresenterConfig> = {
   ali: {
     name: 'Ali',
-    voice: 'Neil',
+    voice: 'qwen-tts-vd-a47_ali-voice-20260226160128281-c619',
     portraitUrl: `${SUPABASE_URL}/storage/v1/object/public/${BUCKET}/A47/Ali/portrait.png`,
     videoPromptBase:
       'A young Arab man with short black hair and neat fade, wearing a dark charcoal crew-neck t-shirt, speaking directly to camera, quiet indoor room, soft window light from left, close-up selfie framing, straight-on angle, 9:16 vertical, camera fixed',
@@ -21,7 +21,7 @@ export const PRESENTERS: Record<'ali' | 'aisha', PresenterConfig> = {
   },
   aisha: {
     name: 'Aisha',
-    voice: 'Chelsie',
+    voice: 'qwen-tts-vd-a47_aisha-voice-20260226160154426-8d10',
     portraitUrl: `${SUPABASE_URL}/storage/v1/object/public/${BUCKET}/A47/Aisha/portrait.png`,
     videoPromptBase:
       'A young Arab woman with dark brown eyes and black hair in a low neat bun, wearing a cream off-white crew-neck top, speaking directly to camera, quiet indoor room, soft window light from right, close-up selfie framing, straight-on angle, 9:16 vertical, camera fixed',

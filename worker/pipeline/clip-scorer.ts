@@ -1,0 +1,221 @@
+/**
+ * Clip Scorer Module
+ *
+ * Uses Claude Haiku vision to score candidate B-roll clips against scene dialogue.
+ * Extracts thumbnails from video clips, sends to Haiku, returns scores + visual categories.
+ * Falls back gracefully if scoring fails — returns first candidate.
+ */
+
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { logger } from '../logger.js';
+
+const execFilePromise = promisify(execFile);
+
+const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY || '';
+const HAIKU_MODEL = 'anthropic/claude-haiku-4-5-20251001';
+
+// Visual categories for continuity tracking
+export type VisualCategory =
+  | 'aerial' | 'indoor' | 'outdoor' | 'close-up'
+  | 'wide-shot' | 'graphic' | 'archival';
+
+export interface ClipScore {
+  index: number;
+  score: number;         // 0.0 - 1.0
+  category: VisualCategory;
+  reasoning: string;     // 1-sentence explanation
+}
+
+export interface ScoringResult {
+  scores: ClipScore[];
+  selectedIndex: number;
+  fallback: boolean;     // true if scoring failed and first clip was used
+}
+
+/**
+ * Score candidate clip thumbnails against scene dialogue using Claude Haiku vision.
+ *
+ * Sends all thumbnails in a single batched request to minimize cost.
+ * Returns scores + visual categories for each candidate.
+ *
+ * Falls back gracefully: if scoring fails, returns index 0 with score 1.0.
+ */
+export async function scoreClips(
+  thumbnailPaths: string[],
+  sceneDialogue: string,
+  usedCategories: VisualCategory[],  // categories of recent clips (for continuity)
+  usedClipIds: Set<string>,          // IDs of clips used in previous scenes
+  candidateIds: (string | null)[],   // YouTube/Pexels IDs per candidate
+): Promise<ScoringResult> {
+  if (thumbnailPaths.length === 0) {
+    return { scores: [], selectedIndex: -1, fallback: true };
+  }
+
+  if (thumbnailPaths.length === 1) {
+    // Only one candidate — skip scoring, assign default
+    return {
+      scores: [{ index: 0, score: 1.0, category: 'outdoor', reasoning: 'Single candidate' }],
+      selectedIndex: 0,
+      fallback: true,
+    };
+  }
+
+  if (!OPENROUTER_API_KEY) {
+    logger.warn('OPENROUTER_API_KEY not set — skipping clip scoring');
+    return fallbackResult(thumbnailPaths.length);
+  }
+
+  try {
+    // Build multimodal message with thumbnails as base64
+    const imageContent: Array<{ type: string; text?: string; image_url?: { url: string } }> = [];
+    for (let i = 0; i < thumbnailPaths.length; i++) {
+      const imgBuffer = readFileSync(thumbnailPaths[i]);
+      const base64 = imgBuffer.toString('base64');
+      imageContent.push({ type: 'text', text: `Clip ${i + 1}:` });
+      imageContent.push({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${base64}` } });
+    }
+
+    const recentCategories = usedCategories.slice(-2).join(', ') || 'none';
+
+    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${OPENROUTER_API_KEY}`,
+        'Content-Type': 'application/json',
+        'X-Title': 'A47 Video Worker — Clip Scorer',
+      },
+      body: JSON.stringify({
+        model: HAIKU_MODEL,
+        messages: [
+          {
+            role: 'system',
+            content: 'You score B-roll video clips for relevance to narration. Return JSON only.',
+          },
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: `Score these ${thumbnailPaths.length} clip thumbnails for how well they visually match this narration:
+
+"${sceneDialogue.slice(0, 500)}"
+
+Recent clip categories used (avoid repeating): ${recentCategories}
+
+For each clip, return:
+- score: 0.0-1.0 (how well the visual matches the narration topic)
+- category: one of [aerial, indoor, outdoor, close-up, wide-shot, graphic, archival]
+- reasoning: 1 sentence why
+
+Return JSON: { "clips": [{ "score": 0.85, "category": "aerial", "reasoning": "Shows cityscape matching urban development topic" }] }`,
+              },
+              ...imageContent,
+            ],
+          },
+        ],
+        temperature: 0,
+        max_tokens: 300,
+        response_format: { type: 'json_object' },
+      }),
+      signal: AbortSignal.timeout(15_000),
+    });
+
+    if (!response.ok) {
+      logger.warn({ status: response.status }, 'Clip scoring API failed — using fallback');
+      return fallbackResult(thumbnailPaths.length);
+    }
+
+    const result = await response.json() as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const content = result.choices?.[0]?.message?.content;
+    if (!content) return fallbackResult(thumbnailPaths.length);
+
+    const parsed = JSON.parse(content) as {
+      clips?: Array<{ score?: number; category?: string; reasoning?: string }>;
+    };
+    const clips = parsed.clips;
+    if (!Array.isArray(clips) || clips.length === 0) return fallbackResult(thumbnailPaths.length);
+
+    // Build scores with dedup + continuity penalties
+    const scores: ClipScore[] = clips.map((clip, i: number) => {
+      let score = Math.max(0, Math.min(1, clip.score ?? 0.5));
+      const category = (clip.category || 'outdoor') as VisualCategory;
+
+      // Dedup penalty: -0.15 if this clip ID was used in a previous scene
+      const clipId = candidateIds[i];
+      if (clipId && usedClipIds.has(clipId)) {
+        score = Math.max(0, score - 0.15);
+      }
+
+      // Continuity penalty: -0.10 if same category as last clip (unless score > 0.90)
+      if (score <= 0.90 && usedCategories.length > 0 && category === usedCategories[usedCategories.length - 1]) {
+        score = Math.max(0, score - 0.10);
+      }
+
+      return {
+        index: i,
+        score,
+        category,
+        reasoning: clip.reasoning || '',
+      };
+    });
+
+    // Select highest scoring clip
+    scores.sort((a, b) => b.score - a.score);
+    const selectedIndex = scores[0].index;
+
+    logger.info(
+      { scores: scores.map(s => ({ i: s.index, score: s.score.toFixed(2), cat: s.category })), selected: selectedIndex },
+      'Clip scoring complete',
+    );
+
+    return { scores, selectedIndex, fallback: false };
+  } catch (err) {
+    logger.warn({ error: (err as Error).message }, 'Clip scoring failed — using fallback');
+    return fallbackResult(thumbnailPaths.length);
+  }
+}
+
+function fallbackResult(count: number): ScoringResult {
+  return {
+    scores: Array.from({ length: count }, (_, i) => ({
+      index: i,
+      score: i === 0 ? 1.0 : 0.5,
+      category: 'outdoor' as VisualCategory,
+      reasoning: 'Fallback — scoring unavailable',
+    })),
+    selectedIndex: 0,
+    fallback: true,
+  };
+}
+
+/**
+ * Extract a thumbnail frame at 2s from a video clip using FFmpeg.
+ * Returns the path to the extracted JPEG, or null on failure.
+ */
+export async function extractThumbnail(
+  videoPath: string,
+  outputDir: string,
+  label: string,
+): Promise<string | null> {
+  const thumbPath = resolve(outputDir, `thumb_${label}.jpg`);
+
+  try {
+    await execFilePromise('ffmpeg', [
+      '-i', videoPath,
+      '-ss', '2',
+      '-vframes', '1',
+      '-q:v', '3',
+      '-y',
+      thumbPath,
+    ], { timeout: 10_000 });
+
+    return thumbPath;
+  } catch {
+    return null;
+  }
+}
