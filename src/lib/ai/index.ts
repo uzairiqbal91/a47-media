@@ -32,6 +32,7 @@ export {
   GENERATE_AUDIO_SHORT,
   GENERATE_AUDIO_ESSAY,
   GENERATE_PODCAST_SCRIPT,
+  GENERATE_NEWS_ROUNDUP_PODCAST,
   getAudioFormatPrompt,
   getAudioFormatMaxTokens,
   getTTSInstructions,
