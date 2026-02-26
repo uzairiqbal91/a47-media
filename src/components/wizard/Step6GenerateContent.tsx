@@ -25,7 +25,9 @@ import { useAudioGeneration } from './hooks/useAudioGeneration'
 import { useHeroImagePolling } from './hooks/useHeroImagePolling'
 import { useSilentStoryboard } from './hooks/useSilentStoryboard'
 import { useYouTubeConnection } from './hooks/useYouTubeConnection'
+import { useTikTokConnection } from './hooks/useTikTokConnection'
 import { YouTubePostModal } from './YouTubePostModal'
+import { TikTokPostModal } from './TikTokPostModal'
 import { Youtube } from 'lucide-react'
 
 /** Lightweight shape of a content_outputs row used for version switching */
@@ -42,6 +44,7 @@ interface ContentOutputRow {
   audio_file?: AudioFileMetadata | null
   hero_image?: HeroImageMetadata | null
   youtube_upload_status?: string | null
+  tiktok_upload_status?: string | null
 }
 
 interface Step6Props {
@@ -98,6 +101,8 @@ export function Step6GenerateContent({
   // YouTube posting state
   const youtubeConnection = useYouTubeConnection()
   const [showYouTubeModal, setShowYouTubeModal] = useState(false)
+  const tiktokConnection = useTikTokConnection()
+  const [showTikTokModal, setShowTikTokModal] = useState(false)
 
   // Background generation tracking
   const addJob = useBackgroundJobs(state => state.addJob)
@@ -1518,6 +1523,34 @@ export function Step6GenerateContent({
               )
             })()}
 
+            {/* Post to TikTok — visible only for video format when video is ready */}
+            {isVideoFormat && videoPolling.videoPollingState === 'ready' && videoPolling.videoUrl && (() => {
+              const currentOutput = allVersions.find(v => v.is_current)
+              const isPosted = currentOutput?.tiktok_upload_status === 'completed'
+
+              return (
+                <Button
+                  variant="outline"
+                  size="default"
+                  onClick={() => setShowTikTokModal(true)}
+                  disabled={!tiktokConnection.isConnected || isPosted}
+                  className="w-full"
+                  title={
+                    isPosted
+                      ? 'Already posted to TikTok'
+                      : !tiktokConnection.isConnected
+                        ? 'Connect TikTok in Settings > Integrations'
+                        : 'Post this video to TikTok'
+                  }
+                >
+                  <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M19.59 6.69a4.83 4.83 0 01-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 01-2.88 2.5 2.89 2.89 0 01-2.88-2.88 2.89 2.89 0 012.88-2.88c.28 0 .54.04.79.1v-3.5a6.37 6.37 0 00-.79-.05A6.34 6.34 0 003.15 15.3a6.34 6.34 0 0010.86 4.46 6.3 6.3 0 001.86-4.49V8.74a8.18 8.18 0 004.72 1.5V6.79a4.84 4.84 0 01-1-.1z" />
+                  </svg>
+                  {isPosted ? 'Posted to TikTok' : 'Post to TikTok'}
+                </Button>
+              )
+            })()}
+
             <Button
               variant="outline"
               size="default"
@@ -1538,6 +1571,21 @@ export function Step6GenerateContent({
               <YouTubePostModal
                 open={showYouTubeModal}
                 onOpenChange={setShowYouTubeModal}
+                wizardData={wizardData}
+                videoUrl={videoPolling.videoUrl || ''}
+                contentOutputId={currentOutput?.id || (content as Record<string, any>)?.content_output_id || ''}
+                onPosted={() => fetchAllVersions()}
+              />
+            )
+          })()}
+
+          {/* TikTok Post Modal */}
+          {isVideoFormat && (() => {
+            const currentOutput = allVersions.find(v => v.is_current)
+            return (
+              <TikTokPostModal
+                open={showTikTokModal}
+                onOpenChange={setShowTikTokModal}
                 wizardData={wizardData}
                 videoUrl={videoPolling.videoUrl || ''}
                 contentOutputId={currentOutput?.id || (content as Record<string, any>)?.content_output_id || ''}

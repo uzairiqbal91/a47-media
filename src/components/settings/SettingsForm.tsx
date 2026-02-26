@@ -151,22 +151,30 @@ export function SettingsForm({
   const [disconnectingPlatform, setDisconnectingPlatform] = useState<string | null>(null)
   const [localConnections, setLocalConnections] = useState(socialConnections)
 
-  // Handle YouTube OAuth success redirect
+  // Handle social platform OAuth success redirects
   useEffect(() => {
-    if (searchParams.get('youtube') === 'connected') {
-      toast.success('YouTube connected successfully!')
-      // Refresh connections to show updated status
-      const refreshConnections = async () => {
-        const supabase = createClient()
-        const { data } = await supabase
-          .from('social_connections')
-          .select('*')
-          .eq('publisher_id', user.id)
-        if (data) setLocalConnections(data)
+    const platformNames: Record<string, string> = {
+      youtube: 'YouTube',
+      tiktok: 'TikTok',
+    }
+
+    for (const [platformId, platformName] of Object.entries(platformNames)) {
+      if (searchParams.get(platformId) === 'connected') {
+        toast.success(`${platformName} connected successfully!`)
+        // Refresh connections to show updated status
+        const refreshConnections = async () => {
+          const supabase = createClient()
+          const { data } = await supabase
+            .from('social_connections')
+            .select('*')
+            .eq('publisher_id', user.id)
+          if (data) setLocalConnections(data)
+        }
+        refreshConnections()
+        // Clean up URL
+        router.replace('/dashboard/settings?tab=integrations')
+        break
       }
-      refreshConnections()
-      // Clean up URL
-      router.replace('/dashboard/settings?tab=integrations')
     }
   }, [searchParams, router, user.id])
 

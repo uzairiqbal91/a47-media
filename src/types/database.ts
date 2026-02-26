@@ -190,6 +190,10 @@ export interface ContentOutput {
   youtube_upload_status?: 'uploading' | 'completed' | 'failed' | null
   youtube_video_id?: string | null
   youtube_url?: string | null
+  tiktok_upload_status?: 'uploading' | 'completed' | 'failed' | null
+  tiktok_video_id?: string | null
+  tiktok_url?: string | null
+  tiktok_publish_id?: string | null
 }
 
 // ============================================
