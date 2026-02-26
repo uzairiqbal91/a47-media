@@ -236,9 +236,10 @@ export interface StockVoice {
 export interface AudioFileMetadata {
   file_url: string            // Signed URL for playback
   storage_path: string        // e.g. "user123/run456/v1/audio.wav"
-  voice_id: string            // e.g. "Cherry"
+  voice_id: string            // e.g. "Cherry" or ElevenLabs voice ID
   guest_voice_id?: string     // e.g. "Neil" — only for podcast (2-person) format
-  model: string               // "qwen3-tts-instruct-flash"
+  provider: 'dashscope' | 'elevenlabs'  // TTS provider used
+  model: string               // "qwen3-tts-instruct-flash" or "eleven_multilingual_v2"
   generated_at: string
   total_segments: number      // How many script segments were stitched
   news_id: string

@@ -95,6 +95,7 @@ export function voiceSupportsInstructions(voiceId: string): boolean {
 export type VoiceConfig =
   | { type: 'stock'; voiceId: QwenTTSVoice }
   | { type: 'clone'; dashscopeVoiceId: string; model?: string }
+  | { type: 'elevenlabs'; voiceId: string }
 
 interface SynthesizeOptions {
   text: string
@@ -177,12 +178,17 @@ export async function synthesizeCloneSpeech(options: {
 
 /**
  * Route synthesis to stock or clone model based on VoiceConfig.
+ * Note: 'elevenlabs' type should be routed via the TTSProvider abstraction
+ * in tts-provider.ts, not through this function.
  */
 export async function synthesizeSpeechWithConfig(
   text: string,
   config: VoiceConfig,
   options?: { language?: string; instructions?: string }
 ): Promise<SynthesizeResult> {
+  if (config.type === 'elevenlabs') {
+    throw new Error('ElevenLabs voices should be routed via getProvider() from tts-provider.ts')
+  }
   if (config.type === 'stock') {
     return synthesizeSpeech({ text, voice: config.voiceId, ...options })
   } else {
@@ -251,6 +257,48 @@ async function synthesizeTTS(
   }
 
   throw lastError || new Error('DashScope TTS synthesis failed after retries')
+}
+
+// ============================================
+// DASHSCOPE PROVIDER (TTSProvider implementation)
+// ============================================
+
+import type { TTSProvider, TTSOptions } from './tts-provider'
+
+const CLONE_PREFIX = 'clone:'
+
+/**
+ * DashScope TTSProvider wrapper — routes voice IDs to the correct synthesis function.
+ * Voice ID conventions:
+ *   Stock: "Neil", "Cherry", etc. (from QWEN_TTS_VOICES)
+ *   Clone: "clone:<dashscope_voice_id>" (e.g. "clone:cosyvoice_abc123")
+ */
+export class DashScopeProvider implements TTSProvider {
+  name = 'dashscope'
+  defaultChunkSize = 500
+
+  async synthesize(text: string, voiceId: string, options?: TTSOptions): Promise<ArrayBuffer> {
+    const config = this.parseVoiceId(voiceId)
+    const result = await synthesizeSpeechWithConfig(text, config, {
+      instructions: options?.instructions,
+    })
+    return result.audioBuffer
+  }
+
+  prepareText(text: string): string {
+    return prepareTTSText(text)
+  }
+
+  private parseVoiceId(voiceId: string): VoiceConfig {
+    if (voiceId.startsWith(CLONE_PREFIX)) {
+      return {
+        type: 'clone',
+        dashscopeVoiceId: voiceId.slice(CLONE_PREFIX.length),
+        model: CLONE_TTS_MODEL,
+      }
+    }
+    return { type: 'stock', voiceId: voiceId as QwenTTSVoice }
+  }
 }
 
 // ============================================

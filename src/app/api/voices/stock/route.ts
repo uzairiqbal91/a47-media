@@ -1,19 +1,29 @@
-import { NextResponse } from 'next/server'
+import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import type { StockVoice } from '@/types/database'
 
 /**
  * GET /api/voices/stock — List all stock voice samples from DB.
  * Public data (no auth required). Used by the wizard voice picker.
+ *
+ * Query params:
+ *   ?provider=dashscope|elevenlabs — filter by TTS provider
  */
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
     const supabase = await createServiceClient()
+    const provider = request.nextUrl.searchParams.get('provider')
 
-    const { data, error } = await supabase
+    let query = supabase
       .from('voice_samples')
       .select('voice_id, voice_label, slug, description, gender, public_url, provider, model')
       .order('voice_label', { ascending: true })
+
+    if (provider) {
+      query = query.eq('provider', provider)
+    }
+
+    const { data, error } = await query
 
     if (error) {
       console.error('[voices/stock] DB error:', error)

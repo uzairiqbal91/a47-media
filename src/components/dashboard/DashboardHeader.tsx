@@ -32,6 +32,7 @@ const PAGE_TITLES: Record<string, string> = {
   '/dashboard/articles': 'Sources',
   '/dashboard/automations': 'Schedule & Automate',
   '/dashboard/video': 'Video Studio',
+  '/dashboard/podcasts': 'Podcasts',
   '/dashboard/analytics': 'Analytics',
   '/dashboard/history': 'Content Detail',
 }

@@ -56,7 +56,17 @@ export async function POST(
       )
     }
 
-    // Check for in-progress run
+    // Expire stale runs stuck in 'generating' for over 10 minutes (e.g., Vercel timeout)
+    const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString()
+    const serviceClient = await createServiceClient()
+    await serviceClient
+      .from('runs')
+      .update({ status: 'failed', skip_reason: 'Expired: stuck in generating for over 10 minutes' })
+      .eq('automation_id', id)
+      .eq('status', 'generating')
+      .lt('created_at', tenMinutesAgo)
+
+    // Check for in-progress run (only genuinely active ones remain after cleanup)
     const { count: inProgressCount } = await supabase
       .from('runs')
       .select('*', { count: 'exact', head: true })
@@ -80,7 +90,6 @@ export async function POST(
     }
 
     // Execute with service client (needs RLS bypass for pipeline operations)
-    const serviceClient = await createServiceClient()
     const result = await executeAutomation(automation, serviceClient)
 
     if (result.success) {
