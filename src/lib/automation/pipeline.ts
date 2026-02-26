@@ -1041,6 +1041,10 @@ export async function synthesizeAudioForRun(
     hostVoiceLabel = `clone:${hostConfig.dashscopeVoiceId}`
     provider = 'dashscope'
     modelUsed = 'qwen3-tts-vc-2026-01-22'
+  } else if (hostConfig.type === 'design') {
+    hostVoiceLabel = hostConfig.dashscopeVoiceId
+    provider = 'dashscope'
+    modelUsed = 'qwen3-tts-vd-2026-01-26'
   } else if (hostConfig.type === 'elevenlabs') {
     hostVoiceLabel = hostConfig.voiceId
     provider = 'elevenlabs'
