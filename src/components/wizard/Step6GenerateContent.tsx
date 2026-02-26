@@ -79,8 +79,8 @@ export function Step6GenerateContent({
 
   // Audio voice state (kept here since it's UI state, not hook logic)
   const [stockVoices, setStockVoices] = useState<StockVoice[]>([])
-  const [selectedVoice, setSelectedVoice] = useState<string>('Neil')
-  const [selectedGuestVoice, setSelectedGuestVoice] = useState<string>('Elias')
+  const [selectedVoice, setSelectedVoice] = useState<string>('Aiden')
+  const [selectedGuestVoice, setSelectedGuestVoice] = useState<string>('Jennifer')
   const [selectedProvider, setSelectedProvider] = useState<'dashscope' | 'elevenlabs'>('dashscope')
   const [clonedVoices, setClonedVoices] = useState<ClonedVoice[]>([])
   const [selectedClonedVoice, setSelectedClonedVoice] = useState<string | null>(null)

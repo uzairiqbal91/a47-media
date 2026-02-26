@@ -1,13 +1,11 @@
 'use client'
 
 import { useState, useEffect, useCallback } from 'react'
-import { CategoryTile } from './CategoryTile'
 import { usePodcastPolling } from './usePodcastPolling'
 import { AudioPlayer } from '@/components/content-display/AudioPlayer'
 import { PodcastScriptDisplay } from '@/components/content-display/PodcastScriptDisplay'
-import { PODCAST_CATEGORIES } from '@/types/podcast'
 import type { PodcastEpisode } from '@/types/podcast'
-import { Loader2, ChevronDown, ChevronUp, Trash2, AlertCircle } from 'lucide-react'
+import { Loader2, ChevronDown, ChevronUp, Trash2, AlertCircle, Radio } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 
 interface LensOption {
@@ -28,45 +26,32 @@ const STAGE_LABELS: Record<string, string> = {
 
 export function PodcastPageClient({ lensOptions }: PodcastPageClientProps) {
   const [selectedLens, setSelectedLens] = useState<string>('')
-  const [articleCounts, setArticleCounts] = useState<Record<string, number>>({})
+  const [topic, setTopic] = useState('')
   const [episodes, setEpisodes] = useState<PodcastEpisode[]>([])
-  const [generatingCategory, setGeneratingCategory] = useState<string | null>(null)
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [isGenerating, setIsGenerating] = useState(false)
   const [pollingEpisodeId, setPollingEpisodeId] = useState<string | null>(null)
   const [expandedEpisode, setExpandedEpisode] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [loadingCounts, setLoadingCounts] = useState(true)
-
   const { episode: polledEpisode, error: pollError } = usePodcastPolling(pollingEpisodeId)
 
-  // Fetch article counts per category on mount
-  useEffect(() => {
-    async function fetchCounts() {
-      try {
-        const counts: Record<string, number> = {}
-        // Fetch counts for each category via a simple approach
-        const res = await fetch('/api/podcasts/article-counts')
-        if (res.ok) {
-          const data = await res.json()
-          Object.assign(counts, data)
-        }
-        setArticleCounts(counts)
-      } catch {
-        // Fallback: all zeros
-      } finally {
-        setLoadingCounts(false)
-      }
-    }
-    fetchCounts()
-  }, [])
-
-  // Fetch episode history on mount
+  // Fetch episode history on mount + auto-resume polling for in-progress episodes
   useEffect(() => {
     async function fetchEpisodes() {
       try {
         const res = await fetch('/api/podcasts')
         if (res.ok) {
-          const data = await res.json()
+          const data: PodcastEpisode[] = await res.json()
           setEpisodes(data)
+
+          // Auto-resume polling for any in-progress episode
+          const inProgress = data.find(ep =>
+            ep.status === 'pending' || ep.status === 'generating_script' || ep.status === 'synthesizing_audio'
+          )
+          if (inProgress) {
+            setPollingEpisodeId(inProgress.id)
+            setIsGenerating(true)
+          }
         }
       } catch {
         // Non-critical
@@ -78,11 +63,11 @@ export function PodcastPageClient({ lensOptions }: PodcastPageClientProps) {
   // When polled episode completes, refresh episode list and stop polling
   useEffect(() => {
     if (polledEpisode?.status === 'completed' || polledEpisode?.status === 'failed') {
-      setGeneratingCategory(null)
+      setIsGenerating(false)
+      setIsSubmitting(false)
       setPollingEpisodeId(null)
 
       if (polledEpisode.status === 'completed') {
-        // Add to episodes list (or replace if exists)
         setEpisodes(prev => {
           const exists = prev.find(ep => ep.id === polledEpisode.id)
           if (exists) {
@@ -99,16 +84,19 @@ export function PodcastPageClient({ lensOptions }: PodcastPageClientProps) {
   }, [polledEpisode?.status, polledEpisode?.id])
 
   // Handle generate
-  const handleGenerate = useCallback(async (category: string) => {
+  const handleGenerate = useCallback(async () => {
+    const trimmedTopic = topic.trim()
+    if (!trimmedTopic) return
+
     setError(null)
-    setGeneratingCategory(category)
+    setIsSubmitting(true)
 
     try {
       const res = await fetch('/api/podcasts/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          category,
+          topic: trimmedTopic,
           lensVersionId: selectedLens || undefined,
         }),
       })
@@ -116,20 +104,23 @@ export function PodcastPageClient({ lensOptions }: PodcastPageClientProps) {
       const data = await res.json()
 
       if (!res.ok) {
-        // If already generating, poll that episode
         if (res.status === 409 && data.episodeId) {
+          setIsGenerating(true)
           setPollingEpisodeId(data.episodeId)
           return
         }
         throw new Error(data.error || 'Failed to start generation')
       }
 
+      setIsGenerating(true)
       setPollingEpisodeId(data.episodeId)
+      setTopic('')
     } catch (err) {
-      setGeneratingCategory(null)
+      setIsSubmitting(false)
+      setIsGenerating(false)
       setError(err instanceof Error ? err.message : 'Failed to start generation')
     }
-  }, [selectedLens])
+  }, [topic, selectedLens])
 
   // Handle delete
   const handleDelete = useCallback(async (episodeId: string) => {
@@ -143,34 +134,23 @@ export function PodcastPageClient({ lensOptions }: PodcastPageClientProps) {
     }
   }, [])
 
+  // Current generation stage label
+  const stageLabel = isGenerating && polledEpisode
+    ? STAGE_LABELS[polledEpisode.status] || 'Processing...'
+    : isGenerating
+    ? 'Selecting articles...'
+    : null
+
   return (
     <div className="max-w-5xl mx-auto space-y-8">
       {/* Header section */}
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground">
-            News Roundup Podcasts
-          </h1>
-          <p className="text-sm text-muted-foreground mt-1">
-            Generate a two-person podcast covering top stories from a news category
-          </p>
-        </div>
-
-        {/* Lens selector */}
-        {lensOptions.length > 0 && (
-          <select
-            value={selectedLens}
-            onChange={(e) => setSelectedLens(e.target.value)}
-            className="text-sm border rounded-lg px-3 py-2 bg-background text-foreground"
-          >
-            <option value="">No lens (neutral tone)</option>
-            {lensOptions.map((lens) => (
-              <option key={lens.versionId} value={lens.versionId}>
-                {lens.name}
-              </option>
-            ))}
-          </select>
-        )}
+      <div>
+        <h1 className="text-2xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground">
+          News Roundup Podcasts
+        </h1>
+        <p className="text-sm text-muted-foreground mt-1">
+          Type any topic and generate a two-person podcast covering relevant stories
+        </p>
       </div>
 
       {/* Error banner */}
@@ -181,35 +161,72 @@ export function PodcastPageClient({ lensOptions }: PodcastPageClientProps) {
         </div>
       )}
 
-      {/* Category grid */}
-      <div>
-        <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide mb-3">
-          Select a Category
-        </h2>
-        {loadingCounts ? (
-          <div className="flex items-center gap-2 text-muted-foreground py-8 justify-center">
-            <Loader2 className="h-5 w-5 animate-spin" />
-            <span className="text-sm">Loading categories...</span>
+      {/* Topic input + generate */}
+      <div className="bg-card border rounded-lg p-6 space-y-4">
+        <div className="flex gap-3">
+          <input
+            type="text"
+            value={topic}
+            onChange={(e) => setTopic(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !isSubmitting && !isGenerating && topic.trim()) {
+                handleGenerate()
+              }
+            }}
+            placeholder="What topic do you want a podcast about?"
+            maxLength={500}
+            disabled={isSubmitting || isGenerating}
+            className="flex-1 text-sm border rounded-lg px-4 py-3 bg-background text-foreground placeholder:text-muted-foreground disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-smooth"
+          />
+          <Button
+            onClick={handleGenerate}
+            disabled={!topic.trim() || isSubmitting || isGenerating}
+            className="px-6"
+          >
+            {isSubmitting ? (
+              <>
+                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                Selecting...
+              </>
+            ) : isGenerating ? (
+              <>
+                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                Generating...
+              </>
+            ) : (
+              <>
+                <Radio className="h-4 w-4 mr-2" />
+                Generate
+              </>
+            )}
+          </Button>
+        </div>
+
+        {/* Lens selector */}
+        {lensOptions.length > 0 && (
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-muted-foreground">Voice:</span>
+            <select
+              value={selectedLens}
+              onChange={(e) => setSelectedLens(e.target.value)}
+              disabled={isSubmitting || isGenerating}
+              className="text-xs border rounded-md px-2 py-1 bg-background text-foreground disabled:opacity-50"
+            >
+              <option value="">Neutral tone</option>
+              {lensOptions.map((lens) => (
+                <option key={lens.versionId} value={lens.versionId}>
+                  {lens.name}
+                </option>
+              ))}
+            </select>
           </div>
-        ) : (
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-            {PODCAST_CATEGORIES.map((category) => (
-              <CategoryTile
-                key={category}
-                category={category}
-                articleCount={articleCounts[category] || 0}
-                isGenerating={generatingCategory === category}
-                generatingStage={
-                  generatingCategory === category && polledEpisode
-                    ? STAGE_LABELS[polledEpisode.status] || 'Processing...'
-                    : generatingCategory === category
-                    ? 'Starting...'
-                    : undefined
-                }
-                onGenerate={() => handleGenerate(category)}
-                disabled={generatingCategory !== null}
-              />
-            ))}
+        )}
+
+        {/* Generation progress */}
+        {stageLabel && (
+          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Loader2 className="h-4 w-4 animate-spin text-primary" />
+            <span>{stageLabel}</span>
           </div>
         )}
       </div>
@@ -260,6 +277,11 @@ function EpisodeCard({
     .map((a) => (a.news as any)?.title || `Article ${a.news_id}`)
     || []
 
+  // Truncate topic for display
+  const topicLabel = episode.category.length > 60
+    ? episode.category.slice(0, 57) + '...'
+    : episode.category
+
   const formatDuration = (seconds: number | null) => {
     if (!seconds) return '—'
     const m = Math.floor(seconds / 60)
@@ -276,8 +298,8 @@ function EpisodeCard({
       >
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 mb-1">
-            <span className="text-xs font-semibold px-2 py-0.5 bg-primary/10 text-primary rounded-full">
-              {episode.category}
+            <span className="text-xs font-semibold px-2 py-0.5 bg-primary/10 text-primary rounded-full max-w-[200px] truncate">
+              {topicLabel}
             </span>
             <span className="text-xs text-muted-foreground">
               {new Date(episode.created_at).toLocaleDateString('en-US', {

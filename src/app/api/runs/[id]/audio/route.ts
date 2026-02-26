@@ -22,7 +22,7 @@ export async function POST(
 
     // Support both new VoiceConfig format and legacy { voice, guestVoice } format
     const hostConfig: VoiceConfig = body.voiceConfig
-      || { type: 'stock', voiceId: body.voice || 'Cherry' }
+      || { type: 'stock', voiceId: body.voice || 'Aiden' }
     const guestConfig: VoiceConfig | undefined = body.guestVoiceConfig
       || (body.guestVoice ? { type: 'stock', voiceId: body.guestVoice } : undefined)
     const instructions: string | undefined = body.instructions
@@ -121,7 +121,7 @@ export async function POST(
     if (isPodcast) {
       // Podcast: iterate segments → dialogue turns, alternate voices per speaker
       const podcastScript = contentOutput.content as import('@/types/audio-content').PodcastScriptOutput
-      const guestVoiceConfig: VoiceConfig = guestConfig || { type: 'stock', voiceId: 'Neil' }
+      const guestVoiceConfig: VoiceConfig = guestConfig || { type: 'stock', voiceId: 'Jennifer' }
       const guestVoiceId = getVoiceIdFromConfig(guestVoiceConfig)
 
       for (const segment of podcastScript.script.segments) {
@@ -237,7 +237,7 @@ export async function POST(
       file_url: signedUrlData.signedUrl,
       storage_path: storagePath,
       voice_id: hostVoiceLabel,
-      guest_voice_id: isPodcast ? (guestVoiceLabel || 'Neil') : undefined,
+      guest_voice_id: isPodcast ? (guestVoiceLabel || 'Jennifer') : undefined,
       provider: providerName,
       model: modelUsed,
       generated_at: new Date().toISOString(),

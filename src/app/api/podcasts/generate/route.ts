@@ -1,32 +1,39 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { selectArticlesForRoundup } from '@/lib/podcast/article-selector'
+import { fetchCandidateArticles, selectArticlesByTopic } from '@/lib/podcast/article-selector'
 import { callOpenRouter, parseAIResponse, getTTSInstructions } from '@/lib/ai'
 import { GENERATE_NEWS_ROUNDUP_PODCAST } from '@/lib/ai/audio-prompts'
 import { chunkTextForTTS, concatenateWavBuffers, interleaveWithSilence } from '@/lib/ai/dashscope-tts'
 import { getProvider, getVoiceIdFromConfig } from '@/lib/ai/tts-provider'
 import { isPodcastScriptOutput } from '@/types/audio-content'
-import { PODCAST_CATEGORIES } from '@/types/podcast'
 import type { PodcastScriptOutput } from '@/types/audio-content'
 import type { NewsArticle } from '@/types/database'
 import type { VoiceConfig } from '@/lib/ai/dashscope-tts'
 
+const STUCK_EPISODE_THRESHOLD_MS = 15 * 60 * 1000 // 15 minutes
+const MAX_TOPIC_LENGTH = 500
+
 /**
  * POST /api/podcasts/generate
- * Fire-and-forget: creates episode row, returns immediately, generates in background.
+ * Accepts a free-text topic, uses AI to select relevant articles,
+ * then fires-and-forgets script generation + TTS synthesis.
  */
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json()
-    const { category, lensVersionId } = body as {
-      category: string
+    const { topic: rawTopic, lensVersionId } = body as {
+      topic: string
       lensVersionId?: string
     }
 
-    // Validate category
-    if (!category || !PODCAST_CATEGORIES.includes(category as typeof PODCAST_CATEGORIES[number])) {
+    // Validate topic
+    const topic = (rawTopic || '').trim()
+    if (!topic) {
+      return NextResponse.json({ error: 'Topic is required.' }, { status: 400 })
+    }
+    if (topic.length > MAX_TOPIC_LENGTH) {
       return NextResponse.json(
-        { error: `Invalid category. Must be one of: ${PODCAST_CATEGORIES.join(', ')}` },
+        { error: `Topic must be ${MAX_TOPIC_LENGTH} characters or less.` },
         { status: 400 }
       )
     }
@@ -38,41 +45,59 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    // Check for in-progress episode for this category (prevent double-generation)
+    // Clean up stuck episodes (> 15 min in non-terminal status)
+    const stuckCutoff = new Date(Date.now() - STUCK_EPISODE_THRESHOLD_MS).toISOString()
+    const serviceClient = await createServiceClient()
+    await serviceClient
+      .from('podcast_episodes')
+      .update({ status: 'failed', error_message: 'Generation timed out.' })
+      .eq('publisher_id', user.id)
+      .in('status', ['pending', 'generating_script', 'synthesizing_audio'])
+      .lt('created_at', stuckCutoff)
+
+    // Check for in-progress episode (global per user — one at a time)
     const { data: inProgress } = await supabase
       .from('podcast_episodes')
       .select('id')
       .eq('publisher_id', user.id)
-      .eq('category', category)
       .in('status', ['pending', 'generating_script', 'synthesizing_audio'])
       .limit(1)
 
     if (inProgress && inProgress.length > 0) {
       return NextResponse.json(
-        { error: 'A podcast is already being generated for this category.', episodeId: inProgress[0].id },
+        { error: 'A podcast is already being generated.', episodeId: inProgress[0].id },
         { status: 409 }
       )
     }
 
-    // Select articles for roundup
-    const articles = await selectArticlesForRoundup(category, user.id, supabase)
-    if (articles.length === 0) {
+    // Fetch candidate articles (broad pool, no category filter)
+    const candidates = await fetchCandidateArticles(user.id, supabase)
+    if (candidates.length < 3) {
       return NextResponse.json(
-        { error: 'Not enough articles in this category (minimum 3 required within the last 7 days).' },
+        { error: 'Not enough articles available (need at least 3 from the last 7 days).' },
         { status: 404 }
       )
     }
 
-    // Insert episode row
+    // AI Call 1: Select relevant articles for the topic (synchronous)
+    const articles = await selectArticlesByTopic(topic, candidates)
+    if (articles.length === 0) {
+      return NextResponse.json(
+        { error: 'Could not find enough relevant articles for this topic. Try a broader topic or check back when more articles are available.' },
+        { status: 404 }
+      )
+    }
+
+    // Insert episode row (store topic in `category` column)
     const { data: episode, error: insertError } = await supabase
       .from('podcast_episodes')
       .insert({
         publisher_id: user.id,
-        category,
+        category: topic,
         lens_version_id: lensVersionId || null,
         status: 'pending',
-        host_voice: 'Cherry',
-        guest_voice: 'Neil',
+        host_voice: 'Aiden',
+        guest_voice: 'Jennifer',
         tts_provider: 'dashscope',
       })
       .select('id')
@@ -86,8 +111,7 @@ export async function POST(request: NextRequest) {
     const episodeId = episode.id
 
     // Insert episode article join rows using service client
-    const serviceClient = await createServiceClient()
-    const articleRows = articles.map((a, i) => ({
+    const articleRows = articles.map((a: NewsArticle, i: number) => ({
       episode_id: episodeId,
       news_id: a.news_id,
       display_order: i,
@@ -99,7 +123,7 @@ export async function POST(request: NextRequest) {
       episodeId,
       user.id,
       articles,
-      category,
+      topic,
       lensVersionId || null,
       serviceClient
     ).catch(err => {
@@ -123,7 +147,7 @@ async function generatePodcastBackground(
   episodeId: string,
   publisherId: string,
   articles: NewsArticle[],
-  category: string,
+  topic: string,
   lensVersionId: string | null,
   serviceClient: Awaited<ReturnType<typeof createServiceClient>>
 ) {
@@ -160,7 +184,7 @@ async function generatePodcastBackground(
       date: a.date,
     }))
 
-    const userPrompt = `## News Category: ${category}
+    const userPrompt = `## Topic: ${topic}
 
 ## Articles to Cover (${articles.length} stories)
 ${JSON.stringify(articleSummaries, null, 2)}
@@ -205,8 +229,8 @@ Generate a 3–5 minute news roundup podcast script covering all ${articles.leng
       .eq('id', episodeId)
 
     // TTS synthesis
-    const hostConfig: VoiceConfig = { type: 'stock', voiceId: 'Cherry' }
-    const guestConfig: VoiceConfig = { type: 'stock', voiceId: 'Neil' }
+    const hostConfig: VoiceConfig = { type: 'stock', voiceId: 'Aiden' }
+    const guestConfig: VoiceConfig = { type: 'stock', voiceId: 'Jennifer' }
     const hostProvider = getProvider(hostConfig)
     const hostVoiceId = getVoiceIdFromConfig(hostConfig)
     const guestVoiceId = getVoiceIdFromConfig(guestConfig)

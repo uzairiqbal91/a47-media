@@ -31,15 +31,3 @@ export interface PodcastEpisodeArticle {
   // Joined
   news?: NewsArticle
 }
-
-export const PODCAST_CATEGORIES = [
-  'Technology',
-  'Politics',
-  'Business',
-  'Science',
-  'Lifestyle',
-  'Sports',
-  'Entertainment',
-] as const
-
-export type PodcastCategory = typeof PODCAST_CATEGORIES[number]

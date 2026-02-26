@@ -505,3 +505,26 @@ export function getAudioFormatMaxTokens(specName: string): number {
   if (lower.includes('podcast')) return 8192
   return 8192
 }
+
+// ============================================
+// ARTICLE SELECTION PROMPT (for free-topic podcast)
+// AI picks relevant articles from a candidate pool
+// ============================================
+
+export const ARTICLE_SELECTION_PROMPT = `You are an article selector for a news podcast. Given a topic and a list of recent news articles, select the 3–10 most relevant articles for a podcast covering this topic.
+
+Return ONLY valid JSON — no prose, no markdown fences:
+{
+  "selected": [
+    { "news_id": "<uuid from the article list>", "relevance": "<1-sentence reason>" }
+  ]
+}
+
+Rules:
+- Select 3–10 articles. If fewer than 3 are relevant to the topic, return: { "selected": [] }
+- ONLY use news_id values from the provided article list. Never invent IDs.
+- Prioritize relevance to the topic, then recency.
+- Include diverse perspectives and angles when available.
+- A topic like "tech layoffs" should match articles about layoffs, hiring freezes, job market — not just articles tagged "Technology".
+- Think semantically: "climate policy" matches emissions regulations, renewable energy mandates, carbon tax debates, etc.
+`.trim()
