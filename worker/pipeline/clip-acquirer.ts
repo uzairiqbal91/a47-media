@@ -20,6 +20,19 @@ import type { DashScopeClient } from './dashscope-client.js';
 import { generateImage } from './text-to-image.js';
 import * as video from './video.js';
 import { scoreClips, extractThumbnail, type VisualCategory } from './clip-scorer.js';
+import {
+  searchStoryblocksVertical,
+  searchStoryblocksHorizontal,
+  downloadStoryblocks,
+  STORYBLOCKS_AVAILABLE,
+  type StoryblocksVideo,
+} from './storyblocks.js';
+import {
+  detectBurnedInCaptions,
+  validateHorizontalCrop,
+  VisionCostTracker,
+  type ValidationResult,
+} from './clip-validator.js';
 
 const FPS = 30;
 const WIDTH = 720;
@@ -34,6 +47,7 @@ const COOKIES_AVAILABLE = existsSync(COOKIES_PATH);
 const YT_PROXY_URL = process.env.YT_PROXY_URL || '';
 const YT_PROXY_SECRET = process.env.YT_PROXY_SECRET || '';
 const YT_PROXY_AVAILABLE = Boolean(YT_PROXY_URL && YT_PROXY_SECRET);
+const MULTI_ORIENTATION_ENABLED = process.env.ENABLE_MULTI_ORIENTATION_BROLL === 'true';
 
 // Fast-fail flag (reset per run in acquireSceneClips)
 let ytBotBlocked = false;
@@ -67,7 +81,7 @@ export interface ClipAcquireOptions {
 
 export interface AcquiredClip {
   localPath: string;
-  source: 'youtube' | 'pexels' | 'ai-generated';
+  source: 'youtube' | 'pexels' | 'storyblocks' | 'ai-generated';
   durationSec: number;
   videoId?: string;
   videoTitle?: string;
@@ -230,6 +244,7 @@ async function downloadPexels(
   query: string,
   outputPath: string,
   timeoutMs: number,
+  orientation: 'portrait' | 'landscape' = 'portrait',
 ): Promise<DownloadResult> {
   const key = process.env.PEXELS_API_KEY;
   if (!key) return { ok: false, error: 'PEXELS_API_KEY not set' };
@@ -238,7 +253,7 @@ async function downloadPexels(
   if (!sanitized) return { ok: false, error: 'Empty query after sanitization' };
 
   try {
-    const searchUrl = `${PEXELS_API_URL}?query=${encodeURIComponent(sanitized)}&per_page=3&size=small&orientation=portrait`;
+    const searchUrl = `${PEXELS_API_URL}?query=${encodeURIComponent(sanitized)}&per_page=3&size=small&orientation=${orientation}`;
     const res = await fetch(searchUrl, {
       headers: { Authorization: key },
       signal: AbortSignal.timeout(timeoutMs),
@@ -374,9 +389,11 @@ async function generateT2IFallback(
 interface ClipCandidate {
   localPath: string;
   thumbnailPath: string | null;
-  source: 'youtube' | 'pexels' | 'ai-generated';
-  clipId: string | null;  // YouTube video ID or Pexels video ID
-  clipTitle: string | null; // YouTube video title (for logging)
+  thumbnailCropPath: string | null; // For horizontal crop validation (full vs cropped frame)
+  orientation: 'vertical' | 'horizontal'; // Native aspect ratio of the source clip
+  source: 'youtube' | 'pexels' | 'storyblocks' | 'ai-generated';
+  clipId: string | null;  // YouTube video ID or Pexels video ID or Storyblocks video ID
+  clipTitle: string | null; // Video title (for logging)
   query: string;
   tier: 'specific' | 'broad';
 }
@@ -405,7 +422,7 @@ async function tryDownloadClip(
     await unlink(ytRawPath).catch(() => {});
     if (await validateClip(normPath)) {
       const thumbPath = await extractThumbnail(normPath, workDir, `cand_${clipIndex}_${candidateIndex}`);
-      return { localPath: normPath, thumbnailPath: thumbPath, source: 'youtube', clipId: ytResult.videoId, clipTitle: ytResult.videoTitle || null, query, tier };
+      return { localPath: normPath, thumbnailPath: thumbPath, thumbnailCropPath: null, orientation: 'vertical', source: 'youtube', clipId: ytResult.videoId, clipTitle: ytResult.videoTitle || null, query, tier };
     }
   } else {
     await unlink(ytRawPath).catch(() => {});
@@ -422,7 +439,7 @@ async function tryDownloadClip(
     await unlink(pxRawPath).catch(() => {});
     if (await validateClip(normPath)) {
       const thumbPath = await extractThumbnail(normPath, workDir, `cand_${clipIndex}_${candidateIndex}`);
-      return { localPath: normPath, thumbnailPath: thumbPath, source: 'pexels', clipId: pxResult.videoId, clipTitle: null, query, tier };
+      return { localPath: normPath, thumbnailPath: thumbPath, thumbnailCropPath: null, orientation: 'vertical', source: 'pexels', clipId: pxResult.videoId, clipTitle: null, query, tier };
     }
   } else {
     await unlink(pxRawPath).catch(() => {});
@@ -461,7 +478,7 @@ async function acquireCandidates(
     );
     if (kbPath) {
       candidates.push({
-        localPath: kbPath, thumbnailPath: null, source: 'ai-generated',
+        localPath: kbPath, thumbnailPath: null, thumbnailCropPath: null, orientation: 'vertical', source: 'ai-generated',
         clipId: null, clipTitle: null, query: imagePrompt, tier: 'broad',
       });
     }

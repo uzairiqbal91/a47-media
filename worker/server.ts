@@ -532,6 +532,18 @@ if (process.env.YT_PROXY_URL && process.env.YT_PROXY_SECRET) {
   logger.warn('YT_PROXY not configured — YouTube clips disabled, using Pexels as primary');
 }
 
+if (process.env.STORYBLOCKS_API_KEY && process.env.STORYBLOCKS_PROJECT_ID && process.env.STORYBLOCKS_USER_ID) {
+  logger.info('Storyblocks configured — stock footage search available');
+} else {
+  logger.warn('Storyblocks not configured — set STORYBLOCKS_API_KEY, STORYBLOCKS_PROJECT_ID, STORYBLOCKS_USER_ID to enable');
+}
+
+if (process.env.ENABLE_MULTI_ORIENTATION_BROLL === 'true') {
+  logger.info('Multi-orientation B-roll ENABLED — searching both vertical and horizontal clips');
+} else {
+  logger.info('Multi-orientation B-roll DISABLED — vertical clips only (set ENABLE_MULTI_ORIENTATION_BROLL=true to enable)');
+}
+
 const cookiesPath = process.env.YOUTUBE_COOKIES_PATH || '/opt/a47-video-worker/cookies.txt';
 if (!existsSync(cookiesPath)) {
   logger.warn({ cookiesPath }, 'cookies.txt not found — YouTube may be blocked by bot detection');
