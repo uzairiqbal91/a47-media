@@ -202,6 +202,15 @@ export async function POST(
 
     // Server-side concurrency check (max 3 concurrent generations per publisher)
     const serviceClient = await createServiceClient()
+
+    // Auto-clean stale "processing" rows older than 30 minutes (crashed/stuck jobs)
+    const thirtyMinutesAgo = new Date(Date.now() - 30 * 60 * 1000).toISOString()
+    await serviceClient
+      .from('content_outputs')
+      .update({ status: 'failed', video_status: 'failed', video_stage: 'Timed out (auto-cleaned)' })
+      .eq('status', 'processing')
+      .lt('created_at', thirtyMinutesAgo)
+
     const { count: activeCount } = await serviceClient
       .from('content_outputs')
       .select('*, runs!inner(publisher_id)', { count: 'exact', head: true })
