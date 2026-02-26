@@ -1,100 +1,169 @@
-import { google } from "googleapis";
-import { createClient } from "@supabase/supabase-js";
-import * as fs from "fs";
-import * as path from "path";
-import { v4 as uuidv4 } from "uuid";
-import { NextRequest, NextResponse } from "next/server";
-
-const CREDENTIALS_PATH = path.join(process.cwd(), "credentials", "youtube_secret.json");
-
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!
-);
-
-function createOAuthClient() {
-  const credentials = JSON.parse(fs.readFileSync(CREDENTIALS_PATH, "utf8"));
-  const { client_id, client_secret } = credentials.web ?? credentials.installed;
-  return new google.auth.OAuth2(client_id, client_secret, process.env.YOUTUBE_REDIRECT_URI!);
-}
+import { google } from "googleapis"
+import * as fs from "fs"
+import * as path from "path"
+import { v4 as uuidv4 } from "uuid"
+import { NextRequest, NextResponse } from "next/server"
+import { after } from "next/server"
+import { createClient, createServiceClient } from "@/lib/supabase/server"
+import { createOAuthClient } from "../route"
 
 function extractSupabasePath(publicUrl: string): string {
-  const marker = "/object/public/videos/";
-  const idx = publicUrl.indexOf(marker);
-  return idx === -1 ? publicUrl : publicUrl.slice(idx + marker.length);
+  const marker = "/object/public/videos/"
+  const idx = publicUrl.indexOf(marker)
+  return idx === -1 ? publicUrl : publicUrl.slice(idx + marker.length)
 }
 
 async function uploadToYoutube(
-  user_id: string,
+  userId: string,
+  contentOutputId: string,
   title: string,
   description: string,
   privacy: string,
   tags: string[],
-  video_s3_url: string
+  videoUrl: string
 ): Promise<void> {
-  const { data: tokenData, error: tokenError } = await supabase.storage
-    .from("videos")
-    .download(`${user_id}/youtube/token.json`);
+  const serviceClient = await createServiceClient()
 
-  if (tokenError) throw new Error(`Token download failed: ${tokenError.message}`);
-
-  const tokens = JSON.parse(await tokenData.text());
-
-  const oauth2Client = createOAuthClient();
-  oauth2Client.setCredentials(tokens);
-
-  oauth2Client.on("tokens", async (newTokens) => {
-    const merged = { ...tokens, ...newTokens };
-    await supabase.storage
-      .from("videos")
-      .upload(`${user_id}/youtube/token.json`, Buffer.from(JSON.stringify(merged), "utf8"), {
-        contentType: "application/json",
-        upsert: true,
-      });
-  });
-
-  const { data: videoData, error: videoError } = await supabase.storage
-    .from("videos")
-    .download(extractSupabasePath(video_s3_url));
-
-  if (videoError) throw new Error(`Video download failed: ${videoError.message}`);
-
-  const tempDir = path.join(process.cwd(), "temp");
-  if (!fs.existsSync(tempDir)) fs.mkdirSync(tempDir, { recursive: true });
-
-  const tempVideoPath = path.join(tempDir, `video_${uuidv4()}.mp4`);
-  fs.writeFileSync(tempVideoPath, Buffer.from(await videoData.arrayBuffer()));
-
-  const youtube = google.youtube({ version: "v3", auth: oauth2Client });
+  // Update status to uploading
+  await serviceClient
+    .from("content_outputs")
+    .update({ youtube_upload_status: "uploading" })
+    .eq("id", contentOutputId)
 
   try {
-    const response = await youtube.videos.insert({
-      part: ["snippet", "status"],
-      requestBody: {
-        snippet: { title, description, tags: tags ?? [], categoryId: "22" },
-        status: { privacyStatus: privacy ?? "private" },
-      },
-      media: { body: fs.createReadStream(tempVideoPath) },
-    });
-    console.log("YouTube upload complete. Video ID:", response.data.id);
-  } finally {
-    fs.unlink(tempVideoPath, () => {});
+    // Download stored OAuth tokens
+    const { data: tokenData, error: tokenError } = await serviceClient.storage
+      .from("videos")
+      .download(`${userId}/youtube/token.json`)
+
+    if (tokenError) throw new Error(`Token download failed: ${tokenError.message}`)
+
+    const tokens = JSON.parse(await tokenData.text())
+
+    const oauth2Client = createOAuthClient()
+    oauth2Client.setCredentials(tokens)
+
+    // Handle token refresh — persist merged tokens
+    oauth2Client.on("tokens", async (newTokens) => {
+      const merged = { ...tokens, ...newTokens }
+      await serviceClient.storage
+        .from("videos")
+        .upload(`${userId}/youtube/token.json`, Buffer.from(JSON.stringify(merged), "utf8"), {
+          contentType: "application/json",
+          upsert: true,
+        })
+    })
+
+    // Download video from Supabase Storage
+    const { data: videoData, error: videoError } = await serviceClient.storage
+      .from("videos")
+      .download(extractSupabasePath(videoUrl))
+
+    if (videoError) throw new Error(`Video download failed: ${videoError.message}`)
+
+    // Write to /tmp (Vercel-compatible)
+    const tempDir = "/tmp"
+    const tempVideoPath = path.join(tempDir, `video_${uuidv4()}.mp4`)
+    fs.writeFileSync(tempVideoPath, Buffer.from(await videoData.arrayBuffer()))
+
+    const youtube = google.youtube({ version: "v3", auth: oauth2Client })
+
+    try {
+      const response = await youtube.videos.insert({
+        part: ["snippet", "status"],
+        requestBody: {
+          snippet: { title, description, tags: tags ?? [], categoryId: "22" },
+          status: { privacyStatus: privacy ?? "unlisted" },
+        },
+        media: { body: fs.createReadStream(tempVideoPath) },
+      })
+
+      const youtubeVideoId = response.data.id
+      const youtubeUrl = `https://www.youtube.com/watch?v=${youtubeVideoId}`
+
+      // Update content_outputs with success status
+      await serviceClient
+        .from("content_outputs")
+        .update({
+          youtube_upload_status: "completed",
+          youtube_video_id: youtubeVideoId,
+          youtube_url: youtubeUrl,
+        })
+        .eq("id", contentOutputId)
+
+      console.log("[YouTube Upload] Complete. Video ID:", youtubeVideoId)
+    } finally {
+      fs.unlink(tempVideoPath, () => {})
+    }
+  } catch (err) {
+    console.error("[YouTube Upload] Failed:", (err as Error).message)
+
+    // Update content_outputs with failure status
+    await serviceClient
+      .from("content_outputs")
+      .update({ youtube_upload_status: "failed" })
+      .eq("id", contentOutputId)
+
+    // If auth error, mark connection as disconnected
+    const errorMsg = (err as Error).message.toLowerCase()
+    if (errorMsg.includes("invalid_grant") || errorMsg.includes("token has been expired or revoked")) {
+      await serviceClient
+        .from("social_connections")
+        .update({ connected: false, connected_at: null })
+        .eq("publisher_id", userId)
+        .eq("platform", "youtube")
+    }
   }
 }
 
 export async function POST(req: NextRequest) {
-  const { user_id, title, description, privacy, tags, video_s3_url } = await req.json();
+  try {
+    // Auth check — derive user_id from session
+    const supabase = await createClient()
+    const { data: { user } } = await supabase.auth.getUser()
+    if (!user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+    }
 
-  if (!user_id || !title || !video_s3_url) {
-    return NextResponse.json({ error: "user_id, title, and video_s3_url are required" }, { status: 400 });
+    const { content_output_id, title, description, privacy, tags } = await req.json()
+
+    if (!content_output_id || !title) {
+      return NextResponse.json(
+        { error: "content_output_id and title are required" },
+        { status: 400 }
+      )
+    }
+
+    // Look up video URL server-side from content_outputs
+    const serviceClient = await createServiceClient()
+    const { data: output, error: outputError } = await serviceClient
+      .from("content_outputs")
+      .select("video_url")
+      .eq("id", content_output_id)
+      .single()
+
+    if (outputError || !output?.video_url) {
+      return NextResponse.json({ error: "Video not found" }, { status: 404 })
+    }
+
+    // Use after() to extend function lifetime past response
+    after(
+      uploadToYoutube(
+        user.id,
+        content_output_id,
+        title,
+        description || "",
+        privacy || "unlisted",
+        tags || [],
+        output.video_url
+      )
+    )
+
+    return NextResponse.json({
+      message: "Video upload started! It may take a few minutes to appear on your channel.",
+    })
+  } catch (err) {
+    console.error("[YouTube Post] Error:", err)
+    return NextResponse.json({ error: (err as Error).message }, { status: 500 })
   }
-
-  // Fire and forget
-  uploadToYoutube(user_id, title, description, privacy, tags, video_s3_url).catch(
-    (err: Error) => console.error("Background YouTube upload failed:", err.message)
-  );
-
-  return NextResponse.json({
-    message: "Video upload started! It may take a few minutes to appear on your channel.",
-  });
 }

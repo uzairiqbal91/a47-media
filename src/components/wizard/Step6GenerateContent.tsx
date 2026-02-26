@@ -24,9 +24,13 @@ import { useVideoPolling } from './hooks/useVideoPolling'
 import { useAudioGeneration } from './hooks/useAudioGeneration'
 import { useHeroImagePolling } from './hooks/useHeroImagePolling'
 import { useSilentStoryboard } from './hooks/useSilentStoryboard'
+import { useYouTubeConnection } from './hooks/useYouTubeConnection'
+import { YouTubePostModal } from './YouTubePostModal'
+import { Youtube } from 'lucide-react'
 
 /** Lightweight shape of a content_outputs row used for version switching */
 interface ContentOutputRow {
+  id: string
   version_number: number
   is_current: boolean
   created_at: string
@@ -37,6 +41,7 @@ interface ContentOutputRow {
   infographic_image?: { image_url: string; [key: string]: unknown } | null
   audio_file?: AudioFileMetadata | null
   hero_image?: HeroImageMetadata | null
+  youtube_upload_status?: string | null
 }
 
 interface Step6Props {
@@ -89,6 +94,10 @@ export function Step6GenerateContent({
 
   // Infographic aspect ratio state
   const [selectedAspectRatio, setSelectedAspectRatio] = useState('9:16')
+
+  // YouTube posting state
+  const youtubeConnection = useYouTubeConnection()
+  const [showYouTubeModal, setShowYouTubeModal] = useState(false)
 
   // Background generation tracking
   const addJob = useBackgroundJobs(state => state.addJob)
@@ -1482,6 +1491,33 @@ export function Step6GenerateContent({
                 </>
               )}
             </Button>
+
+            {/* Post to YouTube — visible only for video format when video is ready */}
+            {isVideoFormat && videoPolling.videoPollingState === 'ready' && videoPolling.videoUrl && (() => {
+              const currentOutput = allVersions.find(v => v.is_current)
+              const isPosted = currentOutput?.youtube_upload_status === 'completed'
+
+              return (
+                <Button
+                  variant="outline"
+                  size="default"
+                  onClick={() => setShowYouTubeModal(true)}
+                  disabled={!youtubeConnection.isConnected || isPosted}
+                  className="w-full"
+                  title={
+                    isPosted
+                      ? 'Already posted to YouTube'
+                      : !youtubeConnection.isConnected
+                        ? 'Connect YouTube in Settings > Integrations'
+                        : 'Post this video to YouTube'
+                  }
+                >
+                  <Youtube className="w-4 h-4" />
+                  {isPosted ? 'Posted to YouTube' : 'Post to YouTube'}
+                </Button>
+              )
+            })()}
+
             <Button
               variant="outline"
               size="default"
@@ -1494,6 +1530,21 @@ export function Step6GenerateContent({
               Done
             </Button>
           </div>
+
+          {/* YouTube Post Modal */}
+          {isVideoFormat && (() => {
+            const currentOutput = allVersions.find(v => v.is_current)
+            return (
+              <YouTubePostModal
+                open={showYouTubeModal}
+                onOpenChange={setShowYouTubeModal}
+                wizardData={wizardData}
+                videoUrl={videoPolling.videoUrl || ''}
+                contentOutputId={currentOutput?.id || (content as Record<string, any>)?.content_output_id || ''}
+                onPosted={() => fetchAllVersions()}
+              />
+            )
+          })()}
         </>
       )}
     </div>

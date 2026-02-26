@@ -22,6 +22,9 @@ interface UseVideoPollingReturn {
   videoPollingElapsed: number
   setVideoPollingElapsed: (elapsed: number) => void
   startPolling: () => void
+  youtubeUploadStatus: string | null
+  youtubeVideoId: string | null
+  youtubeUrl: string | null
 }
 
 export function useVideoPolling({ runId }: UseVideoPollingOptions): UseVideoPollingReturn {
@@ -32,6 +35,9 @@ export function useVideoPolling({ runId }: UseVideoPollingOptions): UseVideoPoll
   const [videoPollingElapsed, setVideoPollingElapsed] = useState(0)
   const videoPollingRef = useRef<NodeJS.Timeout | null>(null)
   const videoElapsedRef = useRef<NodeJS.Timeout | null>(null)
+  const [youtubeUploadStatus, setYoutubeUploadStatus] = useState<string | null>(null)
+  const [youtubeVideoId, setYoutubeVideoId] = useState<string | null>(null)
+  const [youtubeUrl, setYoutubeUrl] = useState<string | null>(null)
 
   const activeRunIdRef = useRef(runId)
   useEffect(() => { activeRunIdRef.current = runId }, [runId])
@@ -54,7 +60,7 @@ export function useVideoPolling({ runId }: UseVideoPollingOptions): UseVideoPoll
         const supabase = createClient()
         const { data, error } = await supabase
           .from('content_outputs')
-          .select('video_status, video_url, video_progress, video_stage')
+          .select('video_status, video_url, video_progress, video_stage, youtube_upload_status, youtube_video_id, youtube_url')
           .eq('run_id', currentRunId)
           .eq('is_current', true)
           .limit(1)
@@ -68,6 +74,9 @@ export function useVideoPolling({ runId }: UseVideoPollingOptions): UseVideoPoll
         if (data) {
           setVideoProgress(data.video_progress || 0)
           setVideoStage(data.video_stage || '')
+          setYoutubeUploadStatus(data.youtube_upload_status || null)
+          setYoutubeVideoId(data.youtube_video_id || null)
+          setYoutubeUrl(data.youtube_url || null)
 
           if (data.video_status === 'completed' && data.video_url) {
             setVideoUrl(data.video_url)
@@ -119,5 +128,8 @@ export function useVideoPolling({ runId }: UseVideoPollingOptions): UseVideoPoll
     videoPollingElapsed,
     setVideoPollingElapsed,
     startPolling,
+    youtubeUploadStatus,
+    youtubeVideoId,
+    youtubeUrl,
   }
 }

@@ -1,47 +1,70 @@
-import { google } from "googleapis";
-import { createClient } from "@supabase/supabase-js";
-import * as fs from "fs";
-import * as path from "path";
-import { NextRequest, NextResponse } from "next/server";
-
-const CREDENTIALS_PATH = path.join(process.cwd(), "credentials", "youtube_secret.json");
-const SCOPES = ["https://www.googleapis.com/auth/youtube.upload"];
-
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!
-);
-
-function createOAuthClient() {
-  const credentials = JSON.parse(fs.readFileSync(CREDENTIALS_PATH, "utf8"));
-  const { client_id, client_secret } = credentials.web ?? credentials.installed;
-  return new google.auth.OAuth2(client_id, client_secret, process.env.YOUTUBE_REDIRECT_URI!);
-}
+import { NextRequest, NextResponse } from "next/server"
+import { createClient, createServiceClient } from "@/lib/supabase/server"
+import { createOAuthClient } from "../route"
+import { cookies } from "next/headers"
 
 export async function POST(req: NextRequest) {
-  const { code, user_id } = await req.json();
-
-  if (!code || !user_id) {
-    return NextResponse.json({ error: "code and user_id are required" }, { status: 400 });
-  }
-
   try {
-    const oauth2Client = createOAuthClient();
-    const { tokens } = await oauth2Client.getToken(code);
+    // Auth check — derive user_id from session
+    const supabase = await createClient()
+    const { data: { user } } = await supabase.auth.getUser()
+    if (!user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+    }
 
-    const tokenBuffer = Buffer.from(JSON.stringify(tokens), "utf8");
+    const { code, state } = await req.json()
 
-    const { error: uploadError } = await supabase.storage
+    if (!code) {
+      return NextResponse.json({ error: "Authorization code is required" }, { status: 400 })
+    }
+
+    // Validate CSRF state parameter
+    const cookieStore = await cookies()
+    const savedState = cookieStore.get("youtube_oauth_state")?.value
+    if (!state || !savedState || state !== savedState) {
+      return NextResponse.json({ error: "Invalid OAuth state parameter" }, { status: 403 })
+    }
+
+    // Clear the state cookie
+    cookieStore.delete("youtube_oauth_state")
+
+    // Exchange code for tokens
+    const oauth2Client = createOAuthClient()
+    const { tokens } = await oauth2Client.getToken(code)
+
+    // Store tokens in Supabase Storage (service client bypasses RLS)
+    const serviceClient = await createServiceClient()
+    const tokenBuffer = Buffer.from(JSON.stringify(tokens), "utf8")
+
+    const { error: uploadError } = await serviceClient.storage
       .from("videos")
-      .upload(`${user_id}/youtube/token.json`, tokenBuffer, {
+      .upload(`${user.id}/youtube/token.json`, tokenBuffer, {
         contentType: "application/json",
         upsert: true,
-      });
+      })
 
-    if (uploadError) throw new Error(`Supabase upload failed: ${uploadError.message}`);
+    if (uploadError) throw new Error(`Token storage failed: ${uploadError.message}`)
 
-    return NextResponse.json({ message: "Authentication successful! Token saved." });
+    // Upsert social_connections to mark YouTube as connected
+    const { error: upsertError } = await serviceClient
+      .from("social_connections")
+      .upsert(
+        {
+          publisher_id: user.id,
+          platform: "youtube",
+          connected: true,
+          connected_at: new Date().toISOString(),
+        },
+        { onConflict: "publisher_id,platform" }
+      )
+
+    if (upsertError) {
+      console.error("[YouTube OAuth] social_connections upsert error:", upsertError.message)
+    }
+
+    return NextResponse.json({ message: "YouTube connected successfully!" })
   } catch (err) {
-    return NextResponse.json({ error: `Auth failed: ${(err as Error).message}` }, { status: 400 });
+    console.error("[YouTube OAuth] Token exchange error:", err)
+    return NextResponse.json({ error: `Authentication failed: ${(err as Error).message}` }, { status: 400 })
   }
 }
