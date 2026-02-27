@@ -16,7 +16,10 @@
  *   SUPABASE_SERVICE_ROLE_KEY — Supabase service role key (for storage uploads)
  */
 
+import { config } from 'dotenv'
 import { createClient } from '@supabase/supabase-js'
+
+config({ path: '.env.local' })
 
 const ELEVENLABS_VOICES = [
   { id: 'pNInz6obpgDQGcFmaJgB', label: 'Adam', description: 'Deep, professional narration', gender: 'male' },
@@ -61,7 +64,7 @@ async function main() {
   console.log(`Seeding ${ELEVENLABS_VOICES.length} ElevenLabs voices...`)
 
   for (const voice of ELEVENLABS_VOICES) {
-    const slug = voice.label.toLowerCase().replace(/\s+/g, '-')
+    const slug = `elevenlabs-${voice.label.toLowerCase().replace(/\s+/g, '-')}`
     const previewPath = `previews/elevenlabs-${slug}.wav`
     const publicUrl = `${previewBase}/elevenlabs-${slug}.wav`
 
@@ -121,6 +124,9 @@ async function main() {
         public_url: publicUrl,
         provider: 'elevenlabs',
         model: 'eleven_multilingual_v2',
+        sample_text: PREVIEW_TEXT,
+        instructions_prompt: '',
+        storage_path: previewPath,
       }, { onConflict: 'voice_id' })
 
     if (dbError) {

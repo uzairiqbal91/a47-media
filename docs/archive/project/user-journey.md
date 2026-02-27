@@ -564,6 +564,182 @@ This document maps the complete user journey through Publisher Lens, covering tw
 
 ---
 
+### 4.3 News Roundup Podcast Generation
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│ PODCAST PAGE (/dashboard/podcasts)                               │
+│                                                                  │
+│ ┌──────────────────────────────────────────────────────────────┐│
+│ │  News Roundup Podcasts                                       ││
+│ │  Type any topic and generate a two-person podcast covering   ││
+│ │  relevant stories                                            ││
+│ │                                                              ││
+│ │  ┌────────────────────────────────────┐  ┌──────────────┐   ││
+│ │  │ What topic do you want a podcast   │  │  🎙 Generate  │   ││
+│ │  │ about?                             │  └──────────────┘   ││
+│ │  └────────────────────────────────────┘                      ││
+│ │                                                              ││
+│ │  Voice: [Neutral tone ▼]   (optional lens selector)          ││
+│ └──────────────────────────────────────────────────────────────┘│
+│                                                                  │
+│ User types a topic (e.g. "AI regulation in Europe") and clicks   │
+│ Generate. Topic can be anything — 1-500 characters.              │
+│                                    ↓                             │
+├──────────────────────────────────────────────────────────────────┤
+│ PHASE 1: Article Selection (synchronous, ~3-8 seconds)           │
+│                                                                  │
+│ ┌──────────────────────────────────────────────────────────────┐│
+│ │  ┌────────────────────────────────────┐  ┌──────────────┐   ││
+│ │  │ AI regulation in Europe            │  │ ⏳ Selecting..│   ││
+│ │  └────────────────────────────────────┘  └──────────────┘   ││
+│ │                                                              ││
+│ │  ⏳ Selecting articles...                                    ││
+│ └──────────────────────────────────────────────────────────────┘│
+│                                                                  │
+│ Backend flow:                                                    │
+│ 1. Validate topic (non-empty, ≤500 chars)                        │
+│ 2. Clean up stuck episodes (>15 min in non-terminal status)      │
+│ 3. Check global lock (one generation at a time per user)         │
+│ 4. Fetch candidate pool: top 50 recent articles (7 days)         │
+│ 5. AI Call 1: Send topic + article titles/summaries to Claude    │
+│    → AI returns 3-10 most relevant article IDs                   │
+│ 6. Validate returned IDs against candidate pool                  │
+│ 7. If <3 valid articles → return error                           │
+│ 8. Insert episode row (topic stored in `category` column)        │
+│ 9. Insert episode-article join rows                              │
+│ 10. Return episodeId to frontend                                 │
+│                                    ↓                             │
+├──────────────────────────────────────────────────────────────────┤
+│ PHASE 2: Script Generation (background, fire-and-forget)         │
+│                                                                  │
+│ ┌──────────────────────────────────────────────────────────────┐│
+│ │  ⏳ Writing script...                                        ││
+│ └──────────────────────────────────────────────────────────────┘│
+│                                                                  │
+│ Frontend polls GET /api/podcasts/[id] every 3 seconds.           │
+│                                                                  │
+│ Backend flow:                                                    │
+│ 1. Status → 'generating_script'                                  │
+│ 2. Fetch lens markdown if lensVersionId provided                 │
+│ 3. Build multi-article prompt (all selected articles)            │
+│ 4. AI Call 2: Generate podcast script via GENERATE_NEWS_ROUNDUP  │
+│    → Returns structured JSON: intro, segments, outro             │
+│ 5. Calculate word count + estimated duration (150 WPM)           │
+│ 6. Status → 'synthesizing_audio'                                 │
+│                                    ↓                             │
+├──────────────────────────────────────────────────────────────────┤
+│ PHASE 3: TTS Audio Synthesis (background, continues)             │
+│                                                                  │
+│ ┌──────────────────────────────────────────────────────────────┐│
+│ │  ⏳ Synthesizing voices...                                   ││
+│ └──────────────────────────────────────────────────────────────┘│
+│                                                                  │
+│ Backend flow:                                                    │
+│ 1. For each segment → for each dialogue turn:                    │
+│    - HOST (Aiden voice) or GUEST (Jennifer voice)                │
+│    - Chunk text into ≤500 char pieces                            │
+│    - Call DashScope Qwen3-TTS per chunk                          │
+│    - Concatenate chunk WAV buffers into turn buffer              │
+│ 2. Interleave all turn buffers with 0.5s silence gaps            │
+│ 3. Concatenate into final WAV                                    │
+│ 4. Upload to Supabase Storage: {userId}/podcasts/{id}/episode.wav│
+│ 5. Status → 'completed', set storage_path + completed_at         │
+│                                    ↓                             │
+├──────────────────────────────────────────────────────────────────┤
+│ PHASE 4: Completed — Episode Ready                               │
+│                                                                  │
+│ ┌──────────────────────────────────────────────────────────────┐│
+│ │  ⏳ Generating... button resets                               ││
+│ │                                                              ││
+│ │  EPISODE HISTORY                                             ││
+│ │                                                              ││
+│ │  ┌────────────────────────────────────────────────────────┐  ││
+│ │  │ [AI regulation in Europe] Feb 26, 2026  4:32  5 stories│  ││
+│ │  │ EU AI Act Enforcement / Brussels Tech Summit / ...     │  ││
+│ │  │                                           [🗑] [▼]     │  ││
+│ │  └────────────────────────────────────────────────────────┘  ││
+│ │                                                              ││
+│ │  Click to expand → Audio player + full transcript            ││
+│ │                                                              ││
+│ │  ┌────────────────────────────────────────────────────────┐  ││
+│ │  │ ▶ ──────●────────────────────── 0:00 / 4:32           │  ││
+│ │  │                                                        │  ││
+│ │  │ HOST: Welcome to today's news roundup! We've got some  │  ││
+│ │  │ fascinating developments in AI regulation across...     │  ││
+│ │  │                                                        │  ││
+│ │  │ GUEST: That's right! The EU AI Act enforcement...      │  ││
+│ │  │ ...                                                    │  ││
+│ │  └────────────────────────────────────────────────────────┘  ││
+│ └──────────────────────────────────────────────────────────────┘│
+└──────────────────────────────────────────────────────────────────┘
+```
+
+#### Data Flow Summary
+
+```
+User types topic
+       │
+       ▼
+POST /api/podcasts/generate { topic, lensVersionId? }
+       │
+       ├─ Validate topic (1-500 chars)
+       ├─ Auth check
+       ├─ Clean stuck episodes (>15 min)
+       ├─ Global lock check (one per user)
+       │
+       ├─ fetchCandidateArticles()        ← top 50 articles, 7 days
+       │       │
+       │       ▼
+       ├─ selectArticlesByTopic()         ← AI Call 1 (synchronous)
+       │       │                             Claude selects 3-10 articles
+       │       ▼
+       ├─ INSERT podcast_episodes         ← topic stored in `category`
+       ├─ INSERT podcast_episode_articles ← join table with display_order
+       │
+       ├─ Return { episodeId }            ← HTTP response ends here
+       │
+       └─ generatePodcastBackground()     ← Fire-and-forget async
+               │
+               ├─ Status: generating_script
+               ├─ AI Call 2: GENERATE_NEWS_ROUNDUP_PODCAST
+               │     → PodcastScriptOutput JSON
+               │
+               ├─ Status: synthesizing_audio
+               ├─ DashScope TTS per dialogue turn
+               │     HOST = Aiden, GUEST = Jennifer
+               │     500 char chunks, 0.5s silence gaps
+               │
+               ├─ Upload WAV to Supabase Storage
+               └─ Status: completed
+```
+
+#### Key Behaviors
+
+| Behavior | Detail |
+|----------|--------|
+| **Global lock** | Only one podcast generation at a time per user |
+| **Stuck cleanup** | Episodes >15 min in non-terminal status auto-marked `failed` on next attempt |
+| **Auto-resume** | On page load, checks for any in-progress episode and resumes polling |
+| **409 handling** | If user tries to generate while one is in progress, frontend resumes polling for existing episode |
+| **Candidate pool** | 50 most recent articles within 7 days, privacy-filtered (editorial + user's own) |
+| **AI validation** | Every article ID returned by AI is validated against the candidate pool set |
+| **Minimum articles** | AI must select at least 3 relevant articles, otherwise shows error |
+
+#### Error States
+
+| Error | Trigger | User Sees |
+|-------|---------|-----------|
+| Empty topic | User submits blank input | Button disabled (client-side) |
+| Topic too long | >500 characters | "Topic must be 500 characters or less" |
+| Not enough articles | <3 articles in last 7 days | "Not enough articles available (need at least 3)" |
+| No relevant matches | AI finds <3 relevant articles for topic | "Could not find enough relevant articles for this topic" |
+| Already generating | User has an in-progress episode | Frontend resumes polling (409 + episodeId) |
+| Generation failed | Script gen or TTS error | Error banner with message from backend |
+| Stuck episode | Episode stuck >15 min | Auto-cleaned on next generate attempt |
+
+---
+
 ## 5. Error States & Edge Cases
 
 ### 5.1 No Lens Created
