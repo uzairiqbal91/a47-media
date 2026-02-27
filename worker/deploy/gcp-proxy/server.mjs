@@ -380,8 +380,34 @@ app.post('/search', auth, async (req, res) => {
       args.push('--cookies', cookiesPath);
     }
 
-    const stdout = await runYtDlp(args, '/dev/null', requestId);
-    const lines = (stdout || '').trim().split('\n').filter(l => l.trim());
+    // yt-dlp may exit non-zero when some results are live streams or unavailable,
+    // but still print valid results to stdout. Use raw execFile to capture partial output.
+    const { stdout } = await new Promise((resolve, reject) => {
+      execFile('yt-dlp', args, {
+        timeout: YTDLP_TIMEOUT_MS,
+        maxBuffer: 5 * 1024 * 1024,
+      }, (error, stdout, stderr) => {
+        if (error && (!stdout || !stdout.trim())) {
+          // Total failure — no output at all
+          const stderrStr = stderr || '';
+          if (/sign in to confirm|bot detection|captcha/i.test(stderrStr)) {
+            reject(new ProxyError('Bot detection triggered', 'BOT_BLOCKED', false));
+          } else if (/no video results|no search results/i.test(stderrStr)) {
+            reject(new ProxyError('No search results', 'NO_RESULTS', false));
+          } else {
+            reject(new ProxyError(`yt-dlp error: ${stderrStr.slice(0, 200)}`, 'YTDLP_ERROR', true));
+          }
+        } else {
+          // Either success or partial success (some results + error on others)
+          if (error) {
+            console.log(`[${requestId}] Search partial error (continuing with stdout): ${(stderr || '').slice(0, 100)}`);
+          }
+          resolve({ stdout: stdout || '' });
+        }
+      });
+    });
+
+    const lines = stdout.trim().split('\n').filter(l => l.trim());
     const results = [];
     for (let i = 0; i + 1 < lines.length; i += 2) {
       results.push({ videoId: lines[i].trim(), title: lines[i + 1].trim() });
