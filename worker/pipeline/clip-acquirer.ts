@@ -17,6 +17,8 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { logger } from '../logger.js';
 import type { DashScopeClient } from './dashscope-client.js';
+import type { SceneVisualBrief } from '../types.js';
+import type { HighlightSnippet } from './highlight-finder.js';
 import { generateImage } from './text-to-image.js';
 import * as video from './video.js';
 import { scoreClips, extractThumbnail, type VisualCategory } from './clip-scorer.js';
@@ -193,6 +195,101 @@ async function downloadViaProxySearch(
   }
 }
 
+// ── GCP Proxy Search (metadata only, no download) ────────────────────
+
+async function searchYouTubeViaProxy(
+  query: string,
+  maxResults: number = 3,
+): Promise<Array<{ videoId: string; title: string }>> {
+  if (!YT_PROXY_AVAILABLE) return [];
+
+  const sanitized = sanitizeQuery(query);
+  if (!sanitized) return [];
+
+  try {
+    const response = await fetch(`${YT_PROXY_URL}/search`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${YT_PROXY_SECRET}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ query: sanitized, maxResults }),
+      signal: AbortSignal.timeout(30_000),
+    });
+
+    if (!response.ok) {
+      logger.warn({ status: response.status, query: sanitized }, 'YouTube search via proxy failed');
+      return [];
+    }
+
+    const data = await response.json() as { results?: Array<{ videoId: string; title: string }> };
+    return data.results || [];
+  } catch (err) {
+    logger.warn({ error: (err as Error).message, query: sanitized }, 'YouTube search via proxy error');
+    return [];
+  }
+}
+
+// ── GCP Proxy Download by Video ID ───────────────────────────────────
+
+async function downloadByVideoId(
+  videoId: string,
+  outputPath: string,
+  durationSec: number,
+  startSec: number,
+  requestId: string,
+): Promise<{ ok: true; videoId: string } | { ok: false; error: string }> {
+  if (!YT_PROXY_AVAILABLE) {
+    return { ok: false, error: 'Proxy not configured' };
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 120_000);
+
+  try {
+    const res = await fetch(`${YT_PROXY_URL}/download`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${YT_PROXY_SECRET}`,
+        'X-Request-ID': requestId,
+      },
+      body: JSON.stringify({ videoId, durationSec, startSec }),
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({})) as { error?: string; code?: string };
+      if (body.code === 'BOT_BLOCKED') {
+        ytBotBlocked = true;
+      }
+      return { ok: false, error: body.error || `Proxy HTTP ${res.status}` };
+    }
+
+    if (!res.body) {
+      return { ok: false, error: 'Empty response body' };
+    }
+
+    const fileStream = createWriteStream(outputPath);
+    await pipeline(Readable.fromWeb(res.body as never), fileStream);
+
+    const stats = await stat(outputPath);
+    if (stats.size < 10_000) {
+      await unlink(outputPath).catch(() => {});
+      return { ok: false, error: `File too small: ${stats.size}` };
+    }
+
+    return { ok: true, videoId };
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      return { ok: false, error: 'Download timed out' };
+    }
+    return { ok: false, error: String(err) };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 // ── YouTube Download (GCP proxy search or local yt-dlp ytsearch) ─────
 
 async function downloadYouTube(
@@ -346,7 +443,7 @@ async function cropAndNormalize(
 ): Promise<void> {
   await execFilePromise('ffmpeg', [
     '-i', inputPath,
-    '-vf', 'crop=min(iw\\,ih*9/16):min(ih\\,iw*16/9),scale=720:1280,fps=30',
+    '-vf', 'crop=min(iw\\,ih*9/16):min(ih\\,iw*16/9),scale=720:1280:force_original_aspect_ratio=disable,setsar=1:1,fps=30',
     '-c:v', 'libx264', '-crf', '23', '-preset', 'fast',
     '-an', // strip audio (muted by default)
     '-y', outputPath,
@@ -557,6 +654,8 @@ async function acquireCandidates(
   options: ClipAcquireOptions & { targetDurationSec: number },
   deps: { dashScopeClient: DashScopeClient; runId: string; costTracker: VisionCostTracker },
   onProgress?: (msg: string) => void,
+  altSpecificQuery?: string,   // tier1_alt from orchestrator
+  altBroadQuery?: string,      // tier2_alt from orchestrator
 ): Promise<ClipCandidate[]> {
   const candidates: ClipCandidate[] = [];
   const { workDir } = options;
@@ -632,12 +731,119 @@ async function acquireCandidates(
       }
     }
   } else {
-    // Legacy 2-candidate path (vertical only, no vision validation)
-    const c1 = await tryDownloadClip(specificQuery, clipIndex, 'specific', 0, 'vertical', options, onProgress);
-    if (c1) candidates.push(c1);
+    // Multi-result search path: search for 3 video IDs per query, then download selectively.
+    // 4 queries × 3 results = up to 12 YouTube candidates, plus Pexels fallbacks.
+    const queryPlan: Array<{ query: string; tier: 'specific' | 'broad' }> = [
+      { query: specificQuery, tier: 'specific' },
+    ];
+    if (altSpecificQuery && altSpecificQuery !== specificQuery) {
+      queryPlan.push({ query: altSpecificQuery, tier: 'specific' });
+    }
+    queryPlan.push({ query: broadQuery, tier: 'broad' });
+    if (altBroadQuery && altBroadQuery !== broadQuery) {
+      queryPlan.push({ query: altBroadQuery, tier: 'broad' });
+    }
 
-    const c2 = await tryDownloadClip(broadQuery, clipIndex, 'broad', 1, 'vertical', options, onProgress);
-    if (c2 && (!c1 || c2.clipId !== c1.clipId)) candidates.push(c2);
+    const seenClipIds = new Set<string>();
+    let candidateIndex = 0;
+    const MAX_CANDIDATES = 5; // Enough for meaningful scoring without excessive download time
+
+    for (const { query, tier } of queryPlan) {
+      if (candidates.length >= MAX_CANDIDATES) break;
+
+      // Step 1: Search for up to 3 video IDs per query (metadata only, fast)
+      onProgress?.(`Clip ${clipIndex + 1} (${tier}): Searching YouTube...`);
+      const searchResults = await searchYouTubeViaProxy(query, 3);
+
+      if (searchResults.length > 0) {
+        // Step 2: Download each result and validate
+        for (const { videoId, title } of searchResults) {
+          if (candidates.length >= MAX_CANDIDATES) break;
+
+          // Dedup by video ID
+          if (seenClipIds.has(videoId)) {
+            logger.debug({ clipIndex, query, videoId }, 'Search result deduped — already in candidate pool');
+            continue;
+          }
+
+          const uid = randomUUID().slice(0, 8);
+          const requestId = randomUUID().slice(0, 8);
+          const startTime = Date.now();
+          const ytRawPath = resolve(workDir, `${options.prefix}_cand_yt_${clipIndex}_${candidateIndex}_${uid}.mp4`);
+
+          onProgress?.(`Clip ${clipIndex + 1} (${tier}): Downloading ${videoId}...`);
+          const dlResult = await downloadByVideoId(videoId, ytRawPath, 5, 5, requestId);
+
+          if (!dlResult.ok || !(await validateClip(ytRawPath))) {
+            await unlink(ytRawPath).catch(() => {});
+            continue;
+          }
+
+          // Normalize
+          const normPath = resolve(workDir, `${options.prefix}_cand_${clipIndex}_${candidateIndex}.mp4`);
+          await cropAndNormalize(ytRawPath, normPath);
+          await unlink(ytRawPath).catch(() => {});
+
+          if (!(await validateClip(normPath))) {
+            await unlink(normPath).catch(() => {});
+            continue;
+          }
+
+          const thumbPath = await extractThumbnail(normPath, workDir, `cand_${clipIndex}_${candidateIndex}`);
+
+          // Caption detection (fail-open)
+          if (thumbPath) {
+            const captionResult = await detectBurnedInCaptions(thumbPath, costTracker);
+            if (!captionResult.valid) {
+              logger.info({ clipIndex, query, videoId, reason: captionResult.reason }, 'YouTube clip rejected for captions');
+              await unlink(normPath).catch(() => {});
+              await unlink(thumbPath).catch(() => {});
+              candidateIndex++;
+              continue;
+            }
+          }
+
+          seenClipIds.add(videoId);
+          candidates.push({
+            localPath: normPath, thumbnailPath: thumbPath, thumbnailCropPath: null,
+            orientation: 'vertical', source: 'youtube',
+            clipId: videoId, clipTitle: title,
+            query, tier, acquisitionElapsedMs: Date.now() - startTime,
+          });
+          candidateIndex++;
+        }
+      }
+
+      // If no YouTube results or all rejected, try Pexels for this query
+      if (candidates.length === 0 || (searchResults.length > 0 && candidates.filter(c => c.query === query).length === 0)) {
+        const pxStartTime = Date.now();
+        const pxUid = randomUUID().slice(0, 8);
+        const pxRawPath = resolve(workDir, `${options.prefix}_cand_px_${clipIndex}_${candidateIndex}_${pxUid}.mp4`);
+        onProgress?.(`Clip ${clipIndex + 1} (${tier}): Trying Pexels...`);
+        const pxResult = await downloadPexels(query, pxRawPath, options.timeoutMs || DEFAULT_TIMEOUT_MS, 'portrait');
+        if (pxResult.ok && await validateClip(pxRawPath)) {
+          const normPath = resolve(workDir, `${options.prefix}_cand_${clipIndex}_${candidateIndex}.mp4`);
+          await cropAndNormalize(pxRawPath, normPath);
+          await unlink(pxRawPath).catch(() => {});
+          if (await validateClip(normPath)) {
+            const thumbPath = await extractThumbnail(normPath, workDir, `cand_${clipIndex}_${candidateIndex}`);
+            const pxCandidate: ClipCandidate = {
+              localPath: normPath, thumbnailPath: thumbPath, thumbnailCropPath: null,
+              orientation: 'vertical', source: 'pexels',
+              clipId: pxResult.videoId || null, clipTitle: null,
+              query, tier, acquisitionElapsedMs: Date.now() - pxStartTime,
+            };
+            if (pxCandidate.clipId) seenClipIds.add(pxCandidate.clipId);
+            candidates.push(pxCandidate);
+          } else {
+            await unlink(normPath).catch(() => {});
+          }
+        } else {
+          await unlink(pxRawPath).catch(() => {});
+        }
+        candidateIndex++;
+      }
+    }
   }
 
   // If no real clips, fall back to T2I
@@ -664,13 +870,15 @@ export async function acquireSceneClips(
   videoQueries: string[],        // [specific1, specific2, broad1, broad2] (tiered)
   imagePrompts: string[],
   totalDurationSec: number,
-  sceneDialogue: string,          // for vision scoring
+  sceneDialogue: string,          // for vision scoring (fallback when no visual brief)
   options: ClipAcquireOptions,
   deps: { dashScopeClient: DashScopeClient; runId: string },
   usedClipIds: Set<string>,       // for cross-scene dedup
   usedCategories: VisualCategory[], // for visual continuity
   onProgress?: (msg: string) => void,
-): Promise<{ clipPaths: string[]; totalDurationSec: number; clipLogs: AcquiredClip[]; categories: VisualCategory[] }> {
+  visualBrief?: SceneVisualBrief, // from visual orchestrator (improves scorer context)
+  highlightSnippet?: HighlightSnippet, // pre-downloaded snippet from highlight finder (competes in scoring)
+): Promise<{ clipPaths: string[]; totalDurationSec: number; clipLogs: AcquiredClip[]; categories: VisualCategory[]; scoringTokenUsage: { inputTokens: number; outputTokens: number } }> {
   // Reset per-run flag so new video generations retry YouTube
   ytBotBlocked = false;
   const clipDuration = options.targetDurationSec || DEFAULT_CLIP_DURATION_SEC;
@@ -687,18 +895,58 @@ export async function acquireSceneClips(
   const clipPaths: string[] = [];
   const clipLogs: AcquiredClip[] = [];
   const newCategories: VisualCategory[] = [];
+  const totalScoringTokens = { inputTokens: 0, outputTokens: 0 };
 
   for (let i = 0; i < numClips; i++) {
     const specific = specificQueries[i % specificQueries.length] || broadQueries[0] || '';
     const broad = broadQueries[i % broadQueries.length] || specificQueries[0] || '';
 
+    // Alt queries (tier1_alt, tier2_alt from orchestrator) used as extra candidates for scoring
+    const altSpecific = specificQueries.length > 1
+      ? (specificQueries[(i + 1) % specificQueries.length] || '')
+      : '';
+    const altBroad = broadQueries.length > 1
+      ? (broadQueries[(i + 1) % broadQueries.length] || '')
+      : '';
+
+    // Use orchestrator's image_prompt_guidance for T2I fallback when available (more relevant than expander's prompt)
+    const effectiveImagePrompt = visualBrief?.image_prompt_guidance || prompts[i] || '';
+
     try {
-      // Download up to 2 candidates (specific tier + broad tier) or 12 if multi-orientation enabled
+      // Download up to 3 candidates (specific → alt-specific → broad → alt-broad) or 12 if multi-orientation enabled
       const candidates = await acquireCandidates(
-        specific, broad, prompts[i], i,
+        specific, broad, effectiveImagePrompt, i,
         { ...options, targetDurationSec: clipDuration },
         { ...deps, costTracker }, onProgress,
+        altSpecific !== specific ? altSpecific : undefined,
+        altBroad !== broad ? altBroad : undefined,
       );
+
+      // Inject highlight snippet as an extra candidate (first clip slot only)
+      if (i === 0 && highlightSnippet && highlightSnippet.localPath && existsSync(highlightSnippet.localPath)) {
+        // Use videoId:startSec-endSec as dedup key so multiple scenes can use different timestamps from the same video
+        const highlightClipId = `${highlightSnippet.videoId}:${highlightSnippet.startSec}-${highlightSnippet.endSec}`;
+        if (!usedClipIds.has(highlightClipId)) {
+          const hlThumb = highlightSnippet.thumbnailPath && existsSync(highlightSnippet.thumbnailPath)
+            ? highlightSnippet.thumbnailPath
+            : await extractThumbnail(highlightSnippet.localPath, options.workDir, `${options.prefix}_hl`);
+          candidates.push({
+            localPath: highlightSnippet.localPath,
+            thumbnailPath: hlThumb,
+            thumbnailCropPath: null,
+            orientation: 'vertical', // already normalized to 720x1280 by highlight-finder
+            source: 'youtube',
+            clipId: highlightClipId,
+            clipTitle: highlightSnippet.videoTitle,
+            query: `highlight:${highlightSnippet.reasoning.slice(0, 60)}`,
+            tier: 'specific',
+          });
+          logger.info(
+            { clipIndex: i, videoId: highlightSnippet.videoId, startSec: highlightSnippet.startSec },
+            'Injected highlight snippet as scoring candidate',
+          );
+        }
+      }
 
       if (candidates.length === 0) {
         logger.warn({ clipIndex: i }, 'No candidates acquired for clip');
@@ -717,8 +965,15 @@ export async function acquireSceneClips(
           [...usedCategories, ...newCategories],
           usedClipIds,
           candidateClipIds,
+          visualBrief,
         );
         selectedIdx = result.selectedIndex;
+
+        // Accumulate scoring token usage
+        if (result.tokenUsage) {
+          totalScoringTokens.inputTokens += result.tokenUsage.inputTokens;
+          totalScoringTokens.outputTokens += result.tokenUsage.outputTokens;
+        }
 
         // Track category from scoring
         const selectedScore = result.scores.find(s => s.index === selectedIdx);
@@ -768,6 +1023,7 @@ export async function acquireSceneClips(
     totalDurationSec: clipPaths.length * clipDuration,
     clipLogs,
     categories: newCategories,
+    scoringTokenUsage: totalScoringTokens,
   };
 }
 

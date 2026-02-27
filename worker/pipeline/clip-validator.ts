@@ -13,9 +13,9 @@ import { readFileSync } from 'node:fs';
 import { logger } from '../logger.js';
 
 const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY || '';
-const HAIKU_MODEL = 'anthropic/claude-haiku-4-5-20251001';
+const HAIKU_MODEL = 'anthropic/claude-haiku-4.5';
 const REQUEST_TIMEOUT_MS = 15_000;
-const MAX_VISION_CALLS_PER_VIDEO = 20; // DoS protection
+const MAX_VISION_CALLS_PER_VIDEO = 80; // DoS protection (increased for multi-result search: 12 candidates × ~3 vision calls + highlight snippets)
 
 // ── Types ───────────────────────────────────────────────────────────
 
@@ -110,21 +110,27 @@ export async function detectBurnedInCaptions(
       headers: {
         'Authorization': `Bearer ${OPENROUTER_API_KEY}`,
         'Content-Type': 'application/json',
-        'X-Title': 'A47 Video Worker — Caption Detector',
+        'X-Title': 'A47 Video Worker - Caption Detector',
       },
       body: JSON.stringify({
         model: HAIKU_MODEL,
         messages: [
           {
             role: 'system',
-            content: 'You detect burned-in text or captions in video frames. Respond with YES or NO only.',
+            content: 'You analyze video frames for burned-in SUBTITLE text. '
+              + 'ACCEPT scoreboards, small channel logos, broadcast graphics, game overlays, replay tags — these are normal in sports and news footage. '
+              + 'Only REJECT if there are actual burned-in SUBTITLE lines (typically white or yellow text bars spanning the bottom of the frame, covering >15% of the image). '
+              + 'Respond with only "REJECT" or "ACCEPT".',
           },
           {
             role: 'user',
             content: [
               {
                 type: 'text',
-                text: 'Does this video clip contain burned-in text or captions overlaid on the footage? Respond with only "YES" or "NO".',
+                text: 'Does this video frame contain burned-in SUBTITLE text overlaid on the footage? '
+                  + 'Scoreboards, small watermarks, broadcast graphics, and game overlays are ACCEPTABLE — do NOT reject for these. '
+                  + 'Only reject for actual subtitle/caption text bars that span the width of the frame. '
+                  + 'Respond with only "REJECT" or "ACCEPT".',
               },
               {
                 type: 'image_url',
@@ -152,12 +158,12 @@ export async function detectBurnedInCaptions(
     };
     const content = result.choices?.[0]?.message?.content?.trim().toUpperCase();
 
-    if (content === 'YES') {
-      logger.info({ thumbnailPath }, 'Burned-in captions detected — rejecting clip');
+    if (content === 'REJECT') {
+      logger.info({ thumbnailPath }, 'Burned-in subtitles detected — rejecting clip');
       return { valid: false, reason: 'captions_detected' };
     }
 
-    logger.debug({ thumbnailPath, response: content }, 'No captions detected');
+    logger.debug({ thumbnailPath, response: content }, 'Caption check passed (no disqualifying subtitles)');
     return { valid: true };
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error);
@@ -206,7 +212,7 @@ export async function validateHorizontalCrop(
       headers: {
         'Authorization': `Bearer ${OPENROUTER_API_KEY}`,
         'Content-Type': 'application/json',
-        'X-Title': 'A47 Video Worker — Crop Validator',
+        'X-Title': 'A47 Video Worker - Crop Validator',
       },
       body: JSON.stringify({
         model: HAIKU_MODEL,

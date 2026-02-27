@@ -9,8 +9,10 @@ import { SceneConfigSchema } from './types.js';
 import { DashScopeClient } from './pipeline/dashscope-client.js';
 import { TaskPoller } from './pipeline/task-poller.js';
 import { expandStoryboard } from './script-expander.js';
+import { orchestrateVisuals, applyVisualBrief } from './pipeline/visual-orchestrator.js';
 import { processScene } from './scene-processor.js';
 import type { VisualCategory } from './pipeline/clip-scorer.js';
+import { findHighlightSnippets, type HighlightSnippet } from './pipeline/highlight-finder.js';
 import { reportProgress, reportCompletion, reportError } from './progress-reporter.js';
 import { uploadToSupabase } from './pipeline/upload.js';
 import { evenSpacingFallback, chunksToOverlayItems } from './pipeline/captions.js';
@@ -180,6 +182,66 @@ async function processJob(job: WorkerJob): Promise<void> {
     runLog.setScriptExpansion(expansionLog);
     logger.info({ sceneCount: scenes.length, workerMode }, 'Storyboard expanded');
 
+    // Visual Orchestrator: plan narrative-aware B-roll brief for all scenes
+    await reportProgress({
+      runId: job.runId,
+      contentOutputId: job.contentOutputId,
+      progress: 8,
+      stage: 'Planning visual brief...',
+    });
+
+    const { brief: visualBrief, tokenUsage: orchestratorTokens } = await orchestrateVisuals({
+      newsTitle: job.newsTitle,
+      newsContent: job.newsContent,
+      scenes,
+    });
+
+    if (orchestratorTokens) {
+      runLog.setOrchestratorTokens(orchestratorTokens.inputTokens, orchestratorTokens.outputTokens);
+    }
+
+    if (visualBrief) {
+      runLog.setVisualBrief(visualBrief);
+      applyVisualBrief(scenes, visualBrief);
+      logger.info(
+        { runId: job.runId, sceneCount: visualBrief.scenes.length, arc: visualBrief.visual_arc },
+        'Visual brief applied to scenes',
+      );
+    } else {
+      logger.warn({ runId: job.runId }, 'Visual orchestrator returned null — using expander queries');
+    }
+
+    // Phase 1.5: Highlight video smart snippeting (optional, behind feature flag)
+    let highlightSnippets: HighlightSnippet[] = [];
+    if (process.env.ENABLE_HIGHLIGHT_SNIPPETING === 'true' && job.newsTitle) {
+      try {
+        await reportProgress({
+          runId: job.runId,
+          contentOutputId: job.contentOutputId,
+          progress: 8,
+          stage: 'Searching for highlight video...',
+        });
+
+        const highlightResult = await findHighlightSnippets(job.newsTitle, scenes, workDir);
+        highlightSnippets = highlightResult.snippets;
+
+        if (highlightResult.videoId) {
+          logger.info(
+            {
+              runId: job.runId,
+              videoId: highlightResult.videoId,
+              videoTitle: highlightResult.videoTitle,
+              snippetCount: highlightSnippets.length,
+              captionsAvailable: highlightResult.captionsAvailable,
+            },
+            'Highlight finder complete',
+          );
+        }
+      } catch (err) {
+        logger.warn({ error: (err as Error).message }, 'Highlight finder failed — continuing without highlights');
+      }
+    }
+
     // Phase 2: Process each scene
     const sceneResults: SceneResult[] = [];
     const progressPerScene = 70 / scenes.length;
@@ -198,10 +260,13 @@ async function processJob(job: WorkerJob): Promise<void> {
         stage: `Scene ${i + 1}/${scenes.length}: ${scenes[i].id}`,
       });
 
+      // Find highlight snippet for this scene (if any)
+      const sceneHighlightSnippet = highlightSnippets.find(s => s.sceneIndex === i) || null;
+
       const { result, sceneLog, categories } = await processScene(
         scenes[i], client, poller, workDir, job.runId,
         workerMode, sceneConfig, job.presenterConfig,
-        usedClipIds, usedCategories,
+        usedClipIds, usedCategories, sceneHighlightSnippet,
       );
       sceneResults.push(result);
       runLog.addScene(sceneLog);

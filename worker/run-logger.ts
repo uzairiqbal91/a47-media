@@ -2,6 +2,7 @@ import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { uploadToSupabase } from './pipeline/upload.js';
 import { logger } from './logger.js';
+import type { VideoVisualBrief } from './types.js';
 
 // ── Per-Scene Logging ──────────────────────────────────────────────────
 
@@ -34,6 +35,7 @@ export interface BrollLog {
   }>;
   fallbackUsed: boolean;
   totalImages: number;
+  candidatesDownloaded?: number; // Total candidates downloaded before scoring
   // Real clip acquisition logs (when using YouTube/Pexels/Storyblocks)
   clips?: Array<{
     source: 'youtube' | 'pexels' | 'storyblocks' | 'ai-generated';
@@ -49,6 +51,7 @@ export interface BrollLog {
   // Vision scoring summary (when multi-candidate scoring is used)
   scoringUsed?: boolean;
   categoriesAssigned?: string[];
+  scoringTokenUsage?: { inputTokens: number; outputTokens: number };
   // Vision validation tracking (for multi-orientation acquisition)
   visionValidation?: {
     captionDetectionCalls: number;  // Number of caption detection API calls
@@ -112,6 +115,8 @@ export interface ScriptExpansionLog {
   }>;
   sceneCount: number;
   elapsedMs: number;
+  inputTokens?: number;
+  outputTokens?: number;
 }
 
 // ── Full Run Log ────────────────────────────────────────────────────────
@@ -152,6 +157,11 @@ export interface RunLog {
   };
 
   scriptExpansion: ScriptExpansionLog | null;
+  visualBrief?: VideoVisualBrief;
+  llmUsage?: {
+    orchestratorInputTokens?: number;
+    orchestratorOutputTokens?: number;
+  };
   scenes: SceneLog[];
 
   assembly: {
@@ -222,6 +232,18 @@ export class RunLogger {
 
   setScriptExpansion(expansion: ScriptExpansionLog): void {
     this.log.scriptExpansion = expansion;
+  }
+
+  setVisualBrief(brief: VideoVisualBrief): void {
+    this.log.visualBrief = brief;
+  }
+
+  setOrchestratorTokens(inputTokens: number, outputTokens: number): void {
+    this.log.llmUsage = {
+      ...this.log.llmUsage,
+      orchestratorInputTokens: inputTokens,
+      orchestratorOutputTokens: outputTokens,
+    };
   }
 
   addScene(scene: SceneLog): void {

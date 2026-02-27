@@ -13,6 +13,7 @@ import { downloadFile } from './pipeline/downloader.js';
 import { uploadToSupabase } from './pipeline/upload.js';
 import { acquireSceneClips, type AcquiredClip } from './pipeline/clip-acquirer.js';
 import type { VisualCategory } from './pipeline/clip-scorer.js';
+import type { HighlightSnippet } from './pipeline/highlight-finder.js';
 import { transcribeWordTimestamps } from './pipeline/whisper.js';
 import * as video from './pipeline/video.js';
 import { logger } from './logger.js';
@@ -188,21 +189,24 @@ function initSceneLog(scene: SceneInstruction): SceneLog {
 // Helper: build broll log from clip acquisition result
 function buildBrollLog(
   scene: SceneInstruction,
-  clipResult: { clipPaths: string[]; clipLogs: AcquiredClip[] },
+  clipResult: { clipPaths: string[]; clipLogs: AcquiredClip[]; scoringTokenUsage?: { inputTokens: number; outputTokens: number } },
 ): SceneLog['broll'] {
   return {
-    queries: scene.brollQueries,
+    queries: scene.brollVideoQueries || scene.brollQueries, // orchestrator queries if set, else expander's
     imagePrompts: scene.brollImagePrompts || [],
     results: [],
     fallbackUsed: clipResult.clipPaths.length === 0,
     totalImages: 0,
+    candidatesDownloaded: clipResult.clipLogs.length,
     clips: clipResult.clipLogs.map((c) => ({
       source: c.source,
       durationSec: c.durationSec,
       videoId: c.videoId,
       videoTitle: c.videoTitle,
       query: c.query,
+      acquisitionElapsedMs: c.acquisitionElapsedMs,
     })),
+    scoringTokenUsage: clipResult.scoringTokenUsage && clipResult.scoringTokenUsage.inputTokens > 0 ? clipResult.scoringTokenUsage : undefined,
   };
 }
 
@@ -218,6 +222,7 @@ async function processPresenterScene(
   presenter: PresenterConfig,
   usedClipIds: Set<string>,
   usedCategories: VisualCategory[],
+  highlightSnippet?: HighlightSnippet | null,
 ): Promise<ProcessSceneResult> {
   const sceneStart = Date.now();
   const prefix = scene.id.replace(/-/g, '_');
@@ -305,6 +310,9 @@ async function processPresenterScene(
       { dashScopeClient: client, runId },
       usedClipIds,
       usedCategories,
+      undefined,
+      scene.visualBrief,
+      highlightSnippet || undefined,
     ),
   ]);
 
@@ -427,6 +435,7 @@ async function processVoiceoverScene(
   presenter: PresenterConfig,
   usedClipIds: Set<string>,
   usedCategories: VisualCategory[],
+  highlightSnippet?: HighlightSnippet | null,
 ): Promise<ProcessSceneResult> {
   const sceneStart = Date.now();
   const prefix = scene.id.replace(/-/g, '_');
@@ -481,6 +490,9 @@ async function processVoiceoverScene(
     { dashScopeClient: client, runId },
     usedClipIds,
     usedCategories,
+    undefined,
+    scene.visualBrief,
+    highlightSnippet || undefined,
   );
 
   sceneLog.broll = buildBrollLog(scene, clipResult);
@@ -559,6 +571,7 @@ async function processKineticScene(
   presenter: PresenterConfig,
   usedClipIds: Set<string>,
   usedCategories: VisualCategory[],
+  highlightSnippet?: HighlightSnippet | null,
 ): Promise<ProcessSceneResult> {
   const sceneStart = Date.now();
   const prefix = scene.id.replace(/-/g, '_');
@@ -582,6 +595,9 @@ async function processKineticScene(
     { dashScopeClient: client, runId },
     usedClipIds,
     usedCategories,
+    undefined,
+    scene.visualBrief,
+    highlightSnippet || undefined,
   );
 
   sceneLog.broll = buildBrollLog(scene, clipResult);
@@ -656,6 +672,7 @@ export async function processScene(
   presenterPayload?: PresenterPayload | null,
   usedClipIds: Set<string> = new Set(),
   usedCategories: VisualCategory[] = [],
+  highlightSnippet?: HighlightSnippet | null,
 ): Promise<ProcessSceneResult> {
   // Resolve presenter once: payload-driven (user-selected) > scene.presenter (AI-assigned) > Ali fallback
   const resolvedPresenter = presenterPayload
@@ -664,10 +681,10 @@ export async function processScene(
 
   switch (workerMode) {
     case 'voiceover':
-      return processVoiceoverScene(scene, client, poller, workDir, runId, sceneConfig, resolvedPresenter, usedClipIds, usedCategories);
+      return processVoiceoverScene(scene, client, poller, workDir, runId, sceneConfig, resolvedPresenter, usedClipIds, usedCategories, highlightSnippet);
     case 'kinetic':
-      return processKineticScene(scene, client, poller, workDir, runId, sceneConfig, resolvedPresenter, usedClipIds, usedCategories);
+      return processKineticScene(scene, client, poller, workDir, runId, sceneConfig, resolvedPresenter, usedClipIds, usedCategories, highlightSnippet);
     default:
-      return processPresenterScene(scene, client, poller, workDir, runId, sceneConfig, resolvedPresenter, usedClipIds, usedCategories);
+      return processPresenterScene(scene, client, poller, workDir, runId, sceneConfig, resolvedPresenter, usedClipIds, usedCategories, highlightSnippet);
   }
 }
