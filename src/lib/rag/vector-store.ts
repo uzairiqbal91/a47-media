@@ -1,0 +1,183 @@
+/**
+ * Vector store helpers wrapping Supabase Vector Buckets API.
+ *
+ * Bucket: brand-knowledge
+ * Index:  document-chunks (1536 dims, cosine distance)
+ * Key:    {user_id}_{document_id}_{chunk_index}
+ */
+
+import { createServiceClient } from '@/lib/supabase/server'
+import type { RAGSearchResult } from '@/types/brand-rag'
+
+const BUCKET_NAME = 'brand-knowledge'
+const INDEX_NAME = 'document-chunks'
+const DIMENSIONS = 1536
+const MAX_BATCH_SIZE = 500
+
+interface ChunkMeta {
+  document_id: string
+  user_id: string
+  file_name: string
+  file_type: string
+}
+
+/**
+ * Get (or lazily create) the vector index handle.
+ */
+async function getVectorIndex() {
+  const supabase = await createServiceClient()
+
+  // Ensure bucket exists (no-op if already created)
+  try {
+    await supabase.storage.vectors.createBucket(BUCKET_NAME)
+  } catch {
+    // Bucket already exists — ignore
+  }
+
+  const bucket = supabase.storage.vectors.from(BUCKET_NAME)
+
+  // Ensure index exists
+  try {
+    await bucket.createIndex({
+      indexName: INDEX_NAME,
+      dataType: 'float32',
+      dimension: DIMENSIONS,
+      distanceMetric: 'cosine',
+    })
+  } catch {
+    // Index already exists — ignore
+  }
+
+  return bucket.index(INDEX_NAME)
+}
+
+/**
+ * Convert all metadata values to strings only.
+ * Supabase Vector Buckets metadata schema only accepts string | boolean | string[].
+ */
+function toStringMetadata(obj: Record<string, any>): Record<string, string> {
+  const result: Record<string, string> = {}
+  for (const [key, value] of Object.entries(obj)) {
+    result[key] = String(value)
+  }
+  return result
+}
+
+/**
+ * Store chunk embeddings in the Vector Bucket.
+ * Batches in groups of 500 (API limit).
+ */
+export async function storeChunkVectors(
+  chunks: Array<{
+    content: string
+    metadata: { chunk_index: number; char_start: number; char_end: number; [key: string]: any }
+  }>,
+  embeddings: number[][],
+  docMeta: ChunkMeta
+) {
+  const index = await getVectorIndex()
+
+  const vectors = chunks.map((chunk, i) => ({
+    key: `${docMeta.user_id}_${docMeta.document_id}_${chunk.metadata.chunk_index}`,
+    data: {
+      float32: embeddings[i],
+    },
+    metadata: toStringMetadata({
+      content: chunk.content,
+      doc_id: docMeta.document_id,
+      uid: docMeta.user_id,
+      fname: docMeta.file_name,
+      ftype: docMeta.file_type,
+    }),
+  }))
+
+  // Log the first vector's metadata types for debugging
+  if (vectors.length > 0) {
+    const meta = vectors[0].metadata
+    console.log('[VectorStore] First vector metadata types:', Object.fromEntries(
+      Object.entries(meta).map(([k, v]) => [k, `${typeof v}: ${String(v).slice(0, 30)}`])
+    ))
+  }
+
+  for (let i = 0; i < vectors.length; i += MAX_BATCH_SIZE) {
+    const batch = vectors.slice(i, i + MAX_BATCH_SIZE)
+    const { error } = await index.putVectors({ vectors: batch })
+    if (error) {
+      console.error('[VectorStore] putVectors error detail:', JSON.stringify(error))
+      throw new Error(`Failed to store vectors (batch ${i}): ${error.message}`)
+    }
+  }
+
+  return vectors.length
+}
+
+/**
+ * Search brand knowledge by vector similarity, filtered to a specific user.
+ */
+export async function searchBrandKnowledge(
+  queryEmbedding: number[],
+  userId: string,
+  matchCount: number = 5,
+  matchThreshold: number = 0.3
+): Promise<RAGSearchResult[]> {
+  const index = await getVectorIndex()
+
+  const { data, error } = await index.queryVectors({
+    queryVector: { float32: queryEmbedding },
+    topK: matchCount,
+    filter: { uid: userId },
+    returnDistance: true,
+    returnMetadata: true,
+  })
+
+  if (error) {
+    throw new Error(`Vector search failed: ${error.message}`)
+  }
+
+  if (!data?.vectors) return []
+
+  // Convert cosine distance to similarity (1 - distance) and filter by threshold
+  return data.vectors
+    .map((v: any) => {
+      const similarity = 1 - (v.distance ?? 0)
+      return {
+        id: v.key,
+        document_id: v.metadata?.doc_id ?? '',
+        content: v.metadata?.content ?? '',
+        similarity,
+        metadata: v.metadata ?? {},
+        chunk_index: Number(v.metadata?.cidx ?? 0),
+        file_name: v.metadata?.fname ?? '',
+        file_type: v.metadata?.ftype ?? 'pdf',
+      } as RAGSearchResult
+    })
+    .filter((r) => r.similarity >= matchThreshold)
+}
+
+/**
+ * Delete all vectors belonging to a document.
+ * Reconstructs keys from userId + documentId + chunkCount (known from brand_documents).
+ */
+export async function deleteDocumentVectors(
+  documentId: string,
+  userId: string,
+  chunkCount: number
+) {
+  if (chunkCount <= 0) return
+
+  const index = await getVectorIndex()
+
+  // Reconstruct keys: {user_id}_{document_id}_{chunk_index}
+  const keys = Array.from({ length: chunkCount }, (_, i) => `${userId}_${documentId}_${i}`)
+
+  // Delete in batches of 500
+  for (let i = 0; i < keys.length; i += MAX_BATCH_SIZE) {
+    const batch = keys.slice(i, i + MAX_BATCH_SIZE)
+    const { error } = await index.deleteVectors({ keys: batch })
+    if (error) {
+      console.error(`Failed to delete vector batch: ${error.message}`)
+    }
+  }
+
+  console.log(`[VectorStore] Deleted ${keys.length} vectors for document ${documentId}`)
+}

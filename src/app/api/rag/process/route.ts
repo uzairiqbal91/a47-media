@@ -3,6 +3,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { extractText } from '@/lib/rag/extractors'
 import { chunkText } from '@/lib/rag/chunker'
 import { generateEmbeddingsBatched } from '@/lib/rag/embeddings'
+import { storeChunkVectors } from '@/lib/rag/vector-store'
 
 /**
  * Process a brand document: extract → chunk → embed → store
@@ -124,34 +125,15 @@ async function processDocument(doc: any, userId: string) {
     const embeddings = await generateEmbeddingsBatched(chunkTexts, 20)
     console.log(`[RAG Process] Generated ${embeddings.length} embeddings (${embeddings[0]?.length || 0} dims each)`)
 
-    // 4. Store chunks with embeddings
-    const chunkRows = chunks.map((chunk, i) => ({
+    // 4. Store chunks with embeddings in Vector Bucket
+    const storedCount = await storeChunkVectors(chunks, embeddings, {
       document_id: doc.id,
       user_id: userId,
-      content: chunk.content,
-      embedding: JSON.stringify(embeddings[i]),
-      chunk_index: chunk.metadata.chunk_index,
-      char_start: chunk.metadata.char_start,
-      char_end: chunk.metadata.char_end,
-      metadata: {
-        ...chunk.metadata,
-        ...extraction.metadata,
-      },
-    }))
+      file_name: doc.file_name,
+      file_type: doc.file_type,
+    })
 
-    // Insert in batches of 50 to avoid payload limits
-    for (let i = 0; i < chunkRows.length; i += 50) {
-      const batch = chunkRows.slice(i, i + 50)
-      const { error: insertError } = await serviceClient
-        .from('document_chunks')
-        .insert(batch)
-
-      if (insertError) {
-        throw new Error(`Failed to insert chunks: ${insertError.message}`)
-      }
-    }
-
-    console.log(`[RAG Process] Successfully stored ${chunks.length} chunks for ${doc.file_name}`)
+    console.log(`[RAG Process] Successfully stored ${storedCount} vectors for ${doc.file_name}`)
 
     // 5. Update document status
     await serviceClient

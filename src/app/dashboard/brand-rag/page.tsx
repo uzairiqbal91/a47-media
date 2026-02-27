@@ -61,8 +61,8 @@ export default function BrandRAGPage() {
   return (
     <div className="max-w-5xl mx-auto">
       <div className="mb-8">
-        <h1 className="text-3xl font-bold text-neutral-900 mb-2">Brand Knowledge</h1>
-        <p className="text-neutral-500 leading-relaxed">
+        <h1 className="text-3xl font-bold text-foreground mb-2">Brand Knowledge</h1>
+        <p className="text-muted-foreground leading-relaxed">
           Teach the AI about your brand. Upload documents, articles, or videos and
           the system learns your voice, values, and story — so every piece of
           content feels authentically yours.
@@ -70,10 +70,9 @@ export default function BrandRAGPage() {
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-3 gap-4 mb-8">
-        <StatCard icon={<BookOpen className="w-5 h-5 text-neutral-400" />} label="Documents" value={documents.length} />
+        <StatCard icon={<BookOpen className="w-5 h-5 text-muted-foreground" />} label="Documents" value={documents.length} />
         <StatCard icon={<Database className="w-5 h-5 text-emerald-500" />} label="Indexed" value={completedDocs.length} accent="emerald" />
-        <StatCard icon={<Layers className="w-5 h-5 text-a47-red" />} label="Knowledge Chunks" value={totalChunks} accent="brand" />
-        {/* <StatCard icon={<Cpu className="w-5 h-5 text-neutral-400" />} label="Embedding Model" value="text-embedding-3-small" subtitle="1536 dims" small /> */}
+        <StatCard icon={<Layers className="w-5 h-5 text-primary" />} label="Knowledge Chunks" value={totalChunks} accent="brand" />
       </div>
 
       <div className="mb-8">
@@ -82,9 +81,9 @@ export default function BrandRAGPage() {
 
       <div className="mb-8">
         {loading ? (
-          <div className="bg-white/60 backdrop-blur-sm rounded-2xl border border-white/80 p-12 text-center">
-            <div className="w-8 h-8 border-2 border-a47-red border-t-transparent rounded-full animate-spin mx-auto mb-3" />
-            <p className="text-sm text-neutral-500">Loading your documents...</p>
+          <div className="bg-card rounded-2xl border p-12 text-center">
+            <div className="w-8 h-8 border-2 border-primary border-t-transparent rounded-full animate-spin mx-auto mb-3" />
+            <p className="text-sm text-muted-foreground">Loading your documents...</p>
           </div>
         ) : (
           <DocumentLibrary documents={documents} onRefresh={fetchDocuments} />
@@ -105,12 +104,12 @@ export default function BrandRAGPage() {
 function StatCard({ icon, label, value, subtitle, accent, small }: {
   icon: React.ReactNode; label: string; value: string | number; subtitle?: string; accent?: 'emerald' | 'brand'; small?: boolean
 }) {
-  const valueColor = accent === 'emerald' ? 'text-emerald-600' : accent === 'brand' ? 'text-a47-red' : 'text-neutral-900'
+  const valueColor = accent === 'emerald' ? 'text-emerald-600' : accent === 'brand' ? 'text-primary' : 'text-foreground'
   return (
-    <div className="bg-white/60 backdrop-blur-sm rounded-2xl border border-white/80 p-5">
-      <div className="flex items-center gap-2 mb-2">{icon}<p className="text-sm text-neutral-500">{label}</p></div>
+    <div className="bg-card rounded-2xl border p-5">
+      <div className="flex items-center gap-2 mb-2">{icon}<p className="text-sm text-muted-foreground">{label}</p></div>
       {small ? (
-        <><p className="text-sm font-semibold text-neutral-800 leading-snug">{value}</p>{subtitle && <p className="text-xs text-neutral-400 mt-0.5">{subtitle}</p>}</>
+        <><p className="text-sm font-semibold text-foreground leading-snug">{value}</p>{subtitle && <p className="text-xs text-muted-foreground mt-0.5">{subtitle}</p>}</>
       ) : (
         <p className={`text-2xl font-bold ${valueColor}`}>{value}</p>
       )}
