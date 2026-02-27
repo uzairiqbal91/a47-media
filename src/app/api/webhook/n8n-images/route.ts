@@ -32,7 +32,7 @@ export async function POST(request: NextRequest) {
 
     // Verify the user owns this run
     const { data: run } = await supabase
-      .from('content_runs')
+      .from('runs')
       .select('id')
       .eq('id', payload.runId)
       .eq('publisher_id', user.id)

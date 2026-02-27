@@ -1,5 +1,6 @@
 'use client'
 
+import { useRef } from 'react'
 import { motion, AnimatePresence } from 'motion/react'
 import { Check, ChevronDown } from 'lucide-react'
 import { accordionTransition } from '@/lib/animations'
@@ -17,6 +18,8 @@ interface WizardAccordionProps {
   selectionSummaries?: Record<string, string>
   onStepClick: (index: number) => void
   renderContent: (stepId: string) => React.ReactNode
+  /** Step IDs that should stay mounted (hidden) when navigated away from */
+  keepAliveStepIds?: string[]
 }
 
 export function WizardAccordion({
@@ -26,7 +29,11 @@ export function WizardAccordion({
   selectionSummaries = {},
   onStepClick,
   renderContent,
+  keepAliveStepIds = [],
 }: WizardAccordionProps) {
+  // Track which keep-alive steps have been rendered at least once
+  const renderedKeepAliveRef = useRef<Set<string>>(new Set())
+
   return (
     <div className="space-y-3 p-4">
       {steps.map((step, index) => {
@@ -34,6 +41,13 @@ export function WizardAccordion({
         const isCompleted = index < maxStepReached && index !== currentStepIndex
         const isPending = index > maxStepReached
         const isClickable = index <= maxStepReached && index !== currentStepIndex
+        const isKeepAlive = keepAliveStepIds.includes(step.id)
+
+        // Track that this keep-alive step has been rendered
+        if (isActive && isKeepAlive) {
+          renderedKeepAliveRef.current.add(step.id)
+        }
+        const hasBeenRendered = renderedKeepAliveRef.current.has(step.id)
 
         return (
           <div
@@ -106,21 +120,47 @@ export function WizardAccordion({
             </button>
 
             {/* Expandable Content */}
-            <AnimatePresence initial={false}>
-              {isActive && (
-                <motion.div
-                  initial={{ height: 0, opacity: 0 }}
-                  animate={{ height: 'auto', opacity: 1 }}
-                  exit={{ height: 0, opacity: 0 }}
-                  transition={accordionTransition}
-                  className="overflow-hidden"
-                >
-                  <div className="border-t border-border">
-                    {renderContent(step.id)}
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
+            {isKeepAlive && hasBeenRendered ? (
+              /* Keep-alive steps: stay mounted but hidden when inactive */
+              <>
+                <AnimatePresence initial={false}>
+                  {isActive && (
+                    <motion.div
+                      initial={{ height: 0, opacity: 0 }}
+                      animate={{ height: 'auto', opacity: 1 }}
+                      exit={{ height: 0, opacity: 0 }}
+                      transition={accordionTransition}
+                      className="overflow-hidden"
+                    >
+                      <div className="border-t border-border">
+                        {/* Visible wrapper — content is always mounted below */}
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+                {/* Always-mounted content: visible when active, hidden when not */}
+                <div className={isActive ? 'border-t border-border' : 'hidden'}>
+                  {renderContent(step.id)}
+                </div>
+              </>
+            ) : (
+              /* Normal steps: mount/unmount on expand/collapse */
+              <AnimatePresence initial={false}>
+                {isActive && (
+                  <motion.div
+                    initial={{ height: 0, opacity: 0 }}
+                    animate={{ height: 'auto', opacity: 1 }}
+                    exit={{ height: 0, opacity: 0 }}
+                    transition={accordionTransition}
+                    className="overflow-hidden"
+                  >
+                    <div className="border-t border-border">
+                      {renderContent(step.id)}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            )}
           </div>
         )
       })}

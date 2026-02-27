@@ -126,6 +126,10 @@ export function ContentWizard({
     return summaries
   }, [wizardData])
 
+  // Is the content step currently generating? (browsing should be read-only)
+  const isContentStepActive = currentStep?.id === 'content'
+  const isGenerationInProgress = isContentStepActive && (activeJobs.length > 0 || wizardData.runId)
+
   // Back-navigation handler: clear downstream state when going backward
   const handleStepClick = useCallback((targetIndex: number) => {
     if (targetIndex < 0 || targetIndex >= steps.length) return
@@ -133,6 +137,12 @@ export function ContentWizard({
 
     // Going forward is only allowed up to maxStepReached (handled by accordion)
     if (targetIndex > currentStepIndex) {
+      setCurrentStepIndex(targetIndex)
+      return
+    }
+
+    // If generation is in progress, allow read-only browsing without clearing data
+    if (isGenerationInProgress) {
       setCurrentStepIndex(targetIndex)
       return
     }
@@ -149,7 +159,7 @@ export function ContentWizard({
     // Reset maxStepReached to the target so user must re-do steps
     setMaxStepReached(targetIndex)
     setCurrentStepIndex(targetIndex)
-  }, [steps, currentStepIndex])
+  }, [steps, currentStepIndex, isGenerationInProgress])
 
   const nextStep = useCallback(() => {
     if (currentStepIndex < steps.length - 1) {
@@ -286,6 +296,7 @@ export function ContentWizard({
             onStepClick={handleStepClick}
             selectionSummaries={selectionSummaries}
             renderContent={renderStepContent}
+            keepAliveStepIds={['content']}
           />
         </div>
 
