@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { deleteDocumentVectors } from '@/lib/rag/vector-store'
 
 /**
  * Delete a brand document and its chunks
@@ -21,13 +22,16 @@ export async function DELETE(
     // Fetch the document first (RLS ensures ownership)
     const { data: doc, error: fetchError } = await supabase
       .from('brand_documents')
-      .select('id, storage_path, file_type')
+      .select('id, storage_path, file_type, chunk_count')
       .eq('id', documentId)
       .single()
 
     if (fetchError || !doc) {
       return NextResponse.json({ error: 'Document not found' }, { status: 404 })
     }
+
+    // Delete vectors from Vector Bucket (no longer cascaded via FK)
+    await deleteDocumentVectors(documentId, user.id, doc.chunk_count || 0)
 
     // Delete from storage if it has a stored file
     if (doc.storage_path) {
@@ -36,7 +40,7 @@ export async function DELETE(
         .remove([doc.storage_path])
     }
 
-    // Delete document (cascade deletes chunks via FK)
+    // Delete document record
     const { error: deleteError } = await supabase
       .from('brand_documents')
       .delete()

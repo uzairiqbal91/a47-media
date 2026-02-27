@@ -22,7 +22,6 @@ export interface DocumentChunk {
   document_id: string
   user_id: string
   content: string
-  embedding: number[] | null
   chunk_index: number
   char_start: number | null
   char_end: number | null
