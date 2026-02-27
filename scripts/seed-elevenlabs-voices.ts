@@ -38,7 +38,7 @@ const ELEVENLABS_VOICES = [
   { id: '21m00Tcm4TlvDq8ikWAM', label: 'Rachel', description: 'Calm, composed American', gender: 'female' },
 ]
 
-const PREVIEW_TEXT = 'Today we explore the latest developments in technology and their impact on our daily lives. Stay tuned for more.'
+const PREVIEW_TEXT = 'Welcome to A47 News. Today we explore the latest developments in technology and their impact on our daily lives. From breakthroughs in artificial intelligence to shifts in global markets, here is your briefing on the stories that matter most, delivered with clarity and insight. Stay tuned for more.'
 const API_BASE = 'https://api.elevenlabs.io/v1'
 
 async function main() {
@@ -65,24 +65,22 @@ async function main() {
 
   for (const voice of ELEVENLABS_VOICES) {
     const slug = `elevenlabs-${voice.label.toLowerCase().replace(/\s+/g, '-')}`
-    const previewPath = `previews/elevenlabs-${slug}.wav`
-    const publicUrl = `${previewBase}/elevenlabs-${slug}.wav`
+    const previewPath = `previews/${slug}.mp3`
+    const publicUrl = `${previewBase}/${slug}.mp3`
 
     // Generate and upload preview if requested
     if (withPreviews && elevenLabsKey) {
       console.log(`  Generating preview for ${voice.label}...`)
       try {
-        const response = await fetch(`${API_BASE}/text-to-speech/${voice.id}`, {
+        const response = await fetch(`${API_BASE}/text-to-speech/${voice.id}?output_format=mp3_44100_128`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             'xi-api-key': elevenLabsKey,
-            'Accept': 'audio/wav',
           },
           body: JSON.stringify({
             text: PREVIEW_TEXT,
             model_id: 'eleven_multilingual_v2',
-            output_format: 'pcm_24000',
           }),
         })
 
@@ -91,13 +89,11 @@ async function main() {
           console.error(`    Failed to generate preview: ${response.status} ${err}`)
         } else {
           const audioBuffer = await response.arrayBuffer()
-          // Wrap PCM in WAV header
-          const wavBuffer = wrapPcmInWav(audioBuffer)
 
           const { error: uploadError } = await supabase.storage
             .from('voice-samples')
-            .upload(previewPath, new Uint8Array(wavBuffer), {
-              contentType: 'audio/wav',
+            .upload(previewPath, new Uint8Array(audioBuffer), {
+              contentType: 'audio/mpeg',
               upsert: true,
             })
 
@@ -137,41 +133,6 @@ async function main() {
   }
 
   console.log('Done!')
-}
-
-function wrapPcmInWav(pcmBuffer: ArrayBuffer): ArrayBuffer {
-  const dataSize = pcmBuffer.byteLength
-  const sampleRate = 24000
-  const numChannels = 1
-  const bitsPerSample = 16
-  const byteRate = sampleRate * numChannels * (bitsPerSample / 8)
-  const blockAlign = numChannels * (bitsPerSample / 8)
-  const headerSize = 44
-
-  const buffer = new ArrayBuffer(headerSize + dataSize)
-  const view = new DataView(buffer)
-  const bytes = new Uint8Array(buffer)
-
-  const writeStr = (offset: number, str: string) => {
-    for (let i = 0; i < str.length; i++) bytes[offset + i] = str.charCodeAt(i)
-  }
-
-  writeStr(0, 'RIFF')
-  view.setUint32(4, headerSize + dataSize - 8, true)
-  writeStr(8, 'WAVE')
-  writeStr(12, 'fmt ')
-  view.setUint32(16, 16, true)
-  view.setUint16(20, 1, true)
-  view.setUint16(22, numChannels, true)
-  view.setUint32(24, sampleRate, true)
-  view.setUint32(28, byteRate, true)
-  view.setUint16(32, blockAlign, true)
-  view.setUint16(34, bitsPerSample, true)
-  writeStr(36, 'data')
-  view.setUint32(40, dataSize, true)
-  bytes.set(new Uint8Array(pcmBuffer), headerSize)
-
-  return buffer
 }
 
 main().catch(console.error)
