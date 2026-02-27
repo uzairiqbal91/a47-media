@@ -435,17 +435,17 @@ async function validateClip(clipPath: string): Promise<boolean> {
   }
 }
 
-// ── Center-Crop + Normalize (FFmpeg via execFile) ───────────────────
+// ── Normalize Only (no crop — Remotion handles aspect ratio via VideoClip blur) ──
 
-async function cropAndNormalize(
+async function normalizeOnly(
   inputPath: string,
   outputPath: string,
 ): Promise<void> {
   await execFilePromise('ffmpeg', [
     '-i', inputPath,
-    '-vf', 'crop=min(iw\\,ih*9/16):min(ih\\,iw*16/9),scale=720:1280:force_original_aspect_ratio=disable,setsar=1:1,fps=30',
+    '-vf', 'fps=30,setpts=PTS-STARTPTS,setsar=1:1',
     '-c:v', 'libx264', '-crf', '23', '-preset', 'fast',
-    '-an', // strip audio (muted by default)
+    '-an', // strip audio (TTS baked separately via replaceAudio)
     '-y', outputPath,
   ], 60_000);
 }
@@ -572,7 +572,7 @@ async function tryDownloadClip(
 
     if (ytResult.ok && await validateClip(ytRawPath)) {
       const normPath = resolve(workDir, `${prefix}_cand_${clipIndex}_${candidateIndex}.mp4`);
-      await cropAndNormalize(ytRawPath, normPath);
+      await normalizeOnly(ytRawPath, normPath);
       await unlink(ytRawPath).catch(() => {});
       if (await validateClip(normPath)) {
         const thumbPath = await extractThumbnail(normPath, workDir, `cand_${clipIndex}_${candidateIndex}`);
@@ -605,7 +605,7 @@ async function tryDownloadClip(
 
         if (downloadResult.ok && await validateClip(sbRawPath)) {
           const normPath = resolve(workDir, `${prefix}_cand_${clipIndex}_${candidateIndex}.mp4`);
-          await cropAndNormalize(sbRawPath, normPath);
+          await normalizeOnly(sbRawPath, normPath);
           await unlink(sbRawPath).catch(() => {});
           if (await validateClip(normPath)) {
             const thumbPath = await extractThumbnail(normPath, workDir, `cand_${clipIndex}_${candidateIndex}`);
@@ -630,7 +630,7 @@ async function tryDownloadClip(
 
   if (pxResult.ok && await validateClip(pxRawPath)) {
     const normPath = resolve(workDir, `${prefix}_cand_${clipIndex}_${candidateIndex}.mp4`);
-    await cropAndNormalize(pxRawPath, normPath);
+    await normalizeOnly(pxRawPath, normPath);
     await unlink(pxRawPath).catch(() => {});
     if (await validateClip(normPath)) {
       const thumbPath = await extractThumbnail(normPath, workDir, `cand_${clipIndex}_${candidateIndex}`);
@@ -781,7 +781,7 @@ async function acquireCandidates(
 
           // Normalize
           const normPath = resolve(workDir, `${options.prefix}_cand_${clipIndex}_${candidateIndex}.mp4`);
-          await cropAndNormalize(ytRawPath, normPath);
+          await normalizeOnly(ytRawPath, normPath);
           await unlink(ytRawPath).catch(() => {});
 
           if (!(await validateClip(normPath))) {
@@ -823,7 +823,7 @@ async function acquireCandidates(
         const pxResult = await downloadPexels(query, pxRawPath, options.timeoutMs || DEFAULT_TIMEOUT_MS, 'portrait');
         if (pxResult.ok && await validateClip(pxRawPath)) {
           const normPath = resolve(workDir, `${options.prefix}_cand_${clipIndex}_${candidateIndex}.mp4`);
-          await cropAndNormalize(pxRawPath, normPath);
+          await normalizeOnly(pxRawPath, normPath);
           await unlink(pxRawPath).catch(() => {});
           if (await validateClip(normPath)) {
             const thumbPath = await extractThumbnail(normPath, workDir, `cand_${clipIndex}_${candidateIndex}`);
@@ -953,9 +953,28 @@ export async function acquireSceneClips(
         continue;
       }
 
+      // Within-scene dedup: remove candidates whose clipId was already selected
+      // in a previous clip slot of this SAME scene. Cross-scene dedup uses the
+      // soft penalty in scoreClips; within-scene must be a hard exclude to prevent
+      // identical footage in consecutive clips.
+      const filteredCandidates = candidates.filter(c => {
+        if (!c.clipId) return true; // T2I fallbacks have no clipId
+        return !usedClipIds.has(c.clipId);
+      });
+
+      // Use filtered list if it has candidates; otherwise fall back to unfiltered
+      // (better to reuse a clip than have no clip at all)
+      const scoringCandidates = filteredCandidates.length > 0 ? filteredCandidates : candidates;
+      if (filteredCandidates.length < candidates.length) {
+        logger.info(
+          { clipIndex: i, removed: candidates.length - filteredCandidates.length, remaining: filteredCandidates.length },
+          'Within-scene dedup: filtered duplicate candidates',
+        );
+      }
+
       // Score candidates with vision model (skipped if only 1 candidate)
-      const thumbPaths = candidates.map(c => c.thumbnailPath).filter(Boolean) as string[];
-      const candidateClipIds = candidates.map(c => c.clipId);
+      const thumbPaths = scoringCandidates.map(c => c.thumbnailPath).filter(Boolean) as string[];
+      const candidateClipIds = scoringCandidates.map(c => c.clipId);
 
       let selectedIdx = 0;
       if (thumbPaths.length >= 2) {
@@ -982,7 +1001,7 @@ export async function acquireSceneClips(
         }
       }
 
-      const selected = candidates[selectedIdx] || candidates[0];
+      const selected = scoringCandidates[selectedIdx] || scoringCandidates[0];
       clipPaths.push(selected.localPath);
       clipLogs.push({
         localPath: selected.localPath,
@@ -994,16 +1013,17 @@ export async function acquireSceneClips(
         acquisitionElapsedMs: selected.acquisitionElapsedMs,
       });
 
-      // Track clip ID for cross-scene dedup
+      // Track clip ID for cross-scene AND within-scene dedup
       if (selected.clipId) {
         usedClipIds.add(selected.clipId);
       }
 
-      // Cleanup non-selected candidates
-      for (let j = 0; j < candidates.length; j++) {
-        if (j !== selectedIdx) {
-          await unlink(candidates[j].localPath).catch(() => {});
-          if (candidates[j].thumbnailPath) await unlink(candidates[j].thumbnailPath!).catch(() => {});
+      // Cleanup non-selected candidates (from BOTH filtered and original lists)
+      const selectedPath = selected.localPath;
+      for (const c of candidates) {
+        if (c.localPath !== selectedPath) {
+          await unlink(c.localPath).catch(() => {});
+          if (c.thumbnailPath) await unlink(c.thumbnailPath).catch(() => {});
         }
       }
       // Cleanup selected candidate's thumbnail (no longer needed)

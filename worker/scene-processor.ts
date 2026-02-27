@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { copyFileSync } from 'node:fs';
-import type { SceneInstruction, SceneResult, VideoWorkerMode, SceneConfig } from './types.js';
+import type { SceneInstruction, SceneResult, VideoWorkerMode, SceneConfig, ClipInfo } from './types.js';
 import type { SceneLog } from './run-logger.js';
 import { getPresenter, getPresenterFromPayload, type PresenterConfig } from './presenters.js';
 import type { PresenterPayload } from './types.js';
@@ -382,18 +382,39 @@ async function processPresenterScene(
   const brollWithAudioPath = resolve(workDir, `${prefix}_broll_with_audio.mp4`);
   await video.replaceAudio(effectiveBrollPath, brollAudioPath, brollWithAudioPath);
 
-  // 9. Normalize + concat on-cam + B-roll
-  logger.info({ sceneId: scene.id }, '[9/9] Compose scene');
+  // 9. Normalize clips for Remotion segment assembly
+  logger.info({ sceneId: scene.id }, '[9/9] Normalize clips + probe metadata');
   const normOnCamPath = resolve(workDir, `${prefix}_oncam_norm.mp4`);
   const normBrollPath = resolve(workDir, `${prefix}_broll_norm.mp4`);
 
   await video.normalizeVideo(onCamWithTtsPath, normOnCamPath);
   await video.normalizeVideo(brollWithAudioPath, normBrollPath);
 
+  // Probe individual clips for Remotion segment timeline
+  const [oncamMeta, brollMeta] = await Promise.all([
+    video.probe(normOnCamPath),
+    video.probe(normBrollPath),
+  ]);
+
+  const clips: ClipInfo[] = [
+    {
+      path: normOnCamPath,
+      durationSec: oncamMeta.duration,
+      type: 'oncam',
+      isHorizontal: false, // OmniHuman always outputs 9:16
+    },
+    {
+      path: normBrollPath,
+      durationSec: brollMeta.duration,
+      type: 'broll',
+      isHorizontal: brollMeta.width > brollMeta.height,
+    },
+  ];
+
+  // Backward compat: still produce composed path via concat
   const composedPath = resolve(workDir, `${prefix}_composed.mp4`);
   await video.concatCopy([normOnCamPath, normBrollPath], composedPath);
 
-  // 11. Probe final
   const composedMeta = await video.probe(composedPath);
   const elapsedMs = Date.now() - sceneStart;
 
@@ -401,7 +422,7 @@ async function processPresenterScene(
   sceneLog.totalElapsedMs = elapsedMs;
 
   logger.info(
-    { sceneId: scene.id, duration: composedMeta.duration, elapsed: `${Math.round(elapsedMs / 1000)}s` },
+    { sceneId: scene.id, duration: composedMeta.duration, clips: clips.length, elapsed: `${Math.round(elapsedMs / 1000)}s` },
     'Scene complete (presenter)',
   );
 
@@ -415,6 +436,7 @@ async function processPresenterScene(
       fullAudioUrl: supabaseFullAudioUrl,
       elapsedMs,
       wordTimestamps: wordTimestamps ?? undefined,
+      clips,
     },
     sceneLog,
     categories: clipResult.categories,
@@ -529,9 +551,17 @@ async function processVoiceoverScene(
   const composedPath = resolve(workDir, `${prefix}_composed.mp4`);
   await video.replaceAudio(effectiveBrollPath, fullAudioPath, composedPath);
 
-  // 5. Probe final
+  // 5. Probe final + build clip metadata for Remotion segments
   const composedMeta = await video.probe(composedPath);
   const elapsedMs = Date.now() - sceneStart;
+
+  // Voiceover: entire scene is B-roll with baked audio
+  const clips: ClipInfo[] = [{
+    path: composedPath,
+    durationSec: composedMeta.duration,
+    type: 'broll',
+    isHorizontal: composedMeta.width > composedMeta.height,
+  }];
 
   sceneLog.composedDurationSec = composedMeta.duration;
   sceneLog.totalElapsedMs = elapsedMs;
@@ -551,6 +581,7 @@ async function processVoiceoverScene(
       fullAudioUrl: supabaseFullAudioUrl,
       elapsedMs,
       wordTimestamps: wordTimestamps ?? undefined,
+      clips,
     },
     sceneLog,
     categories: clipResult.categories,

@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { mkdirSync, existsSync, rmSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 
-import type { WorkerJob, SceneResult, SceneInstruction, OverlayItem, OverlayIntent, VideoWorkerMode } from './types.js';
+import type { WorkerJob, SceneResult, SceneInstruction, OverlayItem, OverlayIntent, VideoWorkerMode, VideoSegment } from './types.js';
 import { SceneConfigSchema } from './types.js';
 import { DashScopeClient } from './pipeline/dashscope-client.js';
 import { TaskPoller } from './pipeline/task-poller.js';
@@ -124,6 +124,34 @@ function convertOverlayIntents(
   return elements;
 }
 
+// ── Upload Helper ───────────────────────────────────────────────────
+
+async function uploadFinal(
+  finalPath: string,
+  job: WorkerJob,
+  runLog: RunLogger,
+): Promise<string> {
+  await reportProgress({
+    runId: job.runId,
+    contentOutputId: job.contentOutputId,
+    progress: 95,
+    stage: 'Uploading final video...',
+  });
+
+  const videoUrl = await uploadToSupabase(
+    finalPath,
+    `runs/${job.runId}/final.mp4`,
+    'video/mp4',
+  );
+
+  runLog.setCompleted(videoUrl);
+  const logUrl = await runLog.save();
+  await logToSheets(runLog.getLog(), logUrl);
+
+  logger.info({ runId: job.runId, videoUrl }, 'Job complete');
+  return videoUrl;
+}
+
 // ── Job Processor ───────────────────────────────────────────────────
 
 async function processJob(job: WorkerJob): Promise<void> {
@@ -225,6 +253,18 @@ async function processJob(job: WorkerJob): Promise<void> {
         const highlightResult = await findHighlightSnippets(job.newsTitle, scenes, workDir);
         highlightSnippets = highlightResult.snippets;
 
+        // Log highlight finder results to run-log
+        runLog.setHighlightFinder({
+          enabled: true,
+          query: `${job.newsTitle} highlights`,
+          videoId: highlightResult.videoId,
+          videoTitle: highlightResult.videoTitle,
+          captionsAvailable: highlightResult.captionsAvailable,
+          snippetCount: highlightSnippets.length,
+          timestampPickerTokens: highlightResult.timestampPickerTokens,
+          elapsedMs: highlightResult.elapsedMs,
+        });
+
         if (highlightResult.videoId) {
           logger.info(
             {
@@ -240,6 +280,16 @@ async function processJob(job: WorkerJob): Promise<void> {
       } catch (err) {
         logger.warn({ error: (err as Error).message }, 'Highlight finder failed — continuing without highlights');
       }
+    } else {
+      runLog.setHighlightFinder({
+        enabled: process.env.ENABLE_HIGHLIGHT_SNIPPETING === 'true',
+        query: null,
+        videoId: null,
+        videoTitle: null,
+        captionsAvailable: false,
+        snippetCount: 0,
+        elapsedMs: 0,
+      });
     }
 
     // Phase 2: Process each scene
@@ -283,11 +333,156 @@ async function processJob(job: WorkerJob): Promise<void> {
       stage: 'Assembling scenes...',
     });
 
-    const stitchedPath = resolve(workDir, 'stitched_all_scenes.mp4');
+    // Check if scenes have individual clip metadata (new Remotion segment path)
+    const hasClipMetadata = workerMode !== 'kinetic' && sceneResults.some((r) => r.clips && r.clips.length > 0);
+
+    let stitchedPath: string | undefined;
+    let stitchedDuration: number;
+    let masterTimeline: MasterTimeline;
+
+    if (hasClipMetadata) {
+      // New path: Build VideoSegment timeline from individual clips
+      // Remotion handles sequencing + blur background — no FFmpeg xfadeConcat needed
+      const segments: VideoSegment[] = [];
+      let currentFrame = 0;
+
+      for (const sceneResult of sceneResults) {
+        if (sceneResult.clips) {
+          for (const clip of sceneResult.clips) {
+            const durationInFrames = Math.round(clip.durationSec * FPS);
+            segments.push({
+              type: clip.type,
+              clipPath: clip.path,
+              durationInFrames,
+              startFrame: currentFrame,
+              isHorizontal: clip.isHorizontal,
+            });
+            currentFrame += durationInFrames;
+          }
+        }
+      }
+
+      stitchedDuration = currentFrame / FPS;
+      masterTimeline = buildMasterTimeline(sceneResults, stitchedDuration);
+
+      logger.info(
+        { segments: segments.length, duration: stitchedDuration.toFixed(1) },
+        'Built segment timeline for Remotion (skip FFmpeg stitch)',
+      );
+
+      // Phase 4: Build overlays + render via MasterComposition with segments
+      const remotionFrames = currentFrame;
+      const hasOverlayIntents = scenes.some((s) => s.overlayIntents && s.overlayIntents.length > 0);
+
+      if (hasOverlayIntents) {
+        await reportProgress({
+          runId: job.runId,
+          contentOutputId: job.contentOutputId,
+          progress: 85,
+          stage: 'Building visual effects...',
+        });
+
+        const elements = convertOverlayIntents(scenes, sceneResults, stitchedDuration, FPS, masterTimeline);
+
+        runLog.setAssembly({
+          totalDurationSec: stitchedDuration,
+          captionCount: elements.length,
+          remotionFrames,
+        });
+
+        await reportProgress({
+          runId: job.runId,
+          contentOutputId: job.contentOutputId,
+          progress: 88,
+          stage: 'Rendering with blur backgrounds...',
+        });
+
+        const finalWithSegments = resolve(workDir, 'final_with_segments.mp4');
+        await renderMasterOverlays(
+          {
+            segments,
+            fps: FPS,
+            durationInFrames: remotionFrames,
+            width: WIDTH,
+            height: HEIGHT,
+            elements,
+          },
+          finalWithSegments,
+        );
+
+        // Skip to upload
+        const videoUrl = await uploadFinal(finalWithSegments, job, runLog);
+        await reportCompletion({
+          runId: job.runId,
+          contentOutputId: job.contentOutputId,
+          videoUrl,
+        });
+        return;
+      } else {
+        // Segments but no overlay intents — build captions from word timestamps
+        await reportProgress({
+          runId: job.runId,
+          contentOutputId: job.contentOutputId,
+          progress: 85,
+          stage: 'Generating captions...',
+        });
+
+        const allOverlays: OverlayItem[] = [];
+        for (let i = 0; i < sceneResults.length; i++) {
+          const result = sceneResults[i];
+          const cumulativeOffset = masterTimeline.sceneOffsets[i];
+          const { chunks, source } = getSceneWordChunks(result, evenSpacingFallback);
+          logger.info({ sceneId: result.sceneId, captionSource: source, wordCount: chunks.length }, 'Segment caption chunks');
+          const overlays = chunksToOverlayItems(chunks, cumulativeOffset, FPS);
+          allOverlays.push(...overlays);
+        }
+
+        runLog.setAssembly({
+          totalDurationSec: stitchedDuration,
+          captionCount: allOverlays.length,
+          remotionFrames,
+        });
+
+        await reportProgress({
+          runId: job.runId,
+          contentOutputId: job.contentOutputId,
+          progress: 88,
+          stage: 'Rendering with blur backgrounds...',
+        });
+
+        // Use segments for video, elements for captions
+        const elements = allOverlays.map((o) => ({
+          type: 'caption' as const,
+          ...o,
+        }));
+
+        const finalWithSegments = resolve(workDir, 'final_with_segments.mp4');
+        await renderMasterOverlays(
+          {
+            segments,
+            fps: FPS,
+            durationInFrames: remotionFrames,
+            width: WIDTH,
+            height: HEIGHT,
+            elements,
+          },
+          finalWithSegments,
+        );
+
+        const videoUrl = await uploadFinal(finalWithSegments, job, runLog);
+        await reportCompletion({
+          runId: job.runId,
+          contentOutputId: job.contentOutputId,
+          videoUrl,
+        });
+        return;
+      }
+    }
+
+    // Legacy path: FFmpeg stitch (kinetic mode or scenes without clip metadata)
+    stitchedPath = resolve(workDir, 'stitched_all_scenes.mp4');
     const composedPaths = sceneResults.map((r) => r.composedVideoPath);
 
-    // Crossfade for presenter/voiceover (hides OmniHuman pose discontinuities).
-    // Kinetic mode has no audio streams, so use hard-cut concat.
     if (workerMode === 'kinetic' || composedPaths.length < 2) {
       await video.concatCopy(composedPaths, stitchedPath);
     } else {
@@ -295,13 +490,12 @@ async function processJob(job: WorkerJob): Promise<void> {
     }
 
     const stitchedMeta = await video.probe(stitchedPath);
-    logger.info({ duration: stitchedMeta.duration }, 'Scenes stitched');
+    stitchedDuration = stitchedMeta.duration;
+    logger.info({ duration: stitchedDuration }, 'Scenes stitched (legacy FFmpeg)');
 
-    // Build master timeline from probed scene durations
-    const masterTimeline = buildMasterTimeline(sceneResults, stitchedMeta.duration);
+    masterTimeline = buildMasterTimeline(sceneResults, stitchedDuration);
 
-    // Phase 4: Captions (skip for kinetic — no dialogue)
-    const remotionFrames = Math.ceil(stitchedMeta.duration * FPS);
+    const remotionFrames = Math.ceil(stitchedDuration * FPS);
     let finalPath: string;
 
     if (workerMode === 'kinetic') {
@@ -449,32 +643,12 @@ async function processJob(job: WorkerJob): Promise<void> {
     }
 
     // Phase 6: Upload final video
-    await reportProgress({
-      runId: job.runId,
-      contentOutputId: job.contentOutputId,
-      progress: 95,
-      stage: 'Uploading final video...',
-    });
-
-    const videoUrl = await uploadToSupabase(
-      finalPath,
-      `runs/${job.runId}/final.mp4`,
-      'video/mp4',
-    );
-
-    // Save run log before reporting completion
-    runLog.setCompleted(videoUrl);
-    const logUrl = await runLog.save();
-    await logToSheets(runLog.getLog(), logUrl);
-
-    // Done
+    const videoUrl = await uploadFinal(finalPath, job, runLog);
     await reportCompletion({
       runId: job.runId,
       contentOutputId: job.contentOutputId,
       videoUrl,
     });
-
-    logger.info({ runId: job.runId, videoUrl }, 'Job complete');
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     logger.error({ runId: job.runId, error: message }, 'Job failed');
