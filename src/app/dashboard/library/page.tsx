@@ -152,7 +152,8 @@ export default function LibraryPage() {
               id,
               lenses!lens_versions_lens_id_fkey (
                 id,
-                name
+                name,
+                archived_at
               )
             ),
             format_specs!runs_format_spec_id_fkey (
@@ -219,13 +220,15 @@ export default function LibraryPage() {
   }, [runs])
 
   const lenses = useMemo(() => {
-    const lensMap = new Map<string, string>()
+    const lensMap = new Map<string, { name: string; archived: boolean }>()
     runs.forEach((r) => {
       const lens = r.lens_versions?.lenses
-      if (lens?.id && lens?.name) lensMap.set(lens.id, lens.name)
+      if (lens?.id && lens?.name) {
+        lensMap.set(lens.id, { name: lens.name, archived: !!lens.archived_at })
+      }
     })
     return Array.from(lensMap.entries())
-      .map(([id, name]) => ({ id, name }))
+      .map(([id, info]) => ({ id, name: info.archived ? `${info.name} (Archived)` : info.name }))
       .sort((a, b) => a.name.localeCompare(b.name))
   }, [runs])
 
@@ -471,6 +474,9 @@ export default function LibraryPage() {
                           >
                             <Lightbulb className="w-3 h-3" />
                             {lens?.name || 'Unknown Lens'}
+                            {lens?.archived_at && (
+                              <span className="text-[9px] opacity-70">(Archived)</span>
+                            )}
                           </Badge>
                           {article?.category && (
                             <Badge variant="outline" className="text-[10px]">

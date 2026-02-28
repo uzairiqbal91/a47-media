@@ -1208,21 +1208,22 @@ export async function executeAutomation(
         )
       `)
       .eq('id', automation.lens_id)
+      .is('archived_at', null)
       .eq('lens_versions.is_current', true)
       .eq('lens_versions.is_definitive', true)
       .single()
 
     if (lensError || !lensData) {
-      console.log(`[AutomationExecute] House Lens not found for "${automation.name}" (lens_id: ${automation.lens_id})`)
+      console.log(`[AutomationExecute] House Lens not found or archived for "${automation.name}" (lens_id: ${automation.lens_id})`)
       await createNotification(client, {
         publisherId: automation.publisher_id,
         type: 'automation_failed',
-        title: `${automation.name}: House Lens not found`,
-        message: 'The selected House Lens may have been deleted. Edit this automation to select a new one.',
+        title: `${automation.name}: House Lens unavailable`,
+        message: 'The selected House Lens has been archived. Edit this automation to select a new one.',
         automationId,
       })
       await updateAutomationStats(automationId, client, { incrementRunCount: false })
-      return { automationId, runId: null, success: false, error: 'House Lens not found' }
+      return { automationId, runId: null, success: false, error: 'House Lens not found or archived' }
     }
 
     const lensVersion = lensData.lens_versions[0]

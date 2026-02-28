@@ -23,7 +23,7 @@ export default async function DashboardLayout({
   // Fetch header metrics in parallel
   const [creditsResult, lensesResult] = await Promise.all([
     supabase.from('credits').select('balance').eq('publisher_id', user.id).single(),
-    supabase.from('lenses').select('id', { count: 'exact', head: true }).eq('publisher_id', user.id),
+    supabase.from('lenses').select('id', { count: 'exact', head: true }).eq('publisher_id', user.id).is('archived_at', null),
   ])
 
   return (

@@ -40,6 +40,7 @@ export default async function CreatePage({ searchParams }: CreatePageProps) {
       )
     `)
     .eq('publisher_id', user.id)
+    .is('archived_at', null)
     .eq('lens_versions.is_current', true)
     .eq('lens_versions.is_definitive', true)
 

@@ -134,7 +134,7 @@ export const LensSummaryCard = memo(function LensSummaryCard({
             <button
               onClick={(e) => { e.stopPropagation(); e.preventDefault(); onDelete() }}
               className="w-6 h-6 flex items-center justify-center rounded-md text-muted-foreground/60 hover:text-destructive hover:bg-destructive/10 transition-colors"
-              title="Delete lens"
+              title="Archive lens"
             >
               <X className="w-3.5 h-3.5" />
             </button>
