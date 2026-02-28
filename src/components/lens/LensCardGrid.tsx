@@ -6,6 +6,7 @@ import Link from 'next/link'
 import { Button } from '@/components/ui/button'
 import { LensSummaryCard } from './LensSummaryCard'
 import type { CardSummary } from '@/lib/lens/types'
+import type { ArchiveDependency, ArchiveResponse } from '@/types/lens'
 
 interface LensItem {
   id: string
@@ -17,13 +18,6 @@ interface LensItem {
 interface LensCardGridProps {
   lenses: LensItem[]
   iconColors: string[]
-}
-
-interface ArchiveDependency {
-  type: string
-  id?: string
-  name?: string
-  link: string
 }
 
 export function LensCardGrid({ lenses, iconColors }: LensCardGridProps) {
@@ -40,10 +34,10 @@ export function LensCardGrid({ lenses, iconColors }: LensCardGridProps) {
     setIsArchiving(true)
     try {
       const res = await fetch(`/api/lens/${archivingId}/archive`, { method: 'POST' })
-      const data = await res.json()
+      const data: ArchiveResponse = await res.json()
 
-      if (data.blocked) {
-        setBlockedDependencies(data.dependencies)
+      if (res.status === 409 && data.blocked) {
+        setBlockedDependencies(data.dependencies || [])
         setIsArchiving(false)
         return
       }

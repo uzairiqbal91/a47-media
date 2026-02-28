@@ -15,10 +15,10 @@ export async function POST(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    // Get current status and completeness fields
+    // Get current status, completeness fields, and lens archive status in one query
     const { data: existing, error: fetchError } = await supabase
       .from('automations')
-      .select('status, format_spec_id, lens_id')
+      .select('status, format_spec_id, lens_id, lenses (archived_at)')
       .eq('id', id)
       .eq('publisher_id', user.id)
       .single()
@@ -45,15 +45,10 @@ export async function POST(
         )
       }
 
-      // Check if the lens is archived
-      const { data: lens } = await supabase
-        .from('lenses')
-        .select('id')
-        .eq('id', existing.lens_id)
-        .is('archived_at', null)
-        .single()
-
-      if (!lens) {
+      // Check if the lens is archived (from the JOIN above)
+      const lensData = existing.lenses as { archived_at: string | null } | { archived_at: string | null }[] | null
+      const lensRecord = Array.isArray(lensData) ? lensData[0] : lensData
+      if (lensRecord?.archived_at) {
         return NextResponse.json(
           { error: 'Cannot activate: the selected House Lens has been archived. Edit this automation to choose a different lens.' },
           { status: 400 }

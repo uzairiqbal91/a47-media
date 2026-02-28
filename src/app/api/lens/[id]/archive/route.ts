@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import type { ArchiveDependency } from '@/types/lens'
 
 /**
  * Archive a House Lens (soft-delete).
@@ -9,7 +10,7 @@ import { createClient } from '@/lib/supabase/server'
  * - Active automations referencing this lens
  * - Publisher default_lens_id pointing to this lens
  *
- * If dependencies exist, returns { blocked: true, dependencies: [...] }
+ * If dependencies exist, returns 409 with { blocked: true, dependencies: [...] }
  * If clear, sets archived_at = NOW() and returns { archived: true }
  */
 export async function POST(
@@ -41,16 +42,22 @@ export async function POST(
       return NextResponse.json({ error: 'Lens is already archived' }, { status: 400 })
     }
 
-    // Check for active dependencies
-    const dependencies: Array<{ type: string; id?: string; name?: string; link: string }> = []
+    // Check for active dependencies (parallel queries)
+    const dependencies: ArchiveDependency[] = []
 
-    // 1. Check active automations
-    const { data: activeAutomations } = await supabase
-      .from('automations')
-      .select('id, name')
-      .eq('lens_id', lensId)
-      .eq('publisher_id', user.id)
-      .eq('status', 'active')
+    const [{ data: activeAutomations }, { data: publisher }] = await Promise.all([
+      supabase
+        .from('automations')
+        .select('id, name')
+        .eq('lens_id', lensId)
+        .eq('publisher_id', user.id)
+        .eq('status', 'active'),
+      supabase
+        .from('publishers')
+        .select('default_lens_id')
+        .eq('id', user.id)
+        .single(),
+    ])
 
     if (activeAutomations && activeAutomations.length > 0) {
       for (const automation of activeAutomations) {
@@ -63,13 +70,6 @@ export async function POST(
       }
     }
 
-    // 2. Check if this is the user's default lens
-    const { data: publisher } = await supabase
-      .from('publishers')
-      .select('default_lens_id')
-      .eq('id', user.id)
-      .single()
-
     if (publisher?.default_lens_id === lensId) {
       dependencies.push({
         type: 'default_lens',
@@ -77,12 +77,13 @@ export async function POST(
       })
     }
 
-    // Block if dependencies exist
+    // Block if dependencies exist — 409 Conflict
     if (dependencies.length > 0) {
       return NextResponse.json({
         blocked: true,
+        error_code: 'ARCHIVE_BLOCKED_BY_DEPENDENCIES',
         dependencies,
-      })
+      }, { status: 409 })
     }
 
     // Archive the lens
