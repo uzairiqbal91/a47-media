@@ -135,16 +135,17 @@ export async function PATCH(
     }
 
     if (body.lens_id !== undefined) {
-      // Validate lens exists and belongs to user
+      // Validate lens exists, belongs to user, and is not archived
       const { data: lens } = await supabase
         .from('lenses')
         .select('id')
         .eq('id', body.lens_id)
         .eq('publisher_id', user.id)
+        .is('archived_at', null)
         .single()
 
       if (!lens) {
-        return NextResponse.json({ error: 'Invalid House Lens' }, { status: 400 })
+        return NextResponse.json({ error: 'Invalid or archived House Lens' }, { status: 400 })
       }
       updates.lens_id = body.lens_id
     }

@@ -44,6 +44,21 @@ export async function POST(
           { status: 400 }
         )
       }
+
+      // Check if the lens is archived
+      const { data: lens } = await supabase
+        .from('lenses')
+        .select('id')
+        .eq('id', existing.lens_id)
+        .is('archived_at', null)
+        .single()
+
+      if (!lens) {
+        return NextResponse.json(
+          { error: 'Cannot activate: the selected House Lens has been archived. Edit this automation to choose a different lens.' },
+          { status: 400 }
+        )
+      }
     }
 
     const { data: automation, error } = await supabase

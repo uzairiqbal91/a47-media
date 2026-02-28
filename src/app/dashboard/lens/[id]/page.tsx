@@ -1,5 +1,5 @@
 import { createClient } from '@/lib/supabase/server'
-import { notFound } from 'next/navigation'
+import { notFound, redirect } from 'next/navigation'
 import { LensDetailView } from '@/components/lens/LensDetailView'
 import { getCardSummary } from '@/lib/lens/types'
 import type { LensData } from '@/components/lens/StructuredLensEditor'
@@ -24,6 +24,7 @@ export default async function LensDetailPage({ params }: LensDetailPageProps) {
       id,
       name,
       publisher_id,
+      archived_at,
       lens_versions!inner (
         id,
         version_number,
@@ -39,6 +40,11 @@ export default async function LensDetailPage({ params }: LensDetailPageProps) {
 
   if (error || !lens) {
     notFound()
+  }
+
+  // Archived lenses cannot be edited — redirect to lens list
+  if (lens.archived_at) {
+    redirect('/dashboard/lens')
   }
 
   const currentVersion = lens.lens_versions[0]

@@ -31,6 +31,7 @@ export default async function LensPage() {
       )
     `)
     .eq('publisher_id', user?.id || '')
+    .is('archived_at', null)
     .eq('lens_versions.is_current', true)
     .eq('lens_versions.is_definitive', true)
     .order('created_at', { ascending: false })

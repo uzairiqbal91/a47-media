@@ -18,6 +18,7 @@ export async function GET() {
       .from('lenses')
       .select('id, name')
       .eq('publisher_id', user.id)
+      .is('archived_at', null)
       .order('created_at', { ascending: true })
 
     if (error) {

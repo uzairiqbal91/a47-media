@@ -61,6 +61,7 @@ export default function AutomationDetailPage() {
             .from('lenses')
             .select('id, name, lens_versions!inner(id)')
             .eq('publisher_id', user.id)
+            .is('archived_at', null)
             .eq('lens_versions.is_current', true)
             .eq('lens_versions.is_definitive', true)
           setLenses(lensData?.map(l => ({ id: l.id, name: l.name })) || [])

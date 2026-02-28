@@ -144,10 +144,11 @@ export async function POST(request: NextRequest) {
       .select('id')
       .eq('id', body.lens_id)
       .eq('publisher_id', user.id)
+      .is('archived_at', null)
       .single()
 
     if (!lens) {
-      return NextResponse.json({ error: 'Invalid House Lens' }, { status: 400 })
+      return NextResponse.json({ error: 'Invalid or archived House Lens' }, { status: 400 })
     }
 
     // Validate topic_description length

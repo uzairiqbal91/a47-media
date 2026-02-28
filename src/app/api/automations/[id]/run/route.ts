@@ -56,6 +56,21 @@ export async function POST(
       )
     }
 
+    // Check if the lens is archived
+    const { data: lensCheck } = await supabase
+      .from('lenses')
+      .select('id')
+      .eq('id', automation.lens_id)
+      .is('archived_at', null)
+      .single()
+
+    if (!lensCheck) {
+      return NextResponse.json(
+        { error: 'Cannot run: the selected House Lens has been archived. Edit this automation to choose a different lens.' },
+        { status: 400 }
+      )
+    }
+
     // Expire stale runs stuck in 'generating' for over 10 minutes (e.g., Vercel timeout)
     const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString()
     const serviceClient = await createServiceClient()
