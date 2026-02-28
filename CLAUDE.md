@@ -89,6 +89,7 @@ vercel ls                  # Check deployment status (linked to a47-media team)
 - **Artifact versioning**: Partial unique index enforces one active version per `(run_id, artifact_type)`. Use `is_active`, `is_definitive`, `version_number` flags.
 - **Carousel storage**: Uses `carousel_structure` + `carousel_copy` JSONB columns (`content` column is null).
 - **Lens storage**: JSON-first via `json_payload` column (6 sections: Brand Voice, Core Values, Content Strategy, Formatting Rules, Content Signals, Tone).
+- **Soft-delete (lenses)**: `archived_at TIMESTAMPTZ DEFAULT NULL` — always add `.is('archived_at', null)` to lens queries. Exception: Library/History pages JOIN to archived lenses to show "(Archived)" badge. Archive endpoint (`POST /api/lens/[id]/archive`) returns 409 when blocked by active automations or default lens. Shared types in `src/types/lens.ts`.
 
 ### Key Columns
 - **news.source_type**: `'editorial'` (A47 feed/n8n) vs `'user_search'` (keyword search).
