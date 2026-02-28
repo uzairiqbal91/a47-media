@@ -155,6 +155,61 @@ export async function searchBrandKnowledge(
 }
 
 /**
+ * List all stored vectors for a user by retrieving keys from brand_documents.
+ * Since Vector Buckets don't have a "list all" API, we reconstruct keys
+ * from known documents and fetch them.
+ */
+export async function listUserVectors(userId: string) {
+  const supabase = await createServiceClient()
+  const index = await getVectorIndex()
+
+  // Get all completed documents for this user
+  const { data: docs, error: docsError } = await supabase
+    .from('brand_documents')
+    .select('id, file_name, file_type, chunk_count')
+    .eq('user_id', userId)
+    .eq('status', 'completed')
+
+  if (docsError || !docs) return []
+
+  const allVectors: Array<{
+    key: string
+    document_id: string
+    file_name: string
+    file_type: string
+    content: string
+    has_embedding: boolean
+  }> = []
+
+  for (const doc of docs) {
+    if (!doc.chunk_count || doc.chunk_count <= 0) continue
+
+    const keys = Array.from({ length: doc.chunk_count }, (_, i) => `${userId}_${doc.id}_${i}`)
+
+    // Fetch vectors by key in batches
+    for (let i = 0; i < keys.length; i += MAX_BATCH_SIZE) {
+      const batch = keys.slice(i, i + MAX_BATCH_SIZE)
+      const { data, error } = await index.getVectors({ keys: batch, returnMetadata: true })
+
+      if (error || !data?.vectors) continue
+
+      for (const v of data.vectors) {
+        allVectors.push({
+          key: v.key,
+          document_id: doc.id,
+          file_name: v.metadata?.fname ?? doc.file_name,
+          file_type: v.metadata?.ftype ?? doc.file_type,
+          content: v.metadata?.content ?? '',
+          has_embedding: true,
+        })
+      }
+    }
+  }
+
+  return allVectors
+}
+
+/**
  * Delete all vectors belonging to a document.
  * Reconstructs keys from userId + documentId + chunkCount (known from brand_documents).
  */
