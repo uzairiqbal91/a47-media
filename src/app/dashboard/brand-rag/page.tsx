@@ -3,19 +3,18 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { DocumentUploadZone } from '@/components/rag/DocumentUploadZone'
 import { DocumentLibrary } from '@/components/rag/DocumentLibrary'
-import { BrandNewsDiscovery } from '@/components/rag/BrandNewsDiscovery'
-import { RAGQueryPanel } from '@/components/rag/RAGQueryPanel'
+import { VectorStorageViewer } from '@/components/rag/VectorStorageViewer'
 import {
   BookOpen,
   Database,
   Layers,
-  Cpu,
 } from 'lucide-react'
 import type { BrandDocument } from '@/types/brand-rag'
 
 export default function BrandRAGPage() {
   const [documents, setDocuments] = useState<BrandDocument[]>([])
   const [loading, setLoading] = useState(true)
+  const [vectorRefreshKey, setVectorRefreshKey] = useState(0)
   const abortRef = useRef<AbortController | null>(null)
 
   const fetchDocuments = useCallback(async () => {
@@ -52,7 +51,15 @@ export default function BrandRAGPage() {
 
   const handleUploadComplete = () => {
     fetchDocuments()
-    setTimeout(fetchDocuments, 3000)
+    setTimeout(() => {
+      fetchDocuments()
+      setVectorRefreshKey(k => k + 1)
+    }, 3000)
+  }
+
+  const handleDocumentChange = () => {
+    fetchDocuments()
+    setVectorRefreshKey(k => k + 1)
   }
 
   const completedDocs = documents.filter(d => d.status === 'completed')
@@ -72,7 +79,7 @@ export default function BrandRAGPage() {
       <div className="grid grid-cols-2 lg:grid-cols-3 gap-4 mb-8">
         <StatCard icon={<BookOpen className="w-5 h-5 text-muted-foreground" />} label="Documents" value={documents.length} />
         <StatCard icon={<Database className="w-5 h-5 text-emerald-500" />} label="Indexed" value={completedDocs.length} accent="emerald" />
-        <StatCard icon={<Layers className="w-5 h-5 text-primary" />} label="Knowledge Chunks" value={totalChunks} accent="brand" />
+        <StatCard icon={<Layers className="w-5 h-5 text-primary" />} label="Insights Learned" value={totalChunks} accent="brand" />
       </div>
 
       <div className="mb-8">
@@ -86,17 +93,15 @@ export default function BrandRAGPage() {
             <p className="text-sm text-muted-foreground">Loading your documents...</p>
           </div>
         ) : (
-          <DocumentLibrary documents={documents} onRefresh={fetchDocuments} />
+          <DocumentLibrary documents={documents} onRefresh={handleDocumentChange} />
         )}
       </div>
 
       {completedDocs.length > 0 && (
-        <div className="mb-8">
-          <BrandNewsDiscovery />
+        <div className="mt-8">
+          <VectorStorageViewer refreshKey={vectorRefreshKey} />
         </div>
       )}
-
-      {completedDocs.length > 0 && <RAGQueryPanel />}
     </div>
   )
 }
