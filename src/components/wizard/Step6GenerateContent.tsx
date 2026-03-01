@@ -26,9 +26,11 @@ import { useHeroImagePolling } from './hooks/useHeroImagePolling'
 import { useSilentStoryboard } from './hooks/useSilentStoryboard'
 import { useYouTubeConnection } from './hooks/useYouTubeConnection'
 import { useTikTokConnection } from './hooks/useTikTokConnection'
+import { useFacebookConnection } from './hooks/useFacebookConnection'
 import { YouTubePostModal } from './YouTubePostModal'
 import { TikTokPostModal } from './TikTokPostModal'
-import { Youtube } from 'lucide-react'
+import { FacebookPostModal } from './FacebookPostModal'
+import { Youtube, Facebook } from 'lucide-react'
 
 /** Lightweight shape of a content_outputs row used for version switching */
 interface ContentOutputRow {
@@ -45,6 +47,7 @@ interface ContentOutputRow {
   hero_image?: HeroImageMetadata | null
   youtube_upload_status?: string | null
   tiktok_upload_status?: string | null
+  facebook_upload_status?: string | null
 }
 
 interface Step6Props {
@@ -122,6 +125,8 @@ export function Step6GenerateContent({
   const [showYouTubeModal, setShowYouTubeModal] = useState(false)
   const tiktokConnection = useTikTokConnection()
   const [showTikTokModal, setShowTikTokModal] = useState(false)
+  const facebookConnection = useFacebookConnection()
+  const [showFacebookModal, setShowFacebookModal] = useState(false)
 
   // Background generation tracking
   const addJob = useBackgroundJobs(state => state.addJob)
@@ -1601,6 +1606,32 @@ export function Step6GenerateContent({
               )
             })()}
 
+            {/* Post to Facebook — visible only for video format when video is ready */}
+            {isVideoFormat && videoPolling.videoPollingState === 'ready' && videoPolling.videoUrl && (() => {
+              const currentOutput = allVersions.find(v => v.is_current)
+              const isPosted = currentOutput?.facebook_upload_status === 'completed'
+
+              return (
+                <Button
+                  variant="outline"
+                  size="default"
+                  onClick={() => setShowFacebookModal(true)}
+                  disabled={!facebookConnection.isConnected || isPosted}
+                  className="w-full"
+                  title={
+                    isPosted
+                      ? 'Already posted to Facebook'
+                      : !facebookConnection.isConnected
+                        ? 'Connect Facebook in Settings > Integrations'
+                        : 'Post this video to Facebook'
+                  }
+                >
+                  <Facebook className="w-4 h-4" />
+                  {isPosted ? 'Posted to Facebook' : 'Post to Facebook'}
+                </Button>
+              )
+            })()}
+
             <Button
               variant="outline"
               size="default"
@@ -1636,6 +1667,21 @@ export function Step6GenerateContent({
               <TikTokPostModal
                 open={showTikTokModal}
                 onOpenChange={setShowTikTokModal}
+                wizardData={wizardData}
+                videoUrl={videoPolling.videoUrl || ''}
+                contentOutputId={currentOutput?.id || (content as Record<string, any>)?.content_output_id || ''}
+                onPosted={() => fetchAllVersions()}
+              />
+            )
+          })()}
+
+          {/* Facebook Post Modal */}
+          {isVideoFormat && (() => {
+            const currentOutput = allVersions.find(v => v.is_current)
+            return (
+              <FacebookPostModal
+                open={showFacebookModal}
+                onOpenChange={setShowFacebookModal}
                 wizardData={wizardData}
                 videoUrl={videoPolling.videoUrl || ''}
                 contentOutputId={currentOutput?.id || (content as Record<string, any>)?.content_output_id || ''}
