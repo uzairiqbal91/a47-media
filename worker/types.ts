@@ -86,6 +86,31 @@ export interface FormatSpec {
   is_active: boolean;
 }
 
+// ── Visual Orchestrator Types ────────────────────────────────────────
+
+/** Per-scene visual plan produced by the Visual Orchestrator Agent. */
+export interface SceneVisualBrief {
+  sceneIndex: number;
+  narrative_moment: string;         // e.g. "Consequence: economic disruption hits factory floors"
+  primary_concept: string;          // e.g. "Michigan auto factory floor, workers at assembly stations"
+  secondary_concept: string;        // e.g. "idle assembly line, US manufacturing plant exterior"
+  forbidden_subjects: string[];     // e.g. ["Donald Trump", "White House", "political rally"]
+  emotional_tone: string;           // e.g. "anxious, uncertain, economic weight"
+  search_phrases: {
+    tier1_specific: string;         // Most specific YouTube-searchable query (3-6 words)
+    tier1_alt: string;              // Alternate specific query
+    tier2_broad: string;            // Broad fallback query
+    tier2_alt: string;              // Alternate broad query
+  };
+  image_prompt_guidance: string;    // T2I fallback: concrete visual description (no faces/people)
+}
+
+/** Full-video visual plan produced by the Visual Orchestrator Agent. */
+export interface VideoVisualBrief {
+  visual_arc: string;               // Narrative arc summary, e.g. "Election → industry → human → market"
+  scenes: SceneVisualBrief[];
+}
+
 // ── Scene Instruction (output of script expander) ───────────────────
 
 export interface SceneInstruction {
@@ -105,6 +130,7 @@ export interface SceneInstruction {
     subtitle?: string;
   }[];
   overlayIntents?: OverlayIntent[];
+  visualBrief?: SceneVisualBrief;   // Set by orchestrator; used by clip scorer
 }
 
 // ── Overlay Intents (LLM output — relative timing from scene start) ─
@@ -156,6 +182,25 @@ export interface CaptionIntent {
   fontSize?: number;
 }
 
+// ── Clip Info (individual clip metadata for Remotion assembly) ──────
+
+export interface ClipInfo {
+  path: string;           // absolute path on disk
+  durationSec: number;    // probed duration (ffprobe)
+  type: 'oncam' | 'broll';
+  isHorizontal?: boolean; // true if width > height (triggers blur in Remotion)
+}
+
+// ── Video Segment (timeline entry for Remotion composition) ────────
+
+export interface VideoSegment {
+  type: 'oncam' | 'broll';
+  clipPath: string;         // filename in Remotion publicDir (relative)
+  durationInFrames: number;
+  startFrame: number;       // absolute position in composition
+  isHorizontal?: boolean;
+}
+
 // ── Scene Result ────────────────────────────────────────────────────
 
 export interface SceneResult {
@@ -167,6 +212,7 @@ export interface SceneResult {
   fullAudioUrl: string;
   elapsedMs: number;
   wordTimestamps?: WordChunk[];  // From whisper.cpp (undefined = use even-spacing fallback)
+  clips?: ClipInfo[];            // Individual clips for Remotion segment assembly
 }
 
 // ── Progress Callback ───────────────────────────────────────────────

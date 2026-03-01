@@ -1,3 +1,4 @@
+import { writeFileSync, readFileSync, unlinkSync } from 'node:fs';
 import { signRequest } from './byteplus-signer.js';
 import { logger } from '../logger.js';
 
@@ -12,8 +13,41 @@ const API_VERSION = '2024-06-06';
 const REQ_KEY = 'realman_avatar_picture_omni15_cv';
 
 const DEFAULT_POLL_INTERVAL_MS = 5_000;
-const DEFAULT_TIMEOUT_MS = 180_000;
+const DEFAULT_TIMEOUT_MS = 600_000; // 10 minutes (increased from 3min to prevent orphaned tasks)
 const RETRY_DELAY_MS = 5_000;
+const CANCEL_RETRY_PAUSE_MS = 10_000; // Wait after cancel before retrying submit
+
+// ── Cross-run task tracking ─────────────────────────────────────────
+// Persists the last OmniHuman task ID to disk so we can detect orphaned
+// tasks from previous runs that crashed/timed out but are still running
+// on BytePlus's side. Without this, PM2 restarts lose all in-memory state
+// and the next run blindly submits into a 429.
+const TASK_FILE = '/tmp/omnihuman-last-task.json';
+
+interface PersistedTask {
+  taskId: string;
+  submittedAt: number;
+}
+
+function persistTaskId(taskId: string): void {
+  try {
+    writeFileSync(TASK_FILE, JSON.stringify({ taskId, submittedAt: Date.now() }));
+  } catch { /* ignore write errors */ }
+}
+
+function clearPersistedTask(): void {
+  try { unlinkSync(TASK_FILE); } catch { /* ignore if not exists */ }
+}
+
+function readPersistedTask(): PersistedTask | null {
+  try {
+    const data = readFileSync(TASK_FILE, 'utf-8');
+    return JSON.parse(data) as PersistedTask;
+  } catch { return null; }
+}
+
+// Only check once per process — subsequent calls use the in-process mutex
+let previousTaskChecked = false;
 
 // ── Concurrency guard ───────────────────────────────────────────────
 // BytePlus allows only 1 concurrent OmniHuman request. Simple async mutex.
@@ -151,8 +185,35 @@ async function submitTask(params: OmniHumanParams): Promise<string> {
     throw new Error(`OmniHuman submit: no task_id in response: ${JSON.stringify(response)}`);
   }
 
+  // Persist task ID to disk so future runs can detect orphaned tasks
+  persistTaskId(taskId);
+
   logger.info({ taskId }, 'OmniHuman: Task created');
   return taskId;
+}
+
+// ── Cancel Task ─────────────────────────────────────────────────────
+
+async function cancelTask(taskId: string): Promise<boolean> {
+  try {
+    logger.info({ taskId }, 'OmniHuman: Cancelling task');
+    const response = await byteplusRequest<{ code: number; message?: string }>(
+      'CVCancelTask',
+      { req_key: REQ_KEY, task_id: taskId },
+    );
+    const success = response.code === 10000 || response.code === 0;
+    logger.info(
+      { taskId, success, code: response.code, message: response.message },
+      'OmniHuman: Cancel response',
+    );
+    return success;
+  } catch (err) {
+    logger.warn(
+      { taskId, error: (err as Error).message },
+      'OmniHuman: Cancel request failed (task may have already finished)',
+    );
+    return false;
+  }
 }
 
 // ── Poll for Result ─────────────────────────────────────────────────
@@ -205,6 +266,7 @@ async function pollResult(
 
       if (videoUrl) {
         logger.info({ taskId, attempts, elapsed: Date.now() - start }, 'OmniHuman: Task completed');
+        clearPersistedTask();
         return videoUrl;
       }
     }
@@ -221,32 +283,115 @@ async function pollResult(
   throw new Error(`OmniHuman task timed out after ${timeoutMs}ms (${attempts} polls)`);
 }
 
+// ── Cross-run orphan detection ──────────────────────────────────────
+// On the first OmniHuman call in this process, check if a previous run
+// left an active task on BytePlus. If so, poll until it finishes before
+// submitting anything new. This prevents the 429 loop that occurs when
+// PM2 restarts wipe the in-memory mutex but BytePlus still has a task.
+
+async function waitForPreviousTask(pollIntervalMs: number, _timeoutMs: number): Promise<void> {
+  if (previousTaskChecked) return;
+  previousTaskChecked = true;
+
+  const persisted = readPersistedTask();
+  if (!persisted) return;
+
+  const ageMs = Date.now() - persisted.submittedAt;
+
+  logger.info(
+    { taskId: persisted.taskId, ageMs: Math.round(ageMs / 1000) + 's' },
+    'OmniHuman: Found previous task on disk, checking if still active',
+  );
+
+  try {
+    const response = await byteplusRequest<PollResponse>('CVGetResult', {
+      req_key: REQ_KEY,
+      task_id: persisted.taskId,
+    });
+
+    const status = response.data?.status;
+
+    if (status === 'done' || status === 'SUCCEEDED' || status === 'FAILED' || status === 'failed') {
+      logger.info(
+        { taskId: persisted.taskId, status },
+        'OmniHuman: Previous task already finished',
+      );
+      clearPersistedTask();
+      return;
+    }
+
+    // Task is still running — cancel it to free the slot immediately
+    logger.warn(
+      { taskId: persisted.taskId, status, ageMs: Math.round(ageMs / 1000) + 's' },
+      'OmniHuman: Previous task still active — cancelling to free slot',
+    );
+
+    await cancelTask(persisted.taskId);
+    // Brief pause to let BytePlus process the cancellation
+    await new Promise((r) => setTimeout(r, CANCEL_RETRY_PAUSE_MS));
+    clearPersistedTask();
+  } catch (err) {
+    // Can't reach BytePlus or task not found — try cancel anyway, then proceed
+    logger.warn(
+      { taskId: persisted.taskId, error: (err as Error).message },
+      'OmniHuman: Could not check previous task status, attempting cancel',
+    );
+    await cancelTask(persisted.taskId);
+    await new Promise((r) => setTimeout(r, CANCEL_RETRY_PAUSE_MS));
+    clearPersistedTask();
+  }
+}
+
 // ── Public API ──────────────────────────────────────────────────────
 
 export async function generateOmniHuman(
   params: OmniHumanParams,
   options?: OmniHumanOptions,
 ): Promise<OmniHumanResult> {
-  const maxRetries = options?.maxRetries ?? 1;
+  const maxRetries = options?.maxRetries ?? 3;
   const pollIntervalMs = options?.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
   const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+
+  // Check for orphaned task from previous run (only on first call per process)
+  await waitForPreviousTask(pollIntervalMs, timeoutMs);
 
   // Acquire concurrency lock (BytePlus limit: 1 concurrent request)
   const lock = acquireLock();
   await lock.ready;
 
   try {
-    return await attemptGeneration(params, pollIntervalMs, timeoutMs, maxRetries);
+    return await attemptGeneration(params, pollIntervalMs, timeoutMs, maxRetries, maxRetries);
   } finally {
     lock.release();
   }
 }
+
+// ── Graceful shutdown ───────────────────────────────────────────────
+// When PM2 sends SIGINT/SIGTERM, cancel any active OmniHuman task so
+// it doesn't block the next process from submitting.
+function setupShutdownHandler(): void {
+  const handler = async (signal: string) => {
+    const persisted = readPersistedTask();
+    if (persisted) {
+      logger.info(
+        { taskId: persisted.taskId, signal },
+        'OmniHuman: Shutdown signal — cancelling active task',
+      );
+      await cancelTask(persisted.taskId);
+      clearPersistedTask();
+    }
+  };
+  process.once('SIGINT', () => { handler('SIGINT'); });
+  process.once('SIGTERM', () => { handler('SIGTERM'); });
+}
+setupShutdownHandler();
 
 async function attemptGeneration(
   params: OmniHumanParams,
   pollIntervalMs: number,
   timeoutMs: number,
   retriesLeft: number,
+  totalRetries: number,
 ): Promise<OmniHumanResult> {
   const start = Date.now();
 
@@ -261,12 +406,54 @@ async function attemptGeneration(
     };
   } catch (error) {
     if (retriesLeft > 0) {
+      const errMsg = (error as Error).message;
+      const is429 = errMsg.includes('429');
+      const isTimeout = errMsg.includes('timed out');
+
+      if (isTimeout) {
+        // Our poll timed out but the task may still be running on BytePlus.
+        // Cancel it to free the slot, then retry with a fresh task.
+        const persisted = readPersistedTask();
+        if (persisted) {
+          logger.warn(
+            { taskId: persisted.taskId },
+            'OmniHuman: Poll timed out — cancelling orphaned task before retry',
+          );
+          await cancelTask(persisted.taskId);
+          await new Promise((r) => setTimeout(r, CANCEL_RETRY_PAUSE_MS));
+          clearPersistedTask();
+        }
+      }
+
+      if (is429) {
+        // Slot occupied by a task we don't own (e.g. from a crashed previous run).
+        // Try to cancel whatever is persisted, then retry after a short pause.
+        const persisted = readPersistedTask();
+        if (persisted) {
+          logger.warn(
+            { taskId: persisted.taskId },
+            'OmniHuman: 429 — cancelling persisted task to free slot',
+          );
+          await cancelTask(persisted.taskId);
+          clearPersistedTask();
+        }
+        // Short pause after cancel (not the old 3-7 min backoff)
+        const delay = CANCEL_RETRY_PAUSE_MS;
+        logger.warn(
+          { error: errMsg, retriesLeft, delayMs: delay },
+          'OmniHuman: 429 — retrying after cancel + pause',
+        );
+        await new Promise((r) => setTimeout(r, delay));
+        return attemptGeneration(params, pollIntervalMs, timeoutMs, retriesLeft - 1, totalRetries);
+      }
+
+      // Non-429 errors: short backoff
       logger.warn(
-        { error: (error as Error).message, retriesLeft },
+        { error: errMsg, retriesLeft, delayMs: RETRY_DELAY_MS },
         'OmniHuman: Failed, retrying after delay',
       );
       await new Promise((r) => setTimeout(r, RETRY_DELAY_MS));
-      return attemptGeneration(params, pollIntervalMs, timeoutMs, retriesLeft - 1);
+      return attemptGeneration(params, pollIntervalMs, timeoutMs, retriesLeft - 1, totalRetries);
     }
     throw error;
   }

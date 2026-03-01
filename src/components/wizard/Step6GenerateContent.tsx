@@ -432,15 +432,16 @@ export function Step6GenerateContent({
       }
 
       // Trigger n8n webhook for image generation
-      if (wizardData.storyboard?.graphic_structure && wizardData.format?.spec_name !== 'Infographic') {
+      // Note: n8n queries content_outputs directly by runId — graphic_structure is optional context only
+      if (isCarouselFormat) {
         console.log('[Step6] Triggering n8n webhook for runId:', runId)
         const webhookResult = await triggerGraphicGenerationWebhook({
           runId: runId,
           newsId: wizardData.article?.news_id || '',
           newsTitle: wizardData.article?.title || '',
           formatSpecName: wizardData.format?.spec_name || '',
-          storyboard: wizardData.storyboard.graphic_structure,
-          narrativeStrategy: wizardData.storyboard.narrative_strategy || [],
+          storyboard: wizardData.storyboard?.graphic_structure,
+          narrativeStrategy: wizardData.storyboard?.narrative_strategy || [],
           triggeredAt: new Date().toISOString(),
           lensVersion: {
             id: wizardData.lens?.lens_versions?.[0]?.id || '',
@@ -720,15 +721,16 @@ export function Step6GenerateContent({
     }
 
     // Zero images — retrigger webhook
-    if (wizardData.storyboard?.graphic_structure && wizardData.format?.spec_name !== 'Infographic') {
+    // Note: n8n queries content_outputs directly by runId — graphic_structure is optional context only
+    if (isCarouselFormat) {
       console.log('[Step6] Check Again: no images found, retriggering webhook for runId:', wizardData.runId)
       const webhookResult = await triggerGraphicGenerationWebhook({
         runId: wizardData.runId || '',
         newsId: wizardData.article?.news_id || '',
         newsTitle: wizardData.article?.title || '',
         formatSpecName: wizardData.format?.spec_name || '',
-        storyboard: wizardData.storyboard.graphic_structure,
-        narrativeStrategy: wizardData.storyboard.narrative_strategy || [],
+        storyboard: wizardData.storyboard?.graphic_structure,
+        narrativeStrategy: wizardData.storyboard?.narrative_strategy || [],
         triggeredAt: new Date().toISOString(),
         lensVersion: {
           id: wizardData.lens?.lens_versions?.[0]?.id || '',

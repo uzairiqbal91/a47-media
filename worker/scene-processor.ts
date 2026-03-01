@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { copyFileSync } from 'node:fs';
-import type { SceneInstruction, SceneResult, VideoWorkerMode, SceneConfig } from './types.js';
+import type { SceneInstruction, SceneResult, VideoWorkerMode, SceneConfig, ClipInfo } from './types.js';
 import type { SceneLog } from './run-logger.js';
 import { getPresenter, getPresenterFromPayload, type PresenterConfig } from './presenters.js';
 import type { PresenterPayload } from './types.js';
@@ -13,6 +13,7 @@ import { downloadFile } from './pipeline/downloader.js';
 import { uploadToSupabase } from './pipeline/upload.js';
 import { acquireSceneClips, type AcquiredClip } from './pipeline/clip-acquirer.js';
 import type { VisualCategory } from './pipeline/clip-scorer.js';
+import type { HighlightSnippet } from './pipeline/highlight-finder.js';
 import { transcribeWordTimestamps } from './pipeline/whisper.js';
 import * as video from './pipeline/video.js';
 import { logger } from './logger.js';
@@ -188,21 +189,24 @@ function initSceneLog(scene: SceneInstruction): SceneLog {
 // Helper: build broll log from clip acquisition result
 function buildBrollLog(
   scene: SceneInstruction,
-  clipResult: { clipPaths: string[]; clipLogs: AcquiredClip[] },
+  clipResult: { clipPaths: string[]; clipLogs: AcquiredClip[]; scoringTokenUsage?: { inputTokens: number; outputTokens: number } },
 ): SceneLog['broll'] {
   return {
-    queries: scene.brollQueries,
+    queries: scene.brollVideoQueries || scene.brollQueries, // orchestrator queries if set, else expander's
     imagePrompts: scene.brollImagePrompts || [],
     results: [],
     fallbackUsed: clipResult.clipPaths.length === 0,
     totalImages: 0,
+    candidatesDownloaded: clipResult.clipLogs.length,
     clips: clipResult.clipLogs.map((c) => ({
       source: c.source,
       durationSec: c.durationSec,
       videoId: c.videoId,
       videoTitle: c.videoTitle,
       query: c.query,
+      acquisitionElapsedMs: c.acquisitionElapsedMs,
     })),
+    scoringTokenUsage: clipResult.scoringTokenUsage && clipResult.scoringTokenUsage.inputTokens > 0 ? clipResult.scoringTokenUsage : undefined,
   };
 }
 
@@ -218,6 +222,7 @@ async function processPresenterScene(
   presenter: PresenterConfig,
   usedClipIds: Set<string>,
   usedCategories: VisualCategory[],
+  highlightSnippet?: HighlightSnippet | null,
 ): Promise<ProcessSceneResult> {
   const sceneStart = Date.now();
   const prefix = scene.id.replace(/-/g, '_');
@@ -305,6 +310,9 @@ async function processPresenterScene(
       { dashScopeClient: client, runId },
       usedClipIds,
       usedCategories,
+      undefined,
+      scene.visualBrief,
+      highlightSnippet || undefined,
     ),
   ]);
 
@@ -374,18 +382,39 @@ async function processPresenterScene(
   const brollWithAudioPath = resolve(workDir, `${prefix}_broll_with_audio.mp4`);
   await video.replaceAudio(effectiveBrollPath, brollAudioPath, brollWithAudioPath);
 
-  // 9. Normalize + concat on-cam + B-roll
-  logger.info({ sceneId: scene.id }, '[9/9] Compose scene');
+  // 9. Normalize clips for Remotion segment assembly
+  logger.info({ sceneId: scene.id }, '[9/9] Normalize clips + probe metadata');
   const normOnCamPath = resolve(workDir, `${prefix}_oncam_norm.mp4`);
   const normBrollPath = resolve(workDir, `${prefix}_broll_norm.mp4`);
 
   await video.normalizeVideo(onCamWithTtsPath, normOnCamPath);
   await video.normalizeVideo(brollWithAudioPath, normBrollPath);
 
+  // Probe individual clips for Remotion segment timeline
+  const [oncamMeta, brollMeta] = await Promise.all([
+    video.probe(normOnCamPath),
+    video.probe(normBrollPath),
+  ]);
+
+  const clips: ClipInfo[] = [
+    {
+      path: normOnCamPath,
+      durationSec: oncamMeta.duration,
+      type: 'oncam',
+      isHorizontal: false, // OmniHuman always outputs 9:16
+    },
+    {
+      path: normBrollPath,
+      durationSec: brollMeta.duration,
+      type: 'broll',
+      isHorizontal: brollMeta.width > brollMeta.height,
+    },
+  ];
+
+  // Backward compat: still produce composed path via concat
   const composedPath = resolve(workDir, `${prefix}_composed.mp4`);
   await video.concatCopy([normOnCamPath, normBrollPath], composedPath);
 
-  // 11. Probe final
   const composedMeta = await video.probe(composedPath);
   const elapsedMs = Date.now() - sceneStart;
 
@@ -393,7 +422,7 @@ async function processPresenterScene(
   sceneLog.totalElapsedMs = elapsedMs;
 
   logger.info(
-    { sceneId: scene.id, duration: composedMeta.duration, elapsed: `${Math.round(elapsedMs / 1000)}s` },
+    { sceneId: scene.id, duration: composedMeta.duration, clips: clips.length, elapsed: `${Math.round(elapsedMs / 1000)}s` },
     'Scene complete (presenter)',
   );
 
@@ -407,6 +436,7 @@ async function processPresenterScene(
       fullAudioUrl: supabaseFullAudioUrl,
       elapsedMs,
       wordTimestamps: wordTimestamps ?? undefined,
+      clips,
     },
     sceneLog,
     categories: clipResult.categories,
@@ -427,6 +457,7 @@ async function processVoiceoverScene(
   presenter: PresenterConfig,
   usedClipIds: Set<string>,
   usedCategories: VisualCategory[],
+  highlightSnippet?: HighlightSnippet | null,
 ): Promise<ProcessSceneResult> {
   const sceneStart = Date.now();
   const prefix = scene.id.replace(/-/g, '_');
@@ -481,6 +512,9 @@ async function processVoiceoverScene(
     { dashScopeClient: client, runId },
     usedClipIds,
     usedCategories,
+    undefined,
+    scene.visualBrief,
+    highlightSnippet || undefined,
   );
 
   sceneLog.broll = buildBrollLog(scene, clipResult);
@@ -517,9 +551,17 @@ async function processVoiceoverScene(
   const composedPath = resolve(workDir, `${prefix}_composed.mp4`);
   await video.replaceAudio(effectiveBrollPath, fullAudioPath, composedPath);
 
-  // 5. Probe final
+  // 5. Probe final + build clip metadata for Remotion segments
   const composedMeta = await video.probe(composedPath);
   const elapsedMs = Date.now() - sceneStart;
+
+  // Voiceover: entire scene is B-roll with baked audio
+  const clips: ClipInfo[] = [{
+    path: composedPath,
+    durationSec: composedMeta.duration,
+    type: 'broll',
+    isHorizontal: composedMeta.width > composedMeta.height,
+  }];
 
   sceneLog.composedDurationSec = composedMeta.duration;
   sceneLog.totalElapsedMs = elapsedMs;
@@ -539,6 +581,7 @@ async function processVoiceoverScene(
       fullAudioUrl: supabaseFullAudioUrl,
       elapsedMs,
       wordTimestamps: wordTimestamps ?? undefined,
+      clips,
     },
     sceneLog,
     categories: clipResult.categories,
@@ -559,6 +602,7 @@ async function processKineticScene(
   presenter: PresenterConfig,
   usedClipIds: Set<string>,
   usedCategories: VisualCategory[],
+  highlightSnippet?: HighlightSnippet | null,
 ): Promise<ProcessSceneResult> {
   const sceneStart = Date.now();
   const prefix = scene.id.replace(/-/g, '_');
@@ -582,6 +626,9 @@ async function processKineticScene(
     { dashScopeClient: client, runId },
     usedClipIds,
     usedCategories,
+    undefined,
+    scene.visualBrief,
+    highlightSnippet || undefined,
   );
 
   sceneLog.broll = buildBrollLog(scene, clipResult);
@@ -656,6 +703,7 @@ export async function processScene(
   presenterPayload?: PresenterPayload | null,
   usedClipIds: Set<string> = new Set(),
   usedCategories: VisualCategory[] = [],
+  highlightSnippet?: HighlightSnippet | null,
 ): Promise<ProcessSceneResult> {
   // Resolve presenter once: payload-driven (user-selected) > scene.presenter (AI-assigned) > Ali fallback
   const resolvedPresenter = presenterPayload
@@ -664,10 +712,10 @@ export async function processScene(
 
   switch (workerMode) {
     case 'voiceover':
-      return processVoiceoverScene(scene, client, poller, workDir, runId, sceneConfig, resolvedPresenter, usedClipIds, usedCategories);
+      return processVoiceoverScene(scene, client, poller, workDir, runId, sceneConfig, resolvedPresenter, usedClipIds, usedCategories, highlightSnippet);
     case 'kinetic':
-      return processKineticScene(scene, client, poller, workDir, runId, sceneConfig, resolvedPresenter, usedClipIds, usedCategories);
+      return processKineticScene(scene, client, poller, workDir, runId, sceneConfig, resolvedPresenter, usedClipIds, usedCategories, highlightSnippet);
     default:
-      return processPresenterScene(scene, client, poller, workDir, runId, sceneConfig, resolvedPresenter, usedClipIds, usedCategories);
+      return processPresenterScene(scene, client, poller, workDir, runId, sceneConfig, resolvedPresenter, usedClipIds, usedCategories, highlightSnippet);
   }
 }

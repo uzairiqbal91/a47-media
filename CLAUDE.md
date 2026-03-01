@@ -4,7 +4,7 @@ AI-powered content automation platform that transforms verified news articles in
 
 **Stack**: Next.js 14 + React 18 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
 
-**Last Updated**: February 26, 2026
+**Last Updated**: March 1, 2026
 
 *See [HISTORY.md](../docs/HISTORY.md) for full session logs and resolved issues.*
 
@@ -54,6 +54,8 @@ vercel ls                  # Check deployment status (linked to a47-media team)
 ### n8n Webhooks
 - **Fire-and-forget**: Step 7 triggers webhook, DB trigger auto-populates `generated_image_urls`, frontend polls progressively.
 - **Smart retrigger**: "Check Again" button retriggers webhook only when zero images exist (partial = still working, don't retrigger).
+- **Webhook trigger condition**: Uses `isCarouselFormat` check (not `graphic_structure` existence). The `storyboard` field in the webhook payload is optional — n8n queries `content_outputs` by `runId` directly.
+- **API route table**: `/api/webhook/n8n-images/route.ts` queries `runs` table (NOT `content_runs` — that table doesn't exist).
 
 ### Video Pipeline (VPS)
 - **FFmpeg `-shortest` is unreliable**: Never use `-shortest` with `-c:v copy` for duration control. Use explicit `trimToExactDuration()` (FFmpeg `-t` flag) instead. See `docs/solutions/runtime-errors/ffmpeg-shortest-flag-unreliable-video-duration.md`.
@@ -62,12 +64,14 @@ vercel ls                  # Check deployment status (linked to a47-media team)
 - **A/V sync**: All timing goes through `timing-orchestrator.ts` — never accumulate offsets manually. FFmpeg requires `setpts=PTS-STARTPTS` on both video+audio filters. See `docs/solutions/integration-issues/av-sync-drift-ffmpeg-whisper-timing.md`.
 - **Presenter selection**: User picks avatar, background, and voice in Step 3. Data flows: `runs` table (presenter_id, background_id, voice_name) → content route joins `presenters`+`presenter_backgrounds`+`presenter_composites` → builds `presenterConfig` payload → VPS worker uses for OmniHuman portrait, TTS voice, script expansion. Fallback: Ali + Voice Design voice if no presenter selected.
 - **TTS voice routing**: `worker/pipeline/tts.ts` auto-detects voice type from ID prefix: `qwen-tts-vd-*` → Voice Design model (no instructions), `clone:*` → clone model, flash-only set → flash model, else → instruct model with delivery instructions. The `name` column in `tts_voices` IS the DashScope voice ID (e.g., "Neil" for stock, full `qwen-tts-vd-*` ID for Voice Design). Step 3 dropdown shows `description` as primary label for Voice Design voices.
-- **OmniHuman 1.5**: BytePlus audio-driven talking head. Takes static portrait + TTS audio → generates lip-synced video with gestures. API: submit task → poll for result. Concurrency limit: 1 concurrent request (async mutex in `omnihuman.ts`). Per-scene independent generation — no pose continuity between scenes.
+- **OmniHuman 1.5**: BytePlus audio-driven talking head. Takes static portrait + TTS audio → generates lip-synced video with gestures. API: submit task → poll for result. Concurrency limit: 1 concurrent request (async mutex in `omnihuman.ts`). Per-scene independent generation — no pose continuity between scenes. `DEFAULT_TIMEOUT_MS = 600_000` (10 min) — increased from 3 min to prevent orphaned tasks blocking concurrency slot for hours. See `docs/solutions/integration-issues/byteplus-omnihuman-429-client-timeout-mismatch.md`.
 - **Crossfade transitions**: `xfadeConcat()` in `video.ts` uses FFmpeg `xfade` (video) + `acrossfade` (audio) with 0.4s dissolve between scenes. Falls back to hard-cut `concatCopy()` if clips are too short (<0.1s safe transition). Used for presenter/voiceover modes; kinetic uses hard-cut (no audio streams).
 - **Scene duration**: Minimum 7s per presenter scene (storyboard prompt enforced), on-cam 5s per scene (script expander). Longer clips reduce OmniHuman pose discontinuities between scenes.
 - **YouTube downloads blocked from Hostinger**: yt-dlp downloads are bot-blocked from Hostinger IP (`72.62.254.27`). **GCP proxy deployed** — Hostinger calls `POST /search-download` on GCP VM, which runs yt-dlp `ytsearch` and streams the clip back.
 - **GCP YouTube Proxy** (`a47-yt-proxy`): Express server on `136.113.202.246:3200`, PM2 managed, Bearer token auth. Firewall: TCP 3200 from `72.62.254.27/32` only. SSH: `gcloud compute ssh a47-yt-proxy --zone=us-central1-c`. Project: `vida47`. Endpoints: `/search-download` (search + download in one call), `/download` (by video ID, backward compat).
 - **Clip acquisition fallback chain**: GCP proxy search+download → Pexels API → T2I+Ken Burns. Single network hop — proxy searches and downloads in one call, returns `X-Video-Id` and `X-Video-Title` headers for logging. Local yt-dlp ytsearch fallback was removed (always bot-blocked from Hostinger IP).
+- **Clip scoring title-match bonus**: `clip-scorer.ts` uses a dual approach — (1) clip titles shown to Haiku in the vision prompt so AI considers title + thumbnail together, (2) post-scoring keyword bonus via `extractKeywords()`: compares scene dialogue/visual brief keywords against candidate titles, +0.10 for 1 keyword match, +0.15 for 2+ matches. Applied before forbidden subjects floor. Pexels/T2I clips with null titles gracefully skip bonus. See `docs/solutions/logic-errors/clip-scorer-ignoring-title-relevance-bonus.md`.
+- **Visual orchestrator B-roll queries**: `visual-orchestrator.ts` (Claude Sonnet 4.5) generates narrative-aware B-roll search queries per scene. YouTube-friendly system prompt rules enforce 3-6 word queries with concrete nouns. `applyVisualBrief()` uses hybrid query merge — interleaves expander entity queries (positions 0,2) with orchestrator narrative queries (positions 1,3) instead of full overwrite.
 - **yt-dlp `--print` + `--no-simulate`**: When using `--print id --print title` alongside download args, yt-dlp skips the download unless `--no-simulate` is also passed. This is a critical flag for the `/search-download` endpoint.
 - **B-roll logging**: `AcquiredClip` includes `videoId`, `videoTitle`, `query` fields. These flow through `scene-processor.ts` into `run-log.json` for debugging which YouTube videos were selected per clip.
 - **YouTube cookies**: yt-dlp needs `cookies.txt` at `/opt/a47-video-worker/cookies.txt` (Netscape format). `COOKIES_AVAILABLE` is evaluated once at module load — must restart PM2 after placing/updating the file.
@@ -75,6 +79,8 @@ vercel ls                  # Check deployment status (linked to a47-media team)
 - **CSP for video playback**: `next.config.js` includes `https://*.supabase.co` in `media-src` and `https://va.vercel-scripts.com` in `script-src`.
 - **Concurrency limit**: `content_outputs` table has max 3 concurrent `processing` jobs per publisher. Stale `processing` rows (from crashed jobs) block new generations — fix by updating to `failed` status in Supabase.
 - **VPS deploy gotcha**: When SCP'ing the `worker/` directory, it can create nested `worker/worker/` on VPS. Always verify source files on VPS match local, and check `dist/` output after `npm run build`. Use individual file SCP for reliability.
+- **VPS deploy: stale remotion/ directory**: The VPS has a STALE root-level `/opt/a47-video-worker/remotion/` (old OverlayComposition code). **NEVER** use `cp -r remotion dist/` — it overwrites compiled JS with stale files, crashing the worker. Instead: `cp worker/remotion/components/*.tsx dist/remotion/components/ && cp worker/remotion/*.tsx dist/remotion/`. See `docs/solutions/build-errors/remotion-deployment-stale-source-overwrite.md`.
+- **Remotion overlay dim**: DataCard component has a self-contained black dim overlay (45% opacity) that fades in 6 frames before the card and fades out with it. Only activates when a DataCard is on screen — no dimming for other overlay types.
 
 ### Figma Integration
 - **Body size limit**: `next.config.js` has `experimental.serverActions.bodySizeLimit: '50mb'` for large template JSONs.
@@ -179,10 +185,12 @@ All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 - `/worker/script-expander.ts` — AI expands storyboard beats → scene instructions
 - `/worker/scene-processor.ts` — TTS + I2V/T2I per scene (presenter/voiceover/kinetic modes)
 - `/worker/pipeline/clip-acquirer.ts` — B-roll clip acquisition (YouTube → Pexels → T2I+Ken Burns fallback)
+- `/worker/pipeline/clip-scorer.ts` — Claude Haiku vision scoring of B-roll candidates (title-match relevance bonus + dedup/continuity penalties)
+- `/worker/pipeline/visual-orchestrator.ts` — Claude Sonnet narrative-aware B-roll query generation per scene
 - `/worker/types.ts` — VideoTypeConfig, SceneInstruction, OverlayIntent types
 - `/worker/remotion/` — Remotion compositions (captions, text cards, overlays)
 - `/worker/remotion/MasterComposition.tsx` — Unified overlay renderer
-- `/worker/remotion/components/` — TitleCard, LowerThird, CaptionBlock, DataCard, LogoBug
+- `/worker/remotion/components/` — TitleCard (DISABLED), LowerThird, CaptionBlock, DataCard (with dim overlay), TikTokCaption, LogoBug
 - `/worker/remotion/motion/` — Spring presets, animation functions, position utilities
 - `/worker/sheets-logger.ts` — Google Sheets cost/run logging
 - `/worker/run-logger.ts` — Structured JSON run log (uploaded to Supabase)
@@ -319,6 +327,12 @@ Verify complete workflow and edge cases:
 - Verify n8n image generation (download individual/all, different formats)
 
 **Recently Completed**:
+- B-roll clip scorer title-match relevance bonus: `clip-scorer.ts` now considers candidate titles — shown to Haiku vision + keyword extraction bonus (+0.10 for 1 match, +0.15 for 2+). Fixes topically-perfect YouTube clips losing to generic Pexels stock footage. `clip-acquirer.ts` passes `candidateTitles` to `scoreClips()`. Documented in `docs/solutions/logic-errors/clip-scorer-ignoring-title-relevance-bonus.md`. Deployed to VPS. (Mar 1, 2026)
+- Visual orchestrator B-roll quality fixes: YouTube-friendly system prompt rules in `visual-orchestrator.ts` + hybrid query merge in `applyVisualBrief()` (interleaves entity queries at positions 0,2 with narrative queries at 1,3). Run analysis confirmed dramatic improvement in B-roll relevance. (Mar 1, 2026)
+- DataCard dim overlay: Soft black background overlay (45% opacity) fades in before DataCard appears and fades out when it exits. Self-contained in `DataCard.tsx` — only activates for data cards. Deployed to VPS. (Mar 1, 2026)
+- Carousel 5 webhook fix: n8n webhook wasn't triggering for Carousel 5 format. Root cause: condition checked `wizardData.storyboard?.graphic_structure` (can be null) instead of `isCarouselFormat`. Also fixed wrong table name `content_runs` → `runs` in `/api/webhook/n8n-images/route.ts`. (Mar 1, 2026)
+- BytePlus OmniHuman 429 timeout fix: Increased `DEFAULT_TIMEOUT_MS` from 180,000ms (3 min) to 600,000ms (10 min) in `omnihuman.ts`. Client-side timeout was creating orphaned tasks that blocked BytePlus concurrency slot for hours. Documented in `docs/solutions/integration-issues/byteplus-omnihuman-429-client-timeout-mismatch.md`. (Mar 1, 2026)
+- VPS deployment fix: Discovered stale root-level `remotion/` directory was overwriting compiled JS during `cp -r remotion dist/`. Fixed deploy command to explicitly copy from `worker/remotion/`. Documented in `docs/solutions/build-errors/remotion-deployment-stale-source-overwrite.md`. (Mar 1, 2026)
 - Voice Design custom voices for Ali & Aisha: Created via DashScope Voice Design API (`qwen3-tts-vd-2026-01-26`), baked-in personality/prosody. Voice IDs stored in `tts_voices` table, `presenters.default_voice` updated. TTS pipeline auto-routes `qwen-tts-vd-*` voices to Voice Design model. Step 3 dropdown shows description as primary label for design voices, sorted to top. (Feb 26, 2026)
 - OmniHuman 1.5 integration: BytePlus audio-driven talking head replaces DashScope wan2.6-i2v for presenter on-cam clips. `worker/pipeline/omnihuman.ts` handles submit→poll→download with concurrency mutex (1 concurrent request). Signed requests via `byteplus-signer.ts`. (Feb 26, 2026)
 - Crossfade scene transitions: `xfadeConcat()` in `video.ts` — FFmpeg `xfade`+`acrossfade` with 0.4s dissolve between scenes. Hides OmniHuman pose discontinuities. Falls back to hard-cut on failure. Used for presenter/voiceover; kinetic stays hard-cut. (Feb 26, 2026)

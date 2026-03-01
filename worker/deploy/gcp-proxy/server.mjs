@@ -1,6 +1,6 @@
 import express from 'express';
 import { execFile } from 'node:child_process';
-import { createReadStream, statSync, unlinkSync, existsSync } from 'node:fs';
+import { createReadStream, statSync, unlinkSync, existsSync, readFileSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -40,6 +40,19 @@ const SearchDownloadRequestSchema = z.object({
   ),
   durationSec: z.number().min(1).max(MAX_DURATION_SEC),
   startSec: z.number().min(0).default(0),
+});
+
+const SearchRequestSchema = z.object({
+  query: z.string().min(1).max(200).regex(
+    /^[\p{L}\p{N}\s\-.,!?'"]+$/u,
+    'Query contains invalid characters',
+  ),
+  maxResults: z.number().min(1).max(5).default(3),
+});
+
+const CaptionsRequestSchema = z.object({
+  videoId: z.string().regex(/^[a-zA-Z0-9_-]{11}$/, 'Invalid YouTube video ID'),
+  lang: z.string().min(2).max(5).default('en'),
 });
 
 // --- Startup checks ---
@@ -328,6 +341,178 @@ app.post('/search-download', auth, async (req, res) => {
     });
   } finally {
     activeDownloads--;
+  }
+});
+
+// ── Search only (metadata, no download) ──────────────────────────────
+// Returns video IDs + titles for top N results without downloading any files.
+
+app.post('/search', auth, async (req, res) => {
+  const parsed = SearchRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({
+      error: 'Invalid request',
+      details: parsed.error.issues,
+      retryable: false,
+    });
+  }
+
+  const { query, maxResults } = parsed.data;
+  const requestId = req.headers['x-request-id'] || randomUUID();
+  const searchUrl = `ytsearch${maxResults}:${query}`;
+
+  console.log(`[${requestId}] Search: "${query}" (max ${maxResults})`);
+
+  try {
+    const args = [
+      searchUrl,
+      '--print', 'id',
+      '--print', 'title',
+      '--skip-download',
+      '--no-playlist',
+      '--no-warnings',
+      '--js-runtimes', 'node',
+      '--socket-timeout', '15',
+    ];
+
+    const cookiesPath = '/opt/yt-proxy/cookies.txt';
+    if (existsSync(cookiesPath)) {
+      args.push('--cookies', cookiesPath);
+    }
+
+    // yt-dlp may exit non-zero when some results are live streams or unavailable,
+    // but still print valid results to stdout. Use raw execFile to capture partial output.
+    const { stdout } = await new Promise((resolve, reject) => {
+      execFile('yt-dlp', args, {
+        timeout: YTDLP_TIMEOUT_MS,
+        maxBuffer: 5 * 1024 * 1024,
+      }, (error, stdout, stderr) => {
+        if (error && (!stdout || !stdout.trim())) {
+          // Total failure — no output at all
+          const stderrStr = stderr || '';
+          if (/sign in to confirm|bot detection|captcha/i.test(stderrStr)) {
+            reject(new ProxyError('Bot detection triggered', 'BOT_BLOCKED', false));
+          } else if (/no video results|no search results/i.test(stderrStr)) {
+            reject(new ProxyError('No search results', 'NO_RESULTS', false));
+          } else {
+            reject(new ProxyError(`yt-dlp error: ${stderrStr.slice(0, 200)}`, 'YTDLP_ERROR', true));
+          }
+        } else {
+          // Either success or partial success (some results + error on others)
+          if (error) {
+            console.log(`[${requestId}] Search partial error (continuing with stdout): ${(stderr || '').slice(0, 100)}`);
+          }
+          resolve({ stdout: stdout || '' });
+        }
+      });
+    });
+
+    const lines = stdout.trim().split('\n').filter(l => l.trim());
+    const results = [];
+    for (let i = 0; i + 1 < lines.length; i += 2) {
+      results.push({ videoId: lines[i].trim(), title: lines[i + 1].trim() });
+    }
+
+    console.log(`[${requestId}] Search complete: "${query}" → ${results.length} results`);
+    res.json({ results });
+  } catch (err) {
+    if (err instanceof ProxyError) {
+      console.error(`[${requestId}] Search ${err.code}: ${err.message}`);
+      return res.status(err.retryable ? 502 : 422).json({
+        error: err.message,
+        code: err.code,
+        retryable: err.retryable,
+      });
+    }
+    console.error(`[${requestId}] Search unexpected error:`, err);
+    return res.status(500).json({
+      error: 'Internal server error',
+      code: 'INTERNAL',
+      retryable: true,
+    });
+  }
+});
+
+// ── Captions only (auto-subs, no video download) ─────────────────────
+// Fetches YouTube auto-generated captions in json3 format.
+
+app.post('/captions', auth, async (req, res) => {
+  const parsed = CaptionsRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({
+      error: 'Invalid request',
+      details: parsed.error.issues,
+      retryable: false,
+    });
+  }
+
+  const { videoId, lang } = parsed.data;
+  const requestId = req.headers['x-request-id'] || randomUUID();
+  const uid = randomUUID().slice(0, 8);
+  const outDir = `/tmp/yt-captions-${uid}`;
+
+  console.log(`[${requestId}] Captions: ${videoId} (lang: ${lang})`);
+
+  try {
+    mkdirSync(outDir, { recursive: true });
+
+    const url = `https://www.youtube.com/watch?v=${videoId}`;
+    const args = [
+      url,
+      '--write-auto-subs',
+      '--sub-lang', lang,
+      '--sub-format', 'json3',
+      '--skip-download',
+      '-o', `${outDir}/%(id)s`,
+      '--no-playlist',
+      '--no-warnings',
+      '--js-runtimes', 'node',
+      '--socket-timeout', '15',
+    ];
+
+    const cookiesPath = '/opt/yt-proxy/cookies.txt';
+    if (existsSync(cookiesPath)) {
+      args.push('--cookies', cookiesPath);
+    }
+
+    await runYtDlp(args, '/dev/null', requestId);
+
+    // Find the generated subtitle file (e.g., <videoId>.en.json3)
+    const files = readdirSync(outDir).filter(f => f.endsWith('.json3'));
+    if (files.length === 0) {
+      console.log(`[${requestId}] No captions available for ${videoId}`);
+      rmSync(outDir, { recursive: true, force: true });
+      return res.status(404).json({ error: 'No captions available', code: 'NO_CAPTIONS' });
+    }
+
+    const captionsRaw = readFileSync(`${outDir}/${files[0]}`, 'utf-8');
+    rmSync(outDir, { recursive: true, force: true });
+
+    let captions;
+    try {
+      captions = JSON.parse(captionsRaw);
+    } catch {
+      return res.status(422).json({ error: 'Failed to parse captions JSON', code: 'PARSE_ERROR' });
+    }
+
+    console.log(`[${requestId}] Captions fetched for ${videoId}`);
+    res.json({ videoId, captions });
+  } catch (err) {
+    rmSync(outDir, { recursive: true, force: true });
+    if (err instanceof ProxyError) {
+      console.error(`[${requestId}] Captions ${err.code}: ${err.message}`);
+      return res.status(err.retryable ? 502 : 422).json({
+        error: err.message,
+        code: err.code,
+        retryable: err.retryable,
+      });
+    }
+    console.error(`[${requestId}] Captions unexpected error:`, err);
+    return res.status(500).json({
+      error: 'Internal server error',
+      code: 'INTERNAL',
+      retryable: true,
+    });
   }
 });
 

@@ -11,7 +11,7 @@ export interface GraphicWebhookPayload {
   newsId: string
   newsTitle: string
   formatSpecName: string
-  storyboard: GraphicStructure
+  storyboard?: GraphicStructure
   narrativeStrategy: string[]
   triggeredAt: string
   lensVersion?: {
