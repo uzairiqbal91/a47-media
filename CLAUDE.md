@@ -50,6 +50,8 @@ vercel ls                  # Check deployment status (linked to a47-media team)
 - **Grok online search**: Model MUST be `x-ai/grok-4.1-fast:online` (`:online` suffix enables live web + X/Twitter search).
 - **JSON extraction**: `parseAIResponse()` has fallback regex to extract first `{...}` or `[...]` from responses with surrounding text.
 - **Template limits**: `text_limits.max_characters` enforced alongside word counts — character limits take priority.
+- **Carousel maxTokens**: Structure and copy generation both use `maxTokens: 8192` (increased from 4096). At 4096, carousel_7/10 JSON output was truncated mid-sentence — `jsonrepair` silently patched the broken JSON but incomplete text survived. Never reduce below 8192 for carousel generation.
+- **Copy prompt template limits**: The copy step (step 2) receives a `templateLimitsLookup` with per-field `max_characters` from the DB. Without this, the copy AI only sees step 1's output (which doesn't include character limits).
 
 ### n8n Webhooks
 - **Fire-and-forget**: Step 7 triggers webhook, DB trigger auto-populates `generated_image_urls`, frontend polls progressively.
@@ -327,6 +329,7 @@ Verify complete workflow and edge cases:
 - Verify n8n image generation (download individual/all, different formats)
 
 **Recently Completed**:
+- Carousel text truncation fix: `maxTokens` increased from 4096 → 8192 for both structure and copy carousel generation steps (in `content/route.ts` and `automation/pipeline.ts`). Root cause: carousel_7/10 JSON exceeded 4096 tokens, `jsonrepair` silently patched broken JSON but incomplete sentences survived. Also injected `templateLimitsLookup` with per-field `max_characters` into the copy prompt so step 2 has actual DB character limits. (Mar 1, 2026)
 - B-roll clip scorer title-match relevance bonus: `clip-scorer.ts` now considers candidate titles — shown to Haiku vision + keyword extraction bonus (+0.10 for 1 match, +0.15 for 2+). Fixes topically-perfect YouTube clips losing to generic Pexels stock footage. `clip-acquirer.ts` passes `candidateTitles` to `scoreClips()`. Documented in `docs/solutions/logic-errors/clip-scorer-ignoring-title-relevance-bonus.md`. Deployed to VPS. (Mar 1, 2026)
 - Visual orchestrator B-roll quality fixes: YouTube-friendly system prompt rules in `visual-orchestrator.ts` + hybrid query merge in `applyVisualBrief()` (interleaves entity queries at positions 0,2 with narrative queries at 1,3). Run analysis confirmed dramatic improvement in B-roll relevance. (Mar 1, 2026)
 - DataCard dim overlay: Soft black background overlay (45% opacity) fades in before DataCard appears and fades out when it exits. Self-contained in `DataCard.tsx` — only activates for data cards. Deployed to VPS. (Mar 1, 2026)
