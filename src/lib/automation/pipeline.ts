@@ -1049,6 +1049,10 @@ export async function synthesizeAudioForRun(
     hostVoiceLabel = hostConfig.voiceId
     provider = 'elevenlabs'
     modelUsed = 'eleven_multilingual_v2'
+  } else if (hostConfig.type === 'design') {
+    hostVoiceLabel = hostConfig.dashscopeVoiceId
+    provider = 'dashscope'
+    modelUsed = hostConfig.model || 'qwen3-tts-instruct-flash'
   } else {
     hostVoiceLabel = hostConfig.voiceId
     provider = 'dashscope'

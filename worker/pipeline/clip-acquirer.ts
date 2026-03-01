@@ -978,6 +978,7 @@ export async function acquireSceneClips(
 
       let selectedIdx = 0;
       if (thumbPaths.length >= 2) {
+        const candidateTitles = scoringCandidates.map(c => c.clipTitle);
         const result = await scoreClips(
           thumbPaths,
           sceneDialogue,
@@ -985,6 +986,7 @@ export async function acquireSceneClips(
           usedClipIds,
           candidateClipIds,
           visualBrief,
+          candidateTitles,
         );
         selectedIdx = result.selectedIndex;
 

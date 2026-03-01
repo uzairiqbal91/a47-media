@@ -52,6 +52,7 @@ export async function scoreClips(
   usedClipIds: Set<string>,          // IDs of clips used in previous scenes
   candidateIds: (string | null)[],   // YouTube/Pexels IDs per candidate
   visualBrief?: SceneVisualBrief,    // from orchestrator: improves scoring context
+  candidateTitles?: (string | null)[], // clip titles for title-match relevance bonus
 ): Promise<ScoringResult> {
   if (thumbnailPaths.length === 0) {
     return { scores: [], selectedIndex: -1, fallback: true };
@@ -77,7 +78,8 @@ export async function scoreClips(
     for (let i = 0; i < thumbnailPaths.length; i++) {
       const imgBuffer = readFileSync(thumbnailPaths[i]);
       const base64 = imgBuffer.toString('base64');
-      imageContent.push({ type: 'text', text: `Clip ${i + 1}:` });
+      const titleLabel = candidateTitles?.[i] ? ` (title: "${candidateTitles[i]}")` : '';
+      imageContent.push({ type: 'text', text: `Clip ${i + 1}${titleLabel}:` });
       imageContent.push({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${base64}` } });
     }
 
@@ -104,21 +106,21 @@ export async function scoreClips(
         messages: [
           {
             role: 'system',
-            content: 'You score B-roll video clips for visual relevance. Return JSON only.',
+            content: 'You score B-roll video clips for relevance to the scene topic. Consider both visual content and clip titles. Return JSON only.',
           },
           {
             role: 'user',
             content: [
               {
                 type: 'text',
-                text: `Score these ${thumbnailPaths.length} clip thumbnails for how well they visually match this scene:
+                text: `Score these ${thumbnailPaths.length} clip thumbnails for how well they match this scene. Clips with titles directly about the topic should score higher than generic stock footage:
 
 "${scoringContext}"
 
 Recent clip categories used (avoid repeating): ${recentCategories}${forbiddenNote}
 
 For each clip, return:
-- score: 0.0-1.0 (how well the visual matches the scene description)
+- score: 0.0-1.0 (relevance to scene -- consider both visual content and title)
 - category: one of [aerial, indoor, outdoor, close-up, wide-shot, graphic, archival]
 - reasoning: 1 sentence describing what the clip shows
 
@@ -184,6 +186,29 @@ Return JSON: { "clips": [{ "score": 0.85, "category": "aerial", "reasoning": "Sh
       };
     });
 
+    // Title-match relevance bonus: boost clips whose title shares keywords with the scene
+    if (candidateTitles && candidateTitles.some(Boolean)) {
+      const contextText = sceneDialogue + ' ' + (visualBrief?.primary_concept || '') + ' ' + (visualBrief?.narrative_moment || '');
+      const keywords = extractKeywords(contextText);
+      for (const clipScore of scores) {
+        const title = candidateTitles[clipScore.index];
+        if (!title) continue;
+        const titleWords = extractKeywords(title);
+        let matchCount = 0;
+        for (const tw of titleWords) {
+          if (keywords.has(tw)) matchCount++;
+        }
+        if (matchCount > 0) {
+          const bonus = matchCount >= 2 ? 0.15 : 0.10;
+          clipScore.score = Math.min(1, clipScore.score + bonus);
+          logger.info(
+            { clipIndex: clipScore.index, matchCount, bonus, title: title.slice(0, 80) },
+            'Title-match bonus applied',
+          );
+        }
+      }
+    }
+
     // Apply forbidden subjects score floor (score ≤ 0.1 if clip shows a forbidden subject)
     if (visualBrief?.forbidden_subjects?.length) {
       const forbidden = visualBrief.forbidden_subjects.map(s => s.toLowerCase());
@@ -222,6 +247,31 @@ function fallbackResult(count: number): ScoringResult {
     selectedIndex: 0,
     fallback: true,
   };
+}
+
+/** Extract meaningful keywords from text for title matching (filters stop words, short words). */
+function extractKeywords(text: string): Set<string> {
+  const STOP_WORDS = new Set([
+    'the', 'a', 'an', 'and', 'or', 'but', 'in', 'on', 'at', 'to', 'for',
+    'of', 'with', 'by', 'from', 'as', 'is', 'was', 'are', 'were', 'be',
+    'been', 'being', 'have', 'has', 'had', 'do', 'does', 'did', 'will',
+    'would', 'could', 'should', 'may', 'might', 'must', 'shall', 'can',
+    'this', 'that', 'these', 'those', 'it', 'its', 'he', 'she', 'they',
+    'we', 'you', 'who', 'which', 'what', 'how', 'when', 'where', 'why',
+    'not', 'no', 'nor', 'so', 'if', 'then', 'than', 'too', 'very',
+    'just', 'about', 'also', 'more', 'most', 'some', 'any', 'all',
+    'each', 'every', 'both', 'few', 'many', 'much', 'own', 'other',
+    'into', 'over', 'after', 'before', 'between', 'under', 'again',
+    'out', 'up', 'down', 'new', 'old', 'first', 'last', 'long',
+    'video', 'clip', 'footage', 'watch', 'full', 'official', 'news',
+    'stock', 'free', 'hd', 'uhd', 'royalty', 'signs', 'tips', 'top',
+  ]);
+
+  return new Set(
+    text.toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter(w => w.length >= 3 && !STOP_WORDS.has(w))
+  );
 }
 
 /**

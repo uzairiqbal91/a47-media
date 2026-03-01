@@ -136,7 +136,7 @@ function buildAuthenticatedUrl(
 
   // Build full URL with params and signature
   const queryString = Object.keys(authParams)
-    .map((key) => `${key}=${encodeURIComponent(authParams[key])}`)
+    .map((key) => `${key}=${encodeURIComponent(authParams[key as keyof typeof authParams])}`)
     .join('&');
 
   return `${API_BASE_URL}/${API_VERSION}${endpoint}?${queryString}&HMAC=${hmacCode}`;

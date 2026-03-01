@@ -1,7 +1,7 @@
 ---
 title: "feat: Horizontal B-Roll Blur Background in Remotion"
 type: feat
-status: active
+status: completed
 date: 2026-02-27
 ---
 

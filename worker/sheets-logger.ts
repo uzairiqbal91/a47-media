@@ -7,10 +7,15 @@ const SERVICE_EMAIL = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL || '';
 const PRIVATE_KEY = (process.env.GOOGLE_PRIVATE_KEY || '').replace(/\\n/g, '\n');
 
 // ── API Pricing (USD) ───────────────────────────────────────────────────
-const PRICE_I2V_PER_SEC_720P = 0.12;   // OmniHuman 1.5 at 720P
-const PRICE_T2I_PER_IMAGE = 0.03;      // wan2.6-image
-const PRICE_TTS_PER_10K_CHARS = 0.115; // qwen3-tts-instruct-flash
-const PRICE_VISION_PER_CALL = 0.001;   // Claude Haiku 4.5 vision (approx)
+const PRICE_I2V_PER_SEC_720P = 0.12;          // OmniHuman 1.5 at 720P
+const PRICE_T2I_PER_IMAGE = 0.03;             // wan2.6-image
+const PRICE_TTS_PER_10K_CHARS = 0.115;        // qwen3-tts-instruct-flash
+const PRICE_VISION_PER_CALL = 0.001;          // Claude Haiku 4.5 vision (approx)
+// OpenRouter LLM pricing (per 1M tokens)
+const PRICE_SONNET_INPUT_PER_1M = 3.0;        // claude-sonnet-4.5 input
+const PRICE_SONNET_OUTPUT_PER_1M = 15.0;      // claude-sonnet-4.5 output
+const PRICE_HAIKU_INPUT_PER_1M = 1.0;         // claude-haiku-4.5 input (OpenRouter)
+const PRICE_HAIKU_OUTPUT_PER_1M = 5.0;        // claude-haiku-4.5 output (OpenRouter)
 
 function calculateVisionApiCalls(log: RunLog): number {
   let totalCalls = 0;
@@ -60,6 +65,54 @@ function calculateT2iFallbackRate(log: RunLog): number | null {
   return (fallbackScenes / totalScenes) * 100;
 }
 
+interface LlmCostBreakdown {
+  scriptCost: number;
+  orchestratorCost: number;
+  scoringCost: number;
+  highlightFinderCost: number;
+  total: number;
+}
+
+function calculateLlmCost(log: RunLog): LlmCostBreakdown {
+  // Script expansion (Sonnet)
+  const scriptIn = log.scriptExpansion?.inputTokens ?? 0;
+  const scriptOut = log.scriptExpansion?.outputTokens ?? 0;
+  const scriptCost = (scriptIn / 1_000_000) * PRICE_SONNET_INPUT_PER_1M
+    + (scriptOut / 1_000_000) * PRICE_SONNET_OUTPUT_PER_1M;
+
+  // Visual orchestrator (Sonnet)
+  const orchIn = log.llmUsage?.orchestratorInputTokens ?? 0;
+  const orchOut = log.llmUsage?.orchestratorOutputTokens ?? 0;
+  const orchestratorCost = (orchIn / 1_000_000) * PRICE_SONNET_INPUT_PER_1M
+    + (orchOut / 1_000_000) * PRICE_SONNET_OUTPUT_PER_1M;
+
+  // Clip scoring (Haiku) — summed across all scenes
+  let scoringIn = 0;
+  let scoringOut = 0;
+  for (const scene of log.scenes) {
+    if (scene.broll?.scoringTokenUsage) {
+      scoringIn += scene.broll.scoringTokenUsage.inputTokens;
+      scoringOut += scene.broll.scoringTokenUsage.outputTokens;
+    }
+  }
+  const scoringCost = (scoringIn / 1_000_000) * PRICE_HAIKU_INPUT_PER_1M
+    + (scoringOut / 1_000_000) * PRICE_HAIKU_OUTPUT_PER_1M;
+
+  // Highlight finder timestamp picker (Haiku)
+  const hlIn = log.highlightFinder?.timestampPickerTokens?.inputTokens ?? 0;
+  const hlOut = log.highlightFinder?.timestampPickerTokens?.outputTokens ?? 0;
+  const highlightFinderCost = (hlIn / 1_000_000) * PRICE_HAIKU_INPUT_PER_1M
+    + (hlOut / 1_000_000) * PRICE_HAIKU_OUTPUT_PER_1M;
+
+  return {
+    scriptCost,
+    orchestratorCost,
+    scoringCost,
+    highlightFinderCost,
+    total: scriptCost + orchestratorCost + scoringCost + highlightFinderCost,
+  };
+}
+
 function calculateRunCost(log: RunLog): number {
   let total = 0;
 
@@ -84,6 +137,9 @@ function calculateRunCost(log: RunLog): number {
   // Vision API cost — billed per call
   const visionCalls = calculateVisionApiCalls(log);
   total += visionCalls * PRICE_VISION_PER_CALL;
+
+  // OpenRouter LLM costs
+  total += calculateLlmCost(log).total;
 
   return total;
 }
@@ -116,6 +172,12 @@ const RUNS_HEADERS = [
   'Vision API Cost ($)',
   'Avg Acquisition Time (sec)',
   'T2I Fallback Rate (%)',
+  'Script LLM Cost ($)',
+  'Orchestrator LLM Cost ($)',
+  'Scoring LLM Cost ($)',
+  'Highlight Finder Cost ($)',
+  'Highlight Video ID',
+  'Highlight Snippets',
 ];
 
 const SCENES_HEADERS = [
@@ -171,21 +233,14 @@ async function ensureHeaders(
   sheetName: string,
   headers: string[],
 ): Promise<void> {
-  // Check if first row exists
-  const res = await sheets.spreadsheets.values.get({
+  // Always overwrite the full header row — ensures new columns get headers
+  // even when older columns already existed from a previous deployment.
+  await sheets.spreadsheets.values.update({
     spreadsheetId: SHEET_ID,
-    range: `${sheetName}!A1:A1`,
+    range: `${sheetName}!A1`,
+    valueInputOption: 'RAW',
+    requestBody: { values: [headers] },
   });
-
-  if (!res.data.values || res.data.values.length === 0) {
-    // Write headers
-    await sheets.spreadsheets.values.update({
-      spreadsheetId: SHEET_ID,
-      range: `${sheetName}!A1`,
-      valueInputOption: 'RAW',
-      requestBody: { values: [headers] },
-    });
-  }
 }
 
 async function ensureSheetExists(
@@ -223,6 +278,7 @@ function buildRunRow(log: RunLog, logUrl: string | null): (string | number | nul
   const visionApiCost = (visionApiCalls * PRICE_VISION_PER_CALL).toFixed(3);
   const avgAcquisitionTime = calculateAvgAcquisitionTime(log);
   const t2iFallbackRate = calculateT2iFallbackRate(log);
+  const llmCost = calculateLlmCost(log);
 
   return [
     log.runId,
@@ -249,6 +305,12 @@ function buildRunRow(log: RunLog, logUrl: string | null): (string | number | nul
     visionApiCost,
     avgAcquisitionTime !== null ? avgAcquisitionTime.toFixed(1) : '',
     t2iFallbackRate !== null ? t2iFallbackRate.toFixed(1) : '',
+    llmCost.scriptCost.toFixed(4),
+    llmCost.orchestratorCost.toFixed(4),
+    llmCost.scoringCost.toFixed(4),
+    llmCost.highlightFinderCost.toFixed(4),
+    log.highlightFinder?.videoId || '',
+    log.highlightFinder?.snippetCount ?? '',
   ];
 }
 

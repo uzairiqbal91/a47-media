@@ -55,10 +55,16 @@ interface ExpanderInput {
   presenterConfig?: { slug: string; name: string; voice: string; videoPromptBase: string; negativePrompt: string; backgroundPromptFragment: string; compositeUrl: string | null } | null;
 }
 
+interface OpenRouterResult {
+  content: string;
+  inputTokens: number;
+  outputTokens: number;
+}
+
 async function callOpenRouter(
   systemPrompt: string,
   userPrompt: string,
-): Promise<string> {
+): Promise<OpenRouterResult> {
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) throw new Error('OPENROUTER_API_KEY not set');
 
@@ -89,8 +95,15 @@ async function callOpenRouter(
         throw new Error(`OpenRouter error: ${response.status} - ${JSON.stringify(errorData)}`);
       }
 
-      const data = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> };
-      return data.choices?.[0]?.message?.content ?? '';
+      const data = (await response.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+        usage?: { prompt_tokens?: number; completion_tokens?: number };
+      };
+      return {
+        content: data.choices?.[0]?.message?.content ?? '',
+        inputTokens: data.usage?.prompt_tokens ?? 0,
+        outputTokens: data.usage?.completion_tokens ?? 0,
+      };
     } catch (error) {
       lastError = error as Error;
       logger.warn({ attempt, error: (error as Error).message }, 'OpenRouter attempt failed');
@@ -452,7 +465,7 @@ ${effectsRef}
 ` : ''}
 ${buildOutputSchema(workerMode)}`;
 
-  const rawResponse = await callOpenRouter(systemPrompt, userPrompt);
+  const { content: rawResponse, inputTokens, outputTokens } = await callOpenRouter(systemPrompt, userPrompt);
   const parsed = parseJSON(rawResponse) as SceneInstruction[];
 
   if (!Array.isArray(parsed) || parsed.length === 0) {
@@ -497,6 +510,8 @@ ${buildOutputSchema(workerMode)}`;
     })),
     sceneCount: parsed.length,
     elapsedMs: Date.now() - startMs,
+    inputTokens,
+    outputTokens,
   };
 
   return { scenes: parsed, expansionLog };

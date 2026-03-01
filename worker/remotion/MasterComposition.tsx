@@ -65,7 +65,7 @@ export const MasterComposition: React.FC<MasterCompositionProps> = ({
             durationInFrames={seg.durationInFrames}
           >
             {seg.type === 'broll' ? (
-              <VideoClip clipPath={seg.clipPath} />
+              <VideoClip clipPath={seg.clipPath} volume={1} />
             ) : (
               <AbsoluteFill>
                 <OffthreadVideo

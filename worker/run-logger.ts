@@ -119,6 +119,20 @@ export interface ScriptExpansionLog {
   outputTokens?: number;
 }
 
+// ── Highlight Finder Logging ────────────────────────────────────────────
+
+export interface HighlightFinderLog {
+  enabled: boolean;
+  query: string | null;
+  videoId: string | null;
+  videoTitle: string | null;
+  captionsAvailable: boolean;
+  snippetCount: number;
+  /** Token usage from the AI timestamp-picker call (Haiku via OpenRouter) */
+  timestampPickerTokens?: { inputTokens: number; outputTokens: number };
+  elapsedMs?: number;
+}
+
 // ── Full Run Log ────────────────────────────────────────────────────────
 
 export interface RunLog {
@@ -157,6 +171,7 @@ export interface RunLog {
   };
 
   scriptExpansion: ScriptExpansionLog | null;
+  highlightFinder?: HighlightFinderLog;
   visualBrief?: VideoVisualBrief;
   llmUsage?: {
     orchestratorInputTokens?: number;
@@ -236,6 +251,10 @@ export class RunLogger {
 
   setVisualBrief(brief: VideoVisualBrief): void {
     this.log.visualBrief = brief;
+  }
+
+  setHighlightFinder(data: HighlightFinderLog): void {
+    this.log.highlightFinder = data;
   }
 
   setOrchestratorTokens(inputTokens: number, outputTokens: number): void {
