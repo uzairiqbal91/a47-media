@@ -194,6 +194,9 @@ export interface ContentOutput {
   tiktok_video_id?: string | null
   tiktok_url?: string | null
   tiktok_publish_id?: string | null
+  facebook_upload_status?: 'uploading' | 'completed' | 'failed' | null
+  facebook_video_id?: string | null
+  facebook_url?: string | null
 }
 
 // ============================================

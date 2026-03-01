@@ -156,6 +156,7 @@ export function SettingsForm({
     const platformNames: Record<string, string> = {
       youtube: 'YouTube',
       tiktok: 'TikTok',
+      facebook: 'Facebook',
     }
 
     for (const [platformId, platformName] of Object.entries(platformNames)) {
