@@ -90,6 +90,11 @@ export function VideoWizardModal({
   // Polling cancellation
   const abortRef = useRef<AbortController | null>(null)
 
+  // Ref to always access the latest saveVideo from inside pollVideoStatus
+  const saveVideoRef = useRef<(videoId: string, videoUrl: string, thumbnailUrl?: string) => Promise<void>>(
+    async () => {}
+  )
+
   // Keep articleId in sync
   useEffect(() => {
     if (articleId) {
@@ -243,7 +248,7 @@ export function VideoWizardModal({
           talking_style: wizardData.talkingStyle,
           expression: wizardData.expression,
           background: wizardData.backgroundUrl || undefined,
-          background_type: wizardData.backgroundUrl ? 'image' : 'video',
+          background_type: wizardData.backgroundUrl ? 'image' : 'color',
           width: String(wizardData.aspectRatio.width),
           height: String(wizardData.aspectRatio.height),
           pitch: String(wizardData.pitch),
@@ -304,7 +309,7 @@ export function VideoWizardModal({
               setGeneratedVideoUrl(statusData.data.video_url)
               setGeneratedVideoId(videoId)
               setGeneratedThumbnailUrl(statusData.data.thumbnail_url || null)
-              await saveVideo(videoId, statusData.data.video_url, statusData.data.thumbnail_url)
+              await saveVideoRef.current(videoId, statusData.data.video_url, statusData.data.thumbnail_url)
             }
             return
           }
@@ -382,6 +387,9 @@ export function VideoWizardModal({
     },
     [wizardData, articleTitle, articleId, onVideoSaved]
   )
+
+  // Keep ref in sync so pollVideoStatus always calls the latest saveVideo
+  useEffect(() => { saveVideoRef.current = saveVideo }, [saveVideo])
 
   const handleRetrySave = useCallback(() => {
     if (generatedVideoId && generatedVideoUrl) {

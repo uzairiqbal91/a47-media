@@ -30,39 +30,42 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: `Missing required fields: ${missing.join(', ')}` }, { status: 400 })
     }
 
-    // Use service client for storage operations (bypasses RLS for bucket access)
-    const serviceClient = await createServiceClient()
+    // Try to re-upload to Supabase storage, fall back to original URL
+    let finalVideoUrl = videoUrl
+    try {
+      const serviceClient = await createServiceClient()
+      const videoResponse = await fetch(videoUrl)
+      if (videoResponse.ok) {
+        const contentType = videoResponse.headers.get('content-type') || 'video/mp4'
+        const arrayBuffer = await videoResponse.arrayBuffer()
+        const buffer = Buffer.from(arrayBuffer)
+        const urlFileName = videoUrl.split('/').pop()?.split('?')[0] || 'video.mp4'
+        const fileName = `${user.id}/${Date.now()}-${urlFileName}`
 
-    const videoResponse = await fetch(videoUrl)
-    if (!videoResponse.ok) {
-      return NextResponse.json({ error: 'Failed to download video' }, { status: 400 })
+        const { error: uploadError } = await serviceClient.storage
+          .from('videos')
+          .upload(fileName, buffer, { contentType })
+
+        if (uploadError) {
+          console.warn('[videos] Storage upload failed, using original URL:', uploadError.message)
+        } else {
+          const { data: urlData } = serviceClient.storage
+            .from('videos')
+            .getPublicUrl(fileName)
+          if (urlData?.publicUrl) finalVideoUrl = urlData.publicUrl
+        }
+      } else {
+        console.warn('[videos] Could not download video for re-upload, using original URL')
+      }
+    } catch (uploadErr) {
+      console.warn('[videos] Re-upload failed, using original URL:', uploadErr)
     }
-
-    const contentType = videoResponse.headers.get('content-type') || 'video/mp4'
-    const arrayBuffer = await videoResponse.arrayBuffer()
-    const buffer = Buffer.from(arrayBuffer)
-
-    const urlFileName = videoUrl.split('/').pop()?.split('?')[0] || 'video.mp4'
-    const fileName = `${user.id}/${Date.now()}-${urlFileName}`
-
-    const { error: uploadError } = await serviceClient.storage
-      .from('videos')
-      .upload(fileName, buffer, { contentType })
-
-    if (uploadError) {
-      console.error('[videos] Upload error:', uploadError)
-      return NextResponse.json({ error: 'Failed to upload video' }, { status: 500 })
-    }
-
-    const { data: urlData } = serviceClient.storage
-      .from('videos')
-      .getPublicUrl(fileName)
 
     const { data, error } = await supabase
       .from('videos')
       .insert([{
         id: uuidv4(),
-        video_url: urlData?.publicUrl || videoUrl,
+        video_url: finalVideoUrl,
         avatar,
         platform,
         title,

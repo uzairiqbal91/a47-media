@@ -1,4 +1,4 @@
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import { Toaster } from 'sonner'
 import { DashboardNav } from '@/components/dashboard/DashboardNav'
@@ -26,6 +26,22 @@ export default async function DashboardLayout({
     supabase.from('lenses').select('id', { count: 'exact', head: true }).eq('publisher_id', user.id).is('archived_at', null),
   ])
 
+  // Auto-initialize credits for new users who don't have a row yet
+  let creditBalance = creditsResult.data?.balance ?? null
+  if (creditsResult.error?.code === 'PGRST116') {
+    try {
+      const serviceClient = await createServiceClient()
+      const { data: newCredits } = await serviceClient
+        .from('credits')
+        .insert({ publisher_id: user.id, balance: 1000 })
+        .select('balance')
+        .single()
+      if (newCredits) creditBalance = newCredits.balance
+    } catch {
+      // Silently fail — header will show null balance
+    }
+  }
+
   return (
     <div className="flex h-screen w-full overflow-hidden bg-[#F9FAFB]">
       {/* Sidebar Navigation */}
@@ -36,7 +52,7 @@ export default async function DashboardLayout({
         {/* Header */}
         <DashboardHeader
           user={user}
-          creditBalance={creditsResult.data?.balance ?? null}
+          creditBalance={creditBalance}
           lensCount={lensesResult.count ?? 0}
         />
 
