@@ -1,73 +1,38 @@
 'use client'
 
-import { useReducer, useState, useEffect, useCallback, type ReactNode } from 'react'
+import { useState, useEffect, useCallback, useRef, type ReactNode } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
-import { ArticleImage } from '@/components/articles/ArticleImage'
-import { ArticleDetailClient } from '@/components/articles/ArticleDetailClient'
-import { KeywordSearchPanel } from './KeywordSearchPanel'
-import { TopicCreationPanel } from './TopicCreationPanel'
+import { Newspaper, Search, Loader2 } from 'lucide-react'
 import { ArticleListView } from './right-panels/ArticleListView'
+import { BrowseArticleDetail } from './right-panels/BrowseArticleDetail'
+import { ResearchInputPanel } from './right-panels/ResearchInputPanel'
+import { ResearchBriefView } from './right-panels/ResearchBriefView'
 import { RightPanelLayout } from './right-panels/RightPanelLayout'
-import { Check, Lightbulb } from 'lucide-react'
-import type { WizardData, WizardArticle } from '@/types/wizard'
+import { detectInputType } from '@/lib/search/detect-input-type'
+import type { WizardData, WizardArticle, Step1State, Step1ActiveTile } from '@/types/wizard'
 
-// ── State machine ──
-
-type Step1View =
-  | { view: 'tiles' }
-  | { view: 'browsing' }
-  | { view: 'searching' }
-  | { view: 'topic' }
-  | { view: 'detail'; article: WizardArticle; returnTo: 'browsing' | 'searching' | 'topic' }
-  | { view: 'searchPreview'; article: WizardArticle }
-  | { view: 'topicPreview'; article: WizardArticle }
-  | { view: 'selected' }
-
-type Step1Action =
-  | { type: 'browse' }
-  | { type: 'search' }
-  | { type: 'openTopic' }
-  | { type: 'viewDetail'; article: WizardArticle; returnTo: 'browsing' | 'searching' | 'topic' }
-  | { type: 'searchPreview'; article: WizardArticle }
-  | { type: 'topicComplete'; article: WizardArticle }
-  | { type: 'select' }
-  | { type: 'back' }
-  | { type: 'reset' }
-
-function step1Reducer(state: Step1View, action: Step1Action): Step1View {
-  switch (action.type) {
-    case 'browse':
-      return { view: 'browsing' }
-    case 'search':
-      return { view: 'searching' }
-    case 'openTopic':
-      return { view: 'topic' }
-    case 'viewDetail':
-      return { view: 'detail', article: action.article, returnTo: action.returnTo }
-    case 'searchPreview':
-      return { view: 'searchPreview', article: action.article }
-    case 'topicComplete':
-      return { view: 'topicPreview', article: action.article }
-    case 'select':
-      return { view: 'selected' }
-    case 'back':
-      if (state.view === 'detail') return { view: state.returnTo }
-      if (state.view === 'searchPreview') return { view: 'searching' }
-      if (state.view === 'topicPreview') return { view: 'topic' }
-      if (state.view === 'browsing' || state.view === 'searching' || state.view === 'topic') return { view: 'tiles' }
-      if (state.view === 'selected') return { view: 'tiles' }
-      return state
-    case 'reset':
-      return { view: 'tiles' }
-    default:
-      return state
-  }
-}
-
-// ── Component ──
+// ── Constants ──
 
 const PAGE_SIZE = 9
+
+// ── Types ──
+
+interface ArticleDetailJson {
+  publication?: string
+  background_context?: string | null
+  what_this_involves?: string | null
+  why_this_matters?: string | null
+  infobox_summary?: string[]
+  verified_sources?: Array<{ name: string; url: string }>
+  pull_quote?: string | null
+}
+
+interface ResearchSource {
+  name: string
+  url: string
+  date?: string
+}
 
 interface Step1Props {
   wizardData: WizardData
@@ -77,7 +42,10 @@ interface Step1Props {
   onCancel: () => void
   autoOpenSearch?: boolean
   onRightPanelUpdate: (content: ReactNode, key: string) => void
+  isActive?: boolean
 }
+
+// ── Component ──
 
 export function Step1SelectArticle({
   wizardData,
@@ -87,13 +55,14 @@ export function Step1SelectArticle({
   onCancel,
   autoOpenSearch,
   onRightPanelUpdate,
+  isActive = true,
 }: Step1Props) {
   const article = wizardData.article
 
-  const [state, dispatch] = useReducer(
-    step1Reducer,
-    autoOpenSearch ? { view: 'searching' as const } : article ? { view: 'selected' as const } : { view: 'tiles' as const }
-  )
+  // ── Core state ──
+  const [activeTile, setActiveTile] = useState<Step1ActiveTile | null>(null)
+  const [viewState, setViewState] = useState<Step1State>({ view: 'empty' })
+  const isProcessing = viewState.view === 'research-processing'
 
   // ── Browse data ──
   const [browseArticles, setBrowseArticles] = useState<WizardArticle[]>([])
@@ -101,6 +70,26 @@ export function Step1SelectArticle({
   const [browseHasMore, setBrowseHasMore] = useState(true)
   const [browseOffset, setBrowseOffset] = useState(0)
 
+  // ── Research data ──
+  const [researchSources, setResearchSources] = useState<ResearchSource[]>([])
+  const [researchError, setResearchError] = useState<string | null>(null)
+
+  // ── Refs ──
+  const abortRef = useRef<AbortController | null>(null)
+  const requestIdRef = useRef(0)
+  const isSubmittingRef = useRef(false)
+  const extractionCache = useRef<Map<string, ArticleDetailJson>>(new Map())
+  const hasInitialized = useRef(false)
+  const prevActiveRef = useRef(isActive)
+
+  // ── Cleanup on unmount ──
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort()
+    }
+  }, [])
+
+  // ── Article fetch ──
   const fetchArticles = useCallback(async (offset: number) => {
     setBrowseLoading(true)
     try {
@@ -133,457 +122,377 @@ export function Step1SelectArticle({
     }
   }, [userId])
 
-  // Auto-fetch on browse entry
+  // Auto-fetch articles on first browse
   useEffect(() => {
-    if (state.view === 'browsing' && browseArticles.length === 0) {
+    if (viewState.view === 'browse-list' && browseArticles.length === 0) {
       fetchArticles(0)
     }
-  }, [state.view, browseArticles.length, fetchArticles])
+  }, [viewState.view, browseArticles.length, fetchArticles])
 
   const handleLoadMore = useCallback(() => {
     fetchArticles(browseOffset)
   }, [browseOffset, fetchArticles])
 
-  // ── Right panel updates ──
-  useEffect(() => {
-    if (state.view === 'browsing') {
-      onRightPanelUpdate(
-        <ArticleListView
-          articles={browseArticles}
-          isLoading={browseLoading}
-          hasMore={browseHasMore}
-          onLoadMore={handleLoadMore}
-          onArticleClick={(a) => dispatch({ type: 'viewDetail', article: a, returnTo: 'browsing' })}
-          mode="browse"
-        />,
-        `step1-browse-${browseArticles.length}`
-      )
+  // ── Tile click handlers ──
+  const handleBrowseClick = useCallback(() => {
+    if (isProcessing) return
+    setActiveTile('browse')
+    setViewState({ view: 'browse-list' })
+  }, [isProcessing])
+
+  const handleResearchClick = useCallback(() => {
+    if (isProcessing) return
+    setActiveTile('research')
+    setViewState({ view: 'research-input' })
+    setResearchError(null)
+  }, [isProcessing])
+
+  // ── Article actions ──
+  const handleArticleClick = useCallback((a: WizardArticle) => {
+    setViewState({ view: 'browse-detail', detailArticle: a })
+  }, [])
+
+  const handleCreateContent = useCallback((selectedArticle: WizardArticle) => {
+    updateWizardData({ article: selectedArticle })
+    nextStep()
+  }, [updateWizardData, nextStep])
+
+  // ── Research pipeline ──
+  const handleResearchSubmit = useCallback(async (input: string) => {
+    if (isSubmittingRef.current) return
+    isSubmittingRef.current = true
+
+    // Abort any previous request
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+    const thisRequestId = ++requestIdRef.current
+
+    const { type, normalizedUrl } = detectInputType(input)
+
+    setViewState({ view: 'research-processing', query: input })
+    setActiveTile('research')
+    setResearchSources([])
+    setResearchError(null)
+
+    try {
+      if (type === 'url') {
+        // URL path: single call to /api/search/process
+        const res = await fetch('/api/search/process', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            url: normalizedUrl,
+            title: input,
+            keyword: input,
+            source_name: '',
+          }),
+          signal: controller.signal,
+        })
+        if (!res.ok) throw new Error(`Research failed (${res.status})`)
+        if (requestIdRef.current !== thisRequestId) return
+
+        const data = await res.json()
+
+        // Fetch the inserted article from Supabase
+        const supabase = createClient()
+        const { data: articleData, error: fetchErr } = await supabase
+          .from('news')
+          .select('news_id, title, summary, category, date, created_at, trending_velocity, image_scrape_url, "Geo region", source_type, original_url, deep_research_article, publisher_id')
+          .eq('news_id', data.news_id)
+          .single()
+        if (fetchErr) throw new Error('Failed to load research result')
+        if (requestIdRef.current !== thisRequestId) return
+
+        const researchArticle = articleData as unknown as WizardArticle
+
+        // Extract sources from article data
+        setResearchSources([{
+          name: data.title || 'Source',
+          url: normalizedUrl!,
+          date: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
+        }])
+
+        setViewState({ view: 'research-brief', researchBrief: researchArticle })
+      } else {
+        // Topic path: call /api/search/topic (does Grok research + Claude synthesis + INSERT)
+        const res = await fetch('/api/search/topic', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ topic: input }),
+          signal: controller.signal,
+        })
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({ error: 'Research failed' }))
+          throw new Error(errData.error || `Research failed (${res.status})`)
+        }
+        if (requestIdRef.current !== thisRequestId) return
+
+        const data = await res.json()
+        if (!data.success || !data.article) {
+          throw new Error('No research data returned')
+        }
+
+        const topicArticle = data.article as WizardArticle
+
+        // Extract sources from response
+        if (data.article.sources && Array.isArray(data.article.sources)) {
+          setResearchSources(
+            data.article.sources.map((s: { title?: string; source_name?: string; url?: string }) => ({
+              name: s.title || s.source_name || 'Source',
+              url: s.url || '',
+              date: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
+            }))
+          )
+        }
+
+        setViewState({ view: 'research-brief', researchBrief: topicArticle })
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return
+      if (requestIdRef.current !== thisRequestId) return
+      setResearchError(err instanceof Error ? err.message : 'Research failed. Please try again.')
+    } finally {
+      isSubmittingRef.current = false
     }
-  }, [state.view, browseArticles, browseLoading, browseHasMore, handleLoadMore, onRightPanelUpdate])
+  }, [])
 
-  useEffect(() => {
-    if (state.view === 'detail') {
-      const detailArticle = state.article
-      onRightPanelUpdate(
-        <RightPanelLayout label="Article detail">
-          {/* Article header */}
-          <div>
-            <h3 className="text-lg font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif] mb-2">
-              {detailArticle.title}
-            </h3>
-            {detailArticle.image_scrape_url && (
-              <ArticleImage
-                src={detailArticle.image_scrape_url}
-                alt={detailArticle.title}
-                className="relative w-full h-40 rounded-lg overflow-hidden mb-3"
-              />
-            )}
-            {detailArticle.summary && (
-              <p className="text-sm text-muted-foreground leading-relaxed mb-4">
-                {detailArticle.summary}
-              </p>
-            )}
-          </div>
+  const handleCancelResearch = useCallback(() => {
+    abortRef.current?.abort()
+    isSubmittingRef.current = false
+    setViewState({ view: 'research-input' })
+    setResearchError(null)
+  }, [])
 
-          {/* Extracted content */}
-          <ArticleDetailClient
-            articleId={detailArticle.news_id}
-            cachedData={null}
-          />
-
-          {/* Actions */}
-          <div className="sticky bottom-0 bg-background/95 backdrop-blur-sm border-t py-4 flex gap-3">
-            <Button
-              variant="ghost"
-              onClick={() => dispatch({ type: 'back' })}
-            >
-              Back to List
-            </Button>
-            <Button
-              variant="default"
-              onClick={() => {
-                updateWizardData({ article: detailArticle })
-                dispatch({ type: 'select' })
-              }}
-            >
-              Create Content
-            </Button>
-          </div>
-        </RightPanelLayout>,
-        `step1-detail-${detailArticle.news_id}`
-      )
+  const handleRetryResearch = useCallback(() => {
+    if (viewState.view === 'research-processing') {
+      const query = viewState.query
+      setResearchError(null)
+      setViewState({ view: 'research-input' })
+      // Re-submit after state update
+      setTimeout(() => handleResearchSubmit(query), 0)
     }
-  }, [state, onRightPanelUpdate, updateWizardData])
+  }, [viewState, handleResearchSubmit])
 
-  // Right panel for search preview (processed article detail)
-  useEffect(() => {
-    if (state.view === 'searchPreview') {
-      const previewArticle = state.article
-      onRightPanelUpdate(
-        <RightPanelLayout label="Article preview">
-          {/* Article header */}
-          <div>
-            <h3 className="text-lg font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif] mb-2">
-              {previewArticle.title}
-            </h3>
-            {previewArticle.image_scrape_url && (
-              <ArticleImage
-                src={previewArticle.image_scrape_url}
-                alt={previewArticle.title}
-                className="relative w-full h-40 rounded-lg overflow-hidden mb-3"
-              />
-            )}
-            {previewArticle.summary && (
-              <p className="text-sm text-muted-foreground leading-relaxed mb-4">
-                {previewArticle.summary}
-              </p>
-            )}
-          </div>
-
-          {/* Extracted content */}
-          <ArticleDetailClient
-            articleId={previewArticle.news_id}
-            cachedData={null}
-          />
-
-          {/* Actions */}
-          <div className="sticky bottom-0 bg-background/95 backdrop-blur-sm border-t py-4 flex gap-3">
-            <Button
-              variant="default"
-              onClick={() => {
-                updateWizardData({ article: previewArticle })
-                dispatch({ type: 'select' })
-              }}
-            >
-              Use This Article
-            </Button>
-          </div>
-        </RightPanelLayout>,
-        `step1-search-preview-${previewArticle.news_id}`
-      )
-    }
-  }, [state, onRightPanelUpdate, updateWizardData])
-
-  // Right panel for topic preview (synthesized article detail)
-  useEffect(() => {
-    if (state.view === 'topicPreview') {
-      const topicArticle = state.article
-      onRightPanelUpdate(
-        <RightPanelLayout label="Synthesized article">
-          {/* Article header */}
-          <div>
-            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-primary/10 text-primary mb-2">
-              AI-synthesized from topic
-            </span>
-            <h3 className="text-lg font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif] mb-2">
-              {topicArticle.title}
-            </h3>
-            {topicArticle.summary && (
-              <p className="text-sm text-muted-foreground leading-relaxed mb-4">
-                {topicArticle.summary}
-              </p>
-            )}
-          </div>
-
-          {/* Full synthesized content */}
-          {topicArticle.deep_research_article && (
-            <div className="prose prose-sm max-w-none text-foreground">
-              <div className="whitespace-pre-line text-sm leading-relaxed">
-                {topicArticle.deep_research_article}
-              </div>
-            </div>
-          )}
-
-          {/* Actions */}
-          <div className="sticky bottom-0 bg-background/95 backdrop-blur-sm border-t py-4 flex gap-3">
-            <Button
-              variant="default"
-              onClick={() => {
-                updateWizardData({ article: topicArticle })
-                dispatch({ type: 'select' })
-              }}
-            >
-              Use This Article
-            </Button>
-          </div>
-        </RightPanelLayout>,
-        `step1-topic-preview-${topicArticle.news_id}`
-      )
-    }
-  }, [state, onRightPanelUpdate, updateWizardData])
-
-  useEffect(() => {
-    if (state.view === 'selected' && article) {
-      onRightPanelUpdate(
-        <RightPanelLayout label="Article selected">
-          <div className="flex items-center gap-3 p-4 bg-primary/5 border border-primary/20 rounded-xl">
-            <div className="w-8 h-8 rounded-full bg-primary/10 flex items-center justify-center flex-shrink-0">
-              <Check className="w-4 h-4 text-primary" />
-            </div>
-            <div className="min-w-0">
-              <p className="text-xs font-semibold text-primary mb-0.5">Article Selected</p>
-              <p className="text-sm font-bold text-foreground line-clamp-2 font-['Saira_Semi_Condensed',sans-serif]">
-                {article.title}
+  // ── Right panel sync function ──
+  const syncRightPanel = useCallback(() => {
+    switch (viewState.view) {
+      case 'empty':
+        onRightPanelUpdate(
+          <RightPanelLayout label="Welcome">
+            <div className="flex flex-col items-center justify-center h-full text-center py-16">
+              <h3 className="text-lg font-['Saira_Semi_Condensed',sans-serif] font-semibold text-foreground mb-2">
+                Select a source to get started
+              </h3>
+              <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif] max-w-sm">
+                Browse the A47 news feed or research any topic from the web.
               </p>
             </div>
-          </div>
-        </RightPanelLayout>,
-        `step1-selected-${article.news_id}`
-      )
+          </RightPanelLayout>,
+          'step1-empty'
+        )
+        break
+
+      case 'browse-list':
+        onRightPanelUpdate(
+          <ArticleListView
+            articles={browseArticles}
+            isLoading={browseLoading}
+            hasMore={browseHasMore}
+            onLoadMore={handleLoadMore}
+            onArticleClick={handleArticleClick}
+            mode="browse"
+          />,
+          'step1-browse-list'
+        )
+        break
+
+      case 'browse-detail':
+        onRightPanelUpdate(
+          <RightPanelLayout label="Article detail">
+            <BrowseArticleDetail
+              article={viewState.detailArticle}
+              cachedExtraction={extractionCache.current.get(String(viewState.detailArticle.news_id)) ?? null}
+              onExtractionLoaded={(data) => extractionCache.current.set(String(viewState.detailArticle.news_id), data)}
+              onCreateContent={handleCreateContent}
+              onBack={() => setViewState({ view: 'browse-list' })}
+            />
+          </RightPanelLayout>,
+          `step1-detail-${viewState.detailArticle.news_id}`
+        )
+        break
+
+      case 'research-input':
+        onRightPanelUpdate(
+          <RightPanelLayout label="Research input">
+            <ResearchInputPanel onSubmit={handleResearchSubmit} />
+          </RightPanelLayout>,
+          'step1-research-input'
+        )
+        break
+
+      case 'research-processing':
+      case 'research-brief':
+        onRightPanelUpdate(
+          <RightPanelLayout label="Research brief">
+            <ResearchBriefView
+              state={viewState}
+              sources={researchSources}
+              error={researchError}
+              onCreateContent={handleCreateContent}
+              onTryDifferent={() => {
+                setViewState({ view: 'research-input' })
+                setResearchError(null)
+              }}
+              onCancel={handleCancelResearch}
+              onRetry={handleRetryResearch}
+            />
+          </RightPanelLayout>,
+          'step1-research-brief'
+        )
+        break
     }
-  }, [state.view, article, onRightPanelUpdate])
+  }, [
+    viewState, browseArticles, browseLoading, browseHasMore,
+    researchSources, researchError,
+    handleLoadMore, handleArticleClick, handleCreateContent,
+    handleResearchSubmit, handleCancelResearch, handleRetryResearch,
+    onRightPanelUpdate,
+  ])
 
-  // ── Helpers ──
-  const getViralityLevel = (v: string | null): 'high' | 'medium' | 'low' => {
-    if (!v) return 'low'
-    const lower = v.toLowerCase()
-    if (lower.includes('high') || lower.includes('explosive')) return 'high'
-    if (lower.includes('medium') || lower.includes('moderate')) return 'medium'
-    return 'low'
-  }
+  // ── Right panel push on viewState/data changes ──
+  useEffect(() => {
+    if (!isActive) return
+    syncRightPanel()
+  }, [isActive, syncRightPanel])
 
+  // ── Re-sync right panel when step becomes active again (back-navigation) ──
+  useEffect(() => {
+    if (isActive && !prevActiveRef.current) {
+      syncRightPanel()
+    }
+    prevActiveRef.current = isActive
+  }, [isActive, syncRightPanel])
+
+  // ── URL param initialization ──
+  useEffect(() => {
+    if (hasInitialized.current) return
+    if (wizardData.article && viewState.view === 'empty') {
+      hasInitialized.current = true
+      setActiveTile('browse')
+      setViewState({ view: 'browse-detail', detailArticle: wizardData.article })
+    } else if (autoOpenSearch && viewState.view === 'empty') {
+      hasInitialized.current = true
+      setActiveTile('research')
+      setViewState({ view: 'research-input' })
+    }
+  }, [wizardData.article, autoOpenSearch, viewState.view])
+
+  // ── Continue handler ──
   const handleContinue = () => {
     if (article) nextStep()
   }
 
-  const handleChangeArticle = () => {
-    updateWizardData({ article: null })
-    dispatch({ type: 'reset' })
-  }
-
   // ── Render ──
   return (
-    <div className="p-8">
+    <div className="p-6">
+      {/* Header */}
       <div className="mb-6">
-        <h3 className="text-lg font-bold text-foreground mb-2">
-          Select a News Article
+        <h3 className="text-lg font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif] mb-1">
+          Find Your Source
         </h3>
-        <p className="text-muted-foreground">
-          Choose the article you want to transform into your brand voice
+        <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+          Choose the foundation for your content
         </p>
       </div>
 
-      {/* Selected article summary */}
-      {(state.view === 'selected' && article) ? (
-        <div className="mb-8">
-          <div className="bg-muted/50 rounded-xl border-2 border-primary p-6">
-            <div className="flex items-center gap-3 mb-4 flex-wrap">
-              {article.source_type === 'user_topic' && (
-                <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-primary/10 text-primary">
-                  AI-synthesized
-                </span>
-              )}
-              <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-primary/10 text-primary">
-                {article.category || 'Uncategorized'}
-              </span>
-              {article['Geo region'] && (
-                <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-semibold bg-muted text-foreground">
-                  {article['Geo region']}
-                </span>
-              )}
-              {article.trending_velocity && (() => {
-                const level = getViralityLevel(article.trending_velocity)
-                return (
-                  <span className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-semibold ${
-                    level === 'high'
-                      ? 'bg-rose-50 text-rose-600'
-                      : level === 'medium'
-                      ? 'bg-amber-50 text-amber-600'
-                      : 'bg-muted/50 text-muted-foreground'
-                  }`}>
-                    {level.charAt(0).toUpperCase() + level.slice(1)} Virality
-                  </span>
-                )
-              })()}
-              <span className="text-xs text-muted-foreground ml-auto">
-                {new Date(article.date || article.created_at || '').toLocaleDateString('en-US', {
-                  year: 'numeric', month: 'long', day: 'numeric'
-                })}
-              </span>
+      {/* Two Tiles */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-6">
+        {/* Browse Feed */}
+        <button
+          onClick={handleBrowseClick}
+          disabled={isProcessing}
+          className={`rounded-xl border-2 p-5 text-left transition-all ${
+            isProcessing
+              ? 'opacity-50 cursor-not-allowed border-border bg-muted/30'
+              : activeTile === 'browse'
+              ? 'border-primary bg-primary/5'
+              : 'border-dashed border-border hover:border-primary hover:bg-primary/5 cursor-pointer'
+          }`}
+        >
+          <div className="flex items-start gap-3">
+            <div className={`w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0 transition-colors ${
+              activeTile === 'browse' ? 'bg-primary/20' : 'bg-primary/10'
+            }`}>
+              <Newspaper className="w-5 h-5 text-primary" />
             </div>
-
-            <h4 className="text-xl font-bold text-foreground mb-4">
-              {article.title}
-            </h4>
-
-            {article.image_scrape_url && (
-              <ArticleImage
-                src={article.image_scrape_url}
-                alt={article.title}
-                className="relative w-full h-48 rounded-lg overflow-hidden mb-4"
-              />
-            )}
-
-            <p className="text-foreground leading-relaxed mb-4">
-              {article.summary || article.blurb}
-            </p>
-
-            <Button variant="ghost" size="default" onClick={handleChangeArticle}>
-              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
-              </svg>
-              Change Article
-            </Button>
+            <div>
+              <h4 className="text-sm font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif] mb-0.5">
+                Browse Feed
+              </h4>
+              <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                Browse A47&apos;s curated news feed
+              </p>
+            </div>
           </div>
-        </div>
-      ) : (state.view === 'searching' || state.view === 'searchPreview') ? (
-        /* Keyword search panel — stays visible during preview */
-        <div className="mb-8">
-          <KeywordSearchPanel
-            onArticleSelected={(selectedArticle) => {
-              updateWizardData({ article: selectedArticle })
-              dispatch({ type: 'select' })
-            }}
-            onArticleProcessed={(processedArticle) => {
-              dispatch({ type: 'searchPreview', article: processedArticle })
-            }}
-            onClose={() => dispatch({ type: 'back' })}
-            userId={userId}
-            onRightPanelUpdate={state.view === 'searchPreview' ? undefined : onRightPanelUpdate}
-          />
-        </div>
-      ) : (state.view === 'topic' || state.view === 'topicPreview') ? (
-        /* Topic creation panel */
-        <div className="mb-8">
-          <TopicCreationPanel
-            onArticleCreated={(createdArticle) => {
-              updateWizardData({ article: createdArticle })
-              dispatch({ type: 'select' })
-            }}
-            onClose={() => dispatch({ type: 'back' })}
-          />
-        </div>
-      ) : (
-        /* Tiles: Browse, Search, or Create from Topic */
-        <div className="mb-8">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            {/* Browse A47 Articles */}
-            <button
-              onClick={() => dispatch({ type: 'browse' })}
-              className="bg-muted/50 rounded-xl border-2 border-dashed border p-6 hover:border-primary hover:bg-primary/5 transition-all cursor-pointer group h-full text-left"
-            >
-              <div className="text-center">
-                <div className="w-14 h-14 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-3 group-hover:bg-primary/20 transition-colors">
-                  <svg className="w-7 h-7 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z" />
-                  </svg>
-                </div>
-                <h4 className="text-base font-bold text-foreground mb-1.5 group-hover:text-primary transition-colors">
-                  Browse A47 Articles
-                </h4>
-                <p className="text-sm text-muted-foreground mb-3">
-                  Choose from A47&apos;s curated news feed
-                </p>
-                <div className="inline-flex items-center gap-2 text-primary font-semibold text-sm group-hover:gap-3 transition-all">
-                  Browse
-                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                  </svg>
-                </div>
-              </div>
-            </button>
+        </button>
 
-            {/* Search the Web */}
-            <button
-              onClick={() => dispatch({ type: 'search' })}
-              className="bg-muted/50 rounded-xl border-2 border-dashed border p-6 hover:border-primary hover:bg-primary/5 transition-all cursor-pointer group h-full text-left"
-            >
-              <div className="text-center">
-                <div className="w-14 h-14 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-3 group-hover:bg-primary/20 transition-colors">
-                  <svg className="w-7 h-7 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-                  </svg>
-                </div>
-                <h4 className="text-base font-bold text-foreground mb-1.5 group-hover:text-primary transition-colors">
-                  Search the Web
-                </h4>
-                <p className="text-sm text-muted-foreground mb-3">
-                  Find trending articles on any topic
-                </p>
-                <div className="inline-flex items-center gap-2 text-primary font-semibold text-sm group-hover:gap-3 transition-all">
-                  Search
-                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                  </svg>
-                </div>
-              </div>
-            </button>
+        {/* Research & Create */}
+        <button
+          onClick={handleResearchClick}
+          disabled={isProcessing}
+          className={`rounded-xl border-2 p-5 text-left transition-all ${
+            isProcessing
+              ? 'opacity-50 cursor-not-allowed border-border bg-muted/30'
+              : activeTile === 'research'
+              ? 'border-primary bg-primary/5'
+              : 'border-dashed border-border hover:border-primary hover:bg-primary/5 cursor-pointer'
+          }`}
+        >
+          <div className="flex items-start gap-3">
+            <div className={`w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0 transition-colors ${
+              activeTile === 'research' ? 'bg-primary/20' : 'bg-primary/10'
+            }`}>
+              <Search className="w-5 h-5 text-primary" />
+            </div>
+            <div>
+              <h4 className="text-sm font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif] mb-0.5">
+                Research &amp; Create
+              </h4>
+              <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                Type a topic or paste a URL
+              </p>
+            </div>
+          </div>
+        </button>
+      </div>
 
-            {/* Create from Topic */}
-            <button
-              onClick={() => dispatch({ type: 'openTopic' })}
-              className="bg-muted/50 rounded-xl border-2 border-dashed border p-6 hover:border-primary hover:bg-primary/5 transition-all cursor-pointer group h-full text-left"
-            >
-              <div className="text-center">
-                <div className="w-14 h-14 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-3 group-hover:bg-primary/20 transition-colors">
-                  <Lightbulb className="w-7 h-7 text-primary" />
-                </div>
-                <h4 className="text-base font-bold text-foreground mb-1.5 group-hover:text-primary transition-colors">
-                  Create from Topic
-                </h4>
-                <p className="text-sm text-muted-foreground mb-3">
-                  Start from an idea — AI researches and builds a foundation
-                </p>
-                <div className="inline-flex items-center gap-2 text-primary font-semibold text-sm group-hover:gap-3 transition-all">
-                  Create
-                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                  </svg>
-                </div>
-              </div>
-            </button>
+      {/* Contextual fill below tiles */}
+      {isProcessing && viewState.view === 'research-processing' && (
+        <div className="mb-6 bg-muted/50 rounded-xl border p-4">
+          <div className="flex items-center gap-3">
+            <Loader2 className="w-4 h-4 text-primary animate-spin flex-shrink-0" />
+            <div>
+              <p className="text-sm font-semibold text-foreground font-['Montserrat',sans-serif]">
+                Researching...
+              </p>
+              <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif] truncate max-w-[240px]">
+                &quot;{viewState.query}&quot;
+              </p>
+            </div>
           </div>
         </div>
       )}
 
-      {/* Left panel status for browse mode */}
-      {state.view === 'browsing' && (
-        <div className="mb-8">
-          <div className="bg-muted/50 rounded-xl border p-4">
-            <p className="text-sm text-muted-foreground">
-              <span className="font-semibold text-foreground">Browsing articles</span> — Select an article from the list on the right panel
-            </p>
-            <button
-              onClick={() => dispatch({ type: 'back' })}
-              className="mt-2 text-xs text-muted-foreground hover:text-foreground transition-colors underline"
-            >
-              Back to options
-            </button>
-          </div>
+      {activeTile === 'browse' && !isProcessing && (
+        <div className="mb-6 text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+          Browse A47&apos;s curated news feed — click any article to preview
         </div>
       )}
 
-      {/* Left panel status for topic preview */}
-      {state.view === 'topicPreview' && (
-        <div className="mb-8">
-          <div className="bg-muted/50 rounded-xl border p-4">
-            <p className="text-sm text-muted-foreground">
-              <span className="font-semibold text-foreground">Topic article ready</span> — Review the synthesized article on the right and click &quot;Use This Article&quot; to proceed
-            </p>
-            <button
-              onClick={() => dispatch({ type: 'back' })}
-              className="mt-2 text-xs text-muted-foreground hover:text-foreground transition-colors underline"
-            >
-              Back to topic input
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Left panel status for detail view */}
-      {state.view === 'detail' && (
-        <div className="mb-8">
-          <div className="bg-muted/50 rounded-xl border p-4">
-            <p className="text-sm text-muted-foreground">
-              <span className="font-semibold text-foreground">Viewing article</span> — Read the full article on the right and click "Create Content" to proceed
-            </p>
-            <button
-              onClick={() => dispatch({ type: 'back' })}
-              className="mt-2 text-xs text-muted-foreground hover:text-foreground transition-colors underline"
-            >
-              Back to list
-            </button>
-          </div>
+      {activeTile === 'research' && !isProcessing && viewState.view === 'research-input' && (
+        <div className="mb-6 text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+          Enter a topic or paste a URL to research
         </div>
       )}
 
@@ -599,7 +508,7 @@ export function Step1SelectArticle({
           disabled={!article}
         >
           Continue
-          <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <svg className="w-5 h-5 ml-1" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
           </svg>
         </Button>
