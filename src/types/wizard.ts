@@ -82,6 +82,17 @@ export interface WizardContent {
   [key: string]: unknown
 }
 
+/** Step 1 right-panel view state (discriminated union — impossible states unrepresentable) */
+export type Step1State =
+  | { view: 'empty' }
+  | { view: 'browse-list' }
+  | { view: 'browse-detail'; detailArticle: WizardArticle }
+  | { view: 'research-input' }
+  | { view: 'research-processing'; query: string }
+  | { view: 'research-brief'; researchBrief: WizardArticle }
+
+export type Step1ActiveTile = 'browse' | 'research'
+
 /** Core wizard state */
 export interface WizardData {
   article: WizardArticle | null

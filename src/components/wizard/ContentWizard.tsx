@@ -197,6 +197,7 @@ export function ContentWizard({
             onCancel={handleCancel}
             autoOpenSearch={autoOpenSearch}
             onRightPanelUpdate={updateRightPanel}
+            isActive={currentStep?.id === 'article'}
           />
         )
       case 'format':
@@ -256,7 +257,7 @@ export function ContentWizard({
       default:
         return null
     }
-  }, [wizardData, updateWizardData, userId, formats, lenses, nextStep, prevStep, handleCancel, autoOpenSearch, updateRightPanel])
+  }, [wizardData, updateWizardData, userId, formats, lenses, nextStep, prevStep, handleCancel, autoOpenSearch, updateRightPanel, currentStep])
 
   return (
     <div className="w-full flex flex-col overflow-hidden bg-background" style={{ height: 'calc(100vh - 4rem)' }}>
@@ -296,7 +297,7 @@ export function ContentWizard({
             onStepClick={handleStepClick}
             selectionSummaries={selectionSummaries}
             renderContent={renderStepContent}
-            keepAliveStepIds={['content']}
+            keepAliveStepIds={['content', 'article']}
           />
         </div>
 
