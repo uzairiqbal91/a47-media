@@ -22,6 +22,7 @@ import type { MasterTimeline } from './timing-orchestrator.js';
 import { renderOverlays, renderTextCards, renderMasterOverlays } from './remotion/render.js';
 import { RunLogger } from './run-logger.js';
 import { logToSheets } from './sheets-logger.js';
+import { refineScript } from './script-refiner.js';
 import * as video from './pipeline/video.js';
 import { logger } from './logger.js';
 
@@ -181,9 +182,45 @@ async function processJob(job: WorkerJob): Promise<void> {
           shotType: b.shot_type,
           narration: b.narration,
           visualDescription: b.visual_description,
+          audioNotes: b.audio_notes || '',
+          onScreenText: b.on_screen_text || '',
         })),
       })),
     });
+
+    const workerMode: VideoWorkerMode = job.videoType?.worker_mode || 'presenter';
+
+    // Phase 0.5: Script Refinement (presenter/voiceover only)
+    if (
+      process.env.ENABLE_SCRIPT_REFINER === 'true' &&
+      (workerMode === 'presenter' || workerMode === 'voiceover')
+    ) {
+      await reportProgress({
+        runId: job.runId,
+        contentOutputId: job.contentOutputId,
+        progress: 3,
+        stage: 'Refining script...',
+      });
+      try {
+        const refinerResult = await refineScript({
+          videoStructure: job.videoStructure,
+          newsContent: job.newsContent,
+          selectedAngle: job.selectedAngle,
+          lensMarkdown: job.lensMarkdown,
+          presenterSlug: job.presenterConfig?.slug,
+          durationSec: job.durationSec,
+          workerMode,
+        });
+        runLog.setScriptRefinement(refinerResult);
+        logger.info(
+          { refined: refinerResult.refined, drift: refinerResult.wordBudgetDrift.toFixed(1), elapsedMs: refinerResult.elapsedMs },
+          'Script refinement complete',
+        );
+      } catch (err) {
+        logger.warn({ err }, 'Script refiner failed — proceeding with draft narration');
+        runLog.setScriptRefinement({ refined: false, error: String(err) });
+      }
+    }
 
     // Phase 1: Script expansion
     await reportProgress({
@@ -192,8 +229,6 @@ async function processJob(job: WorkerJob): Promise<void> {
       progress: 5,
       stage: 'Expanding storyboard...',
     });
-
-    const workerMode: VideoWorkerMode = job.videoType?.worker_mode || 'presenter';
     const sceneConfig = SceneConfigSchema.parse(job.videoType?.scene_config || {});
 
     const { scenes, expansionLog } = await expandStoryboard({

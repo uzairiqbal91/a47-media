@@ -23,7 +23,41 @@ const WIDTH = 720;
 const HEIGHT = 1280;
 const I2V_MODEL = 'omnihuman-1.5';
 const MIN_BROLL_SEC = 1.0;
+const MIN_BROLL_GUARANTEED_SEC = 3.0; // minimum b-roll to be visually meaningful
+const MIN_ONCAM_SEC = 2.0; // presenter must appear briefly
+const ONCAM_RATIO_TARGET = 0.6; // 60% on-cam / 40% b-roll for TTS >= 8s
+const SHORT_TTS_THRESHOLD = 8.0; // below this, guarantee min b-roll instead of ratio
 const DEFAULT_CARD_DURATION_SEC = 5;
+
+/**
+ * Calculate on-cam duration ensuring b-roll gets at least MIN_BROLL_GUARANTEED_SEC.
+ * Short TTS (<8s): cap on-cam to guarantee minimum b-roll.
+ * Long TTS (>=8s): use 60/40 proportional split.
+ * Always respects MIN_ONCAM_SEC floor.
+ */
+function computeOnCamDuration(ttsDuration: number, requestedOnCamSec: number): number {
+  if (ttsDuration <= MIN_ONCAM_SEC + MIN_BROLL_GUARANTEED_SEC) {
+    // TTS too short for any meaningful split — give it all to on-cam
+    return Math.floor(ttsDuration);
+  }
+
+  let onCam: number;
+  if (ttsDuration < SHORT_TTS_THRESHOLD) {
+    // Short TTS: cap on-cam to guarantee minimum b-roll
+    onCam = Math.min(requestedOnCamSec, ttsDuration - MIN_BROLL_GUARANTEED_SEC);
+  } else {
+    // Long TTS: use proportional split, but still respect the expander's request as a ceiling
+    const proportionalOnCam = Math.floor(ttsDuration * ONCAM_RATIO_TARGET);
+    onCam = Math.min(requestedOnCamSec, proportionalOnCam);
+  }
+
+  // Floor: presenter must appear for at least MIN_ONCAM_SEC
+  onCam = Math.max(MIN_ONCAM_SEC, onCam);
+  // Ceiling: can't exceed actual TTS duration
+  onCam = Math.min(onCam, Math.floor(ttsDuration));
+
+  return onCam;
+}
 
 export interface ProcessSceneResult {
   result: SceneResult;
@@ -246,13 +280,19 @@ async function processPresenterScene(
   const audioMeta = await video.probeAudio(fullAudioPath);
   const fullDuration = audioMeta.duration;
 
-  const effectiveOnCamSec = Math.min(scene.onCamDurationSec, Math.floor(fullDuration));
+  const effectiveOnCamSec = computeOnCamDuration(fullDuration, scene.onCamDurationSec);
   const brollDuration = fullDuration - effectiveOnCamSec;
 
-  if (effectiveOnCamSec < scene.onCamDurationSec) {
-    logger.warn(
-      { sceneId: scene.id, requested: scene.onCamDurationSec, actual: fullDuration, effective: effectiveOnCamSec },
-      'TTS audio shorter than requested on-cam duration, clamping',
+  if (effectiveOnCamSec !== scene.onCamDurationSec) {
+    logger.info(
+      {
+        sceneId: scene.id,
+        requested: scene.onCamDurationSec,
+        ttsDuration: fullDuration,
+        effective: effectiveOnCamSec,
+        broll: brollDuration,
+      },
+      'Dynamic on-cam/b-roll split applied',
     );
   }
 

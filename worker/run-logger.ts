@@ -166,10 +166,24 @@ export interface RunLog {
         shotType: string;
         narration: string;
         visualDescription: string;
+        audioNotes: string;
+        onScreenText: string;
       }>;
     }>;
   };
 
+  scriptRefinement?: {
+    refined: boolean;
+    totalWordsBefore?: number;
+    totalWordsAfter?: number;
+    wordBudgetDrift?: number;
+    elapsedMs?: number;
+    inputTokens?: number;
+    outputTokens?: number;
+    beatsDraft?: string[];
+    beatsRefined?: string[];
+    error?: string;
+  };
   scriptExpansion: ScriptExpansionLog | null;
   highlightFinder?: HighlightFinderLog;
   visualBrief?: VideoVisualBrief;
@@ -243,6 +257,10 @@ export class RunLogger {
 
   setInput(data: RunLog['input']): void {
     this.log.input = data;
+  }
+
+  setScriptRefinement(data: NonNullable<RunLog['scriptRefinement']>): void {
+    this.log.scriptRefinement = data;
   }
 
   setScriptExpansion(expansion: ScriptExpansionLog): void {

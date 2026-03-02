@@ -33,6 +33,9 @@ import {
   validateHorizontalCrop,
   VisionCostTracker,
 } from './clip-validator.js';
+import { selectTimestamp, type TimestampResult } from './smart-timestamp.js';
+
+const SMART_TIMESTAMPS_ENABLED = process.env.ENABLE_SMART_TIMESTAMPS === 'true';
 
 const FPS = 30;
 const WIDTH = 720;
@@ -87,6 +90,8 @@ export interface AcquiredClip {
   videoTitle?: string;
   query?: string;
   acquisitionElapsedMs?: number; // Time taken to download this clip
+  timestampSource?: 'gemini' | 'transcript' | 'vision' | 'fixed';
+  startSec?: number;
 }
 
 type DownloadResult =
@@ -435,7 +440,7 @@ async function validateClip(clipPath: string): Promise<boolean> {
   }
 }
 
-// ── Normalize Only (no crop — Remotion handles aspect ratio via VideoClip blur) ──
+// ── Normalize Only (force 720x1280 for consistent xfade transitions) ──
 
 async function normalizeOnly(
   inputPath: string,
@@ -443,7 +448,7 @@ async function normalizeOnly(
 ): Promise<void> {
   await execFilePromise('ffmpeg', [
     '-i', inputPath,
-    '-vf', 'fps=30,setpts=PTS-STARTPTS,setsar=1:1',
+    '-vf', 'fps=30,setpts=PTS-STARTPTS,scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2:black,setsar=1:1',
     '-c:v', 'libx264', '-crf', '23', '-preset', 'fast',
     '-an', // strip audio (TTS baked separately via replaceAudio)
     '-y', outputPath,
@@ -547,6 +552,8 @@ interface ClipCandidate {
   query: string;
   tier: 'specific' | 'broad';
   acquisitionElapsedMs?: number; // Time taken to download this clip
+  startSec?: number;  // AI-selected start timestamp (from smart-timestamp)
+  timestampSource?: 'gemini' | 'transcript' | 'vision' | 'fixed';
 }
 
 // ── Single Query Download Helper ─────────────────────────────────────
@@ -644,6 +651,38 @@ async function tryDownloadClip(
   return null;
 }
 
+// ── Timestamp-Aware Dedup Helper ────────────────────────────────────
+
+/**
+ * Check if a video segment overlaps with any already-used segment.
+ * Allows the same video at different timestamps (>1s gap).
+ */
+function isSegmentUsed(
+  videoId: string,
+  startSec: number,
+  durationSec: number,
+  usedClipIds: Set<string>,
+): boolean {
+  const endSec = startSec + durationSec;
+  for (const key of usedClipIds) {
+    if (!key.includes(':')) {
+      // Legacy format (plain videoId) — exact match blocks the whole video
+      if (key === videoId) return true;
+      continue;
+    }
+    const colonIdx = key.indexOf(':');
+    const usedVideoId = key.slice(0, colonIdx);
+    if (usedVideoId !== videoId) continue;
+    const [usedStartStr, usedEndStr] = key.slice(colonIdx + 1).split('-');
+    const usedStart = Number(usedStartStr);
+    const usedEnd = Number(usedEndStr);
+    if (isNaN(usedStart) || isNaN(usedEnd)) continue;
+    // Reject if segments overlap by more than 1s
+    if (startSec < usedEnd - 1 && endSec > usedStart + 1) return true;
+  }
+  return false;
+}
+
 // ── Multi-Candidate Acquisition ──────────────────────────────────────
 
 async function acquireCandidates(
@@ -656,6 +695,7 @@ async function acquireCandidates(
   onProgress?: (msg: string) => void,
   altSpecificQuery?: string,   // tier1_alt from orchestrator
   altBroadQuery?: string,      // tier2_alt from orchestrator
+  sceneDialogue?: string,      // for smart timestamp selection
 ): Promise<ClipCandidate[]> {
   const candidates: ClipCandidate[] = [];
   const { workDir } = options;
@@ -746,7 +786,7 @@ async function acquireCandidates(
 
     const seenClipIds = new Set<string>();
     let candidateIndex = 0;
-    const MAX_CANDIDATES = 5; // Enough for meaningful scoring without excessive download time
+    const MAX_CANDIDATES = 8; // ytsearch3 × 4 queries = up to 12 raw results; 8 survivors is meaningful scoring
 
     for (const { query, tier } of queryPlan) {
       if (candidates.length >= MAX_CANDIDATES) break;
@@ -771,8 +811,18 @@ async function acquireCandidates(
           const startTime = Date.now();
           const ytRawPath = resolve(workDir, `${options.prefix}_cand_yt_${clipIndex}_${candidateIndex}_${uid}.mp4`);
 
-          onProgress?.(`Clip ${clipIndex + 1} (${tier}): Downloading ${videoId}...`);
-          const dlResult = await downloadByVideoId(videoId, ytRawPath, 5, 5, requestId);
+          // Smart timestamp selection (cascading AI tiers → fixed 5s fallback)
+          let clipStartSec = 5;
+          let tsSource: TimestampResult['source'] = 'fixed';
+          if (SMART_TIMESTAMPS_ENABLED && sceneDialogue) {
+            onProgress?.(`Clip ${clipIndex + 1} (${tier}): Selecting timestamp for ${videoId}...`);
+            const ts = await selectTimestamp(videoId, sceneDialogue, options.targetDurationSec, query);
+            clipStartSec = ts.startSec;
+            tsSource = ts.source;
+          }
+
+          onProgress?.(`Clip ${clipIndex + 1} (${tier}): Downloading ${videoId} @${clipStartSec}s...`);
+          const dlResult = await downloadByVideoId(videoId, ytRawPath, options.targetDurationSec, clipStartSec, requestId);
 
           if (!dlResult.ok || !(await validateClip(ytRawPath))) {
             await unlink(ytRawPath).catch(() => {});
@@ -809,6 +859,7 @@ async function acquireCandidates(
             orientation: 'vertical', source: 'youtube',
             clipId: videoId, clipTitle: title,
             query, tier, acquisitionElapsedMs: Date.now() - startTime,
+            startSec: clipStartSec, timestampSource: tsSource,
           });
           candidateIndex++;
         }
@@ -913,20 +964,21 @@ export async function acquireSceneClips(
     const effectiveImagePrompt = visualBrief?.image_prompt_guidance || prompts[i] || '';
 
     try {
-      // Download up to 3 candidates (specific → alt-specific → broad → alt-broad) or 12 if multi-orientation enabled
+      // Download up to 8 candidates (specific → alt-specific → broad → alt-broad) or 12 if multi-orientation enabled
       const candidates = await acquireCandidates(
         specific, broad, effectiveImagePrompt, i,
         { ...options, targetDurationSec: clipDuration },
         { ...deps, costTracker }, onProgress,
         altSpecific !== specific ? altSpecific : undefined,
         altBroad !== broad ? altBroad : undefined,
+        sceneDialogue,
       );
 
       // Inject highlight snippet as an extra candidate (first clip slot only)
       if (i === 0 && highlightSnippet && highlightSnippet.localPath && existsSync(highlightSnippet.localPath)) {
         // Use videoId:startSec-endSec as dedup key so multiple scenes can use different timestamps from the same video
         const highlightClipId = `${highlightSnippet.videoId}:${highlightSnippet.startSec}-${highlightSnippet.endSec}`;
-        if (!usedClipIds.has(highlightClipId)) {
+        if (!isSegmentUsed(highlightSnippet.videoId, highlightSnippet.startSec, highlightSnippet.endSec - highlightSnippet.startSec, usedClipIds)) {
           const hlThumb = highlightSnippet.thumbnailPath && existsSync(highlightSnippet.thumbnailPath)
             ? highlightSnippet.thumbnailPath
             : await extractThumbnail(highlightSnippet.localPath, options.workDir, `${options.prefix}_hl`);
@@ -953,13 +1005,13 @@ export async function acquireSceneClips(
         continue;
       }
 
-      // Within-scene dedup: remove candidates whose clipId was already selected
-      // in a previous clip slot of this SAME scene. Cross-scene dedup uses the
-      // soft penalty in scoreClips; within-scene must be a hard exclude to prevent
-      // identical footage in consecutive clips.
+      // Within-scene dedup: remove candidates whose segment overlaps with an already-used one.
+      // Cross-scene dedup uses the soft penalty in scoreClips; within-scene must be a hard
+      // exclude to prevent identical footage in consecutive clips.
       const filteredCandidates = candidates.filter(c => {
         if (!c.clipId) return true; // T2I fallbacks have no clipId
-        return !usedClipIds.has(c.clipId);
+        const cStart = c.startSec ?? 5;
+        return !isSegmentUsed(c.clipId, cStart, clipDuration, usedClipIds);
       });
 
       // Use filtered list if it has candidates; otherwise fall back to unfiltered
@@ -1013,11 +1065,15 @@ export async function acquireSceneClips(
         videoTitle: selected.clipTitle || undefined,
         query: selected.query,
         acquisitionElapsedMs: selected.acquisitionElapsedMs,
+        timestampSource: selected.timestampSource,
+        startSec: selected.startSec,
       });
 
-      // Track clip ID for cross-scene AND within-scene dedup
+      // Track clip segment for cross-scene AND within-scene dedup (timestamp-aware)
       if (selected.clipId) {
-        usedClipIds.add(selected.clipId);
+        const selStart = selected.startSec ?? 5;
+        const selEnd = selStart + clipDuration;
+        usedClipIds.add(`${selected.clipId}:${selStart}-${selEnd}`);
       }
 
       // Cleanup non-selected candidates (from BOTH filtered and original lists)

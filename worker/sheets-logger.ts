@@ -67,6 +67,7 @@ function calculateT2iFallbackRate(log: RunLog): number | null {
 
 interface LlmCostBreakdown {
   scriptCost: number;
+  refinerCost: number;
   orchestratorCost: number;
   scoringCost: number;
   highlightFinderCost: number;
@@ -79,6 +80,12 @@ function calculateLlmCost(log: RunLog): LlmCostBreakdown {
   const scriptOut = log.scriptExpansion?.outputTokens ?? 0;
   const scriptCost = (scriptIn / 1_000_000) * PRICE_SONNET_INPUT_PER_1M
     + (scriptOut / 1_000_000) * PRICE_SONNET_OUTPUT_PER_1M;
+
+  // Script refiner (Sonnet)
+  const refinerIn = log.scriptRefinement?.inputTokens ?? 0;
+  const refinerOut = log.scriptRefinement?.outputTokens ?? 0;
+  const refinerCost = (refinerIn / 1_000_000) * PRICE_SONNET_INPUT_PER_1M
+    + (refinerOut / 1_000_000) * PRICE_SONNET_OUTPUT_PER_1M;
 
   // Visual orchestrator (Sonnet)
   const orchIn = log.llmUsage?.orchestratorInputTokens ?? 0;
@@ -106,10 +113,11 @@ function calculateLlmCost(log: RunLog): LlmCostBreakdown {
 
   return {
     scriptCost,
+    refinerCost,
     orchestratorCost,
     scoringCost,
     highlightFinderCost,
-    total: scriptCost + orchestratorCost + scoringCost + highlightFinderCost,
+    total: scriptCost + refinerCost + orchestratorCost + scoringCost + highlightFinderCost,
   };
 }
 
@@ -178,6 +186,13 @@ const RUNS_HEADERS = [
   'Highlight Finder Cost ($)',
   'Highlight Video ID',
   'Highlight Snippets',
+  'Refiner Enabled',
+  'Refiner Refined',
+  'Refiner Words Before',
+  'Refiner Words After',
+  'Refiner Drift (%)',
+  'Refiner Time (ms)',
+  'Refiner LLM Cost ($)',
 ];
 
 const SCENES_HEADERS = [
@@ -311,6 +326,13 @@ function buildRunRow(log: RunLog, logUrl: string | null): (string | number | nul
     llmCost.highlightFinderCost.toFixed(4),
     log.highlightFinder?.videoId || '',
     log.highlightFinder?.snippetCount ?? '',
+    log.scriptRefinement ? 'yes' : 'no',
+    log.scriptRefinement?.refined ? 'yes' : 'no',
+    log.scriptRefinement?.totalWordsBefore ?? '',
+    log.scriptRefinement?.totalWordsAfter ?? '',
+    log.scriptRefinement?.wordBudgetDrift != null ? log.scriptRefinement.wordBudgetDrift.toFixed(1) : '',
+    log.scriptRefinement?.elapsedMs ?? '',
+    llmCost.refinerCost.toFixed(4),
   ];
 }
 
