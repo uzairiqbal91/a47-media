@@ -4,7 +4,7 @@ AI-powered content automation platform that transforms verified news articles in
 
 **Stack**: Next.js 14 + React 18 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
 
-**Last Updated**: March 1, 2026
+**Last Updated**: March 2, 2026
 
 *See [HISTORY.md](../docs/HISTORY.md) for full session logs and resolved issues.*
 
@@ -72,6 +72,11 @@ vercel ls                  # Check deployment status (linked to a47-media team)
 - **YouTube downloads blocked from Hostinger**: yt-dlp downloads are bot-blocked from Hostinger IP (`72.62.254.27`). **GCP proxy deployed** — Hostinger calls `POST /search-download` on GCP VM, which runs yt-dlp `ytsearch` and streams the clip back.
 - **GCP YouTube Proxy** (`a47-yt-proxy`): Express server on `136.113.202.246:3200`, PM2 managed, Bearer token auth. Firewall: TCP 3200 from `72.62.254.27/32` only. SSH: `gcloud compute ssh a47-yt-proxy --zone=us-central1-c`. Project: `vida47`. Endpoints: `/search-download` (search + download in one call), `/download` (by video ID, backward compat).
 - **Clip acquisition fallback chain**: GCP proxy search+download → Pexels API → T2I+Ken Burns. Single network hop — proxy searches and downloads in one call, returns `X-Video-Id` and `X-Video-Title` headers for logging. Local yt-dlp ytsearch fallback was removed (always bot-blocked from Hostinger IP).
+- **Smart timestamps**: `worker/pipeline/smart-timestamp.ts` — 3-tier cascade to pick best starting timestamp in YouTube videos: Tier 1 (caption-based transcript analysis via Haiku), Tier 2 (vision frame probe — TODO), Tier 3 (fixed 5s fallback). **Tier 0 (Gemini) DISABLED** — Gemini via OpenRouter cannot watch YouTube URLs; it hallucinated plausible reasoning but always returned `startSec: 10`. See `docs/solutions/integration-issues/gemini-openrouter-video-analysis-hallucination-fallback-to-transcript.md`. Feature-gated: `ENABLE_SMART_TIMESTAMPS=true`.
+- **720x1280 normalization**: `normalizeOnly()` in `clip-acquirer.ts` forces all clips to exact 720x1280 via `scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2:black` — uses decrease+pad to letterbox without stretching.
+- **Dynamic on-cam/b-roll split**: `computeOnCamDuration()` in `scene-processor.ts` — 60/40 on-cam/b-roll target ratio with 3s minimum b-roll guarantee and 2s minimum on-cam. For short TTS (<8s), allocates all to on-cam.
+- **Timestamp-aware dedup**: Dedup key changed from `videoId` to `videoId:startSec-endSec`. `isSegmentUsed()` helper checks overlap between video segments (1s tolerance). Allows reusing different segments of the same YouTube video across scenes.
+- **Deeper search pool**: `MAX_CANDIDATES` in `clip-acquirer.ts` bumped from 5 to 8. More candidates for vision scoring to choose from.
 - **Clip scoring title-match bonus**: `clip-scorer.ts` uses a dual approach — (1) clip titles shown to Haiku in the vision prompt so AI considers title + thumbnail together, (2) post-scoring keyword bonus via `extractKeywords()`: compares scene dialogue/visual brief keywords against candidate titles, +0.10 for 1 keyword match, +0.15 for 2+ matches. Applied before forbidden subjects floor. Pexels/T2I clips with null titles gracefully skip bonus. See `docs/solutions/logic-errors/clip-scorer-ignoring-title-relevance-bonus.md`.
 - **Visual orchestrator B-roll queries**: `visual-orchestrator.ts` (Claude Sonnet 4.5) generates narrative-aware B-roll search queries per scene. YouTube-friendly system prompt rules enforce 3-6 word queries with concrete nouns. `applyVisualBrief()` uses hybrid query merge — interleaves expander entity queries (positions 0,2) with orchestrator narrative queries (positions 1,3) instead of full overwrite.
 - **yt-dlp `--print` + `--no-simulate`**: When using `--print id --print title` alongside download args, yt-dlp skips the download unless `--no-simulate` is also passed. This is a critical flag for the `/search-download` endpoint.
@@ -186,7 +191,8 @@ All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 - `/worker/server.ts` — Express server, job queue, FFmpeg pipeline
 - `/worker/script-expander.ts` — AI expands storyboard beats → scene instructions
 - `/worker/scene-processor.ts` — TTS + I2V/T2I per scene (presenter/voiceover/kinetic modes)
-- `/worker/pipeline/clip-acquirer.ts` — B-roll clip acquisition (YouTube → Pexels → T2I+Ken Burns fallback)
+- `/worker/pipeline/clip-acquirer.ts` — B-roll clip acquisition (YouTube → Pexels → T2I+Ken Burns fallback), 720x1280 normalization, timestamp-aware dedup
+- `/worker/pipeline/smart-timestamp.ts` — AI timestamp selection cascade (transcript → fixed fallback; Gemini tier disabled)
 - `/worker/pipeline/clip-scorer.ts` — Claude Haiku vision scoring of B-roll candidates (title-match relevance bonus + dedup/continuity penalties)
 - `/worker/pipeline/visual-orchestrator.ts` — Claude Sonnet narrative-aware B-roll query generation per scene
 - `/worker/types.ts` — VideoTypeConfig, SceneInstruction, OverlayIntent types
@@ -329,6 +335,7 @@ Verify complete workflow and edge cases:
 - Verify n8n image generation (download individual/all, different formats)
 
 **Recently Completed**:
+- B-roll quality & smart timestamp improvements: (1) Smart timestamps via `smart-timestamp.ts` — caption-based transcript analysis picks relevant timestamps instead of fixed 5s offset (Gemini tier disabled due to hallucination — always returned 10s via OpenRouter). (2) 720x1280 forced normalization via scale+pad in `normalizeOnly()`. (3) Dynamic on-cam/b-roll split via `computeOnCamDuration()` (60/40 ratio, 3s min b-roll). (4) Timestamp-aware dedup — `isSegmentUsed()` allows different segments of same video across scenes. (5) Deeper search pool — MAX_CANDIDATES 5→8. (6) Highlight snippeting enabled. Feature flags: `ENABLE_SMART_TIMESTAMPS=true`, `ENABLE_HIGHLIGHT_SNIPPETING=true`, `ENABLE_MULTI_ORIENTATION_BROLL=false`. All deployed to VPS. Documented in `docs/solutions/integration-issues/gemini-openrouter-video-analysis-hallucination-fallback-to-transcript.md`. (Mar 2, 2026)
 - Carousel text truncation fix: `maxTokens` increased from 4096 → 8192 for both structure and copy carousel generation steps (in `content/route.ts` and `automation/pipeline.ts`). Root cause: carousel_7/10 JSON exceeded 4096 tokens, `jsonrepair` silently patched broken JSON but incomplete sentences survived. Also injected `templateLimitsLookup` with per-field `max_characters` into the copy prompt so step 2 has actual DB character limits. (Mar 1, 2026)
 - B-roll clip scorer title-match relevance bonus: `clip-scorer.ts` now considers candidate titles — shown to Haiku vision + keyword extraction bonus (+0.10 for 1 match, +0.15 for 2+). Fixes topically-perfect YouTube clips losing to generic Pexels stock footage. `clip-acquirer.ts` passes `candidateTitles` to `scoreClips()`. Documented in `docs/solutions/logic-errors/clip-scorer-ignoring-title-relevance-bonus.md`. Deployed to VPS. (Mar 1, 2026)
 - Visual orchestrator B-roll quality fixes: YouTube-friendly system prompt rules in `visual-orchestrator.ts` + hybrid query merge in `applyVisualBrief()` (interleaves entity queries at positions 0,2 with narrative queries at 1,3). Run analysis confirmed dramatic improvement in B-roll relevance. (Mar 1, 2026)

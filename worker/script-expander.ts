@@ -199,6 +199,7 @@ ${SHARED_RULES}
     The narration has been precisely word-budget-calibrated to match the target duration.
     Any change to the dialogue will break the audio-video timing alignment.
 13. TTS DELIVERY: Write ttsInstructions that match the beat type and presenter personality. Examples: Hook = "urgent intensity, punchy delivery", Context = "measured, authoritative pace", Close = "warm, forward-looking tone". Be specific about pacing, emphasis, and emotional register.
+13b. AUDIO NOTES → TTS INSTRUCTIONS: Each storyboard beat may include an "audio_notes" field with delivery guidance (emotion, pacing, emphasis). When present and non-empty, use it as the PRIMARY seed for your ttsInstructions. Augment with your own judgment about the scene's position in the video arc, but match the delivery style described in audio_notes. When audio_notes is empty or absent, generate ttsInstructions independently as you do now.
 14. VIDEO PROMPT FORMULA (7 elements, all required in videoPrompt):
     1) Identity: ethnicity, age, hair, distinguishing features
     2) Wardrobe: specific clothing item + color
@@ -217,6 +218,7 @@ ${SHARED_RULES}
     REQUIRED for every video: caption intent on every scene.
     REQUIRED for presenter mode: lower-third on the first scene (introduce the presenter).
     Use data-card when the beat contains a key statistic worth highlighting.
+17b. ON-SCREEN TEXT → DATA CARDS: Each storyboard beat may include an "on_screen_text" field with a key statistic for overlay display. When present, non-empty, and containing a number or statistic, generate a data-card overlayIntent for that scene. Extract the numeric value (with prefix like $ or unit like %) and a short label. If you were already planning a data-card from narration analysis AND on_screen_text also has a statistic, prefer the on_screen_text version. When on_screen_text is empty or absent, decide on data-cards from narration analysis as you do now.
 
 Return a JSON array of SceneInstruction objects.`;
 
@@ -249,6 +251,7 @@ ${SHARED_RULES}
     The narration has been precisely word-budget-calibrated to match the target duration.
     Any change to the dialogue will break the audio-video timing alignment.
 13. TTS DELIVERY: Write for a disembodied narrator — authoritative but warm, like a documentary narrator. Include pacing cues where needed.
+13b. AUDIO NOTES → TTS INSTRUCTIONS: Each storyboard beat may include an "audio_notes" field with delivery guidance (emotion, pacing, emphasis). When present and non-empty, use it as the PRIMARY seed for your ttsInstructions. Augment with your own judgment about the scene's position in the video arc, but match the delivery style described in audio_notes. When audio_notes is empty or absent, generate ttsInstructions independently as you do now.
 14. OVERLAY EFFECTS: You MUST select visual effects for each scene using the Effects Reference provided in the user prompt.
     Output an "overlayIntents" array on each SceneInstruction with the effects for that scene.
     Use RELATIVE timing (startSec/endSec from scene start, NOT absolute frames).
@@ -257,6 +260,7 @@ ${SHARED_RULES}
     Do NOT include title-card — title cards are disabled for now.
     REQUIRED for every video: caption intent on every scene.
     Use data-card when the beat contains a key statistic worth highlighting.
+14b. ON-SCREEN TEXT → DATA CARDS: Each storyboard beat may include an "on_screen_text" field with a key statistic for overlay display. When present, non-empty, and containing a number or statistic, generate a data-card overlayIntent for that scene. Extract the numeric value (with prefix like $ or unit like %) and a short label. If you were already planning a data-card from narration analysis AND on_screen_text also has a statistic, prefer the on_screen_text version. When on_screen_text is empty or absent, decide on data-cards from narration analysis as you do now.
 
 Return a JSON array of SceneInstruction objects.`;
 
