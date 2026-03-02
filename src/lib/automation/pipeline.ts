@@ -487,7 +487,7 @@ Generate the carousel content now.
     const structureResponse = await callOpenRouter(
       GENERATE_CAROUSEL_STRUCTURE_DYNAMIC(templateContext),
       structurePrompt,
-      { temperature: 0.7, maxTokens: 4096, responseFormat: { type: 'json_object' } }
+      { temperature: 0.7, maxTokens: 8192, responseFormat: { type: 'json_object' } }
     )
 
     const carouselStructure = parseAIResponse(structureResponse)
@@ -558,7 +558,7 @@ Generate the copy now.
 
     const copyResponse = await callOpenRouter(GENERATE_CAROUSEL_COPY, copyPrompt, {
       temperature: 0.7,
-      maxTokens: 4096,
+      maxTokens: 8192,
       responseFormat: { type: 'json_object' },
     })
 

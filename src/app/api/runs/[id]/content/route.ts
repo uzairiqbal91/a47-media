@@ -437,7 +437,7 @@ Generate the carousel content now.
         structurePrompt,
         {
           temperature: 0.7,
-          maxTokens: 4096,
+          maxTokens: 8192,
           responseFormat: { type: 'json_object' },
         }
       )
@@ -454,6 +454,20 @@ Generate the carousel content now.
       carouselStructure.artifact_id = storyboardArtifact?.id
 
       // Step 2: Generate carousel copy (actual text content)
+      // Build a per-template text limits lookup so the copy AI knows exact character limits
+      const templateLimitsLookup: Record<string, Record<string, { min_words: number; max_words: number; max_characters?: number }>> = {}
+      for (const t of templates) {
+        templateLimitsLookup[t.id] = {}
+        for (const [field, limit] of Object.entries(t.text_limits)) {
+          const l = limit as { min: number; max: number; max_characters?: number }
+          templateLimitsLookup[t.id][field] = {
+            min_words: l.min,
+            max_words: l.max,
+            ...(l.max_characters ? { max_characters: l.max_characters } : {})
+          }
+        }
+      }
+
       const copyPrompt = `
 Write copy for each slide based on this news article, storyboard, and template assignments.
 
@@ -469,6 +483,10 @@ ${JSON.stringify(storyboard, null, 2)}
 
 ## ASSIGNED TEMPLATES WITH WORD LIMITS
 ${JSON.stringify(carouselStructure, null, 2)}
+
+## TEMPLATE TEXT LIMITS REFERENCE (CRITICAL — use these exact limits)
+Each template's fields have strict word count ranges and character limits. Character limits (max_characters) OVERRIDE word counts — if your text fits the word count but exceeds the character limit, use shorter words.
+${JSON.stringify(templateLimitsLookup, null, 2)}
 
 ## IMAGE URL
 ${news?.image_scrape_url || '(No image available)'}
@@ -497,7 +515,7 @@ Generate the copy now.
         copyPrompt,
         {
           temperature: 0.7,
-          maxTokens: 4096,
+          maxTokens: 8192,
           responseFormat: { type: 'json_object' },
         }
       )

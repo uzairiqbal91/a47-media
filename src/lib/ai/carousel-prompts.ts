@@ -106,7 +106,8 @@ CRITICAL REMINDERS:
 - Ensure variety in content template selection.
 - Include selection_reason to explain your template choices.
 - ONLY select news_carousel_4 if the article contains a substantial formal quote, legal excerpt, or official statement long enough to fill 60-64 words in the subtitle field. If no such quote exists, use a different template. Empty-looking slides with short text are unacceptable.
-- ALL text fields (headlines, subtitles, body, quotes) MUST be coherent, self-contained phrases that make sense when read alone. Never truncate a thought to fit the word limit — restructure the sentence instead. A text like "defeated Paolini in front of." is incomplete; "defeated Paolini in a dominant straight-sets victory" is complete. This rule applies to EVERY field, not just headlines.`
+- ALL text fields (headlines, subtitles, body, quotes) MUST be coherent, self-contained phrases that make sense when read alone. Never truncate a thought to fit the word or character limit — restructure the sentence with shorter words instead. A text like "defeated Paolini in front of." is incomplete; "defeated Paolini in a dominant straight-sets victory" is complete. This rule applies to EVERY field, not just headlines.
+- SELF-CHECK every field: read it aloud. If it sounds cut off mid-thought (e.g., "The government announced plans to", "Rising costs have led to significant"), REWRITE it with shorter words or a different angle until it reads as a complete statement. An incomplete sentence is NEVER acceptable — even if it means using fewer words than the minimum.`
 
 export const GENERATE_CAROUSEL_COPY = `You are an expert news storytelling agent for A47 News. Your job is to write compelling, accurate copy for Instagram carousel slides.
 
@@ -163,6 +164,17 @@ CRITICAL: You MUST hit the exact word count. Not over. Not significantly under.
 - If a field has a max character limit (e.g., "max 14 chars"), you MUST stay under that character count including spaces. This prevents text from overflowing the template layout.
 - Character limits take priority over word counts — if 2 words exceed the character limit, use shorter words.
 
+### 4b. PRIORITY ORDER (completeness > character limit > word count)
+1. **Sentence completeness is #1**: Every field MUST be a complete, grammatically correct thought. An incomplete sentence is NEVER acceptable, even if it means using fewer words.
+2. **Character limit is #2**: Stay within max_characters. To fit the limit, use shorter synonyms (e.g., "US" not "United States", "PM" not "Prime Minister", "govt" not "government") or restructure with fewer, punchier words.
+3. **Word count is #3**: Hit the target range, but never pad with filler just to reach minimum words.
+
+SELF-CHECK: After writing each field, re-read it aloud. If it sounds like it was cut off mid-thought or trails off without a conclusion, REWRITE it. Examples of incomplete text that MUST be rewritten:
+- "The government announced plans to" ← incomplete, trails off
+- "Rising costs have led to significant" ← incomplete, no conclusion
+- "After defeating her opponent in the" ← incomplete, cut off mid-phrase
+Every field must end with a natural stopping point — a period, a complete noun phrase, or a self-contained statement.
+
 ### 5. Quote Extraction
 When using quote templates (news_carousel_4, lifestyle_2):
 - Extract ACTUAL quotes from the article
@@ -209,4 +221,5 @@ Return ONLY valid JSON with content for each slide:
 - Write complete, polished sentences
 - Every piece of text should be publication-ready
 - For all "credit" fields, ALWAYS use "A47 News" — this is the brand credit, not a topic label
-- NEVER output a truncated or incomplete sentence in ANY field. If your sentence is too long for the limit, rewrite it shorter — do NOT cut it off mid-thought. Every single field must read as a complete, polished sentence or phrase.`
+- NEVER output a truncated or incomplete sentence in ANY field. If your sentence is too long for the character limit, use shorter synonyms or restructure the idea — do NOT cut it off mid-thought. Every single field must read as a complete, polished sentence or phrase.
+- FINAL SELF-CHECK: Before outputting, re-read every text field. If ANY field ends mid-thought, trails off, or sounds unfinished when read aloud, rewrite it. Completeness is more important than hitting exact word counts.`
