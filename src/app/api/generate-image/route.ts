@@ -1,0 +1,196 @@
+/**
+ * Server-side API route for AI image generation via BytePlus Seedream.
+ * Proxies requests to the Seedream API, re-uploads generated images to
+ * Supabase Storage for permanent URLs, and applies rate limiting.
+ */
+
+import { NextRequest, NextResponse } from 'next/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+
+const ARK_API_KEY = process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
+const SEEDREAM_ENDPOINT = 'https://ark.ap-southeast.bytepluses.com/api/v3/images/generations'
+const SEEDREAM_MODEL = 'seedream-4-5-251128'
+const STORAGE_BUCKET = 'ai-generated-images'
+
+// In-memory rate limiting: 20 generations per user per 24h
+const rateLimitMap = new Map<string, { count: number; resetAt: number }>()
+const RATE_LIMIT = 20
+const RATE_WINDOW_MS = 24 * 60 * 60 * 1000 // 24 hours
+
+// Allowlist for Seedream CDN hostnames (SSRF guard)
+const ALLOWED_HOSTS = [
+  'byteplus.com',
+  'bytepluses.com',
+  'volces.com',
+  'byteimg.com',
+  'bytetos.com',
+]
+
+function isAllowedHost(url: string): boolean {
+  try {
+    const hostname = new URL(url).hostname
+    return ALLOWED_HOSTS.some(allowed => hostname === allowed || hostname.endsWith(`.${allowed}`))
+  } catch {
+    return false
+  }
+}
+
+function checkRateLimit(userId: string): { allowed: boolean; remaining: number } {
+  const now = Date.now()
+  const entry = rateLimitMap.get(userId)
+
+  if (!entry || now >= entry.resetAt) {
+    rateLimitMap.set(userId, { count: 1, resetAt: now + RATE_WINDOW_MS })
+    return { allowed: true, remaining: RATE_LIMIT - 1 }
+  }
+
+  if (entry.count >= RATE_LIMIT) {
+    return { allowed: false, remaining: 0 }
+  }
+
+  entry.count++
+  return { allowed: true, remaining: RATE_LIMIT - entry.count }
+}
+
+export async function POST(request: NextRequest) {
+  try {
+    // 1. Validate Supabase session
+    const supabase = await createClient()
+    const { data: { user }, error: authError } = await supabase.auth.getUser()
+
+    if (authError || !user) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+
+    // 2. Validate API key
+    if (!ARK_API_KEY) {
+      return NextResponse.json(
+        { error: 'Image generation not configured' },
+        { status: 503 }
+      )
+    }
+
+    // 3. Parse request body
+    const body = await request.json()
+    const { prompt, size = '2048x2048' } = body
+
+    if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
+      return NextResponse.json(
+        { error: 'A prompt is required' },
+        { status: 400 }
+      )
+    }
+
+    // 4. Rate limit check
+    const { allowed, remaining } = checkRateLimit(user.id)
+    if (!allowed) {
+      return NextResponse.json(
+        { error: 'Daily image generation limit reached (20/day). Try again tomorrow.' },
+        { status: 429 }
+      )
+    }
+
+    // 5. Call Seedream API
+    console.log('[Generate Image] Calling Seedream for user:', user.id.slice(0, 8))
+
+    const seedreamRes = await fetch(SEEDREAM_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${ARK_API_KEY}`,
+      },
+      body: JSON.stringify({
+        model: SEEDREAM_MODEL,
+        prompt: prompt.trim(),
+        size,
+        response_format: 'url',
+        watermark: false,
+      }),
+    })
+
+    if (!seedreamRes.ok) {
+      const errText = await seedreamRes.text().catch(() => 'Unknown error')
+      console.error('[Generate Image] Seedream API error:', seedreamRes.status, errText.slice(0, 300))
+      return NextResponse.json(
+        { error: 'Image generation failed. Please try a different prompt.' },
+        { status: 502 }
+      )
+    }
+
+    const seedreamData = await seedreamRes.json()
+    const tempUrl = seedreamData?.data?.[0]?.url
+
+    if (!tempUrl) {
+      console.error('[Generate Image] No URL in Seedream response:', JSON.stringify(seedreamData).slice(0, 300))
+      return NextResponse.json(
+        { error: 'Image generation returned no result' },
+        { status: 502 }
+      )
+    }
+
+    // 6. SSRF guard: validate hostname before fetching
+    if (!isAllowedHost(tempUrl)) {
+      console.error('[Generate Image] SSRF blocked: unexpected host in URL:', tempUrl.slice(0, 100))
+      return NextResponse.json(
+        { error: 'Image generation returned an unexpected URL' },
+        { status: 502 }
+      )
+    }
+
+    // 7. Download image from temporary URL
+    const imageRes = await fetch(tempUrl)
+    if (!imageRes.ok) {
+      console.error('[Generate Image] Failed to download from temp URL:', imageRes.status)
+      // Fallback: return temporary URL directly
+      return NextResponse.json({
+        image_url: tempUrl,
+        remaining,
+        persistent: false,
+      })
+    }
+
+    const imageBuffer = await imageRes.arrayBuffer()
+    const imageBytes = new Uint8Array(imageBuffer)
+    const contentType = imageRes.headers.get('content-type') || 'image/png'
+    const ext = contentType.includes('jpeg') ? 'jpg' : 'png'
+
+    // 8. Upload to Supabase Storage
+    const serviceClient = await createServiceClient()
+    const fileName = `gen_${user.id.slice(0, 8)}_${Date.now()}.${ext}`
+
+    const { error: uploadError } = await serviceClient.storage
+      .from(STORAGE_BUCKET)
+      .upload(fileName, imageBytes, {
+        contentType,
+        upsert: false,
+      })
+
+    if (uploadError) {
+      console.error('[Generate Image] Supabase upload failed:', uploadError.message)
+      // Fallback: return temporary URL
+      return NextResponse.json({
+        image_url: tempUrl,
+        remaining,
+        persistent: false,
+      })
+    }
+
+    const { data: publicUrlData } = serviceClient.storage
+      .from(STORAGE_BUCKET)
+      .getPublicUrl(fileName)
+
+    console.log('[Generate Image] Success for user:', user.id.slice(0, 8), 'remaining:', remaining)
+
+    return NextResponse.json({
+      image_url: publicUrlData.publicUrl,
+      remaining,
+      persistent: true,
+    })
+  } catch (error) {
+    console.error('[Generate Image] Error:', error)
+    return NextResponse.json(
+      { error: 'Internal server error' },
+      { status: 500 }
+    )
+  }
+}
