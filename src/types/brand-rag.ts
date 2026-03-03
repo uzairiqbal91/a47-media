@@ -39,3 +39,89 @@ export interface RAGSearchResult {
   file_name: string
   file_type: DocumentFileType
 }
+
+export interface ChunkMetadata {
+  page_number?: number
+  section_title?: string
+  source_file?: string
+  char_start: number
+  char_end: number
+  chunk_index: number
+}
+
+export interface YouTubeVideoMetadata {
+  title: string
+  channel: string
+  duration: number
+  resolution: string
+  thumbnail: string
+  upload_date: string
+  view_count: number
+  description: string
+}
+
+export interface YouTubeVisualAnalysis {
+  visual_style: string
+  color_palette: string[]
+  composition: string
+  text_overlays: Array<{ text: string; style: string; position: string }>
+  graphics_and_branding: string
+  scene_types: Array<{ type: string; percentage: number }>
+  transitions: string
+  production_quality: { score: number; notes: string }
+  mood_and_energy: string
+  presenter_info: string
+}
+
+export interface YouTubeAudioStyle {
+  music_type: string
+  sound_effects: string[]
+  audio_quality: string
+  voice_style: string
+  audio_branding: string
+  background_music_usage: string
+  speaking_pace: string
+  energy_level: string
+}
+
+export interface YouTubeSynthesis {
+  summary: string
+  content_analysis: {
+    main_topics: string[]
+    key_points: string[]
+    target_audience: string
+    content_type: string
+    tone: string
+  }
+  audio_style?: YouTubeAudioStyle
+  production_style: {
+    overall_quality: string
+    format: string
+    pacing: string
+    editing_style: string
+  }
+  brand_elements: {
+    visual_identity: string
+    verbal_identity: string
+    music_and_sound: string
+  }
+  key_quotes: string[]
+  content_structure: {
+    intro_style: string
+    body_format: string
+    outro_style: string
+    call_to_action: string | null
+    estimated_sections?: string
+  }
+  recommendations: string[]
+}
+
+export interface YouTubeAnalysis {
+  url: string
+  metadata: YouTubeVideoMetadata
+  transcript: { text: string; segments: number } | null
+  visual_analysis: YouTubeVisualAnalysis | null
+  synthesis: YouTubeSynthesis | null
+  frame_count: number
+  analyzed_at: string
+}
