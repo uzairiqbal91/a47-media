@@ -4,7 +4,7 @@ import { callOpenRouter, callOpenRouterImageGen, parseAIResponse, GENERATE_CONTE
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { getOrCacheBrandContext } from '@/lib/rag/brand-context'
 import { parseDurationSeconds } from '@/lib/ai/duration-parser'
-import { getTemplatesForCarousel, formatTemplatesForPrompt } from '@/lib/templates'
+import { getTemplatesForCarousel, formatTemplatesForPrompt, buildTemplateLimitsLookup, enforceTextLimits } from '@/lib/templates'
 import { CAROUSEL_FORMATS, isStoryboardExempt, ASPECT_RATIO_DIMENSIONS, VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
 
 /**
@@ -455,18 +455,7 @@ Generate the carousel content now.
 
       // Step 2: Generate carousel copy (actual text content)
       // Build a per-template text limits lookup so the copy AI knows exact character limits
-      const templateLimitsLookup: Record<string, Record<string, { min_words: number; max_words: number; max_characters?: number }>> = {}
-      for (const t of templates) {
-        templateLimitsLookup[t.id] = {}
-        for (const [field, limit] of Object.entries(t.text_limits)) {
-          const l = limit as { min: number; max: number; max_characters?: number }
-          templateLimitsLookup[t.id][field] = {
-            min_words: l.min,
-            max_words: l.max,
-            ...(l.max_characters ? { max_characters: l.max_characters } : {})
-          }
-        }
-      }
+      const templateLimitsLookup = buildTemplateLimitsLookup(templates)
 
       const copyPrompt = `
 Write copy for each slide based on this news article, storyboard, and template assignments.
@@ -527,6 +516,16 @@ Generate the copy now.
           { status: 500 }
         )
       }
+
+      // Enforce text limits server-side (AI sometimes exceeds max_characters/max_words)
+      if (carouselCopy.slides) {
+        const { slides: enforcedSlides, violations } = enforceTextLimits(carouselCopy, templateLimitsLookup)
+        if (violations.length > 0) {
+          console.warn('[Content Route] Text limit violations enforced:', JSON.stringify(violations))
+        }
+        carouselCopy.slides = enforcedSlides
+      }
+
       // Inject source IDs for traceability
       carouselCopy.news_id = news.id
       carouselCopy.artifact_id = storyboardArtifact?.id

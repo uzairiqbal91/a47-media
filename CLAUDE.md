@@ -4,7 +4,7 @@ AI-powered content automation platform that transforms verified news articles in
 
 **Stack**: Next.js 14 + React 18 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
 
-**Last Updated**: March 2, 2026
+**Last Updated**: March 3, 2026
 
 *See [HISTORY.md](../docs/HISTORY.md) for full session logs and resolved issues.*
 
@@ -50,8 +50,9 @@ vercel ls                  # Check deployment status (linked to a47-media team)
 - **Grok online search**: Model MUST be `x-ai/grok-4.1-fast:online` (`:online` suffix enables live web + X/Twitter search).
 - **JSON extraction**: `parseAIResponse()` has fallback regex to extract first `{...}` or `[...]` from responses with surrounding text.
 - **Template limits**: `text_limits.max_characters` enforced alongside word counts — character limits take priority.
+- **Server-side text enforcement**: `enforceTextLimits()` in `src/lib/templates/enforceTextLimits.ts` validates and smart-trims all carousel copy fields after AI generation. Trims at sentence boundaries when possible, word boundaries otherwise. Skips `credit` fields. Recalculates `word_counts`. Wired into both the content route and automation pipeline. Violations logged as `[Content Route] Text limit violations enforced`.
 - **Carousel maxTokens**: Structure and copy generation both use `maxTokens: 8192` (increased from 4096). At 4096, carousel_7/10 JSON output was truncated mid-sentence — `jsonrepair` silently patched the broken JSON but incomplete text survived. Never reduce below 8192 for carousel generation.
-- **Copy prompt template limits**: The copy step (step 2) receives a `templateLimitsLookup` with per-field `max_characters` from the DB. Without this, the copy AI only sees step 1's output (which doesn't include character limits).
+- **Copy prompt template limits**: The copy step (step 2) receives a `templateLimitsLookup` with per-field `max_characters` from the DB. Built by `buildTemplateLimitsLookup()` (shared helper in `enforceTextLimits.ts`). Without this, the copy AI only sees step 1's output (which doesn't include character limits).
 
 ### n8n Webhooks
 - **Fire-and-forget**: Step 7 triggers webhook, DB trigger auto-populates `generated_image_urls`, frontend polls progressively.
@@ -150,9 +151,10 @@ All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 - **news_carousel_4 gate**: Only selected when article has substantial formal quote (60-64 words worth).
 
 ### Content Quality Rules
-- **Character limits**: Enforced alongside word counts; char limits take priority over word counts.
+- **Character limits**: Enforced server-side via `enforceTextLimits()` after AI generation + in AI prompts. Char limits take priority over word counts.
+- **Smart trim priority**: Sentence boundary > word boundary > hard cut. The `credit` field is never trimmed.
 - **Minimum word counts**: Enforced to prevent under-filled templates with ugly empty space.
-- **Credit fields**: Always "A47 News" (hardcoded in prompt instruction).
+- **Credit fields**: Always "A47 News" (hardcoded in prompt instruction, excluded from server-side trimming).
 
 ---
 
@@ -175,6 +177,7 @@ All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 ### Template System
 - `/src/lib/templates/getTemplatesForCarousel.ts` — Runtime DB query with selection_criteria
 - `/src/lib/templates/formatTemplatesForPrompt.ts` — Format templates for AI (human-readable + JSON)
+- `/src/lib/templates/enforceTextLimits.ts` — Server-side text limit enforcement + `buildTemplateLimitsLookup()` helper
 
 ### Keyword Search
 - `/src/app/api/search/keyword/route.ts` — Grok live search + URL verification
@@ -335,6 +338,7 @@ Verify complete workflow and edge cases:
 - Verify n8n image generation (download individual/all, different formats)
 
 **Recently Completed**:
+- Server-side carousel text limit enforcement: Added `enforceTextLimits()` utility in `src/lib/templates/enforceTextLimits.ts`. Validates all carousel copy fields against template `max_characters` and `max_words` after AI generation, before DB insert. Smart-trims at sentence boundaries (prefers complete sentences), falls back to word boundary + period. Skips `credit` fields, recalculates `word_counts`. Also extracted `buildTemplateLimitsLookup()` as shared helper (DRYs content route + automation pipeline). Wired into both `content/route.ts` (line ~531) and `automation/pipeline.ts` (line ~568). Root cause: AI (Sonnet 4.5) generated 121 chars for a 94-char field; n8n's own truncation stripped the last word while keeping the period, producing "...was never the." instead of "...was never the target." Debug: `docs/debug/carousel-text-truncation-run-d4c00a72.md`. (Mar 3, 2026)
 - B-roll quality & smart timestamp improvements: (1) Smart timestamps via `smart-timestamp.ts` — caption-based transcript analysis picks relevant timestamps instead of fixed 5s offset (Gemini tier disabled due to hallucination — always returned 10s via OpenRouter). (2) 720x1280 forced normalization via scale+pad in `normalizeOnly()`. (3) Dynamic on-cam/b-roll split via `computeOnCamDuration()` (60/40 ratio, 3s min b-roll). (4) Timestamp-aware dedup — `isSegmentUsed()` allows different segments of same video across scenes. (5) Deeper search pool — MAX_CANDIDATES 5→8. (6) Highlight snippeting enabled. Feature flags: `ENABLE_SMART_TIMESTAMPS=true`, `ENABLE_HIGHLIGHT_SNIPPETING=true`, `ENABLE_MULTI_ORIENTATION_BROLL=false`. All deployed to VPS. Documented in `docs/solutions/integration-issues/gemini-openrouter-video-analysis-hallucination-fallback-to-transcript.md`. (Mar 2, 2026)
 - Carousel text truncation fix: `maxTokens` increased from 4096 → 8192 for both structure and copy carousel generation steps (in `content/route.ts` and `automation/pipeline.ts`). Root cause: carousel_7/10 JSON exceeded 4096 tokens, `jsonrepair` silently patched broken JSON but incomplete sentences survived. Also injected `templateLimitsLookup` with per-field `max_characters` into the copy prompt so step 2 has actual DB character limits. (Mar 1, 2026)
 - B-roll clip scorer title-match relevance bonus: `clip-scorer.ts` now considers candidate titles — shown to Haiku vision + keyword extraction bonus (+0.10 for 1 match, +0.15 for 2+). Fixes topically-perfect YouTube clips losing to generic Pexels stock footage. `clip-acquirer.ts` passes `candidateTitles` to `scoreClips()`. Documented in `docs/solutions/logic-errors/clip-scorer-ignoring-title-relevance-bonus.md`. Deployed to VPS. (Mar 1, 2026)
