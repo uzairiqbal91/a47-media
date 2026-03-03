@@ -29,7 +29,7 @@ import {
   buildHeroImagePrompt,
 } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
-import { getTemplatesForCarousel, formatTemplatesForPrompt } from '@/lib/templates'
+import { getTemplatesForCarousel, formatTemplatesForPrompt, buildTemplateLimitsLookup, enforceTextLimits } from '@/lib/templates'
 import {
   synthesizeSpeechWithConfig,
   chunkTextForTTS,
@@ -566,6 +566,17 @@ Generate the copy now.
     if (!carouselCopy) {
       throw new Error('Failed to parse carousel copy: AI returned invalid JSON')
     }
+
+    // Enforce text limits server-side (AI sometimes exceeds max_characters/max_words)
+    if (carouselCopy.slides) {
+      const templateLimitsLookup = buildTemplateLimitsLookup(templates)
+      const { slides: enforcedSlides, violations } = enforceTextLimits(carouselCopy, templateLimitsLookup)
+      if (violations.length > 0) {
+        console.warn('[Pipeline] Text limit violations enforced:', JSON.stringify(violations))
+      }
+      carouselCopy.slides = enforcedSlides
+    }
+
     carouselCopy.news_id = news.id
     carouselCopy.artifact_id = storyboardArtifact.id
 
