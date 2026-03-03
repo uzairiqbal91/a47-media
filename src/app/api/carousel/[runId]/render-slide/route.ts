@@ -1,7 +1,10 @@
 /**
  * Per-slide re-render API route for carousel editing.
- * Calls the VPS directly to re-render a single slide with updated text/image inputs,
+ * Calls the VPS ComfyUI proxy to re-render a single slide with updated text/image inputs,
  * then atomically updates content_outputs with the new image URL and edited copy.
+ *
+ * Renders via: VPS :8200 /api/comfyui/render-slide → ComfyUI :8188
+ * Uploads to: A47 bucket, GraphicEdits/{runId}/ (avoids on_graphic_image_upload trigger)
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -9,6 +12,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import type { CarouselCopy } from '@/types/database'
 
 const FIGMA_API_URL = process.env.FIGMA_API_URL // http://72.62.254.27:8200
+const DEFAULT_LOGO_URL = 'https://cfsktcwxalknmohpuocg.supabase.co/storage/v1/object/public/A47/newsroom/white_transparent%20(1).png'
 
 function countWords(text: string): number {
   return text.trim().split(/\s+/).filter(Boolean).length
@@ -85,33 +89,52 @@ export async function POST(
       )
     }
 
-    // 5. Build storage_config and call VPS
+    // 5. Fetch publisher logo from brand_kits
+    const { data: brandKit } = await serviceClient
+      .from('brand_kits')
+      .select('logo_url')
+      .eq('publisher_id', user.id)
+      .maybeSingle()
+
+    const logoUrl = brandKit?.logo_url || DEFAULT_LOGO_URL
+
+    // 6. Build enriched inputs and storage_config, call ComfyUI proxy
+    const enrichedInputs: Record<string, string> = {
+      ...inputs,
+      logo_url: logoUrl,
+      credit: inputs.credit || 'A47 News',
+    }
+
     const storageConfig = {
       supabase_url: process.env.NEXT_PUBLIC_SUPABASE_URL,
       supabase_key: process.env.SUPABASE_SERVICE_ROLE_KEY,
-      bucket: 'figma_templates',
-      path_prefix: `${user.id}`,
+      bucket: 'A47',
+      path_prefix: `GraphicEdits/${runId}`,
     }
 
-    console.log('[Render Slide] Calling VPS for slide', slidePosition, 'template:', templateId)
+    console.log('[Render Slide] Calling ComfyUI proxy for slide', slidePosition, 'template:', templateId)
 
-    const vpsRes = await fetch(`${FIGMA_API_URL}/api/a47/render`, {
+    const vpsRes = await fetch(`${FIGMA_API_URL}/api/comfyui/render-slide`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         template_id: templateId,
-        ...inputs,
+        inputs: enrichedInputs,
         storage_config: storageConfig,
       }),
+      signal: AbortSignal.timeout(90_000),
     })
 
     if (!vpsRes.ok) {
       const errText = await vpsRes.text().catch(() => 'Unknown error')
-      console.error('[Render Slide] VPS error:', vpsRes.status, errText.slice(0, 300))
-      return NextResponse.json(
-        { error: 'Slide re-render failed on VPS' },
-        { status: 502 }
-      )
+      console.error('[Render Slide] ComfyUI proxy error:', vpsRes.status, errText.slice(0, 300))
+
+      const statusCode = vpsRes.status === 400 ? 400 : 502
+      const errorMsg = vpsRes.status === 400
+        ? `Invalid template or inputs: ${errText.slice(0, 200)}`
+        : 'Slide re-render failed on ComfyUI'
+
+      return NextResponse.json({ error: errorMsg }, { status: statusCode })
     }
 
     const vpsData = await vpsRes.json()
@@ -125,7 +148,7 @@ export async function POST(
       )
     }
 
-    // 6. Atomically update content_outputs
+    // 7. Atomically update content_outputs
     // a. Update generated_image_urls at position
     const updatedUrls = [...existingUrls]
     updatedUrls[slidePosition] = newImageUrl

@@ -270,15 +270,6 @@ export function FinalContentDisplay({
                 alt={`Slide ${currentSlide + 1}`}
                 className="w-full h-auto"
               />
-              {isEditable && (
-                <button
-                  onClick={(e) => { e.stopPropagation(); setEditingSlide(currentSlide) }}
-                  className="absolute top-3 right-3 px-3 py-1.5 bg-black/60 hover:bg-black/80 text-white rounded-lg text-xs font-semibold opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1.5"
-                >
-                  <Pencil className="w-3 h-3" />
-                  Edit Slide
-                </button>
-              )}
             </div>
 
             {/* Navigation arrows */}
@@ -326,18 +317,20 @@ export function FinalContentDisplay({
                   >
                     <img src={url} alt={`Slide ${i + 1}`} className="w-full h-full object-cover" />
                   </button>
-                  {isEditable && (
-                    <button
-                      onClick={(e) => { e.stopPropagation(); setEditingSlide(i) }}
-                      className="absolute -top-1 -right-1 w-5 h-5 bg-primary text-white rounded-full flex items-center justify-center shadow-sm hover:bg-primary/90 transition-colors"
-                      title={`Edit slide ${i + 1}`}
-                    >
-                      <Pencil className="w-2.5 h-2.5" />
-                    </button>
-                  )}
                 </div>
               ))}
             </div>
+          )}
+
+          {/* Edit Slides button — hidden for end slides (no editable text content) */}
+          {isEditable && carouselStructure?.slides?.[currentSlide]?.slide_type !== 'end_slide' && (
+            <button
+              onClick={() => setEditingSlide(currentSlide)}
+              className="mt-4 w-full max-w-md px-6 py-3 bg-primary text-white rounded-xl text-base font-semibold hover:bg-primary/90 transition-colors flex items-center justify-center gap-2.5 shadow-sm"
+            >
+              <Pencil className="w-5 h-5" />
+              Edit Slide {currentSlide + 1}
+            </button>
           )}
         </div>
 
@@ -388,15 +381,6 @@ export function FinalContentDisplay({
                 <span className="text-white text-sm font-semibold">
                   {modalImageIndex + 1} / {totalSlides}
                 </span>
-                {isEditable && (
-                  <button
-                    onClick={() => { setModalOpen(false); setEditingSlide(modalImageIndex) }}
-                    className="px-4 py-2 bg-primary text-white rounded-lg text-sm font-semibold hover:bg-primary/90 transition-colors flex items-center gap-2"
-                  >
-                    <Pencil className="w-4 h-4" />
-                    Edit Slide
-                  </button>
-                )}
                 <button
                   onClick={() => handleDownloadSingle(
                     generatedImageUrls[modalImageIndex],
