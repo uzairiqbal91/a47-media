@@ -48,8 +48,11 @@ export { buildVideoStoryboardPrompt, GENERATE_VIDEO_STORYBOARD } from './video-s
 // Help / FAQ chatbot prompts
 export { FAQ_CHATBOT_SYSTEM_PROMPT } from './help-prompts'
 
+// YouTube analysis prompts
+export { YOUTUBE_FRAME_ANALYSIS_PROMPT, YOUTUBE_SYNTHESIS_PROMPT } from './youtube-prompts'
+
 // OpenRouter client
-export { callOpenRouter, callOpenRouterImageGen, parseAIResponse } from './openrouter'
+export { callOpenRouter, callOpenRouterImageGen, callOpenRouterVision, parseAIResponse } from './openrouter'
 
 // TTS provider abstraction
 export { getProvider, getVoiceIdFromConfig, getProviderName, validateVoiceConfig } from './tts-provider'

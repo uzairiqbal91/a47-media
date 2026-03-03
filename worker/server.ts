@@ -1,8 +1,9 @@
 import 'dotenv/config';
 import express from 'express';
 import { resolve } from 'node:path';
-import { mkdirSync, existsSync, rmSync } from 'node:fs';
+import { mkdirSync, existsSync, rmSync, readdirSync, readFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 
 import type { WorkerJob, SceneResult, SceneInstruction, OverlayItem, OverlayIntent, VideoWorkerMode, VideoSegment } from './types.js';
 import { SceneConfigSchema } from './types.js';
@@ -742,6 +743,93 @@ app.get('/health', (_req, res) => {
     currentJob: currentJob ? currentJob.runId : null,
     queueLength: jobQueue.length,
   });
+});
+
+// Extract frames from a YouTube video
+app.post('/extract-frames', authMiddleware, async (req, res) => {
+  const { url, interval = 10 } = req.body as { url: string; interval?: number };
+
+  if (!url) {
+    res.status(400).json({ error: 'Missing required field: url' });
+    return;
+  }
+
+  const workDir = resolve('/tmp', `yt-frames-${Date.now()}`);
+  const execAsync = promisify(execFile);
+
+  try {
+    mkdirSync(workDir, { recursive: true });
+
+    // 1. Download video with yt-dlp (best quality ≤720p for speed)
+    const videoPath = resolve(workDir, 'video.mp4');
+    logger.info({ url }, 'Downloading YouTube video for frame extraction');
+
+    await execAsync('yt-dlp', [
+      '-f', 'bestvideo[height<=720]+bestaudio/best[height<=720]',
+      '--merge-output-format', 'mp4',
+      '-o', videoPath,
+      '--no-playlist',
+      '--max-filesize', '500M',
+      url,
+    ], { timeout: 120_000 });
+
+    // 2. Get metadata from yt-dlp
+    const { stdout: metaJson } = await execAsync('yt-dlp', [
+      '--dump-json',
+      '--no-download',
+      url,
+    ], { timeout: 30_000 });
+
+    const meta = JSON.parse(metaJson);
+
+    // 3. Extract frames with ffmpeg at specified interval
+    const framesDir = resolve(workDir, 'frames');
+    mkdirSync(framesDir, { recursive: true });
+
+    await execAsync('ffmpeg', [
+      '-i', videoPath,
+      '-vf', `fps=1/${interval},scale=640:-1`,
+      '-q:v', '3',
+      '-f', 'image2',
+      resolve(framesDir, 'frame_%04d.jpg'),
+    ], { timeout: 120_000 });
+
+    // 4. Read frames as base64
+    const frameFiles = readdirSync(framesDir)
+      .filter((f) => f.endsWith('.jpg'))
+      .sort();
+
+    const frames = frameFiles.map((f, i) => ({
+      timestamp: i * interval,
+      base64: readFileSync(resolve(framesDir, f)).toString('base64'),
+    }));
+
+    logger.info({ frameCount: frames.length, duration: meta.duration }, 'Frames extracted');
+
+    res.json({
+      frames,
+      metadata: {
+        title: meta.title || '',
+        channel: meta.channel || meta.uploader || '',
+        duration: meta.duration || 0,
+        resolution: meta.resolution || `${meta.width || 0}x${meta.height || 0}`,
+        thumbnail: meta.thumbnail || '',
+        upload_date: meta.upload_date || '',
+        view_count: meta.view_count || 0,
+        description: (meta.description || '').slice(0, 2000),
+      },
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    logger.error({ url, error: message }, 'Frame extraction failed');
+    res.status(500).json({ error: `Frame extraction failed: ${message}` });
+  } finally {
+    try {
+      if (existsSync(workDir)) rmSync(workDir, { recursive: true, force: true });
+    } catch {
+      logger.warn({ workDir }, 'Failed to clean up frame extraction work directory');
+    }
+  }
 });
 
 // Submit job
