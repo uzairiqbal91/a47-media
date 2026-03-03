@@ -30,6 +30,10 @@ export function VectorStorageViewer({ refreshKey }: VectorStorageViewerProps) {
     setError(null)
     try {
       const res = await fetch('/api/rag/vectors')
+      const contentType = res.headers.get('content-type') || ''
+      if (!contentType.includes('application/json')) {
+        throw new Error(`Unexpected response (${res.status}). Please try again.`)
+      }
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || 'Failed to load vectors')
       setVectors(data.vectors)
@@ -140,7 +144,7 @@ export function VectorStorageViewer({ refreshKey }: VectorStorageViewerProps) {
                             <span className="text-xs font-medium text-muted-foreground shrink-0">Part {i + 1}</span>
                             <span className="text-xs text-muted-foreground truncate">{v.content ? v.content.slice(0, 60).trim() + (v.content.length > 60 ? '...' : '') : 'Content snippet'}</span>
                             {v.has_embedding && (
-                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" title="AI has learned this content" />
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" aria-label="AI has learned this content" />
                             )}
                           </div>
                           {isExpanded ? (
