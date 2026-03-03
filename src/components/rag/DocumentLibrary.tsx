@@ -96,7 +96,7 @@ export function DocumentLibrary({ documents, onRefresh }: DocumentLibraryProps) 
             const statusConfig = STATUS_CONFIG[doc.status] || STATUS_CONFIG.pending
             const Icon = fileConfig.icon
             const isDeleting = deleting === doc.id
-            const hasYouTubeAnalysis = doc.file_type === 'youtube' && doc.status === 'completed' && doc.metadata?.youtube_analysis
+            const hasYouTubeAnalysis = doc.file_type === 'youtube' && doc.status === 'completed' && !!doc.metadata?.youtube_analysis
             return (
               <div key={doc.id} className="flex items-center gap-4 p-4 rounded-xl border bg-card hover:border-primary/20 transition-all group">
                 <div className={`w-10 h-10 rounded-lg ${fileConfig.bg} flex items-center justify-center shrink-0`}><Icon className={`w-5 h-5 ${fileConfig.color}`} /></div>
