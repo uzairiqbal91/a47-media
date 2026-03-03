@@ -1,211 +1,132 @@
-import { NextRequest, NextResponse } from "next/server"
-import { after } from "next/server"
-import { createClient, createServiceClient } from "@/lib/supabase/server"
-
-const GRAPH_API = "https://graph.facebook.com/v22.0"
+import { createClient } from "@supabase/supabase-js";
+import { NextRequest, NextResponse } from "next/server";
 
 function extractSupabasePath(publicUrl: string): string {
-  const marker = "/object/public/videos/"
-  const idx = publicUrl.indexOf(marker)
-  return idx === -1 ? publicUrl : publicUrl.slice(idx + marker.length)
+  const marker = "/object/public/videos/";
+  const idx = publicUrl.indexOf(marker);
+  return idx === -1 ? publicUrl : publicUrl.slice(idx + marker.length);
 }
 
 async function getAccessToken(
-  token_data: Record<string, unknown>,
+  token_data: any,
   target_type: "personal" | "page",
   page_id?: string
 ): Promise<{ access_token: string; target_id: string }> {
   if (target_type === "page") {
-    const pages = token_data.pages as Array<Record<string, string>> | undefined
-    const page = pages?.find((p) => p.page_id === page_id)
-    if (!page) throw new Error(`Page ${page_id} not found in token data`)
-    return { access_token: page.page_access_token, target_id: page.page_id }
+    const page = token_data.pages?.find((p: any) => p.page_id === page_id);
+    if (!page) throw new Error(`Page ${page_id} not found in token data`);
+    return { access_token: page.page_access_token, target_id: page.page_id };
   }
-  return {
-    access_token: token_data.user_access_token as string,
-    target_id: token_data.user_id as string,
-  }
+  return { access_token: token_data.user_access_token, target_id: token_data.user_id };
 }
 
-async function uploadToFacebook(
-  userId: string,
-  contentOutputId: string,
-  title: string,
-  description: string,
-  targetType: "personal" | "page",
-  pageId: string | undefined,
-  videoUrl: string
-): Promise<void> {
-  const serviceClient = await createServiceClient()
+export async function POST(req: NextRequest) {
+  const {
+    user_id,
+    video_url,
+    title,
+    description,
+    target_type, // "personal" | "page"
+    page_id,     // required if target_type is "page"
+  } = await req.json();
 
-  // Update status to uploading
-  await serviceClient
-    .from("content_outputs")
-    .update({ facebook_upload_status: "uploading" })
-    .eq("id", contentOutputId)
+  if (!user_id || !video_url || !title || !target_type) {
+    return NextResponse.json(
+      { error: "user_id, video_url, title, and target_type are required" },
+      { status: 400 }
+    );
+  }
+
+  const supabase = createClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.SUPABASE_SERVICE_ROLE_KEY!
+  );
 
   try {
-    // Download stored OAuth tokens
-    const { data: tokenData, error: tokenError } = await serviceClient.storage
+    // 1. Download token from Supabase
+    const { data: tokenData, error: tokenError } = await supabase.storage
       .from("videos")
-      .download(`${userId}/facebook/token.json`)
+      .download(`${user_id}/facebook/token.json`);
 
-    if (tokenError) throw new Error(`Token download failed: ${tokenError.message}`)
+    if (tokenError) throw new Error(`Token download failed: ${tokenError.message}`);
 
-    const token_data = JSON.parse(await tokenData.text())
-    const { access_token, target_id } = await getAccessToken(token_data, targetType, pageId)
+    const token_data = JSON.parse(await tokenData.text());
+    const { access_token, target_id } = await getAccessToken(token_data, target_type, page_id);
 
-    // Download video from Supabase Storage
-    const { data: videoData, error: videoError } = await serviceClient.storage
+    // 2. Download video from Supabase
+    const { data: videoData, error: videoError } = await supabase.storage
       .from("videos")
-      .download(extractSupabasePath(videoUrl))
+      .download(extractSupabasePath(video_url));
 
-    if (videoError) throw new Error(`Video download failed: ${videoError.message}`)
+    if (videoError) throw new Error(`Video download failed: ${videoError.message}`);
 
-    const videoBuffer = Buffer.from(await videoData.arrayBuffer())
-    const file_size = videoBuffer.length
+    const videoBuffer = Buffer.from(await videoData.arrayBuffer());
+    const file_size = videoBuffer.length;
 
-    // Phase 1: Initialize resumable upload
-    const initRes = await fetch(`${GRAPH_API}/${target_id}/videos`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        upload_phase: "start",
-        file_size,
-        access_token,
-      }),
-    })
+    // 3. Initialize resumable upload
+    const initRes = await fetch(
+      `https://graph.facebook.com/v19.0/${target_id}/videos`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          upload_phase: "start",
+          file_size,
+          access_token,
+        }),
+      }
+    );
 
-    const initData = await initRes.json()
-    if (!initRes.ok) throw new Error(initData?.error?.message ?? "Failed to initialize upload")
+    const initData = await initRes.json();
+    if (!initRes.ok) throw new Error(initData?.error?.message ?? "Failed to initialize upload");
 
-    const upload_session_id: string = initData.upload_session_id
-    const video_id: string = initData.video_id
+    const upload_session_id: string = initData.upload_session_id;
+    const video_id: string = initData.video_id;
 
-    // Phase 2: Upload video chunk
-    const formData = new FormData()
-    formData.append("upload_phase", "transfer")
-    formData.append("upload_session_id", upload_session_id)
-    formData.append("start_offset", "0")
-    formData.append("access_token", access_token)
+    // 4. Upload video chunk
+    const formData = new FormData();
+    formData.append("upload_phase", "transfer");
+    formData.append("upload_session_id", upload_session_id);
+    formData.append("start_offset", "0");
+    formData.append("access_token", access_token);
     formData.append(
       "video_file_chunk",
       new Blob([videoBuffer], { type: "video/mp4" }),
       "video.mp4"
-    )
+    );
 
-    const uploadRes = await fetch(`${GRAPH_API}/${target_id}/videos`, {
-      method: "POST",
-      body: formData,
-    })
+    const uploadRes = await fetch(
+      `https://graph.facebook.com/v19.0/${target_id}/videos`,
+      { method: "POST", body: formData }
+    );
 
-    const uploadData = await uploadRes.json()
-    if (!uploadRes.ok) throw new Error(uploadData?.error?.message ?? "Failed to upload video")
+    const uploadData = await uploadRes.json();
+    if (!uploadRes.ok) throw new Error(uploadData?.error?.message ?? "Failed to upload video");
 
-    // Phase 3: Finish upload
-    const finishRes = await fetch(`${GRAPH_API}/${target_id}/videos`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        upload_phase: "finish",
-        upload_session_id,
-        access_token,
-        title,
-        description,
-      }),
-    })
+    // 5. Finish upload
+    const finishRes = await fetch(
+      `https://graph.facebook.com/v19.0/${target_id}/videos`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          upload_phase: "finish",
+          upload_session_id,
+          access_token,
+          title,
+          description,
+        }),
+      }
+    );
 
-    const finishData = await finishRes.json()
-    if (!finishRes.ok) throw new Error(finishData?.error?.message ?? "Failed to finish upload")
-
-    // Construct Facebook video URL (upload API doesn't return one)
-    const facebookUrl = `https://www.facebook.com/${target_id}/videos/${video_id}/`
-
-    // Update content_outputs with success status
-    await serviceClient
-      .from("content_outputs")
-      .update({
-        facebook_upload_status: "completed",
-        facebook_video_id: video_id,
-        facebook_url: facebookUrl,
-      })
-      .eq("id", contentOutputId)
-
-    console.log("[Facebook Upload] Complete. Video ID:", video_id)
-  } catch (err) {
-    console.error("[Facebook Upload] Failed:", (err as Error).message)
-
-    // Update content_outputs with failure status
-    await serviceClient
-      .from("content_outputs")
-      .update({ facebook_upload_status: "failed" })
-      .eq("id", contentOutputId)
-
-    // If auth error, mark connection as disconnected
-    const errorMsg = (err as Error).message.toLowerCase()
-    if (
-      errorMsg.includes("oauthexception") ||
-      errorMsg.includes("token has expired") ||
-      errorMsg.includes("session has expired") ||
-      errorMsg.includes("invalid oauth")
-    ) {
-      await serviceClient
-        .from("social_connections")
-        .update({ connected: false, connected_at: null })
-        .eq("publisher_id", userId)
-        .eq("platform", "facebook")
-    }
-  }
-}
-
-export async function POST(req: NextRequest) {
-  try {
-    // Auth check — derive user_id from session
-    const supabase = await createClient()
-    const { data: { user } } = await supabase.auth.getUser()
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
-    }
-
-    const { content_output_id, title, description, target_type, page_id } = await req.json()
-
-    if (!content_output_id || !title || !target_type) {
-      return NextResponse.json(
-        { error: "content_output_id, title, and target_type are required" },
-        { status: 400 }
-      )
-    }
-
-    // Look up video URL server-side from content_outputs
-    const serviceClient = await createServiceClient()
-    const { data: output, error: outputError } = await serviceClient
-      .from("content_outputs")
-      .select("video_url")
-      .eq("id", content_output_id)
-      .single()
-
-    if (outputError || !output?.video_url) {
-      return NextResponse.json({ error: "Video not found" }, { status: 404 })
-    }
-
-    // Use after() to extend function lifetime past response
-    after(
-      uploadToFacebook(
-        user.id,
-        content_output_id,
-        title,
-        description || "",
-        target_type,
-        page_id,
-        output.video_url
-      )
-    )
+    const finishData = await finishRes.json();
+    if (!finishRes.ok) throw new Error(finishData?.error?.message ?? "Failed to finish upload");
 
     return NextResponse.json({
-      message: "Video upload started! It may take a few minutes to appear on your Facebook.",
-    })
+      message: "Video uploaded successfully!",
+      video_id,
+    });
   } catch (err) {
-    console.error("[Facebook Post] Error:", err)
-    return NextResponse.json({ error: (err as Error).message }, { status: 500 })
+    return NextResponse.json({ error: (err as Error).message }, { status: 500 });
   }
 }
