@@ -23,29 +23,28 @@ interface ChunkMeta {
 
 /**
  * Get (or lazily create) the vector index handle.
+ * Supabase Vector Buckets API returns { data, error } — does NOT throw.
  */
 async function getVectorIndex() {
   const supabase = await createServiceClient()
 
   // Ensure bucket exists (no-op if already created)
-  try {
-    await supabase.storage.vectors.createBucket(BUCKET_NAME)
-  } catch {
-    // Bucket already exists — ignore
+  const { error: bucketError } = await supabase.storage.vectors.createBucket(BUCKET_NAME)
+  if (bucketError && !bucketError.message?.includes('already exists')) {
+    console.warn('[VectorStore] createBucket warning:', bucketError.message)
   }
 
   const bucket = supabase.storage.vectors.from(BUCKET_NAME)
 
   // Ensure index exists
-  try {
-    await bucket.createIndex({
-      indexName: INDEX_NAME,
-      dataType: 'float32',
-      dimension: DIMENSIONS,
-      distanceMetric: 'cosine',
-    })
-  } catch {
-    // Index already exists — ignore
+  const { error: indexError } = await bucket.createIndex({
+    indexName: INDEX_NAME,
+    dataType: 'float32',
+    dimension: DIMENSIONS,
+    distanceMetric: 'cosine',
+  })
+  if (indexError && !indexError.message?.includes('already exists')) {
+    console.warn('[VectorStore] createIndex warning:', indexError.message)
   }
 
   return bucket.index(INDEX_NAME)
@@ -156,12 +155,19 @@ export async function searchBrandKnowledge(
 
 /**
  * List all stored vectors for a user by retrieving keys from brand_documents.
- * Since Vector Buckets don't have a "list all" API, we reconstruct keys
+ * Since Vector Buckets don't have a "list all by filter" API, we reconstruct keys
  * from known documents and fetch them.
  */
 export async function listUserVectors(userId: string) {
   const supabase = await createServiceClient()
-  const index = await getVectorIndex()
+
+  let index: Awaited<ReturnType<typeof getVectorIndex>>
+  try {
+    index = await getVectorIndex()
+  } catch (err) {
+    console.error('[VectorStore] Failed to get vector index:', err)
+    throw new Error(`Vector storage unavailable: ${err instanceof Error ? err.message : String(err)}`)
+  }
 
   // Get all completed documents for this user
   const { data: docs, error: docsError } = await supabase
@@ -170,7 +176,12 @@ export async function listUserVectors(userId: string) {
     .eq('user_id', userId)
     .eq('status', 'completed')
 
-  if (docsError || !docs) return []
+  if (docsError) {
+    console.error('[VectorStore] Failed to query brand_documents:', docsError)
+    throw new Error(`Failed to query documents: ${docsError.message}`)
+  }
+
+  if (!docs || docs.length === 0) return []
 
   const allVectors: Array<{
     key: string
@@ -191,9 +202,15 @@ export async function listUserVectors(userId: string) {
       const batch = keys.slice(i, i + MAX_BATCH_SIZE)
       const { data, error } = await index.getVectors({ keys: batch, returnMetadata: true })
 
-      if (error || !data?.vectors) continue
+      if (error) {
+        console.warn(`[VectorStore] getVectors error for doc ${doc.id}:`, error.message)
+        continue
+      }
+
+      if (!data?.vectors || !Array.isArray(data.vectors)) continue
 
       for (const v of data.vectors) {
+        if (!v) continue
         allVectors.push({
           key: v.key,
           document_id: doc.id,

@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { listUserVectors } from '@/lib/rag/vector-store'
 
+export const dynamic = 'force-dynamic'
+
 /**
  * List all stored vectors for the current user
  * GET /api/rag/vectors
@@ -26,9 +28,10 @@ export async function GET(request: NextRequest) {
       index: 'document-chunks',
     })
   } catch (error) {
-    console.error('List vectors error:', error)
+    const message = error instanceof Error ? error.message : 'Failed to list vectors'
+    console.error('[VectorsRoute] Error:', message, error)
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Failed to list vectors' },
+      { error: message },
       { status: 500 }
     )
   }
