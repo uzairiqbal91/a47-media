@@ -169,10 +169,17 @@ export async function POST(request: NextRequest) {
     }
 
     // Synthesize everything with Claude — works with any combination of data
+    const dataSources: string[] = []
+    if (transcript) dataSources.push('transcript')
+    if (visualAnalysis) dataSources.push('visual analysis')
+    dataSources.push('metadata') // always have at least oembed
+
     const synthesisInput = JSON.stringify({
       metadata: videoMeta,
-      transcript: transcript ? transcript.text.slice(0, 15000) : '(transcript not available)',
-      visual_analysis: visualAnalysis || '(visual analysis not available)',
+      transcript: transcript ? transcript.text.slice(0, 15000) : '(transcript not available — infer content from title, description, and visual analysis if available)',
+      visual_analysis: visualAnalysis || '(visual analysis not available — infer visual style from metadata and transcript if available)',
+      available_data_sources: dataSources,
+      instructions: 'Provide the BEST possible analysis using whatever data is available. Do NOT say "unable to determine" — instead make educated inferences from the available data. If transcript is missing, infer topics from the title and description. If visual analysis is missing, describe likely visual style based on the content type.',
     })
 
     let synthesisResult: Record<string, any> | null = null
@@ -315,7 +322,7 @@ async function fetchTranscriptLibrary(url: string): Promise<{ text: string; segm
 /**
  * Method 2: Direct YouTube page scrape for transcript data.
  * Fetches the watch page HTML, extracts captions URL from ytInitialPlayerResponse,
- * then fetches the actual transcript XML.
+ * then fetches the actual transcript XML/JSON.
  */
 async function fetchTranscriptScrape(videoId: string): Promise<{ text: string; segments: number }> {
   // Fetch the YouTube watch page
@@ -331,67 +338,170 @@ async function fetchTranscriptScrape(videoId: string): Promise<{ text: string; s
 
   const html = await pageRes.text()
 
-  // Extract captions data from the player response
-  const playerMatch = html.match(/ytInitialPlayerResponse\s*=\s*(\{.+?\});/)
-    || html.match(/"captions":\s*(\{.+?\}),\s*"videoDetails"/)
+  // Strategy 1: Extract captionTracks from the page (most reliable regex)
+  const captionTracksMatch = html.match(/"captionTracks"\s*:\s*(\[.*?\])/)
+  if (captionTracksMatch) {
+    try {
+      const tracks = JSON.parse(captionTracksMatch[1])
+      if (tracks.length > 0) {
+        // Prefer English, then auto-generated, then first available
+        const enTrack = tracks.find((t: any) => t.languageCode === 'en' || t.languageCode?.startsWith('en'))
+        const autoTrack = tracks.find((t: any) => t.kind === 'asr')
+        const track = enTrack || autoTrack || tracks[0]
 
-  if (!playerMatch) {
-    // Try alternate pattern
-    const captionsMatch = html.match(/"captionTracks":\s*(\[.+?\])/)
-    if (!captionsMatch) throw new Error('No captions data found in page')
-
-    const tracks = JSON.parse(captionsMatch[1])
-    if (tracks.length === 0) throw new Error('No caption tracks available')
-
-    return await fetchCaptionTrack(tracks[0].baseUrl)
-  }
-
-  try {
-    const playerData = JSON.parse(playerMatch[1])
-    const captionTracks = playerData?.captions?.playerCaptionsTracklistRenderer?.captionTracks
-
-    if (!captionTracks || captionTracks.length === 0) {
-      throw new Error('No caption tracks in player response')
+        console.log(`[YouTube] Found caption track: lang=${track.languageCode}, kind=${track.kind || 'manual'}`)
+        return await fetchCaptionTrack(track.baseUrl)
+      }
+    } catch (e) {
+      console.warn('[YouTube] Failed to parse captionTracks:', e)
     }
-
-    // Prefer English, then first available
-    const enTrack = captionTracks.find((t: any) =>
-      t.languageCode === 'en' || t.languageCode?.startsWith('en')
-    )
-    const track = enTrack || captionTracks[0]
-
-    return await fetchCaptionTrack(track.baseUrl)
-  } catch (parseErr: any) {
-    // If JSON parse fails, try regex for captionTracks directly
-    const captionsMatch = html.match(/"captionTracks":\s*(\[.+?\])/)
-    if (!captionsMatch) throw parseErr
-
-    const tracks = JSON.parse(captionsMatch[1])
-    if (tracks.length === 0) throw new Error('No caption tracks found')
-
-    return await fetchCaptionTrack(tracks[0].baseUrl)
   }
+
+  // Strategy 2: Extract full ytInitialPlayerResponse and dig into captions
+  // Use a greedy match up to the closing pattern
+  const playerMatch = html.match(/ytInitialPlayerResponse\s*=\s*(\{.*?\});\s*(?:var|let|const|<\/script)/)
+  if (playerMatch) {
+    try {
+      const playerData = JSON.parse(playerMatch[1])
+      const captionTracks = playerData?.captions?.playerCaptionsTracklistRenderer?.captionTracks
+
+      if (captionTracks && captionTracks.length > 0) {
+        const enTrack = captionTracks.find((t: any) =>
+          t.languageCode === 'en' || t.languageCode?.startsWith('en')
+        )
+        const track = enTrack || captionTracks[0]
+        return await fetchCaptionTrack(track.baseUrl)
+      }
+    } catch {
+      // JSON too large or malformed — fall through
+    }
+  }
+
+  // Strategy 3: Try YouTube's timedtext API directly (works for auto-generated captions)
+  for (const lang of ['en', 'ar', 'hi', 'es', 'fr']) {
+    try {
+      const ttResult = await fetchTimedText(videoId, lang)
+      if (ttResult) return ttResult
+    } catch {
+      // Try next
+    }
+  }
+
+  throw new Error('No captions found via any scrape method')
+}
+
+/**
+ * Fetch captions via YouTube's timedtext API (works for auto-generated captions)
+ */
+async function fetchTimedText(videoId: string, lang: string): Promise<{ text: string; segments: number } | null> {
+  // Try json3 format first (more reliable parsing)
+  const jsonUrl = `https://www.youtube.com/api/timedtext?v=${videoId}&lang=${lang}&fmt=json3`
+  try {
+    const res = await fetch(jsonUrl, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+      signal: AbortSignal.timeout(8_000),
+    })
+    if (res.ok) {
+      const data = await res.json()
+      if (data.events && data.events.length > 0) {
+        const segments = data.events
+          .filter((e: any) => e.segs && e.segs.length > 0)
+          .map((e: any) => e.segs.map((s: any) => s.utf8 || '').join(''))
+          .filter((t: string) => t.trim())
+        if (segments.length > 0) {
+          console.log(`[YouTube] Got timedtext json3 lang=${lang}: ${segments.length} segments`)
+          return { text: segments.join(' '), segments: segments.length }
+        }
+      }
+    }
+  } catch {
+    // Fall through to XML format
+  }
+
+  // Fallback to XML format
+  const xmlUrl = `https://www.youtube.com/api/timedtext?v=${videoId}&lang=${lang}`
+  try {
+    const res = await fetch(xmlUrl, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+      signal: AbortSignal.timeout(8_000),
+    })
+    if (res.ok) {
+      const xml = await res.text()
+      const result = parseCaptionXML(xml)
+      if (result) {
+        console.log(`[YouTube] Got timedtext XML lang=${lang}: ${result.segments} segments`)
+        return result
+      }
+    }
+  } catch {
+    // No luck
+  }
+
+  return null
 }
 
 async function fetchCaptionTrack(baseUrl: string): Promise<{ text: string; segments: number }> {
-  // baseUrl may or may not have fmt=srv3 — ensure we get XML
-  const captionUrl = baseUrl.includes('fmt=') ? baseUrl : `${baseUrl}&fmt=srv3`
+  // Try json3 format first — much more reliable than XML parsing
+  const json3Url = baseUrl.includes('fmt=') ? baseUrl.replace(/fmt=[^&]+/, 'fmt=json3') : `${baseUrl}&fmt=json3`
 
-  const captionRes = await fetch(captionUrl, {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-    },
+  try {
+    const jsonRes = await fetch(json3Url, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+      signal: AbortSignal.timeout(10_000),
+    })
+
+    if (jsonRes.ok) {
+      const data = await jsonRes.json()
+      if (data.events && data.events.length > 0) {
+        const segments = data.events
+          .filter((e: any) => e.segs && e.segs.length > 0)
+          .map((e: any) => e.segs.map((s: any) => s.utf8 || '').join(''))
+          .filter((t: string) => t.trim())
+
+        if (segments.length > 0) {
+          return { text: segments.join(' '), segments: segments.length }
+        }
+      }
+    }
+  } catch {
+    // Fall through to XML
+  }
+
+  // Fallback: fetch as XML
+  const xmlUrl = baseUrl.includes('fmt=') ? baseUrl.replace(/fmt=[^&]+/, '') : baseUrl
+
+  const captionRes = await fetch(xmlUrl, {
+    headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
     signal: AbortSignal.timeout(10_000),
   })
 
   if (!captionRes.ok) throw new Error(`Caption fetch returned ${captionRes.status}`)
 
   const xml = await captionRes.text()
+  const result = parseCaptionXML(xml)
+  if (!result) throw new Error('Could not parse caption response')
+  return result
+}
 
-  // Parse the XML transcript — extract text from <text> tags
-  const textMatches = xml.match(/<text[^>]*>([\s\S]*?)<\/text>/g)
+/**
+ * Parse caption XML/transcript in various YouTube formats
+ */
+function parseCaptionXML(xml: string): { text: string; segments: number } | null {
+  // Format 1: <text start="..." dur="...">content</text>
+  let textMatches = xml.match(/<text[^>]*>([^<]*)<\/text>/g)
+
+  // Format 2: <p t="..." d="...">content</p> (srv3 format)
   if (!textMatches || textMatches.length === 0) {
-    throw new Error('No text segments found in caption XML')
+    textMatches = xml.match(/<p[^>]*>([^<]*)<\/p>/g)
+  }
+
+  // Format 3: <s p="...">content</s>
+  if (!textMatches || textMatches.length === 0) {
+    textMatches = xml.match(/<s[^>]*>([^<]*)<\/s>/g)
+  }
+
+  if (!textMatches || textMatches.length === 0) {
+    return null
   }
 
   const segments = textMatches.map((match) => {
@@ -399,7 +509,7 @@ async function fetchCaptionTrack(baseUrl: string): Promise<{ text: string; segme
     return decodeHTMLEntities(content).trim()
   }).filter(Boolean)
 
-  if (segments.length === 0) throw new Error('All caption segments were empty')
+  if (segments.length === 0) return null
 
   return { text: segments.join(' '), segments: segments.length }
 }
