@@ -14,6 +14,14 @@ export {
   formatTemplatesAsJSON,
 } from './formatTemplatesForPrompt'
 
+// Text limit enforcement
+export {
+  enforceTextLimits,
+  buildTemplateLimitsLookup,
+} from './enforceTextLimits'
+
+export type { TemplateLimitsLookup, EnforcementResult } from './enforceTextLimits'
+
 // Re-export commonly-used types for convenience
 export type {
   CarouselTemplate,

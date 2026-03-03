@@ -49,7 +49,8 @@ export default function DashboardPage() {
         supabase
           .from('lenses')
           .select('*', { count: 'exact', head: true })
-          .eq('publisher_id', currentUser.id),
+          .eq('publisher_id', currentUser.id)
+          .is('archived_at', null),
         supabase
           .from('runs')
           .select('*', { count: 'exact', head: true })

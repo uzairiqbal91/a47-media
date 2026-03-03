@@ -156,7 +156,7 @@ export interface VideoGenerationPayload {
   talking_style: TalkingStyle
   expression: AvatarExpression
   background?: string
-  background_type: 'image' | 'video'
+  background_type: 'color' | 'image' | 'video'
   width: string
   height: string
   pitch: string

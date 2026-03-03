@@ -146,7 +146,7 @@ export function GenerateStep({
           <div className="flex flex-col items-center gap-4 w-full">
             <CheckCircle2 className="w-12 h-12 text-green-500" />
             <p className="text-sm font-medium text-foreground">
-              {saveError ? 'Video generated, but saving failed' : 'Video generated and saved!'}
+              {saveError ? 'Video generated, but saving failed' : 'Video generated and saved to your library!'}
             </p>
 
             {/* Save Error Banner */}

@@ -89,6 +89,15 @@ export function VideoWizardModal({
 
   // Polling cancellation
   const abortRef = useRef<AbortController | null>(null)
+  // Auto-close timer after successful save
+  const autoCloseRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // Ref to always access the latest handleClose (avoids stale closure in setTimeout)
+  const handleCloseRef = useRef<() => void>(() => {})
+
+  // Ref to always access the latest saveVideo from inside pollVideoStatus
+  const saveVideoRef = useRef<(videoId: string, videoUrl: string, thumbnailUrl?: string) => Promise<void>>(
+    async () => {}
+  )
 
   // Keep articleId in sync
   useEffect(() => {
@@ -243,7 +252,7 @@ export function VideoWizardModal({
           talking_style: wizardData.talkingStyle,
           expression: wizardData.expression,
           background: wizardData.backgroundUrl || undefined,
-          background_type: wizardData.backgroundUrl ? 'image' : 'video',
+          background_type: wizardData.backgroundUrl ? 'image' : 'color',
           width: String(wizardData.aspectRatio.width),
           height: String(wizardData.aspectRatio.height),
           pitch: String(wizardData.pitch),
@@ -304,7 +313,7 @@ export function VideoWizardModal({
               setGeneratedVideoUrl(statusData.data.video_url)
               setGeneratedVideoId(videoId)
               setGeneratedThumbnailUrl(statusData.data.thumbnail_url || null)
-              await saveVideo(videoId, statusData.data.video_url, statusData.data.thumbnail_url)
+              await saveVideoRef.current(videoId, statusData.data.video_url, statusData.data.thumbnail_url)
             }
             return
           }
@@ -371,6 +380,11 @@ export function VideoWizardModal({
         }
         setSaveError(null)
         onVideoSaved()
+        // Auto-close modal after 2s to reveal the library tab
+        if (autoCloseRef.current) clearTimeout(autoCloseRef.current)
+        autoCloseRef.current = setTimeout(() => {
+          handleCloseRef.current()
+        }, 2000)
       } catch (err) {
         console.error('[VideoWizard] Save error:', err)
         setSaveError(
@@ -382,6 +396,9 @@ export function VideoWizardModal({
     },
     [wizardData, articleTitle, articleId, onVideoSaved]
   )
+
+  // Keep ref in sync so pollVideoStatus always calls the latest saveVideo
+  useEffect(() => { saveVideoRef.current = saveVideo }, [saveVideo])
 
   const handleRetrySave = useCallback(() => {
     if (generatedVideoId && generatedVideoUrl) {
@@ -434,11 +451,15 @@ export function VideoWizardModal({
   // ─── Modal Close / Reset ─────────────────────────────────
 
   const handleClose = () => {
-    if (generatingVideo || pollingVideo) {
-      if (!window.confirm('Your video is still being generated. If you close now, you may lose it. Are you sure?')) {
+    if (generatingVideo || pollingVideo || savingToDb) {
+      const message = savingToDb
+        ? 'Your video is being saved. If you close now, it may not appear in your library. Are you sure?'
+        : 'Your video is still being generated. If you close now, you may lose it. Are you sure?'
+      if (!window.confirm(message)) {
         return
       }
     }
+    if (autoCloseRef.current) clearTimeout(autoCloseRef.current)
     if (abortRef.current) abortRef.current.abort()
     setWizardData({ ...DEFAULT_WIZARD_DATA, articleId: null })
     setCurrentStep('language')
@@ -462,6 +483,16 @@ export function VideoWizardModal({
     setGeneratedThumbnailUrl(null)
     onClose()
   }
+
+  // Keep handleCloseRef in sync so auto-close timer always calls the latest version
+  handleCloseRef.current = handleClose
+
+  // Clean up auto-close timer on unmount
+  useEffect(() => {
+    return () => {
+      if (autoCloseRef.current) clearTimeout(autoCloseRef.current)
+    }
+  }, [])
 
   // Fetch locales when modal opens
   useEffect(() => {

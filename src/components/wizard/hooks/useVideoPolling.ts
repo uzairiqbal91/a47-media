@@ -22,6 +22,15 @@ interface UseVideoPollingReturn {
   videoPollingElapsed: number
   setVideoPollingElapsed: (elapsed: number) => void
   startPolling: () => void
+  youtubeUploadStatus: string | null
+  youtubeVideoId: string | null
+  youtubeUrl: string | null
+  tiktokUploadStatus: string | null
+  tiktokVideoId: string | null
+  tiktokUrl: string | null
+  facebookUploadStatus: string | null
+  facebookVideoId: string | null
+  facebookUrl: string | null
 }
 
 export function useVideoPolling({ runId }: UseVideoPollingOptions): UseVideoPollingReturn {
@@ -32,6 +41,15 @@ export function useVideoPolling({ runId }: UseVideoPollingOptions): UseVideoPoll
   const [videoPollingElapsed, setVideoPollingElapsed] = useState(0)
   const videoPollingRef = useRef<NodeJS.Timeout | null>(null)
   const videoElapsedRef = useRef<NodeJS.Timeout | null>(null)
+  const [youtubeUploadStatus, setYoutubeUploadStatus] = useState<string | null>(null)
+  const [youtubeVideoId, setYoutubeVideoId] = useState<string | null>(null)
+  const [youtubeUrl, setYoutubeUrl] = useState<string | null>(null)
+  const [tiktokUploadStatus, setTiktokUploadStatus] = useState<string | null>(null)
+  const [tiktokVideoId, setTiktokVideoId] = useState<string | null>(null)
+  const [tiktokUrl, setTiktokUrl] = useState<string | null>(null)
+  const [facebookUploadStatus, setFacebookUploadStatus] = useState<string | null>(null)
+  const [facebookVideoId, setFacebookVideoId] = useState<string | null>(null)
+  const [facebookUrl, setFacebookUrl] = useState<string | null>(null)
 
   const activeRunIdRef = useRef(runId)
   useEffect(() => { activeRunIdRef.current = runId }, [runId])
@@ -54,7 +72,7 @@ export function useVideoPolling({ runId }: UseVideoPollingOptions): UseVideoPoll
         const supabase = createClient()
         const { data, error } = await supabase
           .from('content_outputs')
-          .select('video_status, video_url, video_progress, video_stage')
+          .select('video_status, video_url, video_progress, video_stage, youtube_upload_status, youtube_video_id, youtube_url, tiktok_upload_status, tiktok_video_id, tiktok_url, facebook_upload_status, facebook_video_id, facebook_url')
           .eq('run_id', currentRunId)
           .eq('is_current', true)
           .limit(1)
@@ -68,6 +86,15 @@ export function useVideoPolling({ runId }: UseVideoPollingOptions): UseVideoPoll
         if (data) {
           setVideoProgress(data.video_progress || 0)
           setVideoStage(data.video_stage || '')
+          setYoutubeUploadStatus(data.youtube_upload_status || null)
+          setYoutubeVideoId(data.youtube_video_id || null)
+          setYoutubeUrl(data.youtube_url || null)
+          setTiktokUploadStatus(data.tiktok_upload_status || null)
+          setTiktokVideoId(data.tiktok_video_id || null)
+          setTiktokUrl(data.tiktok_url || null)
+          setFacebookUploadStatus(data.facebook_upload_status || null)
+          setFacebookVideoId(data.facebook_video_id || null)
+          setFacebookUrl(data.facebook_url || null)
 
           if (data.video_status === 'completed' && data.video_url) {
             setVideoUrl(data.video_url)
@@ -119,5 +146,14 @@ export function useVideoPolling({ runId }: UseVideoPollingOptions): UseVideoPoll
     videoPollingElapsed,
     setVideoPollingElapsed,
     startPolling,
+    youtubeUploadStatus,
+    youtubeVideoId,
+    youtubeUrl,
+    tiktokUploadStatus,
+    tiktokVideoId,
+    tiktokUrl,
+    facebookUploadStatus,
+    facebookVideoId,
+    facebookUrl,
   }
 }

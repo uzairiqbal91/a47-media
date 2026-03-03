@@ -40,12 +40,9 @@ export async function POST(req: NextRequest) {
           duration: '1',
           locale: body.language,
         },
-        background: {
-          type: body.background_type || 'video',
-          url: body.background || 'https://resource2.heygen.ai/video/df4ab89b0e1545058e5e70b59747cd66/original.mp4',
-          play_style: 'freeze',
-          fit: 'cover',
-        },
+        background: body.background_type === 'color' || !body.background
+          ? { type: 'color', value: body.background || '#FFFFFF' }
+          : { type: body.background_type || 'image', url: body.background, play_style: 'freeze', fit: 'cover' },
       },
     ],
     dimension: {

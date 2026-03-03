@@ -179,7 +179,15 @@ export function Step3SelectFormat({
   }, [voices, selectedPresenter])
 
   // For voiceover mode, show all voices (no gender filter since no avatar)
-  const voiceList = showVoiceOnly ? voices : filteredVoices
+  // Sort: Voice Design voices (recommended) first, then stock voices
+  const voiceList = useMemo(() => {
+    const base = showVoiceOnly ? voices : filteredVoices
+    return [...base].sort((a, b) => {
+      const aDesign = a.name.startsWith('qwen-tts-vd-') ? 0 : 1
+      const bDesign = b.name.startsWith('qwen-tts-vd-') ? 0 : 1
+      return aDesign - bDesign
+    })
+  }, [showVoiceOnly, voices, filteredVoices])
 
   // Group formats by category
   const formatsByCategory = useMemo(() => {
@@ -533,7 +541,11 @@ export function Step3SelectFormat({
                 >
                   <span className="text-sm text-foreground font-['Montserrat',sans-serif]">
                     {selectedVoiceName
-                      ? `${selectedVoiceName} — ${voiceList.find(v => v.name === selectedVoiceName)?.description || ''}`
+                      ? (() => {
+                          const sv = voiceList.find(v => v.name === selectedVoiceName)
+                          const isDesign = selectedVoiceName.startsWith('qwen-tts-vd-')
+                          return isDesign && sv?.description ? sv.description : `${selectedVoiceName} — ${sv?.description || ''}`
+                        })()
                       : 'Select a voice'}
                   </span>
                   <ChevronDown className={`w-4 h-4 text-muted-foreground transition-transform ${voiceDropdownOpen ? 'rotate-180' : ''}`} />
@@ -553,11 +565,19 @@ export function Step3SelectFormat({
                         }`}
                       >
                         <div className="flex-1 min-w-0">
-                          <span className="text-sm font-medium text-foreground font-['Montserrat',sans-serif]">
-                            {v.name}
-                          </span>
-                          {v.description && (
-                            <span className="text-xs text-muted-foreground ml-2">{v.description}</span>
+                          {v.name.startsWith('qwen-tts-vd-') ? (
+                            <span className="text-sm font-medium text-foreground font-['Montserrat',sans-serif]">
+                              {v.description || v.name}
+                            </span>
+                          ) : (
+                            <>
+                              <span className="text-sm font-medium text-foreground font-['Montserrat',sans-serif]">
+                                {v.name}
+                              </span>
+                              {v.description && (
+                                <span className="text-xs text-muted-foreground ml-2">{v.description}</span>
+                              )}
+                            </>
                           )}
                         </div>
                         {selectedVoiceName === v.name && <Check className="w-3 h-3 text-primary flex-shrink-0" />}

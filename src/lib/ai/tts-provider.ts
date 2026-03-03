@@ -61,10 +61,14 @@ export function getVoiceIdFromConfig(config: VoiceConfig): string {
   switch (config.type) {
     case 'stock':
       return config.voiceId
+    case 'design':
+      return config.dashscopeVoiceId
     case 'clone':
       return `clone:${config.dashscopeVoiceId}`
     case 'elevenlabs':
       return config.voiceId
+    default:
+      return (config as VoiceConfig).type
   }
 }
 

@@ -38,7 +38,8 @@ export default async function HistoryDetailPage({ params }: PageProps) {
         is_definitive,
         lenses!lens_versions_lens_id_fkey (
           id,
-          name
+          name,
+          archived_at
         )
       ),
       format_specs!runs_format_spec_id_fkey (
@@ -200,7 +201,12 @@ export default async function HistoryDetailPage({ params }: PageProps) {
             </svg>
             <h2 className="text-sm font-bold text-foreground">House Lens</h2>
           </div>
-          <p className="text-foreground font-semibold mb-2">{lens?.name || 'Unknown Lens'}</p>
+          <p className="text-foreground font-semibold mb-2">
+            {lens?.name || 'Unknown Lens'}
+            {lens?.archived_at && (
+              <span className="ml-2 text-xs font-normal text-muted-foreground">(Archived)</span>
+            )}
+          </p>
           <p className="text-xs text-muted-foreground leading-relaxed">{lensDescription}</p>
         </div>
 

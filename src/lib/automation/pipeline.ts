@@ -29,7 +29,7 @@ import {
   buildHeroImagePrompt,
 } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
-import { getTemplatesForCarousel, formatTemplatesForPrompt } from '@/lib/templates'
+import { getTemplatesForCarousel, formatTemplatesForPrompt, buildTemplateLimitsLookup, enforceTextLimits } from '@/lib/templates'
 import {
   synthesizeSpeechWithConfig,
   chunkTextForTTS,
@@ -487,7 +487,7 @@ Generate the carousel content now.
     const structureResponse = await callOpenRouter(
       GENERATE_CAROUSEL_STRUCTURE_DYNAMIC(templateContext),
       structurePrompt,
-      { temperature: 0.7, maxTokens: 4096, responseFormat: { type: 'json_object' } }
+      { temperature: 0.7, maxTokens: 8192, responseFormat: { type: 'json_object' } }
     )
 
     const carouselStructure = parseAIResponse(structureResponse)
@@ -558,7 +558,7 @@ Generate the copy now.
 
     const copyResponse = await callOpenRouter(GENERATE_CAROUSEL_COPY, copyPrompt, {
       temperature: 0.7,
-      maxTokens: 4096,
+      maxTokens: 8192,
       responseFormat: { type: 'json_object' },
     })
 
@@ -566,6 +566,17 @@ Generate the copy now.
     if (!carouselCopy) {
       throw new Error('Failed to parse carousel copy: AI returned invalid JSON')
     }
+
+    // Enforce text limits server-side (AI sometimes exceeds max_characters/max_words)
+    if (carouselCopy.slides) {
+      const templateLimitsLookup = buildTemplateLimitsLookup(templates)
+      const { slides: enforcedSlides, violations } = enforceTextLimits(carouselCopy, templateLimitsLookup)
+      if (violations.length > 0) {
+        console.warn('[Pipeline] Text limit violations enforced:', JSON.stringify(violations))
+      }
+      carouselCopy.slides = enforcedSlides
+    }
+
     carouselCopy.news_id = news.id
     carouselCopy.artifact_id = storyboardArtifact.id
 
@@ -940,7 +951,7 @@ export async function synthesizeAudioForRun(
   const ttsInstructions = getTTSInstructions(audioFormatName)
 
   console.log(`[synthesizeAudioForRun] Voice config:`, {
-    host: hostConfig.type === 'clone' ? `clone:${hostConfig.dashscopeVoiceId}` : `stock:${hostConfig.voiceId}`,
+    host: hostConfig.type === 'clone' ? `clone:${hostConfig.dashscopeVoiceId}` : hostConfig.type === 'design' ? `design:${hostConfig.dashscopeVoiceId}` : `stock:${hostConfig.voiceId}`,
     guest: `stock:${guestConfig.voiceId}`,
     instructions: ttsInstructions ? `${audioFormatName} default` : 'none',
   })
@@ -1041,6 +1052,10 @@ export async function synthesizeAudioForRun(
     hostVoiceLabel = `clone:${hostConfig.dashscopeVoiceId}`
     provider = 'dashscope'
     modelUsed = 'qwen3-tts-vc-2026-01-22'
+  } else if (hostConfig.type === 'design') {
+    hostVoiceLabel = hostConfig.dashscopeVoiceId
+    provider = 'dashscope'
+    modelUsed = 'qwen3-tts-vd-2026-01-26'
   } else if (hostConfig.type === 'elevenlabs') {
     hostVoiceLabel = hostConfig.voiceId
     provider = 'elevenlabs'
@@ -1204,21 +1219,22 @@ export async function executeAutomation(
         )
       `)
       .eq('id', automation.lens_id)
+      .is('archived_at', null)
       .eq('lens_versions.is_current', true)
       .eq('lens_versions.is_definitive', true)
       .single()
 
     if (lensError || !lensData) {
-      console.log(`[AutomationExecute] House Lens not found for "${automation.name}" (lens_id: ${automation.lens_id})`)
+      console.log(`[AutomationExecute] House Lens not found or archived for "${automation.name}" (lens_id: ${automation.lens_id})`)
       await createNotification(client, {
         publisherId: automation.publisher_id,
         type: 'automation_failed',
-        title: `${automation.name}: House Lens not found`,
-        message: 'The selected House Lens may have been deleted. Edit this automation to select a new one.',
+        title: `${automation.name}: House Lens unavailable`,
+        message: 'The selected House Lens has been archived. Edit this automation to select a new one.',
         automationId,
       })
       await updateAutomationStats(automationId, client, { incrementRunCount: false })
-      return { automationId, runId: null, success: false, error: 'House Lens not found' }
+      return { automationId, runId: null, success: false, error: 'House Lens not found or archived' }
     }
 
     const lensVersion = lensData.lens_versions[0]

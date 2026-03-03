@@ -28,12 +28,15 @@ import {
   Camera,
   Trash2,
   Link as LinkIcon,
+  Unlink,
   Facebook,
   Twitter,
   Linkedin,
   Instagram,
   Youtube,
+  Loader2,
 } from 'lucide-react'
+import { toast } from 'sonner'
 
 interface SettingsFormProps {
   user: User
@@ -145,6 +148,55 @@ export function SettingsForm({
     open: false,
     platform: null,
   })
+  const [disconnectingPlatform, setDisconnectingPlatform] = useState<string | null>(null)
+  const [localConnections, setLocalConnections] = useState(socialConnections)
+
+  // Handle social platform OAuth success redirects
+  useEffect(() => {
+    const platformNames: Record<string, string> = {
+      youtube: 'YouTube',
+      tiktok: 'TikTok',
+      facebook: 'Facebook',
+    }
+
+    for (const [platformId, platformName] of Object.entries(platformNames)) {
+      if (searchParams.get(platformId) === 'connected') {
+        toast.success(`${platformName} connected successfully!`)
+        // Refresh connections to show updated status
+        const refreshConnections = async () => {
+          const supabase = createClient()
+          const { data } = await supabase
+            .from('social_connections')
+            .select('*')
+            .eq('publisher_id', user.id)
+          if (data) setLocalConnections(data)
+        }
+        refreshConnections()
+        // Clean up URL
+        router.replace('/dashboard/settings?tab=integrations')
+        break
+      }
+    }
+  }, [searchParams, router, user.id])
+
+  const handleDisconnect = async (platformId: string) => {
+    setDisconnectingPlatform(platformId)
+    try {
+      const res = await fetch(`/api/${platformId}/disconnect`, { method: 'DELETE' })
+      if (!res.ok) {
+        const data = await res.json()
+        throw new Error(data.error || 'Disconnect failed')
+      }
+      setLocalConnections(prev =>
+        prev.map(c => c.platform === platformId ? { ...c, connected: false, connected_at: null } : c)
+      )
+      toast.success(`${platformId.charAt(0).toUpperCase() + platformId.slice(1)} disconnected`)
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setDisconnectingPlatform(null)
+    }
+  }
 
   // Close timezone dropdown on outside click
   useEffect(() => {
@@ -739,8 +791,9 @@ export function SettingsForm({
 
             <div className="grid md:grid-cols-2 gap-4">
               {SOCIAL_PLATFORMS.map(platform => {
-                const connection = socialConnections.find(c => c.platform === platform.id)
+                const connection = localConnections.find(c => c.platform === platform.id)
                 const isConnected = connection?.connected ?? false
+                const isDisconnecting = disconnectingPlatform === platform.id
 
                 return (
                   <div
@@ -764,9 +817,25 @@ export function SettingsForm({
                       </div>
                     </div>
                     {isConnected ? (
-                      <Badge variant="outline" className="border-emerald-200 text-emerald-600 font-semibold">
-                        Connected
-                      </Badge>
+                      <div className="flex items-center gap-2">
+                        <Badge variant="outline" className="border-emerald-200 text-emerald-600 font-semibold">
+                          Connected
+                        </Badge>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => handleDisconnect(platform.id)}
+                          disabled={isDisconnecting}
+                          className="text-muted-foreground hover:text-destructive h-8 w-8 p-0"
+                          title={`Disconnect ${platform.name}`}
+                        >
+                          {isDisconnecting ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Unlink className="w-3.5 h-3.5" />
+                          )}
+                        </Button>
+                      </div>
                     ) : (
                       <Button
                         size="sm"
@@ -801,6 +870,7 @@ export function SettingsForm({
           open={connectModal.open}
           onOpenChange={(open) => setConnectModal({ ...connectModal, open })}
           platform={connectModal.platform.name}
+          platformId={connectModal.platform.id}
           icon={connectModal.platform.icon}
         />
       )}

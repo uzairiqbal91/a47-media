@@ -89,7 +89,8 @@ const config: Config = {
   			scan: 'scan 3s ease-in-out infinite',
   			shimmer: 'shimmer 2s linear infinite',
   			'accordion-down': 'accordion-down 0.2s ease-out',
-  			'accordion-up': 'accordion-up 0.2s ease-out'
+  			'accordion-up': 'accordion-up 0.2s ease-out',
+  			ticker: 'ticker 20s linear infinite'
   		},
   		keyframes: {
   			float: {
@@ -168,6 +169,14 @@ const config: Config = {
   				},
   				to: {
   					height: '0'
+  				}
+  			},
+  			ticker: {
+  				'0%': {
+  					transform: 'translateX(0)'
+  				},
+  				'100%': {
+  					transform: 'translateX(-50%)'
   				}
   			}
   		},

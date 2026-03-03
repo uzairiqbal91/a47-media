@@ -187,6 +187,16 @@ export interface ContentOutput {
   video_status?: 'processing' | 'completed' | 'failed' | null
   video_progress?: number | null
   video_stage?: string | null
+  youtube_upload_status?: 'uploading' | 'completed' | 'failed' | null
+  youtube_video_id?: string | null
+  youtube_url?: string | null
+  tiktok_upload_status?: 'uploading' | 'completed' | 'failed' | null
+  tiktok_video_id?: string | null
+  tiktok_url?: string | null
+  tiktok_publish_id?: string | null
+  facebook_upload_status?: 'uploading' | 'completed' | 'failed' | null
+  facebook_video_id?: string | null
+  facebook_url?: string | null
 }
 
 // ============================================

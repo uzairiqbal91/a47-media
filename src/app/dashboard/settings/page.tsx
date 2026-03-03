@@ -24,7 +24,7 @@ export default async function SettingsPage() {
   ] = await Promise.all([
     supabase.from('publishers').select('*').eq('id', user.id).single(),
     supabase.from('user_preferences').select('*').eq('publisher_id', user.id).single(),
-    supabase.from('lenses').select('id, name, publisher_id, created_at').eq('publisher_id', user.id),
+    supabase.from('lenses').select('id, name, publisher_id, created_at').eq('publisher_id', user.id).is('archived_at', null),
     supabase.from('format_specs').select('id, format, spec_name, is_active').eq('is_active', true),
     supabase.from('social_connections').select('*').eq('publisher_id', user.id),
     supabase.from('credits').select('*').eq('publisher_id', user.id).single(),

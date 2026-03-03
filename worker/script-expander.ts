@@ -55,10 +55,16 @@ interface ExpanderInput {
   presenterConfig?: { slug: string; name: string; voice: string; videoPromptBase: string; negativePrompt: string; backgroundPromptFragment: string; compositeUrl: string | null } | null;
 }
 
+interface OpenRouterResult {
+  content: string;
+  inputTokens: number;
+  outputTokens: number;
+}
+
 async function callOpenRouter(
   systemPrompt: string,
   userPrompt: string,
-): Promise<string> {
+): Promise<OpenRouterResult> {
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) throw new Error('OPENROUTER_API_KEY not set');
 
@@ -89,8 +95,15 @@ async function callOpenRouter(
         throw new Error(`OpenRouter error: ${response.status} - ${JSON.stringify(errorData)}`);
       }
 
-      const data = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> };
-      return data.choices?.[0]?.message?.content ?? '';
+      const data = (await response.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+        usage?: { prompt_tokens?: number; completion_tokens?: number };
+      };
+      return {
+        content: data.choices?.[0]?.message?.content ?? '',
+        inputTokens: data.usage?.prompt_tokens ?? 0,
+        outputTokens: data.usage?.completion_tokens ?? 0,
+      };
     } catch (error) {
       lastError = error as Error;
       logger.warn({ attempt, error: (error as Error).message }, 'OpenRouter attempt failed');
@@ -129,11 +142,23 @@ const SHARED_RULES = `10. LENS COMPLIANCE: The LENS CONTEXT contains the creator
     - Include setting, time of day, materials, scale, composition
     - Each prompt = one clear visual scene tied to the story beat
 17. B-ROLL VIDEO QUERIES (brollVideoQueries rules):
-    - Short, YouTube-searchable terms (3-6 words)
-    - ALWAYS include the subject's name or key entity (e.g., "Dubai Marina aerial footage", "Trump tariff announcement")
-    - Use action words: "footage", "timelapse", "aerial", "interview", "press conference"
-    - One query per brollImagePrompt (same count, matching order)
-    - These are used to search YouTube and stock footage libraries for real video clips`;
+    Generate EXACTLY 4 queries per scene, organized as 2 TIERS:
+
+    TIER 1 — SPECIFIC (first 2 queries):
+    - Include exact entity names, people, locations, event names from the article
+    - Examples: "ADIPEC 2025 Abu Dhabi exhibition", "Elon Musk Tesla factory tour"
+    - These should find highly relevant, event-specific footage
+
+    TIER 2 — BROAD (next 2 queries):
+    - General visual concepts related to the story beat
+    - Examples: "energy conference exhibition floor", "electric car assembly line"
+    - These should find decent generic footage as fallback
+
+    RULES FOR ALL QUERIES:
+    - 3-6 words, YouTube-searchable
+    - Each query must show a DIFFERENT visual subject (no variations of same shot)
+    - Use action words: "footage", "timelapse", "aerial", "press conference"
+    - Order: [specific1, specific2, broad1, broad2]`;
 
 // ── Presenter mode system prompt ────────────────────────────────────
 
@@ -148,7 +173,7 @@ Each beat from the storyboard becomes a scene instruction with:
 RULES:
 1. Default presenter is Ali unless the beat explicitly mentions Aisha
 2. Ali uses voice "Neil", Aisha uses voice "Chelsie"
-3. On-cam duration is 3 seconds per scene (lip-synced I2V clip)
+3. On-cam duration is 5 seconds per scene (lip-synced I2V clip) — longer clips reduce cut frequency and hide hand/pose discontinuities
 4. B-roll fills the remaining audio duration after on-cam
 5. Video prompts must include physical appearance + expression + environment + framing
 6. brollQueries: short searchable image terms (2-5 words) for logging/reference only
@@ -174,6 +199,7 @@ ${SHARED_RULES}
     The narration has been precisely word-budget-calibrated to match the target duration.
     Any change to the dialogue will break the audio-video timing alignment.
 13. TTS DELIVERY: Write ttsInstructions that match the beat type and presenter personality. Examples: Hook = "urgent intensity, punchy delivery", Context = "measured, authoritative pace", Close = "warm, forward-looking tone". Be specific about pacing, emphasis, and emotional register.
+13b. AUDIO NOTES → TTS INSTRUCTIONS: Each storyboard beat may include an "audio_notes" field with delivery guidance (emotion, pacing, emphasis). When present and non-empty, use it as the PRIMARY seed for your ttsInstructions. Augment with your own judgment about the scene's position in the video arc, but match the delivery style described in audio_notes. When audio_notes is empty or absent, generate ttsInstructions independently as you do now.
 14. VIDEO PROMPT FORMULA (7 elements, all required in videoPrompt):
     1) Identity: ethnicity, age, hair, distinguishing features
     2) Wardrobe: specific clothing item + color
@@ -192,6 +218,7 @@ ${SHARED_RULES}
     REQUIRED for every video: caption intent on every scene.
     REQUIRED for presenter mode: lower-third on the first scene (introduce the presenter).
     Use data-card when the beat contains a key statistic worth highlighting.
+17b. ON-SCREEN TEXT → DATA CARDS: Each storyboard beat may include an "on_screen_text" field with a key statistic for overlay display. When present, non-empty, and containing a number or statistic, generate a data-card overlayIntent for that scene. Extract the numeric value (with prefix like $ or unit like %) and a short label. If you were already planning a data-card from narration analysis AND on_screen_text also has a statistic, prefer the on_screen_text version. When on_screen_text is empty or absent, decide on data-cards from narration analysis as you do now.
 
 Return a JSON array of SceneInstruction objects.`;
 
@@ -224,6 +251,7 @@ ${SHARED_RULES}
     The narration has been precisely word-budget-calibrated to match the target duration.
     Any change to the dialogue will break the audio-video timing alignment.
 13. TTS DELIVERY: Write for a disembodied narrator — authoritative but warm, like a documentary narrator. Include pacing cues where needed.
+13b. AUDIO NOTES → TTS INSTRUCTIONS: Each storyboard beat may include an "audio_notes" field with delivery guidance (emotion, pacing, emphasis). When present and non-empty, use it as the PRIMARY seed for your ttsInstructions. Augment with your own judgment about the scene's position in the video arc, but match the delivery style described in audio_notes. When audio_notes is empty or absent, generate ttsInstructions independently as you do now.
 14. OVERLAY EFFECTS: You MUST select visual effects for each scene using the Effects Reference provided in the user prompt.
     Output an "overlayIntents" array on each SceneInstruction with the effects for that scene.
     Use RELATIVE timing (startSec/endSec from scene start, NOT absolute frames).
@@ -232,6 +260,7 @@ ${SHARED_RULES}
     Do NOT include title-card — title cards are disabled for now.
     REQUIRED for every video: caption intent on every scene.
     Use data-card when the beat contains a key statistic worth highlighting.
+14b. ON-SCREEN TEXT → DATA CARDS: Each storyboard beat may include an "on_screen_text" field with a key statistic for overlay display. When present, non-empty, and containing a number or statistic, generate a data-card overlayIntent for that scene. Extract the numeric value (with prefix like $ or unit like %) and a short label. If you were already planning a data-card from narration analysis AND on_screen_text also has a statistic, prefer the on_screen_text version. When on_screen_text is empty or absent, decide on data-cards from narration analysis as you do now.
 
 Return a JSON array of SceneInstruction objects.`;
 
@@ -311,7 +340,7 @@ function buildOutputSchema(mode: VideoWorkerMode): string {
   "videoPrompt": "",
   "brollQueries": ["query1"],
   "brollImagePrompts": ["atmospheric background description"],
-  "brollVideoQueries": ["YouTube search query for background clip"],
+  "brollVideoQueries": ["specific query 1", "specific query 2", "broad query 1", "broad query 2"],
   "onCamDurationSec": 0,
   "presenter": "ali",
   "textCards": [{"headline": "Bold text here", "subtitle": "Optional context"}]
@@ -329,7 +358,7 @@ function buildOutputSchema(mode: VideoWorkerMode): string {
   "videoPrompt": "",
   "brollQueries": ["query1", "query2", "query3"],
   "brollImagePrompts": ["scene description 1", "scene description 2", "scene description 3"],
-  "brollVideoQueries": ["YouTube search 1", "YouTube search 2", "YouTube search 3"],
+  "brollVideoQueries": ["specific entity query 1", "specific entity query 2", "broad visual query 1", "broad visual query 2"],
   "onCamDurationSec": 0,
   "presenter": "ali",
   "overlayIntents": [
@@ -354,8 +383,8 @@ OVERLAY INTENTS RULES:
   "videoPrompt": "full DashScope video prompt with appearance + expression + framing",
   "brollQueries": ["query1", "query2"],
   "brollImagePrompts": ["detailed scene description for AI image gen 1", "detailed scene description 2"],
-  "brollVideoQueries": ["YouTube search query 1", "YouTube search query 2"],
-  "onCamDurationSec": 3,
+  "brollVideoQueries": ["specific entity query 1", "specific entity query 2", "broad visual query 1", "broad visual query 2"],
+  "onCamDurationSec": 5,
   "presenter": "ali",
   "overlayIntents": [
     { "type": "lower-third", "name": "ALI KHALED", "role": "Reporter", "startSec": 1, "endSec": 5 },
@@ -440,7 +469,7 @@ ${effectsRef}
 ` : ''}
 ${buildOutputSchema(workerMode)}`;
 
-  const rawResponse = await callOpenRouter(systemPrompt, userPrompt);
+  const { content: rawResponse, inputTokens, outputTokens } = await callOpenRouter(systemPrompt, userPrompt);
   const parsed = parseJSON(rawResponse) as SceneInstruction[];
 
   if (!Array.isArray(parsed) || parsed.length === 0) {
@@ -485,6 +514,8 @@ ${buildOutputSchema(workerMode)}`;
     })),
     sceneCount: parsed.length,
     elapsedMs: Date.now() - startMs,
+    inputTokens,
+    outputTokens,
   };
 
   return { scenes: parsed, expansionLog };

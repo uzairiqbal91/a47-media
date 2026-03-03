@@ -4,7 +4,7 @@ import { callOpenRouter, callOpenRouterImageGen, parseAIResponse, GENERATE_CONTE
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { getOrCacheBrandContext } from '@/lib/rag/brand-context'
 import { parseDurationSeconds } from '@/lib/ai/duration-parser'
-import { getTemplatesForCarousel, formatTemplatesForPrompt } from '@/lib/templates'
+import { getTemplatesForCarousel, formatTemplatesForPrompt, buildTemplateLimitsLookup, enforceTextLimits } from '@/lib/templates'
 import { CAROUSEL_FORMATS, isStoryboardExempt, ASPECT_RATIO_DIMENSIONS, VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
 
 /**
@@ -202,6 +202,15 @@ export async function POST(
 
     // Server-side concurrency check (max 3 concurrent generations per publisher)
     const serviceClient = await createServiceClient()
+
+    // Auto-clean stale "processing" rows older than 30 minutes (crashed/stuck jobs)
+    const thirtyMinutesAgo = new Date(Date.now() - 30 * 60 * 1000).toISOString()
+    await serviceClient
+      .from('content_outputs')
+      .update({ status: 'failed', video_status: 'failed', video_stage: 'Timed out (auto-cleaned)' })
+      .eq('status', 'processing')
+      .lt('created_at', thirtyMinutesAgo)
+
     const { count: activeCount } = await serviceClient
       .from('content_outputs')
       .select('*, runs!inner(publisher_id)', { count: 'exact', head: true })
@@ -428,7 +437,7 @@ Generate the carousel content now.
         structurePrompt,
         {
           temperature: 0.7,
-          maxTokens: 4096,
+          maxTokens: 8192,
           responseFormat: { type: 'json_object' },
         }
       )
@@ -445,6 +454,9 @@ Generate the carousel content now.
       carouselStructure.artifact_id = storyboardArtifact?.id
 
       // Step 2: Generate carousel copy (actual text content)
+      // Build a per-template text limits lookup so the copy AI knows exact character limits
+      const templateLimitsLookup = buildTemplateLimitsLookup(templates)
+
       const copyPrompt = `
 Write copy for each slide based on this news article, storyboard, and template assignments.
 
@@ -460,6 +472,10 @@ ${JSON.stringify(storyboard, null, 2)}
 
 ## ASSIGNED TEMPLATES WITH WORD LIMITS
 ${JSON.stringify(carouselStructure, null, 2)}
+
+## TEMPLATE TEXT LIMITS REFERENCE (CRITICAL — use these exact limits)
+Each template's fields have strict word count ranges and character limits. Character limits (max_characters) OVERRIDE word counts — if your text fits the word count but exceeds the character limit, use shorter words.
+${JSON.stringify(templateLimitsLookup, null, 2)}
 
 ## IMAGE URL
 ${news?.image_scrape_url || '(No image available)'}
@@ -488,7 +504,7 @@ Generate the copy now.
         copyPrompt,
         {
           temperature: 0.7,
-          maxTokens: 4096,
+          maxTokens: 8192,
           responseFormat: { type: 'json_object' },
         }
       )
@@ -500,6 +516,16 @@ Generate the copy now.
           { status: 500 }
         )
       }
+
+      // Enforce text limits server-side (AI sometimes exceeds max_characters/max_words)
+      if (carouselCopy.slides) {
+        const { slides: enforcedSlides, violations } = enforceTextLimits(carouselCopy, templateLimitsLookup)
+        if (violations.length > 0) {
+          console.warn('[Content Route] Text limit violations enforced:', JSON.stringify(violations))
+        }
+        carouselCopy.slides = enforcedSlides
+      }
+
       // Inject source IDs for traceability
       carouselCopy.news_id = news.id
       carouselCopy.artifact_id = storyboardArtifact?.id

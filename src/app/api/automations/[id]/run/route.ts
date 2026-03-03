@@ -25,13 +25,13 @@ export async function POST(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    // Verify ownership and load automation with relations
+    // Verify ownership and load automation with relations (includes lens archived_at for validation)
     const { data: automation, error: fetchError } = await supabase
       .from('automations')
       .select(`
         *,
         format_specs (id, format, spec_name),
-        lenses (id, name)
+        lenses (id, name, archived_at)
       `)
       .eq('id', id)
       .eq('publisher_id', user.id)
@@ -52,6 +52,16 @@ export async function POST(
     if (!automation.lens_id) {
       return NextResponse.json(
         { error: 'Cannot run: no House Lens selected. Edit this automation to choose a House Lens.' },
+        { status: 400 }
+      )
+    }
+
+    // Check if the lens is archived (from the JOIN above)
+    const lensData = automation.lenses as { archived_at: string | null } | { archived_at: string | null }[] | null
+    const lensRecord = Array.isArray(lensData) ? lensData[0] : lensData
+    if (lensRecord?.archived_at) {
+      return NextResponse.json(
+        { error: 'Cannot run: the selected House Lens has been archived. Edit this automation to choose a different lens.' },
         { status: 400 }
       )
     }

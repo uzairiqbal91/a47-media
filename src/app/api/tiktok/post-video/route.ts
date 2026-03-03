@@ -1,0 +1,263 @@
+import * as fs from "fs"
+import * as path from "path"
+import { v4 as uuidv4 } from "uuid"
+import { NextRequest, NextResponse } from "next/server"
+import { after } from "next/server"
+import { createClient, createServiceClient } from "@/lib/supabase/server"
+
+const TIKTOK_API_BASE = "https://open.tiktokapis.com/v2"
+
+function extractSupabasePath(publicUrl: string): string {
+  const marker = "/object/public/videos/"
+  const idx = publicUrl.indexOf(marker)
+  return idx === -1 ? publicUrl : publicUrl.slice(idx + marker.length)
+}
+
+/**
+ * Get a valid TikTok access token, refreshing if expired.
+ * Returns the access_token string.
+ */
+async function getValidAccessToken(
+  userId: string,
+  serviceClient: Awaited<ReturnType<typeof createServiceClient>>
+): Promise<string> {
+  const { data: tokenData, error: tokenError } = await serviceClient.storage
+    .from("videos")
+    .download(`${userId}/tiktok/token.json`)
+
+  if (tokenError) throw new Error(`Token download failed: ${tokenError.message}`)
+
+  const tokens = JSON.parse(await tokenData.text())
+
+  // Check if access_token is expired (with 5 min buffer)
+  const bufferMs = 5 * 60 * 1000
+  if (tokens.expires_at && Date.now() > tokens.expires_at - bufferMs) {
+    // Refresh the token
+    const refreshRes = await fetch(`${TIKTOK_API_BASE}/oauth/token/`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_key: process.env.TIKTOK_CLIENT_KEY!,
+        client_secret: process.env.TIKTOK_CLIENT_SECRET!,
+        grant_type: "refresh_token",
+        refresh_token: tokens.refresh_token,
+      }),
+    })
+
+    const refreshData = await refreshRes.json()
+
+    if (refreshData.error) {
+      throw new Error(`Token refresh failed: ${refreshData.error_description || refreshData.error}`)
+    }
+
+    // Persist new tokens (refresh_token may change)
+    const updatedTokens = {
+      access_token: refreshData.access_token,
+      refresh_token: refreshData.refresh_token,
+      expires_in: refreshData.expires_in,
+      expires_at: Date.now() + (refreshData.expires_in || 86400) * 1000,
+      open_id: refreshData.open_id || tokens.open_id,
+      scope: refreshData.scope || tokens.scope,
+      token_type: refreshData.token_type || "Bearer",
+    }
+
+    await serviceClient.storage
+      .from("videos")
+      .upload(`${userId}/tiktok/token.json`, Buffer.from(JSON.stringify(updatedTokens), "utf8"), {
+        contentType: "application/json",
+        upsert: true,
+      })
+
+    return updatedTokens.access_token
+  }
+
+  return tokens.access_token
+}
+
+async function uploadToTikTok(
+  userId: string,
+  contentOutputId: string,
+  caption: string,
+  privacyLevel: string,
+  videoUrl: string
+): Promise<void> {
+  const serviceClient = await createServiceClient()
+
+  // Update status to uploading
+  await serviceClient
+    .from("content_outputs")
+    .update({ tiktok_upload_status: "uploading" })
+    .eq("id", contentOutputId)
+
+  let tempVideoPath: string | null = null
+
+  try {
+    // Get valid access token (refreshes if expired)
+    const accessToken = await getValidAccessToken(userId, serviceClient)
+
+    // Download video from Supabase Storage
+    const { data: videoData, error: videoError } = await serviceClient.storage
+      .from("videos")
+      .download(extractSupabasePath(videoUrl))
+
+    if (videoError) throw new Error(`Video download failed: ${videoError.message}`)
+
+    // Write to /tmp (Vercel-compatible)
+    const videoBuffer = Buffer.from(await videoData.arrayBuffer())
+    tempVideoPath = path.join("/tmp", `tiktok_${uuidv4()}.mp4`)
+    fs.writeFileSync(tempVideoPath, videoBuffer)
+
+    const videoSize = videoBuffer.length
+
+    // Use single chunk for videos under 64MB (covers virtually all A47 videos)
+    const CHUNK_SIZE = Math.min(videoSize, 64_000_000)
+    const totalChunkCount = Math.ceil(videoSize / CHUNK_SIZE)
+
+    // Step 1: Initialize Direct Post upload
+    const initRes = await fetch(`${TIKTOK_API_BASE}/post/publish/video/init/`, {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${accessToken}`,
+        "Content-Type": "application/json; charset=UTF-8",
+      },
+      body: JSON.stringify({
+        post_info: {
+          privacy_level: privacyLevel,
+          title: caption,
+          disable_duet: false,
+          disable_stitch: false,
+          disable_comment: false,
+          is_aigc: true,
+          brand_content_toggle: false,
+          brand_organic_toggle: false,
+        },
+        source_info: {
+          source: "FILE_UPLOAD",
+          video_size: videoSize,
+          chunk_size: CHUNK_SIZE,
+          total_chunk_count: totalChunkCount,
+        },
+      }),
+    })
+
+    const initData = await initRes.json()
+
+    if (initData.error?.code && initData.error.code !== "ok") {
+      throw new Error(`TikTok init failed: ${initData.error.code} — ${initData.error.message}`)
+    }
+
+    const { publish_id, upload_url } = initData.data
+
+    // Step 2: Upload video chunks sequentially
+    for (let i = 0; i < totalChunkCount; i++) {
+      const start = i * CHUNK_SIZE
+      const end = Math.min(start + CHUNK_SIZE, videoSize) - 1
+      const chunk = videoBuffer.subarray(start, end + 1)
+
+      const uploadRes = await fetch(upload_url, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "video/mp4",
+          "Content-Length": String(chunk.length),
+          "Content-Range": `bytes ${start}-${end}/${videoSize}`,
+        },
+        body: chunk,
+      })
+
+      // 206 = partial (more chunks), 201 = final chunk accepted
+      if (uploadRes.status !== 206 && uploadRes.status !== 201) {
+        throw new Error(`TikTok chunk upload failed: HTTP ${uploadRes.status}`)
+      }
+    }
+
+    // Step 3: Update content_outputs with success
+    await serviceClient
+      .from("content_outputs")
+      .update({
+        tiktok_upload_status: "completed",
+        tiktok_publish_id: publish_id,
+        tiktok_video_id: publish_id, // Best available ID until TikTok processes
+        tiktok_url: null, // TikTok delays URL until moderation completes
+      })
+      .eq("id", contentOutputId)
+
+    console.log("[TikTok Upload] Complete. Publish ID:", publish_id)
+  } catch (err) {
+    console.error("[TikTok Upload] Failed:", (err as Error).message)
+
+    // Update content_outputs with failure status
+    await serviceClient
+      .from("content_outputs")
+      .update({ tiktok_upload_status: "failed" })
+      .eq("id", contentOutputId)
+
+    // If auth error, mark connection as disconnected
+    const errorMsg = (err as Error).message.toLowerCase()
+    if (
+      errorMsg.includes("access_token_invalid") ||
+      errorMsg.includes("token refresh failed") ||
+      errorMsg.includes("scope_not_authorized")
+    ) {
+      await serviceClient
+        .from("social_connections")
+        .update({ connected: false, connected_at: null })
+        .eq("publisher_id", userId)
+        .eq("platform", "tiktok")
+    }
+  } finally {
+    // Clean up temp file
+    if (tempVideoPath) {
+      fs.unlink(tempVideoPath, () => {})
+    }
+  }
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    // Auth check — derive user_id from session
+    const supabase = await createClient()
+    const { data: { user } } = await supabase.auth.getUser()
+    if (!user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+    }
+
+    const { content_output_id, caption, privacy_level } = await req.json()
+
+    if (!content_output_id || !caption) {
+      return NextResponse.json(
+        { error: "content_output_id and caption are required" },
+        { status: 400 }
+      )
+    }
+
+    // Look up video URL server-side from content_outputs
+    const serviceClient = await createServiceClient()
+    const { data: output, error: outputError } = await serviceClient
+      .from("content_outputs")
+      .select("video_url")
+      .eq("id", content_output_id)
+      .single()
+
+    if (outputError || !output?.video_url) {
+      return NextResponse.json({ error: "Video not found" }, { status: 404 })
+    }
+
+    // Use after() to extend function lifetime past response
+    after(
+      uploadToTikTok(
+        user.id,
+        content_output_id,
+        caption,
+        privacy_level || "SELF_ONLY",
+        output.video_url
+      )
+    )
+
+    return NextResponse.json({
+      message: "Video upload started! It may take a few minutes to appear on your TikTok.",
+    })
+  } catch (err) {
+    console.error("[TikTok Post] Error:", err)
+    return NextResponse.json({ error: (err as Error).message }, { status: 500 })
+  }
+}

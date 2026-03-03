@@ -4,7 +4,7 @@ AI-powered content automation platform that transforms verified news articles in
 
 **Stack**: Next.js 14 + React 18 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
 
-**Last Updated**: February 25, 2026
+**Last Updated**: March 3, 2026
 
 *See [HISTORY.md](../docs/HISTORY.md) for full session logs and resolved issues.*
 
@@ -50,24 +50,45 @@ vercel ls                  # Check deployment status (linked to a47-media team)
 - **Grok online search**: Model MUST be `x-ai/grok-4.1-fast:online` (`:online` suffix enables live web + X/Twitter search).
 - **JSON extraction**: `parseAIResponse()` has fallback regex to extract first `{...}` or `[...]` from responses with surrounding text.
 - **Template limits**: `text_limits.max_characters` enforced alongside word counts — character limits take priority.
+- **Server-side text enforcement**: `enforceTextLimits()` in `src/lib/templates/enforceTextLimits.ts` validates and smart-trims all carousel copy fields after AI generation. Trims at sentence boundaries when possible, word boundaries otherwise. Skips `credit` fields. Recalculates `word_counts`. Wired into both the content route and automation pipeline. Violations logged as `[Content Route] Text limit violations enforced`.
+- **Carousel maxTokens**: Structure and copy generation both use `maxTokens: 8192` (increased from 4096). At 4096, carousel_7/10 JSON output was truncated mid-sentence — `jsonrepair` silently patched the broken JSON but incomplete text survived. Never reduce below 8192 for carousel generation.
+- **Copy prompt template limits**: The copy step (step 2) receives a `templateLimitsLookup` with per-field `max_characters` from the DB. Built by `buildTemplateLimitsLookup()` (shared helper in `enforceTextLimits.ts`). Without this, the copy AI only sees step 1's output (which doesn't include character limits).
 
 ### n8n Webhooks
 - **Fire-and-forget**: Step 7 triggers webhook, DB trigger auto-populates `generated_image_urls`, frontend polls progressively.
 - **Smart retrigger**: "Check Again" button retriggers webhook only when zero images exist (partial = still working, don't retrigger).
+- **Webhook trigger condition**: Uses `isCarouselFormat` check (not `graphic_structure` existence). The `storyboard` field in the webhook payload is optional — n8n queries `content_outputs` by `runId` directly.
+- **API route table**: `/api/webhook/n8n-images/route.ts` queries `runs` table (NOT `content_runs` — that table doesn't exist).
 
 ### Video Pipeline (VPS)
 - **FFmpeg `-shortest` is unreliable**: Never use `-shortest` with `-c:v copy` for duration control. Use explicit `trimToExactDuration()` (FFmpeg `-t` flag) instead. See `docs/solutions/runtime-errors/ffmpeg-shortest-flag-unreliable-video-duration.md`.
 - **B-roll trimming**: B-roll concat is explicitly trimmed to TTS audio duration BEFORE `replaceAudio()` in both presenter and voiceover modes. Without this, `-shortest` silently fails and video plays with silence after TTS ends, causing voice inconsistency and caption misalignment.
 - **On-cam audio replacement**: I2V generates its own synthesized audio track. `replaceAudio(i2vVideo, ttsOncamAudio)` is called BEFORE normalizing to ensure the TTS voice (not I2V model audio) plays during on-cam segments.
 - **A/V sync**: All timing goes through `timing-orchestrator.ts` — never accumulate offsets manually. FFmpeg requires `setpts=PTS-STARTPTS` on both video+audio filters. See `docs/solutions/integration-issues/av-sync-drift-ffmpeg-whisper-timing.md`.
-- **Presenter selection**: User picks avatar, background, and voice in Step 3. Data flows: `runs` table (presenter_id, background_id, voice_name) → content route joins `presenters`+`presenter_backgrounds`+`presenter_composites` → builds `presenterConfig` payload → VPS worker uses for I2V portrait, TTS voice, script expansion. Fallback: Ali + Neil if no presenter selected.
-- **YouTube Data API v3**: `searchYouTube()` calls official Google API for video IDs (works from any IP). yt-dlp then downloads via direct URL. Quota: 100 searches/day free tier (~11 videos/day). Module-level flags: `ytApiAvailable`, `ytQuotaExhausted` (reset per run).
-- **YouTube downloads blocked from Hostinger**: yt-dlp downloads are bot-blocked from Hostinger IP (`72.62.254.27`). **GCP proxy deployed** — Hostinger calls `POST /download` on GCP VM, which runs yt-dlp and streams the clip back. See `docs/plans/2026-02-24-feat-gcp-youtube-download-proxy-plan.md`.
-- **GCP YouTube Proxy** (`a47-yt-proxy`): Express server on `136.113.202.246:3200`, PM2 managed, Bearer token auth. Firewall: TCP 3200 from `72.62.254.27/32` only. SSH: `gcloud compute ssh a47-yt-proxy --zone=us-central1-c`. Project: `vida47`.
-- **Clip acquisition fallback chain**: YouTube Data API v3 search → GCP proxy download → local yt-dlp fallback → Pexels API → T2I+Ken Burns. Each video ID tries proxy first, then local yt-dlp if proxy returns retryable error.
+- **Presenter selection**: User picks avatar, background, and voice in Step 3. Data flows: `runs` table (presenter_id, background_id, voice_name) → content route joins `presenters`+`presenter_backgrounds`+`presenter_composites` → builds `presenterConfig` payload → VPS worker uses for OmniHuman portrait, TTS voice, script expansion. Fallback: Ali + Voice Design voice if no presenter selected.
+- **TTS voice routing**: `worker/pipeline/tts.ts` auto-detects voice type from ID prefix: `qwen-tts-vd-*` → Voice Design model (no instructions), `clone:*` → clone model, flash-only set → flash model, else → instruct model with delivery instructions. The `name` column in `tts_voices` IS the DashScope voice ID (e.g., "Neil" for stock, full `qwen-tts-vd-*` ID for Voice Design). Step 3 dropdown shows `description` as primary label for Voice Design voices.
+- **OmniHuman 1.5**: BytePlus audio-driven talking head. Takes static portrait + TTS audio → generates lip-synced video with gestures. API: submit task → poll for result. Concurrency limit: 1 concurrent request (async mutex in `omnihuman.ts`). Per-scene independent generation — no pose continuity between scenes. `DEFAULT_TIMEOUT_MS = 600_000` (10 min) — increased from 3 min to prevent orphaned tasks blocking concurrency slot for hours. See `docs/solutions/integration-issues/byteplus-omnihuman-429-client-timeout-mismatch.md`.
+- **Crossfade transitions**: `xfadeConcat()` in `video.ts` uses FFmpeg `xfade` (video) + `acrossfade` (audio) with 0.4s dissolve between scenes. Falls back to hard-cut `concatCopy()` if clips are too short (<0.1s safe transition). Used for presenter/voiceover modes; kinetic uses hard-cut (no audio streams).
+- **Scene duration**: Minimum 7s per presenter scene (storyboard prompt enforced), on-cam 5s per scene (script expander). Longer clips reduce OmniHuman pose discontinuities between scenes.
+- **YouTube downloads blocked from Hostinger**: yt-dlp downloads are bot-blocked from Hostinger IP (`72.62.254.27`). **GCP proxy deployed** — Hostinger calls `POST /search-download` on GCP VM, which runs yt-dlp `ytsearch` and streams the clip back.
+- **GCP YouTube Proxy** (`a47-yt-proxy`): Express server on `136.113.202.246:3200`, PM2 managed, Bearer token auth. Firewall: TCP 3200 from `72.62.254.27/32` only. SSH: `gcloud compute ssh a47-yt-proxy --zone=us-central1-c`. Project: `vida47`. Endpoints: `/search-download` (search + download in one call), `/download` (by video ID, backward compat).
+- **Clip acquisition fallback chain**: GCP proxy search+download → Pexels API → T2I+Ken Burns. Single network hop — proxy searches and downloads in one call, returns `X-Video-Id` and `X-Video-Title` headers for logging. Local yt-dlp ytsearch fallback was removed (always bot-blocked from Hostinger IP).
+- **Smart timestamps**: `worker/pipeline/smart-timestamp.ts` — 3-tier cascade to pick best starting timestamp in YouTube videos: Tier 1 (caption-based transcript analysis via Haiku), Tier 2 (vision frame probe — TODO), Tier 3 (fixed 5s fallback). **Tier 0 (Gemini) DISABLED** — Gemini via OpenRouter cannot watch YouTube URLs; it hallucinated plausible reasoning but always returned `startSec: 10`. See `docs/solutions/integration-issues/gemini-openrouter-video-analysis-hallucination-fallback-to-transcript.md`. Feature-gated: `ENABLE_SMART_TIMESTAMPS=true`.
+- **720x1280 normalization**: `normalizeOnly()` in `clip-acquirer.ts` forces all clips to exact 720x1280 via `scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2:black` — uses decrease+pad to letterbox without stretching.
+- **Dynamic on-cam/b-roll split**: `computeOnCamDuration()` in `scene-processor.ts` — 60/40 on-cam/b-roll target ratio with 3s minimum b-roll guarantee and 2s minimum on-cam. For short TTS (<8s), allocates all to on-cam.
+- **Timestamp-aware dedup**: Dedup key changed from `videoId` to `videoId:startSec-endSec`. `isSegmentUsed()` helper checks overlap between video segments (1s tolerance). Allows reusing different segments of the same YouTube video across scenes.
+- **Deeper search pool**: `MAX_CANDIDATES` in `clip-acquirer.ts` bumped from 5 to 8. More candidates for vision scoring to choose from.
+- **Clip scoring title-match bonus**: `clip-scorer.ts` uses a dual approach — (1) clip titles shown to Haiku in the vision prompt so AI considers title + thumbnail together, (2) post-scoring keyword bonus via `extractKeywords()`: compares scene dialogue/visual brief keywords against candidate titles, +0.10 for 1 keyword match, +0.15 for 2+ matches. Applied before forbidden subjects floor. Pexels/T2I clips with null titles gracefully skip bonus. See `docs/solutions/logic-errors/clip-scorer-ignoring-title-relevance-bonus.md`.
+- **Visual orchestrator B-roll queries**: `visual-orchestrator.ts` (Claude Sonnet 4.5) generates narrative-aware B-roll search queries per scene. YouTube-friendly system prompt rules enforce 3-6 word queries with concrete nouns. `applyVisualBrief()` uses hybrid query merge — interleaves expander entity queries (positions 0,2) with orchestrator narrative queries (positions 1,3) instead of full overwrite.
+- **yt-dlp `--print` + `--no-simulate`**: When using `--print id --print title` alongside download args, yt-dlp skips the download unless `--no-simulate` is also passed. This is a critical flag for the `/search-download` endpoint.
+- **B-roll logging**: `AcquiredClip` includes `videoId`, `videoTitle`, `query` fields. These flow through `scene-processor.ts` into `run-log.json` for debugging which YouTube videos were selected per clip.
 - **YouTube cookies**: yt-dlp needs `cookies.txt` at `/opt/a47-video-worker/cookies.txt` (Netscape format). `COOKIES_AVAILABLE` is evaluated once at module load — must restart PM2 after placing/updating the file.
 - **yt-dlp `--js-runtimes node`**: Required flag for YouTube extraction on VPS — without it, downloads fail silently.
 - **CSP for video playback**: `next.config.js` includes `https://*.supabase.co` in `media-src` and `https://va.vercel-scripts.com` in `script-src`.
+- **Concurrency limit**: `content_outputs` table has max 3 concurrent `processing` jobs per publisher. Stale `processing` rows (from crashed jobs) block new generations — fix by updating to `failed` status in Supabase.
+- **VPS deploy gotcha**: When SCP'ing the `worker/` directory, it can create nested `worker/worker/` on VPS. Always verify source files on VPS match local, and check `dist/` output after `npm run build`. Use individual file SCP for reliability.
+- **VPS deploy: stale remotion/ directory**: The VPS has a STALE root-level `/opt/a47-video-worker/remotion/` (old OverlayComposition code). **NEVER** use `cp -r remotion dist/` — it overwrites compiled JS with stale files, crashing the worker. Instead: `cp worker/remotion/components/*.tsx dist/remotion/components/ && cp worker/remotion/*.tsx dist/remotion/`. See `docs/solutions/build-errors/remotion-deployment-stale-source-overwrite.md`.
+- **Remotion overlay dim**: DataCard component has a self-contained black dim overlay (45% opacity) that fades in 6 frames before the card and fades out with it. Only activates when a DataCard is on screen — no dimming for other overlay types.
 
 ### Figma Integration
 - **Body size limit**: `next.config.js` has `experimental.serverActions.bodySizeLimit: '50mb'` for large template JSONs.
@@ -82,6 +103,7 @@ vercel ls                  # Check deployment status (linked to a47-media team)
 - **Artifact versioning**: Partial unique index enforces one active version per `(run_id, artifact_type)`. Use `is_active`, `is_definitive`, `version_number` flags.
 - **Carousel storage**: Uses `carousel_structure` + `carousel_copy` JSONB columns (`content` column is null).
 - **Lens storage**: JSON-first via `json_payload` column (6 sections: Brand Voice, Core Values, Content Strategy, Formatting Rules, Content Signals, Tone).
+- **Soft-delete (lenses)**: `archived_at TIMESTAMPTZ DEFAULT NULL` — always add `.is('archived_at', null)` to lens queries. Exception: Library/History pages JOIN to archived lenses to show "(Archived)" badge. Archive endpoint (`POST /api/lens/[id]/archive`) returns 409 when blocked by active automations or default lens. Shared types in `src/types/lens.ts`.
 
 ### Key Columns
 - **news.source_type**: `'editorial'` (A47 feed/n8n) vs `'user_search'` (keyword search).
@@ -103,8 +125,10 @@ vercel ls                  # Check deployment status (linked to a47-media team)
 - **Search**: Grok 4.1 Fast (`:online` for live web)
 - **Deep research**: Grok 4.1 Fast (multi-turn)
 - **Summarization**: Claude Sonnet 4.5
-- **TTS (DashScope)**: Qwen3-TTS-Instruct-Flash via DashScope (audio synthesis, 500 char chunks)
+- **TTS (DashScope stock)**: Qwen3-TTS-Instruct-Flash via DashScope (audio synthesis, supports delivery instructions)
+- **TTS (Voice Design)**: Qwen3-TTS-VD-2026-01-26 via DashScope (custom voices for Ali/Aisha — personality baked in, no instructions needed)
 - **TTS (ElevenLabs)**: eleven_multilingual_v2 via ElevenLabs API (audio synthesis, 2000 char chunks)
+- **I2V (presenter)**: BytePlus OmniHuman 1.5 (audio-driven talking head — replaces DashScope wan2.6-i2v)
 
 ### Prompt Structure
 All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
@@ -127,9 +151,10 @@ All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 - **news_carousel_4 gate**: Only selected when article has substantial formal quote (60-64 words worth).
 
 ### Content Quality Rules
-- **Character limits**: Enforced alongside word counts; char limits take priority over word counts.
+- **Character limits**: Enforced server-side via `enforceTextLimits()` after AI generation + in AI prompts. Char limits take priority over word counts.
+- **Smart trim priority**: Sentence boundary > word boundary > hard cut. The `credit` field is never trimmed.
 - **Minimum word counts**: Enforced to prevent under-filled templates with ugly empty space.
-- **Credit fields**: Always "A47 News" (hardcoded in prompt instruction).
+- **Credit fields**: Always "A47 News" (hardcoded in prompt instruction, excluded from server-side trimming).
 
 ---
 
@@ -152,6 +177,7 @@ All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 ### Template System
 - `/src/lib/templates/getTemplatesForCarousel.ts` — Runtime DB query with selection_criteria
 - `/src/lib/templates/formatTemplatesForPrompt.ts` — Format templates for AI (human-readable + JSON)
+- `/src/lib/templates/enforceTextLimits.ts` — Server-side text limit enforcement + `buildTemplateLimitsLookup()` helper
 
 ### Keyword Search
 - `/src/app/api/search/keyword/route.ts` — Grok live search + URL verification
@@ -168,11 +194,14 @@ All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 - `/worker/server.ts` — Express server, job queue, FFmpeg pipeline
 - `/worker/script-expander.ts` — AI expands storyboard beats → scene instructions
 - `/worker/scene-processor.ts` — TTS + I2V/T2I per scene (presenter/voiceover/kinetic modes)
-- `/worker/pipeline/clip-acquirer.ts` — B-roll clip acquisition (YouTube → Pexels → T2I+Ken Burns fallback)
+- `/worker/pipeline/clip-acquirer.ts` — B-roll clip acquisition (YouTube → Pexels → T2I+Ken Burns fallback), 720x1280 normalization, timestamp-aware dedup
+- `/worker/pipeline/smart-timestamp.ts` — AI timestamp selection cascade (transcript → fixed fallback; Gemini tier disabled)
+- `/worker/pipeline/clip-scorer.ts` — Claude Haiku vision scoring of B-roll candidates (title-match relevance bonus + dedup/continuity penalties)
+- `/worker/pipeline/visual-orchestrator.ts` — Claude Sonnet narrative-aware B-roll query generation per scene
 - `/worker/types.ts` — VideoTypeConfig, SceneInstruction, OverlayIntent types
 - `/worker/remotion/` — Remotion compositions (captions, text cards, overlays)
 - `/worker/remotion/MasterComposition.tsx` — Unified overlay renderer
-- `/worker/remotion/components/` — TitleCard, LowerThird, CaptionBlock, DataCard, LogoBug
+- `/worker/remotion/components/` — TitleCard (DISABLED), LowerThird, CaptionBlock, DataCard (with dim overlay), TikTokCaption, LogoBug
 - `/worker/remotion/motion/` — Spring presets, animation functions, position utilities
 - `/worker/sheets-logger.ts` — Google Sheets cost/run logging
 - `/worker/run-logger.ts` — Structured JSON run log (uploaded to Supabase)
@@ -182,6 +211,9 @@ All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 - `/worker/pipeline/whisper.ts` — Whisper.cpp word-level timestamps for captions
 - `/worker/pipeline/dashscope-client.ts` — DashScope API (TTS, I2V, T2I)
 - `/worker/pipeline/text-to-image.ts` — wan2.6-image SSE text-to-image
+- `/worker/pipeline/omnihuman.ts` — BytePlus OmniHuman 1.5 API client (audio-driven talking head)
+- `/worker/pipeline/tts.ts` — TTS synthesis with multi-model routing (instruct/flash/design/clone)
+- `/worker/pipeline/byteplus-signer.ts` — HMAC-SHA256 request signing for BytePlus APIs
 
 ### Key API Routes
 - `/src/app/api/runs/[id]/content/refine/route.ts` — Content refinement (6 presets)
@@ -266,9 +298,11 @@ All server-side only:
 - `VIDEO_WORKER_URL=http://72.62.254.27:3100` — VPS video worker endpoint
 - `VIDEO_WORKER_SECRET` — Shared secret for worker authentication
 - `PEXELS_API_KEY` — Pexels API key for B-roll video clip search (optional, graceful degradation to T2I)
-- `YOUTUBE_API_KEY` — YouTube Data API v3 key for B-roll clip search (optional, skips YouTube if missing)
+- `YOUTUBE_API_KEY` — **No longer needed** (removed YouTube Data API v3; GCP proxy uses yt-dlp native search instead)
 - `YT_PROXY_URL=http://136.113.202.246:3200` — GCP YouTube download proxy (deployed, `a47-yt-proxy` VM)
 - `YT_PROXY_SECRET` — Shared secret for GCP proxy Bearer auth (deployed)
+- `BYTEPLUS_AK` — BytePlus Access Key for OmniHuman 1.5 API (VPS worker)
+- `BYTEPLUS_SK` — BytePlus Secret Key for OmniHuman 1.5 API (VPS worker)
 - `createServiceClient()` — Uses service role key to bypass RLS
 
 ---
@@ -304,9 +338,23 @@ Verify complete workflow and edge cases:
 - Verify n8n image generation (download individual/all, different formats)
 
 **Recently Completed**:
+- Server-side carousel text limit enforcement: Added `enforceTextLimits()` utility in `src/lib/templates/enforceTextLimits.ts`. Validates all carousel copy fields against template `max_characters` and `max_words` after AI generation, before DB insert. Smart-trims at sentence boundaries (prefers complete sentences), falls back to word boundary + period. Skips `credit` fields, recalculates `word_counts`. Also extracted `buildTemplateLimitsLookup()` as shared helper (DRYs content route + automation pipeline). Wired into both `content/route.ts` (line ~531) and `automation/pipeline.ts` (line ~568). Root cause: AI (Sonnet 4.5) generated 121 chars for a 94-char field; n8n's own truncation stripped the last word while keeping the period, producing "...was never the." instead of "...was never the target." Debug: `docs/debug/carousel-text-truncation-run-d4c00a72.md`. (Mar 3, 2026)
+- B-roll quality & smart timestamp improvements: (1) Smart timestamps via `smart-timestamp.ts` — caption-based transcript analysis picks relevant timestamps instead of fixed 5s offset (Gemini tier disabled due to hallucination — always returned 10s via OpenRouter). (2) 720x1280 forced normalization via scale+pad in `normalizeOnly()`. (3) Dynamic on-cam/b-roll split via `computeOnCamDuration()` (60/40 ratio, 3s min b-roll). (4) Timestamp-aware dedup — `isSegmentUsed()` allows different segments of same video across scenes. (5) Deeper search pool — MAX_CANDIDATES 5→8. (6) Highlight snippeting enabled. Feature flags: `ENABLE_SMART_TIMESTAMPS=true`, `ENABLE_HIGHLIGHT_SNIPPETING=true`, `ENABLE_MULTI_ORIENTATION_BROLL=false`. All deployed to VPS. Documented in `docs/solutions/integration-issues/gemini-openrouter-video-analysis-hallucination-fallback-to-transcript.md`. (Mar 2, 2026)
+- Carousel text truncation fix: `maxTokens` increased from 4096 → 8192 for both structure and copy carousel generation steps (in `content/route.ts` and `automation/pipeline.ts`). Root cause: carousel_7/10 JSON exceeded 4096 tokens, `jsonrepair` silently patched broken JSON but incomplete sentences survived. Also injected `templateLimitsLookup` with per-field `max_characters` into the copy prompt so step 2 has actual DB character limits. (Mar 1, 2026)
+- B-roll clip scorer title-match relevance bonus: `clip-scorer.ts` now considers candidate titles — shown to Haiku vision + keyword extraction bonus (+0.10 for 1 match, +0.15 for 2+). Fixes topically-perfect YouTube clips losing to generic Pexels stock footage. `clip-acquirer.ts` passes `candidateTitles` to `scoreClips()`. Documented in `docs/solutions/logic-errors/clip-scorer-ignoring-title-relevance-bonus.md`. Deployed to VPS. (Mar 1, 2026)
+- Visual orchestrator B-roll quality fixes: YouTube-friendly system prompt rules in `visual-orchestrator.ts` + hybrid query merge in `applyVisualBrief()` (interleaves entity queries at positions 0,2 with narrative queries at 1,3). Run analysis confirmed dramatic improvement in B-roll relevance. (Mar 1, 2026)
+- DataCard dim overlay: Soft black background overlay (45% opacity) fades in before DataCard appears and fades out when it exits. Self-contained in `DataCard.tsx` — only activates for data cards. Deployed to VPS. (Mar 1, 2026)
+- Carousel 5 webhook fix: n8n webhook wasn't triggering for Carousel 5 format. Root cause: condition checked `wizardData.storyboard?.graphic_structure` (can be null) instead of `isCarouselFormat`. Also fixed wrong table name `content_runs` → `runs` in `/api/webhook/n8n-images/route.ts`. (Mar 1, 2026)
+- BytePlus OmniHuman 429 timeout fix: Increased `DEFAULT_TIMEOUT_MS` from 180,000ms (3 min) to 600,000ms (10 min) in `omnihuman.ts`. Client-side timeout was creating orphaned tasks that blocked BytePlus concurrency slot for hours. Documented in `docs/solutions/integration-issues/byteplus-omnihuman-429-client-timeout-mismatch.md`. (Mar 1, 2026)
+- VPS deployment fix: Discovered stale root-level `remotion/` directory was overwriting compiled JS during `cp -r remotion dist/`. Fixed deploy command to explicitly copy from `worker/remotion/`. Documented in `docs/solutions/build-errors/remotion-deployment-stale-source-overwrite.md`. (Mar 1, 2026)
+- Voice Design custom voices for Ali & Aisha: Created via DashScope Voice Design API (`qwen3-tts-vd-2026-01-26`), baked-in personality/prosody. Voice IDs stored in `tts_voices` table, `presenters.default_voice` updated. TTS pipeline auto-routes `qwen-tts-vd-*` voices to Voice Design model. Step 3 dropdown shows description as primary label for design voices, sorted to top. (Feb 26, 2026)
+- OmniHuman 1.5 integration: BytePlus audio-driven talking head replaces DashScope wan2.6-i2v for presenter on-cam clips. `worker/pipeline/omnihuman.ts` handles submit→poll→download with concurrency mutex (1 concurrent request). Signed requests via `byteplus-signer.ts`. (Feb 26, 2026)
+- Crossfade scene transitions: `xfadeConcat()` in `video.ts` — FFmpeg `xfade`+`acrossfade` with 0.4s dissolve between scenes. Hides OmniHuman pose discontinuities. Falls back to hard-cut on failure. Used for presenter/voiceover; kinetic stays hard-cut. (Feb 26, 2026)
+- Longer on-cam clips: `onCamDurationSec` increased from 3→5s in script expander, minimum scene duration raised to 7s in storyboard prompt. Reduces cut frequency by ~40%, giving OmniHuman gestures time to settle. (Feb 26, 2026)
+- Video quality brainstorm: `docs/brainstorms/2026-02-25-video-quality-review-brainstorm.md` — 4 issues (robotic voice, avatar-voice mismatch, hand discontinuity, format variety) with priority matrix and phased improvement plan. (Feb 25-26, 2026)
 - GCP YouTube download proxy deployed: Express proxy on `a47-yt-proxy` VM (`136.113.202.246:3200`), PM2 managed, Bearer auth, firewall-restricted to Hostinger IP. clip-acquirer.ts integrated with proxy-first fallback chain. End-to-end tested — 3/5 B-roll clips via proxy in test run. (Feb 25, 2026)
 - GCP YouTube download proxy plan: Architecture, VM setup guide, security hardening. See `docs/plans/2026-02-24-feat-gcp-youtube-download-proxy-plan.md` (Feb 24, 2026)
-- YouTube Data API v3 for B-roll: `searchYouTube()` uses official API for video IDs → yt-dlp direct URL download. Zod validation, quota exhaustion flag, multi-result retry (3 video IDs). Deployed to VPS. See `docs/plans/2026-02-24-feat-youtube-data-api-clip-acquisition-plan.md` (Feb 24, 2026)
+- YouTube Data API v3 replaced with GCP proxy search: Removed `searchYouTube()`, `YOUTUBE_API_KEY`, quota tracking. New `downloadViaProxySearch()` calls `POST /search-download` on GCP proxy — yt-dlp native `ytsearch` (better relevance, no quota). `AcquiredClip` now includes `videoId`, `videoTitle`, `query` for run log traceability. (Feb 25, 2026)
 - YouTube cookies fix: yt-dlp `--cookies` flag deployed + cookies.txt on VPS + PM2 restart to pick up file (Feb 24, 2026)
 - A/V sync timing orchestrator: `timing-orchestrator.ts` as single source of truth for scene offsets, whisper.cpp word-level timestamps, FFmpeg PTS reset flags, replaced 3 independent offset accumulators (Feb 24, 2026)
 - Performance analysis documented: 7 bottlenecks identified (Remotion re-bundle 15-30s, sequential scenes 60-120s, redundant normalizeVideo 20-40s) — see `video-pipeline-performance.md` memory file (Feb 24, 2026)
@@ -364,8 +412,8 @@ Verify complete workflow and edge cases:
 1. Select article → lens → angle → **Video** format + video type (presenter/voiceover/kinetic)
 2. Storyboard generates video-specific structure (`video_structure` with scenes/beats)
 3. Content route fires-and-forgets to VPS worker (`POST /jobs`)
-4. VPS worker: script expansion → TTS → I2V + clip acquisition → FFmpeg stitch → Remotion overlays → upload
-   - **Clip acquisition** (per clip): YouTube Data API search → GCP proxy download → local yt-dlp fallback → Pexels API → T2I+Ken Burns
+4. VPS worker: script expansion → TTS (Voice Design or stock) → OmniHuman I2V + clip acquisition (parallel) → FFmpeg crossfade stitch → Remotion overlays → upload
+   - **Clip acquisition** (per clip): GCP proxy search+download → Pexels API → T2I+Ken Burns
    - AI generates `brollVideoQueries` per scene; clip-acquirer tries each source in priority order
 5. Frontend polls `content_outputs` for `video_status`, `video_progress`, `video_stage`
 6. When complete: video player with download/open buttons (history page + Step 7)

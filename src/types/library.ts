@@ -29,6 +29,7 @@ export interface LibraryFormatSpec {
 export interface LibraryLens {
   id: string
   name: string
+  archived_at: string | null
 }
 
 export interface LibraryLensVersion {
