@@ -530,6 +530,10 @@ Generate the copy now.
       carouselCopy.news_id = news.id
       carouselCopy.artifact_id = storyboardArtifact?.id
 
+      // NOTE: image_url for slides is injected by the n8n callback handler (/api/webhook/n8n-callback)
+      // which provides Seedream AI-generated URLs from Supabase storage (reachable from VPS).
+      // Do NOT inject news.image_scrape_url here — those are external URLs unreachable from VPS.
+
       // Determine next version number
       const { data: existingCarouselOutputs } = await supabase
         .from('content_outputs')
