@@ -112,7 +112,7 @@ export async function POST(
       path_prefix: `GraphicEdits/${runId}`,
     }
 
-    console.log('[Render Slide] Calling ComfyUI proxy for slide', slidePosition, 'template:', templateId)
+    console.log('[Render Slide] Calling ComfyUI proxy for slide', slidePosition, 'template:', templateId, 'image_url:', enrichedInputs.image_url?.slice(0, 120) || '(none)')
 
     const vpsRes = await fetch(`${FIGMA_API_URL}/api/comfyui/render-slide`, {
       method: 'POST',
@@ -130,9 +130,12 @@ export async function POST(
       console.error('[Render Slide] ComfyUI proxy error:', vpsRes.status, errText.slice(0, 300))
 
       const statusCode = vpsRes.status === 400 ? 400 : 502
+      // Parse VPS error detail if JSON
+      let vpsDetail = ''
+      try { vpsDetail = JSON.parse(errText)?.detail || '' } catch { vpsDetail = errText.slice(0, 200) }
       const errorMsg = vpsRes.status === 400
-        ? `Invalid template or inputs: ${errText.slice(0, 200)}`
-        : 'Slide re-render failed on ComfyUI'
+        ? `Invalid template or inputs: ${vpsDetail}`
+        : `Slide re-render failed: ${vpsDetail || 'ComfyUI error'}`
 
       return NextResponse.json({ error: errorMsg }, { status: statusCode })
     }

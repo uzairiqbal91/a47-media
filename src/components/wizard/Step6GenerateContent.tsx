@@ -526,9 +526,9 @@ export function Step6GenerateContent({
           .from('brand_kits')
           .select('templates')
           .eq('publisher_id', user.id)
-          .single()
+          .maybeSingle()
 
-        if (bkError && bkError.code !== 'PGRST116') throw bkError
+        if (bkError) throw bkError
 
         if (brandKit?.templates) {
           const linkedTemplates = (brandKit.templates as any[]).filter(
