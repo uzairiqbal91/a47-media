@@ -1,9 +1,10 @@
 'use client'
 
 import { useState } from 'react'
-import { FileText, Link2, Youtube, Trash2, RefreshCw, RotateCcw, Loader2, Inbox, BarChart3 } from 'lucide-react'
-import type { BrandDocument, DocumentFileType, YouTubeAnalysis } from '@/types/brand-rag'
+import { FileText, Link2, Youtube, Image, Presentation, Trash2, RefreshCw, RotateCcw, Loader2, Inbox, BarChart3 } from 'lucide-react'
+import type { BrandDocument, DocumentFileType, YouTubeAnalysis, DocumentAnalysis } from '@/types/brand-rag'
 import { YouTubeAnalysisView } from './YouTubeAnalysisView'
+import { DocumentAnalysisView } from './DocumentAnalysisView'
 
 interface DocumentLibraryProps {
   documents: BrandDocument[]
@@ -11,10 +12,12 @@ interface DocumentLibraryProps {
 }
 
 const FILE_ICONS: Record<DocumentFileType, { icon: typeof FileText; color: string; bg: string }> = {
-  pdf:     { icon: FileText, color: 'text-red-600',     bg: 'bg-red-50' },
-  docx:    { icon: FileText, color: 'text-blue-600',    bg: 'bg-blue-50' },
-  url:     { icon: Link2,    color: 'text-emerald-600', bg: 'bg-emerald-50' },
-  youtube: { icon: Youtube,  color: 'text-red-500',     bg: 'bg-red-50' },
+  pdf:     { icon: FileText,     color: 'text-red-600',     bg: 'bg-red-50' },
+  docx:    { icon: FileText,     color: 'text-blue-600',    bg: 'bg-blue-50' },
+  url:     { icon: Link2,        color: 'text-emerald-600', bg: 'bg-emerald-50' },
+  youtube: { icon: Youtube,      color: 'text-red-500',     bg: 'bg-red-50' },
+  image:   { icon: Image,        color: 'text-purple-600',  bg: 'bg-purple-50' },
+  pptx:    { icon: Presentation, color: 'text-orange-600',  bg: 'bg-orange-50' },
 }
 
 const STATUS_CONFIG: Record<string, { label: string; color: string }> = {
@@ -27,8 +30,8 @@ const STATUS_CONFIG: Record<string, { label: string; color: string }> = {
 export function DocumentLibrary({ documents, onRefresh }: DocumentLibraryProps) {
   const [deleting, setDeleting] = useState<string | null>(null)
   const [retrying, setRetrying] = useState<string | null>(null)
-  const [viewingAnalysis, setViewingAnalysis] = useState<YouTubeAnalysis | null>(null)
-
+  const [viewingYouTubeAnalysis, setViewingYouTubeAnalysis] = useState<YouTubeAnalysis | null>(null)
+  const [viewingDocAnalysis, setViewingDocAnalysis] = useState<DocumentAnalysis | null>(null)
   const handleRetry = async (docId: string) => {
     setRetrying(docId)
     try {
@@ -57,9 +60,12 @@ export function DocumentLibrary({ documents, onRefresh }: DocumentLibraryProps) 
   }
 
   const handleViewAnalysis = (doc: BrandDocument) => {
-    const analysis = doc.metadata?.youtube_analysis as YouTubeAnalysis | undefined
-    if (analysis) {
-      setViewingAnalysis(analysis)
+    if (doc.file_type === 'youtube') {
+      const analysis = doc.metadata?.youtube_analysis as YouTubeAnalysis | undefined
+      if (analysis) setViewingYouTubeAnalysis(analysis)
+    } else {
+      const analysis = doc.metadata?.document_analysis as DocumentAnalysis | undefined
+      if (analysis) setViewingDocAnalysis(analysis)
     }
   }
 
@@ -97,6 +103,7 @@ export function DocumentLibrary({ documents, onRefresh }: DocumentLibraryProps) 
             const Icon = fileConfig.icon
             const isDeleting = deleting === doc.id
             const hasYouTubeAnalysis = doc.file_type === 'youtube' && doc.status === 'completed' && !!doc.metadata?.youtube_analysis
+            const hasDocAnalysis = doc.file_type !== 'youtube' && doc.status === 'completed' && !!doc.metadata?.document_analysis
             return (
               <div key={doc.id} className="flex items-center gap-4 p-4 rounded-xl border bg-card hover:border-primary/20 transition-all group">
                 <div className={`w-10 h-10 rounded-lg ${fileConfig.bg} flex items-center justify-center shrink-0`}><Icon className={`w-5 h-5 ${fileConfig.color}`} /></div>
@@ -114,7 +121,7 @@ export function DocumentLibrary({ documents, onRefresh }: DocumentLibraryProps) 
                   {doc.status === 'processing' && <Loader2 className="inline w-3 h-3 mr-1 animate-spin" />}
                   {statusConfig.label}
                 </span>
-                {hasYouTubeAnalysis && (
+                {(hasYouTubeAnalysis || hasDocAnalysis) && (
                   <button
                     onClick={() => handleViewAnalysis(doc)}
                     className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-primary bg-primary/5 rounded-lg hover:bg-primary/10 transition-colors shrink-0"
@@ -138,10 +145,17 @@ export function DocumentLibrary({ documents, onRefresh }: DocumentLibraryProps) 
         </div>
       </div>
 
-      {viewingAnalysis && (
+      {viewingYouTubeAnalysis && (
         <YouTubeAnalysisView
-          analysis={viewingAnalysis}
-          onClose={() => setViewingAnalysis(null)}
+          analysis={viewingYouTubeAnalysis}
+          onClose={() => setViewingYouTubeAnalysis(null)}
+        />
+      )}
+
+      {viewingDocAnalysis && (
+        <DocumentAnalysisView
+          analysis={viewingDocAnalysis}
+          onClose={() => setViewingDocAnalysis(null)}
         />
       )}
     </>

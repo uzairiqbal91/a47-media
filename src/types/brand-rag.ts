@@ -1,4 +1,4 @@
-export type DocumentFileType = 'pdf' | 'docx' | 'url' | 'youtube'
+export type DocumentFileType = 'pdf' | 'docx' | 'url' | 'youtube' | 'image' | 'pptx'
 export type DocumentStatus = 'pending' | 'processing' | 'completed' | 'failed'
 
 export interface BrandDocument {
@@ -123,5 +123,53 @@ export interface YouTubeAnalysis {
   visual_analysis: YouTubeVisualAnalysis | null
   synthesis: YouTubeSynthesis | null
   frame_count: number
+  analyzed_at: string
+}
+
+// --- Document Analysis Types (for image, pptx, pdf, docx) ---
+
+export interface DocumentVisualAnalysis {
+  description: string
+  content_summary: string
+  brand_colors: string[]
+  color_analysis: string
+  typography: string
+  logos_and_icons: string
+  layout_style: string
+  imagery_style: string
+  key_text_detected: string[]
+  visual_hierarchy: string
+  mood_and_tone: string
+  brand_personality: string
+  emotional_impact: string
+  style_keywords: string[]
+  suggested_use_cases: string
+}
+
+export interface DocumentSynthesis {
+  summary: string
+  document_type: string
+  key_topics: string[]
+  key_insights: string[]
+  brand_elements: {
+    voice_and_tone: string
+    visual_identity: string
+    key_messaging: string
+    target_audience: string
+  }
+  content_structure: string
+  brand_personality_traits: string[]
+  style_direction: string
+  actionable_takeaways: string[]
+  recommendations: string[]
+}
+
+export interface DocumentAnalysis {
+  file_name: string
+  file_type: DocumentFileType
+  text_content: string | null
+  text_stats: { characters: number; words: number } | null
+  visual_analysis: DocumentVisualAnalysis | null
+  synthesis: DocumentSynthesis | null
   analyzed_at: string
 }

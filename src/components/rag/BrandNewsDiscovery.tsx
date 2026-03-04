@@ -116,6 +116,8 @@ export function BrandNewsDiscovery() {
     return { label: 'Related', cls: 'bg-muted text-muted-foreground border' }
   }
 
+  return null
+
   // return (
   //   <div className="bg-card rounded-2xl border p-6">
   //     <div className="flex items-start justify-between mb-1">
