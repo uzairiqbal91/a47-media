@@ -1,24 +1,34 @@
-import { createClient } from "@supabase/supabase-js";
+import { createClient, createServiceClient } from "@/lib/supabase/server";
 import { NextRequest, NextResponse } from "next/server";
+import { cookies } from "next/headers";
 
 export async function POST(req: NextRequest) {
-  const { code, user_id } = await req.json();
-
-  if (!code || !user_id) {
-    return NextResponse.json({ error: "code and user_id are required" }, { status: 400 });
-  }
-
-  const supabase = createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!
-  );
-
   try {
-    // 1. Exchange code for short-lived user access token
+    // 1. Authenticate user from session
+    const supabase = await createClient();
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    // 2. Validate CSRF state
+    const cookieStore = await cookies();
+    const savedState = cookieStore.get("instagram_oauth_state")?.value;
+    const { code, state } = await req.json();
+
+    if (!savedState || savedState !== state) {
+      return NextResponse.json({ error: "Invalid state parameter" }, { status: 403 });
+    }
+
+    if (!code) {
+      return NextResponse.json({ error: "code is required" }, { status: 400 });
+    }
+
+    // 3. Exchange code for short-lived user access token
     const tokenParams = new URLSearchParams({
-      client_id: process.env.INSTAGRAM_APP_ID!,
-      client_secret: process.env.INSTAGRAM_APP_SECRET!,
-      redirect_uri: process.env.INSTAGRAM_REDIRECT_URI!,
+      client_id: process.env.META_APP_ID!,
+      client_secret: process.env.META_APP_SECRET!,
+      redirect_uri: process.env.META_REDIRECT_URI!,
       code,
       grant_type: "authorization_code",
     });
@@ -32,14 +42,12 @@ export async function POST(req: NextRequest) {
       throw new Error(tokenData?.error?.message ?? "Failed to get access token");
     }
 
-    const short_lived_token: string = tokenData.access_token;
-
-    // 2. Exchange for long-lived token
+    // 4. Exchange for long-lived token
     const longLivedParams = new URLSearchParams({
       grant_type: "fb_exchange_token",
-      client_id: process.env.INSTAGRAM_APP_ID!,
-      client_secret: process.env.INSTAGRAM_APP_SECRET!,
-      fb_exchange_token: short_lived_token,
+      client_id: process.env.META_APP_ID!,
+      client_secret: process.env.META_APP_SECRET!,
+      fb_exchange_token: tokenData.access_token,
     });
 
     const longLivedRes = await fetch(
@@ -53,7 +61,7 @@ export async function POST(req: NextRequest) {
 
     const long_lived_token: string = longLivedData.access_token;
 
-    // 3. Get Facebook pages
+    // 5. Get Facebook pages
     const pagesRes = await fetch(
       `https://graph.facebook.com/v19.0/me/accounts?access_token=${long_lived_token}`
     );
@@ -63,7 +71,7 @@ export async function POST(req: NextRequest) {
       throw new Error(pagesData?.error?.message ?? "Failed to get pages");
     }
 
-    // 4. Get Instagram business account linked to each page
+    // 6. Get Instagram business account linked to each page
     const pages = await Promise.all(
       (pagesData.data ?? []).map(async (page: any) => {
         const igRes = await fetch(
@@ -83,19 +91,24 @@ export async function POST(req: NextRequest) {
     const token_data = {
       user_access_token: long_lived_token,
       expires_at: Math.floor(Date.now() / 1000) + (longLivedData.expires_in ?? 5183944),
-      pages: pages.filter((p) => p.instagram_account_id !== null), // only pages with IG linked
+      pages: pages.filter((p) => p.instagram_account_id !== null),
     };
 
+    // 7. Save token to Supabase Storage
+    const serviceClient = await createServiceClient();
     const tokenBuffer = Buffer.from(JSON.stringify(token_data, null, 2), "utf8");
 
-    const { error: uploadError } = await supabase.storage
+    const { error: uploadError } = await serviceClient.storage
       .from("videos")
-      .upload(`${user_id}/instagram/token.json`, tokenBuffer, {
+      .upload(`${user.id}/instagram/token.json`, tokenBuffer, {
         contentType: "application/json",
         upsert: true,
       });
 
     if (uploadError) throw new Error(`Supabase upload failed: ${uploadError.message}`);
+
+    // 8. Clear the state cookie
+    cookieStore.set("instagram_oauth_state", "", { maxAge: 0, path: "/" });
 
     return NextResponse.json({
       message: "Authentication successful! Token saved.",

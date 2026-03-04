@@ -1,4 +1,4 @@
-import { createClient } from "@supabase/supabase-js";
+import { createClient, createServiceClient } from "@/lib/supabase/server";
 import { NextRequest, NextResponse } from "next/server";
 
 function extractSupabasePath(publicUrl: string): string {
@@ -28,36 +28,39 @@ async function pollUntilReady(
 }
 
 export async function POST(req: NextRequest) {
-  const {
-    user_id,
-    video_url,
-    caption,
-    instagram_account_id, // from access-token response
-  } = await req.json();
-
-  if (!user_id || !video_url || !instagram_account_id) {
-    return NextResponse.json(
-      { error: "user_id, video_url, and instagram_account_id are required" },
-      { status: 400 }
-    );
-  }
-
-  const supabase = createClient(
-    process.env.SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!
-  );
-
   try {
-    // 1. Download token from Supabase
-    const { data: tokenData, error: tokenError } = await supabase.storage
+    // 1. Authenticate user from session
+    const supabase = await createClient();
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const {
+      video_url,
+      caption,
+      instagram_account_id,
+    } = await req.json();
+
+    if (!video_url || !instagram_account_id) {
+      return NextResponse.json(
+        { error: "video_url and instagram_account_id are required" },
+        { status: 400 }
+      );
+    }
+
+    const serviceClient = await createServiceClient();
+
+    // 2. Download token from Supabase
+    const { data: tokenData, error: tokenError } = await serviceClient.storage
       .from("videos")
-      .download(`${user_id}/instagram/token.json`);
+      .download(`${user.id}/instagram/token.json`);
 
     if (tokenError) throw new Error(`Token download failed: ${tokenError.message}`);
 
     const token_data = JSON.parse(await tokenData.text());
 
-    // Find page access token for this instagram account
+    // 3. Find page access token for this instagram account
     const page = token_data.pages?.find(
       (p: any) => p.instagram_account_id === instagram_account_id
     );
@@ -65,17 +68,15 @@ export async function POST(req: NextRequest) {
 
     const access_token: string = page.page_access_token;
 
-    // 2. Get public video URL from Supabase
+    // 4. Generate signed URL for the video (Instagram needs a public URL)
     const videoStoragePath = extractSupabasePath(video_url);
-    const { data: signedUrlData } = await supabase.storage
+    const { data: signedUrlData } = await serviceClient.storage
       .from("videos")
-      .createSignedUrl(videoStoragePath, 3600); // 1 hour expiry
+      .createSignedUrl(videoStoragePath, 3600);
 
     if (!signedUrlData?.signedUrl) throw new Error("Failed to generate signed URL for video");
 
-    const public_video_url = signedUrlData.signedUrl;
-
-    // 3. Create Instagram Reels container
+    // 5. Create Instagram Reels container
     const containerRes = await fetch(
       `https://graph.facebook.com/v19.0/${instagram_account_id}/media`,
       {
@@ -83,7 +84,7 @@ export async function POST(req: NextRequest) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           media_type: "REELS",
-          video_url: public_video_url,
+          video_url: signedUrlData.signedUrl,
           caption: caption ?? "",
           share_to_feed: true,
           access_token,
@@ -98,10 +99,10 @@ export async function POST(req: NextRequest) {
 
     const container_id: string = containerData.id;
 
-    // 4. Poll until container is ready
+    // 6. Poll until container is ready
     await pollUntilReady(container_id, access_token);
 
-    // 5. Publish the reel
+    // 7. Publish the reel
     const publishRes = await fetch(
       `https://graph.facebook.com/v19.0/${instagram_account_id}/media_publish`,
       {
