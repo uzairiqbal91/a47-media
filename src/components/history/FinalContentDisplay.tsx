@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useEffect, useCallback } from 'react'
+import Link from 'next/link'
 import { FormatContentDisplay, AudioPlayer } from '@/components/content-display'
 import { isStructuredTextContent } from '@/types/text-content'
 import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
@@ -322,15 +323,15 @@ export function FinalContentDisplay({
             </div>
           )}
 
-          {/* Edit Slides button — hidden for end slides (no editable text content) */}
-          {isEditable && carouselStructure?.slides?.[currentSlide]?.slide_type !== 'end_slide' && (
-            <button
-              onClick={() => setEditingSlide(currentSlide)}
+          {/* Edit Carousel button — links to full-page visual editor */}
+          {isEditable && runId && (
+            <Link
+              href={`/dashboard/carousel/${runId}/edit`}
               className="mt-4 w-full max-w-md px-6 py-3 bg-primary text-white rounded-xl text-base font-semibold hover:bg-primary/90 transition-colors flex items-center justify-center gap-2.5 shadow-sm"
             >
               <Pencil className="w-5 h-5" />
-              Edit Slide {currentSlide + 1}
-            </button>
+              Edit Carousel
+            </Link>
           )}
         </div>
 

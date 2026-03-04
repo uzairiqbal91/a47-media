@@ -8,8 +8,25 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
+import { z } from 'zod'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import type { CarouselCopy } from '@/types/database'
+
+const SlideLayerOverrideSchema = z.object({
+  x: z.number().optional(),
+  y: z.number().optional(),
+  width: z.number().optional(),
+  height: z.number().optional(),
+  fontSize: z.number().optional(),
+  opacity: z.number().optional(),
+})
+
+const RenderSlideBodySchema = z.object({
+  slidePosition: z.number().int(),
+  templateId: z.string(),
+  inputs: z.record(z.string(), z.string()),
+  layer_overrides: z.record(z.string(), SlideLayerOverrideSchema).optional(),
+})
 
 const FIGMA_API_URL = process.env.FIGMA_API_URL // http://72.62.254.27:8200
 const DEFAULT_LOGO_URL = 'https://cfsktcwxalknmohpuocg.supabase.co/storage/v1/object/public/A47/newsroom/white_transparent%20(1).png'
@@ -49,20 +66,18 @@ export async function POST(
       return NextResponse.json({ error: 'Run not found' }, { status: 404 })
     }
 
-    // 3. Parse request body
+    // 3. Parse and validate request body
     const body = await request.json()
-    const { slidePosition, templateId, inputs } = body as {
-      slidePosition: number
-      templateId: string
-      inputs: Record<string, string>
-    }
+    const parsed = RenderSlideBodySchema.safeParse(body)
 
-    if (typeof slidePosition !== 'number' || !templateId || !inputs) {
+    if (!parsed.success) {
       return NextResponse.json(
-        { error: 'slidePosition, templateId, and inputs are required' },
+        { error: 'Invalid request: ' + parsed.error.issues.map(i => i.message).join(', ') },
         { status: 400 }
       )
     }
+
+    const { slidePosition, templateId, inputs, layer_overrides } = parsed.data
 
     // 4. Read current content_outputs to validate bounds and get existing data
     const serviceClient = await createServiceClient()
@@ -121,6 +136,7 @@ export async function POST(
         template_id: templateId,
         inputs: enrichedInputs,
         storage_config: storageConfig,
+        layer_overrides: layer_overrides ?? null,
       }),
       signal: AbortSignal.timeout(90_000),
     })
@@ -176,6 +192,7 @@ export async function POST(
             ...slide,
             content: { ...slide.content, ...inputs },
             word_counts: { ...slide.word_counts, ...newWordCounts },
+            layer_overrides: layer_overrides ?? slide.layer_overrides,
           }
         }),
       }
