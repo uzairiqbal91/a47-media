@@ -7,6 +7,9 @@ export { chunkText } from './chunker'
 // Embeddings
 export { generateEmbedding, generateEmbeddingsBatched } from './embeddings'
 
+// Vector store (Supabase Vector Buckets)
+export { storeChunkVectors, searchBrandKnowledge, deleteDocumentVectors } from './vector-store'
+
 // Brand context for AI prompts
 export { fetchBrandContext, getOrCacheBrandContext } from './brand-context'
 
