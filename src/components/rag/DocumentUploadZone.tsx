@@ -9,9 +9,11 @@ import {
   Loader2,
   AlertCircle,
 } from 'lucide-react'
+import type { YouTubeAnalysis } from '@/types/brand-rag'
 
 interface DocumentUploadZoneProps {
   onUploadComplete: () => void
+  onYouTubeAnalysis?: (analysis: YouTubeAnalysis, documentId: string) => void
 }
 
 type UploadTab = 'file' | 'url' | 'youtube'
@@ -19,15 +21,23 @@ type UploadTab = 'file' | 'url' | 'youtube'
 const TABS: { id: UploadTab; label: string; icon: typeof Upload; hint: string }[] = [
   { id: 'file', label: 'Upload File', icon: Upload, hint: 'PDF or DOCX up to 10 MB' },
   { id: 'url', label: 'Web Page', icon: Link2, hint: 'Any public web page' },
-  { id: 'youtube', label: 'YouTube', icon: Youtube, hint: 'Video transcript' },
+  { id: 'youtube', label: 'YouTube', icon: Youtube, hint: 'Full video analysis (transcript + visuals)' },
 ]
 
-export function DocumentUploadZone({ onUploadComplete }: DocumentUploadZoneProps) {
+const YOUTUBE_STAGES = [
+  'Fetching transcript...',
+  'Extracting video frames...',
+  'Analyzing visual content...',
+  'Generating report...',
+]
+
+export function DocumentUploadZone({ onUploadComplete, onYouTubeAnalysis }: DocumentUploadZoneProps) {
   const [activeTab, setActiveTab] = useState<UploadTab>('file')
   const [uploading, setUploading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [dragOver, setDragOver] = useState(false)
   const [urlInput, setUrlInput] = useState('')
+  const [youtubeStage, setYoutubeStage] = useState(0)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const uploadAndProcess = async (formDataOrBody: FormData | object, isFormData: boolean) => {
@@ -62,6 +72,55 @@ export function DocumentUploadZone({ onUploadComplete }: DocumentUploadZoneProps
     }
   }
 
+  const handleYouTubeAnalyze = async () => {
+    if (!urlInput.trim()) {
+      setError('Please paste a YouTube URL to continue.')
+      return
+    }
+
+    try {
+      new URL(urlInput.trim())
+    } catch {
+      setError('That doesn\'t look like a valid URL. Double-check and try again.')
+      return
+    }
+
+    setUploading(true)
+    setError(null)
+    setYoutubeStage(0)
+
+    // Progress through stages with timers (simulated progress since the API does it all at once)
+    const stageTimer = setInterval(() => {
+      setYoutubeStage((prev) => Math.min(prev + 1, YOUTUBE_STAGES.length - 1))
+    }, 8000)
+
+    try {
+      const res = await fetch('/api/rag/youtube/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: urlInput.trim() }),
+      })
+
+      clearInterval(stageTimer)
+
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'YouTube analysis failed')
+
+      if (onYouTubeAnalysis && data.analysis) {
+        onYouTubeAnalysis(data.analysis, data.document_id)
+      }
+
+      setUrlInput('')
+      onUploadComplete()
+    } catch (err) {
+      clearInterval(stageTimer)
+      setError(err instanceof Error ? err.message : 'YouTube analysis failed. Please try again.')
+    } finally {
+      setUploading(false)
+      setYoutubeStage(0)
+    }
+  }
+
   const handleFileUpload = async (file: File) => {
     const validTypes = [
       'application/pdf',
@@ -86,6 +145,11 @@ export function DocumentUploadZone({ onUploadComplete }: DocumentUploadZoneProps
   }, [])
 
   const handleURLSubmit = async (type: 'url' | 'youtube') => {
+    if (type === 'youtube') {
+      await handleYouTubeAnalyze()
+      return
+    }
+
     if (!urlInput.trim()) {
       setError('Please paste a URL to continue.')
       return
@@ -154,12 +218,38 @@ export function DocumentUploadZone({ onUploadComplete }: DocumentUploadZoneProps
 
       {activeTab === 'youtube' && (
         <div className="flex gap-3">
-          <input type="url" value={urlInput} onChange={(e) => setUrlInput(e.target.value)} placeholder="https://youtube.com/watch?v=..." className="flex-1 px-4 py-3 rounded-xl border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary placeholder:text-muted-foreground" onKeyDown={(e) => e.key === 'Enter' && handleURLSubmit('youtube')} />
-          <button onClick={() => handleURLSubmit('youtube')} disabled={uploading || !urlInput.trim()} className="px-6 py-3 bg-primary text-primary-foreground rounded-xl text-sm font-medium hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors">{uploading ? 'Adding...' : 'Add Video'}</button>
+          <input type="url" value={urlInput} onChange={(e) => setUrlInput(e.target.value)} placeholder="https://youtube.com/watch?v=..." className="flex-1 px-4 py-3 rounded-xl border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary placeholder:text-muted-foreground" onKeyDown={(e) => e.key === 'Enter' && handleURLSubmit('youtube')} disabled={uploading} />
+          <button onClick={() => handleURLSubmit('youtube')} disabled={uploading || !urlInput.trim()} className="px-6 py-3 bg-primary text-primary-foreground rounded-xl text-sm font-medium hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors">{uploading ? 'Analyzing...' : 'Analyze Video'}</button>
         </div>
       )}
 
-      {uploading && (
+      {uploading && activeTab === 'youtube' && (
+        <div className="mt-4 space-y-2">
+          {YOUTUBE_STAGES.map((stage, i) => (
+            <div
+              key={stage}
+              className={`flex items-center gap-2.5 text-sm transition-all ${
+                i < youtubeStage
+                  ? 'text-emerald-600'
+                  : i === youtubeStage
+                    ? 'text-primary'
+                    : 'text-muted-foreground/30'
+              }`}
+            >
+              {i < youtubeStage ? (
+                <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>
+              ) : i === youtubeStage ? (
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              ) : (
+                <div className="w-4 h-4 shrink-0 rounded-full border border-muted-foreground/20" />
+              )}
+              {stage}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {uploading && activeTab !== 'youtube' && (
         <div className="mt-4 flex items-center gap-2.5 text-sm text-primary">
           <Loader2 className="w-4 h-4 animate-spin" />
           Uploading and indexing — this might take a moment...

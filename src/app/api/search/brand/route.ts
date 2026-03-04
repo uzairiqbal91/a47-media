@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { createClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse, GENERATE_BRAND_QUERIES_PROMPT, BRAND_SEARCH_SYSTEM_PROMPT } from '@/lib/ai'
 import { generateEmbedding } from '@/lib/rag/embeddings'
+import { searchBrandKnowledge } from '@/lib/rag/vector-store'
 
 const GROK_MODEL = 'x-ai/grok-4.1-fast:online'
 
@@ -46,24 +47,17 @@ export async function POST(request: NextRequest) {
 
     // 1. Fetch brand knowledge via RAG (broad query to pull diverse chunks)
     let brandContext = ''
-    const serviceClient = await createServiceClient()
 
     try {
       const queryEmbedding = await generateEmbedding(
         'brand identity topics audience industry values content strategy'
       )
 
-      const { data: ragResults } = await serviceClient
-        .rpc('search_brand_knowledge', {
-          query_embedding: JSON.stringify(queryEmbedding),
-          match_user_id: user.id,
-          match_count: 10,
-          match_threshold: 0.15,
-        })
+      const ragResults = await searchBrandKnowledge(queryEmbedding, user.id, 10, 0.15)
 
-      if (ragResults && ragResults.length > 0) {
+      if (ragResults.length > 0) {
         brandContext = ragResults
-          .map((r: { content: string }) => r.content)
+          .map((r) => r.content)
           .join('\n\n---\n\n')
         console.log(`[BrandSearch] Found ${ragResults.length} brand knowledge chunks`)
       }

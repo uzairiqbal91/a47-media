@@ -1,11 +1,21 @@
 const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions'
 const MODEL = 'anthropic/claude-sonnet-4.5'
+const VISION_MODEL = 'meta-llama/llama-3.2-90b-vision-instruct'
 const MAX_RETRIES = 3
 const RETRY_DELAY = 1000 // 1 second
 
 interface OpenRouterMessage {
   role: 'system' | 'user' | 'assistant'
   content: string
+}
+
+type VisionContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } }
+
+interface OpenRouterVisionMessage {
+  role: 'system' | 'user' | 'assistant'
+  content: string | VisionContentPart[]
 }
 
 interface OpenRouterRequest {
@@ -336,4 +346,87 @@ export function parseAIResponse<T = any>(response: string): T | null {
   console.error('Failed to parse AI response as JSON after 3-layer fallback')
   console.error('Response (first 500 chars):', text.substring(0, 500))
   return null
+}
+
+/**
+ * Call OpenRouter API with vision (multimodal) support.
+ * Accepts base64-encoded images or image URLs alongside text.
+ */
+export async function callOpenRouterVision(
+  systemPrompt: string,
+  images: Array<{ base64: string; mimeType?: string } | { url: string }>,
+  userText: string,
+  options: {
+    temperature?: number
+    maxTokens?: number
+    model?: string
+    timeout?: number
+  } = {}
+): Promise<string> {
+  const { temperature = 0.4, maxTokens = 4096, model, timeout = 120_000 } = options
+
+  const contentParts: VisionContentPart[] = images.map((img) => {
+    if ('url' in img) {
+      return { type: 'image_url' as const, image_url: { url: img.url } }
+    }
+    const mime = img.mimeType || 'image/jpeg'
+    return { type: 'image_url' as const, image_url: { url: `data:${mime};base64,${img.base64}` } }
+  })
+
+  contentParts.push({ type: 'text' as const, text: userText })
+
+  const messages: OpenRouterVisionMessage[] = [
+    { role: 'system', content: systemPrompt },
+    { role: 'user', content: contentParts },
+  ]
+
+  const payload = {
+    model: model || VISION_MODEL,
+    messages,
+    temperature,
+    max_tokens: maxTokens,
+    stream: false,
+  }
+
+  let lastError: Error | null = null
+
+  for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+    try {
+      const response = await fetch(OPENROUTER_API_URL, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${process.env.OPENROUTER_API_KEY}`,
+          'Content-Type': 'application/json',
+          'HTTP-Referer': process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000',
+          'X-Title': 'Publisher Lens',
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(timeout),
+      })
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}))
+        throw new Error(`OpenRouter Vision API error: ${response.status} - ${JSON.stringify(errorData)}`)
+      }
+
+      const data = await response.json()
+
+      if (!data.choices || !data.choices[0] || !data.choices[0].message) {
+        throw new Error('Invalid response format from OpenRouter Vision API')
+      }
+
+      return data.choices[0].message.content
+    } catch (error) {
+      lastError = error as Error
+      console.error(`OpenRouter Vision attempt ${attempt + 1} failed:`, error)
+
+      if (attempt < MAX_RETRIES - 1) {
+        await new Promise(resolve => setTimeout(resolve, RETRY_DELAY * (attempt + 1)))
+      }
+    }
+  }
+
+  throw new Error(
+    `Failed to analyze images after ${MAX_RETRIES} attempts. ${lastError?.message || ''}`
+  )
 }
