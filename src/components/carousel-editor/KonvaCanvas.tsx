@@ -1,6 +1,6 @@
 'use client'
 
-import { useRef, useState, useEffect, useCallback } from 'react'
+import React, { useRef, useState, useEffect, useCallback } from 'react'
 import { Stage, Layer, Image as KonvaImage, Text, Rect, Transformer } from 'react-konva'
 import type Konva from 'konva'
 import { CANVAS_WIDTH, CANVAS_HEIGHT, getTemplateLayers } from '@/lib/carousel/template-layers'
@@ -179,29 +179,46 @@ export function KonvaCanvas({
 
               if (def.type === 'text' && def.contentKey) {
                 const text = slideContent[def.contentKey] ?? ''
+                // Text is already rendered in the background image.
+                // Konva layer is a transparent hit area for drag/resize,
+                // with a dashed outline when selected.
                 return (
-                  <Text
-                    key={def.name}
-                    ref={(node) => registerRef(def.name, node)}
-                    x={resolved.x}
-                    y={resolved.y}
-                    width={resolved.width}
-                    height={resolved.height}
-                    text={text}
-                    fontSize={resolved.fontSize ?? 48}
-                    fontFamily={def.defaultFontFamily ?? 'Inter'}
-                    fill={def.defaultColor ?? '#F5F6FC'}
-                    opacity={resolved.opacity}
-                    align={def.defaultTextAlign ?? 'left'}
-                    verticalAlign="top"
-                    draggable
-                    onClick={() => onLayerSelect(def.name)}
-                    onTap={() => onLayerSelect(def.name)}
-                    onDragEnd={(e) => handleDragEnd(def.name, e)}
-                    onTransformEnd={(e) => handleTransformEnd(def.name, e)}
-                    stroke={isSelected ? '#007367' : undefined}
-                    strokeWidth={isSelected ? 2 : 0}
-                  />
+                  <React.Fragment key={def.name}>
+                    {/* Invisible text for hit detection + sizing */}
+                    <Text
+                      ref={(node) => registerRef(def.name, node)}
+                      x={resolved.x}
+                      y={resolved.y}
+                      width={resolved.width}
+                      height={resolved.height}
+                      text={text}
+                      fontSize={resolved.fontSize ?? 48}
+                      fontFamily={def.defaultFontFamily ?? 'Inter'}
+                      fill="transparent"
+                      opacity={1}
+                      align={def.defaultTextAlign ?? 'left'}
+                      verticalAlign="top"
+                      draggable
+                      onClick={() => onLayerSelect(def.name)}
+                      onTap={() => onLayerSelect(def.name)}
+                      onDragEnd={(e) => handleDragEnd(def.name, e)}
+                      onTransformEnd={(e) => handleTransformEnd(def.name, e)}
+                    />
+                    {/* Dashed outline when selected */}
+                    {isSelected && (
+                      <Rect
+                        x={resolved.x}
+                        y={resolved.y}
+                        width={resolved.width}
+                        height={resolved.height}
+                        stroke="#007367"
+                        strokeWidth={2}
+                        dash={[8, 4]}
+                        fill="rgba(0, 115, 103, 0.08)"
+                        listening={false}
+                      />
+                    )}
+                  </React.Fragment>
                 )
               }
 

@@ -72,7 +72,7 @@ export async function POST(request: NextRequest) {
 
     // 3. Parse request body
     const body = await request.json()
-    const { prompt, size = '2048x2048' } = body
+    const { prompt } = body
 
     if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
       return NextResponse.json(
@@ -102,8 +102,10 @@ export async function POST(request: NextRequest) {
       body: JSON.stringify({
         model: SEEDREAM_MODEL,
         prompt: prompt.trim(),
-        size,
+        size: '2K',
         response_format: 'url',
+        sequential_image_generation: 'disabled',
+        stream: false,
         watermark: false,
       }),
     })
