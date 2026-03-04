@@ -13,6 +13,7 @@ interface EditorCanvasProps {
   selectedLayer: string | null
   onLayerChange: (layerName: string, override: SlideLayerOverride) => void
   onLayerSelect: (layerName: string | null) => void
+  isLiveTextMode: boolean
 }
 
 export function EditorCanvas({
@@ -24,6 +25,7 @@ export function EditorCanvas({
   selectedLayer,
   onLayerChange,
   onLayerSelect,
+  isLiveTextMode,
 }: EditorCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const [containerSize, setContainerSize] = useState({ width: 600, height: 750 })
@@ -51,6 +53,7 @@ export function EditorCanvas({
       className="flex-1 flex items-center justify-center bg-muted/20 p-4 min-h-0 overflow-hidden"
     >
       <KonvaCanvas
+        key={`${templateId}-${slideIndex}`}
         imageUrl={imageUrl}
         templateId={templateId}
         slideContent={slideContent}
@@ -60,6 +63,7 @@ export function EditorCanvas({
         onLayerChange={onLayerChange}
         onLayerSelect={onLayerSelect}
         selectedLayer={selectedLayer}
+        isLiveTextMode={isLiveTextMode}
       />
     </div>
   )

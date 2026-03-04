@@ -1477,8 +1477,117 @@ function getFont(layer, layerName) {
 // WORKFLOW BUILDER
 // ============================================================================
 
-function buildWorkflow(templateId, inputs) {
+/**
+ * Apply a layer override to a default value.
+ * @param {Object|null} overrides - layer_overrides from options (e.g. { text_box: { x: 100, y: 200 } })
+ * @param {string} layerName - e.g. 'text_box', 'credit', 'subtitle'
+ * @param {string} prop - e.g. 'x', 'y', 'width'
+ * @param {*} defaultValue - the template default value
+ * @returns {*} the override value if present, otherwise defaultValue
+ */
+function applyOverride(overrides, layerName, prop, defaultValue) {
+    if (!overrides || !overrides[layerName] || overrides[layerName][prop] === undefined) {
+        return defaultValue;
+    }
+    return overrides[layerName][prop];
+}
+
+/**
+ * Add a text layer (FigmaTextWrapper + FigmaTemplateProcessor) to the workflow.
+ * Respects options.omit_text (skips text entirely) and options.layer_overrides (merges positions).
+ *
+ * @param {Object} workflow - the workflow object
+ * @param {string} lastNode - the current last compositing node key
+ * @param {Object} template - the template definition
+ * @param {Object} inputs - the user inputs
+ * @param {string} layerName - template layer name (e.g. 'text_box', 'credit', 'subtitle')
+ * @param {string} textKey - input key for the text content (e.g. 'headline', 'credit', 'subtitle')
+ * @param {string} nodePrefix - prefix for workflow node keys (e.g. 'headline', 'credit', 'subtitle')
+ * @param {Object} options - { omit_text?: boolean, layer_overrides?: Object }
+ * @param {Object} [extraOpts] - optional overrides: { maxWidth, fontSize }
+ * @returns {string} the new lastNode (unchanged if text was omitted)
+ */
+function addTextLayer(workflow, lastNode, template, inputs, layerName, textKey, nodePrefix, options, extraOpts) {
+    const layer = template.layers[layerName];
+    if (!layer) return lastNode;
+
+    let text = inputs[textKey];
+    if (!text) return lastNode;
+    if (extraOpts && extraOpts.uppercase) text = text.toUpperCase();
+
+    // omit_text: skip all text rendering
+    if (options && options.omit_text) return lastNode;
+
+    const overrides = options && options.layer_overrides;
+    const font = getFont(layer, layerName);
+
+    const maxWidth = extraOpts && extraOpts.maxWidth !== undefined
+        ? extraOpts.maxWidth
+        : applyOverride(overrides, layerName, 'width', layer.dimensions ? layer.dimensions.width : 500);
+
+    const fontSize = extraOpts && extraOpts.fontSize !== undefined
+        ? extraOpts.fontSize
+        : applyOverride(overrides, layerName, 'fontSize', font.size);
+
+    const textInputs = {
+        text: text,
+        font_path: font.local_path,
+        font_size: fontSize,
+        max_width: maxWidth,
+        text_color: layer.color,
+        x: 0,
+        y: 0,
+        padding: extraOpts && extraOpts.padding || 0,
+        background_color: extraOpts && extraOpts.backgroundColor || "#00000000",
+        line_height: font.line_height_px || 0
+    };
+    if (extraOpts && extraOpts.textAlign) textInputs.text_align = extraOpts.textAlign;
+
+    workflow.prompt[nodePrefix + "_image"] = {
+        inputs: textInputs,
+        class_type: "FigmaTextWrapper"
+    };
+
+    const compX = applyOverride(overrides, layerName, 'x', layer.position.x);
+    const compY = applyOverride(overrides, layerName, 'y', layer.position.y) + (extraOpts && extraOpts.yOffset || 0);
+
+    if (extraOpts && extraOpts.useOffsetComposite) {
+        workflow.prompt["comp_" + nodePrefix] = {
+            inputs: {
+                canvas: [lastNode, 0],
+                source: [nodePrefix + "_image", 0],
+                x: compX,
+                y: compY,
+                resize_source: false,
+                target_width: 0,
+                target_height: 0
+            },
+            class_type: "ImageCompositeWithOffset"
+        };
+    } else {
+        workflow.prompt["comp_" + nodePrefix] = {
+            inputs: {
+                base_image: [lastNode, 0],
+                overlay_image: [nodePrefix + "_image", 0],
+                image_x: compX,
+                image_y: compY,
+                image_width: 0,
+                image_height: 0,
+                image_fit_mode: "fit",
+                image_opacity: 1.0,
+                output_width: 0,
+                output_height: 0
+            },
+            class_type: "FigmaTemplateProcessor"
+        };
+    }
+
+    return "comp_" + nodePrefix;
+}
+
+function buildWorkflow(templateId, inputs, options) {
     const template = TEMPLATES[templateId];
+    options = options || {};
 
     if (!template) {
         throw new Error(`Unknown template: ${templateId}. Available: ${Object.keys(TEMPLATES).join(', ')}`);
@@ -1499,33 +1608,33 @@ function buildWorkflow(templateId, inputs) {
 
     // Route to appropriate workflow builder based on template type
     if (template.workflow_type === "masked_image") {
-        return buildMaskedImageWorkflow(workflow, template, inputs);
+        return buildMaskedImageWorkflow(workflow, template, inputs, options);
     } else if (template.workflow_type === "image_with_gradient") {
-        return buildImageWithGradientWorkflow(workflow, template, inputs);
+        return buildImageWithGradientWorkflow(workflow, template, inputs, options);
     } else if (template.workflow_type === "speaker_quote") {
-        return buildSpeakerQuoteWorkflow(workflow, template, inputs);
+        return buildSpeakerQuoteWorkflow(workflow, template, inputs, options);
     } else if (template.workflow_type === "image_with_shape") {
-        return buildImageWithShapeWorkflow(workflow, template, inputs);
+        return buildImageWithShapeWorkflow(workflow, template, inputs, options);
     } else if (template.workflow_type === "quote_text_only") {
-        return buildQuoteTextOnlyWorkflow(workflow, template, inputs);
+        return buildQuoteTextOnlyWorkflow(workflow, template, inputs, options);
     } else if (template.workflow_type === "component_based") {
-        return buildComponentBasedWorkflow(workflow, template, inputs);
+        return buildComponentBasedWorkflow(workflow, template, inputs, options);
     } else if (template.workflow_type === "timeline_intro") {
-        return buildTimelineIntroWorkflow(workflow, template, inputs);
+        return buildTimelineIntroWorkflow(workflow, template, inputs, options);
     } else if (template.workflow_type === "timeline_slide") {
-        return buildTimelineSlideWorkflow(workflow, template, inputs);
+        return buildTimelineSlideWorkflow(workflow, template, inputs, options);
     } else if (template.workflow_type === "explainer_circular") {
-        return buildCircularMaskWorkflow(workflow, template, inputs);
+        return buildCircularMaskWorkflow(workflow, template, inputs, options);
     } else if (template.workflow_type === "text_only_dynamic") {
-        return buildTextOnlyDynamicWorkflow(workflow, template, inputs);
+        return buildTextOnlyDynamicWorkflow(workflow, template, inputs, options);
     } else if (template.workflow_type === "weather_overlay") {
-        return buildWeatherOverlayWorkflow(workflow, template, inputs);
+        return buildWeatherOverlayWorkflow(workflow, template, inputs, options);
     } else if (template.workflow_type === "end_slide") {
-        return buildEndSlideWorkflow(workflow, template, inputs);
+        return buildEndSlideWorkflow(workflow, template, inputs, options);
     } else if (template.has_base_image) {
-        return buildImageBasedWorkflow(workflow, template, inputs);
+        return buildImageBasedWorkflow(workflow, template, inputs, options);
     } else {
-        return buildTextOnlyWorkflow(workflow, template, inputs);
+        return buildTextOnlyWorkflow(workflow, template, inputs, options);
     }
 }
 
@@ -1533,7 +1642,7 @@ function buildWorkflow(templateId, inputs) {
 // TEXT-ONLY WORKFLOW (breaking_news_text pattern)
 // ============================================================================
 
-function buildTextOnlyWorkflow(workflow, template, inputs) {
+function buildTextOnlyWorkflow(workflow, template, inputs, options) {
     // 1. Load parent frame from Figma (contains all static design elements)
     workflow.prompt["parent_frame"] = {
         inputs: {
@@ -1542,77 +1651,13 @@ function buildTextOnlyWorkflow(workflow, template, inputs) {
         class_type: "LoadImageWithAlpha"
     };
 
-    // 2. Render headline text as image (using template font info directly)
-    workflow.prompt["headline_image"] = {
-        inputs: {
-            text: inputs.headline,
-            font_path: getFont(template.layers.text_box, 'text_box').local_path,
-            font_size: getFont(template.layers.text_box, 'text_box').size,
-            max_width: template.layers.text_box.dimensions.width,
-            text_color: template.layers.text_box.color,
-            x: 0,
-            y: 0,
-            padding: 0,
-            background_color: "#00000000",
-            line_height: getFont(template.layers.text_box, 'text_box').line_height_px || 0
-        },
-        class_type: "FigmaTextWrapper"
-    };
+    let lastNode = "parent_frame";
 
-    // 4. Composite headline onto parent frame
-    workflow.prompt["comp_headline"] = {
-        inputs: {
-            base_image: ["parent_frame", 0],
-            overlay_image: ["headline_image", 0],
-            image_x: template.layers.text_box.position.x,
-            image_y: template.layers.text_box.position.y,
-            image_width: 0,
-            image_height: 0,
-            image_fit_mode: "fit",
-            image_opacity: 1.0,
-            output_width: 0,
-            output_height: 0
-        },
-        class_type: "FigmaTemplateProcessor"
-    };
+    // 2. Render headline text
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'text_box', 'headline', 'headline', options);
 
-    let lastNode = "comp_headline";
-
-    // 4. Add credit text if template has credit layer and input provided
-    if (template.layers.credit && inputs.credit) {
-        workflow.prompt["credit_image"] = {
-            inputs: {
-                text: inputs.credit,
-                font_path: getFont(template.layers.credit, 'credit').local_path,
-                font_size: getFont(template.layers.credit, 'credit').size,
-                max_width: 500,
-                text_color: template.layers.credit.color,
-                x: 0,
-                y: 0,
-                padding: 0,
-                background_color: "#00000000",
-            line_height: getFont(template.layers.credit, 'credit').line_height_px || 0
-            },
-            class_type: "FigmaTextWrapper"
-        };
-
-        workflow.prompt["comp_credit"] = {
-            inputs: {
-                base_image: [lastNode, 0],
-                overlay_image: ["credit_image", 0],
-                image_x: template.layers.credit.position.x,
-                image_y: template.layers.credit.position.y,
-                image_width: 0,
-                image_height: 0,
-                image_fit_mode: "fit",
-                image_opacity: 1.0,
-                output_width: 0,
-                output_height: 0
-            },
-            class_type: "FigmaTemplateProcessor"
-        };
-        lastNode = "comp_credit";
-    }
+    // 3. Add credit text
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'credit', 'credit', 'credit', options, { maxWidth: 500 });
 
     // 6. Load logo from URL
     workflow.prompt["logo_image"] = {
@@ -1664,7 +1709,7 @@ function buildTextOnlyWorkflow(workflow, template, inputs) {
 // 3. Modify Figma design to use non-negative image positioning
 // ============================================================================
 
-function buildMaskedImageWorkflow(workflow, template, inputs) {
+function buildMaskedImageWorkflow(workflow, template, inputs, options) {
     let lastNode = null;
 
     // Build from scratch to avoid text overlap from parent frame
@@ -1739,75 +1784,11 @@ function buildMaskedImageWorkflow(workflow, template, inputs) {
         lastNode = "comp_banner";
     }
 
-    // 4. Render headline (using template font info directly)
-    workflow.prompt["headline_image"] = {
-        inputs: {
-            text: inputs.headline,
-            font_path: getFont(template.layers.text_box, 'text_box').local_path,
-            font_size: getFont(template.layers.text_box, 'text_box').size,
-            max_width: template.layers.text_box.dimensions.width,
-            text_color: template.layers.text_box.color,
-            x: 0,
-            y: 0,
-            padding: 0,
-            background_color: "#00000000",
-            line_height: getFont(template.layers.text_box, 'text_box').line_height_px || 0
-        },
-        class_type: "FigmaTextWrapper"
-    };
+    // 4. Render headline
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'text_box', 'headline', 'headline', options);
 
-    workflow.prompt["comp_headline"] = {
-        inputs: {
-            base_image: [lastNode, 0],
-            overlay_image: ["headline_image", 0],
-            image_x: template.layers.text_box.position.x,
-            image_y: template.layers.text_box.position.y,
-            image_width: 0,
-            image_height: 0,
-            image_fit_mode: "fit",
-            image_opacity: 1.0,
-            output_width: 0,
-            output_height: 0
-        },
-        class_type: "FigmaTemplateProcessor"
-    };
-    lastNode = "comp_headline";
-
-    // 5. Add credit text if provided
-    if (template.layers.credit && inputs.credit) {
-        workflow.prompt["credit_image"] = {
-            inputs: {
-                text: inputs.credit,
-                font_path: getFont(template.layers.credit, 'credit').local_path,
-                font_size: getFont(template.layers.credit, 'credit').size,
-                max_width: 500,
-                text_color: template.layers.credit.color,
-                x: 0,
-                y: 0,
-                padding: 0,
-                background_color: "#00000000",
-            line_height: getFont(template.layers.credit, 'credit').line_height_px || 0
-            },
-            class_type: "FigmaTextWrapper"
-        };
-
-        workflow.prompt["comp_credit"] = {
-            inputs: {
-                base_image: [lastNode, 0],
-                overlay_image: ["credit_image", 0],
-                image_x: template.layers.credit.position.x,
-                image_y: template.layers.credit.position.y,
-                image_width: 0,
-                image_height: 0,
-                image_fit_mode: "fit",
-                image_opacity: 1.0,
-                output_width: 0,
-                output_height: 0
-            },
-            class_type: "FigmaTemplateProcessor"
-        };
-        lastNode = "comp_credit";
-    }
+    // 5. Add credit text
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'credit', 'credit', 'credit', options, { maxWidth: 500 });
 
     // 6. Load and composite logo
     workflow.prompt["logo_image"] = {
@@ -1848,7 +1829,7 @@ function buildMaskedImageWorkflow(workflow, template, inputs) {
 // Loads individual Figma components instead of full frame to avoid text overlap
 // ============================================================================
 
-function buildComponentBasedWorkflow(workflow, template, inputs) {
+function buildComponentBasedWorkflow(workflow, template, inputs, options) {
     let lastNode = null;
 
     // 1. Create solid background using EmptyImage node
@@ -1918,75 +1899,11 @@ function buildComponentBasedWorkflow(workflow, template, inputs) {
         lastNode = "comp_banner";
     }
 
-    // 4. Render headline (using template font info directly)
-    workflow.prompt["headline_image"] = {
-        inputs: {
-            text: inputs.headline,
-            font_path: getFont(template.layers.text_box, 'text_box').local_path,
-            font_size: getFont(template.layers.text_box, 'text_box').size,
-            max_width: template.layers.text_box.dimensions.width,
-            text_color: template.layers.text_box.color,
-            x: 0,
-            y: 0,
-            padding: 0,
-            background_color: "#00000000",
-            line_height: getFont(template.layers.text_box, 'text_box').line_height_px || 0
-        },
-        class_type: "FigmaTextWrapper"
-    };
+    // 4. Render headline
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'text_box', 'headline', 'headline', options);
 
-    workflow.prompt["comp_headline"] = {
-        inputs: {
-            base_image: [lastNode, 0],
-            overlay_image: ["headline_image", 0],
-            image_x: template.layers.text_box.position.x,
-            image_y: template.layers.text_box.position.y,
-            image_width: 0,
-            image_height: 0,
-            image_fit_mode: "fit",
-            image_opacity: 1.0,
-            output_width: 0,
-            output_height: 0
-        },
-        class_type: "FigmaTemplateProcessor"
-    };
-    lastNode = "comp_headline";
-
-    // 5. Add credit text if provided
-    if (template.layers.credit && inputs.credit) {
-        workflow.prompt["credit_image"] = {
-            inputs: {
-                text: inputs.credit,
-                font_path: getFont(template.layers.credit, 'credit').local_path,
-                font_size: getFont(template.layers.credit, 'credit').size,
-                max_width: 500,
-                text_color: template.layers.credit.color,
-                x: 0,
-                y: 0,
-                padding: 0,
-                background_color: "#00000000",
-            line_height: getFont(template.layers.credit, 'credit').line_height_px || 0
-            },
-            class_type: "FigmaTextWrapper"
-        };
-
-        workflow.prompt["comp_credit"] = {
-            inputs: {
-                base_image: [lastNode, 0],
-                overlay_image: ["credit_image", 0],
-                image_x: template.layers.credit.position.x,
-                image_y: template.layers.credit.position.y,
-                image_width: 0,
-                image_height: 0,
-                image_fit_mode: "fit",
-                image_opacity: 1.0,
-                output_width: 0,
-                output_height: 0
-            },
-            class_type: "FigmaTemplateProcessor"
-        };
-        lastNode = "comp_credit";
-    }
+    // 5. Add credit text
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'credit', 'credit', 'credit', options, { maxWidth: 500 });
 
     // 6. Load and composite logo
     workflow.prompt["logo_image"] = {
@@ -2026,7 +1943,7 @@ function buildComponentBasedWorkflow(workflow, template, inputs) {
 // IMAGE-BASED WORKFLOW (breaking_news_sad pattern)
 // ============================================================================
 
-function buildImageBasedWorkflow(workflow, template, inputs) {
+function buildImageBasedWorkflow(workflow, template, inputs, options) {
     let lastNode = null;
 
     // 1. Load base image from URL
@@ -2082,75 +1999,11 @@ function buildImageBasedWorkflow(workflow, template, inputs) {
         lastNode = "comp_gradient";
     }
 
-    // 4. Render headline (using template font info directly)
-    workflow.prompt["headline_image"] = {
-        inputs: {
-            text: inputs.headline,
-            font_path: getFont(template.layers.text_box, 'text_box').local_path,
-            font_size: getFont(template.layers.text_box, 'text_box').size,
-            max_width: template.layers.text_box.dimensions.width,
-            text_color: template.layers.text_box.color,
-            x: 0,
-            y: 0,
-            padding: 0,
-            background_color: "#00000000",
-            line_height: getFont(template.layers.text_box, 'text_box').line_height_px || 0
-        },
-        class_type: "FigmaTextWrapper"
-    };
+    // 4. Render headline
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'text_box', 'headline', 'headline', options);
 
-    workflow.prompt["comp_headline"] = {
-        inputs: {
-            base_image: [lastNode, 0],
-            overlay_image: ["headline_image", 0],
-            image_x: template.layers.text_box.position.x,
-            image_y: template.layers.text_box.position.y,
-            image_width: 0,
-            image_height: 0,
-            image_fit_mode: "fit",
-            image_opacity: 1.0,
-            output_width: 0,
-            output_height: 0
-        },
-        class_type: "FigmaTemplateProcessor"
-    };
-    lastNode = "comp_headline";
-
-    // 5. Add credit text if provided
-    if (template.layers.credit && inputs.credit) {
-        workflow.prompt["credit_image"] = {
-            inputs: {
-                text: inputs.credit,
-                font_path: getFont(template.layers.credit, 'credit').local_path,
-                font_size: getFont(template.layers.credit, 'credit').size,
-                max_width: 500,
-                text_color: template.layers.credit.color,
-                x: 0,
-                y: 0,
-                padding: 0,
-                background_color: "#00000000",
-            line_height: getFont(template.layers.credit, 'credit').line_height_px || 0
-            },
-            class_type: "FigmaTextWrapper"
-        };
-
-        workflow.prompt["comp_credit"] = {
-            inputs: {
-                base_image: [lastNode, 0],
-                overlay_image: ["credit_image", 0],
-                image_x: template.layers.credit.position.x,
-                image_y: template.layers.credit.position.y,
-                image_width: 0,
-                image_height: 0,
-                image_fit_mode: "fit",
-                image_opacity: 1.0,
-                output_width: 0,
-                output_height: 0
-            },
-            class_type: "FigmaTemplateProcessor"
-        };
-        lastNode = "comp_credit";
-    }
+    // 5. Add credit text
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'credit', 'credit', 'credit', options, { maxWidth: 500 });
 
     // 6. Load banner from Figma
     if (template.layers.banner_frame) {
@@ -2220,7 +2073,7 @@ function buildImageBasedWorkflow(workflow, template, inputs) {
 // Simplified: user image (1080x1350) is loaded directly as the base canvas
 // ============================================================================
 
-function buildImageWithGradientWorkflow(workflow, template, inputs) {
+function buildImageWithGradientWorkflow(workflow, template, inputs, options) {
     let lastNode = null;
 
     // 1. Load user's image directly at frame dimensions (1080x1350)
@@ -2293,41 +2146,10 @@ function buildImageWithGradientWorkflow(workflow, template, inputs) {
         lastNode = "comp_logo";
     }
 
-    // 4. Render headline (using template font info directly)
-    workflow.prompt["headline_image"] = {
-        inputs: {
-            text: inputs.headline,
-            font_path: getFont(template.layers.text_box, 'text_box').local_path,
-            font_size: getFont(template.layers.text_box, 'text_box').size,
-            max_width: template.layers.text_box.dimensions.width,
-            text_color: template.layers.text_box.color,
-            x: 0,
-            y: 0,
-            padding: 0,
-            background_color: "#00000000",
-            line_height: getFont(template.layers.text_box, 'text_box').line_height_px || 0
-        },
-        class_type: "FigmaTextWrapper"
-    };
+    // 4. Render headline
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'text_box', 'headline', 'headline', options);
 
-    workflow.prompt["comp_headline"] = {
-        inputs: {
-            base_image: [lastNode, 0],
-            overlay_image: ["headline_image", 0],
-            image_x: template.layers.text_box.position.x,
-            image_y: template.layers.text_box.position.y,
-            image_width: 0,
-            image_height: 0,
-            image_fit_mode: "fit",
-            image_opacity: 1.0,
-            output_width: 0,
-            output_height: 0
-        },
-        class_type: "FigmaTemplateProcessor"
-    };
-    lastNode = "comp_headline";
-
-    // 5. Load divider line from Figma (if present)
+    // 5. Load divider line from Figma (if present — not a text layer, always rendered)
     if (template.layers.divider_line) {
         workflow.prompt["divider_image"] = {
             inputs: {
@@ -2354,77 +2176,11 @@ function buildImageWithGradientWorkflow(workflow, template, inputs) {
         lastNode = "comp_divider";
     }
 
-    // 6. Get subtitle text properties and render (if present)
-    if (template.layers.subtitle && inputs.subtitle) {
-        workflow.prompt["subtitle_image"] = {
-            inputs: {
-                text: inputs.subtitle,
-                font_path: getFont(template.layers.subtitle, 'subtitle').local_path,
-                font_size: getFont(template.layers.subtitle, 'subtitle').size,
-                max_width: template.layers.subtitle.dimensions.width,
-                text_color: template.layers.subtitle.color,
-                x: 0,
-                y: 0,
-                padding: 0,
-                background_color: "#00000000",
-            line_height: getFont(template.layers.subtitle, 'subtitle').line_height_px || 0
-            },
-            class_type: "FigmaTextWrapper"
-        };
+    // 6. Render subtitle
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'subtitle', 'subtitle', 'subtitle', options);
 
-        workflow.prompt["comp_subtitle"] = {
-            inputs: {
-                base_image: [lastNode, 0],
-                overlay_image: ["subtitle_image", 0],
-                image_x: template.layers.subtitle.position.x,
-                image_y: template.layers.subtitle.position.y,
-                image_width: 0,
-                image_height: 0,
-                image_fit_mode: "fit",
-                image_opacity: 1.0,
-                output_width: 0,
-                output_height: 0
-            },
-            class_type: "FigmaTemplateProcessor"
-        };
-        lastNode = "comp_subtitle";
-    }
-
-    // 7. Get credit text properties and render (if present)
-    if (template.layers.credit && inputs.credit) {
-        workflow.prompt["credit_image"] = {
-            inputs: {
-                text: inputs.credit,
-                font_path: getFont(template.layers.credit, 'credit').local_path,
-                font_size: getFont(template.layers.credit, 'credit').size,
-                max_width: 500,
-                text_color: template.layers.credit.color,
-                x: 0,
-                y: 0,
-                padding: 0,
-                background_color: "#00000000",
-            line_height: getFont(template.layers.credit, 'credit').line_height_px || 0
-            },
-            class_type: "FigmaTextWrapper"
-        };
-
-        workflow.prompt["comp_credit"] = {
-            inputs: {
-                base_image: [lastNode, 0],
-                overlay_image: ["credit_image", 0],
-                image_x: template.layers.credit.position.x,
-                image_y: template.layers.credit.position.y,
-                image_width: 0,
-                image_height: 0,
-                image_fit_mode: "fit",
-                image_opacity: 1.0,
-                output_width: 0,
-                output_height: 0
-            },
-            class_type: "FigmaTemplateProcessor"
-        };
-        lastNode = "comp_credit";
-    }
+    // 7. Render credit
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'credit', 'credit', 'credit', options, { maxWidth: 500 });
 
     // Output nodes
     addOutputNodes(workflow, lastNode, inputs.template_id);
@@ -2437,7 +2193,7 @@ function buildImageWithGradientWorkflow(workflow, template, inputs) {
 // Simplified: user image (1080x1350) is loaded directly as the base canvas
 // ============================================================================
 
-function buildImageWithShapeWorkflow(workflow, template, inputs) {
+function buildImageWithShapeWorkflow(workflow, template, inputs, options) {
     let lastNode = null;
 
     // 1. Load user's image directly at frame dimensions (1080x1350)
@@ -2510,111 +2266,10 @@ function buildImageWithShapeWorkflow(workflow, template, inputs) {
         lastNode = "comp_logo";
     }
 
-    // 4. Render headline (using template font info directly)
-    workflow.prompt["headline_image"] = {
-        inputs: {
-            text: inputs.headline,
-            font_path: getFont(template.layers.text_box, 'text_box').local_path,
-            font_size: getFont(template.layers.text_box, 'text_box').size,
-            max_width: template.layers.text_box.dimensions.width,
-            text_color: template.layers.text_box.color,
-            x: 0,
-            y: 0,
-            padding: 0,
-            background_color: "#00000000",
-            line_height: getFont(template.layers.text_box, 'text_box').line_height_px || 0
-        },
-        class_type: "FigmaTextWrapper"
-    };
-
-    workflow.prompt["comp_headline"] = {
-        inputs: {
-            base_image: [lastNode, 0],
-            overlay_image: ["headline_image", 0],
-            image_x: template.layers.text_box.position.x,
-            image_y: template.layers.text_box.position.y,
-            image_width: 0,
-            image_height: 0,
-            image_fit_mode: "fit",
-            image_opacity: 1.0,
-            output_width: 0,
-            output_height: 0
-        },
-        class_type: "FigmaTemplateProcessor"
-    };
-    lastNode = "comp_headline";
-
-    // 5. Get subtitle text properties and render
-    if (template.layers.subtitle && inputs.subtitle) {
-        workflow.prompt["subtitle_image"] = {
-            inputs: {
-                text: inputs.subtitle,
-                font_path: getFont(template.layers.subtitle, 'subtitle').local_path,
-                font_size: getFont(template.layers.subtitle, 'subtitle').size,
-                max_width: template.layers.subtitle.dimensions.width,
-                text_color: template.layers.subtitle.color,
-                x: 0,
-                y: 0,
-                padding: 0,
-                background_color: "#00000000",
-            line_height: getFont(template.layers.subtitle, 'subtitle').line_height_px || 0
-            },
-            class_type: "FigmaTextWrapper"
-        };
-
-        workflow.prompt["comp_subtitle"] = {
-            inputs: {
-                base_image: [lastNode, 0],
-                overlay_image: ["subtitle_image", 0],
-                image_x: template.layers.subtitle.position.x,
-                image_y: template.layers.subtitle.position.y,
-                image_width: 0,
-                image_height: 0,
-                image_fit_mode: "fit",
-                image_opacity: 1.0,
-                output_width: 0,
-                output_height: 0
-            },
-            class_type: "FigmaTemplateProcessor"
-        };
-        lastNode = "comp_subtitle";
-    }
-
-    // 6. Get credit text properties and render (if present)
-    if (template.layers.credit && inputs.credit) {
-        workflow.prompt["credit_image"] = {
-            inputs: {
-                text: inputs.credit,
-                font_path: getFont(template.layers.credit, 'credit').local_path,
-                font_size: getFont(template.layers.credit, 'credit').size,
-                max_width: 500,
-                text_color: template.layers.credit.color,
-                x: 0,
-                y: 0,
-                padding: 0,
-                background_color: "#00000000",
-            line_height: getFont(template.layers.credit, 'credit').line_height_px || 0
-            },
-            class_type: "FigmaTextWrapper"
-        };
-
-        workflow.prompt["comp_credit"] = {
-            inputs: {
-                base_image: [lastNode, 0],
-                overlay_image: ["credit_image", 0],
-                image_x: template.layers.credit.position.x,
-                image_y: template.layers.credit.position.y,
-                image_width: 0,
-                image_height: 0,
-                image_fit_mode: "fit",
-                image_opacity: 1.0,
-                output_width: 0,
-                output_height: 0
-            },
-            class_type: "FigmaTemplateProcessor"
-        };
-        lastNode = "comp_credit";
-    }
+    // 4-6. Render text layers via addTextLayer helper
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'text_box', 'headline', 'headline', options);
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'subtitle', 'subtitle', 'subtitle', options);
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'credit', 'credit', 'credit', options, { maxWidth: 500 });
 
     // Output nodes
     addOutputNodes(workflow, lastNode, inputs.template_id);
@@ -2628,7 +2283,7 @@ function buildImageWithShapeWorkflow(workflow, template, inputs) {
 // to avoid text overlap from loading full Figma frame
 // ============================================================================
 
-function buildQuoteTextOnlyWorkflow(workflow, template, inputs) {
+function buildQuoteTextOnlyWorkflow(workflow, template, inputs, options) {
     let lastNode = null;
 
     // 1. Create background with EmptyImage (using frame background color)
@@ -2726,111 +2381,10 @@ function buildQuoteTextOnlyWorkflow(workflow, template, inputs) {
     };
     lastNode = "comp_logo";
 
-    // 5. Render headline text (using template font info)
-    workflow.prompt["headline_image"] = {
-        inputs: {
-            text: inputs.headline,
-            font_path: getFont(template.layers.text_box, 'text_box').local_path,
-            font_size: getFont(template.layers.text_box, 'text_box').size,
-            max_width: template.layers.text_box.dimensions.width,
-            text_color: template.layers.text_box.color,
-            x: 0,
-            y: 0,
-            padding: 0,
-            background_color: "#00000000",
-            line_height: getFont(template.layers.text_box, 'text_box').line_height_px || 0
-        },
-        class_type: "FigmaTextWrapper"
-    };
-
-    workflow.prompt["comp_headline"] = {
-        inputs: {
-            base_image: [lastNode, 0],
-            overlay_image: ["headline_image", 0],
-            image_x: template.layers.text_box.position.x,
-            image_y: template.layers.text_box.position.y,
-            image_width: 0,
-            image_height: 0,
-            image_fit_mode: "fit",
-            image_opacity: 1.0,
-            output_width: 0,
-            output_height: 0
-        },
-        class_type: "FigmaTemplateProcessor"
-    };
-    lastNode = "comp_headline";
-
-    // 6. Get subtitle text properties and render (if present)
-    if (template.layers.subtitle && inputs.subtitle) {
-        workflow.prompt["subtitle_image"] = {
-            inputs: {
-                text: inputs.subtitle,
-                font_path: getFont(template.layers.subtitle, 'subtitle').local_path,
-                font_size: getFont(template.layers.subtitle, 'subtitle').size,
-                max_width: template.layers.subtitle.dimensions.width,
-                text_color: template.layers.subtitle.color,
-                x: 0,
-                y: 0,
-                padding: 0,
-                background_color: "#00000000",
-            line_height: getFont(template.layers.subtitle, 'subtitle').line_height_px || 0
-            },
-            class_type: "FigmaTextWrapper"
-        };
-
-        workflow.prompt["comp_subtitle"] = {
-            inputs: {
-                base_image: [lastNode, 0],
-                overlay_image: ["subtitle_image", 0],
-                image_x: template.layers.subtitle.position.x,
-                image_y: template.layers.subtitle.position.y,
-                image_width: 0,
-                image_height: 0,
-                image_fit_mode: "fit",
-                image_opacity: 1.0,
-                output_width: 0,
-                output_height: 0
-            },
-            class_type: "FigmaTemplateProcessor"
-        };
-        lastNode = "comp_subtitle";
-    }
-
-    // 7. Add credit text if provided
-    if (template.layers.credit && inputs.credit) {
-        workflow.prompt["credit_image"] = {
-            inputs: {
-                text: inputs.credit,
-                font_path: getFont(template.layers.credit, 'credit').local_path,
-                font_size: getFont(template.layers.credit, 'credit').size,
-                max_width: 500,
-                text_color: template.layers.credit.color,
-                x: 0,
-                y: 0,
-                padding: 0,
-                background_color: "#00000000",
-            line_height: getFont(template.layers.credit, 'credit').line_height_px || 0
-            },
-            class_type: "FigmaTextWrapper"
-        };
-
-        workflow.prompt["comp_credit"] = {
-            inputs: {
-                base_image: [lastNode, 0],
-                overlay_image: ["credit_image", 0],
-                image_x: template.layers.credit.position.x,
-                image_y: template.layers.credit.position.y,
-                image_width: 0,
-                image_height: 0,
-                image_fit_mode: "fit",
-                image_opacity: 1.0,
-                output_width: 0,
-                output_height: 0
-            },
-            class_type: "FigmaTemplateProcessor"
-        };
-        lastNode = "comp_credit";
-    }
+    // 5-7. Render text layers via addTextLayer helper
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'text_box', 'headline', 'headline', options);
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'subtitle', 'subtitle', 'subtitle', options);
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'credit', 'credit', 'credit', options, { maxWidth: 500 });
 
     // Output nodes
     addOutputNodes(workflow, lastNode, inputs.template_id);
@@ -2844,7 +2398,7 @@ function buildQuoteTextOnlyWorkflow(workflow, template, inputs) {
 // Uses quote_text, speaker_name, speaker_title instead of headline/subtitle
 // ============================================================================
 
-function buildSpeakerQuoteWorkflow(workflow, template, inputs) {
+function buildSpeakerQuoteWorkflow(workflow, template, inputs, options) {
     let lastNode = null;
 
     // 1. Create background with EmptyImage (light background)
@@ -2914,40 +2468,8 @@ function buildSpeakerQuoteWorkflow(workflow, template, inputs) {
         lastNode = "comp_top_line";
     }
 
-    // 4. Render quote text (using template font info directly)
-    // Fixed 63px offset from text box top (matches Figma render bounds for this font/size)
-    workflow.prompt["quote_image"] = {
-        inputs: {
-            text: inputs.quote_text,
-            font_path: getFont(template.layers.quote_text, 'quote_text').local_path,
-            font_size: getFont(template.layers.quote_text, 'quote_text').size,
-            max_width: template.layers.quote_text.dimensions.width,
-            text_color: template.layers.quote_text.color,
-            x: 0,
-            y: 0,
-            padding: 0,
-            background_color: "#00000000",
-            line_height: getFont(template.layers.quote_text, 'quote_text').line_height_px || 0
-        },
-        class_type: "FigmaTextWrapper"
-    };
-
-    workflow.prompt["comp_quote"] = {
-        inputs: {
-            base_image: [lastNode, 0],
-            overlay_image: ["quote_image", 0],
-            image_x: template.layers.quote_text.position.x,
-            image_y: template.layers.quote_text.position.y + 63,
-            image_width: 0,
-            image_height: 0,
-            image_fit_mode: "fit",
-            image_opacity: 1.0,
-            output_width: 0,
-            output_height: 0
-        },
-        class_type: "FigmaTemplateProcessor"
-    };
-    lastNode = "comp_quote";
+    // 4. Render quote text (+63px Y offset matches Figma render bounds for this font/size)
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'quote_text', 'quote_text', 'quote', options, { yOffset: 63 });
 
     // 5. Load bottom line from Figma
     if (template.layers.bottom_line) {
@@ -2976,73 +2498,9 @@ function buildSpeakerQuoteWorkflow(workflow, template, inputs) {
         lastNode = "comp_bottom_line";
     }
 
-    // 6. Render speaker name (using template font info directly)
-    workflow.prompt["speaker_name_image"] = {
-        inputs: {
-            text: inputs.speaker_name,
-            font_path: getFont(template.layers.speaker_name, 'speaker_name').local_path,
-            font_size: getFont(template.layers.speaker_name, 'speaker_name').size,
-            max_width: template.layers.speaker_name.dimensions.width,
-            text_color: template.layers.speaker_name.color,
-            x: 0,
-            y: 0,
-            padding: 0,
-            background_color: "#00000000",
-            line_height: getFont(template.layers.speaker_name, 'speaker_name').line_height_px || 0
-        },
-        class_type: "FigmaTextWrapper"
-    };
-
-    workflow.prompt["comp_speaker_name"] = {
-        inputs: {
-            base_image: [lastNode, 0],
-            overlay_image: ["speaker_name_image", 0],
-            image_x: template.layers.speaker_name.position.x,
-            image_y: template.layers.speaker_name.position.y,
-            image_width: 0,
-            image_height: 0,
-            image_fit_mode: "fit",
-            image_opacity: 1.0,
-            output_width: 0,
-            output_height: 0
-        },
-        class_type: "FigmaTemplateProcessor"
-    };
-    lastNode = "comp_speaker_name";
-
-    // 7. Render speaker title (using template font info directly)
-    workflow.prompt["speaker_title_image"] = {
-        inputs: {
-            text: inputs.speaker_title,
-            font_path: getFont(template.layers.speaker_title, 'speaker_title').local_path,
-            font_size: getFont(template.layers.speaker_title, 'speaker_title').size,
-            max_width: template.layers.speaker_title.dimensions.width,
-            text_color: template.layers.speaker_title.color,
-            x: 0,
-            y: 0,
-            padding: 0,
-            background_color: "#00000000",
-            line_height: getFont(template.layers.speaker_title, 'speaker_title').line_height_px || 0
-        },
-        class_type: "FigmaTextWrapper"
-    };
-
-    workflow.prompt["comp_speaker_title"] = {
-        inputs: {
-            base_image: [lastNode, 0],
-            overlay_image: ["speaker_title_image", 0],
-            image_x: template.layers.speaker_title.position.x,
-            image_y: template.layers.speaker_title.position.y,
-            image_width: 0,
-            image_height: 0,
-            image_fit_mode: "fit",
-            image_opacity: 1.0,
-            output_width: 0,
-            output_height: 0
-        },
-        class_type: "FigmaTemplateProcessor"
-    };
-    lastNode = "comp_speaker_title";
+    // 6-7. Render speaker name and title
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'speaker_name', 'speaker_name', 'speaker_name', options);
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'speaker_title', 'speaker_title', 'speaker_title', options);
 
     // 8. Load closing quote marks from Figma
     if (template.layers.closing_quote) {
@@ -3110,7 +2568,7 @@ function buildSpeakerQuoteWorkflow(workflow, template, inputs) {
 // Timeline slides with image at bottom half and CTA elements
 // ============================================================================
 
-function buildTimelineIntroWorkflow(workflow, template, inputs) {
+function buildTimelineIntroWorkflow(workflow, template, inputs, options) {
     let lastNode = null;
 
     // 1. Load user's image directly at frame dimensions (1080x1350)
@@ -3209,75 +2667,9 @@ function buildTimelineIntroWorkflow(workflow, template, inputs) {
         lastNode = "comp_cta";
     }
 
-    // 5. Render headline (using template font info directly)
-    workflow.prompt["headline_image"] = {
-        inputs: {
-            text: inputs.headline,
-            font_path: getFont(template.layers.text_box, 'text_box').local_path,
-            font_size: getFont(template.layers.text_box, 'text_box').size,
-            max_width: template.layers.text_box.dimensions.width,
-            text_color: template.layers.text_box.color,
-            x: 0,
-            y: 0,
-            padding: 0,
-            background_color: "#00000000",
-            line_height: getFont(template.layers.text_box, 'text_box').line_height_px || 0
-        },
-        class_type: "FigmaTextWrapper"
-    };
-
-    workflow.prompt["comp_headline"] = {
-        inputs: {
-            base_image: [lastNode, 0],
-            overlay_image: ["headline_image", 0],
-            image_x: template.layers.text_box.position.x,
-            image_y: template.layers.text_box.position.y,
-            image_width: 0,
-            image_height: 0,
-            image_fit_mode: "fit",
-            image_opacity: 1.0,
-            output_width: 0,
-            output_height: 0
-        },
-        class_type: "FigmaTemplateProcessor"
-    };
-    lastNode = "comp_headline";
-
-    // 6. Add credit text if provided
-    if (template.layers.credit && inputs.credit) {
-        workflow.prompt["credit_image"] = {
-            inputs: {
-                text: inputs.credit,
-                font_path: getFont(template.layers.credit, 'credit').local_path,
-                font_size: getFont(template.layers.credit, 'credit').size,
-                max_width: template.layers.credit.dimensions.width,
-                text_color: template.layers.credit.color,
-                x: 0,
-                y: 0,
-                padding: 0,
-                background_color: "#00000000",
-            line_height: getFont(template.layers.credit, 'credit').line_height_px || 0
-            },
-            class_type: "FigmaTextWrapper"
-        };
-
-        workflow.prompt["comp_credit"] = {
-            inputs: {
-                base_image: [lastNode, 0],
-                overlay_image: ["credit_image", 0],
-                image_x: template.layers.credit.position.x,
-                image_y: template.layers.credit.position.y,
-                image_width: 0,
-                image_height: 0,
-                image_fit_mode: "fit",
-                image_opacity: 1.0,
-                output_width: 0,
-                output_height: 0
-            },
-            class_type: "FigmaTemplateProcessor"
-        };
-        lastNode = "comp_credit";
-    }
+    // 5-6. Render text layers via addTextLayer helper
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'text_box', 'headline', 'headline', options);
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'credit', 'credit', 'credit', options);
 
     // 7. Load logo from URL (if provided)
     if (inputs.logo_url) {
@@ -3320,7 +2712,7 @@ function buildTimelineIntroWorkflow(workflow, template, inputs) {
 // Timeline slides with image at TOP and date label box
 // ============================================================================
 
-function buildTimelineSlideWorkflow(workflow, template, inputs) {
+function buildTimelineSlideWorkflow(workflow, template, inputs, options) {
     let lastNode = null;
 
     // 1. Load user's image directly at frame dimensions (1080x1350)
@@ -3421,7 +2813,7 @@ function buildTimelineSlideWorkflow(workflow, template, inputs) {
 
     // 5. Render dynamic date label (red background + text)
     if (template.layers.date_label && inputs.date) {
-        // 5a. Create red rectangle background for date label
+        // 5a. Create red rectangle background for date label (non-text, always rendered)
         workflow.prompt["date_box_bg"] = {
             inputs: {
                 width: template.layers.date_label.box_dimensions.width,
@@ -3449,110 +2841,13 @@ function buildTimelineSlideWorkflow(workflow, template, inputs) {
         };
         lastNode = "comp_date_box";
 
-        // 5b. Render date text (using template font info directly)
-        workflow.prompt["date_image"] = {
-            inputs: {
-                text: inputs.date.toUpperCase(),
-                font_path: getFont(template.layers.date_label, 'date_label').local_path,
-                font_size: getFont(template.layers.date_label, 'date_label').size,
-                max_width: template.layers.date_label.dimensions.width,
-                text_color: template.layers.date_label.color,
-                x: 0,
-                y: 0,
-                padding: 0,
-                background_color: "#00000000",
-            line_height: getFont(template.layers.date_label, 'date_label').line_height_px || 0
-            },
-            class_type: "FigmaTextWrapper"
-        };
-
-        workflow.prompt["comp_date_text"] = {
-            inputs: {
-                base_image: [lastNode, 0],
-                overlay_image: ["date_image", 0],
-                image_x: template.layers.date_label.position.x,
-                image_y: template.layers.date_label.position.y,
-                image_width: 0,
-                image_height: 0,
-                image_fit_mode: "fit",
-                image_opacity: 1.0,
-                output_width: 0,
-                output_height: 0
-            },
-            class_type: "FigmaTemplateProcessor"
-        };
-        lastNode = "comp_date_text";
+        // 5b. Render date text via addTextLayer helper (uppercase)
+        lastNode = addTextLayer(workflow, lastNode, template, inputs, 'date_label', 'date', 'date_text', options, { uppercase: true });
     }
 
-    // 6. Render headline (using template font info directly)
-    workflow.prompt["headline_image"] = {
-        inputs: {
-            text: inputs.headline,
-            font_path: getFont(template.layers.text_box, 'text_box').local_path,
-            font_size: getFont(template.layers.text_box, 'text_box').size,
-            max_width: template.layers.text_box.dimensions.width,
-            text_color: template.layers.text_box.color,
-            x: 0,
-            y: 0,
-            padding: 0,
-            background_color: "#00000000",
-            line_height: getFont(template.layers.text_box, 'text_box').line_height_px || 0
-        },
-        class_type: "FigmaTextWrapper"
-    };
-
-    workflow.prompt["comp_headline"] = {
-        inputs: {
-            base_image: [lastNode, 0],
-            overlay_image: ["headline_image", 0],
-            image_x: template.layers.text_box.position.x,
-            image_y: template.layers.text_box.position.y,
-            image_width: 0,
-            image_height: 0,
-            image_fit_mode: "fit",
-            image_opacity: 1.0,
-            output_width: 0,
-            output_height: 0
-        },
-        class_type: "FigmaTemplateProcessor"
-    };
-    lastNode = "comp_headline";
-
-    // 7. Get credit properties and render (if present)
-    if (template.layers.credit) {
-        workflow.prompt["credit_image"] = {
-            inputs: {
-                text: inputs.credit || "",
-                font_path: getFont(template.layers.credit, 'credit').local_path,
-                font_size: getFont(template.layers.credit, 'credit').size,
-                max_width: template.layers.credit.dimensions.width,
-                text_color: template.layers.credit.color,
-                x: 0,
-                y: 0,
-                padding: 0,
-                background_color: "#00000000",
-            line_height: getFont(template.layers.credit, 'credit').line_height_px || 0
-            },
-            class_type: "FigmaTextWrapper"
-        };
-
-        workflow.prompt["comp_credit"] = {
-            inputs: {
-                base_image: [lastNode, 0],
-                overlay_image: ["credit_image", 0],
-                image_x: template.layers.credit.position.x,
-                image_y: template.layers.credit.position.y,
-                image_width: 0,
-                image_height: 0,
-                image_fit_mode: "fit",
-                image_opacity: 1.0,
-                output_width: 0,
-                output_height: 0
-            },
-            class_type: "FigmaTemplateProcessor"
-        };
-        lastNode = "comp_credit";
-    }
+    // 6-7. Render headline and credit text layers
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'text_box', 'headline', 'headline', options);
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'credit', 'credit', 'credit', options);
 
     // 8. Load logo from URL (if provided)
     if (inputs.logo_url) {
@@ -3596,7 +2891,7 @@ function buildTimelineSlideWorkflow(workflow, template, inputs) {
 // circle_shape_3: mask at bottom-right (909x909), red background, needs_mask_resize=true
 // ============================================================================
 
-function buildCircularMaskWorkflow(workflow, template, inputs) {
+function buildCircularMaskWorkflow(workflow, template, inputs, options) {
     let lastNode = null;
 
     // 1. Create navy blue background with EmptyImage
@@ -3667,111 +2962,10 @@ function buildCircularMaskWorkflow(workflow, template, inputs) {
     };
     lastNode = "comp_base_image";
 
-    // 5. Render headline (using template font info directly)
-    workflow.prompt["headline_image"] = {
-        inputs: {
-            text: inputs.headline,
-            font_path: getFont(template.layers.headline, 'headline').local_path,
-            font_size: getFont(template.layers.headline, 'headline').size,
-            max_width: template.layers.headline.dimensions.width,
-            text_color: template.layers.headline.color,
-            x: 0,
-            y: 0,
-            padding: 0,
-            background_color: "#00000000",
-            line_height: getFont(template.layers.headline, 'headline').line_height_px || 0
-        },
-        class_type: "FigmaTextWrapper"
-    };
-
-    workflow.prompt["comp_headline"] = {
-        inputs: {
-            base_image: [lastNode, 0],
-            overlay_image: ["headline_image", 0],
-            image_x: template.layers.headline.position.x,
-            image_y: template.layers.headline.position.y,
-            image_width: 0,
-            image_height: 0,
-            image_fit_mode: "fit",
-            image_opacity: 1.0,
-            output_width: 0,
-            output_height: 0
-        },
-        class_type: "FigmaTemplateProcessor"
-    };
-    lastNode = "comp_headline";
-
-    // 6. Get body_text properties and render
-    if (template.layers.body_text) {
-        workflow.prompt["body_image"] = {
-            inputs: {
-                text: inputs.body_text || "",
-                font_path: getFont(template.layers.body_text, 'body_text').local_path,
-                font_size: getFont(template.layers.body_text, 'body_text').size,
-                max_width: template.layers.body_text.dimensions.width,
-                text_color: template.layers.body_text.color,
-                x: 0,
-                y: 0,
-                padding: 0,
-                background_color: "#00000000",
-            line_height: getFont(template.layers.body_text, 'body_text').line_height_px || 0
-            },
-            class_type: "FigmaTextWrapper"
-        };
-
-        workflow.prompt["comp_body"] = {
-            inputs: {
-                base_image: [lastNode, 0],
-                overlay_image: ["body_image", 0],
-                image_x: template.layers.body_text.position.x,
-                image_y: template.layers.body_text.position.y,
-                image_width: 0,
-                image_height: 0,
-                image_fit_mode: "fit",
-                image_opacity: 1.0,
-                output_width: 0,
-                output_height: 0
-            },
-            class_type: "FigmaTemplateProcessor"
-        };
-        lastNode = "comp_body";
-    }
-
-    // 7. Get credit properties and render (if present)
-    if (template.layers.credit) {
-        workflow.prompt["credit_image"] = {
-            inputs: {
-                text: inputs.credit || "",
-                font_path: getFont(template.layers.credit, 'credit').local_path,
-                font_size: getFont(template.layers.credit, 'credit').size,
-                max_width: template.layers.credit.dimensions.width,
-                text_color: template.layers.credit.color,
-                x: 0,
-                y: 0,
-                padding: 0,
-                background_color: "#00000000",
-            line_height: getFont(template.layers.credit, 'credit').line_height_px || 0
-            },
-            class_type: "FigmaTextWrapper"
-        };
-
-        workflow.prompt["comp_credit"] = {
-            inputs: {
-                base_image: [lastNode, 0],
-                overlay_image: ["credit_image", 0],
-                image_x: template.layers.credit.position.x,
-                image_y: template.layers.credit.position.y,
-                image_width: 0,
-                image_height: 0,
-                image_fit_mode: "fit",
-                image_opacity: 1.0,
-                output_width: 0,
-                output_height: 0
-            },
-            class_type: "FigmaTemplateProcessor"
-        };
-        lastNode = "comp_credit";
-    }
+    // 5-7. Render text layers via addTextLayer helper
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'headline', 'headline', 'headline', options);
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'body_text', 'body_text', 'body', options);
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'credit', 'credit', 'credit', options);
 
     // 8. Load logo from URL (if provided)
     if (inputs.logo_url) {
@@ -3814,7 +3008,7 @@ function buildCircularMaskWorkflow(workflow, template, inputs) {
 // Uses EmptyImage background + decorative elements from Figma + dynamic text
 // ============================================================================
 
-function buildTextOnlyDynamicWorkflow(workflow, template, inputs) {
+function buildTextOnlyDynamicWorkflow(workflow, template, inputs, options) {
     let lastNode = null;
 
     // 1. Create background with EmptyImage
@@ -3856,75 +3050,9 @@ function buildTextOnlyDynamicWorkflow(workflow, template, inputs) {
         lastNode = "comp_red_line";
     }
 
-    // 3. Render headline (using template font info directly)
-    workflow.prompt["headline_image"] = {
-        inputs: {
-            text: inputs.headline,
-            font_path: getFont(template.layers.headline, 'headline').local_path,
-            font_size: getFont(template.layers.headline, 'headline').size,
-            max_width: template.layers.headline.dimensions.width,
-            text_color: template.layers.headline.color,
-            x: 0,
-            y: 0,
-            padding: 0,
-            background_color: "#00000000",
-            line_height: getFont(template.layers.headline, 'headline').line_height_px || 0
-        },
-        class_type: "FigmaTextWrapper"
-    };
-
-    workflow.prompt["comp_headline"] = {
-        inputs: {
-            base_image: [lastNode, 0],
-            overlay_image: ["headline_image", 0],
-            image_x: template.layers.headline.position.x,
-            image_y: template.layers.headline.position.y,
-            image_width: 0,
-            image_height: 0,
-            image_fit_mode: "fit",
-            image_opacity: 1.0,
-            output_width: 0,
-            output_height: 0
-        },
-        class_type: "FigmaTemplateProcessor"
-    };
-    lastNode = "comp_headline";
-
-    // 4. Get body_text properties and render
-    if (template.layers.body_text && inputs.body_text) {
-        workflow.prompt["body_image"] = {
-            inputs: {
-                text: inputs.body_text,
-                font_path: getFont(template.layers.body_text, 'body_text').local_path,
-                font_size: getFont(template.layers.body_text, 'body_text').size,
-                max_width: template.layers.body_text.dimensions.width,
-                text_color: template.layers.body_text.color,
-                x: 0,
-                y: 0,
-                padding: 0,
-                background_color: "#00000000",
-            line_height: getFont(template.layers.body_text, 'body_text').line_height_px || 0
-            },
-            class_type: "FigmaTextWrapper"
-        };
-
-        workflow.prompt["comp_body"] = {
-            inputs: {
-                base_image: [lastNode, 0],
-                overlay_image: ["body_image", 0],
-                image_x: template.layers.body_text.position.x,
-                image_y: template.layers.body_text.position.y,
-                image_width: 0,
-                image_height: 0,
-                image_fit_mode: "fit",
-                image_opacity: 1.0,
-                output_width: 0,
-                output_height: 0
-            },
-            class_type: "FigmaTemplateProcessor"
-        };
-        lastNode = "comp_body";
-    }
+    // 3-4. Render text layers via addTextLayer helper
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'headline', 'headline', 'headline', options);
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'body_text', 'body_text', 'body', options);
 
     // 5. Load logo from URL
     workflow.prompt["logo_image"] = {
@@ -3965,7 +3093,7 @@ function buildTextOnlyDynamicWorkflow(workflow, template, inputs) {
 // Uses EmptyImage background + decorative layer from Figma + banner + text
 // ============================================================================
 
-function buildWeatherOverlayWorkflow(workflow, template, inputs) {
+function buildWeatherOverlayWorkflow(workflow, template, inputs, options) {
     let lastNode = null;
 
     // 1. Create background with EmptyImage (navy blue)
@@ -4031,108 +3159,18 @@ function buildWeatherOverlayWorkflow(workflow, template, inputs) {
     };
     lastNode = "comp_logo";
 
-    // 4. Render banner text with red background (using template font info)
-    workflow.prompt["banner_image"] = {
-        inputs: {
-            text: inputs.banner.toUpperCase(),
-            font_path: getFont(template.layers.banner, 'banner').local_path,
-            font_size: getFont(template.layers.banner, 'banner').size,
-            max_width: template.layers.banner.dimensions.width,
-            text_color: template.layers.banner.color,
-            x: 0,
-            y: 0,
-            padding: 15,
-            background_color: template.layers.banner.background_color,
-            text_align: "center",
-            line_height: getFont(template.layers.banner, 'banner').line_height_px || 0
-        },
-        class_type: "FigmaTextWrapper"
-    };
-
-    workflow.prompt["comp_banner"] = {
-        inputs: {
-            canvas: [lastNode, 0],
-            source: ["banner_image", 0],
-            x: template.layers.banner.position.x,
-            y: template.layers.banner.position.y,
-            resize_source: false,
-            target_width: 0,
-            target_height: 0
-        },
-        class_type: "ImageCompositeWithOffset"
-    };
-    lastNode = "comp_banner";
-
-    // 5. Render headline text (using template font info)
-    workflow.prompt["headline_image"] = {
-        inputs: {
-            text: inputs.headline,
-            font_path: getFont(template.layers.text_box, 'text_box').local_path,
-            font_size: getFont(template.layers.text_box, 'text_box').size,
-            max_width: template.layers.text_box.dimensions.width,
-            text_color: template.layers.text_box.color,
-            x: 0,
-            y: 0,
-            padding: 0,
-            background_color: "#00000000",
-            text_align: "center",
-            line_height: getFont(template.layers.text_box, 'text_box').line_height_px || 0
-        },
-        class_type: "FigmaTextWrapper"
-    };
-
-    workflow.prompt["comp_headline"] = {
-        inputs: {
-            base_image: [lastNode, 0],
-            overlay_image: ["headline_image", 0],
-            image_x: template.layers.text_box.position.x,
-            image_y: template.layers.text_box.position.y,
-            image_width: 0,
-            image_height: 0,
-            image_fit_mode: "fit",
-            image_opacity: 1.0,
-            output_width: 0,
-            output_height: 0
-        },
-        class_type: "FigmaTemplateProcessor"
-    };
-    lastNode = "comp_headline";
-
-    // 6. Get credit text properties and render (optional)
-    if (inputs.credit && template.layers.credit) {
-        workflow.prompt["credit_image"] = {
-            inputs: {
-                text: inputs.credit,
-                font_path: getFont(template.layers.credit, 'credit').local_path,
-                font_size: getFont(template.layers.credit, 'credit').size,
-                max_width: template.layers.credit.dimensions.width,
-                text_color: template.layers.credit.color,
-                x: 0,
-                y: 0,
-                padding: 0,
-                background_color: "#00000000",
-            line_height: getFont(template.layers.credit, 'credit').line_height_px || 0
-            },
-            class_type: "FigmaTextWrapper"
-        };
-
-        workflow.prompt["comp_credit"] = {
-            inputs: {
-                base_image: [lastNode, 0],
-                overlay_image: ["credit_image", 0],
-                image_x: template.layers.credit.position.x,
-                image_y: template.layers.credit.position.y,
-                image_width: 0,
-                image_height: 0,
-                image_fit_mode: "fit",
-                image_opacity: 1.0,
-                output_width: 0,
-                output_height: 0
-            },
-            class_type: "FigmaTemplateProcessor"
-        };
-        lastNode = "comp_credit";
-    }
+    // 4-6. Render text layers via addTextLayer helper
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'banner', 'banner', 'banner', options, {
+        uppercase: true,
+        padding: 15,
+        backgroundColor: template.layers.banner.background_color,
+        textAlign: "center",
+        useOffsetComposite: true
+    });
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'text_box', 'headline', 'headline', options, {
+        textAlign: "center"
+    });
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'credit', 'credit', 'credit', options);
 
     // Output nodes
     addOutputNodes(workflow, lastNode, inputs.template_id);
@@ -4146,7 +3184,7 @@ function buildWeatherOverlayWorkflow(workflow, template, inputs) {
 // Uses cover rectangles to hide static Figma content before overlaying rendered content
 // ============================================================================
 
-function buildEndSlideWorkflow(workflow, template, inputs) {
+function buildEndSlideWorkflow(workflow, template, inputs, options) {
     // End slides are fully static — always use the same text and logos
     const END_SLIDE_NEWSROOM_LOGO = "https://cfsktcwxalknmohpuocg.supabase.co/storage/v1/object/public/A47/newsroom/white_transparent%20(1).png";
     const END_SLIDE_APP_LOGO = "https://cfsktcwxalknmohpuocg.supabase.co/storage/v1/object/public/A47_B2B_STORAGE/logos/app%20logo.png";
@@ -4506,16 +3544,21 @@ if (!args) {
 }
 
 try {
-    const { template_id, inputs } = JSON.parse(args);
-    
+    const { template_id, inputs, omit_text, layer_overrides } = JSON.parse(args);
+
     if (!template_id) {
         throw new Error("Missing template_id");
     }
     if (!inputs) {
         throw new Error("Missing inputs object");
     }
-    
-    const workflow = buildWorkflow(template_id, inputs);
+
+    const options = {
+        omit_text: omit_text || false,
+        layer_overrides: layer_overrides || null,
+    };
+
+    const workflow = buildWorkflow(template_id, inputs, options);
     console.log(JSON.stringify(workflow));
 } catch (e) {
     console.error(JSON.stringify({ error: e.message }));

@@ -26,6 +26,7 @@ const RenderSlideBodySchema = z.object({
   templateId: z.string(),
   inputs: z.record(z.string(), z.string()),
   layer_overrides: z.record(z.string(), SlideLayerOverrideSchema).optional(),
+  omit_text: z.boolean().optional().default(false),
 })
 
 const FIGMA_API_URL = process.env.FIGMA_API_URL // http://72.62.254.27:8200
@@ -77,7 +78,7 @@ export async function POST(
       )
     }
 
-    const { slidePosition, templateId, inputs, layer_overrides } = parsed.data
+    const { slidePosition, templateId, inputs, layer_overrides, omit_text } = parsed.data
 
     // 4. Read current content_outputs to validate bounds and get existing data
     const serviceClient = await createServiceClient()
@@ -127,7 +128,7 @@ export async function POST(
       path_prefix: `GraphicEdits/${runId}`,
     }
 
-    console.log('[Render Slide] Calling ComfyUI proxy for slide', slidePosition, 'template:', templateId, 'image_url:', enrichedInputs.image_url?.slice(0, 120) || '(none)')
+    console.log('[Render Slide] Calling ComfyUI proxy for slide', slidePosition, 'template:', templateId, 'omit_text:', omit_text, 'image_url:', enrichedInputs.image_url?.slice(0, 120) || '(none)', 'input_keys:', Object.keys(enrichedInputs))
 
     const vpsRes = await fetch(`${FIGMA_API_URL}/api/comfyui/render-slide`, {
       method: 'POST',
@@ -137,6 +138,7 @@ export async function POST(
         inputs: enrichedInputs,
         storage_config: storageConfig,
         layer_overrides: layer_overrides ?? null,
+        omit_text: omit_text || false,
       }),
       signal: AbortSignal.timeout(90_000),
     })
@@ -167,7 +169,14 @@ export async function POST(
       )
     }
 
-    // 7. Atomically update content_outputs
+    // 7. For omit_text renders, return URL without updating DB
+    // (text-free backgrounds are ephemeral, used only for live canvas editing)
+    if (omit_text) {
+      console.log('[Render Slide] Text-free BG for slide', slidePosition, ':', newImageUrl)
+      return NextResponse.json({ image_url: newImageUrl })
+    }
+
+    // 8. Atomically update content_outputs for normal (baked) renders
     // a. Update generated_image_urls at position
     const updatedUrls = [...existingUrls]
     updatedUrls[slidePosition] = newImageUrl

@@ -19,6 +19,8 @@ class CarouselRenderRequest(BaseModel):
     template_id: str
     inputs: dict[str, str]
     storage_config: StorageConfig
+    omit_text: bool = False
+    layer_overrides: dict | None = None
 
 
 # ─── Add this endpoint before the internal helpers section ───────────
@@ -42,13 +44,19 @@ async def render_carousel_slide(req: CarouselRenderRequest):
     """
     import subprocess
 
-    print(f"[comfyui/render-slide] template={req.template_id}, inputs={list(req.inputs.keys())}")
+    print(f"[comfyui/render-slide] template={req.template_id}, inputs={list(req.inputs.keys())}, omit_text={req.omit_text}")
 
     # 1. Build workflow via node subprocess
-    builder_input = json.dumps({
+    builder_payload = {
         "template_id": req.template_id,
         "inputs": req.inputs,
-    })
+    }
+    if req.omit_text:
+        builder_payload["omit_text"] = True
+    if req.layer_overrides:
+        builder_payload["layer_overrides"] = req.layer_overrides
+
+    builder_input = json.dumps(builder_payload)
 
     try:
         result = subprocess.run(
@@ -123,7 +131,8 @@ async def render_carousel_slide(req: CarouselRenderRequest):
     # 4. Upload to caller's Supabase bucket
     sc = req.storage_config.model_dump()
     timestamp = int(time.time())
-    upload_path = f"{sc['path_prefix']}/{req.template_id}_{timestamp}.png"
+    subfolder = "textfree/" if req.omit_text else ""
+    upload_path = f"{sc['path_prefix']}/{subfolder}{req.template_id}_{timestamp}.png"
 
     from .storage import _resolve_config, _upload_file
 

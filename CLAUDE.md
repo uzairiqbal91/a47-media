@@ -4,7 +4,7 @@ AI-powered content automation platform that transforms verified news articles in
 
 **Stack**: Next.js 14 + React 18 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
 
-**Last Updated**: March 3, 2026
+**Last Updated**: March 5, 2026
 
 *See [HISTORY.md](../docs/HISTORY.md) for full session logs and resolved issues.*
 
@@ -57,6 +57,8 @@ vercel ls                  # Check deployment status (linked to a47-media team)
 ### n8n Webhooks
 - **Fire-and-forget**: Step 7 triggers webhook, DB trigger auto-populates `generated_image_urls`, frontend polls progressively.
 - **Smart retrigger**: "Check Again" button retriggers webhook only when zero images exist (partial = still working, don't retrigger).
+- **Callback handler**: `/api/webhook/n8n-callback` accepts `{ runId, imageUrls, sourceImageUrls }`. The `sourceImageUrls` array contains Seedream AI-generated image URLs from Supabase `image_automation` bucket — these are injected into `carousel_copy.slides[i].content.image_url` for live text rendering in the carousel editor. Auth: `N8N_CALLBACK_SECRET` Bearer token (skipped if not configured for local dev).
+- **Do NOT inject `news.image_scrape_url`**: Scraped article images are external URLs unreachable from VPS. Only Seedream URLs from the n8n callback should populate `image_url` in carousel_copy.
 
 ### Carousel Rendering — Two Separate Systems
 - **NEVER call `/api/a47/render` for carousel slides**: That endpoint is for user-uploaded Figma templates only. Carousel slides are rendered by ComfyUI at `:8188` via the ported n8n workflow builder.
@@ -223,6 +225,17 @@ All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 - `/worker/pipeline/tts.ts` — TTS synthesis with multi-model routing (instruct/flash/design/clone)
 - `/worker/pipeline/byteplus-signer.ts` — HMAC-SHA256 request signing for BytePlus APIs
 
+### Carousel Editor (Live Text Rendering)
+- `/src/components/carousel-editor/CarouselEditor.tsx` — Main editor orchestrator (text-free BG fetch, Konva canvas, field change handling)
+- `/src/components/carousel-editor/PropertiesPanel.tsx` — Right panel: text fields, SeedreamImageField, re-render button
+- `/src/components/carousel-editor/KonvaCanvas.tsx` — Konva-based slide canvas (baked mode + live text mode)
+- `/src/components/carousel/SeedreamImageField.tsx` — 3-tab image selector: Current | AI Generate | Upload Your Own
+- `/src/app/api/carousel/upload-image/route.ts` — User image upload (FormData → Supabase `ai-generated-images/uploads/`)
+- `/src/app/api/carousel/[runId]/render-slide/route.ts` — Per-slide re-render (VPS ComfyUI proxy)
+- `/src/app/api/carousel/[runId]/save-overrides/route.ts` — Save carousel copy edits (text + layer overrides + image_url)
+- `/src/app/api/webhook/n8n-callback/route.ts` — n8n callback: persists `generated_image_urls` + injects `sourceImageUrls` into carousel_copy
+- `/src/lib/templates/template-layers.ts` — Template layer definitions for Konva live text rendering
+
 ### Key API Routes
 - `/src/app/api/runs/[id]/content/refine/route.ts` — Content refinement (6 presets)
 - `/src/app/api/runs/[id]/content/route.ts` — Content generation (carousel/infographic/video/text/audio)
@@ -346,6 +359,8 @@ Verify complete workflow and edge cases:
 - Verify n8n image generation (download individual/all, different formats)
 
 **Recently Completed**:
+- Carousel user image upload: Added "Upload Your Own" tab to `SeedreamImageField` — users can click-to-browse or drag-and-drop JPEG/PNG/WebP images (5MB max). New API route `POST /api/carousel/upload-image` uploads to Supabase `ai-generated-images/uploads/{userId8}_{timestamp}.{ext}`. Includes HEIC-specific error message for iPhone users. Uses same `onImageSelect(url)` callback as AI generation — downstream re-render, text-free BG, and save all work identically. (Mar 5, 2026)
+- n8n callback sourceImageUrls injection: Rewrote `/api/webhook/n8n-callback` to accept optional `sourceImageUrls` array from n8n. These Seedream AI-generated URLs from Supabase `image_automation` bucket are injected into `carousel_copy.slides[i].content.image_url` so the carousel editor can fetch text-free backgrounds for live text mode. Removed the incorrect `news.image_scrape_url` injection from content route and pipeline (external URLs are unreachable from VPS). n8n workflow needs HTTP Request node alongside Respond to Webhook to POST callback with `{ runId, imageUrls, sourceImageUrls }`. Auth: `N8N_CALLBACK_SECRET` Bearer token. (Mar 5, 2026)
 - Server-side carousel text limit enforcement: Added `enforceTextLimits()` utility in `src/lib/templates/enforceTextLimits.ts`. Validates all carousel copy fields against template `max_characters` and `max_words` after AI generation, before DB insert. Smart-trims at sentence boundaries (prefers complete sentences), falls back to word boundary + period. Skips `credit` fields, recalculates `word_counts`. Also extracted `buildTemplateLimitsLookup()` as shared helper (DRYs content route + automation pipeline). Wired into both `content/route.ts` (line ~531) and `automation/pipeline.ts` (line ~568). Root cause: AI (Sonnet 4.5) generated 121 chars for a 94-char field; n8n's own truncation stripped the last word while keeping the period, producing "...was never the." instead of "...was never the target." Debug: `docs/debug/carousel-text-truncation-run-d4c00a72.md`. (Mar 3, 2026)
 - B-roll quality & smart timestamp improvements: (1) Smart timestamps via `smart-timestamp.ts` — caption-based transcript analysis picks relevant timestamps instead of fixed 5s offset (Gemini tier disabled due to hallucination — always returned 10s via OpenRouter). (2) 720x1280 forced normalization via scale+pad in `normalizeOnly()`. (3) Dynamic on-cam/b-roll split via `computeOnCamDuration()` (60/40 ratio, 3s min b-roll). (4) Timestamp-aware dedup — `isSegmentUsed()` allows different segments of same video across scenes. (5) Deeper search pool — MAX_CANDIDATES 5→8. (6) Highlight snippeting enabled. Feature flags: `ENABLE_SMART_TIMESTAMPS=true`, `ENABLE_HIGHLIGHT_SNIPPETING=true`, `ENABLE_MULTI_ORIENTATION_BROLL=false`. All deployed to VPS. Documented in `docs/solutions/integration-issues/gemini-openrouter-video-analysis-hallucination-fallback-to-transcript.md`. (Mar 2, 2026)
 - Carousel text truncation fix: `maxTokens` increased from 4096 → 8192 for both structure and copy carousel generation steps (in `content/route.ts` and `automation/pipeline.ts`). Root cause: carousel_7/10 JSON exceeded 4096 tokens, `jsonrepair` silently patched broken JSON but incomplete sentences survived. Also injected `templateLimitsLookup` with per-field `max_characters` into the copy prompt so step 2 has actual DB character limits. (Mar 1, 2026)
