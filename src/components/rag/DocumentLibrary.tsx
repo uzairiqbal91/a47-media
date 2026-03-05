@@ -21,7 +21,7 @@ const FILE_ICONS: Record<DocumentFileType, { icon: typeof FileText; color: strin
 }
 
 const STATUS_CONFIG: Record<string, { label: string; color: string }> = {
-  pending:     { label: 'Queued',      color: 'bg-yellow-100 text-yellow-700' },
+  pending:     { label: 'Learning...', color: 'bg-blue-100 text-blue-700' },
   processing:  { label: 'Learning...', color: 'bg-blue-100 text-blue-700' },
   completed:   { label: 'Ready',       color: 'bg-emerald-100 text-emerald-700' },
   failed:      { label: 'Failed',      color: 'bg-red-100 text-red-700' },
@@ -32,6 +32,7 @@ export function DocumentLibrary({ documents, onRefresh }: DocumentLibraryProps) 
   const [retrying, setRetrying] = useState<string | null>(null)
   const [viewingYouTubeAnalysis, setViewingYouTubeAnalysis] = useState<YouTubeAnalysis | null>(null)
   const [viewingDocAnalysis, setViewingDocAnalysis] = useState<DocumentAnalysis | null>(null)
+
   const handleRetry = async (docId: string) => {
     setRetrying(docId)
     try {
@@ -118,7 +119,7 @@ export function DocumentLibrary({ documents, onRefresh }: DocumentLibraryProps) 
                   {doc.error_message && <p className="text-xs text-destructive mt-1 truncate">{doc.error_message}</p>}
                 </div>
                 <span className={`px-2.5 py-1 rounded-full text-xs font-medium shrink-0 ${statusConfig.color}`}>
-                  {doc.status === 'processing' && <Loader2 className="inline w-3 h-3 mr-1 animate-spin" />}
+                  {(doc.status === 'pending' || doc.status === 'processing') && <Loader2 className="inline w-3 h-3 mr-1 animate-spin" />}
                   {statusConfig.label}
                 </span>
                 {(hasYouTubeAnalysis || hasDocAnalysis) && (
@@ -131,7 +132,7 @@ export function DocumentLibrary({ documents, onRefresh }: DocumentLibraryProps) 
                     View Analysis
                   </button>
                 )}
-                {(doc.status === 'pending' || doc.status === 'failed') && (
+                {doc.status === 'failed' && (
                   <button onClick={() => handleRetry(doc.id)} disabled={retrying === doc.id} className="p-2 text-muted-foreground hover:text-primary transition-colors shrink-0 disabled:opacity-50" title="Retry processing">
                     {retrying === doc.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <RotateCcw className="w-4 h-4" />}
                   </button>

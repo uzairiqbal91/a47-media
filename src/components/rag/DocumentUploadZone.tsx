@@ -31,7 +31,7 @@ const YOUTUBE_STAGES = [
   'Generating report...',
 ]
 
-const ANALYSIS_STAGES = [
+const FILE_STAGES = [
   'Uploading and indexing...',
   'Analyzing content...',
   'Extracting brand elements...',
@@ -51,8 +51,7 @@ const VALID_EXTENSIONS = ['.pdf', '.docx', '.pptx', '.jpg', '.jpeg', '.png', '.w
 
 /**
  * Poll /api/rag/documents until the given document reaches 'completed' or 'failed'.
- * Also calls onStageAdvance(stageIndex) at timed intervals to drive the step UI forward.
- * Returns the final status string.
+ * Calls onStageAdvance at timed intervals to advance the UI step indicator.
  */
 async function pollUntilDone(
   documentId: string,
@@ -61,11 +60,10 @@ async function pollUntilDone(
   const POLL_MS = 2500
   const MAX_POLLS = 72 // ~3 minutes max
 
-  // Schedule UI stage advances based on elapsed time after polling starts
   const stageSchedule = [
-    { atMs: 5000, stage: 1 },   // → "Analyzing content..."
-    { atMs: 12000, stage: 2 },  // → "Extracting brand elements..."
-    { atMs: 20000, stage: 3 },  // → "Generating insights..."
+    { atMs: 5000, stage: 1 },
+    { atMs: 12000, stage: 2 },
+    { atMs: 20000, stage: 3 },
   ]
   const startTime = Date.now()
   let lastStageScheduled = -1
@@ -73,7 +71,6 @@ async function pollUntilDone(
   for (let i = 0; i < MAX_POLLS; i++) {
     await new Promise<void>((resolve) => setTimeout(resolve, POLL_MS))
 
-    // Advance UI steps based on time
     const elapsed = Date.now() - startTime
     for (const entry of stageSchedule) {
       if (elapsed >= entry.atMs && entry.stage > lastStageScheduled) {
@@ -106,20 +103,24 @@ export function DocumentUploadZone({ onUploadComplete, onYouTubeAnalysis }: Docu
   const [dragOver, setDragOver] = useState(false)
   const [urlInput, setUrlInput] = useState('')
   const [youtubeStage, setYoutubeStage] = useState(0)
-  const [analysisStage, setAnalysisStage] = useState(0)
-  const [allStagesDone, setAllStagesDone] = useState(false)
-  const [showAnalysisStages, setShowAnalysisStages] = useState(false)
+  const [fileStage, setFileStage] = useState(0)
+  const [allFileStagesDone, setAllFileStagesDone] = useState(false)
+  const [showFileStages, setShowFileStages] = useState(false)
+  const [uploadingType, setUploadingType] = useState<UploadTab | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const uploadAndProcess = async (formDataOrBody: FormData | object, isFormData: boolean, fileName?: string) => {
     setUploading(true)
     setError(null)
-    setAllStagesDone(false)
+    setAllFileStagesDone(false)
 
     const isFileUpload = !!fileName
     if (isFileUpload) {
-      setShowAnalysisStages(true)
-      setAnalysisStage(0)
+      setUploadingType('file')
+      setShowFileStages(true)
+      setFileStage(0)
+    } else {
+      setUploadingType('url')
     }
 
     try {
@@ -148,35 +149,33 @@ export function DocumentUploadZone({ onUploadComplete, onYouTubeAnalysis }: Docu
       }
 
       if (isFileUpload) {
-        // ── Step 3: Poll until backend finishes, advancing UI steps as we go ──
+        // ── Poll until backend finishes, advancing step indicators as we go ──
         const result = await pollUntilDone(
           uploadData.document.id,
-          (stage) => setAnalysisStage(stage),  // advance stage indicator
+          (stage) => setFileStage(stage),
         )
 
-        // Mark all steps complete in the UI
-        setAllStagesDone(true)
+        // Mark all steps complete
+        setAllFileStagesDone(true)
 
-        // Let user see the "all done" state for a moment
-        await new Promise<void>((resolve) => setTimeout(resolve, 1000))
+        // Brief pause to show the "all done" state
+        await new Promise<void>((resolve) => setTimeout(resolve, 800))
 
         if (result.status === 'failed') {
           throw new Error(result.errorMessage || 'Processing failed. Please try again.')
         }
-        if (result.status === 'timeout') {
-          throw new Error('Processing is taking longer than expected. Your document will appear in the list shortly.')
-        }
       }
 
-      // ── Finally: refresh the list (item will be 'Ready', not 'Learning') ───
+      // Refresh list AFTER steps complete — doc appears with "Learning..." or "Ready"
       onUploadComplete()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong. Please try again.')
     } finally {
       setUploading(false)
-      setShowAnalysisStages(false)
-      setAnalysisStage(0)
-      setAllStagesDone(false)
+      setUploadingType(null)
+      setShowFileStages(false)
+      setFileStage(0)
+      setAllFileStagesDone(false)
     }
   }
 
@@ -194,6 +193,7 @@ export function DocumentUploadZone({ onUploadComplete, onYouTubeAnalysis }: Docu
     }
 
     setUploading(true)
+    setUploadingType('youtube')
     setError(null)
     setYoutubeStage(0)
 
@@ -224,6 +224,7 @@ export function DocumentUploadZone({ onUploadComplete, onYouTubeAnalysis }: Docu
       setError(err instanceof Error ? err.message : 'YouTube analysis failed. Please try again.')
     } finally {
       setUploading(false)
+      setUploadingType(null)
       setYoutubeStage(0)
     }
   }
@@ -362,8 +363,8 @@ export function DocumentUploadZone({ onUploadComplete, onYouTubeAnalysis }: Docu
         </div>
       )}
 
-      {/* YouTube progress steps */}
-      {uploading && activeTab === 'youtube' && (
+      {/* YouTube progress steps — only when YouTube upload is active */}
+      {uploadingType === 'youtube' && (
         <div className="mt-4 space-y-2">
           {YOUTUBE_STAGES.map((stage, i) => (
             <div
@@ -390,12 +391,12 @@ export function DocumentUploadZone({ onUploadComplete, onYouTubeAnalysis }: Docu
         </div>
       )}
 
-      {/* File / image upload progress steps */}
-      {uploading && showAnalysisStages && activeTab === 'file' && (
+      {/* File upload progress steps — only when file upload is active */}
+      {uploadingType === 'file' && showFileStages && (
         <div className="mt-4 space-y-2">
-          {ANALYSIS_STAGES.map((stage, i) => {
-            const isDone = allStagesDone || i < analysisStage
-            const isActive = !allStagesDone && i === analysisStage
+          {FILE_STAGES.map((stage, i) => {
+            const isDone = allFileStagesDone || i < fileStage
+            const isActive = !allFileStagesDone && i === fileStage
             return (
               <div
                 key={stage}
@@ -419,14 +420,14 @@ export function DocumentUploadZone({ onUploadComplete, onYouTubeAnalysis }: Docu
               </div>
             )
           })}
-          {allStagesDone && (
-            <p className="text-xs text-emerald-600 font-medium pt-1">✓ All done! Adding to your library...</p>
+          {allFileStagesDone && (
+            <p className="text-xs text-emerald-600 font-medium pt-1">Done! Adding to your library...</p>
           )}
         </div>
       )}
 
-      {/* URL upload — simple spinner (no step phases) */}
-      {uploading && activeTab === 'url' && (
+      {/* URL upload — simple spinner */}
+      {uploadingType === 'url' && (
         <div className="mt-4 flex items-center gap-2.5 text-sm text-primary">
           <Loader2 className="w-4 h-4 animate-spin" />
           Uploading and indexing — this might take a moment...
