@@ -1,5 +1,6 @@
 'use client'
 
+import React from 'react'
 import { RotateCcw, Save, Loader2 } from 'lucide-react'
 
 interface EditorToolbarProps {
@@ -11,7 +12,7 @@ interface EditorToolbarProps {
   isSaving: boolean
 }
 
-export function EditorToolbar({
+export const EditorToolbar = React.memo(function EditorToolbar({
   onReset,
   onSave,
   isModified,
@@ -57,4 +58,4 @@ export function EditorToolbar({
       </div>
     </div>
   )
-}
+})

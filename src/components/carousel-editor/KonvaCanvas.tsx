@@ -132,7 +132,7 @@ function getLabelY(layerY: number, layerHeight: number, labelOffset: number): nu
   return layerY - labelOffset
 }
 
-export function KonvaCanvas({
+export const KonvaCanvas = React.memo(function KonvaCanvas({
   imageUrl,
   templateId,
   slideContent,
@@ -151,13 +151,15 @@ export function KonvaCanvas({
 
   // Auto-scale: cache to avoid recalculating when inputs haven't changed
   const autoScaleCacheRef = useRef<Map<string, number>>(new Map())
-  // Auto-scale: debounce timer for writing fontSize to layer_overrides
-  const autoScaleTimerRef = useRef<Map<string, NodeJS.Timeout>>(new Map())
+  // Auto-scale: batch pending fontSize writes into a single RAF (reduces N re-renders to 1)
+  const pendingFontSizesRef = useRef<Map<string, number>>(new Map())
+  const fontSizeRafRef = useRef<number | null>(null)
 
-  // Cleanup auto-scale debounce timers on unmount
+  // Cleanup RAF on unmount
   useEffect(() => {
-    const timers = autoScaleTimerRef.current
-    return () => { timers.forEach(t => clearTimeout(t)); timers.clear() }
+    return () => {
+      if (fontSizeRafRef.current) cancelAnimationFrame(fontSizeRafRef.current)
+    }
   }, [])
 
   // Thumbnail export: debounced stage snapshot for SlideStrip
@@ -170,7 +172,21 @@ export function KonvaCanvas({
     if (thumbnailTimerRef.current) clearTimeout(thumbnailTimerRef.current)
     thumbnailTimerRef.current = setTimeout(() => {
       try {
+        // Hide chrome overlays (outlines, labels) and transformer for clean thumbnail
+        const hiddenNodes: Konva.Node[] = []
+        chromeRefs.current.forEach(({ outline, label }) => {
+          if (outline?.visible()) { outline.visible(false); hiddenNodes.push(outline) }
+          if (label?.visible()) { label.visible(false); hiddenNodes.push(label) }
+        })
+        const tr = transformerRef.current
+        if (tr?.visible()) { tr.visible(false); hiddenNodes.push(tr) }
+
         const dataUrl = stage.toDataURL({ pixelRatio: 0.5 })
+
+        // Restore visibility
+        hiddenNodes.forEach(n => n.visible(true))
+        stage.getLayers().forEach(l => l.batchDraw())
+
         onThumbnailUpdate(dataUrl)
       } catch { /* canvas tainted or not ready */ }
     }, 300)
@@ -185,8 +201,13 @@ export function KonvaCanvas({
   // In live text mode the VPS-rendered background already composites the image.
   const inputImageUrl = !isLiveTextMode ? (slideContent.image_url ?? '') : ''
   const [inputImage] = useImage(inputImageUrl)
-  const [hoveredLayer, setHoveredLayer] = useState<string | null>(null)
+  const hoveredLayerRef = useRef<string | null>(null)
+  const chromeRefs = useRef<Map<string, { outline: Konva.Rect; label: Konva.Label; tag: Konva.Tag }>>(new Map())
   const layers = getTemplateLayers(templateId)
+
+  // Load static asset images (e.g. logo PNG) so they render visually and move with drag
+  const logoLayer = layers.find(l => l.name === 'logo' && l.staticAssetUrl)
+  const [logoImage] = useImage(logoLayer?.staticAssetUrl ?? '')
 
   // Scale to fit container while maintaining aspect ratio
   const scaleX = containerWidth / CANVAS_WIDTH
@@ -268,16 +289,54 @@ export function KonvaCanvas({
   }, [])
 
   const handleMouseEnter = useCallback((layerName: string, cursorType: 'move' | 'grab' = 'move') => {
-    setHoveredLayer(layerName)
+    const prev = hoveredLayerRef.current
+    hoveredLayerRef.current = layerName
     const stage = stageRef.current
     if (stage) stage.container().style.cursor = cursorType
-  }, [])
+
+    // Imperatively update chrome colors (no React re-render)
+    if (prev && prev !== layerName) {
+      const prevChrome = chromeRefs.current.get(prev)
+      if (prevChrome) {
+        prevChrome.outline.stroke('rgba(0,115,103,0.15)')
+        prevChrome.outline.fill(undefined as unknown as string)
+        prevChrome.outline.strokeWidth(1)
+        prevChrome.outline.dash([6, 3])
+        prevChrome.label.opacity(0.6)
+        prevChrome.tag.fill('rgba(0,115,103,0.75)')
+      }
+    }
+    const chrome = chromeRefs.current.get(layerName)
+    if (chrome && selectedLayer !== layerName) {
+      chrome.outline.stroke('rgba(0,115,103,0.5)')
+      chrome.outline.fill('rgba(0,115,103,0.04)')
+      chrome.outline.strokeWidth(1)
+      chrome.outline.dash([6, 3])
+      chrome.label.opacity(0.9)
+      chrome.tag.fill('rgba(0,115,103,0.75)')
+    }
+    stage?.getLayers()[1]?.batchDraw()
+  }, [selectedLayer])
 
   const handleMouseLeave = useCallback(() => {
-    setHoveredLayer(null)
+    const prev = hoveredLayerRef.current
+    hoveredLayerRef.current = null
     const stage = stageRef.current
     if (stage) stage.container().style.cursor = 'default'
-  }, [])
+
+    if (prev) {
+      const chrome = chromeRefs.current.get(prev)
+      if (chrome && selectedLayer !== prev) {
+        chrome.outline.stroke('rgba(0,115,103,0.15)')
+        chrome.outline.fill(undefined as unknown as string)
+        chrome.outline.strokeWidth(1)
+        chrome.outline.dash([6, 3])
+        chrome.label.opacity(0.6)
+        chrome.tag.fill('rgba(0,115,103,0.75)')
+      }
+    }
+    stage?.getLayers()[1]?.batchDraw()
+  }, [selectedLayer])
 
   /** Drag bound function for image layer — ensures image always covers the frame */
   const makeImageDragBound = useCallback((frameDef: TemplateLayerDef) => {
@@ -304,52 +363,60 @@ export function KonvaCanvas({
     }
   }, [])
 
-  /** Render outline rect + label for a layer */
+  /** Render outline rect + label for a layer.
+   *  Hover styles are applied imperatively via chromeRefs (no React re-render). */
   function renderLayerChrome(
     def: TemplateLayerDef,
     resolved: ReturnType<typeof resolveLayer>,
     isSelected: boolean,
-    isHovered: boolean,
   ) {
     const labelY = getLabelY(resolved.y, resolved.height, labelOffset)
-    const labelOpacity = isSelected ? 1 : isHovered ? 0.9 : 0.6
 
     return (
       <React.Fragment key={`chrome-${def.name}`}>
         {/* Always-visible outline */}
         <Rect
+          ref={(node) => {
+            if (node) {
+              const entry = chromeRefs.current.get(def.name) || {} as any
+              entry.outline = node
+              chromeRefs.current.set(def.name, entry)
+            }
+          }}
           x={resolved.x}
           y={resolved.y}
           width={resolved.width}
           height={resolved.height}
-          stroke={
-            isSelected
-              ? '#007367'
-              : isHovered
-                ? 'rgba(0,115,103,0.5)'
-                : 'rgba(0,115,103,0.15)'
-          }
+          stroke={isSelected ? '#007367' : 'rgba(0,115,103,0.15)'}
           strokeWidth={isSelected ? 2 : 1}
           dash={isSelected ? undefined : [6, 3]}
-          fill={
-            isSelected
-              ? 'rgba(0,115,103,0.08)'
-              : isHovered
-                ? 'rgba(0,115,103,0.04)'
-                : undefined
-          }
+          fill={isSelected ? 'rgba(0,115,103,0.08)' : undefined}
           listening={false}
         />
         {/* Layer name label */}
         <Label
+          ref={(node) => {
+            if (node) {
+              const entry = chromeRefs.current.get(def.name) || {} as any
+              entry.label = node
+              chromeRefs.current.set(def.name, entry)
+            }
+          }}
           x={resolved.x}
           y={labelY}
-          opacity={labelOpacity}
+          opacity={isSelected ? 1 : 0.6}
           scaleX={1 / scale}
           scaleY={1 / scale}
           listening={false}
         >
           <Tag
+            ref={(node) => {
+              if (node) {
+                const entry = chromeRefs.current.get(def.name) || {} as any
+                entry.tag = node
+                chromeRefs.current.set(def.name, entry)
+              }
+            }}
             fill={isSelected ? '#007367' : 'rgba(0,115,103,0.75)'}
             cornerRadius={3}
           />
@@ -406,7 +473,7 @@ export function KonvaCanvas({
 
               const resolved = resolveLayer(def, layerOverrides?.[def.name])
               const isSelected = selectedLayer === def.name
-              const isHovered = hoveredLayer === def.name
+
 
               if (def.type === 'text' && def.contentKey) {
                 const text = slideContent[def.contentKey] ?? ''
@@ -444,23 +511,25 @@ export function KonvaCanvas({
                     autoScaleCacheRef.current.set(cacheKey, fontSize)
                   }
 
-                  // Write computed fontSize to layer_overrides (debounced, only if different)
+                  // Batch fontSize writeback into a single RAF (all layers flush together)
                   const currentOverrideFontSize = layerOverrides?.[def.name]?.fontSize
                   if (currentOverrideFontSize !== fontSize) {
-                    const existingTimer = autoScaleTimerRef.current.get(def.name)
-                    if (existingTimer) clearTimeout(existingTimer)
-                    const computedSize = fontSize
-                    autoScaleTimerRef.current.set(def.name, setTimeout(() => {
-                      onLayerChange(def.name, { fontSize: computedSize })
-                      autoScaleTimerRef.current.delete(def.name)
-                    }, 100))
+                    pendingFontSizesRef.current.set(def.name, fontSize)
+                    if (!fontSizeRafRef.current) {
+                      fontSizeRafRef.current = requestAnimationFrame(() => {
+                        const pending = new Map(pendingFontSizesRef.current)
+                        pendingFontSizesRef.current.clear()
+                        fontSizeRafRef.current = null
+                        pending.forEach((size, name) => onLayerChange(name, { fontSize: size }))
+                      })
+                    }
                   }
                 }
 
                 return (
                   <React.Fragment key={def.name}>
                     {/* Always-visible outline + label */}
-                    {renderLayerChrome(def, resolved, isSelected, isHovered)}
+                    {renderLayerChrome(def, resolved, isSelected)}
                     <Text
                       ref={(node) => registerRef(def.name, node)}
                       x={resolved.x}
@@ -474,7 +543,7 @@ export function KonvaCanvas({
                       fill={textFill}
                       opacity={1}
                       align={def.defaultTextAlign ?? 'left'}
-                      verticalAlign="top"
+                      verticalAlign={def.defaultVerticalAlign ?? 'top'}
                       lineHeight={lineHeight}
                       draggable
                       hitFunc={(context, shape) => {
@@ -508,7 +577,7 @@ export function KonvaCanvas({
                   // Render only a transparent hit area for selection (like text in baked mode).
                   return (
                     <React.Fragment key={def.name}>
-                      {renderLayerChrome(def, { x: frameX, y: frameY, width: frameW, height: frameH, fontSize: undefined, opacity: 1 }, isSelected, isHovered)}
+                      {renderLayerChrome(def, { x: frameX, y: frameY, width: frameW, height: frameH, fontSize: undefined, opacity: 1 }, isSelected)}
                       <Rect
                         ref={(node) => registerRef(def.name, node)}
                         x={frameX}
@@ -551,7 +620,7 @@ export function KonvaCanvas({
 
                 return (
                   <React.Fragment key={def.name}>
-                    {renderLayerChrome(def, { x: frameX, y: frameY, width: frameW, height: frameH, fontSize: undefined, opacity: 1 }, isSelected, isHovered)}
+                    {renderLayerChrome(def, { x: frameX, y: frameY, width: frameW, height: frameH, fontSize: undefined, opacity: 1 }, isSelected)}
                     <Group
                       clipX={frameX}
                       clipY={frameY}
@@ -587,12 +656,37 @@ export function KonvaCanvas({
                 )
               }
 
-              // Static image layers (logo, banner_frame) — baked into text-free BG,
-              // rendered as transparent draggable hit areas for repositioning
+              // Static image layers (logo, banner_frame)
               if (def.type === 'image' && def.imageSource === 'static') {
+                // If we have a loaded image for this layer, render it as a real Konva image
+                const staticImg = def.name === 'logo' ? logoImage : undefined
+                if (staticImg && isLiveTextMode) {
+                  return (
+                    <React.Fragment key={def.name}>
+                      {renderLayerChrome(def, resolved, isSelected)}
+                      <KonvaImage
+                        ref={(node) => registerRef(def.name, node)}
+                        image={staticImg}
+                        x={resolved.x}
+                        y={resolved.y}
+                        width={resolved.width}
+                        height={resolved.height}
+                        draggable
+                        onClick={() => onLayerSelect(def.name)}
+                        onTap={() => onLayerSelect(def.name)}
+                        onDragEnd={(e) => handleDragEnd(def.name, e)}
+                        onTransformEnd={(e) => handleTransformEnd(def.name, e)}
+                        onMouseEnter={() => handleMouseEnter(def.name, 'grab')}
+                        onMouseLeave={handleMouseLeave}
+                      />
+                    </React.Fragment>
+                  )
+                }
+
+                // Fallback: transparent draggable hit area (baked mode or no image loaded)
                 return (
                   <React.Fragment key={def.name}>
-                    {renderLayerChrome(def, resolved, isSelected, isHovered)}
+                    {renderLayerChrome(def, resolved, isSelected)}
                     <Rect
                       ref={(node) => registerRef(def.name, node)}
                       x={resolved.x}
@@ -601,6 +695,12 @@ export function KonvaCanvas({
                       height={resolved.height}
                       fill="transparent"
                       draggable
+                      hitFunc={(context, shape) => {
+                        context.beginPath()
+                        context.rect(0, 0, shape.width(), shape.height())
+                        context.closePath()
+                        context.fillStrokeShape(shape)
+                      }}
                       onClick={() => onLayerSelect(def.name)}
                       onTap={() => onLayerSelect(def.name)}
                       onDragEnd={(e) => handleDragEnd(def.name, e)}
@@ -612,11 +712,13 @@ export function KonvaCanvas({
                 )
               }
 
-              // Shape layers
+              // Shape layers (e.g. banner_frame red bar)
               if (def.type === 'shape') {
+                // In live-text mode, show fillColor so banner bar is visible on canvas
+                const shapeFill = isLiveTextMode && def.fillColor ? def.fillColor : 'transparent'
                 return (
                   <React.Fragment key={def.name}>
-                    {renderLayerChrome(def, resolved, isSelected, isHovered)}
+                    {renderLayerChrome(def, resolved, isSelected)}
                     <Rect
                       ref={(node) => registerRef(def.name, node)}
                       x={resolved.x}
@@ -624,13 +726,19 @@ export function KonvaCanvas({
                       width={resolved.width}
                       height={resolved.height}
                       opacity={resolved.opacity}
-                      fill="transparent"
+                      fill={shapeFill}
                       draggable
+                      hitFunc={(context, shape) => {
+                        context.beginPath()
+                        context.rect(0, 0, shape.width(), shape.height())
+                        context.closePath()
+                        context.fillStrokeShape(shape)
+                      }}
                       onClick={() => onLayerSelect(def.name)}
                       onTap={() => onLayerSelect(def.name)}
                       onDragEnd={(e) => handleDragEnd(def.name, e)}
                       onTransformEnd={(e) => handleTransformEnd(def.name, e)}
-                      onMouseEnter={() => handleMouseEnter(def.name)}
+                      onMouseEnter={() => handleMouseEnter(def.name, 'grab')}
                       onMouseLeave={handleMouseLeave}
                     />
                   </React.Fragment>
@@ -656,7 +764,6 @@ export function KonvaCanvas({
               const textAlign = ov.textAlign ?? 'left'
               const lineHeightVal = ov.lineHeight ?? 1.2
               const isSelected = selectedLayer === layerName
-              const isHovered = hoveredLayer === layerName
 
               const resolved = { x, y, width, height, fontSize, opacity: 1 }
               const fakeDef: TemplateLayerDef = {
@@ -671,7 +778,7 @@ export function KonvaCanvas({
 
               return (
                 <React.Fragment key={layerName}>
-                  {renderLayerChrome(fakeDef, resolved, isSelected, isHovered)}
+                  {renderLayerChrome(fakeDef, resolved, isSelected)}
                   <Text
                     ref={(node) => registerRef(layerName, node)}
                     x={x}
@@ -738,4 +845,4 @@ export function KonvaCanvas({
       </Stage>
     </div>
   )
-}
+})

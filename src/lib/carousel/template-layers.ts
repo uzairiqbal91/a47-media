@@ -18,6 +18,7 @@ export interface TemplateLayerDef {
   defaultFontWeight?: string   // CSS font-weight ('normal', '500', '600', 'bold')
   defaultLineHeight?: number   // Konva lineHeight multiplier (e.g., 1.0, 1.2)
   defaultTextAlign?: 'left' | 'center' | 'right'
+  defaultVerticalAlign?: 'top' | 'middle' | 'bottom'
   defaultOpacity?: number
   defaultColor?: string
   minFontSize?: number           // floor for auto-scale (defaults to max(12, defaultFontSize * 0.3))
@@ -27,6 +28,8 @@ export interface TemplateLayerDef {
   contentKey?: string        // maps to carousel_copy.slides[i].content[key]
   imageSource?: 'input' | 'static'
   staticAssetUrl?: string
+  /** Solid fill color for shape-type layers rendered as Konva Rect (e.g. banner bar) */
+  fillColor?: string
 }
 
 export interface TemplateLayerMap {
@@ -35,6 +38,9 @@ export interface TemplateLayerMap {
 
 export const CANVAS_WIDTH = 1080
 export const CANVAS_HEIGHT = 1350
+
+/** Default A47 logo (public Supabase URL) */
+const DEFAULT_LOGO_URL = 'https://cfsktcwxalknmohpuocg.supabase.co/storage/v1/object/public/A47/newsroom/white_transparent%20(1).png'
 
 /** Shared logo layer — identical across all templates (60, 69, 140x99) */
 const LOGO_LAYER: TemplateLayerDef = {
@@ -45,6 +51,7 @@ const LOGO_LAYER: TemplateLayerDef = {
   zIndex: 10,
   editable: true,
   imageSource: 'static',
+  staticAssetUrl: DEFAULT_LOGO_URL,
 }
 
 /**
@@ -86,12 +93,28 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
     },
     {
       name: 'banner_frame',
-      type: 'image',
+      type: 'shape',
       defaultPosition: { x: 60, y: 832 },
-      defaultSize: { width: 960, height: 80 },
+      defaultSize: { width: 385, height: 60 },
       zIndex: 1,
       editable: true,
-      imageSource: 'static',
+      fillColor: '#FF3C51',
+    },
+    {
+      name: 'banner_text',
+      type: 'text',
+      defaultPosition: { x: 60, y: 832 },
+      defaultSize: { width: 385, height: 60 },
+      defaultFontSize: 36,
+      defaultFontFamily: 'Saira SemiCondensed',
+      defaultFontWeight: '700',
+      defaultColor: '#FFFFFF',
+      defaultTextAlign: 'left',
+      defaultVerticalAlign: 'middle',
+      defaultLineHeight: 1.0,
+      zIndex: 2,
+      editable: true,
+      contentKey: 'banner_text',
     },
     LOGO_LAYER,
     {
@@ -105,7 +128,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       defaultLineHeight: 1.0,
       defaultTextAlign: 'left',
       defaultColor: '#F5F6FC',
-      zIndex: 2,
+      zIndex: 3,
       editable: true,
       contentKey: 'headline',
     },
@@ -120,7 +143,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       defaultLineHeight: 1.2,
       defaultTextAlign: 'left',
       defaultColor: '#F5F6FC',
-      zIndex: 3,
+      zIndex: 4,
       editable: true,
       contentKey: 'credit',
     },
@@ -138,12 +161,28 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
     },
     {
       name: 'banner_frame',
-      type: 'image',
+      type: 'shape',
       defaultPosition: { x: 60, y: 895 },
-      defaultSize: { width: 960, height: 80 },
+      defaultSize: { width: 385, height: 60 },
       zIndex: 1,
       editable: true,
-      imageSource: 'static',
+      fillColor: '#FF3C51',
+    },
+    {
+      name: 'banner_text',
+      type: 'text',
+      defaultPosition: { x: 60, y: 895 },
+      defaultSize: { width: 385, height: 60 },
+      defaultFontSize: 36,
+      defaultFontFamily: 'Saira SemiCondensed',
+      defaultFontWeight: '700',
+      defaultColor: '#FFFFFF',
+      defaultTextAlign: 'left',
+      defaultVerticalAlign: 'middle',
+      defaultLineHeight: 1.0,
+      zIndex: 2,
+      editable: true,
+      contentKey: 'banner_text',
     },
     LOGO_LAYER,
     {
@@ -157,7 +196,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       defaultLineHeight: 1.0,
       defaultTextAlign: 'left',
       defaultColor: '#F5F6FC',
-      zIndex: 2,
+      zIndex: 3,
       editable: true,
       contentKey: 'headline',
     },
@@ -172,7 +211,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       defaultLineHeight: 1.2,
       defaultTextAlign: 'left',
       defaultColor: '#F5F6FC',
-      zIndex: 3,
+      zIndex: 4,
       editable: true,
       contentKey: 'credit',
     },
@@ -181,12 +220,28 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
   breaking_news_shape: [
     {
       name: 'banner_frame',
-      type: 'image',
+      type: 'shape',
       defaultPosition: { x: 60, y: 933 },
-      defaultSize: { width: 960, height: 75 },
+      defaultSize: { width: 385, height: 60 },
       zIndex: 1,
       editable: true,
-      imageSource: 'static',
+      fillColor: '#FF3C51',
+    },
+    {
+      name: 'banner_text',
+      type: 'text',
+      defaultPosition: { x: 60, y: 933 },
+      defaultSize: { width: 385, height: 60 },
+      defaultFontSize: 36,
+      defaultFontFamily: 'Saira SemiCondensed',
+      defaultFontWeight: '700',
+      defaultColor: '#FFFFFF',
+      defaultTextAlign: 'left',
+      defaultVerticalAlign: 'middle',
+      defaultLineHeight: 1.0,
+      zIndex: 2,
+      editable: true,
+      contentKey: 'banner_text',
     },
     LOGO_LAYER,
     {
@@ -200,7 +255,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       defaultLineHeight: 1.0,
       defaultTextAlign: 'left',
       defaultColor: '#F5F6FC',
-      zIndex: 2,
+      zIndex: 3,
       editable: true,
       contentKey: 'headline',
     },
@@ -215,7 +270,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       defaultLineHeight: 1.2,
       defaultTextAlign: 'left',
       defaultColor: '#F5F6FC',
-      zIndex: 3,
+      zIndex: 4,
       editable: true,
       contentKey: 'credit',
     },

@@ -1,6 +1,6 @@
 'use client'
 
-import { useRef, useState, useEffect } from 'react'
+import React, { useRef, useState, useEffect } from 'react'
 import { Loader2 } from 'lucide-react'
 import { KonvaCanvas } from './KonvaCanvasWrapper'
 import type { SlideLayerOverride } from '@/types/database'
@@ -19,7 +19,7 @@ interface EditorCanvasProps {
   onThumbnailUpdate?: (dataUrl: string) => void
 }
 
-export function EditorCanvas({
+export const EditorCanvas = React.memo(function EditorCanvas({
   imageUrl,
   slideIndex,
   templateId,
@@ -39,17 +39,22 @@ export function EditorCanvas({
     const el = containerRef.current
     if (!el) return
 
+    let timer: ReturnType<typeof setTimeout> | null = null
     const observer = new ResizeObserver(entries => {
       for (const entry of entries) {
         const { width, height } = entry.contentRect
         if (width > 0 && height > 0) {
-          setContainerSize({ width, height })
+          if (timer) clearTimeout(timer)
+          timer = setTimeout(() => setContainerSize({ width, height }), 100)
         }
       }
     })
 
     observer.observe(el)
-    return () => observer.disconnect()
+    return () => {
+      if (timer) clearTimeout(timer)
+      observer.disconnect()
+    }
   }, [])
 
   return (
@@ -79,4 +84,4 @@ export function EditorCanvas({
       />
     </div>
   )
-}
+})

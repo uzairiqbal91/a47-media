@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useCallback, useRef, useMemo } from 'react'
+import React, { useState, useCallback, useRef, useMemo } from 'react'
 import { Loader2, RefreshCw, Eye, EyeOff, Plus } from 'lucide-react'
 import { SeedreamImageField } from '@/components/carousel/SeedreamImageField'
 import type { CarouselSlideStructure, CarouselSlideCopy, SlideLayerOverride } from '@/types/database'
@@ -51,7 +51,7 @@ const statusColors = {
   error: 'text-red-600',
 }
 
-export function PropertiesPanel({
+export const PropertiesPanel = React.memo(function PropertiesPanel({
   slide,
   slideStructure,
   templateLimits,
@@ -373,4 +373,4 @@ export function PropertiesPanel({
       </div>
     </div>
   )
-}
+})

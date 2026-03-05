@@ -46,7 +46,16 @@ export function CarouselEditor({
   templateLimits,
 }: CarouselEditorProps) {
   const [selectedSlideIndex, setSelectedSlideIndex] = useState(0)
-  const [carouselCopy, setCarouselCopy] = useState<CarouselCopy>(initialCopy)
+  // Inject default banner_text for breaking_news templates that don't have it
+  const [carouselCopy, setCarouselCopy] = useState<CarouselCopy>(() => ({
+    ...initialCopy,
+    slides: initialCopy.slides.map(slide => {
+      if (slide.template_id?.startsWith('breaking_news_') && !slide.content?.banner_text) {
+        return { ...slide, content: { ...slide.content, banner_text: 'BREAKING NEWS' } }
+      }
+      return slide
+    }),
+  }))
   const [imageUrls, setImageUrls] = useState<string[]>(initialUrls)
   const [modifiedSlides, setModifiedSlides] = useState<Set<number>>(new Set())
   const [selectedLayer, setSelectedLayer] = useState<string | null>(null)
@@ -314,9 +323,11 @@ export function CarouselEditor({
     }))
     setModifiedSlides(prev => new Set(prev).add(selectedSlideIndex))
 
-    // When base_image/banner_frame/logo position changes, debounce re-fetch the text-free BG
-    // so the VPS-rendered preview reflects the new layout
-    if (layerName === 'base_image' || layerName === 'banner_frame' || layerName === 'logo') {
+    // When base_image position changes, debounce re-fetch the text-free BG
+    // so the VPS-rendered preview reflects the new layout.
+    // Note: banner_frame/logo drags do NOT trigger re-fetch (instant on canvas,
+    // final position applied on "Re-render Slide" click)
+    if (layerName === 'base_image') {
       if (baseImageRefetchTimerRef.current) clearTimeout(baseImageRefetchTimerRef.current)
       baseImageRefetchTimerRef.current = setTimeout(() => {
         baseImageRefetchTimerRef.current = null

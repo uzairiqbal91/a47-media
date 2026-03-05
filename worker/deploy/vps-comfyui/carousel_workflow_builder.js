@@ -125,6 +125,16 @@ const TEMPLATES = {
                 "node_id": "768:2707",
                 "position": { "x": 60, "y": 832 }
             },
+            "banner_text": {
+                "position": { "x": 60, "y": 835 },
+                "dimensions": { "width": 385, "height": 60 },
+                "color": "#FFFFFF",
+                "font": {
+                    "local_path": "/home/comfyui/ComfyUI/fonts/SairaSemiCondensed-Bold.ttf",
+                    "size": 36,
+                    "line_height_px": 0
+                }
+            },
             "text_box": {
                 "node_id": "768:2706",
                 "position": { "x": 60, "y": 922 },
@@ -162,6 +172,16 @@ const TEMPLATES = {
             "banner_frame": {
                 "node_id": "781:2906",
                 "position": { "x": 60, "y": 895 }
+            },
+            "banner_text": {
+                "position": { "x": 60, "y": 898 },
+                "dimensions": { "width": 385, "height": 60 },
+                "color": "#FFFFFF",
+                "font": {
+                    "local_path": "/home/comfyui/ComfyUI/fonts/SairaSemiCondensed-Bold.ttf",
+                    "size": 36,
+                    "line_height_px": 0
+                }
             },
             "text_box": {
                 "node_id": "781:2905",
@@ -295,6 +315,16 @@ const TEMPLATES = {
             "banner_frame": {
                 "node_id": "781:2978",
                 "position": { "x": 60, "y": 933 }
+            },
+            "banner_text": {
+                "position": { "x": 60, "y": 936 },
+                "dimensions": { "width": 385, "height": 60 },
+                "color": "#FFFFFF",
+                "font": {
+                    "local_path": "/home/comfyui/ComfyUI/fonts/SairaSemiCondensed-Bold.ttf",
+                    "size": 36,
+                    "line_height_px": 0
+                }
             },
             "logo": {
                 "node_id": "781:2948",
@@ -1799,8 +1829,8 @@ function buildTextOnlyWorkflow(workflow, template, inputs, options) {
     // 3. Add credit text
     lastNode = addTextLayer(workflow, lastNode, template, inputs, 'credit', 'credit', 'credit', options, { maxWidth: 500 });
 
-    // 6. Load logo from URL
-    if (!(overrides && overrides.logo && overrides.logo.hidden)) {
+    // 6. Load logo from URL (skip in text-free mode — rendered client-side)
+    if (!(options && options.omit_text) && !(overrides && overrides.logo && overrides.logo.hidden)) {
         workflow.prompt["logo_image"] = {
             inputs: {
                 url: inputs.logo_url + "?t=" + Date.now(),
@@ -1902,8 +1932,8 @@ function buildMaskedImageWorkflow(workflow, template, inputs, options) {
         lastNode = "comp_clip_path";
     }
 
-    // 3. Load banner frame from Figma
-    if (template.layers.banner_frame && !(overrides && overrides.banner_frame && overrides.banner_frame.hidden)) {
+    // 3. Load banner frame from Figma (skip in text-free mode — Konva renders red rect client-side)
+    if (!(options && options.omit_text) && template.layers.banner_frame && !(overrides && overrides.banner_frame && overrides.banner_frame.hidden)) {
         workflow.prompt["banner_image"] = {
             inputs: {
                 image: getFigmaLayerFilename(template.layers.banner_frame.node_id)
@@ -1929,14 +1959,20 @@ function buildMaskedImageWorkflow(workflow, template, inputs, options) {
         lastNode = "comp_banner";
     }
 
+    // 3b. Render banner_text on top of banner_frame (covers rasterized text)
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'banner_text', 'banner_text', 'banner_text', options, {
+        textAlign: 'left',
+        uppercase: true
+    });
+
     // 4. Render headline
     lastNode = addTextLayer(workflow, lastNode, template, inputs, 'text_box', 'headline', 'headline', options);
 
     // 5. Add credit text
     lastNode = addTextLayer(workflow, lastNode, template, inputs, 'credit', 'credit', 'credit', options, { maxWidth: 500 });
 
-    // 6. Load and composite logo
-    if (!(overrides && overrides.logo && overrides.logo.hidden)) {
+    // 6. Load and composite logo (skip in text-free mode — rendered client-side)
+    if (!(options && options.omit_text) && !(overrides && overrides.logo && overrides.logo.hidden)) {
         workflow.prompt["logo_image"] = {
             inputs: {
                 url: inputs.logo_url + "?t=" + Date.now(),
@@ -2021,8 +2057,8 @@ function buildComponentBasedWorkflow(workflow, template, inputs, options) {
         lastNode = "comp_clip_path";
     }
 
-    // 3. Load banner frame from Figma
-    if (template.layers.banner_frame && !(overrides && overrides.banner_frame && overrides.banner_frame.hidden)) {
+    // 3. Load banner frame from Figma (skip in text-free mode — Konva renders red rect client-side)
+    if (!(options && options.omit_text) && template.layers.banner_frame && !(overrides && overrides.banner_frame && overrides.banner_frame.hidden)) {
         workflow.prompt["banner_image"] = {
             inputs: {
                 image: getFigmaLayerFilename(template.layers.banner_frame.node_id)
@@ -2048,14 +2084,20 @@ function buildComponentBasedWorkflow(workflow, template, inputs, options) {
         lastNode = "comp_banner";
     }
 
+    // 3b. Render banner_text on top of banner_frame (covers rasterized text)
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'banner_text', 'banner_text', 'banner_text', options, {
+        textAlign: 'left',
+        uppercase: true
+    });
+
     // 4. Render headline
     lastNode = addTextLayer(workflow, lastNode, template, inputs, 'text_box', 'headline', 'headline', options);
 
     // 5. Add credit text
     lastNode = addTextLayer(workflow, lastNode, template, inputs, 'credit', 'credit', 'credit', options, { maxWidth: 500 });
 
-    // 6. Load and composite logo
-    if (!(overrides && overrides.logo && overrides.logo.hidden)) {
+    // 6. Load and composite logo (skip in text-free mode — rendered client-side)
+    if (!(options && options.omit_text) && !(overrides && overrides.logo && overrides.logo.hidden)) {
         workflow.prompt["logo_image"] = {
             inputs: {
                 url: inputs.logo_url + "?t=" + Date.now(),
@@ -2153,8 +2195,8 @@ function buildImageBasedWorkflow(workflow, template, inputs, options) {
     // 5. Add credit text
     lastNode = addTextLayer(workflow, lastNode, template, inputs, 'credit', 'credit', 'credit', options, { maxWidth: 500 });
 
-    // 6. Load banner from Figma
-    if (template.layers.banner_frame && !(overrides && overrides.banner_frame && overrides.banner_frame.hidden)) {
+    // 6. Load banner from Figma (skip in text-free mode — Konva renders red rect client-side)
+    if (!(options && options.omit_text) && template.layers.banner_frame && !(overrides && overrides.banner_frame && overrides.banner_frame.hidden)) {
         workflow.prompt["banner_image"] = {
             inputs: {
                 image: getFigmaLayerFilename(template.layers.banner_frame.node_id)
@@ -2180,8 +2222,14 @@ function buildImageBasedWorkflow(workflow, template, inputs, options) {
         lastNode = "comp_banner";
     }
 
-    // 7. Load and composite logo (if provided)
-    if (inputs.logo_url && !(overrides && overrides.logo && overrides.logo.hidden)) {
+    // 6b. Render banner_text on top of banner_frame (covers rasterized text)
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'banner_text', 'banner_text', 'banner_text', options, {
+        textAlign: 'left',
+        uppercase: true
+    });
+
+    // 7. Load and composite logo (skip in text-free mode — rendered client-side)
+    if (!(options && options.omit_text) && inputs.logo_url && !(overrides && overrides.logo && overrides.logo.hidden)) {
         workflow.prompt["logo_image"] = {
             inputs: {
                 url: inputs.logo_url + "?t=" + Date.now(),
@@ -2261,7 +2309,7 @@ function buildImageWithGradientWorkflow(workflow, template, inputs, options) {
     }
 
     // 3. Load logo from URL (if provided)
-    if (inputs.logo_url && !(overrides && overrides.logo && overrides.logo.hidden)) {
+    if (!(options && options.omit_text) && inputs.logo_url && !(overrides && overrides.logo && overrides.logo.hidden)) {
         workflow.prompt["logo_image"] = {
             inputs: {
                 url: inputs.logo_url + "?t=" + Date.now(),
@@ -2383,7 +2431,7 @@ function buildImageWithShapeWorkflow(workflow, template, inputs, options) {
     }
 
     // 3. Load logo from URL (if provided)
-    if (inputs.logo_url && !(overrides && overrides.logo && overrides.logo.hidden)) {
+    if (!(options && options.omit_text) && inputs.logo_url && !(overrides && overrides.logo && overrides.logo.hidden)) {
         workflow.prompt["logo_image"] = {
             inputs: {
                 url: inputs.logo_url + "?t=" + Date.now(),
@@ -2502,7 +2550,7 @@ function buildQuoteTextOnlyWorkflow(workflow, template, inputs, options) {
     }
 
     // 4. Load logo from URL
-    if (!(overrides && overrides.logo && overrides.logo.hidden)) {
+    if (!(options && options.omit_text) && !(overrides && overrides.logo && overrides.logo.hidden)) {
         workflow.prompt["logo_image"] = {
             inputs: {
                 url: inputs.logo_url + "?t=" + Date.now(),
@@ -2682,7 +2730,7 @@ function buildSpeakerQuoteWorkflow(workflow, template, inputs, options) {
     }
 
     // 9. Load logo from URL
-    if (!(overrides && overrides.logo && overrides.logo.hidden)) {
+    if (!(options && options.omit_text) && !(overrides && overrides.logo && overrides.logo.hidden)) {
         workflow.prompt["logo_image"] = {
             inputs: {
                 url: inputs.logo_url + "?t=" + Date.now(),
@@ -2828,7 +2876,7 @@ function buildTimelineIntroWorkflow(workflow, template, inputs, options) {
     lastNode = addTextLayer(workflow, lastNode, template, inputs, 'credit', 'credit', 'credit', options);
 
     // 7. Load logo from URL (if provided)
-    if (inputs.logo_url && !(overrides && overrides.logo && overrides.logo.hidden)) {
+    if (!(options && options.omit_text) && inputs.logo_url && !(overrides && overrides.logo && overrides.logo.hidden)) {
         workflow.prompt["logo_image"] = {
             inputs: {
                 url: inputs.logo_url + "?t=" + Date.now(),
@@ -3008,7 +3056,7 @@ function buildTimelineSlideWorkflow(workflow, template, inputs, options) {
     lastNode = addTextLayer(workflow, lastNode, template, inputs, 'credit', 'credit', 'credit', options);
 
     // 8. Load logo from URL (if provided)
-    if (inputs.logo_url && !(overrides && overrides.logo && overrides.logo.hidden)) {
+    if (!(options && options.omit_text) && inputs.logo_url && !(overrides && overrides.logo && overrides.logo.hidden)) {
         workflow.prompt["logo_image"] = {
             inputs: {
                 url: inputs.logo_url + "?t=" + Date.now(),
@@ -3137,7 +3185,7 @@ function buildCircularMaskWorkflow(workflow, template, inputs, options) {
     lastNode = addTextLayer(workflow, lastNode, template, inputs, 'credit', 'credit', 'credit', options);
 
     // 8. Load logo from URL (if provided)
-    if (inputs.logo_url && !(overrides && overrides.logo && overrides.logo.hidden)) {
+    if (!(options && options.omit_text) && inputs.logo_url && !(overrides && overrides.logo && overrides.logo.hidden)) {
         workflow.prompt["logo_image"] = {
             inputs: {
                 url: inputs.logo_url + "?t=" + Date.now(),
@@ -3226,7 +3274,7 @@ function buildTextOnlyDynamicWorkflow(workflow, template, inputs, options) {
     lastNode = addTextLayer(workflow, lastNode, template, inputs, 'body_text', 'body_text', 'body', options);
 
     // 5. Load logo from URL
-    if (!(overrides && overrides.logo && overrides.logo.hidden)) {
+    if (!(options && options.omit_text) && !(overrides && overrides.logo && overrides.logo.hidden)) {
         workflow.prompt["logo_image"] = {
             inputs: {
                 url: inputs.logo_url + "?t=" + Date.now(),
@@ -3307,7 +3355,7 @@ function buildWeatherOverlayWorkflow(workflow, template, inputs, options) {
     lastNode = "comp_background";
 
     // 3. Load logo from URL
-    if (!(overrides && overrides.logo && overrides.logo.hidden)) {
+    if (!(options && options.omit_text) && !(overrides && overrides.logo && overrides.logo.hidden)) {
         workflow.prompt["logo_image"] = {
             inputs: {
                 url: inputs.logo_url + "?t=" + Date.now(),
@@ -3387,7 +3435,7 @@ function buildEndSlideWorkflow(workflow, template, inputs, options) {
     lastNode = "background";
 
     // 2. Load logo from URL
-    if (!(overrides && overrides.logo && overrides.logo.hidden)) {
+    if (!(options && options.omit_text) && !(overrides && overrides.logo && overrides.logo.hidden)) {
         workflow.prompt["logo_image"] = {
             inputs: {
                 url: inputs.logo_url + "?t=" + Date.now(),
