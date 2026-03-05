@@ -19,6 +19,14 @@ const SlideLayerOverrideSchema = z.object({
   height: z.number().optional(),
   fontSize: z.number().optional(),
   opacity: z.number().optional(),
+  hidden: z.boolean().optional(),
+  isCustom: z.boolean().optional(),
+  contentKey: z.string().optional(),
+  fontFamily: z.string().optional(),
+  fontWeight: z.string().optional(),
+  color: z.string().optional(),
+  textAlign: z.enum(['left', 'center', 'right']).optional(),
+  lineHeight: z.number().optional(),
 })
 
 const RenderSlideBodySchema = z.object({

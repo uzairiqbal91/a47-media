@@ -49,9 +49,10 @@ export async function POST(request: NextRequest) {
     const callbackUrl = `${origin}/api/webhook/n8n-callback`
     const callbackSecret = process.env.N8N_CALLBACK_SECRET || ''
 
-    // Fire-and-forget: send to n8n without waiting for response body
+    // Await the fetch so Vercel doesn't kill the function before n8n receives it
+    console.log('[n8n API] Sending to n8n URL:', N8N_GRAPHIC_WEBHOOK_URL.slice(0, 60) + '...')
     try {
-      fetch(N8N_GRAPHIC_WEBHOOK_URL, {
+      const n8nResponse = await fetch(N8N_GRAPHIC_WEBHOOK_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -59,9 +60,18 @@ export async function POST(request: NextRequest) {
           callbackUrl,
           callbackSecret,
         }),
-      }).catch((err) => {
-        console.error('[n8n API] Background fetch error (non-blocking):', err instanceof Error ? err.message : err)
       })
+
+      console.log('[n8n API] n8n responded:', n8nResponse.status, n8nResponse.statusText)
+
+      if (!n8nResponse.ok) {
+        const errorText = await n8nResponse.text().catch(() => 'no body')
+        console.error('[n8n API] n8n rejected webhook:', n8nResponse.status, errorText)
+        return NextResponse.json(
+          { success: false, error: `n8n returned ${n8nResponse.status}: ${errorText}` },
+          { status: 502 }
+        )
+      }
     } catch (fetchError) {
       const message = `n8n webhook unreachable: ${fetchError instanceof Error ? fetchError.message : 'Unknown error'}`
       console.error('[n8n API]', message)
@@ -71,7 +81,7 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    console.log('[n8n API] Webhook triggered (fire-and-forget), callbackUrl:', callbackUrl)
+    console.log('[n8n API] Webhook delivered successfully, callbackUrl:', callbackUrl)
     return NextResponse.json({
       success: true,
       message: 'Image generation triggered'

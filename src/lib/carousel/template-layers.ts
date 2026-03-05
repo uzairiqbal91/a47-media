@@ -18,13 +18,18 @@ export interface TemplateLayerDef {
   defaultFontWeight?: string   // CSS font-weight ('normal', '500', '600', 'bold')
   defaultLineHeight?: number   // Konva lineHeight multiplier (e.g., 1.0, 1.2)
   defaultTextAlign?: 'left' | 'center' | 'right'
+  defaultVerticalAlign?: 'top' | 'middle' | 'bottom'
   defaultOpacity?: number
   defaultColor?: string
+  minFontSize?: number           // floor for auto-scale (defaults to max(12, defaultFontSize * 0.3))
+  maxFontSize?: number           // ceiling for auto-scale (defaults to defaultFontSize * 1.5)
   zIndex: number
   editable: boolean
   contentKey?: string        // maps to carousel_copy.slides[i].content[key]
   imageSource?: 'input' | 'static'
   staticAssetUrl?: string
+  /** Solid fill color for shape-type layers rendered as Konva Rect (e.g. banner bar) */
+  fillColor?: string
 }
 
 export interface TemplateLayerMap {
@@ -34,16 +39,30 @@ export interface TemplateLayerMap {
 export const CANVAS_WIDTH = 1080
 export const CANVAS_HEIGHT = 1350
 
+/** Default A47 logo (public Supabase URL) */
+const DEFAULT_LOGO_URL = 'https://cfsktcwxalknmohpuocg.supabase.co/storage/v1/object/public/A47/newsroom/white_transparent%20(1).png'
+
+/** Shared logo layer — identical across all templates (60, 69, 140x99) */
+const LOGO_LAYER: TemplateLayerDef = {
+  name: 'logo',
+  type: 'image',
+  defaultPosition: { x: 60, y: 69 },
+  defaultSize: { width: 140, height: 99 },
+  zIndex: 10,
+  editable: true,
+  imageSource: 'static',
+  staticAssetUrl: DEFAULT_LOGO_URL,
+}
+
 /**
- * Layer definitions per template. Only includes layers that are meaningful
- * for the editor canvas (text, images, overlays). Decorative elements like
- * divider lines, arrows, and logos are rendered by ComfyUI and shown in
- * the background image — no need to make them interactive.
+ * Layer definitions per template. Includes editable text, images, and
+ * static design elements (banner, logo) that users can reposition.
  */
 export const TEMPLATE_LAYERS: TemplateLayerMap = {
   // ─── BREAKING NEWS ──────────────────────────────────────────────────
 
   breaking_news_text: [
+    LOGO_LAYER,
     {
       name: 'text_box',
       type: 'text',
@@ -73,6 +92,32 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       imageSource: 'input',
     },
     {
+      name: 'banner_frame',
+      type: 'shape',
+      defaultPosition: { x: 60, y: 832 },
+      defaultSize: { width: 385, height: 60 },
+      zIndex: 1,
+      editable: true,
+      fillColor: '#FF3C51',
+    },
+    {
+      name: 'banner_text',
+      type: 'text',
+      defaultPosition: { x: 60, y: 832 },
+      defaultSize: { width: 385, height: 60 },
+      defaultFontSize: 36,
+      defaultFontFamily: 'Saira SemiCondensed',
+      defaultFontWeight: '700',
+      defaultColor: '#FFFFFF',
+      defaultTextAlign: 'left',
+      defaultVerticalAlign: 'middle',
+      defaultLineHeight: 1.0,
+      zIndex: 2,
+      editable: true,
+      contentKey: 'banner_text',
+    },
+    LOGO_LAYER,
+    {
       name: 'text_box',
       type: 'text',
       defaultPosition: { x: 60, y: 922 },
@@ -83,7 +128,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       defaultLineHeight: 1.0,
       defaultTextAlign: 'left',
       defaultColor: '#F5F6FC',
-      zIndex: 2,
+      zIndex: 3,
       editable: true,
       contentKey: 'headline',
     },
@@ -98,7 +143,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       defaultLineHeight: 1.2,
       defaultTextAlign: 'left',
       defaultColor: '#F5F6FC',
-      zIndex: 3,
+      zIndex: 4,
       editable: true,
       contentKey: 'credit',
     },
@@ -115,6 +160,32 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       imageSource: 'input',
     },
     {
+      name: 'banner_frame',
+      type: 'shape',
+      defaultPosition: { x: 60, y: 895 },
+      defaultSize: { width: 385, height: 60 },
+      zIndex: 1,
+      editable: true,
+      fillColor: '#FF3C51',
+    },
+    {
+      name: 'banner_text',
+      type: 'text',
+      defaultPosition: { x: 60, y: 895 },
+      defaultSize: { width: 385, height: 60 },
+      defaultFontSize: 36,
+      defaultFontFamily: 'Saira SemiCondensed',
+      defaultFontWeight: '700',
+      defaultColor: '#FFFFFF',
+      defaultTextAlign: 'left',
+      defaultVerticalAlign: 'middle',
+      defaultLineHeight: 1.0,
+      zIndex: 2,
+      editable: true,
+      contentKey: 'banner_text',
+    },
+    LOGO_LAYER,
+    {
       name: 'text_box',
       type: 'text',
       defaultPosition: { x: 60, y: 985 },
@@ -125,7 +196,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       defaultLineHeight: 1.0,
       defaultTextAlign: 'left',
       defaultColor: '#F5F6FC',
-      zIndex: 2,
+      zIndex: 3,
       editable: true,
       contentKey: 'headline',
     },
@@ -140,13 +211,39 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       defaultLineHeight: 1.2,
       defaultTextAlign: 'left',
       defaultColor: '#F5F6FC',
-      zIndex: 3,
+      zIndex: 4,
       editable: true,
       contentKey: 'credit',
     },
   ],
 
   breaking_news_shape: [
+    {
+      name: 'banner_frame',
+      type: 'shape',
+      defaultPosition: { x: 60, y: 933 },
+      defaultSize: { width: 385, height: 60 },
+      zIndex: 1,
+      editable: true,
+      fillColor: '#FF3C51',
+    },
+    {
+      name: 'banner_text',
+      type: 'text',
+      defaultPosition: { x: 60, y: 933 },
+      defaultSize: { width: 385, height: 60 },
+      defaultFontSize: 36,
+      defaultFontFamily: 'Saira SemiCondensed',
+      defaultFontWeight: '700',
+      defaultColor: '#FFFFFF',
+      defaultTextAlign: 'left',
+      defaultVerticalAlign: 'middle',
+      defaultLineHeight: 1.0,
+      zIndex: 2,
+      editable: true,
+      contentKey: 'banner_text',
+    },
+    LOGO_LAYER,
     {
       name: 'text_box',
       type: 'text',
@@ -158,7 +255,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       defaultLineHeight: 1.0,
       defaultTextAlign: 'left',
       defaultColor: '#F5F6FC',
-      zIndex: 2,
+      zIndex: 3,
       editable: true,
       contentKey: 'headline',
     },
@@ -173,7 +270,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       defaultLineHeight: 1.2,
       defaultTextAlign: 'left',
       defaultColor: '#F5F6FC',
-      zIndex: 3,
+      zIndex: 4,
       editable: true,
       contentKey: 'credit',
     },
@@ -191,6 +288,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       editable: true,
       imageSource: 'input',
     },
+    LOGO_LAYER,
     {
       name: 'text_box',
       type: 'text',
@@ -248,6 +346,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       editable: true,
       imageSource: 'input',
     },
+    LOGO_LAYER,
     {
       name: 'text_box',
       type: 'text',
@@ -281,6 +380,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
   ],
 
   news_carousel_4: [
+    LOGO_LAYER,
     {
       name: 'text_box',
       type: 'text',
@@ -323,6 +423,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       editable: true,
       imageSource: 'input',
     },
+    LOGO_LAYER,
     {
       name: 'text_box',
       type: 'text',
@@ -365,6 +466,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       editable: true,
       imageSource: 'input',
     },
+    LOGO_LAYER,
     {
       name: 'text_box',
       type: 'text',
@@ -409,6 +511,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       editable: true,
       imageSource: 'input',
     },
+    LOGO_LAYER,
     {
       name: 'text_box',
       type: 'text',
@@ -457,6 +560,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
   ],
 
   lifestyle_2: [
+    LOGO_LAYER,
     {
       name: 'quote_text',
       type: 'text',
@@ -516,6 +620,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       editable: true,
       imageSource: 'input',
     },
+    LOGO_LAYER,
     {
       name: 'text_box',
       type: 'text',
@@ -558,6 +663,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       editable: true,
       imageSource: 'input',
     },
+    LOGO_LAYER,
     {
       name: 'text_box',
       type: 'text',
@@ -615,6 +721,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       editable: true,
       imageSource: 'input',
     },
+    LOGO_LAYER,
     {
       name: 'text_box',
       type: 'text',
@@ -672,6 +779,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       editable: true,
       imageSource: 'input',
     },
+    LOGO_LAYER,
     {
       name: 'text_box',
       type: 'text',
@@ -731,6 +839,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       editable: true,
       imageSource: 'input',
     },
+    LOGO_LAYER,
     {
       name: 'text_box',
       type: 'text',
@@ -779,6 +888,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
   ],
 
   instagram_post_12: [
+    LOGO_LAYER,
     {
       name: 'text_box',
       type: 'text',
@@ -829,6 +939,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
   // ─── CIRCLE SHAPE ───────────────────────────────────────────────────
 
   circle_shape_2: [
+    LOGO_LAYER,
     {
       name: 'base_image',
       type: 'image',
@@ -886,6 +997,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
   ],
 
   circle_shape_3: [
+    LOGO_LAYER,
     {
       name: 'base_image',
       type: 'image',
@@ -943,6 +1055,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
   ],
 
   circle_shape_4: [
+    LOGO_LAYER,
     {
       name: 'headline',
       type: 'text',
@@ -978,6 +1091,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
   // ─── WEATHER ────────────────────────────────────────────────────────
 
   weather_color_overlay: [
+    LOGO_LAYER,
     {
       name: 'banner',
       type: 'text',

@@ -1,5 +1,6 @@
 'use client'
 
+import React from 'react'
 import type { CarouselSlideStructure } from '@/types/database'
 
 interface SlideStripProps {
@@ -8,14 +9,16 @@ interface SlideStripProps {
   selectedIndex: number
   modifiedSlides: Set<number>
   onSlideSelect: (index: number) => void
+  thumbnailOverrides?: Record<number, string>
 }
 
-export function SlideStrip({
+export const SlideStrip = React.memo(function SlideStrip({
   imageUrls,
   slides,
   selectedIndex,
   modifiedSlides,
   onSlideSelect,
+  thumbnailOverrides,
 }: SlideStripProps) {
   return (
     <div className="w-[100px] flex-shrink-0 border-r bg-muted/30 overflow-y-auto py-3 px-2 space-y-2">
@@ -35,7 +38,7 @@ export function SlideStrip({
             }`}
           >
             <img
-              src={url}
+              src={thumbnailOverrides?.[i] ?? url}
               alt={`Slide ${i + 1}`}
               className="w-full h-auto"
               style={{ aspectRatio: '4/5' }}
@@ -66,4 +69,4 @@ export function SlideStrip({
       })}
     </div>
   )
-}
+})

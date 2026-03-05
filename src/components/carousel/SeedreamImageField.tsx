@@ -187,8 +187,8 @@ export function SeedreamImageField({ currentImageUrl, onImageSelect }: SeedreamI
               rows={3}
               disabled={isGenerating}
             />
-            <p className="text-xs text-muted-foreground mt-1">
-              {typeof navigator !== 'undefined' && navigator.platform?.includes('Mac') ? 'Cmd' : 'Ctrl'}+Enter to generate
+            <p className="text-xs text-muted-foreground mt-1" suppressHydrationWarning>
+              {typeof window !== 'undefined' && navigator.platform?.includes('Mac') ? '⌘' : 'Ctrl'}+Enter to generate
             </p>
           </div>
 
