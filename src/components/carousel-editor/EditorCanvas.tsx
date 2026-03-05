@@ -1,6 +1,7 @@
 'use client'
 
 import { useRef, useState, useEffect } from 'react'
+import { Loader2 } from 'lucide-react'
 import { KonvaCanvas } from './KonvaCanvasWrapper'
 import type { SlideLayerOverride } from '@/types/database'
 
@@ -14,6 +15,8 @@ interface EditorCanvasProps {
   onLayerChange: (layerName: string, override: SlideLayerOverride) => void
   onLayerSelect: (layerName: string | null) => void
   isLiveTextMode: boolean
+  isLoadingTextFree?: boolean
+  onThumbnailUpdate?: (dataUrl: string) => void
 }
 
 export function EditorCanvas({
@@ -26,6 +29,8 @@ export function EditorCanvas({
   onLayerChange,
   onLayerSelect,
   isLiveTextMode,
+  isLoadingTextFree,
+  onThumbnailUpdate,
 }: EditorCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const [containerSize, setContainerSize] = useState({ width: 600, height: 750 })
@@ -50,8 +55,14 @@ export function EditorCanvas({
   return (
     <div
       ref={containerRef}
-      className="flex-1 flex items-center justify-center bg-muted/20 p-4 min-h-0 overflow-hidden"
+      className="relative flex-1 flex items-center justify-center bg-muted/20 p-4 min-h-0 overflow-hidden"
     >
+      {isLoadingTextFree && (
+        <div className="absolute top-6 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 bg-black/60 text-white text-xs px-3 py-1.5 rounded-full backdrop-blur-sm">
+          <Loader2 className="w-3 h-3 animate-spin" />
+          Preparing live edit...
+        </div>
+      )}
       <KonvaCanvas
         key={`${templateId}-${slideIndex}`}
         imageUrl={imageUrl}
@@ -64,6 +75,7 @@ export function EditorCanvas({
         onLayerSelect={onLayerSelect}
         selectedLayer={selectedLayer}
         isLiveTextMode={isLiveTextMode}
+        onThumbnailUpdate={onThumbnailUpdate}
       />
     </div>
   )

@@ -1493,6 +1493,66 @@ function applyOverride(overrides, layerName, prop, defaultValue) {
 }
 
 /**
+ * Load a base image with optional pan/zoom overrides.
+ * Creates an HTTPImageLoader node and, if overrides exist, composites it onto
+ * an EmptyImage canvas via ImageCompositeWithOffset (supports negative x/y).
+ *
+ * @param {object} workflow
+ * @param {object} overrides - layer_overrides from editor (or null)
+ * @param {string} imageUrl - the image URL to load
+ * @param {object} opts
+ * @param {string} opts.loaderNode - node ID for the HTTPImageLoader (e.g. "base_image")
+ * @param {string} opts.compositeNode - node ID for the composite output (e.g. "comp_base_image")
+ * @param {number} opts.defaultW - default width (frame or circle)
+ * @param {number} opts.defaultH - default height
+ * @param {number} [opts.defaultX=0] - default x position
+ * @param {number} [opts.defaultY=0] - default y position
+ * @returns {string} the output node ID (compositeNode if overrides exist, loaderNode otherwise)
+ */
+function loadBaseImageWithOverrides(workflow, overrides, imageUrl, opts) {
+    const { loaderNode, compositeNode, defaultW, defaultH } = opts;
+    const defaultX = opts.defaultX ?? 0;
+    const defaultY = opts.defaultY ?? 0;
+
+    const imgW = applyOverride(overrides, 'base_image', 'width', defaultW);
+    const imgH = applyOverride(overrides, 'base_image', 'height', defaultH);
+    const imgX = applyOverride(overrides, 'base_image', 'x', defaultX);
+    const imgY = applyOverride(overrides, 'base_image', 'y', defaultY);
+    const hasOverrides = imgW !== defaultW || imgH !== defaultH || imgX !== defaultX || imgY !== defaultY;
+
+    workflow.prompt[loaderNode] = {
+        inputs: {
+            url: imageUrl + "?t=" + Date.now(),
+            resize_mode: "fill",
+            target_width: imgW,
+            target_height: imgH
+        },
+        class_type: "HTTPImageLoader"
+    };
+
+    if (hasOverrides) {
+        workflow.prompt[loaderNode + "_canvas"] = {
+            inputs: { width: defaultW, height: defaultH, color: 0, batch_size: 1 },
+            class_type: "EmptyImage"
+        };
+        workflow.prompt[compositeNode] = {
+            inputs: {
+                canvas: [loaderNode + "_canvas", 0],
+                source: [loaderNode, 0],
+                x: imgX,
+                y: imgY,
+                resize_source: false,
+                target_width: 0,
+                target_height: 0
+            },
+            class_type: "ImageCompositeWithOffset"
+        };
+        return compositeNode;
+    }
+    return loaderNode;
+}
+
+/**
  * Add a text layer (FigmaTextWrapper + FigmaTemplateProcessor) to the workflow.
  * Respects options.omit_text (skips text entirely) and options.layer_overrides (merges positions).
  *
@@ -1519,6 +1579,9 @@ function addTextLayer(workflow, lastNode, template, inputs, layerName, textKey, 
     if (options && options.omit_text) return lastNode;
 
     const overrides = options && options.layer_overrides;
+
+    // Skip hidden layers
+    if (overrides && overrides[layerName] && overrides[layerName].hidden) return lastNode;
     const font = getFont(layer, layerName);
 
     const maxWidth = extraOpts && extraOpts.maxWidth !== undefined
@@ -1585,6 +1648,81 @@ function addTextLayer(workflow, lastNode, template, inputs, layerName, textKey, 
     return "comp_" + nodePrefix;
 }
 
+/**
+ * Render user-added custom text layers (from layer_overrides with isCustom: true).
+ * Custom layers carry their own position, font, color — not read from template.layers.
+ *
+ * @param {object} workflow
+ * @param {string} lastNode - current compositing chain node
+ * @param {object} inputs - slide text content (includes custom text via contentKey)
+ * @param {object} options - { layer_overrides, omit_text }
+ * @returns {string} the updated lastNode
+ */
+function addCustomTextLayers(workflow, lastNode, inputs, options) {
+    if (options && options.omit_text) return lastNode;
+    const overrides = options && options.layer_overrides;
+    if (!overrides) return lastNode;
+
+    // Iterate all overrides looking for custom layers
+    const customEntries = Object.entries(overrides).filter(
+        ([, ov]) => ov && ov.isCustom && !ov.hidden
+    );
+
+    for (const [layerName, ov] of customEntries) {
+        const contentKey = ov.contentKey || layerName;
+        const text = inputs[contentKey];
+        if (!text) continue;
+
+        // Resolve font path from family + weight
+        const family = ov.fontFamily || 'Saira SemiCondensed';
+        const weight = ov.fontWeight ? parseInt(ov.fontWeight, 10) : 700;
+        const fontPath = getFontPath(family, weight);
+        const fontSize = ov.fontSize || 48;
+        const color = ov.color || '#FFFFFF';
+        const maxWidth = ov.width || 400;
+        const x = ov.x || 60;
+        const y = ov.y || 600;
+
+        const nodePrefix = 'custom_' + layerName;
+
+        workflow.prompt[nodePrefix + "_image"] = {
+            inputs: {
+                text: text,
+                font_path: fontPath,
+                font_size: fontSize,
+                max_width: maxWidth,
+                text_color: color,
+                x: 0,
+                y: 0,
+                padding: 0,
+                background_color: "#00000000",
+                line_height: 0
+            },
+            class_type: "FigmaTextWrapper"
+        };
+
+        workflow.prompt["comp_" + nodePrefix] = {
+            inputs: {
+                base_image: [lastNode, 0],
+                overlay_image: [nodePrefix + "_image", 0],
+                image_x: x,
+                image_y: y,
+                image_width: 0,
+                image_height: 0,
+                image_fit_mode: "fit",
+                image_opacity: 1.0,
+                output_width: 0,
+                output_height: 0
+            },
+            class_type: "FigmaTemplateProcessor"
+        };
+
+        lastNode = "comp_" + nodePrefix;
+    }
+
+    return lastNode;
+}
+
 function buildWorkflow(templateId, inputs, options) {
     const template = TEMPLATES[templateId];
     options = options || {};
@@ -1643,6 +1781,8 @@ function buildWorkflow(templateId, inputs, options) {
 // ============================================================================
 
 function buildTextOnlyWorkflow(workflow, template, inputs, options) {
+    const overrides = options ? options.layer_overrides : null;
+
     // 1. Load parent frame from Figma (contains all static design elements)
     workflow.prompt["parent_frame"] = {
         inputs: {
@@ -1660,35 +1800,39 @@ function buildTextOnlyWorkflow(workflow, template, inputs, options) {
     lastNode = addTextLayer(workflow, lastNode, template, inputs, 'credit', 'credit', 'credit', options, { maxWidth: 500 });
 
     // 6. Load logo from URL
-    workflow.prompt["logo_image"] = {
-        inputs: {
-            url: inputs.logo_url + "?t=" + Date.now(),
-            resize_mode: "fit",
-            target_width: template.layers.logo.dimensions.width,
-            target_height: template.layers.logo.dimensions.height
-        },
-        class_type: "HTTPImageLoader"
-    };
+    if (!(overrides && overrides.logo && overrides.logo.hidden)) {
+        workflow.prompt["logo_image"] = {
+            inputs: {
+                url: inputs.logo_url + "?t=" + Date.now(),
+                resize_mode: "fit",
+                target_width: template.layers.logo.dimensions.width,
+                target_height: template.layers.logo.dimensions.height
+            },
+            class_type: "HTTPImageLoader"
+        };
 
-    // 7. Composite logo
-    workflow.prompt["comp_logo"] = {
-        inputs: {
-            base_image: [lastNode, 0],
-            overlay_image: ["logo_image", 0],
-            image_x: template.layers.logo.position.x,
-            image_y: template.layers.logo.position.y,
-            image_width: 0,
-            image_height: 0,
-            image_fit_mode: "fit",
-            image_opacity: 1.0,
-            output_width: 0,
-            output_height: 0
-        },
-        class_type: "FigmaTemplateProcessor"
-    };
+        // 7. Composite logo
+        workflow.prompt["comp_logo"] = {
+            inputs: {
+                base_image: [lastNode, 0],
+                overlay_image: ["logo_image", 0],
+                image_x: applyOverride(overrides, 'logo', 'x', template.layers.logo.position.x),
+                image_y: applyOverride(overrides, 'logo', 'y', template.layers.logo.position.y),
+                image_width: 0,
+                image_height: 0,
+                image_fit_mode: "fit",
+                image_opacity: 1.0,
+                output_width: 0,
+                output_height: 0
+            },
+            class_type: "FigmaTemplateProcessor"
+        };
+        lastNode = "comp_logo";
+    }
 
     // Output nodes
-    addOutputNodes(workflow, "comp_logo", inputs.template_id);
+    lastNode = addCustomTextLayers(workflow, lastNode, inputs, options);
+    addOutputNodes(workflow, lastNode, inputs.template_id);
 
     return workflow;
 }
@@ -1710,6 +1854,7 @@ function buildTextOnlyWorkflow(workflow, template, inputs, options) {
 // ============================================================================
 
 function buildMaskedImageWorkflow(workflow, template, inputs, options) {
+    const overrides = options ? options.layer_overrides : null;
     let lastNode = null;
 
     // Build from scratch to avoid text overlap from parent frame
@@ -1758,7 +1903,7 @@ function buildMaskedImageWorkflow(workflow, template, inputs, options) {
     }
 
     // 3. Load banner frame from Figma
-    if (template.layers.banner_frame) {
+    if (template.layers.banner_frame && !(overrides && overrides.banner_frame && overrides.banner_frame.hidden)) {
         workflow.prompt["banner_image"] = {
             inputs: {
                 image: getFigmaLayerFilename(template.layers.banner_frame.node_id)
@@ -1770,8 +1915,8 @@ function buildMaskedImageWorkflow(workflow, template, inputs, options) {
             inputs: {
                 base_image: [lastNode, 0],
                 overlay_image: ["banner_image", 0],
-                image_x: template.layers.banner_frame.position.x,
-                image_y: template.layers.banner_frame.position.y,
+                image_x: applyOverride(overrides, 'banner_frame', 'x', template.layers.banner_frame.position.x),
+                image_y: applyOverride(overrides, 'banner_frame', 'y', template.layers.banner_frame.position.y),
                 image_width: 0,
                 image_height: 0,
                 image_fit_mode: "fit",
@@ -1791,34 +1936,37 @@ function buildMaskedImageWorkflow(workflow, template, inputs, options) {
     lastNode = addTextLayer(workflow, lastNode, template, inputs, 'credit', 'credit', 'credit', options, { maxWidth: 500 });
 
     // 6. Load and composite logo
-    workflow.prompt["logo_image"] = {
-        inputs: {
-            url: inputs.logo_url + "?t=" + Date.now(),
-            resize_mode: "fit",
-            target_width: template.layers.logo.dimensions.width,
-            target_height: template.layers.logo.dimensions.height
-        },
-        class_type: "HTTPImageLoader"
-    };
+    if (!(overrides && overrides.logo && overrides.logo.hidden)) {
+        workflow.prompt["logo_image"] = {
+            inputs: {
+                url: inputs.logo_url + "?t=" + Date.now(),
+                resize_mode: "fit",
+                target_width: template.layers.logo.dimensions.width,
+                target_height: template.layers.logo.dimensions.height
+            },
+            class_type: "HTTPImageLoader"
+        };
 
-    workflow.prompt["comp_logo"] = {
-        inputs: {
-            base_image: [lastNode, 0],
-            overlay_image: ["logo_image", 0],
-            image_x: template.layers.logo.position.x,
-            image_y: template.layers.logo.position.y,
-            image_width: 0,
-            image_height: 0,
-            image_fit_mode: "fit",
-            image_opacity: 1.0,
-            output_width: 0,
-            output_height: 0
-        },
-        class_type: "FigmaTemplateProcessor"
-    };
-    lastNode = "comp_logo";
+        workflow.prompt["comp_logo"] = {
+            inputs: {
+                base_image: [lastNode, 0],
+                overlay_image: ["logo_image", 0],
+                image_x: applyOverride(overrides, 'logo', 'x', template.layers.logo.position.x),
+                image_y: applyOverride(overrides, 'logo', 'y', template.layers.logo.position.y),
+                image_width: 0,
+                image_height: 0,
+                image_fit_mode: "fit",
+                image_opacity: 1.0,
+                output_width: 0,
+                output_height: 0
+            },
+            class_type: "FigmaTemplateProcessor"
+        };
+        lastNode = "comp_logo";
+    }
 
     // Output nodes
+    lastNode = addCustomTextLayers(workflow, lastNode, inputs, options);
     addOutputNodes(workflow, lastNode, inputs.template_id);
 
     return workflow;
@@ -1830,6 +1978,7 @@ function buildMaskedImageWorkflow(workflow, template, inputs, options) {
 // ============================================================================
 
 function buildComponentBasedWorkflow(workflow, template, inputs, options) {
+    const overrides = options ? options.layer_overrides : null;
     let lastNode = null;
 
     // 1. Create solid background using EmptyImage node
@@ -1873,7 +2022,7 @@ function buildComponentBasedWorkflow(workflow, template, inputs, options) {
     }
 
     // 3. Load banner frame from Figma
-    if (template.layers.banner_frame) {
+    if (template.layers.banner_frame && !(overrides && overrides.banner_frame && overrides.banner_frame.hidden)) {
         workflow.prompt["banner_image"] = {
             inputs: {
                 image: getFigmaLayerFilename(template.layers.banner_frame.node_id)
@@ -1885,8 +2034,8 @@ function buildComponentBasedWorkflow(workflow, template, inputs, options) {
             inputs: {
                 base_image: [lastNode, 0],
                 overlay_image: ["banner_image", 0],
-                image_x: template.layers.banner_frame.position.x,
-                image_y: template.layers.banner_frame.position.y,
+                image_x: applyOverride(overrides, 'banner_frame', 'x', template.layers.banner_frame.position.x),
+                image_y: applyOverride(overrides, 'banner_frame', 'y', template.layers.banner_frame.position.y),
                 image_width: 0,
                 image_height: 0,
                 image_fit_mode: "fit",
@@ -1906,34 +2055,37 @@ function buildComponentBasedWorkflow(workflow, template, inputs, options) {
     lastNode = addTextLayer(workflow, lastNode, template, inputs, 'credit', 'credit', 'credit', options, { maxWidth: 500 });
 
     // 6. Load and composite logo
-    workflow.prompt["logo_image"] = {
-        inputs: {
-            url: inputs.logo_url + "?t=" + Date.now(),
-            resize_mode: "fit",
-            target_width: template.layers.logo.dimensions.width,
-            target_height: template.layers.logo.dimensions.height
-        },
-        class_type: "HTTPImageLoader"
-    };
+    if (!(overrides && overrides.logo && overrides.logo.hidden)) {
+        workflow.prompt["logo_image"] = {
+            inputs: {
+                url: inputs.logo_url + "?t=" + Date.now(),
+                resize_mode: "fit",
+                target_width: template.layers.logo.dimensions.width,
+                target_height: template.layers.logo.dimensions.height
+            },
+            class_type: "HTTPImageLoader"
+        };
 
-    workflow.prompt["comp_logo"] = {
-        inputs: {
-            base_image: [lastNode, 0],
-            overlay_image: ["logo_image", 0],
-            image_x: template.layers.logo.position.x,
-            image_y: template.layers.logo.position.y,
-            image_width: 0,
-            image_height: 0,
-            image_fit_mode: "fit",
-            image_opacity: 1.0,
-            output_width: 0,
-            output_height: 0
-        },
-        class_type: "FigmaTemplateProcessor"
-    };
-    lastNode = "comp_logo";
+        workflow.prompt["comp_logo"] = {
+            inputs: {
+                base_image: [lastNode, 0],
+                overlay_image: ["logo_image", 0],
+                image_x: applyOverride(overrides, 'logo', 'x', template.layers.logo.position.x),
+                image_y: applyOverride(overrides, 'logo', 'y', template.layers.logo.position.y),
+                image_width: 0,
+                image_height: 0,
+                image_fit_mode: "fit",
+                image_opacity: 1.0,
+                output_width: 0,
+                output_height: 0
+            },
+            class_type: "FigmaTemplateProcessor"
+        };
+        lastNode = "comp_logo";
+    }
 
     // Output nodes
+    lastNode = addCustomTextLayers(workflow, lastNode, inputs, options);
     addOutputNodes(workflow, lastNode, inputs.template_id);
 
     return workflow;
@@ -1944,25 +2096,21 @@ function buildComponentBasedWorkflow(workflow, template, inputs, options) {
 // ============================================================================
 
 function buildImageBasedWorkflow(workflow, template, inputs, options) {
-    let lastNode = null;
+    const overrides = options ? options.layer_overrides : null;
 
-    // 1. Load base image from URL
-    workflow.prompt["base_image"] = {
-        inputs: {
-            url: inputs.image_url + "?t=" + Date.now(),
-            resize_mode: "fill",
-            target_width: template.frame.width,
-            target_height: template.frame.height
-        },
-        class_type: "HTTPImageLoader"
-    };
-    lastNode = "base_image";
+    // 1. Load base image (with optional pan/zoom overrides)
+    let lastNode = loadBaseImageWithOverrides(workflow, overrides, inputs.image_url, {
+        loaderNode: "base_image",
+        compositeNode: "comp_base_image",
+        defaultW: template.frame.width,
+        defaultH: template.frame.height,
+    });
 
     // 2. Apply grayscale if needed (for "sad" templates)
     if (template.apply_grayscale) {
         workflow.prompt["grayscale_image"] = {
             inputs: {
-                image: ["base_image", 0],
+                image: [lastNode, 0],
                 H: 0,
                 S: -255,
                 V: 0
@@ -2006,7 +2154,7 @@ function buildImageBasedWorkflow(workflow, template, inputs, options) {
     lastNode = addTextLayer(workflow, lastNode, template, inputs, 'credit', 'credit', 'credit', options, { maxWidth: 500 });
 
     // 6. Load banner from Figma
-    if (template.layers.banner_frame) {
+    if (template.layers.banner_frame && !(overrides && overrides.banner_frame && overrides.banner_frame.hidden)) {
         workflow.prompt["banner_image"] = {
             inputs: {
                 image: getFigmaLayerFilename(template.layers.banner_frame.node_id)
@@ -2018,8 +2166,8 @@ function buildImageBasedWorkflow(workflow, template, inputs, options) {
             inputs: {
                 base_image: [lastNode, 0],
                 overlay_image: ["banner_image", 0],
-                image_x: template.layers.banner_frame.position.x,
-                image_y: template.layers.banner_frame.position.y,
+                image_x: applyOverride(overrides, 'banner_frame', 'x', template.layers.banner_frame.position.x),
+                image_y: applyOverride(overrides, 'banner_frame', 'y', template.layers.banner_frame.position.y),
                 image_width: 0,
                 image_height: 0,
                 image_fit_mode: "fit",
@@ -2033,7 +2181,7 @@ function buildImageBasedWorkflow(workflow, template, inputs, options) {
     }
 
     // 7. Load and composite logo (if provided)
-    if (inputs.logo_url) {
+    if (inputs.logo_url && !(overrides && overrides.logo && overrides.logo.hidden)) {
         workflow.prompt["logo_image"] = {
             inputs: {
                 url: inputs.logo_url + "?t=" + Date.now(),
@@ -2048,8 +2196,8 @@ function buildImageBasedWorkflow(workflow, template, inputs, options) {
             inputs: {
                 base_image: [lastNode, 0],
                 overlay_image: ["logo_image", 0],
-                image_x: template.layers.logo.position.x,
-                image_y: template.layers.logo.position.y,
+                image_x: applyOverride(overrides, 'logo', 'x', template.layers.logo.position.x),
+                image_y: applyOverride(overrides, 'logo', 'y', template.layers.logo.position.y),
                 image_width: 0,
                 image_height: 0,
                 image_fit_mode: "fit",
@@ -2063,6 +2211,7 @@ function buildImageBasedWorkflow(workflow, template, inputs, options) {
     }
 
     // Output nodes
+    lastNode = addCustomTextLayers(workflow, lastNode, inputs, options);
     addOutputNodes(workflow, lastNode, inputs.template_id);
 
     return workflow;
@@ -2074,20 +2223,15 @@ function buildImageBasedWorkflow(workflow, template, inputs, options) {
 // ============================================================================
 
 function buildImageWithGradientWorkflow(workflow, template, inputs, options) {
-    let lastNode = null;
+    const overrides = options ? options.layer_overrides : null;
 
-    // 1. Load user's image directly at frame dimensions (1080x1350)
-    // This becomes the base canvas - no EmptyImage background needed
-    workflow.prompt["user_image"] = {
-        inputs: {
-            url: inputs.image_url + "?t=" + Date.now(),
-            resize_mode: "fill",
-            target_width: template.frame.width,
-            target_height: template.frame.height
-        },
-        class_type: "HTTPImageLoader"
-    };
-    lastNode = "user_image";
+    // 1. Load user's image directly at frame dimensions (with optional pan/zoom overrides)
+    let lastNode = loadBaseImageWithOverrides(workflow, overrides, inputs.image_url, {
+        loaderNode: "user_image",
+        compositeNode: "comp_user_image",
+        defaultW: template.frame.width,
+        defaultH: template.frame.height,
+    });
 
     // 2. Load gradient overlay from Figma and composite on top
     if (template.layers.gradient_overlay) {
@@ -2117,7 +2261,7 @@ function buildImageWithGradientWorkflow(workflow, template, inputs, options) {
     }
 
     // 3. Load logo from URL (if provided)
-    if (inputs.logo_url) {
+    if (inputs.logo_url && !(overrides && overrides.logo && overrides.logo.hidden)) {
         workflow.prompt["logo_image"] = {
             inputs: {
                 url: inputs.logo_url + "?t=" + Date.now(),
@@ -2132,8 +2276,8 @@ function buildImageWithGradientWorkflow(workflow, template, inputs, options) {
             inputs: {
                 base_image: [lastNode, 0],
                 overlay_image: ["logo_image", 0],
-                image_x: template.layers.logo.position.x,
-                image_y: template.layers.logo.position.y,
+                image_x: applyOverride(overrides, 'logo', 'x', template.layers.logo.position.x),
+                image_y: applyOverride(overrides, 'logo', 'y', template.layers.logo.position.y),
                 image_width: 0,
                 image_height: 0,
                 image_fit_mode: "fit",
@@ -2183,6 +2327,7 @@ function buildImageWithGradientWorkflow(workflow, template, inputs, options) {
     lastNode = addTextLayer(workflow, lastNode, template, inputs, 'credit', 'credit', 'credit', options, { maxWidth: 500 });
 
     // Output nodes
+    lastNode = addCustomTextLayers(workflow, lastNode, inputs, options);
     addOutputNodes(workflow, lastNode, inputs.template_id);
 
     return workflow;
@@ -2194,6 +2339,7 @@ function buildImageWithGradientWorkflow(workflow, template, inputs, options) {
 // ============================================================================
 
 function buildImageWithShapeWorkflow(workflow, template, inputs, options) {
+    const overrides = options ? options.layer_overrides : null;
     let lastNode = null;
 
     // 1. Load user's image directly at frame dimensions (1080x1350)
@@ -2237,7 +2383,7 @@ function buildImageWithShapeWorkflow(workflow, template, inputs, options) {
     }
 
     // 3. Load logo from URL (if provided)
-    if (inputs.logo_url) {
+    if (inputs.logo_url && !(overrides && overrides.logo && overrides.logo.hidden)) {
         workflow.prompt["logo_image"] = {
             inputs: {
                 url: inputs.logo_url + "?t=" + Date.now(),
@@ -2252,8 +2398,8 @@ function buildImageWithShapeWorkflow(workflow, template, inputs, options) {
             inputs: {
                 base_image: [lastNode, 0],
                 overlay_image: ["logo_image", 0],
-                image_x: template.layers.logo.position.x,
-                image_y: template.layers.logo.position.y,
+                image_x: applyOverride(overrides, 'logo', 'x', template.layers.logo.position.x),
+                image_y: applyOverride(overrides, 'logo', 'y', template.layers.logo.position.y),
                 image_width: 0,
                 image_height: 0,
                 image_fit_mode: "fit",
@@ -2272,6 +2418,7 @@ function buildImageWithShapeWorkflow(workflow, template, inputs, options) {
     lastNode = addTextLayer(workflow, lastNode, template, inputs, 'credit', 'credit', 'credit', options, { maxWidth: 500 });
 
     // Output nodes
+    lastNode = addCustomTextLayers(workflow, lastNode, inputs, options);
     addOutputNodes(workflow, lastNode, inputs.template_id);
 
     return workflow;
@@ -2284,6 +2431,7 @@ function buildImageWithShapeWorkflow(workflow, template, inputs, options) {
 // ============================================================================
 
 function buildQuoteTextOnlyWorkflow(workflow, template, inputs, options) {
+    const overrides = options ? options.layer_overrides : null;
     let lastNode = null;
 
     // 1. Create background with EmptyImage (using frame background color)
@@ -2354,32 +2502,34 @@ function buildQuoteTextOnlyWorkflow(workflow, template, inputs, options) {
     }
 
     // 4. Load logo from URL
-    workflow.prompt["logo_image"] = {
-        inputs: {
-            url: inputs.logo_url + "?t=" + Date.now(),
-            resize_mode: "fit",
-            target_width: template.layers.logo.dimensions.width,
-            target_height: template.layers.logo.dimensions.height
-        },
-        class_type: "HTTPImageLoader"
-    };
+    if (!(overrides && overrides.logo && overrides.logo.hidden)) {
+        workflow.prompt["logo_image"] = {
+            inputs: {
+                url: inputs.logo_url + "?t=" + Date.now(),
+                resize_mode: "fit",
+                target_width: template.layers.logo.dimensions.width,
+                target_height: template.layers.logo.dimensions.height
+            },
+            class_type: "HTTPImageLoader"
+        };
 
-    workflow.prompt["comp_logo"] = {
-        inputs: {
-            base_image: [lastNode, 0],
-            overlay_image: ["logo_image", 0],
-            image_x: template.layers.logo.position.x,
-            image_y: template.layers.logo.position.y,
-            image_width: 0,
-            image_height: 0,
-            image_fit_mode: "fit",
-            image_opacity: 1.0,
-            output_width: 0,
-            output_height: 0
-        },
-        class_type: "FigmaTemplateProcessor"
-    };
-    lastNode = "comp_logo";
+        workflow.prompt["comp_logo"] = {
+            inputs: {
+                base_image: [lastNode, 0],
+                overlay_image: ["logo_image", 0],
+                image_x: applyOverride(overrides, 'logo', 'x', template.layers.logo.position.x),
+                image_y: applyOverride(overrides, 'logo', 'y', template.layers.logo.position.y),
+                image_width: 0,
+                image_height: 0,
+                image_fit_mode: "fit",
+                image_opacity: 1.0,
+                output_width: 0,
+                output_height: 0
+            },
+            class_type: "FigmaTemplateProcessor"
+        };
+        lastNode = "comp_logo";
+    }
 
     // 5-7. Render text layers via addTextLayer helper
     lastNode = addTextLayer(workflow, lastNode, template, inputs, 'text_box', 'headline', 'headline', options);
@@ -2387,6 +2537,7 @@ function buildQuoteTextOnlyWorkflow(workflow, template, inputs, options) {
     lastNode = addTextLayer(workflow, lastNode, template, inputs, 'credit', 'credit', 'credit', options, { maxWidth: 500 });
 
     // Output nodes
+    lastNode = addCustomTextLayers(workflow, lastNode, inputs, options);
     addOutputNodes(workflow, lastNode, inputs.template_id);
 
     return workflow;
@@ -2399,6 +2550,7 @@ function buildQuoteTextOnlyWorkflow(workflow, template, inputs, options) {
 // ============================================================================
 
 function buildSpeakerQuoteWorkflow(workflow, template, inputs, options) {
+    const overrides = options ? options.layer_overrides : null;
     let lastNode = null;
 
     // 1. Create background with EmptyImage (light background)
@@ -2530,34 +2682,37 @@ function buildSpeakerQuoteWorkflow(workflow, template, inputs, options) {
     }
 
     // 9. Load logo from URL
-    workflow.prompt["logo_image"] = {
-        inputs: {
-            url: inputs.logo_url + "?t=" + Date.now(),
-            resize_mode: "fit",
-            target_width: template.layers.logo.dimensions.width,
-            target_height: template.layers.logo.dimensions.height
-        },
-        class_type: "HTTPImageLoader"
-    };
+    if (!(overrides && overrides.logo && overrides.logo.hidden)) {
+        workflow.prompt["logo_image"] = {
+            inputs: {
+                url: inputs.logo_url + "?t=" + Date.now(),
+                resize_mode: "fit",
+                target_width: template.layers.logo.dimensions.width,
+                target_height: template.layers.logo.dimensions.height
+            },
+            class_type: "HTTPImageLoader"
+        };
 
-    workflow.prompt["comp_logo"] = {
-        inputs: {
-            base_image: [lastNode, 0],
-            overlay_image: ["logo_image", 0],
-            image_x: template.layers.logo.position.x,
-            image_y: template.layers.logo.position.y,
-            image_width: 0,
-            image_height: 0,
-            image_fit_mode: "fit",
-            image_opacity: 1.0,
-            output_width: 0,
-            output_height: 0
-        },
-        class_type: "FigmaTemplateProcessor"
-    };
-    lastNode = "comp_logo";
+        workflow.prompt["comp_logo"] = {
+            inputs: {
+                base_image: [lastNode, 0],
+                overlay_image: ["logo_image", 0],
+                image_x: applyOverride(overrides, 'logo', 'x', template.layers.logo.position.x),
+                image_y: applyOverride(overrides, 'logo', 'y', template.layers.logo.position.y),
+                image_width: 0,
+                image_height: 0,
+                image_fit_mode: "fit",
+                image_opacity: 1.0,
+                output_width: 0,
+                output_height: 0
+            },
+            class_type: "FigmaTemplateProcessor"
+        };
+        lastNode = "comp_logo";
+    }
 
     // Output nodes
+    lastNode = addCustomTextLayers(workflow, lastNode, inputs, options);
     addOutputNodes(workflow, lastNode, inputs.template_id);
 
     return workflow;
@@ -2569,6 +2724,7 @@ function buildSpeakerQuoteWorkflow(workflow, template, inputs, options) {
 // ============================================================================
 
 function buildTimelineIntroWorkflow(workflow, template, inputs, options) {
+    const overrides = options ? options.layer_overrides : null;
     let lastNode = null;
 
     // 1. Load user's image directly at frame dimensions (1080x1350)
@@ -2672,7 +2828,7 @@ function buildTimelineIntroWorkflow(workflow, template, inputs, options) {
     lastNode = addTextLayer(workflow, lastNode, template, inputs, 'credit', 'credit', 'credit', options);
 
     // 7. Load logo from URL (if provided)
-    if (inputs.logo_url) {
+    if (inputs.logo_url && !(overrides && overrides.logo && overrides.logo.hidden)) {
         workflow.prompt["logo_image"] = {
             inputs: {
                 url: inputs.logo_url + "?t=" + Date.now(),
@@ -2687,8 +2843,8 @@ function buildTimelineIntroWorkflow(workflow, template, inputs, options) {
             inputs: {
                 base_image: [lastNode, 0],
                 overlay_image: ["logo_image", 0],
-                image_x: template.layers.logo.position.x,
-                image_y: template.layers.logo.position.y,
+                image_x: applyOverride(overrides, 'logo', 'x', template.layers.logo.position.x),
+                image_y: applyOverride(overrides, 'logo', 'y', template.layers.logo.position.y),
                 image_width: 0,
                 image_height: 0,
                 image_fit_mode: "fit",
@@ -2702,6 +2858,7 @@ function buildTimelineIntroWorkflow(workflow, template, inputs, options) {
     }
 
     // Output nodes
+    lastNode = addCustomTextLayers(workflow, lastNode, inputs, options);
     addOutputNodes(workflow, lastNode, inputs.template_id);
 
     return workflow;
@@ -2713,6 +2870,7 @@ function buildTimelineIntroWorkflow(workflow, template, inputs, options) {
 // ============================================================================
 
 function buildTimelineSlideWorkflow(workflow, template, inputs, options) {
+    const overrides = options ? options.layer_overrides : null;
     let lastNode = null;
 
     // 1. Load user's image directly at frame dimensions (1080x1350)
@@ -2850,7 +3008,7 @@ function buildTimelineSlideWorkflow(workflow, template, inputs, options) {
     lastNode = addTextLayer(workflow, lastNode, template, inputs, 'credit', 'credit', 'credit', options);
 
     // 8. Load logo from URL (if provided)
-    if (inputs.logo_url) {
+    if (inputs.logo_url && !(overrides && overrides.logo && overrides.logo.hidden)) {
         workflow.prompt["logo_image"] = {
             inputs: {
                 url: inputs.logo_url + "?t=" + Date.now(),
@@ -2865,8 +3023,8 @@ function buildTimelineSlideWorkflow(workflow, template, inputs, options) {
             inputs: {
                 base_image: [lastNode, 0],
                 overlay_image: ["logo_image", 0],
-                image_x: template.layers.logo.position.x,
-                image_y: template.layers.logo.position.y,
+                image_x: applyOverride(overrides, 'logo', 'x', template.layers.logo.position.x),
+                image_y: applyOverride(overrides, 'logo', 'y', template.layers.logo.position.y),
                 image_width: 0,
                 image_height: 0,
                 image_fit_mode: "fit",
@@ -2880,6 +3038,7 @@ function buildTimelineSlideWorkflow(workflow, template, inputs, options) {
     }
 
     // Output nodes
+    lastNode = addCustomTextLayers(workflow, lastNode, inputs, options);
     addOutputNodes(workflow, lastNode, inputs.template_id);
 
     return workflow;
@@ -2893,6 +3052,7 @@ function buildTimelineSlideWorkflow(workflow, template, inputs, options) {
 
 function buildCircularMaskWorkflow(workflow, template, inputs, options) {
     let lastNode = null;
+    const overrides = options ? options.layer_overrides : null;
 
     // 1. Create navy blue background with EmptyImage
     workflow.prompt["background"] = {
@@ -2907,12 +3067,21 @@ function buildCircularMaskWorkflow(workflow, template, inputs, options) {
     lastNode = "background";
 
     // 2. Load DYNAMIC user image from URL (sized to fill circle area)
+    // If base_image overrides exist (pan/zoom), load at overridden dimensions
+    const circleW = template.layers.circle_mask.dimensions.width;
+    const circleH = template.layers.circle_mask.dimensions.height;
+    const baseImgW = applyOverride(overrides, 'base_image', 'width', circleW);
+    const baseImgH = applyOverride(overrides, 'base_image', 'height', circleH);
+    // Override x/y are relative to the circle frame origin
+    const baseImgOffsetX = applyOverride(overrides, 'base_image', 'x', template.layers.circle_mask.position.x);
+    const baseImgOffsetY = applyOverride(overrides, 'base_image', 'y', template.layers.circle_mask.position.y);
+
     workflow.prompt["base_image"] = {
         inputs: {
             url: inputs.image_url + "?t=" + Date.now(),
             resize_mode: "fill",
-            target_width: template.layers.circle_mask.dimensions.width,
-            target_height: template.layers.circle_mask.dimensions.height
+            target_width: baseImgW,
+            target_height: baseImgH
         },
         class_type: "HTTPImageLoader"
     };
@@ -2933,8 +3102,8 @@ function buildCircularMaskWorkflow(workflow, template, inputs, options) {
             inputs: {
                 image: ["circle_mask", 0],
                 upscale_method: "lanczos",
-                width: template.layers.circle_mask.dimensions.width,
-                height: template.layers.circle_mask.dimensions.height,
+                width: circleW,
+                height: circleH,
                 crop: "disabled"
             },
             class_type: "ImageScale"
@@ -2948,8 +3117,8 @@ function buildCircularMaskWorkflow(workflow, template, inputs, options) {
         inputs: {
             canvas: [lastNode, 0],
             source: ["base_image", 0],
-            x: template.layers.circle_mask.position.x,
-            y: template.layers.circle_mask.position.y,
+            x: baseImgOffsetX,
+            y: baseImgOffsetY,
             mask: [maskNode, 0],
             mask_type: template.layers.circle_mask.mask_type || "luminance",
             mask_x: 0,
@@ -2968,7 +3137,7 @@ function buildCircularMaskWorkflow(workflow, template, inputs, options) {
     lastNode = addTextLayer(workflow, lastNode, template, inputs, 'credit', 'credit', 'credit', options);
 
     // 8. Load logo from URL (if provided)
-    if (inputs.logo_url) {
+    if (inputs.logo_url && !(overrides && overrides.logo && overrides.logo.hidden)) {
         workflow.prompt["logo_image"] = {
             inputs: {
                 url: inputs.logo_url + "?t=" + Date.now(),
@@ -2983,8 +3152,8 @@ function buildCircularMaskWorkflow(workflow, template, inputs, options) {
             inputs: {
                 base_image: [lastNode, 0],
                 overlay_image: ["logo_image", 0],
-                image_x: template.layers.logo.position.x,
-                image_y: template.layers.logo.position.y,
+                image_x: applyOverride(overrides, 'logo', 'x', template.layers.logo.position.x),
+                image_y: applyOverride(overrides, 'logo', 'y', template.layers.logo.position.y),
                 image_width: 0,
                 image_height: 0,
                 image_fit_mode: "fit",
@@ -2998,6 +3167,7 @@ function buildCircularMaskWorkflow(workflow, template, inputs, options) {
     }
 
     // Output nodes
+    lastNode = addCustomTextLayers(workflow, lastNode, inputs, options);
     addOutputNodes(workflow, lastNode, inputs.template_id);
 
     return workflow;
@@ -3009,6 +3179,7 @@ function buildCircularMaskWorkflow(workflow, template, inputs, options) {
 // ============================================================================
 
 function buildTextOnlyDynamicWorkflow(workflow, template, inputs, options) {
+    const overrides = options ? options.layer_overrides : null;
     let lastNode = null;
 
     // 1. Create background with EmptyImage
@@ -3055,34 +3226,37 @@ function buildTextOnlyDynamicWorkflow(workflow, template, inputs, options) {
     lastNode = addTextLayer(workflow, lastNode, template, inputs, 'body_text', 'body_text', 'body', options);
 
     // 5. Load logo from URL
-    workflow.prompt["logo_image"] = {
-        inputs: {
-            url: inputs.logo_url + "?t=" + Date.now(),
-            resize_mode: "fit",
-            target_width: template.layers.logo.dimensions.width,
-            target_height: template.layers.logo.dimensions.height
-        },
-        class_type: "HTTPImageLoader"
-    };
+    if (!(overrides && overrides.logo && overrides.logo.hidden)) {
+        workflow.prompt["logo_image"] = {
+            inputs: {
+                url: inputs.logo_url + "?t=" + Date.now(),
+                resize_mode: "fit",
+                target_width: template.layers.logo.dimensions.width,
+                target_height: template.layers.logo.dimensions.height
+            },
+            class_type: "HTTPImageLoader"
+        };
 
-    workflow.prompt["comp_logo"] = {
-        inputs: {
-            base_image: [lastNode, 0],
-            overlay_image: ["logo_image", 0],
-            image_x: template.layers.logo.position.x,
-            image_y: template.layers.logo.position.y,
-            image_width: 0,
-            image_height: 0,
-            image_fit_mode: "fit",
-            image_opacity: 1.0,
-            output_width: 0,
-            output_height: 0
-        },
-        class_type: "FigmaTemplateProcessor"
-    };
-    lastNode = "comp_logo";
+        workflow.prompt["comp_logo"] = {
+            inputs: {
+                base_image: [lastNode, 0],
+                overlay_image: ["logo_image", 0],
+                image_x: applyOverride(overrides, 'logo', 'x', template.layers.logo.position.x),
+                image_y: applyOverride(overrides, 'logo', 'y', template.layers.logo.position.y),
+                image_width: 0,
+                image_height: 0,
+                image_fit_mode: "fit",
+                image_opacity: 1.0,
+                output_width: 0,
+                output_height: 0
+            },
+            class_type: "FigmaTemplateProcessor"
+        };
+        lastNode = "comp_logo";
+    }
 
     // Output nodes
+    lastNode = addCustomTextLayers(workflow, lastNode, inputs, options);
     addOutputNodes(workflow, lastNode, inputs.template_id);
 
     return workflow;
@@ -3094,6 +3268,7 @@ function buildTextOnlyDynamicWorkflow(workflow, template, inputs, options) {
 // ============================================================================
 
 function buildWeatherOverlayWorkflow(workflow, template, inputs, options) {
+    const overrides = options ? options.layer_overrides : null;
     let lastNode = null;
 
     // 1. Create background with EmptyImage (navy blue)
@@ -3132,32 +3307,34 @@ function buildWeatherOverlayWorkflow(workflow, template, inputs, options) {
     lastNode = "comp_background";
 
     // 3. Load logo from URL
-    workflow.prompt["logo_image"] = {
-        inputs: {
-            url: inputs.logo_url + "?t=" + Date.now(),
-            resize_mode: "fit",
-            target_width: template.layers.logo.dimensions.width,
-            target_height: template.layers.logo.dimensions.height
-        },
-        class_type: "HTTPImageLoader"
-    };
+    if (!(overrides && overrides.logo && overrides.logo.hidden)) {
+        workflow.prompt["logo_image"] = {
+            inputs: {
+                url: inputs.logo_url + "?t=" + Date.now(),
+                resize_mode: "fit",
+                target_width: template.layers.logo.dimensions.width,
+                target_height: template.layers.logo.dimensions.height
+            },
+            class_type: "HTTPImageLoader"
+        };
 
-    workflow.prompt["comp_logo"] = {
-        inputs: {
-            base_image: [lastNode, 0],
-            overlay_image: ["logo_image", 0],
-            image_x: template.layers.logo.position.x,
-            image_y: template.layers.logo.position.y,
-            image_width: 0,
-            image_height: 0,
-            image_fit_mode: "fit",
-            image_opacity: 1.0,
-            output_width: 0,
-            output_height: 0
-        },
-        class_type: "FigmaTemplateProcessor"
-    };
-    lastNode = "comp_logo";
+        workflow.prompt["comp_logo"] = {
+            inputs: {
+                base_image: [lastNode, 0],
+                overlay_image: ["logo_image", 0],
+                image_x: applyOverride(overrides, 'logo', 'x', template.layers.logo.position.x),
+                image_y: applyOverride(overrides, 'logo', 'y', template.layers.logo.position.y),
+                image_width: 0,
+                image_height: 0,
+                image_fit_mode: "fit",
+                image_opacity: 1.0,
+                output_width: 0,
+                output_height: 0
+            },
+            class_type: "FigmaTemplateProcessor"
+        };
+        lastNode = "comp_logo";
+    }
 
     // 4-6. Render text layers via addTextLayer helper
     lastNode = addTextLayer(workflow, lastNode, template, inputs, 'banner', 'banner', 'banner', options, {
@@ -3173,6 +3350,7 @@ function buildWeatherOverlayWorkflow(workflow, template, inputs, options) {
     lastNode = addTextLayer(workflow, lastNode, template, inputs, 'credit', 'credit', 'credit', options);
 
     // Output nodes
+    lastNode = addCustomTextLayers(workflow, lastNode, inputs, options);
     addOutputNodes(workflow, lastNode, inputs.template_id);
 
     return workflow;
@@ -3209,32 +3387,34 @@ function buildEndSlideWorkflow(workflow, template, inputs, options) {
     lastNode = "background";
 
     // 2. Load logo from URL
-    workflow.prompt["logo_image"] = {
-        inputs: {
-            url: inputs.logo_url + "?t=" + Date.now(),
-            resize_mode: "fit",
-            target_width: template.layers.logo.dimensions.width,
-            target_height: template.layers.logo.dimensions.height
-        },
-        class_type: "HTTPImageLoader"
-    };
+    if (!(overrides && overrides.logo && overrides.logo.hidden)) {
+        workflow.prompt["logo_image"] = {
+            inputs: {
+                url: inputs.logo_url + "?t=" + Date.now(),
+                resize_mode: "fit",
+                target_width: template.layers.logo.dimensions.width,
+                target_height: template.layers.logo.dimensions.height
+            },
+            class_type: "HTTPImageLoader"
+        };
 
-    workflow.prompt["comp_logo"] = {
-        inputs: {
-            base_image: [lastNode, 0],
-            overlay_image: ["logo_image", 0],
-            image_x: template.layers.logo.position.x,
-            image_y: template.layers.logo.position.y,
-            image_width: 0,
-            image_height: 0,
-            image_fit_mode: "fit",
-            image_opacity: 1.0,
-            output_width: 0,
-            output_height: 0
-        },
-        class_type: "FigmaTemplateProcessor"
-    };
-    lastNode = "comp_logo";
+        workflow.prompt["comp_logo"] = {
+            inputs: {
+                base_image: [lastNode, 0],
+                overlay_image: ["logo_image", 0],
+                image_x: applyOverride(overrides, 'logo', 'x', template.layers.logo.position.x),
+                image_y: applyOverride(overrides, 'logo', 'y', template.layers.logo.position.y),
+                image_width: 0,
+                image_height: 0,
+                image_fit_mode: "fit",
+                image_opacity: 1.0,
+                output_width: 0,
+                output_height: 0
+            },
+            class_type: "FigmaTemplateProcessor"
+        };
+        lastNode = "comp_logo";
+    }
 
     // 3. Render text_box (headline/instruction) using template font info
     workflow.prompt["text_box_image"] = {
@@ -3500,6 +3680,7 @@ function buildEndSlideWorkflow(workflow, template, inputs, options) {
     lastNode = "comp_app_icon";
 
     // Output nodes
+    lastNode = addCustomTextLayers(workflow, lastNode, inputs, options);
     addOutputNodes(workflow, lastNode, inputs.template_id);
 
     return workflow;

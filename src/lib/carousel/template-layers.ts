@@ -20,6 +20,8 @@ export interface TemplateLayerDef {
   defaultTextAlign?: 'left' | 'center' | 'right'
   defaultOpacity?: number
   defaultColor?: string
+  minFontSize?: number           // floor for auto-scale (defaults to max(12, defaultFontSize * 0.3))
+  maxFontSize?: number           // ceiling for auto-scale (defaults to defaultFontSize * 1.5)
   zIndex: number
   editable: boolean
   contentKey?: string        // maps to carousel_copy.slides[i].content[key]
@@ -34,16 +36,26 @@ export interface TemplateLayerMap {
 export const CANVAS_WIDTH = 1080
 export const CANVAS_HEIGHT = 1350
 
+/** Shared logo layer — identical across all templates (60, 69, 140x99) */
+const LOGO_LAYER: TemplateLayerDef = {
+  name: 'logo',
+  type: 'image',
+  defaultPosition: { x: 60, y: 69 },
+  defaultSize: { width: 140, height: 99 },
+  zIndex: 10,
+  editable: true,
+  imageSource: 'static',
+}
+
 /**
- * Layer definitions per template. Only includes layers that are meaningful
- * for the editor canvas (text, images, overlays). Decorative elements like
- * divider lines, arrows, and logos are rendered by ComfyUI and shown in
- * the background image — no need to make them interactive.
+ * Layer definitions per template. Includes editable text, images, and
+ * static design elements (banner, logo) that users can reposition.
  */
 export const TEMPLATE_LAYERS: TemplateLayerMap = {
   // ─── BREAKING NEWS ──────────────────────────────────────────────────
 
   breaking_news_text: [
+    LOGO_LAYER,
     {
       name: 'text_box',
       type: 'text',
@@ -72,6 +84,16 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       editable: true,
       imageSource: 'input',
     },
+    {
+      name: 'banner_frame',
+      type: 'image',
+      defaultPosition: { x: 60, y: 832 },
+      defaultSize: { width: 960, height: 80 },
+      zIndex: 1,
+      editable: true,
+      imageSource: 'static',
+    },
+    LOGO_LAYER,
     {
       name: 'text_box',
       type: 'text',
@@ -115,6 +137,16 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       imageSource: 'input',
     },
     {
+      name: 'banner_frame',
+      type: 'image',
+      defaultPosition: { x: 60, y: 895 },
+      defaultSize: { width: 960, height: 80 },
+      zIndex: 1,
+      editable: true,
+      imageSource: 'static',
+    },
+    LOGO_LAYER,
+    {
       name: 'text_box',
       type: 'text',
       defaultPosition: { x: 60, y: 985 },
@@ -147,6 +179,16 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
   ],
 
   breaking_news_shape: [
+    {
+      name: 'banner_frame',
+      type: 'image',
+      defaultPosition: { x: 60, y: 933 },
+      defaultSize: { width: 960, height: 75 },
+      zIndex: 1,
+      editable: true,
+      imageSource: 'static',
+    },
+    LOGO_LAYER,
     {
       name: 'text_box',
       type: 'text',
@@ -191,6 +233,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       editable: true,
       imageSource: 'input',
     },
+    LOGO_LAYER,
     {
       name: 'text_box',
       type: 'text',
@@ -248,6 +291,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       editable: true,
       imageSource: 'input',
     },
+    LOGO_LAYER,
     {
       name: 'text_box',
       type: 'text',
@@ -281,6 +325,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
   ],
 
   news_carousel_4: [
+    LOGO_LAYER,
     {
       name: 'text_box',
       type: 'text',
@@ -323,6 +368,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       editable: true,
       imageSource: 'input',
     },
+    LOGO_LAYER,
     {
       name: 'text_box',
       type: 'text',
@@ -365,6 +411,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       editable: true,
       imageSource: 'input',
     },
+    LOGO_LAYER,
     {
       name: 'text_box',
       type: 'text',
@@ -409,6 +456,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       editable: true,
       imageSource: 'input',
     },
+    LOGO_LAYER,
     {
       name: 'text_box',
       type: 'text',
@@ -457,6 +505,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
   ],
 
   lifestyle_2: [
+    LOGO_LAYER,
     {
       name: 'quote_text',
       type: 'text',
@@ -516,6 +565,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       editable: true,
       imageSource: 'input',
     },
+    LOGO_LAYER,
     {
       name: 'text_box',
       type: 'text',
@@ -558,6 +608,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       editable: true,
       imageSource: 'input',
     },
+    LOGO_LAYER,
     {
       name: 'text_box',
       type: 'text',
@@ -615,6 +666,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       editable: true,
       imageSource: 'input',
     },
+    LOGO_LAYER,
     {
       name: 'text_box',
       type: 'text',
@@ -672,6 +724,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       editable: true,
       imageSource: 'input',
     },
+    LOGO_LAYER,
     {
       name: 'text_box',
       type: 'text',
@@ -731,6 +784,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
       editable: true,
       imageSource: 'input',
     },
+    LOGO_LAYER,
     {
       name: 'text_box',
       type: 'text',
@@ -779,6 +833,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
   ],
 
   instagram_post_12: [
+    LOGO_LAYER,
     {
       name: 'text_box',
       type: 'text',
@@ -829,6 +884,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
   // ─── CIRCLE SHAPE ───────────────────────────────────────────────────
 
   circle_shape_2: [
+    LOGO_LAYER,
     {
       name: 'base_image',
       type: 'image',
@@ -886,6 +942,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
   ],
 
   circle_shape_3: [
+    LOGO_LAYER,
     {
       name: 'base_image',
       type: 'image',
@@ -943,6 +1000,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
   ],
 
   circle_shape_4: [
+    LOGO_LAYER,
     {
       name: 'headline',
       type: 'text',
@@ -978,6 +1036,7 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
   // ─── WEATHER ────────────────────────────────────────────────────────
 
   weather_color_overlay: [
+    LOGO_LAYER,
     {
       name: 'banner',
       type: 'text',

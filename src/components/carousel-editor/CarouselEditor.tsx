@@ -7,6 +7,7 @@ import { SlideStrip } from './SlideStrip'
 import { EditorCanvas } from './EditorCanvas'
 import { PropertiesPanel } from './PropertiesPanel'
 import { EditorToolbar } from './EditorToolbar'
+import { getTemplateLayers } from '@/lib/carousel/template-layers'
 import type { CarouselStructure, CarouselCopy, CarouselSlideCopy, SlideLayerOverride } from '@/types/database'
 
 /** Fonts used by carousel templates — self-hosted from VPS to match ComfyUI exactly.
@@ -54,11 +55,22 @@ export function CarouselEditor({
   // Phase 4: Font preloading
   const [fontsReady, setFontsReady] = useState(false)
 
+  // Live thumbnail overrides: data URLs from Konva stage export
+  const [thumbnailOverrides, setThumbnailOverrides] = useState<Record<number, string>>({})
+
   // Phase 5: Text-free background images (one per slide)
   const [textFreeUrls, setTextFreeUrls] = useState<Record<number, string>>({})
+  const textFreeUrlsRef = useRef<Record<number, string>>({}) // ref mirror to avoid stale closures in pre-load queue
   const textFreeFetchingRef = useRef<Set<number>>(new Set())
-  const textFreeFailedRef = useRef<Set<number>>(new Set())
+  const textFreeFailedRef = useRef<Map<number, number>>(new Map()) // slideIndex → failedAt timestamp (retry after 30s)
   const abortControllersRef = useRef<Map<number, AbortController>>(new Map())
+  const preloadPriorityRef = useRef<number | null>(null) // signal pre-load queue to yield for this slide
+  // Stale text-free BGs: keep showing old BG in live mode while re-fetching new one
+  const [staleTextFreeSlides, setStaleTextFreeSlides] = useState<Set<number>>(new Set())
+  const baseImageRefetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  // Keep textFreeUrlsRef in sync with state (avoids stale closures in pre-load queue)
+  useEffect(() => { textFreeUrlsRef.current = textFreeUrls }, [textFreeUrls])
 
   // Phase 4: Preload carousel fonts via document.fonts API
   useEffect(() => {
@@ -80,21 +92,24 @@ export function CarouselEditor({
     if (structure?.slide_type === 'end_slide') return
 
     // Already have it, already fetching, or previously failed
-    if (textFreeUrls[slideIndex]) return
+    if (textFreeUrlsRef.current[slideIndex]) return
     if (textFreeFetchingRef.current.has(slideIndex)) return
-    if (textFreeFailedRef.current.has(slideIndex)) {
-      console.log('[CarouselEditor] Skipping text-free fetch for slide', slideIndex, '(previously failed — set image_url to retry)')
+    const failedAt = textFreeFailedRef.current.get(slideIndex)
+    if (failedAt !== undefined && Date.now() - failedAt < 30000) {
+      console.log('[CarouselEditor] Skipping text-free fetch for slide', slideIndex, '(failed recently — retry after 30s)')
       return
     }
 
     // Skip if template requires image_url but slide doesn't have one
-    // requires_image can be boolean true or string "True" from DB
-    // image_url can be at slide level (from SlideEditModal) or in content (from content route injection)
-    const needsImage = structure?.requires_image === true || structure?.requires_image === 'True' as unknown
+    // Check both: structure.requires_image from DB AND layer defs with imageSource: 'input'
+    // (VPS workflow builder rejects templates with base_image layer when no image_url is provided)
+    const needsImage = structure?.requires_image === true
+      || structure?.requires_image === 'True' as unknown
+      || getTemplateLayers(slide.template_id).some(l => l.type === 'image' && l.imageSource === 'input')
     const slideImageUrl = slide.image_url || slide.content?.image_url
     if (!slideImageUrl && needsImage) {
       console.log('[CarouselEditor] Skipping text-free fetch for slide', slideIndex, '— no image_url (generate one first)')
-      textFreeFailedRef.current.add(slideIndex)
+      textFreeFailedRef.current.set(slideIndex, Date.now())
       return
     }
 
@@ -122,6 +137,7 @@ export function CarouselEditor({
           slidePosition: slideIndex,
           templateId: slide.template_id,
           inputs,
+          layer_overrides: slide.layer_overrides ?? undefined,
           omit_text: true,
         }),
         signal: controller.signal,
@@ -130,7 +146,7 @@ export function CarouselEditor({
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}))
         console.error('[CarouselEditor] Text-free BG fetch failed:', res.status, errData.error || '')
-        textFreeFailedRef.current.add(slideIndex)
+        textFreeFailedRef.current.set(slideIndex, Date.now())
         return
       }
 
@@ -138,22 +154,77 @@ export function CarouselEditor({
       if (data.image_url) {
         console.log('[CarouselEditor] Text-free BG ready for slide', slideIndex)
         setTextFreeUrls(prev => ({ ...prev, [slideIndex]: data.image_url }))
+        // Clear stale flag — fresh text-free BG has arrived
+        setStaleTextFreeSlides(prev => {
+          if (!prev.has(slideIndex)) return prev
+          const updated = new Set(prev)
+          updated.delete(slideIndex)
+          return updated
+        })
       }
     } catch (err: unknown) {
       if (err instanceof Error && err.name === 'AbortError') return
       console.error('[CarouselEditor] Text-free BG fetch error:', err)
-      textFreeFailedRef.current.add(slideIndex)
+      textFreeFailedRef.current.set(slideIndex, Date.now())
     } finally {
       textFreeFetchingRef.current.delete(slideIndex)
       abortControllersRef.current.delete(slideIndex)
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [carouselCopy.slides, carouselStructure.slides, runId, textFreeUrls])
+  }, [carouselCopy.slides, carouselStructure.slides, runId])
 
   // Trigger text-free BG fetch when selecting a slide
   useEffect(() => {
     fetchTextFreeBg(selectedSlideIndex)
   }, [selectedSlideIndex, fetchTextFreeBg])
+
+  // Pre-load queue: fetch text-free BGs for all slides sequentially after fonts are ready
+  const fetchTextFreeBgRef = useRef(fetchTextFreeBg)
+  useEffect(() => { fetchTextFreeBgRef.current = fetchTextFreeBg }, [fetchTextFreeBg])
+
+  useEffect(() => {
+    if (!fontsReady) return
+
+    let cancelled = false
+    const slides = carouselCopy.slides
+
+    async function preloadAll() {
+      // 1. Fetch current slide first (highest priority)
+      if (cancelled) return
+      await fetchTextFreeBgRef.current(selectedSlideIndex)
+
+      // 2. Fetch remaining slides sequentially
+      for (let i = 0; i < slides.length; i++) {
+        if (cancelled) return
+        if (i === selectedSlideIndex) continue // already done
+
+        // Check for priority interruption — user selected a different slide
+        const priority = preloadPriorityRef.current
+        if (priority !== null && priority !== i) {
+          // Yield: fetch the priority slide first, then resume
+          preloadPriorityRef.current = null
+          await fetchTextFreeBgRef.current(priority)
+          if (cancelled) return
+        }
+
+        // Skip end slides
+        const structure = carouselStructure.slides[i]
+        if (structure?.slide_type === 'end_slide') continue
+
+        // Skip slides with no text layers
+        const templateId = slides[i]?.template_id
+        if (templateId && getTemplateLayers(templateId).filter(l => l.type === 'text').length === 0) continue
+
+        await fetchTextFreeBgRef.current(i)
+      }
+    }
+
+    preloadAll()
+
+    return () => { cancelled = true }
+  // Only run once when fonts become ready — refs handle the rest
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fontsReady])
 
   // Cleanup abort controllers on unmount
   useEffect(() => {
@@ -182,9 +253,20 @@ export function CarouselEditor({
   const currentTextFreeUrl = textFreeUrls[selectedSlideIndex]
   const isLiveTextMode = fontsReady && !!currentTextFreeUrl && !isEndSlide
 
+  // Loading state: fonts ready but text-free BG not yet available, OR stale (re-fetching after image change)
+  const hasTextLayers = currentSlide?.template_id
+    ? getTemplateLayers(currentSlide.template_id).some(l => l.type === 'text')
+    : false
+  const isCurrentSlideStale = staleTextFreeSlides.has(selectedSlideIndex)
+  const isLoadingTextFree = fontsReady && (!currentTextFreeUrl || isCurrentSlideStale) && !isEndSlide && hasTextLayers
+
   const handleSlideSelect = useCallback((index: number) => {
     setSelectedSlideIndex(index)
     setSelectedLayer(null) // deselect layer when switching slides
+    // Signal pre-load queue to prioritize this slide if not cached
+    if (!textFreeUrlsRef.current[index]) {
+      preloadPriorityRef.current = index
+    }
   }, [])
 
   const handleFieldChange = useCallback((key: string, value: string) => {
@@ -192,23 +274,24 @@ export function CarouselEditor({
       ...prev,
       slides: prev.slides.map((slide, i) => {
         if (i !== selectedSlideIndex) return slide
-        return {
-          ...slide,
-          content: { ...slide.content, [key]: value },
+        const updated = { ...slide, content: { ...slide.content, [key]: value } }
+        // When image_url changes, also clear base_image crop overrides (new image needs default crop)
+        if (key === 'image_url' && slide.layer_overrides?.base_image) {
+          const { base_image: _, ...restOverrides } = slide.layer_overrides
+          updated.layer_overrides = Object.keys(restOverrides).length > 0 ? restOverrides : undefined
         }
+        return updated
       }),
     }))
     setModifiedSlides(prev => new Set(prev).add(selectedSlideIndex))
 
-    // When image_url is set, clear failed cache so text-free BG fetch retries
+    // When image_url is set, mark text-free BG stale and re-fetch
     if (key === 'image_url') {
       textFreeFailedRef.current.delete(selectedSlideIndex)
-      // Also clear cached text-free URL since the image changed
-      setTextFreeUrls(prev => {
-        const updated = { ...prev }
-        delete updated[selectedSlideIndex]
-        return updated
-      })
+      textFreeFetchingRef.current.delete(selectedSlideIndex)
+      setStaleTextFreeSlides(prev => new Set(prev).add(selectedSlideIndex))
+      delete textFreeUrlsRef.current[selectedSlideIndex]
+      queueMicrotask(() => fetchTextFreeBgRef.current(selectedSlideIndex))
     }
   }, [selectedSlideIndex])
 
@@ -230,6 +313,21 @@ export function CarouselEditor({
       }),
     }))
     setModifiedSlides(prev => new Set(prev).add(selectedSlideIndex))
+
+    // When base_image/banner_frame/logo position changes, debounce re-fetch the text-free BG
+    // so the VPS-rendered preview reflects the new layout
+    if (layerName === 'base_image' || layerName === 'banner_frame' || layerName === 'logo') {
+      if (baseImageRefetchTimerRef.current) clearTimeout(baseImageRefetchTimerRef.current)
+      baseImageRefetchTimerRef.current = setTimeout(() => {
+        baseImageRefetchTimerRef.current = null
+        // Mark stale (keeps old BG visible), clear guards, and re-fetch
+        setStaleTextFreeSlides(prev => new Set(prev).add(selectedSlideIndex))
+        textFreeFailedRef.current.delete(selectedSlideIndex)
+        textFreeFetchingRef.current.delete(selectedSlideIndex)
+        delete textFreeUrlsRef.current[selectedSlideIndex]
+        queueMicrotask(() => fetchTextFreeBgRef.current(selectedSlideIndex))
+      }, 800)
+    }
   }, [selectedSlideIndex])
 
   const handleSlideUpdated = useCallback((position: number, newImageUrl: string, newCopy: CarouselSlideCopy) => {
@@ -245,6 +343,25 @@ export function CarouselEditor({
     setModifiedSlides(prev => {
       const updated = new Set(prev)
       updated.delete(position)
+      return updated
+    })
+    // Invalidate text-free BG cache — slide was re-rendered with new content
+    setTextFreeUrls(prev => {
+      const updated = { ...prev }
+      delete updated[position]
+      return updated
+    })
+    textFreeFailedRef.current.delete(position)
+    // Clear stale flag and live thumbnail — slide has a fresh baked render
+    setStaleTextFreeSlides(prev => {
+      if (!prev.has(position)) return prev
+      const updated = new Set(prev)
+      updated.delete(position)
+      return updated
+    })
+    setThumbnailOverrides(prev => {
+      const updated = { ...prev }
+      delete updated[position]
       return updated
     })
   }, [])
@@ -265,7 +382,65 @@ export function CarouselEditor({
       return updated
     })
     setSelectedLayer(null)
+    // Clear live thumbnail — slide was reset to original
+    setThumbnailOverrides(prev => {
+      const updated = { ...prev }
+      delete updated[selectedSlideIndex]
+      return updated
+    })
   }, [selectedSlideIndex, initialCopy])
+
+  const handleAddCustomText = useCallback(() => {
+    // Generate unique layer name based on existing custom layers
+    const currentSlide = carouselCopy.slides[selectedSlideIndex]
+    const existingOverrides = currentSlide?.layer_overrides ?? {}
+    const customCount = Object.values(existingOverrides).filter(o => o.isCustom).length
+    const layerName = `custom_text_${customCount + 1}`
+    const contentKey = layerName
+
+    // Copy style from the template's headline layer (first text layer)
+    const templateId = currentSlide?.template_id
+    const templateTextLayer = templateId
+      ? getTemplateLayers(templateId).find(l => l.type === 'text' && l.contentKey === 'headline')
+      : null
+
+    setCarouselCopy(prev => ({
+      ...prev,
+      slides: prev.slides.map((slide, i) => {
+        if (i !== selectedSlideIndex) return slide
+        return {
+          ...slide,
+          content: {
+            ...slide.content,
+            [contentKey]: 'New Text',
+          },
+          layer_overrides: {
+            ...slide.layer_overrides,
+            [layerName]: {
+              isCustom: true,
+              contentKey,
+              x: 60,
+              y: 600,
+              width: 400,
+              height: 100,
+              fontSize: 48,
+              fontFamily: templateTextLayer?.defaultFontFamily ?? 'Saira SemiCondensed',
+              fontWeight: templateTextLayer?.defaultFontWeight ?? '700',
+              color: templateTextLayer?.defaultColor ?? '#FFFFFF',
+              textAlign: 'left',
+              lineHeight: 1.2,
+            },
+          },
+        }
+      }),
+    }))
+    setModifiedSlides(prev => new Set(prev).add(selectedSlideIndex))
+    setSelectedLayer(layerName)
+  }, [selectedSlideIndex, carouselCopy.slides])
+
+  const handleThumbnailUpdate = useCallback((dataUrl: string) => {
+    setThumbnailOverrides(prev => ({ ...prev, [selectedSlideIndex]: dataUrl }))
+  }, [selectedSlideIndex])
 
   const handleSave = useCallback(async () => {
     setIsSaving(true)
@@ -315,6 +490,7 @@ export function CarouselEditor({
           selectedIndex={selectedSlideIndex}
           modifiedSlides={modifiedSlides}
           onSlideSelect={handleSlideSelect}
+          thumbnailOverrides={thumbnailOverrides}
         />
 
         {/* Center: Canvas */}
@@ -329,6 +505,8 @@ export function CarouselEditor({
             onLayerChange={handleLayerChange}
             onLayerSelect={setSelectedLayer}
             isLiveTextMode={isLiveTextMode}
+            isLoadingTextFree={isLoadingTextFree}
+            onThumbnailUpdate={handleThumbnailUpdate}
           />
 
           {/* Bottom toolbar */}
@@ -351,8 +529,12 @@ export function CarouselEditor({
           isRendering={false}
           runId={runId}
           slidePosition={selectedSlideIndex}
+          selectedLayer={selectedLayer}
+          layerOverrides={currentSlide?.layer_overrides}
           onFieldChange={handleFieldChange}
           onSlideUpdated={handleSlideUpdated}
+          onLayerChange={handleLayerChange}
+          onAddCustomText={handleAddCustomText}
         />
       </div>
     </div>

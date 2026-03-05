@@ -1,7 +1,8 @@
 'use client'
 
 import React, { useRef, useState, useEffect, useCallback } from 'react'
-import { Stage, Layer, Image as KonvaImage, Text, Rect, Transformer, Label, Tag } from 'react-konva'
+import { Stage, Layer, Group, Image as KonvaImage, Text, Rect, Transformer, Label, Tag } from 'react-konva'
+import KonvaLib from 'konva'
 import type Konva from 'konva'
 import { CANVAS_WIDTH, CANVAS_HEIGHT, getTemplateLayers } from '@/lib/carousel/template-layers'
 import type { TemplateLayerDef } from '@/lib/carousel/template-layers'
@@ -18,6 +19,7 @@ interface KonvaCanvasProps {
   onLayerSelect: (layerName: string | null) => void
   selectedLayer: string | null
   isLiveTextMode: boolean
+  onThumbnailUpdate?: (dataUrl: string) => void
 }
 
 /** Map CSS font-weight strings to Konva fontStyle values.
@@ -40,6 +42,48 @@ function toCarouselFontFamily(family?: string): string {
   if (family.toLowerCase().includes('saira')) return 'Saira SemiCondensed Carousel'
   if (family.toLowerCase().includes('montserrat')) return 'Montserrat Carousel'
   return family
+}
+
+/** Auto-scale: find the largest fontSize where text fits within maxWidth x maxHeight.
+ *  Uses binary search on a temporary Konva.Text node for measurement (7 iterations max). */
+function fitTextToBox(
+  text: string,
+  maxWidth: number,
+  maxHeight: number,
+  fontFamily: string,
+  fontStyle: string,
+  lineHeight: number,
+  maxFontSize: number,
+  minFontSize: number = 12,
+): number {
+  const trimmed = text.trim()
+  if (!trimmed) return maxFontSize // empty → use default (no scaling)
+
+  let lo = minFontSize
+  let hi = maxFontSize
+  const measureNode = new KonvaLib.Text({
+    text: trimmed,
+    width: maxWidth,
+    fontFamily,
+    fontStyle,
+    lineHeight,
+  })
+
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2)
+    measureNode.fontSize(mid)
+    if (measureNode.height() <= maxHeight) {
+      lo = mid
+    } else {
+      hi = mid - 1
+    }
+  }
+
+  // Final check at lo
+  measureNode.fontSize(lo)
+  const fits = measureNode.height() <= maxHeight
+  measureNode.destroy()
+  return fits ? lo : Math.max(minFontSize, lo - 1)
 }
 
 /** Hook to load an image for Konva */
@@ -99,12 +143,48 @@ export function KonvaCanvas({
   onLayerSelect,
   selectedLayer,
   isLiveTextMode,
+  onThumbnailUpdate,
 }: KonvaCanvasProps) {
   const stageRef = useRef<Konva.Stage>(null)
   const transformerRef = useRef<Konva.Transformer>(null)
   const layerNodeRefs = useRef<Map<string, Konva.Node>>(new Map())
 
+  // Auto-scale: cache to avoid recalculating when inputs haven't changed
+  const autoScaleCacheRef = useRef<Map<string, number>>(new Map())
+  // Auto-scale: debounce timer for writing fontSize to layer_overrides
+  const autoScaleTimerRef = useRef<Map<string, NodeJS.Timeout>>(new Map())
+
+  // Cleanup auto-scale debounce timers on unmount
+  useEffect(() => {
+    const timers = autoScaleTimerRef.current
+    return () => { timers.forEach(t => clearTimeout(t)); timers.clear() }
+  }, [])
+
+  // Thumbnail export: debounced stage snapshot for SlideStrip
+  const thumbnailTimerRef = useRef<NodeJS.Timeout | null>(null)
+  useEffect(() => {
+    if (!onThumbnailUpdate || !isLiveTextMode) return
+    const stage = stageRef.current
+    if (!stage) return
+
+    if (thumbnailTimerRef.current) clearTimeout(thumbnailTimerRef.current)
+    thumbnailTimerRef.current = setTimeout(() => {
+      try {
+        const dataUrl = stage.toDataURL({ pixelRatio: 0.5 })
+        onThumbnailUpdate(dataUrl)
+      } catch { /* canvas tainted or not ready */ }
+    }, 300)
+
+    return () => {
+      if (thumbnailTimerRef.current) clearTimeout(thumbnailTimerRef.current)
+    }
+  }, [isLiveTextMode, onThumbnailUpdate, slideContent, layerOverrides])
+
   const [bgImage] = useImage(imageUrl)
+  // Only load the raw input image in baked mode (no text-free BG).
+  // In live text mode the VPS-rendered background already composites the image.
+  const inputImageUrl = !isLiveTextMode ? (slideContent.image_url ?? '') : ''
+  const [inputImage] = useImage(inputImageUrl)
   const [hoveredLayer, setHoveredLayer] = useState<string | null>(null)
   const layers = getTemplateLayers(templateId)
 
@@ -136,11 +216,17 @@ export function KonvaCanvas({
     tr.getLayer()?.batchDraw()
   }, [selectedLayer])
 
+  // Derived: is the selected layer an image layer? (used for Transformer config)
+  const selectedDef = selectedLayer ? layers.find(d => d.name === selectedLayer) : null
+  const isSelectedImageLayer = selectedDef?.type === 'image' && selectedDef?.imageSource === 'input'
+
   const handleDragEnd = useCallback((layerName: string, e: Konva.KonvaEventObject<DragEvent>) => {
     const node = e.target
     onLayerChange(layerName, {
       x: Math.round(node.x()),
       y: Math.round(node.y()),
+      width: Math.round(node.width()),
+      height: Math.round(node.height()),
     })
   }, [onLayerChange])
 
@@ -153,11 +239,16 @@ export function KonvaCanvas({
     node.scaleX(1)
     node.scaleY(1)
 
+    const newWidth = Math.round(node.width() * scaleNodeX)
+    const newHeight = Math.round(node.height() * scaleNodeY)
+    node.width(newWidth)
+    node.height(newHeight)
+
     onLayerChange(layerName, {
       x: Math.round(node.x()),
       y: Math.round(node.y()),
-      width: Math.round(Math.max(5, node.width() * scaleNodeX)),
-      height: Math.round(Math.max(5, node.height() * scaleNodeY)),
+      width: newWidth,
+      height: newHeight,
     })
   }, [onLayerChange])
 
@@ -176,16 +267,41 @@ export function KonvaCanvas({
     }
   }, [])
 
-  const handleMouseEnter = useCallback((layerName: string) => {
+  const handleMouseEnter = useCallback((layerName: string, cursorType: 'move' | 'grab' = 'move') => {
     setHoveredLayer(layerName)
     const stage = stageRef.current
-    if (stage) stage.container().style.cursor = 'move'
+    if (stage) stage.container().style.cursor = cursorType
   }, [])
 
   const handleMouseLeave = useCallback(() => {
     setHoveredLayer(null)
     const stage = stageRef.current
     if (stage) stage.container().style.cursor = 'default'
+  }, [])
+
+  /** Drag bound function for image layer — ensures image always covers the frame */
+  const makeImageDragBound = useCallback((frameDef: TemplateLayerDef) => {
+    return function dragBoundFunc(this: Konva.Node, pos: { x: number; y: number }) {
+      const imgW = this.width()
+      const imgH = this.height()
+      const frameX = frameDef.defaultPosition.x
+      const frameY = frameDef.defaultPosition.y
+      const frameW = frameDef.defaultSize.width
+      const frameH = frameDef.defaultSize.height
+
+      // Image top-left can go as far left/up as needed, but must cover frame
+      // Max x: image left edge <= frame left edge
+      // Min x: image right edge >= frame right edge → x >= frameX + frameW - imgW
+      const maxX = frameX
+      const minX = frameX + frameW - imgW
+      const maxY = frameY
+      const minY = frameY + frameH - imgH
+
+      return {
+        x: Math.min(maxX, Math.max(minX, pos.x)),
+        y: Math.min(maxY, Math.max(minY, pos.y)),
+      }
+    }
   }, [])
 
   /** Render outline rect + label for a layer */
@@ -285,6 +401,9 @@ export function KonvaCanvas({
             .filter(def => def.editable)
             .sort((a, b) => a.zIndex - b.zIndex)
             .map(def => {
+              // Skip hidden layers
+              if (layerOverrides?.[def.name]?.hidden) return null
+
               const resolved = resolveLayer(def, layerOverrides?.[def.name])
               const isSelected = selectedLayer === def.name
               const isHovered = hoveredLayer === def.name
@@ -298,6 +417,46 @@ export function KonvaCanvas({
                 const fontFamily = isLiveTextMode ? toCarouselFontFamily(def.defaultFontFamily) : (def.defaultFontFamily ?? 'Inter')
                 const lineHeight = isLiveTextMode && def.defaultLineHeight ? def.defaultLineHeight : undefined
 
+                // Auto-scale fontSize in live text mode (skip credits and non-editable layers)
+                let fontSize = resolved.fontSize ?? 48
+                const skipAutoScale = def.contentKey === 'credit' || !def.editable
+                if (isLiveTextMode && !skipAutoScale) {
+                  const defaultFs = def.defaultFontSize ?? 48
+                  const maxFs = def.maxFontSize ?? Math.round(defaultFs * 1.5)
+                  const minFs = def.minFontSize ?? Math.max(12, Math.round(defaultFs * 0.3))
+
+                  // Cache key to avoid recalculating when inputs haven't changed
+                  const cacheKey = `${def.name}:${text}:${resolved.width}:${resolved.height}:${fontFamily}:${fontStyle}:${maxFs}`
+                  const cached = autoScaleCacheRef.current.get(cacheKey)
+                  if (cached !== undefined) {
+                    fontSize = cached
+                  } else {
+                    fontSize = fitTextToBox(
+                      text,
+                      resolved.width,
+                      resolved.height,
+                      fontFamily,
+                      fontStyle,
+                      def.defaultLineHeight ?? 1.2,
+                      maxFs,
+                      minFs,
+                    )
+                    autoScaleCacheRef.current.set(cacheKey, fontSize)
+                  }
+
+                  // Write computed fontSize to layer_overrides (debounced, only if different)
+                  const currentOverrideFontSize = layerOverrides?.[def.name]?.fontSize
+                  if (currentOverrideFontSize !== fontSize) {
+                    const existingTimer = autoScaleTimerRef.current.get(def.name)
+                    if (existingTimer) clearTimeout(existingTimer)
+                    const computedSize = fontSize
+                    autoScaleTimerRef.current.set(def.name, setTimeout(() => {
+                      onLayerChange(def.name, { fontSize: computedSize })
+                      autoScaleTimerRef.current.delete(def.name)
+                    }, 100))
+                  }
+                }
+
                 return (
                   <React.Fragment key={def.name}>
                     {/* Always-visible outline + label */}
@@ -309,7 +468,7 @@ export function KonvaCanvas({
                       width={resolved.width}
                       height={resolved.height}
                       text={text}
-                      fontSize={resolved.fontSize ?? 48}
+                      fontSize={fontSize}
                       fontFamily={fontFamily}
                       fontStyle={fontStyle}
                       fill={textFill}
@@ -318,6 +477,13 @@ export function KonvaCanvas({
                       verticalAlign="top"
                       lineHeight={lineHeight}
                       draggable
+                      hitFunc={(context, shape) => {
+                        // Fill entire bounding box so drag works on empty space too
+                        context.beginPath()
+                        context.rect(0, 0, shape.width(), shape.height())
+                        context.closePath()
+                        context.fillStrokeShape(shape)
+                      }}
                       onClick={() => onLayerSelect(def.name)}
                       onTap={() => onLayerSelect(def.name)}
                       onDragEnd={(e) => handleDragEnd(def.name, e)}
@@ -330,7 +496,120 @@ export function KonvaCanvas({
               }
 
               if (def.type === 'image' && def.imageSource === 'input') {
-                return null
+                // Frame bounds from template definition
+                const frameX = def.defaultPosition.x
+                const frameY = def.defaultPosition.y
+                const frameW = def.defaultSize.width
+                const frameH = def.defaultSize.height
+
+                if (isLiveTextMode) {
+                  // In live text mode, the text-free BG already has the image composited
+                  // with proper fill-crop, gradient overlays, and logo.
+                  // Render only a transparent hit area for selection (like text in baked mode).
+                  return (
+                    <React.Fragment key={def.name}>
+                      {renderLayerChrome(def, { x: frameX, y: frameY, width: frameW, height: frameH, fontSize: undefined, opacity: 1 }, isSelected, isHovered)}
+                      <Rect
+                        ref={(node) => registerRef(def.name, node)}
+                        x={frameX}
+                        y={frameY}
+                        width={frameW}
+                        height={frameH}
+                        fill="transparent"
+                        draggable={false}
+                        onClick={() => onLayerSelect(def.name)}
+                        onTap={() => onLayerSelect(def.name)}
+                        onMouseEnter={() => handleMouseEnter(def.name, 'grab')}
+                        onMouseLeave={handleMouseLeave}
+                      />
+                    </React.Fragment>
+                  )
+                }
+
+                // Baked mode: render the raw input image (no text-free BG available)
+                if (!inputImage) return null // image not loaded yet
+
+                // Compute "fill" crop defaults matching ComfyUI's resize_mode: "fill"
+                // Scale image so it covers the frame, then center-crop the overflow
+                const hasOverrides = layerOverrides?.[def.name] != null
+                let imgX: number, imgY: number, imgW: number, imgH: number
+                if (hasOverrides) {
+                  imgX = layerOverrides![def.name]!.x ?? frameX
+                  imgY = layerOverrides![def.name]!.y ?? frameY
+                  imgW = layerOverrides![def.name]!.width ?? frameW
+                  imgH = layerOverrides![def.name]!.height ?? frameH
+                } else {
+                  // Fill-crop: scale to cover frame, center the overflow
+                  const natW = inputImage.naturalWidth || inputImage.width
+                  const natH = inputImage.naturalHeight || inputImage.height
+                  const scaleToFill = Math.max(frameW / natW, frameH / natH)
+                  imgW = Math.round(natW * scaleToFill)
+                  imgH = Math.round(natH * scaleToFill)
+                  imgX = frameX + Math.round((frameW - imgW) / 2)
+                  imgY = frameY + Math.round((frameH - imgH) / 2)
+                }
+
+                return (
+                  <React.Fragment key={def.name}>
+                    {renderLayerChrome(def, { x: frameX, y: frameY, width: frameW, height: frameH, fontSize: undefined, opacity: 1 }, isSelected, isHovered)}
+                    <Group
+                      clipX={frameX}
+                      clipY={frameY}
+                      clipWidth={frameW}
+                      clipHeight={frameH}
+                    >
+                      <KonvaImage
+                        ref={(node) => registerRef(def.name, node)}
+                        image={inputImage}
+                        x={imgX}
+                        y={imgY}
+                        width={imgW}
+                        height={imgH}
+                        draggable
+                        dragBoundFunc={makeImageDragBound(def)}
+                        onClick={() => onLayerSelect(def.name)}
+                        onTap={() => onLayerSelect(def.name)}
+                        onDragStart={() => {
+                          const stage = stageRef.current
+                          if (stage) stage.container().style.cursor = 'grabbing'
+                        }}
+                        onDragEnd={(e) => {
+                          const stage = stageRef.current
+                          if (stage) stage.container().style.cursor = 'grab'
+                          handleDragEnd(def.name, e)
+                        }}
+                        onTransformEnd={(e) => handleTransformEnd(def.name, e)}
+                        onMouseEnter={() => handleMouseEnter(def.name, 'grab')}
+                        onMouseLeave={handleMouseLeave}
+                      />
+                    </Group>
+                  </React.Fragment>
+                )
+              }
+
+              // Static image layers (logo, banner_frame) — baked into text-free BG,
+              // rendered as transparent draggable hit areas for repositioning
+              if (def.type === 'image' && def.imageSource === 'static') {
+                return (
+                  <React.Fragment key={def.name}>
+                    {renderLayerChrome(def, resolved, isSelected, isHovered)}
+                    <Rect
+                      ref={(node) => registerRef(def.name, node)}
+                      x={resolved.x}
+                      y={resolved.y}
+                      width={resolved.width}
+                      height={resolved.height}
+                      fill="transparent"
+                      draggable
+                      onClick={() => onLayerSelect(def.name)}
+                      onTap={() => onLayerSelect(def.name)}
+                      onDragEnd={(e) => handleDragEnd(def.name, e)}
+                      onTransformEnd={(e) => handleTransformEnd(def.name, e)}
+                      onMouseEnter={() => handleMouseEnter(def.name, 'grab')}
+                      onMouseLeave={handleMouseLeave}
+                    />
+                  </React.Fragment>
+                )
               }
 
               // Shape layers
@@ -361,19 +640,97 @@ export function KonvaCanvas({
               return null
             })}
 
-          {/* Single transformer for selected node */}
+          {/* Custom text layers (user-added via "Add Text") */}
+          {layerOverrides && Object.entries(layerOverrides)
+            .filter(([, ov]) => ov.isCustom && !ov.hidden)
+            .map(([layerName, ov]) => {
+              const text = slideContent[ov.contentKey ?? layerName] ?? 'New Text'
+              const x = ov.x ?? 60
+              const y = ov.y ?? 600
+              const width = ov.width ?? 400
+              const height = ov.height ?? 100
+              const fontSize = ov.fontSize ?? 48
+              const fontFamily = toCarouselFontFamily(ov.fontFamily)
+              const fontStyle = toKonvaFontStyle(ov.fontWeight)
+              const color = ov.color ?? '#FFFFFF'
+              const textAlign = ov.textAlign ?? 'left'
+              const lineHeightVal = ov.lineHeight ?? 1.2
+              const isSelected = selectedLayer === layerName
+              const isHovered = hoveredLayer === layerName
+
+              const resolved = { x, y, width, height, fontSize, opacity: 1 }
+              const fakeDef: TemplateLayerDef = {
+                name: layerName,
+                type: 'text',
+                defaultPosition: { x, y },
+                defaultSize: { width, height },
+                defaultFontSize: fontSize,
+                zIndex: 20,
+                editable: true,
+              }
+
+              return (
+                <React.Fragment key={layerName}>
+                  {renderLayerChrome(fakeDef, resolved, isSelected, isHovered)}
+                  <Text
+                    ref={(node) => registerRef(layerName, node)}
+                    x={x}
+                    y={y}
+                    width={width}
+                    height={height}
+                    text={text}
+                    fontSize={fontSize}
+                    fontFamily={fontFamily}
+                    fontStyle={fontStyle}
+                    fill={isLiveTextMode ? color : 'transparent'}
+                    align={textAlign}
+                    verticalAlign="top"
+                    lineHeight={lineHeightVal}
+                    draggable
+                    hitFunc={(context, shape) => {
+                      context.beginPath()
+                      context.rect(0, 0, shape.width(), shape.height())
+                      context.closePath()
+                      context.fillStrokeShape(shape)
+                    }}
+                    onClick={() => onLayerSelect(layerName)}
+                    onTap={() => onLayerSelect(layerName)}
+                    onDragEnd={(e) => handleDragEnd(layerName, e)}
+                    onTransformEnd={(e) => handleTransformEnd(layerName, e)}
+                    onMouseEnter={() => handleMouseEnter(layerName)}
+                    onMouseLeave={handleMouseLeave}
+                  />
+                </React.Fragment>
+              )
+            })}
+
+          {/* Transformer adapts config for image vs text/shape */}
           <Transformer
             ref={transformerRef}
             rotateEnabled={false}
+            keepRatio={!!isSelectedImageLayer}
+            enabledAnchors={isSelectedImageLayer
+              ? ['top-left', 'top-right', 'bottom-left', 'bottom-right']
+              : undefined}
             borderStroke="#007367"
             anchorStroke="#007367"
             anchorFill="#fff"
             anchorSize={10}
             anchorCornerRadius={2}
             boundBoxFunc={(_, newBox) => {
-              const minSize = 20
-              if (newBox.width < minSize) newBox.width = minSize
-              if (newBox.height < minSize) newBox.height = minSize
+              if (isSelectedImageLayer && selectedDef) {
+                const frameW = selectedDef.defaultSize.width
+                const frameH = selectedDef.defaultSize.height
+                const maxW = frameW * 3
+                const maxH = frameH * 3
+                if (Math.abs(newBox.width) < frameW) newBox.width = frameW * Math.sign(newBox.width || 1)
+                if (Math.abs(newBox.height) < frameH) newBox.height = frameH * Math.sign(newBox.height || 1)
+                if (Math.abs(newBox.width) > maxW) newBox.width = maxW * Math.sign(newBox.width || 1)
+                if (Math.abs(newBox.height) > maxH) newBox.height = maxH * Math.sign(newBox.height || 1)
+              } else {
+                if (newBox.width < 20) newBox.width = 20
+                if (newBox.height < 20) newBox.height = 20
+              }
               return newBox
             }}
           />
