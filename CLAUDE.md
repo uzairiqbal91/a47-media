@@ -1,174 +1,79 @@
 # A47 Media Workbench
 
-AI-powered content automation platform that transforms verified news articles into publish-ready multi-format content (video, audio, text, graphic) while maintaining authentic brand voice through the "House Lens" system.
+AI-powered content automation platform. News articles into multi-format content (video, audio, text, graphic) via "House Lens" brand voice system.
 
 **Stack**: Next.js 14 + React 18 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
 
-**Last Updated**: March 5, 2026
-
-*See [HISTORY.md](../docs/HISTORY.md) for full session logs and resolved issues.*
-
----
+> **Detailed docs**: [Architecture & File Paths](docs/ARCHITECTURE.md) | [Video Pipeline](docs/VIDEO-PIPELINE.md) | [Carousel Rendering](docs/CAROUSEL.md) | [History](docs/HISTORY.md)
 
 ## Quick Start
 
 ```bash
-npm run dev                 # Start dev server (http://localhost:3000)
+npm run dev                 # Dev server (http://localhost:3000)
 npm run build              # Production build
-npx supabase start         # Local Supabase (optional)
-vercel ls                  # Check deployment status (linked to a47-media team)
+vercel ls                  # Check deployment status
 ```
 
-**Key URLs**:
-- Dashboard: `/dashboard`
-- Create content: `/dashboard/create`
-- Templates & Brand Kit: `/dashboard/templates` (use `?tab=brand-kit` for brand assets)
-- Library (Articles + History): `/dashboard/library`
-- Help & Docs: `/dashboard/help`
-
-**Key Commands**:
-- Content wizard: 6-step flow (article → lens → angle → storyboard → content → generate)
-- Figma plugin: Upload JSON from [Figma Community Plugin](https://www.figma.com/community/plugin/1601619411524108730)
-- Web search: Grok live search → deep research → summarization
+**Key URLs**: `/dashboard`, `/dashboard/create`, `/dashboard/templates` (`?tab=brand-kit`), `/dashboard/library`, `/dashboard/help`
 
 ---
 
-## ⚠️ Critical Gotchas
+## Critical Gotchas
 
-### Database Queries
-- **publishers table**: Query with `.eq('id', user.id)` — NOT `.eq('publisher_id', user.id)`. The `publisher_id` column on `publishers` is an unused text field (always NULL). All other tables correctly use `publisher_id` as a uuid FK.
-- **brand_kits**: MUST include `.eq('publisher_id', user.id)` filter. Handle PGRST116 (no rows) — calling `.single()` without filter causes 406 error.
-- **Privacy filters**: Use `.or('source_type.eq.editorial,publisher_id.eq.${user.id}')` for all article queries in dashboard pages.
-- **RLS bypass**: Import `createServiceClient()` from `/src/lib/supabase/server.ts` for service role operations (e.g., keyword search INSERT into `news`).
+### Database
+- **publishers table**: Query with `.eq('id', user.id)` -- NOT `.eq('publisher_id', user.id)`. The `publisher_id` column on `publishers` is unused (always NULL).
+- **brand_kits**: MUST include `.eq('publisher_id', user.id)`. Handle PGRST116 -- `.single()` without filter causes 406.
+- **Privacy filters**: `.or('source_type.eq.editorial,publisher_id.eq.${user.id}')` for article queries.
+- **RLS bypass**: `createServiceClient()` from `/src/lib/supabase/server.ts`.
+- **Soft-delete (lenses)**: Always add `.is('archived_at', null)` to lens queries.
 
-### TypeScript Constraints
-- Use `Array.from(new Set())` instead of `[...new Set()]` to avoid iteration errors.
-- `design-ref/` directory is excluded in `tsconfig.json` — it's Figma reference code, not part of the app build.
+### TypeScript
+- Use `Array.from(new Set())` instead of `[...new Set()]`.
+- `design-ref/` excluded in tsconfig -- Figma reference code only.
 
 ### AI Integration
-- **All AI calls use OpenRouter**: Use `callOpenRouter()` from `@/lib/ai` — no direct OpenAI SDK usage in the project.
-- **Grok online search**: Model MUST be `x-ai/grok-4.1-fast:online` (`:online` suffix enables live web + X/Twitter search).
-- **JSON extraction**: `parseAIResponse()` has fallback regex to extract first `{...}` or `[...]` from responses with surrounding text.
-- **Template limits**: `text_limits.max_characters` enforced alongside word counts — character limits take priority.
-- **Server-side text enforcement**: `enforceTextLimits()` in `src/lib/templates/enforceTextLimits.ts` validates and smart-trims all carousel copy fields after AI generation. Trims at sentence boundaries when possible, word boundaries otherwise. Skips `credit` fields. Recalculates `word_counts`. Wired into both the content route and automation pipeline. Violations logged as `[Content Route] Text limit violations enforced`.
-- **Carousel maxTokens**: Structure and copy generation both use `maxTokens: 8192` (increased from 4096). At 4096, carousel_7/10 JSON output was truncated mid-sentence — `jsonrepair` silently patched the broken JSON but incomplete text survived. Never reduce below 8192 for carousel generation.
-- **Copy prompt template limits**: The copy step (step 2) receives a `templateLimitsLookup` with per-field `max_characters` from the DB. Built by `buildTemplateLimitsLookup()` (shared helper in `enforceTextLimits.ts`). Without this, the copy AI only sees step 1's output (which doesn't include character limits).
+- **All AI via OpenRouter**: `callOpenRouter()` from `@/lib/ai` -- no direct OpenAI SDK.
+- **Grok search**: Model MUST be `x-ai/grok-4.1-fast:online` (`:online` suffix required).
+- **JSON extraction**: `parseAIResponse()` has fallback regex for `{...}` / `[...]`.
+- **Carousel maxTokens**: Must be 8192+ -- at 4096, JSON truncation causes silent data loss via `jsonrepair`.
+- **Text limits**: `enforceTextLimits()` in `src/lib/templates/enforceTextLimits.ts` -- server-side enforcement after AI generation. Char limits > word counts. `buildTemplateLimitsLookup()` feeds per-field limits to copy prompt.
 
 ### n8n Webhooks
-- **Fire-and-forget**: Step 7 triggers webhook, DB trigger auto-populates `generated_image_urls`, frontend polls progressively.
-- **Smart retrigger**: "Check Again" button retriggers webhook only when zero images exist (partial = still working, don't retrigger).
-- **Callback handler**: `/api/webhook/n8n-callback` accepts `{ runId, imageUrls, sourceImageUrls }`. The `sourceImageUrls` array contains Seedream AI-generated image URLs from Supabase `image_automation` bucket — these are injected into `carousel_copy.slides[i].content.image_url` for live text rendering in the carousel editor. Auth: `N8N_CALLBACK_SECRET` Bearer token (skipped if not configured for local dev).
-- **Do NOT inject `news.image_scrape_url`**: Scraped article images are external URLs unreachable from VPS. Only Seedream URLs from the n8n callback should populate `image_url` in carousel_copy.
+- **Fire-and-forget**: Step 7 triggers webhook, DB trigger populates `generated_image_urls`, frontend polls.
+- **Smart retrigger**: "Check Again" only when zero images (partial = still working).
+- **Callback**: `/api/webhook/n8n-callback` accepts `{ runId, imageUrls, sourceImageUrls }`. Auth: `N8N_CALLBACK_SECRET` Bearer token.
+- **Do NOT inject `news.image_scrape_url`** -- external URLs unreachable from VPS. Only Seedream URLs from callback.
 
-### Carousel Rendering — Two Separate Systems
-- **NEVER call `/api/a47/render` for carousel slides**: That endpoint is for user-uploaded Figma templates only. Carousel slides are rendered by ComfyUI at `:8188` via the ported n8n workflow builder.
-- **Routing rule**: Carousel per-slide re-render → `POST /api/comfyui/render-slide` (VPS :8200 → ComfyUI :8188 via workflow builder subprocess). Figma templates → `POST /api/a47/render`.
-- **Workflow builder is a static registry**: `carousel_workflow_builder.js` on the VPS maps 25 template IDs to ComfyUI workflow JSON. Adding a new carousel template to Supabase alone is not enough — you must also add it to the JS file on VPS and restart the FastAPI server.
-- **Storage path routing**: Initial renders → `Graphic/{runId}/` (triggers `on_graphic_image_upload` DB trigger). Per-slide re-renders → `GraphicEdits/{runId}/` (bypasses trigger, preserves positional array updates). See `docs/solutions/integration-issues/carousel-render-slide-wrong-vps-endpoint.md`.
-- **Field name alignment**: `carousel_copy.slides[i].content` keys must exactly match workflow builder input keys. Mismatches are silently ignored — no error, just blank values rendered.
-- **End slides are not editable**: `slide_type === 'end_slide'` slides have no text inputs. Hide edit buttons and skip render requests for them.
-- **Webhook trigger condition**: Uses `isCarouselFormat` check (not `graphic_structure` existence). The `storyboard` field in the webhook payload is optional — n8n queries `content_outputs` by `runId` directly.
-- **API route table**: `/api/webhook/n8n-images/route.ts` queries `runs` table (NOT `content_runs` — that table doesn't exist).
-
-### Video Pipeline (VPS)
-- **FFmpeg `-shortest` is unreliable**: Never use `-shortest` with `-c:v copy` for duration control. Use explicit `trimToExactDuration()` (FFmpeg `-t` flag) instead. See `docs/solutions/runtime-errors/ffmpeg-shortest-flag-unreliable-video-duration.md`.
-- **B-roll trimming**: B-roll concat is explicitly trimmed to TTS audio duration BEFORE `replaceAudio()` in both presenter and voiceover modes. Without this, `-shortest` silently fails and video plays with silence after TTS ends, causing voice inconsistency and caption misalignment.
-- **On-cam audio replacement**: I2V generates its own synthesized audio track. `replaceAudio(i2vVideo, ttsOncamAudio)` is called BEFORE normalizing to ensure the TTS voice (not I2V model audio) plays during on-cam segments.
-- **A/V sync**: All timing goes through `timing-orchestrator.ts` — never accumulate offsets manually. FFmpeg requires `setpts=PTS-STARTPTS` on both video+audio filters. See `docs/solutions/integration-issues/av-sync-drift-ffmpeg-whisper-timing.md`.
-- **Presenter selection**: User picks avatar, background, and voice in Step 3. Data flows: `runs` table (presenter_id, background_id, voice_name) → content route joins `presenters`+`presenter_backgrounds`+`presenter_composites` → builds `presenterConfig` payload → VPS worker uses for OmniHuman portrait, TTS voice, script expansion. Fallback: Ali + Voice Design voice if no presenter selected.
-- **TTS voice routing**: `worker/pipeline/tts.ts` auto-detects voice type from ID prefix: `qwen-tts-vd-*` → Voice Design model (no instructions), `clone:*` → clone model, flash-only set → flash model, else → instruct model with delivery instructions. The `name` column in `tts_voices` IS the DashScope voice ID (e.g., "Neil" for stock, full `qwen-tts-vd-*` ID for Voice Design). Step 3 dropdown shows `description` as primary label for Voice Design voices.
-- **OmniHuman 1.5**: BytePlus audio-driven talking head. Takes static portrait + TTS audio → generates lip-synced video with gestures. API: submit task → poll for result. Concurrency limit: 1 concurrent request (async mutex in `omnihuman.ts`). Per-scene independent generation — no pose continuity between scenes. `DEFAULT_TIMEOUT_MS = 600_000` (10 min) — increased from 3 min to prevent orphaned tasks blocking concurrency slot for hours. See `docs/solutions/integration-issues/byteplus-omnihuman-429-client-timeout-mismatch.md`.
-- **Crossfade transitions**: `xfadeConcat()` in `video.ts` uses FFmpeg `xfade` (video) + `acrossfade` (audio) with 0.4s dissolve between scenes. Falls back to hard-cut `concatCopy()` if clips are too short (<0.1s safe transition). Used for presenter/voiceover modes; kinetic uses hard-cut (no audio streams).
-- **Scene duration**: Minimum 7s per presenter scene (storyboard prompt enforced), on-cam 5s per scene (script expander). Longer clips reduce OmniHuman pose discontinuities between scenes.
-- **YouTube downloads blocked from Hostinger**: yt-dlp downloads are bot-blocked from Hostinger IP (`72.62.254.27`). **GCP proxy deployed** — Hostinger calls `POST /search-download` on GCP VM, which runs yt-dlp `ytsearch` and streams the clip back.
-- **GCP YouTube Proxy** (`a47-yt-proxy`): Express server on `136.113.202.246:3200`, PM2 managed, Bearer token auth. Firewall: TCP 3200 from `72.62.254.27/32` only. SSH: `gcloud compute ssh a47-yt-proxy --zone=us-central1-c`. Project: `vida47`. Endpoints: `/search-download` (search + download in one call), `/download` (by video ID, backward compat).
-- **Clip acquisition fallback chain**: GCP proxy search+download → Pexels API → T2I+Ken Burns. Single network hop — proxy searches and downloads in one call, returns `X-Video-Id` and `X-Video-Title` headers for logging. Local yt-dlp ytsearch fallback was removed (always bot-blocked from Hostinger IP).
-- **Smart timestamps**: `worker/pipeline/smart-timestamp.ts` — 3-tier cascade to pick best starting timestamp in YouTube videos: Tier 1 (caption-based transcript analysis via Haiku), Tier 2 (vision frame probe — TODO), Tier 3 (fixed 5s fallback). **Tier 0 (Gemini) DISABLED** — Gemini via OpenRouter cannot watch YouTube URLs; it hallucinated plausible reasoning but always returned `startSec: 10`. See `docs/solutions/integration-issues/gemini-openrouter-video-analysis-hallucination-fallback-to-transcript.md`. Feature-gated: `ENABLE_SMART_TIMESTAMPS=true`.
-- **720x1280 normalization**: `normalizeOnly()` in `clip-acquirer.ts` forces all clips to exact 720x1280 via `scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2:black` — uses decrease+pad to letterbox without stretching.
-- **Dynamic on-cam/b-roll split**: `computeOnCamDuration()` in `scene-processor.ts` — 60/40 on-cam/b-roll target ratio with 3s minimum b-roll guarantee and 2s minimum on-cam. For short TTS (<8s), allocates all to on-cam.
-- **Timestamp-aware dedup**: Dedup key changed from `videoId` to `videoId:startSec-endSec`. `isSegmentUsed()` helper checks overlap between video segments (1s tolerance). Allows reusing different segments of the same YouTube video across scenes.
-- **Deeper search pool**: `MAX_CANDIDATES` in `clip-acquirer.ts` bumped from 5 to 8. More candidates for vision scoring to choose from.
-- **Clip scoring title-match bonus**: `clip-scorer.ts` uses a dual approach — (1) clip titles shown to Haiku in the vision prompt so AI considers title + thumbnail together, (2) post-scoring keyword bonus via `extractKeywords()`: compares scene dialogue/visual brief keywords against candidate titles, +0.10 for 1 keyword match, +0.15 for 2+ matches. Applied before forbidden subjects floor. Pexels/T2I clips with null titles gracefully skip bonus. See `docs/solutions/logic-errors/clip-scorer-ignoring-title-relevance-bonus.md`.
-- **Visual orchestrator B-roll queries**: `visual-orchestrator.ts` (Claude Sonnet 4.5) generates narrative-aware B-roll search queries per scene. YouTube-friendly system prompt rules enforce 3-6 word queries with concrete nouns. `applyVisualBrief()` uses hybrid query merge — interleaves expander entity queries (positions 0,2) with orchestrator narrative queries (positions 1,3) instead of full overwrite.
-- **yt-dlp `--print` + `--no-simulate`**: When using `--print id --print title` alongside download args, yt-dlp skips the download unless `--no-simulate` is also passed. This is a critical flag for the `/search-download` endpoint.
-- **B-roll logging**: `AcquiredClip` includes `videoId`, `videoTitle`, `query` fields. These flow through `scene-processor.ts` into `run-log.json` for debugging which YouTube videos were selected per clip.
-- **YouTube cookies**: yt-dlp needs `cookies.txt` at `/opt/a47-video-worker/cookies.txt` (Netscape format). `COOKIES_AVAILABLE` is evaluated once at module load — must restart PM2 after placing/updating the file.
-- **yt-dlp `--js-runtimes node`**: Required flag for YouTube extraction on VPS — without it, downloads fail silently.
-- **CSP for video playback**: `next.config.js` includes `https://*.supabase.co` in `media-src` and `https://va.vercel-scripts.com` in `script-src`.
-- **Concurrency limit**: `content_outputs` table has max 3 concurrent `processing` jobs per publisher. Stale `processing` rows (from crashed jobs) block new generations — fix by updating to `failed` status in Supabase.
-- **VPS deploy gotcha**: When SCP'ing the `worker/` directory, it can create nested `worker/worker/` on VPS. Always verify source files on VPS match local, and check `dist/` output after `npm run build`. Use individual file SCP for reliability.
-- **VPS deploy: stale remotion/ directory**: The VPS has a STALE root-level `/opt/a47-video-worker/remotion/` (old OverlayComposition code). **NEVER** use `cp -r remotion dist/` — it overwrites compiled JS with stale files, crashing the worker. Instead: `cp worker/remotion/components/*.tsx dist/remotion/components/ && cp worker/remotion/*.tsx dist/remotion/`. See `docs/solutions/build-errors/remotion-deployment-stale-source-overwrite.md`.
-- **Remotion overlay dim**: DataCard component has a self-contained black dim overlay (45% opacity) that fades in 6 frames before the card and fades out with it. Only activates when a DataCard is on screen — no dimming for other overlay types.
-
-### Figma Integration
-- **Body size limit**: `next.config.js` has `experimental.serverActions.bodySizeLimit: '50mb'` for large template JSONs.
-- **Ownership**: All Figma API routes check `user_templates.user_id = auth.uid()` for RLS.
+### Figma
+- Body size limit: `50mb` in `next.config.js`.
+- All routes check `user_templates.user_id = auth.uid()`.
 
 ---
 
-## Database Conventions
-
-### Schema Rules
-- **RLS on all tables**: `templates` (read-only), `user_templates` (owner CRUD), `artifacts` (UPDATE/DELETE by owner).
-- **Artifact versioning**: Partial unique index enforces one active version per `(run_id, artifact_type)`. Use `is_active`, `is_definitive`, `version_number` flags.
-- **Carousel storage**: Uses `carousel_structure` + `carousel_copy` JSONB columns (`content` column is null).
-- **Lens storage**: JSON-first via `json_payload` column (6 sections: Brand Voice, Core Values, Content Strategy, Formatting Rules, Content Signals, Tone).
-- **Soft-delete (lenses)**: `archived_at TIMESTAMPTZ DEFAULT NULL` — always add `.is('archived_at', null)` to lens queries. Exception: Library/History pages JOIN to archived lenses to show "(Archived)" badge. Archive endpoint (`POST /api/lens/[id]/archive`) returns 409 when blocked by active automations or default lens. Shared types in `src/types/lens.ts`.
-
-### Key Columns
-- **news.source_type**: `'editorial'` (A47 feed/n8n) vs `'user_search'` (keyword search).
-- **templates.selection_criteria**: JSONB with `slide_types`, `tone`, `content_signals`, `categories`, `priority`.
-- **templates.text_limits**: JSONB with `max_characters` per field.
-
-### Triggers
-- **on_graphic_image_upload**: Auto-populates `content_outputs.generated_image_urls` when images uploaded to `A47/Graphic/` bucket.
-
-### Safe ID Generation
-- **Keyword search**: Use epoch seconds + random offset (~1.7B range) to avoid collision with n8n's sequential integers.
-
----
-
-## AI System Reference
+## AI System
 
 ### Models
-- **Primary**: Claude Sonnet 4.5 via OpenRouter
-- **Search**: Grok 4.1 Fast (`:online` for live web)
-- **Deep research**: Grok 4.1 Fast (multi-turn)
-- **Summarization**: Claude Sonnet 4.5
-- **TTS (DashScope stock)**: Qwen3-TTS-Instruct-Flash via DashScope (audio synthesis, supports delivery instructions)
-- **TTS (Voice Design)**: Qwen3-TTS-VD-2026-01-26 via DashScope (custom voices for Ali/Aisha — personality baked in, no instructions needed)
-- **TTS (ElevenLabs)**: eleven_multilingual_v2 via ElevenLabs API (audio synthesis, 2000 char chunks)
-- **I2V (presenter)**: BytePlus OmniHuman 1.5 (audio-driven talking head — replaces DashScope wan2.6-i2v)
 
-### Prompt Structure
-All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
+| Role | Model |
+|------|-------|
+| Primary | Claude Sonnet 4.5 via OpenRouter |
+| Search | Grok 4.1 Fast `:online` |
+| TTS (stock) | Qwen3-TTS-Instruct-Flash (DashScope) |
+| TTS (custom) | Qwen3-TTS-VD-2026-01-26 (Ali/Aisha) |
+| TTS (ElevenLabs) | eleven_multilingual_v2 |
+| I2V | BytePlus OmniHuman 1.5 |
 
-**Prompt Files**:
-- `wizard-prompts.ts` — GENERATE_ANGLES, GENERATE_STORYBOARD, GENERATE_CONTENT
-- `carousel-prompts.ts` — GENERATE_CAROUSEL_STRUCTURE_DYNAMIC (function), GENERATE_CAROUSEL_COPY
-- `audio-prompts.ts` — GENERATE_SHORT_AUDIO, getAudioFormatPrompt(), getAudioFormatMaxTokens()
-- `infographic-prompts.ts` — GENERATE_INFOGRAPHIC_PROMPT
-- `lens-prompts.ts` — SAMPLE_EXTRACTION_PROMPT, QA_GENERATION_PROMPT, TEST_TRANSFORM_PROMPT
-- `search-prompts.ts` — SEARCH_SYSTEM_PROMPT, DEEP_RESEARCH_SYSTEM, buildDeepResearchUser, SUMMARY_AGENT_SYSTEM
-- `video-storyboard-prompt.ts` — buildVideoStoryboardPrompt(videoType), GENERATE_VIDEO_STORYBOARD
-- `help-prompts.ts` — FAQ_CHATBOT_SYSTEM_PROMPT
-- `article-prompts.ts` — ARTICLE_EXTRACTION_PROMPT (structured news analysis, 500-word limit)
-- `duration-parser.ts` — parseDurationSeconds() utility
+### Prompt Files
+All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `audio-prompts.ts`, `infographic-prompts.ts`, `lens-prompts.ts`, `search-prompts.ts`, `video-storyboard-prompt.ts`, `help-prompts.ts`, `article-prompts.ts`
 
-### Template Selection Logic
-- Query templates at runtime from DB (only `status = 'WORKING'` AND `selection_criteria IS NOT NULL`).
-- `selection_criteria.priority`: 1 = highest preference when multiple templates match.
-- **news_carousel_4 gate**: Only selected when article has substantial formal quote (60-64 words worth).
-
-### Content Quality Rules
-- **Character limits**: Enforced server-side via `enforceTextLimits()` after AI generation + in AI prompts. Char limits take priority over word counts.
-- **Smart trim priority**: Sentence boundary > word boundary > hard cut. The `credit` field is never trimmed.
-- **Minimum word counts**: Enforced to prevent under-filled templates with ugly empty space.
-- **Credit fields**: Always "A47 News" (hardcoded in prompt instruction, excluded from server-side trimming).
+### Template Selection
+- DB query: `status = 'WORKING'` AND `selection_criteria IS NOT NULL`.
+- `priority: 1` = highest preference.
+- `news_carousel_4`: Only when article has 60-64 word formal quote.
 
 ---
 
-## Key File Paths
+## Design System
 
 ### Core Wizard (6-step flow, 40/60 split layout)
 - `/src/components/wizard/ContentWizard.tsx` — Main orchestrator (40% left controls, 60% right panel)
@@ -297,48 +202,35 @@ All prompts importable from barrel: `import { GENERATE_ANGLES } from '@/lib/ai'`
 - **NEVER use**: Glassmorphism (`bg-white/40 backdrop-blur-xl`, `bg-white/60`, `bg-white/80`) — use `bg-card`, `bg-muted/50`, `bg-background`
 - **Dark surfaces**: Inside dark backgrounds (e.g. AudioPlayer), use `bg-white/10`, `bg-white/20` instead of `bg-muted`
 - **Error states**: `bg-destructive/5 border-destructive/20 text-destructive`
-- **Sidebar**: Navy sidebar with `--sidebar-*` CSS tokens, collapsible icon-only mode
-- **Sidebar nav**: 8 items (Dashboard, Create, Library, House Lens, Brand Knowledge, Templates, Automations, Video) + Help link at bottom — no Sources in sidebar
-- **Card radius**: Dashboard/Sources cards use `rounded-[4px]`, most other cards use default `rounded-lg`
-
-### CSS Utilities
-- `.text-selection-brand` — Brand-colored text selection
-- `.scrollbar-thin` — Thin custom scrollbar
-- `.no-scrollbar` — Hidden scrollbar
-- `.focus-ring` — Consistent focus ring styling
-- `.transition-smooth` — Standard 300ms ease-out transition
-- `.border-glow-hover` — Subtle border glow on hover
+- **Sidebar**: Navy with `--sidebar-*` tokens, 8 nav items + Help at bottom
+- **Card radius**: Dashboard/Sources cards `rounded-[4px]`, others `rounded-lg`
 
 ---
 
 ## Environment Variables
 
-All server-side only:
-- `OPENROUTER_API_KEY` — OpenRouter API access
-- `DASHSCOPE_API_KEY` — Alibaba DashScope API key for Qwen3-TTS audio synthesis
-- `ELEVENLABS_API_KEY` — ElevenLabs API key for TTS audio synthesis (optional, enables ElevenLabs voices)
-- `FIGMA_API_URL=http://72.62.254.27:8200` — Figma backend proxy
-- `N8N_GRAPHIC_WEBHOOK_URL` — n8n graphic generation webhook
-- `VIDEO_WORKER_URL=http://72.62.254.27:3100` — VPS video worker endpoint
-- `VIDEO_WORKER_SECRET` — Shared secret for worker authentication
-- `PEXELS_API_KEY` — Pexels API key for B-roll video clip search (optional, graceful degradation to T2I)
-- `YOUTUBE_API_KEY` — **No longer needed** (removed YouTube Data API v3; GCP proxy uses yt-dlp native search instead)
-- `YT_PROXY_URL=http://136.113.202.246:3200` — GCP YouTube download proxy (deployed, `a47-yt-proxy` VM)
-- `YT_PROXY_SECRET` — Shared secret for GCP proxy Bearer auth (deployed)
-- `BYTEPLUS_AK` — BytePlus Access Key for OmniHuman 1.5 API (VPS worker)
-- `BYTEPLUS_SK` — BytePlus Secret Key for OmniHuman 1.5 API (VPS worker)
-- `createServiceClient()` — Uses service role key to bypass RLS
+| Variable | Purpose |
+|----------|---------|
+| `OPENROUTER_API_KEY` | AI (Claude + Grok) |
+| `DASHSCOPE_API_KEY` | TTS synthesis |
+| `ELEVENLABS_API_KEY` | ElevenLabs TTS (optional) |
+| `FIGMA_API_URL` | `http://72.62.254.27:8200` |
+| `N8N_GRAPHIC_WEBHOOK_URL` | Image generation |
+| `VIDEO_WORKER_URL` | `http://72.62.254.27:3100` |
+| `VIDEO_WORKER_SECRET` | Worker auth |
+| `PEXELS_API_KEY` | B-roll search (optional) |
+| `YT_PROXY_URL` | `http://136.113.202.246:3200` |
+| `YT_PROXY_SECRET` | Proxy auth |
+| `BYTEPLUS_AK/SK` | OmniHuman 1.5 (VPS) |
 
 ---
 
-## Vercel Deployment
+## Deployment
 
-- **Team**: a47-media (linked via `vercel link`)
-- **Project**: a47-newsroom-platform-andre
-- **Auto-deploy**: Pushes to `main` trigger production deployments via GitHub integration
-- **CLI**: `vercel ls` to check status, `vercel inspect <url>` for details, `vercel logs <url>` for build logs
-- **Node version**: 24.x (configured in `.vercel/project.json`)
-- **Next.js 16 constraint**: Do NOT use `next/dynamic` with `{ ssr: false }` in Server Components — import client components directly instead
+- **Vercel team**: a47-media, project: a47-newsroom-platform-andre
+- **Auto-deploy**: Push to `main` triggers production
+- **Node**: 24.x
+- **Constraint**: Do NOT use `next/dynamic` with `{ ssr: false }` in Server Components
 
 ---
 
@@ -408,59 +300,7 @@ Verify complete workflow and edge cases:
 
 ## Active Issues
 
-### Medium Priority
-- **n8n download testing**: Individual/batch download and ZIP format handling need verification.
-- **Mobile scroll performance**: Large content may lag; consider virtual scrolling.
-- **API timeout handling**: Long AI generation needs progress indicators.
-
-### Low Priority
-- **Multiple GoTrueClient warning**: Cosmetic console warning; implement singleton pattern.
-
----
-
-## Development Workflow
-
-### Content Generation Flow (40/60 Split Layout)
-1. **Step 1**: Select article (browse A47 feed OR keyword search web) — right panel: empty
-2. **Step 2**: Select House Lens (brand voice filter) — right panel: RecipeCard (article context)
-3. **Step 3**: Select format + angle (AI-generated perspectives) — right panel: RecipeCard (article + lens + format)
-4. **Step 4**: Select angle — right panel: AngleDetailView (full angle detail)
-5. **Step 5**: Review storyboard (TOC left, section detail right) — right panel: StoryboardSectionView
-6. **Step 6-7**: Generate & refine content — right panel: ContentOutputView
-
-### Keyword Search Flow
-1. User enters keyword → Grok live search (`:online` model)
-2. Parallel URL verification (HEAD requests filter fakes)
-3. User selects articles → scrape for hero images
-4. Grok deep research (multi-turn) → Claude summarization
-5. INSERT into `news` with `source_type = 'user_search'`
-6. Enter normal wizard flow (Steps 2-6)
-
-### Video Generation Flow
-1. Select article → lens → angle → **Video** format + video type (presenter/voiceover/kinetic)
-2. Storyboard generates video-specific structure (`video_structure` with scenes/beats)
-3. Content route fires-and-forgets to VPS worker (`POST /jobs`)
-4. VPS worker: script expansion → TTS (Voice Design or stock) → OmniHuman I2V + clip acquisition (parallel) → FFmpeg crossfade stitch → Remotion overlays → upload
-   - **Clip acquisition** (per clip): GCP proxy search+download → Pexels API → T2I+Ken Burns
-   - AI generates `brollVideoQueries` per scene; clip-acquirer tries each source in priority order
-5. Frontend polls `content_outputs` for `video_status`, `video_progress`, `video_stage`
-6. When complete: video player with download/open buttons (history page + Step 7)
-7. CSP `media-src` includes `https://*.supabase.co` for video playback
-
-### Figma Template Flow
-1. Install [Figma Community Plugin](https://www.figma.com/community/plugin/1601619411524108730)
-2. Run plugin in Figma → export JSON
-3. Upload to `/dashboard/templates/plugin`
-4. Edit layer mappings (text fields, images)
-5. Render test image
-6. Templates stored in `figma_templates` bucket with RLS
-
----
-
-## Business Rules
-
-- **Human-in-the-loop always**: AI assists, humans approve
-- **Quality over speed**: No compromise on output quality
-- **Voice is sacred**: House Lens is the brand voice filter
-- **Format-native thinking**: Each format has unique structure and patterns
-- **Transparent AI**: Show AI reasoning and allow editing at every step
+- n8n download testing: Individual/batch download and ZIP handling need verification
+- Mobile scroll performance: Large content may lag
+- API timeout handling: Long AI generation needs progress indicators
+- Multiple GoTrueClient warning: Cosmetic -- implement singleton pattern

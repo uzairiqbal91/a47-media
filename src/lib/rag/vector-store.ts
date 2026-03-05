@@ -72,17 +72,18 @@ export async function storeChunkVectors(
     metadata: { chunk_index: number; char_start: number; char_end: number; [key: string]: any }
   }>,
   embeddings: number[][],
-  docMeta: ChunkMeta
+  docMeta: ChunkMeta,
+  indexOffset: number = 0
 ) {
   const index = await getVectorIndex()
 
   const vectors = chunks.map((chunk, i) => ({
-    key: `${docMeta.user_id}_${docMeta.document_id}_${chunk.metadata.chunk_index}`,
+    key: `${docMeta.user_id}_${docMeta.document_id}_${chunk.metadata.chunk_index + indexOffset}`,
     data: {
       float32: embeddings[i],
     },
     metadata: toStringMetadata({
-      content: chunk.content,
+      content: chunk.content.slice(0, 4000),
       doc_id: docMeta.document_id,
       uid: docMeta.user_id,
       fname: docMeta.file_name,
