@@ -47,6 +47,7 @@ export async function POST(request: NextRequest) {
     // Build the callback URL from the request origin
     const origin = request.headers.get('origin') || request.headers.get('referer')?.replace(/\/[^/]*$/, '') || ''
     const callbackUrl = `${origin}/api/webhook/n8n-callback`
+    const callbackSecret = process.env.N8N_CALLBACK_SECRET || ''
 
     // Fire-and-forget: send to n8n without waiting for response body
     try {
@@ -56,6 +57,7 @@ export async function POST(request: NextRequest) {
         body: JSON.stringify({
           ...payload,
           callbackUrl,
+          callbackSecret,
         }),
       }).catch((err) => {
         console.error('[n8n API] Background fetch error (non-blocking):', err instanceof Error ? err.message : err)
