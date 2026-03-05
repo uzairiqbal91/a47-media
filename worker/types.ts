@@ -1,15 +1,3 @@
-import { z } from 'zod';
-
-// ── Scene Config (from video_types.scene_config JSONB) ──────────────
-
-export const SceneConfigSchema = z.object({
-  brollAudioVolume: z.number().min(0).max(1).default(0),
-  clipDurationSec: z.number().min(2).max(15).default(5),
-  cardDurationSec: z.number().min(2).max(15).optional(),
-}).strip(); // reject unknown keys to catch config typos
-
-export type SceneConfig = z.infer<typeof SceneConfigSchema>;
-
 // ── Worker Job ──────────────────────────────────────────────────────
 
 export type VideoWorkerMode = 'presenter' | 'voiceover' | 'kinetic';
@@ -19,16 +7,6 @@ export interface VideoTypeConfig {
   worker_mode: VideoWorkerMode;
   scene_config: Record<string, unknown>;
   expander_rules: string;
-}
-
-export interface PresenterPayload {
-  slug: string;
-  name: string;
-  voice: string;
-  videoPromptBase: string;
-  negativePrompt: string;
-  backgroundPromptFragment: string;
-  compositeUrl: string | null;
 }
 
 export interface WorkerJob {
@@ -52,7 +30,6 @@ export interface WorkerJob {
     emotional_arc?: string;
   } | null;
   videoType?: VideoTypeConfig | null;
-  presenterConfig?: PresenterPayload | null;
 }
 
 export interface VideoStructure {
@@ -86,31 +63,6 @@ export interface FormatSpec {
   is_active: boolean;
 }
 
-// ── Visual Orchestrator Types ────────────────────────────────────────
-
-/** Per-scene visual plan produced by the Visual Orchestrator Agent. */
-export interface SceneVisualBrief {
-  sceneIndex: number;
-  narrative_moment: string;         // e.g. "Consequence: economic disruption hits factory floors"
-  primary_concept: string;          // e.g. "Michigan auto factory floor, workers at assembly stations"
-  secondary_concept: string;        // e.g. "idle assembly line, US manufacturing plant exterior"
-  forbidden_subjects: string[];     // e.g. ["Donald Trump", "White House", "political rally"]
-  emotional_tone: string;           // e.g. "anxious, uncertain, economic weight"
-  search_phrases: {
-    tier1_specific: string;         // Most specific YouTube-searchable query (3-6 words)
-    tier1_alt: string;              // Alternate specific query
-    tier2_broad: string;            // Broad fallback query
-    tier2_alt: string;              // Alternate broad query
-  };
-  image_prompt_guidance: string;    // T2I fallback: concrete visual description (no faces/people)
-}
-
-/** Full-video visual plan produced by the Visual Orchestrator Agent. */
-export interface VideoVisualBrief {
-  visual_arc: string;               // Narrative arc summary, e.g. "Election → industry → human → market"
-  scenes: SceneVisualBrief[];
-}
-
 // ── Scene Instruction (output of script expander) ───────────────────
 
 export interface SceneInstruction {
@@ -122,15 +74,13 @@ export interface SceneInstruction {
   videoPrompt: string;
   brollQueries: string[];
   brollImagePrompts: string[];
-  brollVideoQueries?: string[];
   onCamDurationSec: number;
-  presenter: string;
+  presenter: 'ali' | 'aisha';
   textCards?: {
     headline: string;
     subtitle?: string;
   }[];
   overlayIntents?: OverlayIntent[];
-  visualBrief?: SceneVisualBrief;   // Set by orchestrator; used by clip scorer
 }
 
 // ── Overlay Intents (LLM output — relative timing from scene start) ─
@@ -182,25 +132,6 @@ export interface CaptionIntent {
   fontSize?: number;
 }
 
-// ── Clip Info (individual clip metadata for Remotion assembly) ──────
-
-export interface ClipInfo {
-  path: string;           // absolute path on disk
-  durationSec: number;    // probed duration (ffprobe)
-  type: 'oncam' | 'broll';
-  isHorizontal?: boolean; // true if width > height (triggers blur in Remotion)
-}
-
-// ── Video Segment (timeline entry for Remotion composition) ────────
-
-export interface VideoSegment {
-  type: 'oncam' | 'broll';
-  clipPath: string;         // filename in Remotion publicDir (relative)
-  durationInFrames: number;
-  startFrame: number;       // absolute position in composition
-  isHorizontal?: boolean;
-}
-
 // ── Scene Result ────────────────────────────────────────────────────
 
 export interface SceneResult {
@@ -211,8 +142,6 @@ export interface SceneResult {
   fullAudioPath: string;
   fullAudioUrl: string;
   elapsedMs: number;
-  wordTimestamps?: WordChunk[];  // From whisper.cpp (undefined = use even-spacing fallback)
-  clips?: ClipInfo[];            // Individual clips for Remotion segment assembly
 }
 
 // ── Progress Callback ───────────────────────────────────────────────

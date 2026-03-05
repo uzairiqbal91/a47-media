@@ -13,22 +13,186 @@ import {
   Trash2,
   Video,
   Loader2,
+  Share2,
+  X,
 } from 'lucide-react'
 import { VideoPreviewModal } from './VideoPreviewModal'
 import type { VideoRecord } from '@/types/video'
+import type { Dispatch, SetStateAction } from 'react'
 
 const ITEMS_PER_PAGE = 9
 
 interface VideoLibraryGridProps {
   videos: VideoRecord[]
   onDelete: (id: string) => Promise<void>
+  openShareDropdown?: string | null
+  setOpenShareDropdown?: Dispatch<SetStateAction<string | null>>
+  onShareToYoutube?: (video: VideoRecord) => Promise<void>
 }
 
-export function VideoLibraryGrid({ videos, onDelete }: VideoLibraryGridProps) {
+// ── TikTok Modal ────────────────────────────────────────────────────────────
+interface TikTokModalProps {
+  video: VideoRecord
+  onClose: () => void
+}
+
+function TikTokModal({ video, onClose }: TikTokModalProps) {
+  const [caption, setCaption] = useState(video.title ?? '')
+  const [privacyLevel, setPrivacyLevel] = useState<
+    'SELF_ONLY' | 'MUTUAL_FOLLOW_FRIENDS' | 'FOLLOWER_OF_CREATOR' | 'PUBLIC_TO_EVERYONE'
+  >('SELF_ONLY')
+  const [uploading, setUploading] = useState(false)
+  const [done, setDone] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const handlePost = async () => {
+      console.log('video object:', video) // ← add this
+
+    setUploading(true)
+    setError(null)
+    try {
+      const res = await fetch('/api/tiktok/post-video', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          content_output_id: video.id,
+          caption,
+          privacy_level: privacyLevel,
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error ?? 'Upload failed')
+      setDone(true)
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  return (
+    // Backdrop
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="relative w-full max-w-md mx-4 bg-white rounded-2xl shadow-2xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between px-5 py-4 border-b">
+          <div className="flex items-center gap-2.5">
+            <svg className="w-6 h-6 text-[#010101]" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-2.88 2.5 2.89 2.89 0 0 1-2.89-2.89 2.89 2.89 0 0 1 2.89-2.89c.28 0 .54.04.79.1V9.01a6.33 6.33 0 0 0-.79-.05 6.34 6.34 0 0 0-6.34 6.34 6.34 6.34 0 0 0 6.34 6.34 6.34 6.34 0 0 0 6.33-6.34V8.69a8.17 8.17 0 0 0 4.78 1.52V6.76a4.85 4.85 0 0 1-1.01-.07z" />
+            </svg>
+            <span className="font-semibold text-neutral-800 text-base">Share to TikTok</span>
+          </div>
+          <button onClick={onClose} className="text-neutral-400 hover:text-neutral-600 transition-colors">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {done ? (
+          // Success state
+          <div className="px-5 py-10 text-center">
+            <div className="w-14 h-14 rounded-full bg-green-50 flex items-center justify-center mx-auto mb-4">
+              <svg className="w-7 h-7 text-green-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+              </svg>
+            </div>
+            <p className="font-semibold text-neutral-800 text-lg mb-1">Upload started!</p>
+            <p className="text-sm text-neutral-500">
+              Your video is being processed by TikTok and will appear on your profile shortly.
+            </p>
+            <Button className="mt-6 w-full" onClick={onClose}>
+              Done
+            </Button>
+          </div>
+        ) : (
+          // Form state
+          <div className="px-5 py-5 space-y-4">
+            {/* Thumbnail preview */}
+            {video.thumbnail_url && (
+              <div className="relative w-full aspect-video rounded-xl overflow-hidden bg-neutral-100">
+                <Image src={video.thumbnail_url} alt={video.title} fill className="object-cover" />
+              </div>
+            )}
+
+            {/* Caption */}
+            <div>
+              <label className="block text-xs font-medium text-neutral-500 mb-1.5">Caption</label>
+              <textarea
+                value={caption}
+                onChange={(e) => setCaption(e.target.value)}
+                maxLength={2200}
+                rows={3}
+                className="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm text-neutral-800 resize-none focus:outline-none focus:ring-2 focus:ring-[#010101]/20"
+                placeholder="Write a caption..."
+              />
+              <p className="text-right text-[10px] text-neutral-400 mt-0.5">{caption.length}/2200</p>
+            </div>
+
+            {/* Privacy */}
+            <div>
+              <label className="block text-xs font-medium text-neutral-500 mb-1.5">Privacy</label>
+              <select
+                value={privacyLevel}
+                onChange={(e) => setPrivacyLevel(e.target.value as typeof privacyLevel)}
+                className="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm text-neutral-800 focus:outline-none focus:ring-2 focus:ring-[#010101]/20 bg-white"
+              >
+                <option value="SELF_ONLY">Private (Only me)</option>
+                <option value="MUTUAL_FOLLOW_FRIENDS">Friends</option>
+                <option value="FOLLOWER_OF_CREATOR">Followers</option>
+                <option value="PUBLIC_TO_EVERYONE">Public</option>
+              </select>
+            </div>
+
+            {/* Error */}
+            {error && (
+              <p className="text-xs text-red-500 bg-red-50 rounded-lg px-3 py-2">{error}</p>
+            )}
+
+            {/* Actions */}
+            <div className="flex gap-3 pt-1">
+              <Button variant="outline" className="flex-1" onClick={onClose} disabled={uploading}>
+                Cancel
+              </Button>
+              <Button
+                className="flex-1 bg-[#010101] hover:bg-neutral-800 text-white"
+                onClick={handlePost}
+                disabled={uploading || !caption.trim()}
+              >
+                {uploading ? (
+                  <>
+                    <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                    Posting…
+                  </>
+                ) : (
+                  'Post'
+                )}
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+// ── Main Grid ────────────────────────────────────────────────────────────────
+export function VideoLibraryGrid({
+  videos,
+  onDelete,
+  openShareDropdown = null,
+  setOpenShareDropdown,
+  onShareToYoutube,
+}: VideoLibraryGridProps) {
   const [searchQuery, setSearchQuery] = useState('')
   const [visibleCount, setVisibleCount] = useState(ITEMS_PER_PAGE)
   const [previewVideo, setPreviewVideo] = useState<VideoRecord | null>(null)
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [tiktokVideo, setTiktokVideo] = useState<VideoRecord | null>(null)
 
   const filteredVideos = useMemo(() => {
     if (!searchQuery) return videos
@@ -36,7 +200,7 @@ export function VideoLibraryGrid({ videos, onDelete }: VideoLibraryGridProps) {
     return videos.filter(
       (v) =>
         v.title?.toLowerCase().includes(q) ||
-        v.avatar?.toLowerCase().includes(q)
+        v.avatar?.toLowerCase().includes(q),
     )
   }, [videos, searchQuery])
 
@@ -51,6 +215,17 @@ export function VideoLibraryGrid({ videos, onDelete }: VideoLibraryGridProps) {
     } finally {
       setDeletingId(null)
     }
+  }
+
+  const toggleShareDropdown = (e: React.MouseEvent, videoId: string) => {
+    e.stopPropagation()
+    setOpenShareDropdown?.((prev) => (prev === videoId ? null : videoId))
+  }
+
+  const handleTikTokClick = (e: React.MouseEvent, video: VideoRecord) => {
+    e.stopPropagation()
+    setOpenShareDropdown?.(null)
+    setTiktokVideo(video)
   }
 
   return (
@@ -122,7 +297,13 @@ export function VideoLibraryGrid({ videos, onDelete }: VideoLibraryGridProps) {
                     {video.status && (
                       <div className="absolute top-2 right-2">
                         <Badge
-                          variant={video.status === 'completed' ? 'default' : video.status === 'failed' ? 'destructive' : 'secondary'}
+                          variant={
+                            video.status === 'completed'
+                              ? 'default'
+                              : video.status === 'failed'
+                                ? 'destructive'
+                                : 'secondary'
+                          }
                           className="text-[10px]"
                         >
                           {video.status}
@@ -159,7 +340,9 @@ export function VideoLibraryGrid({ videos, onDelete }: VideoLibraryGridProps) {
                         day: 'numeric',
                       })}
                     </span>
+
                     <div className="flex items-center gap-1">
+                      {/* Preview */}
                       <Button
                         variant="ghost"
                         size="sm"
@@ -168,6 +351,69 @@ export function VideoLibraryGrid({ videos, onDelete }: VideoLibraryGridProps) {
                       >
                         <Play className="w-3.5 h-3.5" />
                       </Button>
+
+                      {/* Share dropdown */}
+                      {onShareToYoutube && setOpenShareDropdown && (
+                        <div className="relative">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 w-7 p-0 text-muted-foreground hover:text-primary"
+                            onClick={(e) => toggleShareDropdown(e, video.id)}
+                          >
+                            <Share2 className="w-3.5 h-3.5" />
+                          </Button>
+
+                          {openShareDropdown === video.id && (
+                            <div className="absolute bottom-full right-0 mb-2 w-44 bg-white rounded-xl shadow-xl border border-neutral-200 overflow-hidden z-20">
+                              <div className="p-2">
+                                <p className="text-xs text-neutral-400 font-medium px-2 py-1 mb-1">
+                                  Share to
+                                </p>
+
+                                {/* YouTube */}
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    onShareToYoutube(video)
+                                  }}
+                                  className="flex items-center gap-3 px-3 py-2.5 rounded-lg hover:bg-red-50 transition-colors group w-full text-left"
+                                >
+                                  <svg
+                                    className="w-5 h-5 text-[#FF0000] flex-shrink-0"
+                                    viewBox="0 0 24 24"
+                                    fill="currentColor"
+                                  >
+                                    <path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z" />
+                                  </svg>
+                                  <span className="text-sm font-medium text-neutral-700 group-hover:text-[#FF0000] transition-colors">
+                                    YouTube
+                                  </span>
+                                </button>
+
+                                {/* TikTok */}
+                                <button
+                                  onClick={(e) => handleTikTokClick(e, video)}
+                                  className="flex items-center gap-3 px-3 py-2.5 rounded-lg hover:bg-neutral-100 transition-colors group w-full text-left"
+                                >
+                                  <svg
+                                    className="w-5 h-5 text-[#010101] flex-shrink-0"
+                                    viewBox="0 0 24 24"
+                                    fill="currentColor"
+                                  >
+                                    <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-2.88 2.5 2.89 2.89 0 0 1-2.89-2.89 2.89 2.89 0 0 1 2.89-2.89c.28 0 .54.04.79.1V9.01a6.33 6.33 0 0 0-.79-.05 6.34 6.34 0 0 0-6.34 6.34 6.34 6.34 0 0 0 6.34 6.34 6.34 6.34 0 0 0 6.33-6.34V8.69a8.17 8.17 0 0 0 4.78 1.52V6.76a4.85 4.85 0 0 1-1.01-.07z" />
+                                  </svg>
+                                  <span className="text-sm font-medium text-neutral-700 group-hover:text-[#010101] transition-colors">
+                                    TikTok
+                                  </span>
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Delete */}
                       <Button
                         variant="ghost"
                         size="sm"
@@ -204,10 +450,12 @@ export function VideoLibraryGrid({ videos, onDelete }: VideoLibraryGridProps) {
       </div>
 
       {/* Preview Modal */}
-      <VideoPreviewModal
-        video={previewVideo}
-        onClose={() => setPreviewVideo(null)}
-      />
+      <VideoPreviewModal video={previewVideo} onClose={() => setPreviewVideo(null)} />
+
+      {/* TikTok Modal */}
+      {tiktokVideo && (
+        <TikTokModal video={tiktokVideo} onClose={() => setTiktokVideo(null)} />
+      )}
     </>
   )
 }

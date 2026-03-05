@@ -12,7 +12,7 @@ export interface PresenterConfig {
 export const PRESENTERS: Record<'ali' | 'aisha', PresenterConfig> = {
   ali: {
     name: 'Ali',
-    voice: 'qwen-tts-vd-a47_ali-voice-20260226160128281-c619',
+    voice: 'Neil',
     portraitUrl: `${SUPABASE_URL}/storage/v1/object/public/${BUCKET}/A47/Ali/portrait.png`,
     videoPromptBase:
       'A young Arab man with short black hair and neat fade, wearing a dark charcoal crew-neck t-shirt, speaking directly to camera, quiet indoor room, soft window light from left, close-up selfie framing, straight-on angle, 9:16 vertical, camera fixed',
@@ -21,7 +21,7 @@ export const PRESENTERS: Record<'ali' | 'aisha', PresenterConfig> = {
   },
   aisha: {
     name: 'Aisha',
-    voice: 'qwen-tts-vd-a47_aisha-voice-20260226160154426-8d10',
+    voice: 'Chelsie',
     portraitUrl: `${SUPABASE_URL}/storage/v1/object/public/${BUCKET}/A47/Aisha/portrait.png`,
     videoPromptBase:
       'A young Arab woman with dark brown eyes and black hair in a low neat bun, wearing a cream off-white crew-neck top, speaking directly to camera, quiet indoor room, soft window light from right, close-up selfie framing, straight-on angle, 9:16 vertical, camera fixed',
@@ -38,25 +38,4 @@ export function getPresenter(name: string): PresenterConfig {
     return PRESENTERS.ali;
   }
   return presenter;
-}
-
-/**
- * Build a PresenterConfig from the payload sent by the frontend.
- * Falls back to hardcoded Ali if no payload is provided (backwards compat).
- */
-export function getPresenterFromPayload(
-  payload: { slug: string; name: string; voice: string; videoPromptBase: string; negativePrompt: string; backgroundPromptFragment: string; compositeUrl: string | null } | null | undefined,
-): PresenterConfig {
-  if (!payload) {
-    return PRESENTERS.ali;
-  }
-  return {
-    name: payload.name,
-    voice: payload.voice,
-    portraitUrl: payload.compositeUrl || PRESENTERS[payload.slug.toLowerCase() as keyof typeof PRESENTERS]?.portraitUrl || PRESENTERS.ali.portraitUrl,
-    videoPromptBase: payload.videoPromptBase + (payload.backgroundPromptFragment
-      ? `, ${payload.backgroundPromptFragment}`
-      : ', quiet indoor room, soft window light from left'),
-    negativePrompt: payload.negativePrompt || PRESENTERS.ali.negativePrompt,
-  };
 }

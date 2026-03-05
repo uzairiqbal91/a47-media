@@ -152,32 +152,90 @@ export function SettingsForm({
   const [localConnections, setLocalConnections] = useState(socialConnections)
 
   // Handle social platform OAuth success redirects
-  useEffect(() => {
-    const platformNames: Record<string, string> = {
-      youtube: 'YouTube',
-      tiktok: 'TikTok',
-      facebook: 'Facebook',
-    }
+ useEffect(() => {
+ const platformNames: Record<string, string> = {
+  youtube: 'YouTube',
+  tiktok: 'TikTok',
+  facebook: 'Facebook',
+  x: 'X (Twitter)',
+  linkedin: 'LinkedIn',
+  instagram: 'Instagram',
+}
+ const refreshConnections = async () => {
+  const supabase = createClient()
+const { data, error } = await supabase
+  .from('social_connections')
+  .select('*')
+  .eq('publisher_id', publisher?.id ?? user.id)
+  
+  console.log('user.id:', user.id)
+  console.log('connections data:', data)
+  console.log('connections error:', error)
+  
+  if (data) setLocalConnections(data)
+}
 
-    for (const [platformId, platformName] of Object.entries(platformNames)) {
-      if (searchParams.get(platformId) === 'connected') {
-        toast.success(`${platformName} connected successfully!`)
-        // Refresh connections to show updated status
-        const refreshConnections = async () => {
-          const supabase = createClient()
-          const { data } = await supabase
-            .from('social_connections')
-            .select('*')
-            .eq('publisher_id', user.id)
-          if (data) setLocalConnections(data)
-        }
-        refreshConnections()
-        // Clean up URL
-        router.replace('/dashboard/settings?tab=integrations')
-        break
+  // Ensure we always refresh connections on mount so UI reflects current state
+  const code = searchParams.get('code')
+const state = searchParams.get('state')
+
+if (code) {
+  const exchangeAndRefresh = async () => {
+    try {
+      // Detect which platform is connecting based on stored hint or state
+      const pendingPlatform = sessionStorage.getItem('oauth_pending_platform') || 'youtube'
+      sessionStorage.removeItem('oauth_pending_platform')
+
+      const endpointMap: Record<string, string> = {
+        youtube: '/api/youtube/access-token',
+        tiktok: '/api/tiktok/access-token',
+        facebook: '/api/facebook/access-token',
       }
+
+      const endpoint = endpointMap[pendingPlatform] ?? '/api/youtube/access-token'
+
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code, state }),
+      })
+      if (res.ok) {
+        toast.success('YouTube connected successfully!')
+        await refreshConnections()
+      } else {
+        toast.error('YouTube connection failed. Please try again.')
+      }
+    } catch {
+      toast.error('YouTube connection failed. Please try again.')
+    } finally {
+      router.replace('/dashboard/settings?tab=integrations')
     }
-  }, [searchParams, router, user.id])
+  }
+  exchangeAndRefresh()
+  return
+}
+
+// Normal mount — refresh connections to reflect current state
+refreshConnections()
+
+let didMatch = false
+for (const [platformId, platformName] of Object.entries(platformNames)) {
+  if (searchParams.get(platformId) === 'connected') {
+    toast.success(`${platformName} connected successfully!`)
+    setTimeout(() => refreshConnections(), 500)
+    didMatch = true
+    break
+  }
+}
+
+if (!didMatch && searchParams.get('tab') === 'integrations') {
+  refreshConnections()
+}
+
+if (didMatch) {
+  router.replace('/dashboard/settings?tab=integrations')
+}
+}, [searchParams, router, user.id])
 
   const handleDisconnect = async (platformId: string) => {
     setDisconnectingPlatform(platformId)

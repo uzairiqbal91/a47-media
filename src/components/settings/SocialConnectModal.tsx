@@ -44,8 +44,8 @@ export function SocialConnectModal({ open, onOpenChange, platform, platformId, i
         throw new Error(data.error || 'Failed to start TikTok connection')
       }
       // Redirect to TikTok OAuth consent screen
-      window.location.href = data.auth_url
-    } catch (err) {
+sessionStorage.setItem('oauth_pending_platform', 'tiktok')
+window.location.href = data.auth_url    } catch (err) {
       setError((err as Error).message)
       setIsLoading(false)
     }

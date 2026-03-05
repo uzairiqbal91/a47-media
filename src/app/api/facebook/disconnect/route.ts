@@ -11,17 +11,17 @@ export async function DELETE() {
 
     const serviceClient = await createServiceClient()
 
-    // Best-effort token revocation with Meta
+    // Best-effort token revocation with Facebook
     try {
       const { data: tokenData } = await serviceClient.storage
         .from("videos")
-        .download(`${user.id}/instagram/token.json`)
+        .download(`${user.id}/facebook/token.json`)
 
       if (tokenData) {
         const tokens = JSON.parse(await tokenData.text())
-        if (tokens.user_access_token) {
+        if (tokens.user_access_token && tokens.user_id) {
           await fetch(
-            `https://graph.facebook.com/v22.0/me/permissions?access_token=${tokens.user_access_token}`,
+            `https://graph.facebook.com/v22.0/${tokens.user_id}/permissions?access_token=${tokens.user_access_token}`,
             { method: "DELETE" }
           )
         }
@@ -33,10 +33,10 @@ export async function DELETE() {
     // Delete stored OAuth tokens
     const { error: deleteError } = await serviceClient.storage
       .from("videos")
-      .remove([`${user.id}/instagram/token.json`])
+      .remove([`${user.id}/facebook/token.json`])
 
     if (deleteError) {
-      console.error("[Instagram Disconnect] Token delete error:", deleteError.message)
+      console.error("[Facebook Disconnect] Token delete error:", deleteError.message)
     }
 
     // Update social_connections to mark as disconnected
@@ -44,15 +44,15 @@ export async function DELETE() {
       .from("social_connections")
       .update({ connected: false, connected_at: null })
       .eq("publisher_id", user.id)
-      .eq("platform", "instagram")
+      .eq("platform", "facebook")
 
     if (updateError) {
-      console.error("[Instagram Disconnect] social_connections update error:", updateError.message)
+      console.error("[Facebook Disconnect] social_connections update error:", updateError.message)
     }
 
-    return NextResponse.json({ message: "Instagram disconnected successfully" })
+    return NextResponse.json({ message: "Facebook disconnected successfully" })
   } catch (err) {
-    console.error("[Instagram Disconnect] Error:", err)
+    console.error("[Facebook Disconnect] Error:", err)
     return NextResponse.json({ error: (err as Error).message }, { status: 500 })
   }
 }
