@@ -51,6 +51,9 @@ export { FAQ_CHATBOT_SYSTEM_PROMPT } from './help-prompts'
 // YouTube analysis prompts
 export { YOUTUBE_FRAME_ANALYSIS_PROMPT, YOUTUBE_SYNTHESIS_PROMPT } from './youtube-prompts'
 
+// Document analysis prompts
+export { DOCUMENT_IMAGE_ANALYSIS_PROMPT, DOCUMENT_SYNTHESIS_PROMPT } from './document-prompts'
+
 // OpenRouter client
 export { callOpenRouter, callOpenRouterImageGen, callOpenRouterVision, parseAIResponse } from './openrouter'
 

@@ -46,12 +46,16 @@ export default function BrandRAGPage() {
   useEffect(() => {
     const hasProcessing = documents.some(d => d.status === 'processing' || d.status === 'pending')
     if (!hasProcessing) return
-    const interval = setInterval(fetchDocuments, 5000)
+    // Poll every 3s while documents are processing for snappy status updates
+    const interval = setInterval(fetchDocuments, 3000)
     return () => clearInterval(interval)
   }, [documents, fetchDocuments])
 
   const handleUploadComplete = () => {
+    // Immediate refresh to show the new document in the list
     fetchDocuments()
+    // Follow-up refreshes to catch status transitions
+    setTimeout(() => fetchDocuments(), 1000)
     setTimeout(() => {
       fetchDocuments()
       setVectorRefreshKey(k => k + 1)
