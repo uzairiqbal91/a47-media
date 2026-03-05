@@ -615,12 +615,22 @@ export interface CarouselStructure {
   slides: CarouselSlideStructure[]
 }
 
+export interface SlideLayerOverride {
+  x?: number          // absolute px in 1080x1350 space
+  y?: number
+  width?: number
+  height?: number
+  fontSize?: number   // text layers only
+  opacity?: number    // 0.0 - 1.0
+}
+
 export interface CarouselSlideCopy {
   position: number
   template_id: string
   content: Record<string, string>
   word_counts: Record<string, number>
   image_url?: string
+  layer_overrides?: Record<string, SlideLayerOverride>
 }
 
 export interface CarouselCopy {

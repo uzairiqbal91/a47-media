@@ -249,6 +249,44 @@ export function Step6GenerateContent({
     fetchVoices()
   }, [isAudioFormat])
 
+  // ── Carousel editing: template limits + slide update handler ──
+  const [templateLimitsLookup, setTemplateLimitsLookup] = useState<
+    Record<string, Record<string, { min_words: number; max_words: number; max_characters?: number }>> | null
+  >(null)
+
+  // Fetch template limits once when carousel images are ready
+  useEffect(() => {
+    if (!isCarouselFormat || imagePolling.imagePollingState !== 'ready' || !wizardData.runId) return
+    if (templateLimitsLookup) return // already fetched
+
+    fetch(`/api/carousel/${wizardData.runId}/template-limits`)
+      .then(res => res.ok ? res.json() : null)
+      .then(data => {
+        if (data?.limits) setTemplateLimitsLookup(data.limits)
+      })
+      .catch(err => console.error('[Step6] Failed to fetch template limits:', err))
+  }, [isCarouselFormat, imagePolling.imagePollingState, wizardData.runId, templateLimitsLookup])
+
+  const handleSlideUpdated = useCallback((position: number, newImageUrl: string, newCopy: any) => {
+    // Update local generatedImageUrls
+    const currentUrls = imagePolling.generatedImageUrls
+    if (currentUrls) {
+      const updated = [...currentUrls]
+      updated[position] = newImageUrl
+      imagePolling.setGeneratedImageUrls(updated)
+    }
+    // Update local carousel_copy
+    setContent(prev => {
+      if (!prev?.carousel_copy?.slides) return prev
+      const updatedSlides = [...prev.carousel_copy.slides]
+      updatedSlides[position] = newCopy
+      return {
+        ...prev,
+        carousel_copy: { ...prev.carousel_copy, slides: updatedSlides },
+      }
+    })
+  }, [imagePolling.generatedImageUrls, imagePolling.setGeneratedImageUrls])
+
   // ── Right panel: push loading skeleton during generation ──
   useEffect(() => {
     if (isGenerating) {
@@ -300,12 +338,15 @@ export function Step6GenerateContent({
           videoStage={videoPolling.videoStage}
           videoPollingElapsed={videoPolling.videoPollingElapsed}
           onVideoRetry={handleRegenerate}
+          isEditable={isCarouselFormat && imagePolling.imagePollingState === 'ready'}
+          templateLimitsLookup={templateLimitsLookup}
+          onSlideUpdated={handleSlideUpdated}
         />,
         `step6-v${currentVersion}-video-${videoPolling.videoPollingState}`
       )
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isGenerating, content, error, currentVersion, imagePolling.imagePollingState, imagePolling.generatedImageUrls, audioGen.audioFile, heroImagePolling.heroImage, videoPolling.videoPollingState, videoPolling.videoUrl, videoPolling.videoProgress, videoPolling.videoStage, videoPolling.videoPollingElapsed, onRightPanelUpdate])
+  }, [isGenerating, content, error, currentVersion, imagePolling.imagePollingState, imagePolling.generatedImageUrls, audioGen.audioFile, heroImagePolling.heroImage, videoPolling.videoPollingState, videoPolling.videoUrl, videoPolling.videoProgress, videoPolling.videoStage, videoPolling.videoPollingElapsed, onRightPanelUpdate, templateLimitsLookup, handleSlideUpdated])
 
   useEffect(() => {
     if (!content && !isGenerating && wizardData.runId) {
@@ -485,9 +526,9 @@ export function Step6GenerateContent({
           .from('brand_kits')
           .select('templates')
           .eq('publisher_id', user.id)
-          .single()
+          .maybeSingle()
 
-        if (bkError && bkError.code !== 'PGRST116') throw bkError
+        if (bkError) throw bkError
 
         if (brandKit?.templates) {
           const linkedTemplates = (brandKit.templates as any[]).filter(
@@ -915,6 +956,9 @@ export function Step6GenerateContent({
               videoStage={videoPolling.videoStage}
               videoPollingElapsed={videoPolling.videoPollingElapsed}
               onVideoRetry={handleRegenerate}
+              isEditable={isCarouselFormat && imagePolling.imagePollingState === 'ready'}
+              templateLimitsLookup={templateLimitsLookup}
+              onSlideUpdated={handleSlideUpdated}
             />
           </div>
 

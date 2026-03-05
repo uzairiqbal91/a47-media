@@ -1,6 +1,6 @@
 # A47 Media Workbench - Project History
 
-*Last Updated: February 11, 2026*
+*Last Updated: March 5, 2026*
 
 ## Version History
 
@@ -103,6 +103,33 @@ Fixed text overflow by enforcing `max_characters` limits (already in DB but not 
 
 ### Feb 11-13, 2026 - Text Content Generation (upstream merge)
 Added full text-format content generation pipeline. New formats: Blog Post Long (1000w), Blog Post Short (500w), LinkedIn Post (150w), Newsletter (500w), Tweet Thread (5/8/12 tweets). Text formats skip the storyboard step — angle data substitutes as the creative brief. New files: `src/types/text-content.ts` (types + type guards), `src/lib/ai/text-prompts.ts` (format-specific prompts with shared humanizer + lens preambles), `src/components/content-display/` (5 display components). Updated content route to branch into text path; new refine route with format-specific constraint injection. Carousel headline quality fix: explicit BAD/GOOD examples instruct AI to restructure with shorter words instead of truncating. Auth pages and landing page redesigned.
+
+### Mar 5, 2026 - Carousel User Image Upload & n8n Callback
+Added "Upload Your Own" tab to `SeedreamImageField` -- users can click-to-browse or drag-and-drop JPEG/PNG/WebP (5MB max). New `POST /api/carousel/upload-image` route. HEIC-specific error for iPhone users. Rewrote `/api/webhook/n8n-callback` to accept `sourceImageUrls` array -- Seedream AI-generated URLs injected into `carousel_copy.slides[i].content.image_url` for live text mode. Removed incorrect `news.image_scrape_url` injection.
+
+### Mar 3, 2026 - Server-side Text Limit Enforcement & Carousel Re-render Fix
+Added `enforceTextLimits()` in `src/lib/templates/enforceTextLimits.ts` -- validates all carousel copy fields against `max_characters`/`max_words` after AI generation. Smart-trims at sentence boundaries. Also fixed carousel per-slide re-render 502: route was calling `/api/a47/render` (Figma) instead of `/api/comfyui/render-slide` (ComfyUI). Ported workflow builder to VPS, added FastAPI proxy endpoint.
+
+### Mar 2, 2026 - B-roll Quality & Smart Timestamps
+Smart timestamps via caption-based transcript analysis (Gemini tier disabled -- hallucinated). 720x1280 forced normalization. Dynamic on-cam/b-roll split (60/40 ratio). Timestamp-aware dedup. MAX_CANDIDATES 5->8.
+
+### Mar 1, 2026 - Multiple Fixes
+Carousel text truncation: `maxTokens` 4096->8192. B-roll clip scorer title-match bonus. Visual orchestrator YouTube-friendly queries + hybrid merge. DataCard dim overlay. Carousel 5 webhook fix (`isCarouselFormat` check). BytePlus OmniHuman timeout 3min->10min. VPS stale remotion/ directory fix.
+
+### Feb 26, 2026 - Voice Design & OmniHuman
+Voice Design custom voices for Ali/Aisha via DashScope. OmniHuman 1.5 integration (BytePlus audio-driven talking head). Crossfade scene transitions (0.4s dissolve). Longer on-cam clips (3->5s).
+
+### Feb 25, 2026 - GCP YouTube Proxy
+Express proxy on `a47-yt-proxy` VM, PM2 managed, Bearer auth, firewall-restricted. clip-acquirer.ts integrated. YouTube Data API v3 replaced with proxy native search.
+
+### Feb 24, 2026 - Video Pipeline Improvements
+A/V sync timing orchestrator. B-roll duration trim fix. Vercel Analytics CSP fix. Video polling UI fix. B-roll clip acquisition with fallback chain.
+
+### Feb 22-23, 2026 - Automation & Wizard Redesign
+Automation wireup (wizard 8->5 steps, Run Now, execution engine). Wizard right panel redesign (40/60 split). News detail page improvements.
+
+### Feb 19-21, 2026 - Video & Audio Pipelines
+Video automation pipeline with dynamic video types. Audio content generation (Short Audio + Qwen3-TTS). Video script route migrated to OpenRouter. Platform redesign Phases 11-22.
 
 ### Feb 18, 2026 - Documentation
 Documented text content generation logic in `docs/TEXT-CONTENT-GENERATION.md`: wizard flow, API route branch logic, angle-as-storyboard-substitute, prompt architecture (shared preambles + per-format structure), TypeScript types, display routing, refinement constraints, and key design decision (why storyboard is skipped for text).

@@ -117,6 +117,4 @@ export function BrandNewsDiscovery() {
   }
 
   return null
-
-
 }
