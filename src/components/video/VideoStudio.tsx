@@ -1,12 +1,15 @@
 'use client'
 
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useEffect } from 'react'
 import { useSearchParams, useRouter } from 'next/navigation'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Badge } from '@/components/ui/badge'
 import { VideoCreateTab } from './VideoCreateTab'
 import { VideoLibraryGrid } from './VideoLibraryGrid'
 import { VideoWizardModal } from './VideoWizardModal'
+import { createClient } from '@/lib/supabase/client'
+import { useSocialConnections } from '@/hooks/use-social-connections'
+import { cn } from '@/lib/utils/cn'
 import type { VideoRecord } from '@/types/video'
 
 interface Article {
@@ -28,6 +31,19 @@ interface VideoStudioProps {
   videos: VideoRecord[]
 }
 
+interface YoutubeForm {
+  title: string
+  description: string
+  privacy: string
+  tags: string
+}
+
+interface PendingYoutubeVideo {
+  video_s3_url: string
+  title: string
+  id: string
+}
+
 export function VideoStudio({ articles, videos }: VideoStudioProps) {
   const searchParams = useSearchParams()
   const router = useRouter()
@@ -37,8 +53,76 @@ export function VideoStudio({ articles, videos }: VideoStudioProps) {
   const [wizardOpen, setWizardOpen] = useState(false)
   const [selectedArticleId, setSelectedArticleId] = useState<string | null>(null)
 
+  // ── Use the social connections hook as the single source of truth ─────────
+  const { isConnected, loading: checkingToken } = useSocialConnections()
+  const hasYoutubeToken = isConnected('youtube')
+
+  const [showYoutubeModal, setShowYoutubeModal] = useState(false)
+  const [youtubeUploadVideo, setYoutubeUploadVideo] = useState<PendingYoutubeVideo | null>(null)
+  const [youtubeForm, setYoutubeForm] = useState<YoutubeForm>({
+    title: '',
+    description: '',
+    privacy: 'private',
+    tags: '',
+  })
+  const [uploadingToYoutube, setUploadingToYoutube] = useState(false)
+  const [youtubeUploadSuccess, setYoutubeUploadSuccess] = useState(false)
+  const [openShareDropdown, setOpenShareDropdown] = useState<string | null>(null)
+
   const selectedArticle = articles.find((a) => String(a.news_id) === selectedArticleId)
 
+  // ── Close share dropdown when clicking outside ───────────────────────────
+  useEffect(() => {
+    const handleClickOutside = () => setOpenShareDropdown(null)
+    if (openShareDropdown) {
+      document.addEventListener('click', handleClickOutside)
+      return () => document.removeEventListener('click', handleClickOutside)
+    }
+  }, [openShareDropdown])
+
+  // ── Handle YouTube OAuth redirect back ───────────────────────────────────
+  useEffect(() => {
+    const code = searchParams.get('code')
+    const state = searchParams.get('state')
+    if (!code) return
+
+    const exchangeToken = async () => {
+      const supabase = createClient()
+      const { data: { user } } = await supabase.auth.getUser()
+      if (!user) return
+
+      const response = await fetch('/api/youtube/access-token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code, state }),
+      })
+
+      if (response.ok) {
+        window.history.replaceState({}, '', '/dashboard/video?tab=library')
+        setActiveTab('library')
+
+        const pendingRaw = sessionStorage.getItem('youtube_pending_video')
+        if (pendingRaw) {
+          const pendingVideo: PendingYoutubeVideo = JSON.parse(pendingRaw)
+          sessionStorage.removeItem('youtube_pending_video')
+          setYoutubeForm({
+            title: pendingVideo.title || '',
+            description: '',
+            privacy: 'private',
+            tags: '',
+          })
+          setYoutubeUploadVideo(pendingVideo)
+          setShowYoutubeModal(true)
+        }
+      } else {
+        alert('YouTube auth failed. Try again.')
+      }
+    }
+
+    exchangeToken()
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── Handlers ─────────────────────────────────────────────────────────────
   const handleGenerateVideo = (articleId: string) => {
     setSelectedArticleId(articleId)
     setWizardOpen(true)
@@ -54,25 +138,134 @@ export function VideoStudio({ articles, videos }: VideoStudioProps) {
     setActiveTab('library')
   }, [router])
 
-  const handleDeleteVideo = useCallback(async (id: string) => {
-    const res = await fetch('/api/videos', {
-      method: 'DELETE',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id }),
-    })
-    if (res.ok) router.refresh()
-  }, [router])
+  const handleDeleteVideo = useCallback(
+    async (id: string) => {
+      const res = await fetch('/api/videos', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id }),
+      })
+      if (res.ok) router.refresh()
+    },
+    [router],
+  )
+
+const handleShareToYoutube = async (video: VideoRecord) => {
+    setOpenShareDropdown(null)
+
+    // ✅ Use hook state directly — no redundant API call
+    if (hasYoutubeToken) {
+      setYoutubeForm({
+        title: video.title || '',
+        description: '',
+        privacy: 'private',
+        tags: '',
+      })
+      setYoutubeUploadVideo({
+        video_s3_url: video.video_url,
+        title: video.title,
+        id: video.id,
+      })
+      setShowYoutubeModal(true)
+    } else {
+      sessionStorage.setItem(
+        'youtube_pending_video',
+        JSON.stringify({
+          video_s3_url: video.video_url,
+          title: video.title,
+          id: video.id,
+        }),
+      )
+      const confirm = window.confirm(
+        'You need to connect your YouTube account first. Go to Settings → Integrations?'
+      )
+      if (confirm) window.location.href = '/dashboard/settings?tab=integrations'
+    }
+  }
+
+  const handleYoutubeUpload = async () => {
+    if (!youtubeUploadVideo || !youtubeForm.title) return
+
+    setUploadingToYoutube(true)
+
+    try {
+      const res = await fetch('/api/youtube/post-video', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+          credentials: 'include', // ← add this
+
+        body: JSON.stringify({
+          content_output_id: youtubeUploadVideo.id,
+            video_url: youtubeUploadVideo.video_s3_url, // ← add this
+
+          title: youtubeForm.title,
+          description: youtubeForm.description,
+          privacy: youtubeForm.privacy,
+          tags: youtubeForm.tags
+            .split(',')
+            .map((t: string) => t.trim())
+            .filter(Boolean),
+        }),
+      })
+
+      if (res.ok) {
+        setYoutubeUploadSuccess(true)
+      } else {
+        const err = await res.json()
+        alert(err.error || 'Upload failed')
+      }
+    } finally {
+      setUploadingToYoutube(false)
+    }
+  }
+
+  const handleCloseYoutubeModal = () => {
+    setShowYoutubeModal(false)
+    setYoutubeUploadVideo(null)
+    setYoutubeUploadSuccess(false)
+    setYoutubeForm({ title: '', description: '', privacy: 'private', tags: '' })
+  }
 
   return (
     <>
       {/* Header */}
-      <div>
-        <h1 className="text-3xl lg:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-1">
-          Video Studio
-        </h1>
-        <p className="text-sm text-muted-foreground">
-          Create AI avatar videos from your news articles
-        </p>
+      <div className="flex items-start justify-between gap-4 flex-wrap">
+        <div>
+          <h1 className="text-3xl lg:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-1">
+            Video Studio
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            Create AI avatar videos from your news articles
+          </p>
+        </div>
+
+        {!checkingToken && (
+          hasYoutubeToken ? (
+            <div className="flex items-center gap-2 px-4 py-2 bg-green-50 border border-green-200 rounded-xl">
+              <svg className="w-4 h-4 text-[#FF0000]" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z" />
+              </svg>
+              <span className="text-sm font-semibold text-green-700">YouTube Connected</span>
+              <svg className="w-4 h-4 text-green-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
+              </svg>
+            </div>
+          ) : (
+            <button
+              onClick={async () => {
+                const res = await fetch('/api/youtube')
+                const data = await res.json()
+                if (data.auth_url) window.location.href = data.auth_url
+              }}
+              className="flex items-center gap-2 px-4 py-2 bg-[#FF0000] hover:bg-red-600 text-white rounded-xl font-semibold text-sm transition-colors shadow-sm"
+            >
+              <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z" />
+              </svg>
+              Connect YouTube
+            </button>
+          )
+        )}
       </div>
 
       {/* Tabs */}
@@ -96,14 +289,17 @@ export function VideoStudio({ articles, videos }: VideoStudioProps) {
         </TabsList>
 
         <TabsContent value="create">
-          <VideoCreateTab
-            articles={articles}
-            onGenerateVideo={handleGenerateVideo}
-          />
+          <VideoCreateTab articles={articles} onGenerateVideo={handleGenerateVideo} />
         </TabsContent>
 
         <TabsContent value="library">
-          <VideoLibraryGrid videos={videos} onDelete={handleDeleteVideo} />
+          <VideoLibraryGrid
+            videos={videos}
+            onDelete={handleDeleteVideo}
+            openShareDropdown={openShareDropdown}
+            setOpenShareDropdown={setOpenShareDropdown}
+            onShareToYoutube={handleShareToYoutube}
+          />
         </TabsContent>
       </Tabs>
 
@@ -117,6 +313,144 @@ export function VideoStudio({ articles, videos }: VideoStudioProps) {
         articleImage={selectedArticle?.image_scrape_url || ''}
         onVideoSaved={handleVideoSaved}
       />
+
+      {/* YouTube Upload Modal */}
+      {showYoutubeModal && (
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full overflow-hidden">
+
+            <div className="p-6 border-b border-neutral-200 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 bg-red-100 rounded-xl flex items-center justify-center">
+                  <svg className="w-6 h-6 text-[#FF0000]" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z" />
+                  </svg>
+                </div>
+                <div>
+                  <h2 className="text-lg font-bold text-neutral-900">Post to YouTube</h2>
+                  <p className="text-sm text-neutral-500">Fill in your video details</p>
+                </div>
+              </div>
+              <button
+                onClick={handleCloseYoutubeModal}
+                className="p-2 hover:bg-neutral-100 rounded-lg transition-colors"
+              >
+                <svg className="w-5 h-5 text-neutral-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              {youtubeUploadSuccess ? (
+                <div className="flex flex-col items-center py-8 text-center">
+                  <div className="w-16 h-16 bg-green-100 rounded-full flex items-center justify-center mb-4">
+                    <svg className="w-8 h-8 text-green-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                    </svg>
+                  </div>
+                  <h3 className="text-lg font-bold text-neutral-900 mb-2">Upload started!</h3>
+                  <p className="text-sm text-neutral-600">
+                    Your video is being uploaded to YouTube. It may take a few minutes to appear on your channel.
+                  </p>
+                  <button
+                    onClick={handleCloseYoutubeModal}
+                    className="mt-6 px-6 py-2.5 bg-brand text-white rounded-xl font-semibold hover:bg-brand/90 transition-colors"
+                  >
+                    Done
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div>
+                    <label className="block text-sm font-medium text-neutral-700 mb-1.5">Title *</label>
+                    <input
+                      type="text"
+                      value={youtubeForm.title}
+                      onChange={(e) => setYoutubeForm((prev) => ({ ...prev, title: e.target.value }))}
+                      placeholder="Enter video title"
+                      className="w-full border-2 border-neutral-200 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-medium text-neutral-700 mb-1.5">Description</label>
+                    <textarea
+                      value={youtubeForm.description}
+                      onChange={(e) => setYoutubeForm((prev) => ({ ...prev, description: e.target.value }))}
+                      placeholder="Enter video description"
+                      rows={3}
+                      className="w-full border-2 border-neutral-200 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20 resize-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-medium text-neutral-700 mb-1.5">Privacy</label>
+                    <select
+                      value={youtubeForm.privacy}
+                      onChange={(e) => setYoutubeForm((prev) => ({ ...prev, privacy: e.target.value }))}
+                      className="w-full border-2 border-neutral-200 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20"
+                    >
+                      <option value="private">Private</option>
+                      <option value="unlisted">Unlisted</option>
+                      <option value="public">Public</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-medium text-neutral-700 mb-1.5">
+                      Tags
+                      <span className="ml-2 text-neutral-400 font-normal text-xs">comma-separated</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={youtubeForm.tags}
+                      onChange={(e) => setYoutubeForm((prev) => ({ ...prev, tags: e.target.value }))}
+                      placeholder="news, ai, technology"
+                      className="w-full border-2 border-neutral-200 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:border-brand focus:ring-2 focus:ring-brand/20"
+                    />
+                  </div>
+                </>
+              )}
+            </div>
+
+            {!youtubeUploadSuccess && (
+              <div className="p-6 border-t border-neutral-200 flex justify-end gap-3">
+                <button
+                  onClick={handleCloseYoutubeModal}
+                  className="px-5 py-2.5 text-neutral-700 hover:bg-neutral-100 rounded-xl font-medium transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={handleYoutubeUpload}
+                  disabled={!youtubeForm.title || uploadingToYoutube}
+                  className={cn(
+                    'px-6 py-2.5 rounded-xl font-semibold transition-colors flex items-center gap-2',
+                    youtubeForm.title && !uploadingToYoutube
+                      ? 'bg-[#FF0000] text-white hover:bg-red-600'
+                      : 'bg-neutral-200 text-neutral-400 cursor-not-allowed',
+                  )}
+                >
+                  {uploadingToYoutube ? (
+                    <>
+                      <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white" />
+                      Uploading...
+                    </>
+                  ) : (
+                    <>
+                      <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
+                        <path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z" />
+                      </svg>
+                      Post to YouTube
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </>
   )
 }

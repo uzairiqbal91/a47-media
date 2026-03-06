@@ -4,7 +4,6 @@ import { cookies } from "next/headers"
 
 export async function POST(req: NextRequest) {
   try {
-    // Auth check — derive user_id from session
     const supabase = await createClient()
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) {
@@ -17,17 +16,16 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Authorization code is required" }, { status: 400 })
     }
 
-    // Validate CSRF state parameter
+    // Strip the "tiktok:" prefix to get the raw CSRF token
+    const rawState = state?.startsWith("tiktok:") ? state.slice("tiktok:".length) : state
+
     const cookieStore = await cookies()
     const savedState = cookieStore.get("tiktok_oauth_state")?.value
-    if (!state || !savedState || state !== savedState) {
+    if (!rawState || !savedState || rawState !== savedState) {
       return NextResponse.json({ error: "Invalid OAuth state parameter" }, { status: 403 })
     }
-
-    // Clear the state cookie
     cookieStore.delete("tiktok_oauth_state")
 
-    // Exchange code for tokens — TikTok uses application/x-www-form-urlencoded
     const clientKey = process.env.TIKTOK_CLIENT_KEY!
     const clientSecret = process.env.TIKTOK_CLIENT_SECRET!
     const redirectUri = process.env.TIKTOK_REDIRECT_URI!
@@ -50,7 +48,6 @@ export async function POST(req: NextRequest) {
       throw new Error(tokenData.error_description || tokenData.error)
     }
 
-    // Verify required scope — reject if video.publish is missing
     const grantedScopes: string = tokenData.scope || ""
     if (!grantedScopes.includes("video.publish")) {
       return NextResponse.json(
@@ -59,7 +56,6 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    // Calculate expires_at timestamp for proactive refresh
     const expiresAt = Date.now() + (tokenData.expires_in || 86400) * 1000
     const tokensToStore = {
       access_token: tokenData.access_token,
@@ -71,7 +67,6 @@ export async function POST(req: NextRequest) {
       token_type: tokenData.token_type,
     }
 
-    // Store tokens in Supabase Storage (service client bypasses RLS)
     const serviceClient = await createServiceClient()
     const tokenBuffer = Buffer.from(JSON.stringify(tokensToStore), "utf8")
 
@@ -84,7 +79,6 @@ export async function POST(req: NextRequest) {
 
     if (uploadError) throw new Error(`Token storage failed: ${uploadError.message}`)
 
-    // Upsert social_connections to mark TikTok as connected
     const { error: upsertError } = await serviceClient
       .from("social_connections")
       .upsert(

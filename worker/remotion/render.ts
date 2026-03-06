@@ -182,17 +182,8 @@ export async function renderTextCards(
 
 // ── MasterComposition Render (full overlay system) ──────────────────
 
-interface SegmentInput {
-  type: 'oncam' | 'broll';
-  clipPath: string;         // absolute path on disk (converted to filename for Remotion)
-  durationInFrames: number;
-  startFrame: number;
-  isHorizontal?: boolean;
-}
-
 export interface MasterOverlayConfig {
-  videoSrc?: string;           // Legacy: single pre-stitched video
-  segments?: SegmentInput[];   // New: individual clip timeline
+  videoSrc: string;
   fps: number;
   durationInFrames: number;
   width: number;
@@ -213,23 +204,9 @@ export async function renderMasterOverlays(
   const publicDir = path.resolve(path.dirname(entryPoint), '.public-tmp');
   if (!existsSync(publicDir)) mkdirSync(publicDir, { recursive: true });
 
-  // Copy video assets to publicDir for Remotion's staticFile()
-  let videoFilename: string | undefined;
-  let remotionSegments: SegmentInput[] | undefined;
-
-  if (config.segments && config.segments.length > 0) {
-    // New path: copy each segment clip to publicDir with unique filenames
-    remotionSegments = config.segments.map((seg, i) => {
-      const filename = `seg_${i}_${path.basename(seg.clipPath)}`;
-      copyFileSync(seg.clipPath, path.join(publicDir, filename));
-      return { ...seg, clipPath: filename };
-    });
-    logger.info({ segmentCount: remotionSegments.length }, 'Remotion (Master): Copied segment clips to publicDir');
-  } else if (config.videoSrc) {
-    // Legacy path: single pre-stitched video
-    videoFilename = 'source-video.mp4';
-    copyFileSync(config.videoSrc, path.join(publicDir, videoFilename));
-  }
+  const videoFilename = 'source-video.mp4';
+  const publicVideoPath = path.join(publicDir, videoFilename);
+  copyFileSync(config.videoSrc, publicVideoPath);
 
   logger.info('Remotion (Master): Bundling...');
   const bundleLocation = await bundle({
@@ -248,14 +225,10 @@ export async function renderMasterOverlays(
     }),
   });
 
-  const inputProps: Record<string, unknown> = {
+  const inputProps = {
+    videoSrc: videoFilename,
     elements: config.elements,
   };
-  if (remotionSegments) {
-    inputProps.segments = remotionSegments;
-  } else if (videoFilename) {
-    inputProps.videoSrc = videoFilename;
-  }
 
   logger.info('Remotion (Master): Selecting composition...');
   const composition = await selectComposition({
@@ -270,7 +243,7 @@ export async function renderMasterOverlays(
   composition.height = config.height;
 
   logger.info(
-    { frames: config.durationInFrames, elements: (config.elements as unknown[]).length, segments: remotionSegments?.length ?? 0 },
+    { frames: config.durationInFrames, elements: config.elements.length },
     'Remotion (Master): Rendering...',
   );
 
