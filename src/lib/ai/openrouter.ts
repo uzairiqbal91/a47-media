@@ -204,6 +204,88 @@ export async function callOpenRouterStream(
 }
 
 /**
+ * Call OpenRouter API with vision (multimodal) support.
+ * Sends base64-encoded images alongside a text prompt to a vision-capable model.
+ */
+export async function callOpenRouterVision(
+  systemPrompt: string,
+  images: Array<{ base64: string; mimeType: string }>,
+  userPrompt: string,
+  options: {
+    temperature?: number
+    maxTokens?: number
+    model?: string
+    timeout?: number
+  } = {}
+): Promise<string> {
+  const { temperature = 0.3, maxTokens = 4096, model = MODEL, timeout = 180_000 } = options
+
+  const imageContent = images.map(img => ({
+    type: 'image_url' as const,
+    image_url: { url: `data:${img.mimeType};base64,${img.base64}` },
+  }))
+
+  const payload = {
+    model,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      {
+        role: 'user',
+        content: [
+          ...imageContent,
+          { type: 'text', text: userPrompt },
+        ],
+      },
+    ],
+    temperature,
+    max_tokens: maxTokens,
+    stream: false,
+  }
+
+  let lastError: Error | null = null
+
+  for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+    try {
+      const response = await fetch(OPENROUTER_API_URL, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${process.env.OPENROUTER_API_KEY}`,
+          'Content-Type': 'application/json',
+          'HTTP-Referer': process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000',
+          'X-Title': 'Publisher Lens',
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(timeout),
+      })
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}))
+        throw new Error(`OpenRouter Vision API error: ${response.status} - ${JSON.stringify(errorData)}`)
+      }
+
+      const data = await response.json()
+
+      if (!data.choices || !data.choices[0] || !data.choices[0].message) {
+        throw new Error('Invalid response format from OpenRouter Vision API')
+      }
+
+      return data.choices[0].message.content
+    } catch (error) {
+      lastError = error as Error
+      console.error(`OpenRouter Vision attempt ${attempt + 1} failed:`, error)
+
+      if (attempt < MAX_RETRIES - 1) {
+        await new Promise(resolve => setTimeout(resolve, RETRY_DELAY * (attempt + 1)))
+      }
+    }
+  }
+
+  throw new Error(
+    `Failed to analyze images after ${MAX_RETRIES} attempts. ${lastError?.message || ''}`
+  )
+}
+
+/**
  * Call OpenRouter API for image generation using Gemini 3 Pro Image
  */
 const IMAGE_MODEL = 'google/gemini-3-pro-image-preview'

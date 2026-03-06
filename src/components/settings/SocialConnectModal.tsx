@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Loader2 } from 'lucide-react'
@@ -16,6 +16,14 @@ interface SocialConnectModalProps {
 export function SocialConnectModal({ open, onOpenChange, platform, platformId, icon }: SocialConnectModalProps) {
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  // Reset state when modal opens or platform changes
+  useEffect(() => {
+    if (open) {
+      setError(null)
+      setIsLoading(false)
+    }
+  }, [open, platformId])
 
   const handleYouTubeConnect = async () => {
     setIsLoading(true)
