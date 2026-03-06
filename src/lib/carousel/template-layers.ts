@@ -64,6 +64,22 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
   breaking_news_text: [
     LOGO_LAYER,
     {
+      name: 'banner_text',
+      type: 'text',
+      defaultPosition: { x: 60, y: 475 },
+      defaultSize: { width: 1020, height: 60 },
+      defaultFontSize: 36,
+      defaultFontFamily: 'Saira SemiCondensed',
+      defaultFontWeight: '700',
+      defaultColor: '#FFFFFF',
+      defaultTextAlign: 'left',
+      defaultVerticalAlign: 'middle',
+      defaultLineHeight: 1.0,
+      zIndex: 2,
+      editable: true,
+      contentKey: 'banner_text',
+    },
+    {
       name: 'text_box',
       type: 'text',
       defaultPosition: { x: 60, y: 565 },
