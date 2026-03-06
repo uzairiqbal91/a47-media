@@ -109,12 +109,15 @@ All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `aud
 - `/worker/server.ts` — Express server, job queue, FFmpeg pipeline
 - `/worker/script-expander.ts` — AI expands storyboard beats → scene instructions
 - `/worker/scene-processor.ts` — TTS + I2V/T2I per scene (presenter/voiceover/kinetic modes)
+- `/worker/concurrency.ts` — p-queue bounded concurrency (`SCENE_CONCURRENCY`, `DASHSCOPE_CONCURRENCY`) + async-mutex render lock
 - `/worker/pipeline/clip-acquirer.ts` — B-roll clip acquisition (YouTube → Pexels → T2I+Ken Burns fallback), 720x1280 normalization, timestamp-aware dedup
 - `/worker/pipeline/smart-timestamp.ts` — AI timestamp selection cascade (transcript → fixed fallback; Gemini tier disabled)
 - `/worker/pipeline/clip-scorer.ts` — Claude Haiku vision scoring of B-roll candidates (title-match relevance bonus + dedup/continuity penalties)
 - `/worker/pipeline/visual-orchestrator.ts` — Claude Sonnet narrative-aware B-roll query generation per scene
 - `/worker/types.ts` — VideoTypeConfig, SceneInstruction, OverlayIntent types
 - `/worker/remotion/` — Remotion compositions (captions, text cards, overlays)
+- `/worker/remotion/render.ts` — 3 render functions (overlays, text cards, master overlays). Per-render UUID dirs in bundle's public/ for parallel safety.
+- `/worker/remotion/bundle-cache.ts` — Remotion webpack bundle caching (saves 15-30s/render). `getBundlePublicDir()` for runtime asset resolution.
 - `/worker/remotion/MasterComposition.tsx` — Unified overlay renderer
 - `/worker/remotion/components/` — TitleCard (DISABLED), LowerThird, CaptionBlock, DataCard (with dim overlay), TikTokCaption, LogoBug
 - `/worker/remotion/motion/` — Spring presets, animation functions, position utilities
@@ -222,6 +225,9 @@ All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `aud
 | `YT_PROXY_URL` | `http://136.113.202.246:3200` |
 | `YT_PROXY_SECRET` | Proxy auth |
 | `BYTEPLUS_AK/SK` | OmniHuman 1.5 (VPS) |
+| `ENABLE_BUNDLE_CACHE` | Remotion bundle cache (default: true) (VPS) |
+| `SCENE_CONCURRENCY` | Parallel scene processing limit (default: 2) (VPS) |
+| `DASHSCOPE_CONCURRENCY` | DashScope API call limit (default: 4) (VPS) |
 
 ---
 
@@ -254,6 +260,7 @@ Verify complete workflow and edge cases:
 - Verify n8n image generation (download individual/all, different formats)
 
 **Recently Completed**:
+- Video pipeline speed optimization (Phase 1+2): (1) **Bundle cache** — `bundle-cache.ts` caches Remotion webpack bundle at startup, reused for all renders (saves 15-30s/job). `getBundlePublicDir()` resolves runtime asset dir inside cached bundle. (2) **Parallel scene processing** — `concurrency.ts` with p-queue (`SCENE_CONCURRENCY=2`) processes scenes concurrently; `renderMutex` serializes CPU-bound Chromium renders. (3) **Ultrafast intermediates** — `-preset ultrafast -crf 23` for intermediate encodes (`USE_ULTRAFAST_PRESET=true`), normalizeVideo drops from 2-4s → 0.3-0.6s. (4) **Smart trim** — `trimToExactDuration()` uses stream copy when drift < 0.5s (`ENABLE_SMART_TRIM=true`). (5) **Skip redundant normalize** — `SKIP_REDUNDANT_NORMALIZE=true` skips normalization on clips already at 720x1280/30fps/yuv420p. **Critical bug fixed**: Remotion `staticFile()` resolves to `{bundleLocation}/public/`, not original `publicDir`. Per-render files must go into bundle's `public/` dir via `getBundlePublicDir()`. Documented in `docs/solutions/integration-issues/remotion-bundle-cache-public-dir-mismatch.md`. **Results**: Scene processing 26.5min → 8m52s, normalizes 2-4s → 0.3-0.6s, bundle 15-30s → 0s. Feature flags: `ENABLE_BUNDLE_CACHE`, `USE_ULTRAFAST_PRESET`, `SKIP_REDUNDANT_NORMALIZE`, `ENABLE_SMART_TRIM`, `SCENE_CONCURRENCY`, `DASHSCOPE_CONCURRENCY`. VPS backup at `/opt/a47-video-worker.bak-20260306/`. (Mar 6, 2026)
 - Carousel editor performance + banner text editing: **Performance** — (A1) Removed VPS re-fetch on banner_frame/logo drag (only base_image triggers re-fetch now), (A2) `React.memo` on KonvaCanvas, EditorCanvas, PropertiesPanel, SlideStrip, EditorToolbar, (A3) RAF-batched fontSize writebacks (N re-renders → 1 per frame), (A4) debounced ResizeObserver (100ms), (A5) imperative hover updates via `useRef` + `batchDraw()` (no React re-render on hover). **Banner text** — (B1) Added `banner_text` editable text layer to all 3 breaking_news templates in `template-layers.ts` (left-aligned, Saira SemiCondensed 700, white, zIndex 2 above banner_frame). (B2) Default "BREAKING NEWS" injected on init in CarouselEditor.tsx. (B3) VPS `carousel_workflow_builder.js` updated with `banner_text` layer config + `addTextLayer()` calls for all 3 templates. **Banner frame fix** — Changed `banner_frame` from `type: 'image'` (Figma PNG with baked-in text) to `type: 'shape'` with `fillColor: '#FF3C51'` — KonvaCanvas renders a clean red Rect in live text mode, eliminating baked text showing through. Actual Figma PNG dimensions are 385x60 (not 960x80). VPS `omit_text` guard kept on banner_frame so text-free BG skips it. Also fixed SeedreamImageField hydration warning with `suppressHydrationWarning`. All deployed to VPS. (Mar 5, 2026)
 - Carousel user image upload: Added "Upload Your Own" tab to `SeedreamImageField` — users can click-to-browse or drag-and-drop JPEG/PNG/WebP images (5MB max). New API route `POST /api/carousel/upload-image` uploads to Supabase `ai-generated-images/uploads/{userId8}_{timestamp}.{ext}`. Includes HEIC-specific error message for iPhone users. Uses same `onImageSelect(url)` callback as AI generation — downstream re-render, text-free BG, and save all work identically. (Mar 5, 2026)
 - n8n callback sourceImageUrls injection: Rewrote `/api/webhook/n8n-callback` to accept optional `sourceImageUrls` array from n8n. These Seedream AI-generated URLs from Supabase `image_automation` bucket are injected into `carousel_copy.slides[i].content.image_url` so the carousel editor can fetch text-free backgrounds for live text mode. Removed the incorrect `news.image_scrape_url` injection from content route and pipeline (external URLs are unreachable from VPS). n8n workflow needs HTTP Request node alongside Respond to Webhook to POST callback with `{ runId, imageUrls, sourceImageUrls }`. Auth: `N8N_CALLBACK_SECRET` Bearer token. (Mar 5, 2026)

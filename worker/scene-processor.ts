@@ -379,7 +379,7 @@ async function processPresenterScene(
 
   if (Math.abs(i2vMeta.duration - effectiveOnCamSec) > 0.05) {
     const trimmedPath = resolve(workDir, `${prefix}_oncam_trimmed.mp4`);
-    await video.trimToExactDuration(onCamVideoPath, trimmedPath, effectiveOnCamSec);
+    await video.trimToExactDuration(onCamVideoPath, trimmedPath, effectiveOnCamSec, { allowStreamCopy: true });
     effectiveOnCamPath = trimmedPath;
   }
 
@@ -408,7 +408,7 @@ async function processPresenterScene(
       'Trimming B-roll video to match TTS audio duration',
     );
     const brollTrimmedPath = resolve(workDir, `${prefix}_broll_trimmed.mp4`);
-    await video.trimToExactDuration(brollConcatPath, brollTrimmedPath, brollDuration);
+    await video.trimToExactDuration(brollConcatPath, brollTrimmedPath, brollDuration, { allowStreamCopy: true });
     effectiveBrollPath = brollTrimmedPath;
   }
 
@@ -582,7 +582,7 @@ async function processVoiceoverScene(
       'Trimming B-roll video to match TTS audio duration',
     );
     const brollTrimmedPath = resolve(workDir, `${prefix}_broll_trimmed.mp4`);
-    await video.trimToExactDuration(brollConcatPath, brollTrimmedPath, fullDuration);
+    await video.trimToExactDuration(brollConcatPath, brollTrimmedPath, fullDuration, { allowStreamCopy: true });
     effectiveBrollPath = brollTrimmedPath;
   }
 

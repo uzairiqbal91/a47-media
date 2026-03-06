@@ -21,6 +21,8 @@ import { checkWhisper } from './pipeline/whisper.js';
 import { buildMasterTimeline, getSceneWordChunks } from './timing-orchestrator.js';
 import type { MasterTimeline } from './timing-orchestrator.js';
 import { renderOverlays, renderTextCards, renderMasterOverlays } from './remotion/render.js';
+import { warmupBundle } from './remotion/bundle-cache.js';
+import { sceneQueue, logConcurrencyConfig } from './concurrency.js';
 import { RunLogger } from './run-logger.js';
 import { logToSheets } from './sheets-logger.js';
 import { refineScript } from './script-refiner.js';
@@ -328,37 +330,61 @@ async function processJob(job: WorkerJob): Promise<void> {
       });
     }
 
-    // Phase 2: Process each scene
-    const sceneResults: SceneResult[] = [];
+    // Phase 2: Process scenes (parallel with bounded concurrency via p-queue)
+    // SCENE_CONCURRENCY=1 reverts to sequential behavior (safety fallback)
     const progressPerScene = 70 / scenes.length;
 
-    // Cross-scene dedup state for B-roll clip acquisition
+    // Cross-scene dedup state for B-roll clip acquisition (shared, mutable)
+    // Small race window with concurrency > 1 — worst case: occasional duplicate B-roll clip
     const usedClipIds = new Set<string>();
     const usedCategories: VisualCategory[] = [];
 
-    for (let i = 0; i < scenes.length; i++) {
-      const baseProgress = 10 + Math.round(i * progressPerScene);
+    // Pre-allocate results array to preserve scene order regardless of completion order
+    const sceneResults: SceneResult[] = new Array(scenes.length);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const sceneLogs: any[] = new Array(scenes.length);
+    let completedScenes = 0;
 
-      await reportProgress({
-        runId: job.runId,
-        contentOutputId: job.contentOutputId,
-        progress: baseProgress,
-        stage: `Scene ${i + 1}/${scenes.length}: ${scenes[i].id}`,
-      });
+    await Promise.all(
+      scenes.map((scene, i) =>
+        sceneQueue.add(async () => {
+          await reportProgress({
+            runId: job.runId,
+            contentOutputId: job.contentOutputId,
+            progress: 10 + Math.round(completedScenes * progressPerScene),
+            stage: `Scene ${i + 1}/${scenes.length}: ${scene.id}`,
+          });
 
-      // Find highlight snippet for this scene (if any)
-      const sceneHighlightSnippet = highlightSnippets.find(s => s.sceneIndex === i) || null;
+          // Find highlight snippet for this scene (if any)
+          const sceneHighlightSnippet = highlightSnippets.find(s => s.sceneIndex === i) || null;
 
-      const { result, sceneLog, categories } = await processScene(
-        scenes[i], client, poller, workDir, job.runId,
-        workerMode, sceneConfig, job.presenterConfig,
-        usedClipIds, usedCategories, sceneHighlightSnippet,
-      );
-      sceneResults.push(result);
-      runLog.addScene(sceneLog);
+          const { result, sceneLog, categories } = await processScene(
+            scene, client, poller, workDir, job.runId,
+            workerMode, sceneConfig, job.presenterConfig,
+            usedClipIds, usedCategories, sceneHighlightSnippet,
+          );
 
-      // Accumulate visual categories for cross-scene continuity
-      usedCategories.push(...categories);
+          // Assign by index to preserve scene order
+          sceneResults[i] = result;
+          sceneLogs[i] = sceneLog;
+
+          // Accumulate visual categories for cross-scene continuity
+          usedCategories.push(...categories);
+
+          completedScenes++;
+          await reportProgress({
+            runId: job.runId,
+            contentOutputId: job.contentOutputId,
+            progress: 10 + Math.round(completedScenes * progressPerScene),
+            stage: `Scene ${i + 1}/${scenes.length} complete`,
+          });
+        })
+      )
+    );
+
+    // Add scene logs in order (after all scenes complete)
+    for (const log of sceneLogs) {
+      runLog.addScene(log);
     }
 
     // Phase 3: Assembly
@@ -738,10 +764,16 @@ function authMiddleware(
 
 // Health check
 app.get('/health', (_req, res) => {
+  const mem = process.memoryUsage();
   res.json({
     status: 'ok',
     currentJob: currentJob ? currentJob.runId : null,
     queueLength: jobQueue.length,
+    sceneConcurrency: parseInt(process.env.SCENE_CONCURRENCY || '2', 10),
+    memoryMB: Math.round(mem.rss / 1024 / 1024),
+    heapUsedMB: Math.round(mem.heapUsed / 1024 / 1024),
+    bundleCacheEnabled: process.env.ENABLE_BUNDLE_CACHE !== 'false',
+    uptimeSec: Math.round(process.uptime()),
   });
 });
 
@@ -913,6 +945,12 @@ if (!existsSync(cookiesPath)) {
 
 checkYtDlp();
 checkWhisper();
+logConcurrencyConfig();
+
+// Pre-warm Remotion bundle cache (non-blocking)
+warmupBundle().catch((err) => {
+  logger.warn({ err: (err as Error).message }, 'Remotion bundle warmup failed — will bundle on first render');
+});
 
 app.listen(PORT, () => {
   logger.info({ port: PORT }, 'Video worker ready');

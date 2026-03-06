@@ -446,10 +446,12 @@ async function normalizeOnly(
   inputPath: string,
   outputPath: string,
 ): Promise<void> {
+  // Feature flag: ultrafast preset for intermediate encodes (output gets re-encoded downstream)
+  const preset = process.env.USE_ULTRAFAST_PRESET !== 'false' ? 'ultrafast' : 'fast';
   await execFilePromise('ffmpeg', [
     '-i', inputPath,
     '-vf', 'fps=30,setpts=PTS-STARTPTS,scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2:black,setsar=1:1',
-    '-c:v', 'libx264', '-crf', '23', '-preset', 'fast',
+    '-c:v', 'libx264', '-crf', '23', '-preset', preset,
     '-an', // strip audio (TTS baked separately via replaceAudio)
     '-y', outputPath,
   ], 60_000);
