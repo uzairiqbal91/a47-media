@@ -9,32 +9,122 @@ import {
   Loader2,
   AlertCircle,
 } from 'lucide-react'
+import type { YouTubeAnalysis } from '@/types/brand-rag'
 
 interface DocumentUploadZoneProps {
   onUploadComplete: () => void
+  onYouTubeAnalysis?: (analysis: YouTubeAnalysis, documentId: string) => void
 }
 
 type UploadTab = 'file' | 'url' | 'youtube'
 
 const TABS: { id: UploadTab; label: string; icon: typeof Upload; hint: string }[] = [
-  { id: 'file', label: 'Upload File', icon: Upload, hint: 'PDF or DOCX up to 10 MB' },
+  { id: 'file', label: 'Upload File', icon: Upload, hint: 'PDF, DOCX, PPTX, or images up to 10 MB' },
   { id: 'url', label: 'Web Page', icon: Link2, hint: 'Any public web page' },
-  { id: 'youtube', label: 'YouTube', icon: Youtube, hint: 'Video transcript' },
+  { id: 'youtube', label: 'YouTube', icon: Youtube, hint: 'Full video analysis (transcript + visuals)' },
 ]
 
-export function DocumentUploadZone({ onUploadComplete }: DocumentUploadZoneProps) {
+const YOUTUBE_STAGES = [
+  'Fetching transcript...',
+  'Extracting video frames...',
+  'Analyzing visual content...',
+  'Generating report...',
+]
+
+const FILE_STAGES = [
+  'Uploading and indexing...',
+  'Analyzing content...',
+  'Extracting brand elements...',
+  'Generating insights...',
+]
+
+const VALID_FILE_TYPES = [
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+]
+
+const VALID_EXTENSIONS = ['.pdf', '.docx', '.pptx', '.jpg', '.jpeg', '.png', '.webp']
+
+/**
+ * Poll /api/rag/documents until the given document reaches 'completed' or 'failed'.
+ * Calls onStageAdvance at timed intervals to advance the UI step indicator.
+ */
+async function pollUntilDone(
+  documentId: string,
+  onStageAdvance: (stage: number) => void,
+): Promise<{ status: 'completed' | 'failed' | 'timeout'; errorMessage?: string }> {
+  const POLL_MS = 2500
+  const MAX_POLLS = 72 // ~3 minutes max
+
+  const stageSchedule = [
+    { atMs: 5000, stage: 1 },
+    { atMs: 12000, stage: 2 },
+    { atMs: 20000, stage: 3 },
+  ]
+  const startTime = Date.now()
+  let lastStageScheduled = -1
+
+  for (let i = 0; i < MAX_POLLS; i++) {
+    await new Promise<void>((resolve) => setTimeout(resolve, POLL_MS))
+
+    const elapsed = Date.now() - startTime
+    for (const entry of stageSchedule) {
+      if (elapsed >= entry.atMs && entry.stage > lastStageScheduled) {
+        onStageAdvance(entry.stage)
+        lastStageScheduled = entry.stage
+      }
+    }
+
+    try {
+      const res = await fetch('/api/rag/documents')
+      if (!res.ok) continue
+      const data = await res.json()
+      const doc = (data.documents as Array<{ id: string; status: string; error_message?: string }> | undefined)
+        ?.find((d) => d.id === documentId)
+      if (!doc) continue
+      if (doc.status === 'completed') return { status: 'completed' }
+      if (doc.status === 'failed') return { status: 'failed', errorMessage: doc.error_message }
+    } catch {
+      // network hiccup — keep polling
+    }
+  }
+
+  return { status: 'timeout' }
+}
+
+export function DocumentUploadZone({ onUploadComplete, onYouTubeAnalysis }: DocumentUploadZoneProps) {
   const [activeTab, setActiveTab] = useState<UploadTab>('file')
   const [uploading, setUploading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [dragOver, setDragOver] = useState(false)
   const [urlInput, setUrlInput] = useState('')
+  const [youtubeStage, setYoutubeStage] = useState(0)
+  const [fileStage, setFileStage] = useState(0)
+  const [allFileStagesDone, setAllFileStagesDone] = useState(false)
+  const [showFileStages, setShowFileStages] = useState(false)
+  const [uploadingType, setUploadingType] = useState<UploadTab | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
-  const uploadAndProcess = async (formDataOrBody: FormData | object, isFormData: boolean) => {
+  const uploadAndProcess = async (formDataOrBody: FormData | object, isFormData: boolean, fileName?: string) => {
     setUploading(true)
     setError(null)
+    setAllFileStagesDone(false)
+
+    const isFileUpload = !!fileName
+    if (isFileUpload) {
+      setUploadingType('file')
+      setShowFileStages(true)
+      setFileStage(0)
+    } else {
+      setUploadingType('url')
+    }
 
     try {
+      // ── Step 1: Upload ──────────────────────────────────────────────────────
       const uploadRes = await fetch('/api/rag/upload', {
         method: 'POST',
         ...(isFormData
@@ -44,38 +134,114 @@ export function DocumentUploadZone({ onUploadComplete }: DocumentUploadZoneProps
             body: JSON.stringify(formDataOrBody),
           }),
       })
-
       const uploadData = await uploadRes.json()
       if (!uploadRes.ok) throw new Error(uploadData.error || 'Upload failed')
 
-      await fetch('/api/rag/process', {
+      // ── Step 2: Kick off background processing (returns 202 immediately) ────
+      const processRes = await fetch('/api/rag/process', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ document_id: uploadData.document.id }),
       })
+      if (!processRes.ok) {
+        const d = await processRes.json()
+        throw new Error(d.error || 'Processing failed to start')
+      }
 
+      if (isFileUpload) {
+        // ── Poll until backend finishes, advancing step indicators as we go ──
+        const result = await pollUntilDone(
+          uploadData.document.id,
+          (stage) => setFileStage(stage),
+        )
+
+        // Mark all steps complete
+        setAllFileStagesDone(true)
+
+        // Brief pause to show the "all done" state
+        await new Promise<void>((resolve) => setTimeout(resolve, 800))
+
+        if (result.status === 'failed') {
+          throw new Error(result.errorMessage || 'Processing failed. Please try again.')
+        }
+      }
+
+      // Refresh list AFTER steps complete — doc appears with "Learning..." or "Ready"
       onUploadComplete()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong. Please try again.')
     } finally {
       setUploading(false)
+      setUploadingType(null)
+      setShowFileStages(false)
+      setFileStage(0)
+      setAllFileStagesDone(false)
+    }
+  }
+
+  const handleYouTubeAnalyze = async () => {
+    if (!urlInput.trim()) {
+      setError('Please paste a YouTube URL to continue.')
+      return
+    }
+
+    try {
+      new URL(urlInput.trim())
+    } catch {
+      setError('That doesn\'t look like a valid URL. Double-check and try again.')
+      return
+    }
+
+    setUploading(true)
+    setUploadingType('youtube')
+    setError(null)
+    setYoutubeStage(0)
+
+    const stageTimer = setInterval(() => {
+      setYoutubeStage((prev) => Math.min(prev + 1, YOUTUBE_STAGES.length - 1))
+    }, 8000)
+
+    try {
+      const res = await fetch('/api/rag/youtube/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: urlInput.trim() }),
+      })
+
+      clearInterval(stageTimer)
+
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'YouTube analysis failed')
+
+      if (onYouTubeAnalysis && data.analysis) {
+        onYouTubeAnalysis(data.analysis, data.document_id)
+      }
+
+      setUrlInput('')
+      onUploadComplete()
+    } catch (err) {
+      clearInterval(stageTimer)
+      setError(err instanceof Error ? err.message : 'YouTube analysis failed. Please try again.')
+    } finally {
+      setUploading(false)
+      setUploadingType(null)
+      setYoutubeStage(0)
     }
   }
 
   const handleFileUpload = async (file: File) => {
-    const validTypes = [
-      'application/pdf',
-      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    ]
+    const lowerName = file.name.toLowerCase()
+    const hasValidType = VALID_FILE_TYPES.includes(file.type)
+    const hasValidExt = VALID_EXTENSIONS.some(ext => lowerName.endsWith(ext))
 
-    if (!validTypes.includes(file.type) && !file.name.endsWith('.pdf') && !file.name.endsWith('.docx')) {
-      setError('We only support PDF and DOCX files right now.')
+    if (!hasValidType && !hasValidExt) {
+      setError('Unsupported file. We accept PDF, DOCX, PPTX, JPG, PNG, and WEBP.')
       return
     }
 
     const formData = new FormData()
     formData.append('file', file)
-    await uploadAndProcess(formData, true)
+    await uploadAndProcess(formData, true, file.name)
   }
 
   const handleDrop = useCallback((e: React.DragEvent) => {
@@ -86,6 +252,11 @@ export function DocumentUploadZone({ onUploadComplete }: DocumentUploadZoneProps
   }, [])
 
   const handleURLSubmit = async (type: 'url' | 'youtube') => {
+    if (type === 'youtube') {
+      await handleYouTubeAnalyze()
+      return
+    }
+
     if (!urlInput.trim()) {
       setError('Please paste a URL to continue.')
       return
@@ -138,7 +309,13 @@ export function DocumentUploadZone({ onUploadComplete }: DocumentUploadZoneProps
           className={`border-2 border-dashed rounded-xl p-10 text-center cursor-pointer transition-all ${dragOver ? 'border-primary bg-primary/5' : 'border-muted-foreground/20 hover:border-primary/40 hover:bg-muted/50'
             }`}
         >
-          <input ref={fileInputRef} type="file" accept=".pdf,.docx" className="hidden" onChange={(e) => { const file = e.target.files?.[0]; if (file) handleFileUpload(file) }} />
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".pdf,.docx,.pptx,.jpg,.jpeg,.png,.webp"
+            className="hidden"
+            onChange={(e) => { const file = e.target.files?.[0]; if (file) handleFileUpload(file) }}
+          />
           <FileText className="w-10 h-10 text-muted-foreground/30 mx-auto mb-3" />
           <p className="text-sm font-medium text-foreground mb-1">Drop your file here, or click to browse</p>
           <p className="text-xs text-muted-foreground">{activeHint}</p>
@@ -147,19 +324,110 @@ export function DocumentUploadZone({ onUploadComplete }: DocumentUploadZoneProps
 
       {activeTab === 'url' && (
         <div className="flex gap-3">
-          <input type="url" value={urlInput} onChange={(e) => setUrlInput(e.target.value)} placeholder="https://example.com/brand-guidelines" className="flex-1 px-4 py-3 rounded-xl border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary placeholder:text-muted-foreground" onKeyDown={(e) => e.key === 'Enter' && handleURLSubmit('url')} />
-          <button onClick={() => handleURLSubmit('url')} disabled={uploading || !urlInput.trim()} className="px-6 py-3 bg-primary text-primary-foreground rounded-xl text-sm font-medium hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors">{uploading ? 'Adding...' : 'Add Page'}</button>
+          <input
+            type="url"
+            value={urlInput}
+            onChange={(e) => setUrlInput(e.target.value)}
+            placeholder="https://example.com/brand-guidelines"
+            className="flex-1 px-4 py-3 rounded-xl border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary placeholder:text-muted-foreground"
+            onKeyDown={(e) => e.key === 'Enter' && handleURLSubmit('url')}
+          />
+          <button
+            onClick={() => handleURLSubmit('url')}
+            disabled={uploading || !urlInput.trim()}
+            className="px-6 py-3 bg-primary text-primary-foreground rounded-xl text-sm font-medium hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+          >
+            {uploading ? 'Adding...' : 'Add Page'}
+          </button>
         </div>
       )}
 
       {activeTab === 'youtube' && (
         <div className="flex gap-3">
-          <input type="url" value={urlInput} onChange={(e) => setUrlInput(e.target.value)} placeholder="https://youtube.com/watch?v=..." className="flex-1 px-4 py-3 rounded-xl border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary placeholder:text-muted-foreground" onKeyDown={(e) => e.key === 'Enter' && handleURLSubmit('youtube')} />
-          <button onClick={() => handleURLSubmit('youtube')} disabled={uploading || !urlInput.trim()} className="px-6 py-3 bg-primary text-primary-foreground rounded-xl text-sm font-medium hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors">{uploading ? 'Adding...' : 'Add Video'}</button>
+          <input
+            type="url"
+            value={urlInput}
+            onChange={(e) => setUrlInput(e.target.value)}
+            placeholder="https://youtube.com/watch?v=..."
+            className="flex-1 px-4 py-3 rounded-xl border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary placeholder:text-muted-foreground"
+            onKeyDown={(e) => e.key === 'Enter' && handleURLSubmit('youtube')}
+            disabled={uploading}
+          />
+          <button
+            onClick={() => handleURLSubmit('youtube')}
+            disabled={uploading || !urlInput.trim()}
+            className="px-6 py-3 bg-primary text-primary-foreground rounded-xl text-sm font-medium hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+          >
+            {uploading ? 'Analyzing...' : 'Analyze Video'}
+          </button>
         </div>
       )}
 
-      {uploading && (
+      {/* YouTube progress steps — only when YouTube upload is active */}
+      {uploadingType === 'youtube' && (
+        <div className="mt-4 space-y-2">
+          {YOUTUBE_STAGES.map((stage, i) => (
+            <div
+              key={stage}
+              className={`flex items-center gap-2.5 text-sm transition-all ${i < youtubeStage
+                ? 'text-emerald-600'
+                : i === youtubeStage
+                  ? 'text-primary'
+                  : 'text-muted-foreground/30'
+                }`}
+            >
+              {i < youtubeStage ? (
+                <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                </svg>
+              ) : i === youtubeStage ? (
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              ) : (
+                <div className="w-4 h-4 shrink-0 rounded-full border border-muted-foreground/20" />
+              )}
+              {stage}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* File upload progress steps — only when file upload is active */}
+      {uploadingType === 'file' && showFileStages && (
+        <div className="mt-4 space-y-2">
+          {FILE_STAGES.map((stage, i) => {
+            const isDone = allFileStagesDone || i < fileStage
+            const isActive = !allFileStagesDone && i === fileStage
+            return (
+              <div
+                key={stage}
+                className={`flex items-center gap-2.5 text-sm transition-all duration-300 ${isDone
+                  ? 'text-emerald-600'
+                  : isActive
+                    ? 'text-primary'
+                    : 'text-muted-foreground/30'
+                  }`}
+              >
+                {isDone ? (
+                  <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                  </svg>
+                ) : isActive ? (
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                ) : (
+                  <div className="w-4 h-4 shrink-0 rounded-full border border-muted-foreground/20" />
+                )}
+                {stage}
+              </div>
+            )
+          })}
+          {allFileStagesDone && (
+            <p className="text-xs text-emerald-600 font-medium pt-1">Done! Adding to your library...</p>
+          )}
+        </div>
+      )}
+
+      {/* URL upload — simple spinner */}
+      {uploadingType === 'url' && (
         <div className="mt-4 flex items-center gap-2.5 text-sm text-primary">
           <Loader2 className="w-4 h-4 animate-spin" />
           Uploading and indexing — this might take a moment...
