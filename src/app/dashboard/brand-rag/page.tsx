@@ -5,6 +5,7 @@ import { DocumentUploadZone } from '@/components/rag/DocumentUploadZone'
 import { DocumentLibrary } from '@/components/rag/DocumentLibrary'
 import { BrandNewsDiscovery } from '@/components/rag/BrandNewsDiscovery'
 import { BrandSynthesisPanel } from '@/components/rag/BrandSynthesisPanel'
+import { VectorStorageViewer } from '@/components/rag/VectorStorageViewer'
 import {
   BookOpen,
   Database,
@@ -15,6 +16,7 @@ import type { BrandDocument } from '@/types/brand-rag'
 export default function BrandRAGPage() {
   const [documents, setDocuments] = useState<BrandDocument[]>([])
   const [loading, setLoading] = useState(true)
+  const [vectorRefreshKey, setVectorRefreshKey] = useState(0)
   const abortRef = useRef<AbortController | null>(null)
 
   const fetchDocuments = useCallback(async () => {
@@ -44,12 +46,25 @@ export default function BrandRAGPage() {
   useEffect(() => {
     const hasProcessing = documents.some(d => d.status === 'processing' || d.status === 'pending')
     if (!hasProcessing) return
-    const interval = setInterval(fetchDocuments, 5000)
+    // Poll every 3s while documents are processing for snappy status updates
+    const interval = setInterval(fetchDocuments, 3000)
     return () => clearInterval(interval)
   }, [documents, fetchDocuments])
 
   const handleUploadComplete = () => {
+    // Immediate refresh to show the new document in the list
     fetchDocuments()
+    // Follow-up refreshes to catch status transitions
+    setTimeout(() => fetchDocuments(), 1000)
+    setTimeout(() => {
+      fetchDocuments()
+      setVectorRefreshKey(k => k + 1)
+    }, 3000)
+  }
+
+  const handleDocumentChange = () => {
+    fetchDocuments()
+    setVectorRefreshKey(k => k + 1)
   }
 
   const completedDocs = documents.filter(d => d.status === 'completed')
@@ -71,7 +86,7 @@ export default function BrandRAGPage() {
       <div className="grid grid-cols-2 lg:grid-cols-3 gap-4 mb-8">
         <StatCard icon={<BookOpen className="w-5 h-5 text-muted-foreground" />} label="Documents" value={documents.length} />
         <StatCard icon={<Database className="w-5 h-5 text-emerald-500" />} label="Indexed" value={completedDocs.length} accent="emerald" />
-        <StatCard icon={<Layers className="w-5 h-5 text-primary" />} label="Knowledge Chunks" value={totalChunks} accent="brand" />
+        <StatCard icon={<Layers className="w-5 h-5 text-primary" />} label="Insights Learned" value={totalChunks} accent="brand" />
       </div>
 
       <div className="mb-8">
@@ -85,7 +100,7 @@ export default function BrandRAGPage() {
             <p className="text-sm text-muted-foreground">Loading your documents...</p>
           </div>
         ) : (
-          <DocumentLibrary documents={documents} onRefresh={fetchDocuments} />
+          <DocumentLibrary documents={documents} onRefresh={handleDocumentChange} />
         )}
       </div>
 
@@ -94,9 +109,14 @@ export default function BrandRAGPage() {
       </div>
 
       {completedDocs.length > 0 && (
-        <div className="mb-8">
-          <BrandNewsDiscovery />
-        </div>
+        <>
+          <div className="mb-8">
+            <BrandNewsDiscovery />
+          </div>
+          <div className="mt-8">
+            <VectorStorageViewer refreshKey={vectorRefreshKey} />
+          </div>
+        </>
       )}
     </div>
   )
