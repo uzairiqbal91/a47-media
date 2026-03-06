@@ -1,6 +1,6 @@
 # A47 Media Workbench - Technical Architecture
 
-**Last Updated: March 5, 2026**
+**Last Updated: February 13, 2026**
 
 ## Overview
 
@@ -449,17 +449,11 @@ graph TB
 
 | Use Case | Model | Key Features |
 |----------|-------|-------------|
-| Primary Content Gen | Claude Sonnet 4.5 via OpenRouter | High-quality text, JSON output, context understanding |
+| Primary Content Gen | Claude Sonnet 4.5 | High-quality text, JSON output, context understanding |
 | Keyword Search | Grok 4.1 Fast `:online` | Live web search, X/Twitter integration, real-time data |
 | Deep Research | Grok 4.1 Fast | Multi-turn conversation, detailed analysis |
 | Summarization | Claude Sonnet 4.5 | Quality synthesis, editorial voice |
 | Infographics | Gemini 3 Pro Image Preview | Image generation, text overlays |
-| TTS (stock) | Qwen3-TTS-Instruct-Flash | DashScope audio synthesis with delivery instructions |
-| TTS (custom) | Qwen3-TTS-VD-2026-01-26 | Voice Design for Ali/Aisha (personality baked in) |
-| TTS (ElevenLabs) | eleven_multilingual_v2 | ElevenLabs API, 2000 char chunks |
-| I2V (presenter) | BytePlus OmniHuman 1.5 | Audio-driven talking head, lip-sync + gestures |
-| B-roll scoring | Claude Haiku | Vision scoring of clip candidates |
-| Visual orchestrator | Claude Sonnet 4.5 | Narrative-aware B-roll query generation |
 
 ### Prompt Organization
 
@@ -723,13 +717,13 @@ $$ LANGUAGE plpgsql SECURITY DEFINER;
 | Automation | n8n | Graphic generation |
 | Figma Backend | Custom Python service | Template rendering |
 
-### Design System (Redesigned Feb 2026)
+### Design System
 
-- **Brand Colors**: Red (#FF3C51) + Navy (#12122E), mapped to shadcn semantic tokens
-- **Fonts**: Saira Semi Condensed (headings, 500/600/700) + Montserrat (body, 400/500/600)
-- **Components**: shadcn/ui (Button, Input, Tabs, Separator, Accordion, Badge, Switch, Label)
-- **Color tokens**: `bg-primary`, `text-primary`, `bg-secondary`, `text-foreground`, `text-muted-foreground`, `bg-muted`, `bg-card`, `border`
-- **Sidebar**: Navy with `--sidebar-*` CSS tokens, collapsible icon-only mode, 8 nav items + Help
+- **Brand Color**: Teal (#007367)
+- **Visual Style**: Glassmorphism effects with backdrop blur
+- **Typography**: Inter font family
+- **Accessibility**: WCAG AA compliant
+- **Animation**: GPU-accelerated, 60fps target
 
 ---
 
@@ -807,105 +801,83 @@ graph TB
 ```
 /src
 ├── app/
-│   ├── api/
+│   ├── api/                           # API Routes
 │   │   ├── runs/[id]/                # Content generation
 │   │   │   ├── angles/route.ts
 │   │   │   ├── storyboard/route.ts
 │   │   │   └── content/
-│   │   │       ├── route.ts          # Main content gen (carousel/infographic/video/text/audio)
-│   │   │       ├── refine/route.ts   # Content refinement (6 presets)
+│   │   │       ├── route.ts
+│   │   │       ├── refine/route.ts
 │   │   │       └── images/route.ts
-│   │   ├── lens/                     # Lens CRUD + generation
-│   │   ├── search/
-│   │   │   ├── keyword/route.ts     # Grok live search + URL verification
-│   │   │   └── process/route.ts     # Scrape + deep research + summarize + INSERT
-│   │   ├── carousel/
-│   │   │   ├── upload-image/route.ts    # User image upload
-│   │   │   └── [runId]/
-│   │   │       ├── render-slide/route.ts  # Per-slide ComfyUI re-render
-│   │   │       └── save-overrides/route.ts # Save carousel edits
-│   │   ├── figma/                    # Figma proxy (to VPS :8200)
-│   │   ├── webhook/
-│   │   │   ├── n8n-images/route.ts  # n8n image generation proxy
-│   │   │   └── n8n-callback/route.ts # n8n callback (imageUrls + sourceImageUrls)
-│   │   ├── automations/[id]/
-│   │   │   ├── run/route.ts         # Manual "Run Now"
-│   │   │   └── toggle/route.ts      # Enable/disable
-│   │   ├── saved-articles/           # Save/unsave articles
-│   │   ├── help/chat/route.ts       # FAQ chatbot
-│   │   └── video-generation/         # HeyGen video script
-│   ├── dashboard/
+│   │   ├── lens/                     # Lens generation
+│   │   ├── search/                   # Keyword search
+│   │   │   ├── keyword/route.ts     # Grok live search
+│   │   │   └── process/route.ts     # Deep research + store
+│   │   ├── figma/                    # Figma integration
+│   │   ├── webhook/                  # n8n webhooks
+│   │   ├── brand-kit/               # Brand Kit CRUD
+│   │   ├── automations/             # Automation CRUD
+│   │   └── notifications/           # Notifications
+│   ├── dashboard/                    # Dashboard pages
 │   │   ├── page.tsx                 # Dashboard home
 │   │   ├── create/page.tsx          # Content wizard
 │   │   ├── library/page.tsx         # Articles + History
 │   │   ├── lens/                    # Lens management
 │   │   ├── templates/               # Template management
-│   │   ├── automations/             # Automations (wizard + list)
-│   │   ├── articles/[id]/page.tsx   # Article detail
-│   │   ├── settings/page.tsx
-│   │   └── help/page.tsx
-│   ├── auth/
+│   │   ├── brand-kit/page.tsx      # Brand Kit
+│   │   ├── automations/            # Automations
+│   │   ├── settings/page.tsx       # Settings
+│   │   └── help/page.tsx           # Help
+│   ├── auth/                        # Auth pages
 │   └── page.tsx                     # Landing page
 ├── components/
-│   ├── wizard/                      # Content wizard (6 steps, 40/60 split layout)
+│   ├── wizard/                      # Content wizard (6 steps)
 │   │   ├── ContentWizard.tsx       # Main orchestrator
-│   │   ├── Step1SelectArticle.tsx  # Two-tile: Browse A47 + Search Web
+│   │   ├── Step1SelectArticle.tsx  # Article + search
 │   │   ├── Step2SelectLens.tsx
 │   │   ├── Step3SelectFormat.tsx
 │   │   ├── Step4GenerateAngles.tsx
-│   │   ├── Step6ReviewStoryboard.tsx  # TOC left, section detail right
-│   │   ├── Step7GenerateContent.tsx   # Controls left, ContentOutputView right
-│   │   ├── right-panels/            # RecipeCard, AngleDetailView, StoryboardSectionView, ContentOutputView
+│   │   ├── Step6ReviewStoryboard.tsx  # (was Step 5)
+│   │   ├── Step7GenerateContent.tsx   # (was Step 6)
 │   │   ├── KeywordSearchPanel.tsx
-│   │   └── SearchResultCard.tsx
-│   ├── carousel-editor/             # Live text rendering editor
-│   │   ├── CarouselEditor.tsx       # Main orchestrator
-│   │   ├── PropertiesPanel.tsx      # Text fields + image selector + re-render
-│   │   └── KonvaCanvas.tsx          # Konva-based canvas (baked + live text)
-│   ├── carousel/SeedreamImageField.tsx  # 3-tab image selector
-│   ├── automations/ScheduleAutomationWizard.tsx  # 5-step wizard
-│   ├── articles/ArticleDetailClient.tsx  # AI-extracted article sections
-│   ├── help/FAQChatWidget.tsx       # Floating FAQ chatbot
-│   ├── dashboard/OnboardingChecklist.tsx
-│   └── ui/                          # shadcn/ui components
+│   │   ├── SearchResultCard.tsx
+│   │   └── ProcessingOverlay.tsx
+│   ├── dashboard/                   # Dashboard components
+│   ├── lens/                        # Lens components
+│   ├── figma/                       # Figma components
+│   ├── history/                     # History display
+│   ├── brand-kit/                   # Brand Kit form
+│   ├── automations/                 # Automation components
+│   ├── notifications/               # Notification bell
+│   └── ui/                          # Reusable UI
 ├── lib/
-│   ├── ai/                          # All prompts + callOpenRouter()
-│   │   ├── index.ts                # Barrel exports
-│   │   ├── openrouter.ts           # callOpenRouter, parseAIResponse
-│   │   ├── wizard-prompts.ts       # GENERATE_ANGLES, GENERATE_STORYBOARD, GENERATE_CONTENT
-│   │   ├── carousel-prompts.ts     # GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY
-│   │   ├── audio-prompts.ts        # GENERATE_SHORT_AUDIO
-│   │   ├── video-storyboard-prompt.ts  # buildVideoStoryboardPrompt()
-│   │   ├── search-prompts.ts       # SEARCH_SYSTEM_PROMPT, DEEP_RESEARCH_SYSTEM
-│   │   ├── lens-prompts.ts, infographic-prompts.ts, help-prompts.ts, article-prompts.ts
-│   │   └── text-prompts.ts         # Blog, LinkedIn, Newsletter, Tweet Thread
+│   ├── ai/                          # AI integration
+│   │   ├── openrouter.ts           # callOpenRouter()
+│   │   ├── wizard-prompts.ts
+│   │   ├── carousel-prompts.ts
+│   │   ├── infographic-prompts.ts
+│   │   ├── lens-prompts.ts
+│   │   ├── search-prompts.ts
+│   │   ├── text-prompts.ts         # Text format prompts (blog, LinkedIn, newsletter, tweets)
+│   │   └── index.ts                # Barrel exports
 │   ├── supabase/
 │   │   ├── client.ts               # Browser client
-│   │   └── server.ts               # Server client + createServiceClient()
+│   │   └── server.ts               # Server client + service role
 │   ├── templates/
-│   │   ├── getTemplatesForCarousel.ts   # Runtime DB query with selection_criteria
-│   │   ├── formatTemplatesForPrompt.ts  # Format for AI prompt
-│   │   ├── enforceTextLimits.ts         # Server-side text limit enforcement
-│   │   └── template-layers.ts           # Konva layer definitions
-│   ├── automation/
-│   │   ├── executor.ts             # executeAutomation(), createNotification()
-│   │   ├── pipeline.ts             # generateAngles/Storyboard/Content/Audio ForRun
-│   │   ├── article-selector.ts     # selectArticle() based on criteria
-│   │   ├── angle-selector.ts       # selectBestAngle() via House Lens
-│   │   └── scheduler.ts            # getDueAutomations()
-│   ├── figma/                       # Types, API, template-storage, content-mapper
+│   │   ├── getTemplatesForCarousel.ts
+│   │   └── formatTemplatesForPrompt.ts
+│   ├── figma/                       # Figma integration
+│   ├── lens/                        # Lens utilities
+│   ├── webhooks/                    # n8n webhooks
 │   └── utils/
+│       ├── logger.ts                # Logging utility
+│       └── cn.ts                    # Class name merge
 └── types/
-    ├── database.ts, brand-kit.ts, text-content.ts, lens.ts, index.ts
+    ├── database.ts                  # DB types
+    ├── brand-kit.ts                 # Brand Kit types
+    ├── text-content.ts              # Text format content types
+    └── index.ts                     # Barrel exports
 ```
-
-### Video Pipeline (VPS Worker)
-
-See [VIDEO-PIPELINE.md](./VIDEO-PIPELINE.md) for complete reference.
-
-### Carousel Rendering
-
-See [CAROUSEL.md](./CAROUSEL.md) for complete reference.
 
 ---
 
@@ -1078,57 +1050,27 @@ logger.warn('Slow response', { duration: 5000 })
 
 ---
 
-## Database Conventions
+## Future Enhancements
 
-### Schema Rules
-- **RLS on all tables**: `templates` (read-only), `user_templates` (owner CRUD), `artifacts` (UPDATE/DELETE by owner).
-- **Artifact versioning**: Partial unique index enforces one active version per `(run_id, artifact_type)`. Flags: `is_active`, `is_definitive`, `version_number`.
-- **Carousel storage**: Uses `carousel_structure` + `carousel_copy` JSONB columns (`content` column is null).
-- **Lens storage**: JSON-first via `json_payload` column (6 sections).
-- **Soft-delete (lenses)**: `archived_at TIMESTAMPTZ DEFAULT NULL` -- always add `.is('archived_at', null)` to queries.
+### High Priority
 
-### Key Columns
-- `news.source_type`: `'editorial'` (A47 feed/n8n) vs `'user_search'` (keyword search).
-- `templates.selection_criteria`: JSONB with `slide_types`, `tone`, `content_signals`, `categories`, `priority`.
-- `templates.text_limits`: JSONB with `max_characters` per field.
+1. **Automation Execution**: Background job scheduler for automated content
+2. **Brand Kit Integration**: Feed brand assets to AI prompts
+3. **Multi-Template Support**: Fix Figma template storage for multiple templates
+4. **End-to-End Testing**: Comprehensive workflow verification
 
-### Triggers
-- `on_graphic_image_upload`: Auto-populates `content_outputs.generated_image_urls` when images uploaded to `A47/Graphic/` bucket.
+### Medium Priority
 
-### Safe ID Generation
-- Keyword search: epoch seconds + random offset (~1.7B range) to avoid collision with n8n sequential integers.
+- **Video Generation**: Integrate video synthesis API
+- **Audio Generation**: Text-to-speech with brand voice
+- **Batch Processing**: Generate multiple pieces simultaneously
+- **Analytics Dashboard**: Content performance tracking
 
----
+### Low Priority
 
-## Development Workflow
-
-### Content Generation Flow (40/60 Split Layout)
-1. **Step 1**: Select article (browse A47 feed OR keyword search web)
-2. **Step 2**: Select House Lens (brand voice filter)
-3. **Step 3**: Select format + video type (if video)
-4. **Step 4**: AI generates 4-6 angles, select one
-5. **Step 5**: Review storyboard (TOC left, section detail right)
-6. **Step 6-7**: Generate & refine content
-
-### Keyword Search Flow
-1. Keyword -> Grok live search (`:online` model)
-2. Parallel URL verification (HEAD requests filter fakes)
-3. User selects articles -> scrape for hero images
-4. Grok deep research (multi-turn) -> Claude summarization
-5. INSERT into `news` with `source_type = 'user_search'`
-
-### Video Generation Flow
-1. Select article -> lens -> angle -> Video format + type (presenter/voiceover/kinetic)
-2. Storyboard generates `video_structure` with scenes/beats
-3. Content route fires-and-forgets to VPS worker (`POST /jobs`)
-4. VPS: script expansion -> TTS -> OmniHuman + clip acquisition (parallel) -> FFmpeg crossfade -> Remotion overlays -> upload
-5. Frontend polls `content_outputs` for status/progress/stage
-
-### Figma Template Flow
-1. Install Figma Community Plugin -> export JSON
-2. Upload to `/dashboard/templates/plugin`
-3. Edit layer mappings, render test image
-4. Templates stored in `figma_templates` bucket with RLS
+- **Mobile App**: React Native companion app
+- **Browser Extension**: Quick content generation from any page
+- **API Webhooks**: Notify external systems on content completion
 
 ---
 

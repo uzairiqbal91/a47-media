@@ -38,16 +38,11 @@ export async function POST(request: NextRequest) {
       }
 
       const fileName = file.name
-      const lowerName = fileName.toLowerCase()
-      const fileType = lowerName.endsWith('.pdf') ? 'pdf'
-        : lowerName.endsWith('.docx') ? 'docx'
-        : lowerName.endsWith('.pptx') ? 'pptx'
-        : (lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg') || lowerName.endsWith('.png') || lowerName.endsWith('.webp')) ? 'image'
-        : null
+      const fileType = fileName.endsWith('.pdf') ? 'pdf' : fileName.endsWith('.docx') ? 'docx' : null
 
       if (!fileType) {
         return NextResponse.json(
-          { error: 'Unsupported file type. Accepted: PDF, DOCX, PPTX, JPG, PNG, WEBP.' },
+          { error: 'Unsupported file type. Only PDF and DOCX are accepted.' },
           { status: 400 }
         )
       }

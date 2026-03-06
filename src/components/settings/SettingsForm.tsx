@@ -58,12 +58,10 @@ function getInitials(name: string, email: string) {
   return (email || 'U')[0].toUpperCase()
 }
 
-// Timezone list using Intl API
 function getTimezones(): string[] {
   try {
     return Intl.supportedValuesOf('timeZone')
   } catch {
-    // Fallback for older browsers
     return [
       'America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles',
       'America/Anchorage', 'Pacific/Honolulu', 'Europe/London', 'Europe/Paris',
@@ -74,7 +72,6 @@ function getTimezones(): string[] {
 
 const TIMEZONES = getTimezones()
 
-// Social platform definitions
 const SOCIAL_PLATFORMS = [
   { id: 'facebook' as const, name: 'Facebook', icon: <Facebook className="w-5 h-5" />, color: '#1877F2' },
   { id: 'x' as const, name: 'X (Twitter)', icon: <Twitter className="w-5 h-5" />, color: '#000000' },
@@ -106,7 +103,6 @@ export function SettingsForm({
   const searchParams = useSearchParams()
   const defaultTab = searchParams.get('tab') || 'profile'
 
-  // Profile state
   const [name, setName] = useState(publisher?.name || '')
   const [bio, setBio] = useState(publisher?.bio || '')
   const [phone, setPhone] = useState(publisher?.phone || '')
@@ -117,23 +113,17 @@ export function SettingsForm({
   const [showTimezoneDropdown, setShowTimezoneDropdown] = useState(false)
   const timezoneRef = useRef<HTMLDivElement>(null)
 
-  // Avatar state
   const [avatarColorIndex, setAvatarColorIndex] = useState(publisher?.avatar_color_index ?? 0)
   const [avatarUrl, setAvatarUrl] = useState(publisher?.avatar_url || null)
   const [isUploadingAvatar, setIsUploadingAvatar] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
-  // Interests
   const [interests, setInterests] = useState<string[]>(publisher?.interests || [])
-
-  // Password modal
   const [showPasswordModal, setShowPasswordModal] = useState(false)
 
-  // Profile save state
   const [profileLoading, setProfileLoading] = useState(false)
   const [profileMessage, setProfileMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
 
-  // Preferences state
   const [emailNotifications, setEmailNotifications] = useState(preferences?.email_notifications ?? true)
   const [contentAlerts, setContentAlerts] = useState(preferences?.content_alerts ?? true)
   const [weeklyDigest, setWeeklyDigest] = useState(preferences?.weekly_digest ?? false)
@@ -143,7 +133,6 @@ export function SettingsForm({
   const [prefSaving, setPrefSaving] = useState(false)
   const prefDebounce = useRef<NodeJS.Timeout | null>(null)
 
-  // Social connect modal
   const [connectModal, setConnectModal] = useState<{ open: boolean; platform: typeof SOCIAL_PLATFORMS[0] | null }>({
     open: false,
     platform: null,
@@ -152,39 +141,32 @@ export function SettingsForm({
   const [localConnections, setLocalConnections] = useState(socialConnections)
 
   // Handle social platform OAuth success redirects
- useEffect(() => {
- const platformNames: Record<string, string> = {
-  youtube: 'YouTube',
-  tiktok: 'TikTok',
-  facebook: 'Facebook',
-  x: 'X (Twitter)',
-  linkedin: 'LinkedIn',
-  instagram: 'Instagram',
-}
- const refreshConnections = async () => {
-  const supabase = createClient()
-const { data, error } = await supabase
-  .from('social_connections')
-  .select('*')
-  .eq('publisher_id', publisher?.id ?? user.id)
-  
-  console.log('user.id:', user.id)
-  console.log('connections data:', data)
-  console.log('connections error:', error)
-  
-  if (data) setLocalConnections(data)
-}
+  useEffect(() => {
+    const platformNames: Record<string, string> = {
+      youtube: 'YouTube',
+      tiktok: 'TikTok',
+      facebook: 'Facebook',
+      x: 'X (Twitter)',
+      linkedin: 'LinkedIn',
+      instagram: 'Instagram',
+    }
 
-  // Ensure we always refresh connections on mount so UI reflects current state
-  const code = searchParams.get('code')
-const state = searchParams.get('state')
+    const refreshConnections = async () => {
+      const supabase = createClient()
+      const { data } = await supabase
+        .from('social_connections')
+        .select('*')
+        .eq('publisher_id', publisher?.id ?? user.id)
+      if (data) setLocalConnections(data)
+    }
 
-if (code) {
-  const exchangeAndRefresh = async () => {
-    try {
-      // Detect which platform is connecting based on stored hint or state
-      const pendingPlatform = sessionStorage.getItem('oauth_pending_platform') || 'youtube'
-      sessionStorage.removeItem('oauth_pending_platform')
+    const code = searchParams.get('code')
+    const state = searchParams.get('state')
+
+    if (code) {
+      // Platform is encoded in the state param as "platform:rawState" (e.g. "youtube:abc123")
+      // This is 100% reliable — survives full-page redirects, no cookies/sessionStorage needed
+      const platform = state?.includes(':') ? state.split(':')[0] : 'facebook'
 
       const endpointMap: Record<string, string> = {
         youtube: '/api/youtube/access-token',
@@ -192,50 +174,54 @@ if (code) {
         facebook: '/api/facebook/access-token',
       }
 
-      const endpoint = endpointMap[pendingPlatform] ?? '/api/youtube/access-token'
-
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code, state }),
-      })
-      if (res.ok) {
-        toast.success('YouTube connected successfully!')
-        await refreshConnections()
-      } else {
-        toast.error('YouTube connection failed. Please try again.')
+      const endpoint = endpointMap[platform]
+      if (!endpoint) {
+        router.replace('/dashboard/settings?tab=integrations')
+        return
       }
-    } catch {
-      toast.error('YouTube connection failed. Please try again.')
-    } finally {
+
+      const exchangeAndRefresh = async () => {
+        try {
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code, state }),
+          })
+          if (res.ok) {
+            toast.success(`${platformNames[platform]} connected successfully!`)
+            await refreshConnections()
+          } else {
+            const data = await res.json()
+            toast.error(data.error || `${platformNames[platform]} connection failed.`)
+          }
+        } catch {
+          toast.error('Connection failed. Please try again.')
+        } finally {
+          router.replace('/dashboard/settings?tab=integrations')
+        }
+      }
+
+      exchangeAndRefresh()
+      return
+    }
+
+    // Normal mount — refresh connections
+    refreshConnections()
+
+    let didMatch = false
+    for (const [platformId, platformName] of Object.entries(platformNames)) {
+      if (searchParams.get(platformId) === 'connected') {
+        toast.success(`${platformName} connected successfully!`)
+        setTimeout(() => refreshConnections(), 500)
+        didMatch = true
+        break
+      }
+    }
+
+    if (didMatch) {
       router.replace('/dashboard/settings?tab=integrations')
     }
-  }
-  exchangeAndRefresh()
-  return
-}
-
-// Normal mount — refresh connections to reflect current state
-refreshConnections()
-
-let didMatch = false
-for (const [platformId, platformName] of Object.entries(platformNames)) {
-  if (searchParams.get(platformId) === 'connected') {
-    toast.success(`${platformName} connected successfully!`)
-    setTimeout(() => refreshConnections(), 500)
-    didMatch = true
-    break
-  }
-}
-
-if (!didMatch && searchParams.get('tab') === 'integrations') {
-  refreshConnections()
-}
-
-if (didMatch) {
-  router.replace('/dashboard/settings?tab=integrations')
-}
-}, [searchParams, router, user.id])
+  }, [searchParams, router, user.id])
 
   const handleDisconnect = async (platformId: string) => {
     setDisconnectingPlatform(platformId)
@@ -256,7 +242,6 @@ if (didMatch) {
     }
   }
 
-  // Close timezone dropdown on outside click
   useEffect(() => {
     const handleClick = (e: MouseEvent) => {
       if (timezoneRef.current && !timezoneRef.current.contains(e.target as Node)) {
@@ -267,12 +252,9 @@ if (didMatch) {
     return () => document.removeEventListener('mousedown', handleClick)
   }, [])
 
-  // Tab change handler — update URL
   const handleTabChange = (value: string) => {
     router.replace(`/dashboard/settings?tab=${value}`, { scroll: false })
   }
-
-  // ========== PROFILE HANDLERS ==========
 
   const handleUpdateProfile = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -349,8 +331,6 @@ if (didMatch) {
     }
   }
 
-  // ========== PREFERENCES HANDLERS ==========
-
   const savePreferences = useCallback(async (updates: Partial<{
     email_notifications: boolean
     content_alerts: boolean
@@ -418,7 +398,6 @@ if (didMatch) {
     }
   }
 
-  // Filtered timezones
   const filteredTimezones = timezoneSearch
     ? TIMEZONES.filter(tz => tz.toLowerCase().includes(timezoneSearch.toLowerCase()))
     : TIMEZONES
@@ -446,7 +425,6 @@ if (didMatch) {
 
         {/* ==================== PROFILE TAB ==================== */}
         <TabsContent value="profile" className="space-y-6">
-          {/* Message */}
           {profileMessage && (
             <div className={`p-4 rounded-lg ${
               profileMessage.type === 'success'
@@ -465,18 +443,12 @@ if (didMatch) {
           )}
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            {/* Left Column */}
             <div className="lg:col-span-1 space-y-6">
-              {/* Avatar */}
               <div className="rounded-lg border bg-card p-6 flex flex-col items-center">
                 <div className="relative mb-4">
                   {avatarUrl ? (
                     <div className="h-32 w-32 rounded-full border-4 border-white shadow-xl overflow-hidden">
-                      <img
-                        src={avatarUrl}
-                        alt="Profile"
-                        className="w-full h-full object-cover"
-                      />
+                      <img src={avatarUrl} alt="Profile" className="w-full h-full object-cover" />
                     </div>
                   ) : (
                     <div
@@ -507,7 +479,6 @@ if (didMatch) {
                 </h3>
                 <p className="text-xs text-muted-foreground mb-4">{user.email}</p>
 
-                {/* Upload / Remove buttons */}
                 <div className="flex gap-2">
                   <input
                     ref={fileInputRef}
@@ -541,21 +512,15 @@ if (didMatch) {
                 </div>
               </div>
 
-              {/* Interests */}
               <div className="rounded-lg border bg-card p-6">
                 <label className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-lg text-foreground block mb-3">
                   Interests
                 </label>
-                <HybridInterestsSelector
-                  interests={interests}
-                  onInterestsChange={setInterests}
-                />
+                <HybridInterestsSelector interests={interests} onInterestsChange={setInterests} />
               </div>
             </div>
 
-            {/* Right Column */}
             <div className="lg:col-span-2 space-y-6">
-              {/* Personal Info */}
               <div className="rounded-lg border bg-card p-6">
                 <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold text-foreground mb-1">
                   Personal Information
@@ -564,27 +529,19 @@ if (didMatch) {
                 <form onSubmit={handleUpdateProfile} className="space-y-4">
                   <div className="grid md:grid-cols-2 gap-4">
                     <div className="space-y-2">
-                      <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
-                        Full Name
-                      </Label>
+                      <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">Full Name</Label>
                       <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Your name" className="h-11" />
                     </div>
                     <div className="space-y-2">
-                      <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
-                        Email
-                      </Label>
+                      <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">Email</Label>
                       <Input type="email" value={user.email || ''} disabled className="h-11 bg-muted text-muted-foreground cursor-not-allowed" />
                     </div>
                     <div className="space-y-2">
-                      <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
-                        Phone Number
-                      </Label>
+                      <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">Phone Number</Label>
                       <Input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+1 (555) 000-0000" className="h-11" />
                     </div>
                     <div className="space-y-2" ref={timezoneRef}>
-                      <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
-                        Timezone
-                      </Label>
+                      <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">Timezone</Label>
                       <div className="relative">
                         <Input
                           value={showTimezoneDropdown ? timezoneSearch : timezone}
@@ -626,9 +583,7 @@ if (didMatch) {
                     </div>
                   </div>
                   <div className="space-y-2">
-                    <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
-                      Short Bio
-                    </Label>
+                    <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">Short Bio</Label>
                     <textarea
                       value={bio}
                       onChange={(e) => setBio(e.target.value)}
@@ -649,7 +604,6 @@ if (didMatch) {
                 </form>
               </div>
 
-              {/* Security Card */}
               <div className="rounded-lg border bg-muted/30 p-4 flex items-center justify-between">
                 <div className="flex items-center gap-3">
                   <div className="bg-secondary p-2 rounded-lg text-white">
@@ -675,7 +629,6 @@ if (didMatch) {
 
         {/* ==================== PREFERENCES TAB ==================== */}
         <TabsContent value="preferences" className="space-y-6">
-          {/* Notification Preferences */}
           <div className="rounded-lg border bg-card p-6 space-y-6">
             <div>
               <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold text-foreground">
@@ -687,7 +640,6 @@ if (didMatch) {
             </div>
 
             <div className="space-y-0">
-              {/* Automation Rules */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 py-4 border-b">
                 <div className="max-w-md">
                   <h4 className="font-['Montserrat',sans-serif] font-bold text-foreground">Automation Rules</h4>
@@ -716,9 +668,7 @@ if (didMatch) {
               <div className="flex items-center justify-between py-4 border-b">
                 <div>
                   <p className="text-sm font-semibold text-foreground font-['Montserrat',sans-serif]">Email Notifications</p>
-                  <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
-                    Receive email updates about your content
-                  </p>
+                  <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">Receive email updates about your content</p>
                   <p className="text-[10px] text-primary/70 font-['Montserrat',sans-serif] mt-0.5">
                     Email delivery coming soon — in-app notifications are active now
                   </p>
@@ -762,34 +712,23 @@ if (didMatch) {
             </div>
           </div>
 
-          {/* Content Defaults */}
           <div className="rounded-lg border bg-card p-6 space-y-6">
             <div>
-              <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold text-foreground">
-                Content Defaults
-              </h3>
+              <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold text-foreground">Content Defaults</h3>
               <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
                 Set defaults to speed up your content creation workflow.
               </p>
             </div>
 
             <div className="grid md:grid-cols-2 gap-6">
-              {/* Default Lens */}
               <div className="space-y-2">
                 <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
                   Default House Lens
                 </Label>
                 {lenses.length === 0 ? (
                   <div className="bg-muted/50 rounded-lg p-4 text-center">
-                    <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif] mb-2">
-                      No lenses created yet
-                    </p>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => router.push('/dashboard/lens')}
-                      className="text-xs"
-                    >
+                    <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif] mb-2">No lenses created yet</p>
+                    <Button variant="outline" size="sm" onClick={() => router.push('/dashboard/lens')} className="text-xs">
                       Create Your First Lens
                     </Button>
                   </div>
@@ -811,7 +750,6 @@ if (didMatch) {
                 </p>
               </div>
 
-              {/* Default Format */}
               <div className="space-y-2">
                 <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
                   Default Content Format
@@ -917,11 +855,7 @@ if (didMatch) {
         </TabsContent>
       </Tabs>
 
-      {/* Modals */}
-      <ChangePasswordModal
-        open={showPasswordModal}
-        onOpenChange={setShowPasswordModal}
-      />
+      <ChangePasswordModal open={showPasswordModal} onOpenChange={setShowPasswordModal} />
 
       {connectModal.platform && (
         <SocialConnectModal

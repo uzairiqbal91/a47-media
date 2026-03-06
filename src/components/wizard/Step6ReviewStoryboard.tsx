@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
-import type { WizardData } from '@/types/wizard'
+import type { WizardData } from './ContentWizard'
 import type { Storyboard, VideoStructure, AudioStructure, TextStructure, GraphicStructure } from '@/types/database'
 
 interface Step6Props {
@@ -222,7 +222,7 @@ function VideoStoryboardDisplay({
             {/* Save/Cancel Buttons for Editing Act */}
             {editingActIndex === actIndex && (
               <div className="flex items-center gap-3 pt-4 border-t border-neutral-200">
-                <Button variant="default" size="sm" onClick={onSaveEdit}>
+                <Button variant="primary" size="sm" onClick={onSaveEdit}>
                   Save Changes
                 </Button>
                 <Button variant="ghost" size="sm" onClick={onCancelEdit}>
@@ -391,7 +391,7 @@ function AudioStoryboardDisplay({
             {/* Save/Cancel Buttons */}
             {editingSegmentIndex === index && (
               <div className="flex items-center gap-3 pt-4 border-t border-neutral-200">
-                <Button variant="default" size="sm" onClick={onSaveEdit}>
+                <Button variant="primary" size="sm" onClick={onSaveEdit}>
                   Save Changes
                 </Button>
                 <Button variant="ghost" size="sm" onClick={onCancelEdit}>
@@ -516,7 +516,7 @@ function TextStoryboardDisplay({
 
           {isEditingIntro && (
             <div className="flex items-center gap-3 pt-4 border-t border-neutral-200">
-              <Button variant="default" size="sm" onClick={onSaveEdit}>
+              <Button variant="primary" size="sm" onClick={onSaveEdit}>
                 Save Changes
               </Button>
               <Button variant="ghost" size="sm" onClick={onCancelEdit}>
@@ -592,7 +592,7 @@ function TextStoryboardDisplay({
 
             {editingSectionIndex === index && (
               <div className="flex items-center gap-3 pt-4 border-t border-neutral-200">
-                <Button variant="default" size="sm" onClick={onSaveEdit}>
+                <Button variant="primary" size="sm" onClick={onSaveEdit}>
                   Save Changes
                 </Button>
                 <Button variant="ghost" size="sm" onClick={onCancelEdit}>
@@ -639,7 +639,7 @@ function TextStoryboardDisplay({
 
           {isEditingConclusion && (
             <div className="flex items-center gap-3 pt-4 border-t border-neutral-200">
-              <Button variant="default" size="sm" onClick={onSaveEdit}>
+              <Button variant="primary" size="sm" onClick={onSaveEdit}>
                 Save Changes
               </Button>
               <Button variant="ghost" size="sm" onClick={onCancelEdit}>
@@ -792,7 +792,7 @@ function GraphicStoryboardDisplay({
 
             {editingSlideIndex === index && (
               <div className="flex items-center gap-3 pt-4 border-t border-neutral-200">
-                <Button variant="default" size="sm" onClick={onSaveEdit}>
+                <Button variant="primary" size="sm" onClick={onSaveEdit}>
                   Save Changes
                 </Button>
                 <Button variant="ghost" size="sm" onClick={onCancelEdit}>
@@ -1400,7 +1400,7 @@ export function Step6ReviewStoryboard({
           Back
         </Button>
         <Button
-          variant="default"
+          variant="primary"
           size="lg"
           onClick={handleContinue}
           disabled={!storyboard || isGenerating}

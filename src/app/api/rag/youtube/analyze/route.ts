@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { callOpenRouter, callOpenRouterVision, parseAIResponse, YOUTUBE_VISION_MODEL } from '@/lib/ai/openrouter'
+import { callOpenRouter, callOpenRouterVision, parseAIResponse } from '@/lib/ai/openrouter'
 import { YOUTUBE_FRAME_ANALYSIS_PROMPT, YOUTUBE_SYNTHESIS_PROMPT } from '@/lib/ai/youtube-prompts'
 import { chunkText } from '@/lib/rag/chunker'
 import { generateEmbeddingsBatched } from '@/lib/rag/embeddings'
@@ -148,7 +148,7 @@ export async function POST(request: NextRequest) {
           YOUTUBE_FRAME_ANALYSIS_PROMPT,
           images,
           `These ${selectedFrames.length} frames were extracted at timestamps: ${timestamps}. Analyze all frames together.`,
-          { maxTokens: 4096, temperature: 0.3, model: YOUTUBE_VISION_MODEL }
+          { maxTokens: 4096, temperature: 0.3 }
         )
         visualAnalysis = parseAIResponse(visionResponse)
       } catch (err) {
