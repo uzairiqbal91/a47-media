@@ -12,6 +12,8 @@ import { reportProgress, reportCompletion, reportError } from './progress-report
 import { uploadToSupabase } from './pipeline/upload.js';
 import { evenSpacingFallback, chunksToOverlayItems } from './pipeline/captions.js';
 import { renderOverlays, renderTextCards, renderMasterOverlays } from './remotion/render.js';
+import { warmupBundle } from './remotion/bundle-cache.js';
+import { sceneQueue, logConcurrencyConfig } from './concurrency.js';
 import { RunLogger } from './run-logger.js';
 import { logToSheets } from './sheets-logger.js';
 import * as video from './pipeline/video.js';
@@ -160,23 +162,145 @@ async function processJob(job: WorkerJob): Promise<void> {
     runLog.setScriptExpansion(expansionLog);
     logger.info({ sceneCount: scenes.length, workerMode }, 'Storyboard expanded');
 
-    // Phase 2: Process each scene
-    const sceneResults: SceneResult[] = [];
+    // Visual Orchestrator: plan narrative-aware B-roll brief for all scenes
+    await reportProgress({
+      runId: job.runId,
+      contentOutputId: job.contentOutputId,
+      progress: 8,
+      stage: 'Planning visual brief...',
+    });
+
+    const { brief: visualBrief, tokenUsage: orchestratorTokens } = await orchestrateVisuals({
+      newsTitle: job.newsTitle,
+      newsContent: job.newsContent,
+      scenes,
+    });
+
+    if (orchestratorTokens) {
+      runLog.setOrchestratorTokens(orchestratorTokens.inputTokens, orchestratorTokens.outputTokens);
+    }
+
+    if (visualBrief) {
+      runLog.setVisualBrief(visualBrief);
+      applyVisualBrief(scenes, visualBrief);
+      logger.info(
+        { runId: job.runId, sceneCount: visualBrief.scenes.length, arc: visualBrief.visual_arc },
+        'Visual brief applied to scenes',
+      );
+    } else {
+      logger.warn({ runId: job.runId }, 'Visual orchestrator returned null — using expander queries');
+    }
+
+    // Phase 1.5: Highlight video smart snippeting (optional, behind feature flag)
+    let highlightSnippets: HighlightSnippet[] = [];
+    if (process.env.ENABLE_HIGHLIGHT_SNIPPETING === 'true' && job.newsTitle) {
+      try {
+        await reportProgress({
+          runId: job.runId,
+          contentOutputId: job.contentOutputId,
+          progress: 8,
+          stage: 'Searching for highlight video...',
+        });
+
+        const highlightResult = await findHighlightSnippets(job.newsTitle, scenes, workDir);
+        highlightSnippets = highlightResult.snippets;
+
+        // Log highlight finder results to run-log
+        runLog.setHighlightFinder({
+          enabled: true,
+          query: `${job.newsTitle} highlights`,
+          videoId: highlightResult.videoId,
+          videoTitle: highlightResult.videoTitle,
+          captionsAvailable: highlightResult.captionsAvailable,
+          snippetCount: highlightSnippets.length,
+          timestampPickerTokens: highlightResult.timestampPickerTokens,
+          elapsedMs: highlightResult.elapsedMs,
+        });
+
+        if (highlightResult.videoId) {
+          logger.info(
+            {
+              runId: job.runId,
+              videoId: highlightResult.videoId,
+              videoTitle: highlightResult.videoTitle,
+              snippetCount: highlightSnippets.length,
+              captionsAvailable: highlightResult.captionsAvailable,
+            },
+            'Highlight finder complete',
+          );
+        }
+      } catch (err) {
+        logger.warn({ error: (err as Error).message }, 'Highlight finder failed — continuing without highlights');
+      }
+    } else {
+      runLog.setHighlightFinder({
+        enabled: process.env.ENABLE_HIGHLIGHT_SNIPPETING === 'true',
+        query: null,
+        videoId: null,
+        videoTitle: null,
+        captionsAvailable: false,
+        snippetCount: 0,
+        elapsedMs: 0,
+      });
+    }
+
+    // Phase 2: Process scenes (parallel with bounded concurrency via p-queue)
+    // SCENE_CONCURRENCY=1 reverts to sequential behavior (safety fallback)
     const progressPerScene = 70 / scenes.length;
 
-    for (let i = 0; i < scenes.length; i++) {
-      const baseProgress = 10 + Math.round(i * progressPerScene);
+    // Cross-scene dedup state for B-roll clip acquisition (shared, mutable)
+    // Small race window with concurrency > 1 — worst case: occasional duplicate B-roll clip
+    const usedClipIds = new Set<string>();
+    const usedCategories: VisualCategory[] = [];
 
-      await reportProgress({
-        runId: job.runId,
-        contentOutputId: job.contentOutputId,
-        progress: baseProgress,
-        stage: `Scene ${i + 1}/${scenes.length}: ${scenes[i].id}`,
-      });
+    // Pre-allocate results array to preserve scene order regardless of completion order
+    const sceneResults: SceneResult[] = new Array(scenes.length);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const sceneLogs: any[] = new Array(scenes.length);
+    let completedScenes = 0;
 
-      const { result, sceneLog } = await processScene(scenes[i], client, poller, workDir, job.runId, workerMode, sceneConfig);
-      sceneResults.push(result);
-      runLog.addScene(sceneLog);
+
+    await Promise.all(
+      scenes.map((scene, i) =>
+        sceneQueue.add(async () => {
+          await reportProgress({
+            runId: job.runId,
+            contentOutputId: job.contentOutputId,
+            progress: 10 + Math.round(completedScenes * progressPerScene),
+            stage: `Scene ${i + 1}/${scenes.length}: ${scene.id}`,
+          });
+
+          // Find highlight snippet for this scene (if any)
+          const sceneHighlightSnippet = highlightSnippets.find(s => s.sceneIndex === i) || null;
+
+          const { result, sceneLog, categories } = await processScene(
+            scene, client, poller, workDir, job.runId,
+            workerMode, sceneConfig, job.presenterConfig,
+            usedClipIds, usedCategories, sceneHighlightSnippet,
+          );
+
+          // Assign by index to preserve scene order
+          sceneResults[i] = result;
+          sceneLogs[i] = sceneLog;
+
+          // Accumulate visual categories for cross-scene continuity
+          usedCategories.push(...categories);
+
+          completedScenes++;
+          await reportProgress({
+            runId: job.runId,
+            contentOutputId: job.contentOutputId,
+            progress: 10 + Math.round(completedScenes * progressPerScene),
+            stage: `Scene ${i + 1}/${scenes.length} complete`,
+          });
+        })
+      )
+    );
+
+    // Add scene logs in order (after all scenes complete)
+    for (const log of sceneLogs) {
+      runLog.addScene(log);
+
     }
 
     // Phase 3: Assembly
@@ -422,10 +546,16 @@ function authMiddleware(
 
 // Health check
 app.get('/health', (_req, res) => {
+  const mem = process.memoryUsage();
   res.json({
     status: 'ok',
     currentJob: currentJob ? currentJob.runId : null,
     queueLength: jobQueue.length,
+    sceneConcurrency: parseInt(process.env.SCENE_CONCURRENCY || '2', 10),
+    memoryMB: Math.round(mem.rss / 1024 / 1024),
+    heapUsedMB: Math.round(mem.heapUsed / 1024 / 1024),
+    bundleCacheEnabled: process.env.ENABLE_BUNDLE_CACHE !== 'false',
+    uptimeSec: Math.round(process.uptime()),
   });
 });
 
@@ -462,6 +592,54 @@ if (missing.length > 0) {
   logger.fatal({ missing }, 'Missing required environment variables');
   process.exit(1);
 }
+
+// Startup checks for B-roll clip acquisition
+function checkYtDlp(): void {
+  execFile('yt-dlp', ['--version'], (err: Error | null, stdout: string) => {
+    if (err) {
+      logger.warn('yt-dlp not found — YouTube clip acquisition will be skipped (T2I fallback only)');
+    } else {
+      logger.info({ version: stdout.trim() }, 'yt-dlp available');
+    }
+  });
+}
+
+if (!process.env.PEXELS_API_KEY) {
+  logger.warn('PEXELS_API_KEY not set — Pexels clip acquisition will be skipped');
+}
+
+if (process.env.YT_PROXY_URL && process.env.YT_PROXY_SECRET) {
+  logger.info({ url: process.env.YT_PROXY_URL }, 'YT_PROXY configured — YouTube search+download via GCP proxy');
+} else {
+  logger.warn('YT_PROXY not configured — YouTube clips disabled, using Pexels as primary');
+}
+
+if (process.env.STORYBLOCKS_API_KEY && process.env.STORYBLOCKS_PROJECT_ID && process.env.STORYBLOCKS_USER_ID) {
+  logger.info('Storyblocks configured — stock footage search available');
+} else {
+  logger.warn('Storyblocks not configured — set STORYBLOCKS_API_KEY, STORYBLOCKS_PROJECT_ID, STORYBLOCKS_USER_ID to enable');
+}
+
+if (process.env.ENABLE_MULTI_ORIENTATION_BROLL === 'true') {
+  logger.info('Multi-orientation B-roll ENABLED — searching both vertical and horizontal clips');
+} else {
+  logger.info('Multi-orientation B-roll DISABLED — vertical clips only (set ENABLE_MULTI_ORIENTATION_BROLL=true to enable)');
+}
+
+const cookiesPath = process.env.YOUTUBE_COOKIES_PATH || '/opt/a47-video-worker/cookies.txt';
+if (!existsSync(cookiesPath)) {
+  logger.warn({ cookiesPath }, 'cookies.txt not found — YouTube may be blocked by bot detection');
+}
+
+checkYtDlp();
+checkWhisper();
+logConcurrencyConfig();
+
+// Pre-warm Remotion bundle cache (non-blocking)
+warmupBundle().catch((err) => {
+  logger.warn({ err: (err as Error).message }, 'Remotion bundle warmup failed — will bundle on first render');
+});
+
 
 app.listen(PORT, () => {
   logger.info({ port: PORT }, 'Video worker ready');

@@ -308,7 +308,7 @@ async function processPresenterScene(
 
   if (Math.abs(i2vMeta.duration - effectiveOnCamSec) > 0.05) {
     const trimmedPath = resolve(workDir, `${prefix}_oncam_trimmed.mp4`);
-    await video.trimToExactDuration(onCamVideoPath, trimmedPath, effectiveOnCamSec);
+    await video.trimToExactDuration(onCamVideoPath, trimmedPath, effectiveOnCamSec, { allowStreamCopy: true });
     effectiveOnCamPath = trimmedPath;
   }
 
@@ -316,8 +316,39 @@ async function processPresenterScene(
   logger.info({ sceneId: scene.id }, '[7-8/11] Ken Burns + concat');
   const brollConcatPath = await kenBurnsConcat(brollImagePaths, brollDuration, workDir, prefix);
 
-  // 9. Replace audio on B-roll video
-  logger.info({ sceneId: scene.id }, '[9/11] B-roll + voiceover');
+  if (clipResult.clipPaths.length > 0) {
+    brollConcatPath = await concatClips(clipResult.clipPaths, workDir, prefix);
+  } else {
+    // All clips failed — generate emergency fallback with presenter portrait
+    logger.warn({ sceneId: scene.id }, 'All B-roll clips failed, using portrait Ken Burns fallback');
+    const fallbackImgPath = resolve(workDir, `${prefix}_broll_fallback.jpg`);
+    await downloadFile(presenter.portraitUrl, fallbackImgPath);
+    brollConcatPath = await kenBurnsConcat([fallbackImgPath], brollDuration, workDir, prefix);
+  }
+
+  // 7b. Trim B-roll video to match B-roll audio duration
+  // B-roll clips can be longer than the TTS b-roll audio. -shortest with -c:v copy
+  // doesn't reliably trim, so we explicitly trim the video to the audio length.
+  const brollConcatMeta = await video.probe(brollConcatPath);
+  let effectiveBrollPath = brollConcatPath;
+  if (brollConcatMeta.duration - brollDuration > 0.1) {
+    logger.info(
+      { sceneId: scene.id, brollVideo: brollConcatMeta.duration, brollAudio: brollDuration },
+      'Trimming B-roll video to match TTS audio duration',
+    );
+    const brollTrimmedPath = resolve(workDir, `${prefix}_broll_trimmed.mp4`);
+    await video.trimToExactDuration(brollConcatPath, brollTrimmedPath, brollDuration, { allowStreamCopy: true });
+    effectiveBrollPath = brollTrimmedPath;
+  }
+
+  // 8a. Replace I2V audio with TTS on-cam audio
+  // I2V generates its own synthesized audio — swap it for the clean TTS voice
+  logger.info({ sceneId: scene.id }, '[8/9] Replace I2V audio + B-roll voiceover');
+  const onCamWithTtsPath = resolve(workDir, `${prefix}_oncam_with_tts.mp4`);
+  await video.replaceAudio(effectiveOnCamPath, onCamAudioPath, onCamWithTtsPath);
+
+  // 8b. Replace audio on B-roll video
+
   const brollWithAudioPath = resolve(workDir, `${prefix}_broll_with_audio.mp4`);
   await video.replaceAudio(brollConcatPath, brollAudioPath, brollWithAudioPath);
 
@@ -440,8 +471,22 @@ async function processVoiceoverScene(
   logger.info({ sceneId: scene.id, images: brollImagePaths.length, duration: fullDuration }, '[3-4/6] Ken Burns + concat');
   const brollConcatPath = await kenBurnsConcat(brollImagePaths, fullDuration, workDir, prefix);
 
-  // 5. Replace audio on b-roll video with voiceover
-  logger.info({ sceneId: scene.id }, '[5/6] B-roll + voiceover audio');
+  // 3b. Trim B-roll video to match TTS audio duration
+  const brollConcatMeta = await video.probe(brollConcatPath);
+  let effectiveBrollPath = brollConcatPath;
+  if (brollConcatMeta.duration - fullDuration > 0.1) {
+    logger.info(
+      { sceneId: scene.id, brollVideo: brollConcatMeta.duration, brollAudio: fullDuration },
+      'Trimming B-roll video to match TTS audio duration',
+    );
+    const brollTrimmedPath = resolve(workDir, `${prefix}_broll_trimmed.mp4`);
+    await video.trimToExactDuration(brollConcatPath, brollTrimmedPath, fullDuration, { allowStreamCopy: true });
+    effectiveBrollPath = brollTrimmedPath;
+  }
+
+  // 4. Replace audio on B-roll video with voiceover
+  logger.info({ sceneId: scene.id }, '[4/5] B-roll + voiceover audio');
+
   const composedPath = resolve(workDir, `${prefix}_composed.mp4`);
   await video.replaceAudio(brollConcatPath, fullAudioPath, composedPath);
 

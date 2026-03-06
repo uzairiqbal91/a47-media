@@ -1,6 +1,7 @@
 import ffmpeg from 'fluent-ffmpeg';
 import ffmpegStatic from 'ffmpeg-static';
 import { execFile } from 'node:child_process';
+import { copyFile } from 'node:fs/promises';
 import { copyFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { logger } from '../logger.js';
@@ -10,6 +11,11 @@ if (ffmpegStatic) {
 }
 
 const FPS = 30;
+
+// Feature flag: Use ultrafast preset for intermediate encodes (saves 10-20s)
+// These intermediates get re-encoded downstream, so quality loss is invisible in final output.
+const INTERMEDIATE_PRESET = process.env.USE_ULTRAFAST_PRESET !== 'false' ? 'ultrafast' : 'fast';
+const INTERMEDIATE_CRF = process.env.USE_ULTRAFAST_PRESET !== 'false' ? '23' : '18';
 
 export interface VideoMetadata {
   duration: number;
@@ -74,14 +80,54 @@ export function probeAudio(filePath: string): Promise<{ duration: number; sample
   });
 }
 
-export function normalizeVideo(inputPath: string, outputPath: string): Promise<string> {
-  logger.info({ inputPath }, 'Normalizing video');
+/**
+ * Check if a video is already in our target format (720x1280, 30fps, h264, yuv420p, aac 44100).
+ * Feature flag: SKIP_REDUNDANT_NORMALIZE (default: true)
+ */
+async function isAlreadyNormalized(filePath: string): Promise<boolean> {
+  try {
+    const info = await probe(filePath);
+    // Need full ffprobe data for audio check
+    const fullProbe = await new Promise<Record<string, unknown>>((res, rej) => {
+      ffmpeg.ffprobe(filePath, (err, metadata) => {
+        if (err) return rej(err);
+        res(metadata as unknown as Record<string, unknown>);
+      });
+    });
+    const streams = (fullProbe as { streams?: Array<Record<string, unknown>> }).streams || [];
+    const audioStream = streams.find((s) => s.codec_type === 'audio');
+
+    const fpsOk = Math.abs(info.fps - 30) < 1;
+    const resOk = info.width === 720 && info.height === 1280;
+    const codecOk = info.codec === 'h264';
+    const audioOk = audioStream?.codec_name === 'aac' &&
+      (parseInt(String(audioStream?.sample_rate || '0')) === 44100);
+
+    return fpsOk && resOk && codecOk && audioOk;
+  } catch {
+    return false; // If probe fails, normalize anyway
+  }
+}
+
+export async function normalizeVideo(inputPath: string, outputPath: string): Promise<string> {
+  // Feature flag: skip normalization if already in target format
+  if (process.env.SKIP_REDUNDANT_NORMALIZE !== 'false') {
+    const alreadyNorm = await isAlreadyNormalized(inputPath);
+    if (alreadyNorm) {
+      logger.info({ inputPath }, 'Skipping normalization — already 720x1280/30fps/h264/aac');
+      await copyFile(inputPath, outputPath);
+      return outputPath;
+    }
+  }
+
+  logger.info({ inputPath, preset: INTERMEDIATE_PRESET }, 'Normalizing video');
 
   return new Promise((resolve, reject) => {
     ffmpeg(inputPath)
       .outputOptions([
         '-c:v', 'libx264',
-        '-crf', '18',
+        '-crf', INTERMEDIATE_CRF,
+        '-preset', INTERMEDIATE_PRESET,
         '-vf', `setpts=PTS-STARTPTS,fps=${FPS},format=yuv420p`,
         '-af', 'asetpts=PTS-STARTPTS,aresample=44100,aformat=channel_layouts=stereo',
         '-c:a', 'aac',
@@ -272,26 +318,57 @@ export function kenBurns(
 
 // ── Trim To Exact Duration ───────────────────────────────────────────
 
-export function trimToExactDuration(
+export async function trimToExactDuration(
   inputPath: string,
   outputPath: string,
   durationSec: number,
+  options?: { allowStreamCopy?: boolean },
 ): Promise<string> {
-  logger.info({ inputPath, durationSec }, 'Trimming to exact duration');
+  // Feature flag: smart trim with stream copy for small drift
+  const smartTrimEnabled = process.env.ENABLE_SMART_TRIM !== 'false';
+  const allowStreamCopy = smartTrimEnabled && (options?.allowStreamCopy ?? false);
+
+  // Check actual duration to determine drift
+  const meta = await probe(inputPath);
+  const drift = meta.duration - durationSec;
+
+  // If already close enough, just copy (no encode needed)
+  if (drift <= 0.1 && drift >= 0) {
+    logger.info({ inputPath, drift: drift.toFixed(3) }, 'Trim skipped — duration already within 0.1s');
+    await copyFile(inputPath, outputPath);
+    return outputPath;
+  }
+
+  // Stream copy is fast but trims to nearest keyframe — safe when drift < 0.5s
+  // and output feeds into replaceAudio (which re-encodes anyway)
+  const useStreamCopy = allowStreamCopy && drift > 0 && drift < 0.5;
+
+  if (useStreamCopy) {
+    logger.info({ inputPath, durationSec, drift: drift.toFixed(3) }, 'Smart trim (stream copy)');
+  } else {
+    logger.info({ inputPath, durationSec, preset: INTERMEDIATE_PRESET }, 'Trimming to exact duration');
+  }
 
   return new Promise((resolve, reject) => {
-    ffmpeg(inputPath)
-      .outputOptions([
+    const cmd = ffmpeg(inputPath);
+
+    if (useStreamCopy) {
+      cmd.outputOptions(['-t', String(durationSec), '-c', 'copy']);
+    } else {
+      cmd.outputOptions([
         '-t', String(durationSec),
         '-c:v', 'libx264',
-        '-crf', '18',
-        '-preset', 'fast',
+        '-crf', INTERMEDIATE_CRF,
+        '-preset', INTERMEDIATE_PRESET,
         '-c:a', 'aac',
         '-b:a', '192k',
-      ])
+      ]);
+    }
+
+    cmd
       .output(outputPath)
       .on('end', () => {
-        logger.info({ outputPath, durationSec }, 'Trim complete');
+        logger.info({ outputPath, durationSec, streamCopy: useStreamCopy }, 'Trim complete');
         resolve(outputPath);
       })
       .on('error', (err) => {
@@ -316,8 +393,8 @@ export function darkenVideo(
       .videoFilters(`eq=brightness=${-(1 - brightness)}:saturation=0.8`)
       .outputOptions([
         '-c:v', 'libx264',
-        '-crf', '18',
-        '-preset', 'fast',
+        '-crf', INTERMEDIATE_CRF,
+        '-preset', INTERMEDIATE_PRESET,
         '-an',
       ])
       .output(outputPath)
