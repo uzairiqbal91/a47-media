@@ -1,0 +1,69 @@
+import { NextResponse } from "next/server"
+import { createClient, createServiceClient } from "@/lib/supabase/server"
+
+export async function DELETE() {
+  try {
+    const supabase = await createClient()
+    const { data: { user } } = await supabase.auth.getUser()
+    if (!user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+    }
+
+    const serviceClient = await createServiceClient()
+
+    // Best-effort token revocation with X
+    try {
+      const { data: tokenData } = await serviceClient.storage
+        .from("videos")
+        .download(`${user.id}/x/token.json`)
+
+      if (tokenData) {
+        const tokens = JSON.parse(await tokenData.text())
+        if (tokens.access_token) {
+          const credentials = Buffer.from(
+            `${process.env.X_CLIENT_ID!}:${process.env.X_CLIENT_SECRET!}`
+          ).toString("base64")
+
+          await fetch("https://api.twitter.com/2/oauth2/revoke", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/x-www-form-urlencoded",
+              Authorization: `Basic ${credentials}`,
+            },
+            body: new URLSearchParams({
+              token: tokens.access_token,
+              token_type_hint: "access_token",
+            }).toString(),
+          })
+        }
+      }
+    } catch {
+      // Best effort — don't fail disconnect if revocation fails
+    }
+
+    // Delete stored OAuth tokens
+    const { error: deleteError } = await serviceClient.storage
+      .from("videos")
+      .remove([`${user.id}/x/token.json`])
+
+    if (deleteError) {
+      console.error("[X Disconnect] Token delete error:", deleteError.message)
+    }
+
+    // Update social_connections to mark as disconnected
+    const { error: updateError } = await serviceClient
+      .from("social_connections")
+      .update({ connected: false, connected_at: null })
+      .eq("publisher_id", user.id)
+      .eq("platform", "x")
+
+    if (updateError) {
+      console.error("[X Disconnect] social_connections update error:", updateError.message)
+    }
+
+    return NextResponse.json({ message: "X disconnected successfully" })
+  } catch (err) {
+    console.error("[X Disconnect] Error:", err)
+    return NextResponse.json({ error: (err as Error).message }, { status: 500 })
+  }
+}

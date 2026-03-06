@@ -30,18 +30,7 @@ export async function GET() {
       )
     }
 
-    // Strip large base64 blobs from metadata to keep response small
-    const cleanDocuments = (documents || []).map(doc => {
-      if (doc.metadata && typeof doc.metadata === 'object') {
-        const meta = { ...doc.metadata } as Record<string, unknown>
-        delete meta.image_base64
-        delete meta.embedded_images
-        return { ...doc, metadata: meta }
-      }
-      return doc
-    })
-
-    return NextResponse.json({ success: true, documents: cleanDocuments })
+    return NextResponse.json({ success: true, documents })
   } catch (error) {
     console.error('Documents list error:', error)
     return NextResponse.json(

@@ -1,11 +1,11 @@
 import { google } from "googleapis"
-import * as fs from "fs"
-import * as path from "path"
-import { v4 as uuidv4 } from "uuid"
+import { Readable } from "stream"
 import { NextRequest, NextResponse } from "next/server"
 import { after } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
 import { createOAuthClient } from "../route"
+
+export const maxDuration = 300 // 5 minutes — requires Vercel Pro
 
 function extractSupabasePath(publicUrl: string): string {
   const marker = "/object/public/videos/"
@@ -31,7 +31,7 @@ async function uploadToYoutube(
     .eq("id", contentOutputId)
 
   try {
-    // Download stored OAuth tokens
+    console.log("[YouTube Upload] Step 1: Downloading OAuth token...")
     const { data: tokenData, error: tokenError } = await serviceClient.storage
       .from("videos")
       .download(`${userId}/youtube/token.json`)
@@ -39,6 +39,7 @@ async function uploadToYoutube(
     if (tokenError) throw new Error(`Token download failed: ${tokenError.message}`)
 
     const tokens = JSON.parse(await tokenData.text())
+    console.log("[YouTube Upload] Step 2: Token loaded, setting credentials...")
 
     const oauth2Client = createOAuthClient()
     oauth2Client.setCredentials(tokens)
@@ -54,47 +55,43 @@ async function uploadToYoutube(
         })
     })
 
-    // Download video from Supabase Storage
+    console.log("[YouTube Upload] Step 3: Downloading video from Supabase...")
     const { data: videoData, error: videoError } = await serviceClient.storage
       .from("videos")
       .download(extractSupabasePath(videoUrl))
 
     if (videoError) throw new Error(`Video download failed: ${videoError.message}`)
+    console.log("[YouTube Upload] Step 4: Video downloaded, starting YouTube upload...")
 
-    // Write to /tmp (Vercel-compatible)
-    const tempDir = "/tmp"
-    const tempVideoPath = path.join(tempDir, `video_${uuidv4()}.mp4`)
-    fs.writeFileSync(tempVideoPath, Buffer.from(await videoData.arrayBuffer()))
+    // Buffer approach — most compatible with googleapis
+    const videoBuffer = Buffer.from(await videoData.arrayBuffer())
+    const videoStream = Readable.from(videoBuffer)
 
     const youtube = google.youtube({ version: "v3", auth: oauth2Client })
 
-    try {
-      const response = await youtube.videos.insert({
-        part: ["snippet", "status"],
-        requestBody: {
-          snippet: { title, description, tags: tags ?? [], categoryId: "22" },
-          status: { privacyStatus: privacy ?? "unlisted" },
-        },
-        media: { body: fs.createReadStream(tempVideoPath) },
+    const response = await youtube.videos.insert({
+      part: ["snippet", "status"],
+      requestBody: {
+        snippet: { title, description, tags: tags ?? [], categoryId: "22" },
+        status: { privacyStatus: privacy ?? "unlisted" },
+      },
+      media: { body: videoStream },
+    })
+
+    console.log("[YouTube Upload] Step 5: Upload complete, saving to DB...")
+    const youtubeVideoId = response.data.id
+    const youtubeUrl = `https://www.youtube.com/watch?v=${youtubeVideoId}`
+
+    await serviceClient
+      .from("content_outputs")
+      .update({
+        youtube_upload_status: "completed",
+        youtube_video_id: youtubeVideoId,
+        youtube_url: youtubeUrl,
       })
+      .eq("id", contentOutputId)
 
-      const youtubeVideoId = response.data.id
-      const youtubeUrl = `https://www.youtube.com/watch?v=${youtubeVideoId}`
-
-      // Update content_outputs with success status
-      await serviceClient
-        .from("content_outputs")
-        .update({
-          youtube_upload_status: "completed",
-          youtube_video_id: youtubeVideoId,
-          youtube_url: youtubeUrl,
-        })
-        .eq("id", contentOutputId)
-
-      console.log("[YouTube Upload] Complete. Video ID:", youtubeVideoId)
-    } finally {
-      fs.unlink(tempVideoPath, () => {})
-    }
+    console.log("[YouTube Upload] Complete. Video ID:", youtubeVideoId)
   } catch (err) {
     console.error("[YouTube Upload] Failed:", (err as Error).message)
 
@@ -125,7 +122,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
     }
 
-    const { content_output_id, title, description, privacy, tags } = await req.json()
+    const { content_output_id, title, description, privacy, tags, video_url } = await req.json()
 
     if (!content_output_id || !title) {
       return NextResponse.json(
@@ -134,15 +131,20 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    // Look up video URL server-side from content_outputs
     const serviceClient = await createServiceClient()
-    const { data: output, error: outputError } = await serviceClient
-      .from("content_outputs")
-      .select("video_url")
-      .eq("id", content_output_id)
-      .single()
 
-    if (outputError || !output?.video_url) {
+    // Use passed video_url, or fall back to DB lookup
+    let resolvedVideoUrl = video_url
+    if (!resolvedVideoUrl) {
+      const { data: output } = await serviceClient
+        .from("content_outputs")
+        .select("video_url")
+        .eq("id", content_output_id)
+        .single()
+      resolvedVideoUrl = output?.video_url
+    }
+
+    if (!resolvedVideoUrl) {
       return NextResponse.json({ error: "Video not found" }, { status: 404 })
     }
 
@@ -155,7 +157,7 @@ export async function POST(req: NextRequest) {
         description || "",
         privacy || "unlisted",
         tags || [],
-        output.video_url
+        resolvedVideoUrl
       )
     )
 

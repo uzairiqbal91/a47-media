@@ -17,16 +17,16 @@ export async function GET() {
       return NextResponse.json({ error: "Facebook OAuth credentials not configured" }, { status: 500 })
     }
 
-    // Generate CSRF state parameter
-    const state = randomBytes(32).toString("hex")
+    const rawState = randomBytes(32).toString("hex")
+    // Encode platform into state so SettingsForm knows which API to call on return
+    const state = `facebook:${rawState}`
 
-    // Store state in HTTP-only cookie for validation on callback
     const cookieStore = await cookies()
-    cookieStore.set("facebook_oauth_state", state, {
+    cookieStore.set("facebook_oauth_state", rawState, {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
       sameSite: "lax",
-      maxAge: 600, // 10 minutes
+      maxAge: 600,
       path: "/",
     })
 
@@ -34,17 +34,11 @@ export async function GET() {
       client_id: clientId,
       redirect_uri: redirectUri,
       state,
-      scope: [
-        "pages_show_list",
-        "pages_read_engagement",
-        "pages_manage_posts",
-        "publish_video",
-      ].join(","),
+      scope: ["pages_show_list", "pages_read_engagement", "pages_manage_posts"].join(","),
       response_type: "code",
     })
 
     const auth_url = `https://www.facebook.com/v22.0/dialog/oauth?${params.toString()}`
-
     return NextResponse.json({ auth_url })
   } catch (err) {
     console.error("[Facebook OAuth] Error:", err)

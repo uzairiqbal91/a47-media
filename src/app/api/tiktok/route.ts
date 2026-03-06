@@ -19,10 +19,10 @@ export async function GET() {
       throw new Error("TikTok OAuth credentials not configured")
     }
 
-    // Generate CSRF state parameter
-    const state = randomBytes(32).toString("hex")
+    const rawState = randomBytes(32).toString("hex")
+    // Encode platform into state so SettingsForm knows which API to call on return
+    const state = `tiktok:${rawState}`
 
-    // Build TikTok OAuth authorization URL
     const authUrl = new URL("https://www.tiktok.com/v2/auth/authorize/")
     authUrl.searchParams.set("client_key", clientKey)
     authUrl.searchParams.set("response_type", "code")
@@ -30,13 +30,12 @@ export async function GET() {
     authUrl.searchParams.set("redirect_uri", redirectUri)
     authUrl.searchParams.set("state", state)
 
-    // Store state in HTTP-only cookie for validation on callback
     const cookieStore = await cookies()
-    cookieStore.set("tiktok_oauth_state", state, {
+    cookieStore.set("tiktok_oauth_state", rawState, {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
       sameSite: "lax",
-      maxAge: 600, // 10 minutes
+      maxAge: 600,
       path: "/",
     })
 
