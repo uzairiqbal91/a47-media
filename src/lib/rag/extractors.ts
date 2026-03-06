@@ -69,8 +69,27 @@ export async function extractText(
       return extractYouTube(input as string)
     case 'pptx':
       return extractPPTX(input as Buffer)
+    case 'image':
+      return extractImage(input as Buffer, 'image')
     default:
       throw new Error(`Unsupported file type: ${fileType}`)
+  }
+}
+
+function extractImage(buffer: Buffer, fileName: string): ExtractionResult {
+  const base64 = buffer.toString('base64')
+  const ext = fileName.split('.').pop()?.toLowerCase() || 'png'
+  const mimeMap: Record<string, string> = {
+    png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp',
+  }
+
+  return {
+    text: '',
+    metadata: {
+      image_base64: base64,
+      image_mime_type: mimeMap[ext] || 'image/png',
+      file_name: fileName,
+    },
   }
 }
 

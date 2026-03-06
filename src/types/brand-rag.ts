@@ -1,4 +1,4 @@
-export type DocumentFileType = 'pdf' | 'docx' | 'pptx' | 'url' | 'youtube'
+export type DocumentFileType = 'pdf' | 'docx' | 'pptx' | 'url' | 'youtube' | 'image'
 export type DocumentStatus = 'pending' | 'processing' | 'completed' | 'failed'
 
 export interface BrandDocument {
