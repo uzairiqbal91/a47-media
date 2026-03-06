@@ -92,6 +92,16 @@ const TEMPLATES = {
                 "position": { "x": 60, "y": 69 },
                 "dimensions": { "width": 140, "height": 99 }
             },
+            "banner_text": {
+                "position": { "x": 60, "y": 478 },
+                "dimensions": { "width": 1020, "height": 60 },
+                "color": "#FFFFFF",
+                "font": {
+                    "local_path": "/home/comfyui/ComfyUI/fonts/SairaSemiCondensed-Bold.ttf",
+                    "size": 36,
+                    "line_height_px": 0
+                }
+            },
             "text_box": {
                 "node_id": "768:2622",
                 "position": { "x": 60, "y": 565 },
@@ -1823,7 +1833,13 @@ function buildTextOnlyWorkflow(workflow, template, inputs, options) {
 
     let lastNode = "parent_frame";
 
-    // 2. Render headline text
+    // 2. Render banner text (overlays on the red bar baked in parent frame)
+    lastNode = addTextLayer(workflow, lastNode, template, inputs, 'banner_text', 'banner_text', 'banner_text', options, {
+        textAlign: 'left',
+        uppercase: true
+    });
+
+    // 3. Render headline text
     lastNode = addTextLayer(workflow, lastNode, template, inputs, 'text_box', 'headline', 'headline', options);
 
     // 3. Add credit text
