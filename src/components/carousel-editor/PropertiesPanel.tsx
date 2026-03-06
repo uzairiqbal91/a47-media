@@ -1,9 +1,9 @@
 'use client'
 
-import { useState, useCallback, useRef, useMemo } from 'react'
-import { Loader2, RefreshCw } from 'lucide-react'
+import React, { useState, useCallback, useRef, useMemo } from 'react'
+import { Loader2, RefreshCw, Eye, EyeOff, Plus } from 'lucide-react'
 import { SeedreamImageField } from '@/components/carousel/SeedreamImageField'
-import type { CarouselSlideStructure, CarouselSlideCopy } from '@/types/database'
+import type { CarouselSlideStructure, CarouselSlideCopy, SlideLayerOverride } from '@/types/database'
 
 interface FieldLimits {
   min_words: number
@@ -19,8 +19,12 @@ interface PropertiesPanelProps {
   isRendering: boolean
   runId: string
   slidePosition: number
+  selectedLayer: string | null
+  layerOverrides: Record<string, SlideLayerOverride> | undefined
   onFieldChange: (key: string, value: string) => void
   onSlideUpdated: (position: number, newImageUrl: string, newCopy: CarouselSlideCopy) => void
+  onLayerChange: (layerName: string, override: SlideLayerOverride) => void
+  onAddCustomText: () => void
 }
 
 const SKIP_FIELDS = new Set(['credit', 'image_url'])
@@ -47,7 +51,7 @@ const statusColors = {
   error: 'text-red-600',
 }
 
-export function PropertiesPanel({
+export const PropertiesPanel = React.memo(function PropertiesPanel({
   slide,
   slideStructure,
   templateLimits,
@@ -55,19 +59,34 @@ export function PropertiesPanel({
   isRendering: externalIsRendering,
   runId,
   slidePosition,
+  selectedLayer,
+  layerOverrides,
   onFieldChange,
   onSlideUpdated,
+  onLayerChange,
+  onAddCustomText,
 }: PropertiesPanelProps) {
   const [isRendering, setIsRendering] = useState(false)
   const [renderError, setRenderError] = useState<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
 
+  // Collect content keys that belong to custom layers (exclude from regular text fields)
+  const customContentKeys = useMemo(() => {
+    if (!layerOverrides) return new Set<string>()
+    return new Set(
+      Object.values(layerOverrides)
+        .filter(ov => ov.isCustom)
+        .map(ov => ov.contentKey)
+        .filter((k): k is string => !!k)
+    )
+  }, [layerOverrides])
+
   const textFields = useMemo(() => {
     if (!slide?.content) return []
     return Object.entries(slide.content).filter(
-      ([key]) => key !== 'image_url'
+      ([key]) => key !== 'image_url' && !customContentKeys.has(key)
     )
-  }, [slide?.content])
+  }, [slide?.content, customContentKeys])
 
   const hasErrors = useMemo(() => {
     if (!templateLimits || !slide?.content) return false
@@ -144,6 +163,104 @@ export function PropertiesPanel({
           </p>
         </div>
 
+        {/* Layer visibility toggle */}
+        {selectedLayer && selectedLayer !== 'base_image' && (
+          <div className="pt-2 border-t">
+            <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-2">
+              Selected Layer
+            </p>
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-foreground capitalize">
+                {selectedLayer.replace(/_/g, ' ')}
+              </span>
+              <button
+                onClick={() => {
+                  const isHidden = layerOverrides?.[selectedLayer]?.hidden
+                  onLayerChange(selectedLayer, { hidden: !isHidden })
+                }}
+                className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors ${
+                  layerOverrides?.[selectedLayer]?.hidden
+                    ? 'bg-amber-50 text-amber-700 hover:bg-amber-100'
+                    : 'bg-gray-50 text-gray-600 hover:bg-gray-100'
+                }`}
+              >
+                {layerOverrides?.[selectedLayer]?.hidden ? (
+                  <>
+                    <Eye className="w-3.5 h-3.5" />
+                    Show
+                  </>
+                ) : (
+                  <>
+                    <EyeOff className="w-3.5 h-3.5" />
+                    Hide
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Custom layer text editing */}
+        {selectedLayer && layerOverrides?.[selectedLayer]?.isCustom && (() => {
+          const ov = layerOverrides[selectedLayer]!
+          const contentKey = ov.contentKey ?? selectedLayer
+          const text = slide.content?.[contentKey] ?? ''
+          return (
+            <div className="pt-2 border-t space-y-2">
+              <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
+                Custom Text
+              </p>
+              <textarea
+                value={text}
+                onChange={e => onFieldChange(contentKey, e.target.value)}
+                className="w-full px-2.5 py-1.5 text-xs rounded-md border bg-background resize-none focus:outline-none focus:ring-2 focus:ring-primary/50"
+                rows={3}
+                placeholder="Enter text..."
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[10px] text-muted-foreground block mb-0.5">Color</label>
+                  <input
+                    type="color"
+                    value={ov.color ?? '#FFFFFF'}
+                    onChange={e => onLayerChange(selectedLayer, { color: e.target.value })}
+                    className="w-full h-7 rounded border cursor-pointer"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] text-muted-foreground block mb-0.5">Size</label>
+                  <input
+                    type="number"
+                    value={ov.fontSize ?? 48}
+                    onChange={e => onLayerChange(selectedLayer, { fontSize: parseInt(e.target.value) || 48 })}
+                    className="w-full px-2 py-1 text-xs rounded-md border bg-background focus:outline-none focus:ring-2 focus:ring-primary/50"
+                    min={12}
+                    max={200}
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="text-[10px] text-muted-foreground block mb-0.5">Align</label>
+                <div className="flex gap-1">
+                  {(['left', 'center', 'right'] as const).map(align => (
+                    <button
+                      key={align}
+                      onClick={() => onLayerChange(selectedLayer, { textAlign: align })}
+                      className={`flex-1 px-2 py-1 text-[10px] rounded border transition-colors ${
+                        (ov.textAlign ?? 'left') === align
+                          ? 'bg-primary text-white border-primary'
+                          : 'bg-gray-50 text-gray-600 hover:bg-gray-100'
+                      }`}
+                    >
+                      {align.charAt(0).toUpperCase() + align.slice(1)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )
+        })()}
+
         {isEndSlide ? (
           <p className="text-sm text-muted-foreground italic">
             End slide has no editable text fields.
@@ -204,6 +321,17 @@ export function PropertiesPanel({
               })}
             </div>
 
+            {/* Add custom text layer */}
+            <div className="pt-1">
+              <button
+                onClick={onAddCustomText}
+                className="w-full px-3 py-1.5 text-xs font-medium text-primary border border-primary/30 hover:bg-primary/5 rounded-md transition-colors flex items-center justify-center gap-1.5"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add Text Box
+              </button>
+            </div>
+
             {/* AI Image Generation */}
             {slideStructure?.requires_image && (
               <div className="pt-2 border-t">
@@ -245,4 +373,4 @@ export function PropertiesPanel({
       </div>
     </div>
   )
-}
+})
