@@ -12,6 +12,7 @@ interface DocumentLibraryProps {
 const FILE_ICONS: Record<DocumentFileType, { icon: typeof FileText; color: string; bg: string }> = {
   pdf:     { icon: FileText, color: 'text-red-600',     bg: 'bg-red-50' },
   docx:    { icon: FileText, color: 'text-blue-600',    bg: 'bg-blue-50' },
+  pptx:    { icon: FileText, color: 'text-orange-600',  bg: 'bg-orange-50' },
   url:     { icon: Link2,    color: 'text-emerald-600', bg: 'bg-emerald-50' },
   youtube: { icon: Youtube,  color: 'text-red-500',     bg: 'bg-red-50' },
 }

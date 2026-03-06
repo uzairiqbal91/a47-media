@@ -116,7 +116,7 @@ export function YouTubeAnalysisView({ analysis, onClose }: YouTubeAnalysisViewPr
                   <div>
                     <p className="text-xs font-medium text-muted-foreground mb-1.5">Topics</p>
                     <div className="flex flex-wrap gap-1.5">
-                      {synthesis.content_analysis.main_topics!.map((topic, i) => (
+                      {synthesis.content_analysis.main_topics!.map((topic: string, i: number) => (
                         <span key={i} className="px-2.5 py-1 bg-muted text-foreground rounded-full text-xs">{topic}</span>
                       ))}
                     </div>
@@ -126,7 +126,7 @@ export function YouTubeAnalysisView({ analysis, onClose }: YouTubeAnalysisViewPr
                   <div>
                     <p className="text-xs font-medium text-muted-foreground mb-1.5">Key Points</p>
                     <ul className="space-y-1">
-                      {synthesis.content_analysis.key_points!.map((point, i) => (
+                      {synthesis.content_analysis.key_points!.map((point: string, i: number) => (
                         <li key={i} className="text-sm text-foreground flex items-start gap-2">
                           <span className="text-primary mt-1">&#8226;</span>{point}
                         </li>
@@ -213,7 +213,7 @@ export function YouTubeAnalysisView({ analysis, onClose }: YouTubeAnalysisViewPr
                   <div>
                     <p className="text-xs font-medium text-muted-foreground mb-1.5">Sound Effects</p>
                     <div className="flex flex-wrap gap-1.5">
-                      {synthesis.audio_style.sound_effects!.map((effect, i) => (
+                      {synthesis.audio_style.sound_effects!.map((effect: string, i: number) => (
                         <span key={i} className="px-2.5 py-1 bg-muted text-foreground rounded-full text-xs">{effect}</span>
                       ))}
                     </div>
@@ -240,7 +240,7 @@ export function YouTubeAnalysisView({ analysis, onClose }: YouTubeAnalysisViewPr
                   <div>
                     <p className="text-xs font-medium text-muted-foreground mb-1.5">Color Palette</p>
                     <div className="flex gap-2">
-                      {visual_analysis.color_palette!.map((color, i) => (
+                      {visual_analysis.color_palette!.map((color: string, i: number) => (
                         <div key={i} className="flex items-center gap-1.5">
                           <div className="w-6 h-6 rounded-md border border-border" style={{ backgroundColor: color }} />
                           <span className="text-xs text-muted-foreground font-mono">{color}</span>
@@ -259,7 +259,7 @@ export function YouTubeAnalysisView({ analysis, onClose }: YouTubeAnalysisViewPr
                   <div>
                     <p className="text-xs font-medium text-muted-foreground mb-1.5">Text Overlays</p>
                     <div className="space-y-1">
-                      {visual_analysis.text_overlays!.map((overlay, i) => (
+                      {visual_analysis.text_overlays!.map((overlay: { text: string; style: string; position: string }, i: number) => (
                         <div key={i} className="text-sm text-foreground flex items-start gap-2">
                           <Monitor className="w-3.5 h-3.5 text-muted-foreground mt-0.5 shrink-0" />
                           <span>&ldquo;{overlay.text}&rdquo; — {overlay.style}, {overlay.position}</span>
@@ -284,7 +284,7 @@ export function YouTubeAnalysisView({ analysis, onClose }: YouTubeAnalysisViewPr
                   <div>
                     <p className="text-xs font-medium text-muted-foreground mb-1.5">Scene Types</p>
                     <div className="flex flex-wrap gap-1.5">
-                      {visual_analysis.scene_types!.map((scene, i) => (
+                      {visual_analysis.scene_types!.map((scene: { type: string; percentage: number }, i: number) => (
                         <span key={i} className="px-2.5 py-1 bg-blue-50 text-blue-700 rounded-full text-xs">
                           {scene.type} ({scene.percentage}%)
                         </span>
@@ -388,7 +388,7 @@ export function YouTubeAnalysisView({ analysis, onClose }: YouTubeAnalysisViewPr
           {synthesis?.key_quotes && synthesis.key_quotes.length > 0 && (
             <Section title="Key Quotes" icon={Quote} defaultOpen={false}>
               <div className="space-y-2">
-                {synthesis.key_quotes.map((quote, i) => (
+                {synthesis.key_quotes.map((quote: string, i: number) => (
                   <blockquote key={i} className="text-sm text-muted-foreground italic border-l-2 border-primary/30 pl-3">
                     &ldquo;{quote}&rdquo;
                   </blockquote>
@@ -401,7 +401,7 @@ export function YouTubeAnalysisView({ analysis, onClose }: YouTubeAnalysisViewPr
           {synthesis?.recommendations && synthesis.recommendations.length > 0 && (
             <Section title="Recommendations" icon={MessageSquare} defaultOpen={false}>
               <ul className="space-y-1.5">
-                {synthesis.recommendations.map((rec, i) => (
+                {synthesis.recommendations.map((rec: string, i: number) => (
                   <li key={i} className="text-sm text-foreground flex items-start gap-2">
                     <span className="text-primary mt-1">&#8226;</span>{rec}
                   </li>
@@ -416,7 +416,7 @@ export function YouTubeAnalysisView({ analysis, onClose }: YouTubeAnalysisViewPr
               <div className="space-y-2">
                 <div className="flex flex-wrap gap-3 text-xs text-muted-foreground">
                   <span>{wordCount.toLocaleString()} words</span>
-                  <span>{transcript.segments} segments</span>
+                  <span>{transcript.segments?.length ?? 0} segments</span>
                   {estimatedDurationMin > 0 && (
                     <span>~{estimatedDurationMin} min speaking time</span>
                   )}
@@ -432,7 +432,7 @@ export function YouTubeAnalysisView({ analysis, onClose }: YouTubeAnalysisViewPr
         {/* Footer */}
         <div className="px-6 py-4 border-t border-border flex items-center justify-between">
           <span className="text-xs text-muted-foreground">
-            Analyzed {new Date(analysis.analyzed_at).toLocaleDateString()} &middot; {analysis.frame_count} frames extracted
+            Analyzed {analysis.analyzed_at ? new Date(analysis.analyzed_at).toLocaleDateString() : '—'} &middot; {analysis.frame_count ?? 0} frames extracted
           </span>
           <button
             onClick={onClose}

@@ -171,7 +171,7 @@ export async function POST(request: NextRequest) {
     if (synthesis.summary) {
       analysisChunks.push(`[Document Analysis: ${doc.file_name}]\nSummary: ${synthesis.summary}`)
     }
-    if (synthesis.key_insights?.length > 0) {
+    if (synthesis.key_insights && synthesis.key_insights.length > 0) {
       analysisChunks.push(`[Key Insights: ${doc.file_name}]\n${synthesis.key_insights.map((ins: string) => `- ${ins}`).join('\n')}`)
     }
     if (synthesis.brand_elements) {
@@ -189,7 +189,7 @@ export async function POST(request: NextRequest) {
       const vaParts: string[] = []
       if (visualAnalysis.description) vaParts.push(`Description: ${visualAnalysis.description}`)
       if (visualAnalysis.content_summary) vaParts.push(`Content Summary: ${visualAnalysis.content_summary}`)
-      if (visualAnalysis.brand_colors?.length > 0) vaParts.push(`Brand Colors: ${visualAnalysis.brand_colors.join(', ')}`)
+      if (visualAnalysis.brand_colors && visualAnalysis.brand_colors.length > 0) vaParts.push(`Brand Colors: ${visualAnalysis.brand_colors.join(', ')}`)
       if (visualAnalysis.color_analysis) vaParts.push(`Color Analysis: ${visualAnalysis.color_analysis}`)
       if (visualAnalysis.typography) vaParts.push(`Typography: ${visualAnalysis.typography}`)
       if (visualAnalysis.logos_and_icons) vaParts.push(`Logos & Icons: ${visualAnalysis.logos_and_icons}`)
@@ -198,17 +198,17 @@ export async function POST(request: NextRequest) {
       if (visualAnalysis.mood_and_tone) vaParts.push(`Mood & Tone: ${visualAnalysis.mood_and_tone}`)
       if (visualAnalysis.brand_personality) vaParts.push(`Brand Personality: ${visualAnalysis.brand_personality}`)
       if (visualAnalysis.emotional_impact) vaParts.push(`Emotional Impact: ${visualAnalysis.emotional_impact}`)
-      if (visualAnalysis.key_text_detected?.length > 0) vaParts.push(`Key Text: ${visualAnalysis.key_text_detected.join(', ')}`)
-      if (visualAnalysis.style_keywords?.length > 0) vaParts.push(`Style Keywords: ${visualAnalysis.style_keywords.join(', ')}`)
+      if (visualAnalysis.key_text_detected && visualAnalysis.key_text_detected.length > 0) vaParts.push(`Key Text: ${visualAnalysis.key_text_detected.join(', ')}`)
+      if (visualAnalysis.style_keywords && visualAnalysis.style_keywords.length > 0) vaParts.push(`Style Keywords: ${visualAnalysis.style_keywords.join(', ')}`)
       if (visualAnalysis.suggested_use_cases) vaParts.push(`Suggested Use Cases: ${visualAnalysis.suggested_use_cases}`)
       if (vaParts.length > 0) {
         analysisChunks.push(`[Visual Analysis: ${doc.file_name}]\n${vaParts.join('\n')}`)
       }
     }
-    if (synthesis.recommendations?.length > 0) {
+    if (synthesis.recommendations && synthesis.recommendations.length > 0) {
       analysisChunks.push(`[Recommendations: ${doc.file_name}]\n${synthesis.recommendations.map((r: string) => `- ${r}`).join('\n')}`)
     }
-    if (synthesis.actionable_takeaways?.length > 0) {
+    if (synthesis.actionable_takeaways && synthesis.actionable_takeaways.length > 0) {
       analysisChunks.push(`[Takeaways: ${doc.file_name}]\n${synthesis.actionable_takeaways.map((t: string) => `- ${t}`).join('\n')}`)
     }
 

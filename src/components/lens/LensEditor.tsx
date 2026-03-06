@@ -184,18 +184,16 @@ export function LensEditor({
           size="lg"
           onClick={handleSave}
           disabled={!hasUnsavedChanges || isSaving}
-          isLoading={isSaving}
         >
-          Save Version
+          {isSaving ? 'Saving...' : 'Save Version'}
         </Button>
         <Button
-          variant="primary"
+          variant="default"
           size="lg"
           onClick={handleMarkDefinitive}
           disabled={isSaving}
-          isLoading={isSaving}
         >
-          Save as Definitive & Finish
+          {isSaving ? 'Saving...' : 'Save as Definitive & Finish'}
         </Button>
       </div>
 
