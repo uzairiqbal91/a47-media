@@ -219,17 +219,8 @@ export async function renderTextCards(
 
 // ── MasterComposition Render (full overlay system) ──────────────────
 
-interface SegmentInput {
-  type: 'oncam' | 'broll';
-  clipPath: string;         // absolute path on disk (converted to filename for Remotion)
-  durationInFrames: number;
-  startFrame: number;
-  isHorizontal?: boolean;
-}
-
 export interface MasterOverlayConfig {
-  videoSrc?: string;           // Legacy: single pre-stitched video
-  segments?: SegmentInput[];   // New: individual clip timeline
+  videoSrc: string;
   fps: number;
   durationInFrames: number;
   width: number;
@@ -273,6 +264,7 @@ export async function renderMasterOverlays(
     videoFilename = `${staticPrefix}${videoFile}`;
   }
 
+
   let bundleLocation: string;
   if (BUNDLE_CACHE_ENABLED) {
     bundleLocation = await getCachedBundle();
@@ -299,14 +291,10 @@ export async function renderMasterOverlays(
     });
   }
 
-  const inputProps: Record<string, unknown> = {
+  const inputProps = {
+    videoSrc: videoFilename,
     elements: config.elements,
   };
-  if (remotionSegments) {
-    inputProps.segments = remotionSegments;
-  } else if (videoFilename) {
-    inputProps.videoSrc = videoFilename;
-  }
 
   logger.info('Remotion (Master): Selecting composition...');
   const composition = await selectComposition({
@@ -323,6 +311,7 @@ export async function renderMasterOverlays(
   logger.info(
     { frames: config.durationInFrames, elements: (config.elements as unknown[]).length, segments: remotionSegments?.length ?? 0 },
     'Remotion (Master): Rendering (waiting for mutex)...',
+
   );
 
   await renderMutex.runExclusive(async () => {

@@ -2,7 +2,6 @@ import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { uploadToSupabase } from './pipeline/upload.js';
 import { logger } from './logger.js';
-import type { VideoVisualBrief } from './types.js';
 
 // ── Per-Scene Logging ──────────────────────────────────────────────────
 
@@ -35,37 +34,15 @@ export interface BrollLog {
   }>;
   fallbackUsed: boolean;
   totalImages: number;
-  candidatesDownloaded?: number; // Total candidates downloaded before scoring
-  // Real clip acquisition logs (when using YouTube/Pexels/Storyblocks)
-  clips?: Array<{
-    source: 'youtube' | 'pexels' | 'storyblocks' | 'ai-generated';
-    durationSec: number;
-    visualCategory?: string;   // from clip scoring (aerial, indoor, outdoor, etc.)
-    tier?: 'specific' | 'broad';
-    videoId?: string;
-    videoTitle?: string;
-    query?: string;
-    acquisitionElapsedMs?: number; // Time taken to download this clip
-    orientation?: 'vertical' | 'horizontal'; // Native aspect ratio
-  }>;
-  // Vision scoring summary (when multi-candidate scoring is used)
-  scoringUsed?: boolean;
-  categoriesAssigned?: string[];
-  scoringTokenUsage?: { inputTokens: number; outputTokens: number };
-  // Vision validation tracking (for multi-orientation acquisition)
-  visionValidation?: {
-    captionDetectionCalls: number;  // Number of caption detection API calls
-    cropValidationCalls: number;    // Number of crop validation API calls
-    rejectedByCaptions: number;     // Clips rejected due to burned-in captions
-    rejectedByCrop: number;         // Clips rejected due to invalid crop
-  };
 }
 
 export interface I2VLog {
   model: string;
+  prompt: string;
+  negativePrompt: string;
   portraitUrl: string;
   audioUrl: string;
-  resolution: number;
+  resolution: string;
   durationSec: number;
   taskId: string;
   videoUrl: string;
@@ -108,29 +85,12 @@ export interface ScriptExpansionLog {
     videoPrompt: string;
     brollQueries: string[];
     brollImagePrompts: string[];
-    brollVideoQueries?: string[];
     onCamDurationSec: number;
     presenter: string;
     overlayIntents?: unknown[];
   }>;
   sceneCount: number;
   elapsedMs: number;
-  inputTokens?: number;
-  outputTokens?: number;
-}
-
-// ── Highlight Finder Logging ────────────────────────────────────────────
-
-export interface HighlightFinderLog {
-  enabled: boolean;
-  query: string | null;
-  videoId: string | null;
-  videoTitle: string | null;
-  captionsAvailable: boolean;
-  snippetCount: number;
-  /** Token usage from the AI timestamp-picker call (Haiku via OpenRouter) */
-  timestampPickerTokens?: { inputTokens: number; outputTokens: number };
-  elapsedMs?: number;
 }
 
 // ── Full Run Log ────────────────────────────────────────────────────────
@@ -166,31 +126,11 @@ export interface RunLog {
         shotType: string;
         narration: string;
         visualDescription: string;
-        audioNotes: string;
-        onScreenText: string;
       }>;
     }>;
   };
 
-  scriptRefinement?: {
-    refined: boolean;
-    totalWordsBefore?: number;
-    totalWordsAfter?: number;
-    wordBudgetDrift?: number;
-    elapsedMs?: number;
-    inputTokens?: number;
-    outputTokens?: number;
-    beatsDraft?: string[];
-    beatsRefined?: string[];
-    error?: string;
-  };
   scriptExpansion: ScriptExpansionLog | null;
-  highlightFinder?: HighlightFinderLog;
-  visualBrief?: VideoVisualBrief;
-  llmUsage?: {
-    orchestratorInputTokens?: number;
-    orchestratorOutputTokens?: number;
-  };
   scenes: SceneLog[];
 
   assembly: {
@@ -259,28 +199,8 @@ export class RunLogger {
     this.log.input = data;
   }
 
-  setScriptRefinement(data: NonNullable<RunLog['scriptRefinement']>): void {
-    this.log.scriptRefinement = data;
-  }
-
   setScriptExpansion(expansion: ScriptExpansionLog): void {
     this.log.scriptExpansion = expansion;
-  }
-
-  setVisualBrief(brief: VideoVisualBrief): void {
-    this.log.visualBrief = brief;
-  }
-
-  setHighlightFinder(data: HighlightFinderLog): void {
-    this.log.highlightFinder = data;
-  }
-
-  setOrchestratorTokens(inputTokens: number, outputTokens: number): void {
-    this.log.llmUsage = {
-      ...this.log.llmUsage,
-      orchestratorInputTokens: inputTokens,
-      orchestratorOutputTokens: outputTokens,
-    };
   }
 
   addScene(scene: SceneLog): void {

@@ -25,8 +25,9 @@ export async function GET() {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
     }
 
-    // Generate CSRF state parameter
-    const state = randomBytes(32).toString("hex")
+    const rawState = randomBytes(32).toString("hex")
+    // Encode platform into state so SettingsForm knows which API to call on return
+    const state = `youtube:${rawState}`
 
     const oauth2Client = createOAuthClient()
     const authUrl = oauth2Client.generateAuthUrl({
@@ -37,13 +38,13 @@ export async function GET() {
       state,
     })
 
-    // Store state in HTTP-only cookie for validation on callback
+    // Store only the raw part for CSRF validation
     const cookieStore = await cookies()
-    cookieStore.set("youtube_oauth_state", state, {
+    cookieStore.set("youtube_oauth_state", rawState, {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
       sameSite: "lax",
-      maxAge: 600, // 10 minutes
+      maxAge: 600,
       path: "/",
     })
 

@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { FinalContentDisplay } from '@/components/history/FinalContentDisplay'
 import { FormatContentDisplay, AudioPlayer } from '@/components/content-display'
-import type { AudioFileMetadata, HeroImageMetadata, CarouselSlideCopy } from '@/types/database'
+import type { AudioFileMetadata, HeroImageMetadata } from '@/types/database'
 import { sectionCardStagger, sectionCardItem } from '@/lib/animations'
 
 interface ContentOutputViewProps {
@@ -33,10 +33,6 @@ interface ContentOutputViewProps {
   videoStage?: string | null
   videoPollingElapsed?: number
   onVideoRetry?: () => void
-  // Carousel editing
-  isEditable?: boolean
-  templateLimitsLookup?: Record<string, Record<string, { min_words: number; max_words: number; max_characters?: number }>> | null
-  onSlideUpdated?: (position: number, newImageUrl: string, newCopy: CarouselSlideCopy) => void
 }
 
 export const ContentOutputView = React.memo(function ContentOutputView({
@@ -61,9 +57,6 @@ export const ContentOutputView = React.memo(function ContentOutputView({
   videoStage,
   videoPollingElapsed = 0,
   onVideoRetry,
-  isEditable,
-  templateLimitsLookup,
-  onSlideUpdated,
 }: ContentOutputViewProps) {
   const imageCount = generatedImageUrls?.length || 0
   const pollingProgressPercent = expectedSlideCount > 0
@@ -283,10 +276,6 @@ export const ContentOutputView = React.memo(function ContentOutputView({
                 carouselCopy={content.carousel_copy}
                 generatedImageUrls={generatedImageUrls}
                 formatSpecName={formatSpecName}
-                isEditable={isEditable}
-                runId={runId ?? undefined}
-                templateLimitsLookup={templateLimitsLookup}
-                onSlideUpdated={onSlideUpdated}
               />
             ) : (
               <div className="bg-muted/50 rounded-xl border overflow-hidden">

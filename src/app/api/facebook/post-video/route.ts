@@ -53,6 +53,8 @@ async function uploadToFacebook(
     if (tokenError) throw new Error(`Token download failed: ${tokenError.message}`)
 
     const token_data = JSON.parse(await tokenData.text())
+    console.log("[Facebook Upload] Token scopes:", token_data) // check what's in here
+ 
     const { access_token, target_id } = await getAccessToken(token_data, targetType, pageId)
 
     // Download video from Supabase Storage
@@ -178,11 +180,11 @@ export async function POST(req: NextRequest) {
 
     // Look up video URL server-side from content_outputs
     const serviceClient = await createServiceClient()
-    const { data: output, error: outputError } = await serviceClient
-      .from("content_outputs")
-      .select("video_url")
-      .eq("id", content_output_id)
-      .single()
+   const { data: output, error: outputError } = await serviceClient
+  .from("videos")
+  .select("video_url")
+  .eq("id", content_output_id)
+  .single()
 
     if (outputError || !output?.video_url) {
       return NextResponse.json({ error: "Video not found" }, { status: 404 })

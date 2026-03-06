@@ -222,6 +222,8 @@ export async function POST(req: NextRequest) {
     }
 
     const { content_output_id, caption, privacy_level } = await req.json()
+    console.log('content_output_id received:', content_output_id) // ← add this
+
 
     if (!content_output_id || !caption) {
       return NextResponse.json(
@@ -233,10 +235,12 @@ export async function POST(req: NextRequest) {
     // Look up video URL server-side from content_outputs
     const serviceClient = await createServiceClient()
     const { data: output, error: outputError } = await serviceClient
-      .from("content_outputs")
+  .from("videos")  // ← was "content_outputs"
       .select("video_url")
       .eq("id", content_output_id)
       .single()
+
+      console.log('DB result:', output, 'error:', outputError) // ← add this
 
     if (outputError || !output?.video_url) {
       return NextResponse.json({ error: "Video not found" }, { status: 404 })
