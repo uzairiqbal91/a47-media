@@ -1,8 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { callOpenRouter, callOpenRouterVision, parseAIResponse } from '@/lib/ai/openrouter'
-
-const YOUTUBE_VISION_MODEL = 'meta-llama/llama-3.2-90b-vision-instruct'
+import { callOpenRouter, callOpenRouterVision, parseAIResponse, YOUTUBE_VISION_MODEL } from '@/lib/ai/openrouter'
 import { YOUTUBE_FRAME_ANALYSIS_PROMPT, YOUTUBE_SYNTHESIS_PROMPT } from '@/lib/ai/youtube-prompts'
 import { chunkText } from '@/lib/rag/chunker'
 import { generateEmbeddingsBatched } from '@/lib/rag/embeddings'
