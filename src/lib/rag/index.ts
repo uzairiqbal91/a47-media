@@ -10,6 +10,9 @@ export { generateEmbedding, generateEmbeddingsBatched } from './embeddings'
 // Vector store (Supabase Vector Buckets)
 export { storeChunkVectors, searchBrandKnowledge, deleteDocumentVectors } from './vector-store'
 
+// Analysis chunk builder (shared between analyze + process routes)
+export { buildAnalysisChunks } from './analysis-chunks'
+
 // Brand context for AI prompts
 export { fetchBrandContext, getOrCacheBrandContext } from './brand-context'
 

@@ -26,9 +26,16 @@ export function validateExternalURL(url: string): void {
     /^172\.(1[6-9]|2\d|3[01])\./,
     /^192\.168\./,
     /^169\.254\./,
-    /^\[::1\]$/,
+    /^\[?::1\]?$/,                // IPv6 loopback
+    /^\[?::ffff:/i,               // IPv4-mapped IPv6
+    /^\[?fe80:/i,                 // IPv6 link-local
+    /^\[?fc00:/i,                 // IPv6 unique local
+    /^\[?fd[0-9a-f]{2}:/i,       // IPv6 unique local (fd00::/8)
+    /^\[?::(?:\]|$)/,            // IPv6 unspecified
     /^0\./,
-    /^metadata\.google\./,
+    /^0x/i,                       // Hex IP notation (e.g. 0x7f000001)
+    /^\d+$/,                      // Decimal IP notation
+    /^metadata\./i,               // Cloud metadata endpoints (GCP, AWS, Azure)
   ]
 
   if (blockedPatterns.some(p => p.test(hostname))) {
