@@ -76,23 +76,6 @@ export async function extractText(
   }
 }
 
-function extractImage(buffer: Buffer, fileName: string): ExtractionResult {
-  const base64 = buffer.toString('base64')
-  const ext = fileName.split('.').pop()?.toLowerCase() || 'png'
-  const mimeMap: Record<string, string> = {
-    png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp',
-  }
-
-  return {
-    text: '',
-    metadata: {
-      image_base64: base64,
-      image_mime_type: mimeMap[ext] || 'image/png',
-      file_name: fileName,
-    },
-  }
-}
-
 async function extractPDF(buffer: Buffer): Promise<ExtractionResult> {
   // pdf-parse v2 uses a class-based API. Use require() (not import()) to ensure
   // correct CJS resolution inside Next.js server/after() context.
@@ -238,6 +221,23 @@ async function extractPPTX(buffer: Buffer): Promise<ExtractionResult> {
       slide_count: slideFiles.length,
       image_count: imageEntries.length,
       embedded_images: imageEntries,
+    },
+  }
+}
+
+function extractImage(buffer: Buffer, fileName: string): ExtractionResult {
+  const base64 = buffer.toString('base64')
+  const ext = fileName.split('.').pop()?.toLowerCase() || 'png'
+  const mimeMap: Record<string, string> = {
+    png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp',
+  }
+
+  return {
+    text: '',
+    metadata: {
+      image_base64: base64,
+      image_mime_type: mimeMap[ext] || 'image/png',
+      file_name: fileName,
     },
   }
 }

@@ -1,4 +1,4 @@
-export type DocumentFileType = 'pdf' | 'docx' | 'pptx' | 'url' | 'youtube' | 'image'
+export type DocumentFileType = 'pdf' | 'docx' | 'url' | 'youtube' | 'image' | 'pptx'
 export type DocumentStatus = 'pending' | 'processing' | 'completed' | 'failed'
 
 export interface BrandDocument {
@@ -22,82 +22,12 @@ export interface DocumentChunk {
   document_id: string
   user_id: string
   content: string
-  embedding: number[] | null
   chunk_index: number
   char_start: number | null
   char_end: number | null
   metadata: Record<string, unknown>
   created_at: string
 }
-
-export interface DocumentVisualAnalysis {
-  description?: string
-  content_summary?: string
-  brand_colors?: string[]
-  color_analysis?: string
-  typography?: string
-  logos_and_icons?: string
-  layout_style?: string
-  imagery_style?: string
-  mood_and_tone?: string
-  brand_personality?: string
-  emotional_impact?: string
-  key_text_detected?: string[]
-  style_keywords?: string[]
-  visual_hierarchy?: string
-  suggested_use_cases?: string
-  [key: string]: unknown
-}
-
-export interface DocumentSynthesis {
-  summary?: string
-  document_type?: string
-  key_insights?: string[]
-  key_topics?: string[]
-  recommendations?: string[]
-  actionable_takeaways?: string[]
-  brand_personality_traits?: string[]
-  style_direction?: string
-  brand_elements?: {
-    voice_and_tone?: string
-    visual_identity?: string
-    key_messaging?: string
-    target_audience?: string
-  }
-  [key: string]: unknown
-}
-
-export interface DocumentAnalysis {
-  file_name: string
-  file_type: DocumentFileType
-  text_content: string | null
-  text_stats: { characters: number; words: number } | null
-  visual_analysis: DocumentVisualAnalysis | null
-  synthesis: DocumentSynthesis
-  analyzed_at: string
-}
-
-/* eslint-disable @typescript-eslint/no-explicit-any */
-export interface YouTubeAnalysis {
-  metadata: {
-    title: string
-    channel?: string
-    duration: number
-    view_count: number
-    thumbnail?: string
-    [key: string]: any
-  }
-  transcript?: {
-    text?: string
-    segments?: Array<{ start: number; end: number; text: string }>
-    [key: string]: any
-  }
-  visual_analysis?: Record<string, any>
-  synthesis: Record<string, any>
-  analyzed_at?: string
-  frame_count?: number
-}
-/* eslint-enable @typescript-eslint/no-explicit-any */
 
 export interface RAGSearchResult {
   id: string
@@ -108,4 +38,138 @@ export interface RAGSearchResult {
   chunk_index: number
   file_name: string
   file_type: DocumentFileType
+}
+
+export interface ChunkMetadata {
+  page_number?: number
+  section_title?: string
+  source_file?: string
+  char_start: number
+  char_end: number
+  chunk_index: number
+}
+
+export interface YouTubeVideoMetadata {
+  title: string
+  channel: string
+  duration: number
+  resolution: string
+  thumbnail: string
+  upload_date: string
+  view_count: number
+  description: string
+}
+
+export interface YouTubeVisualAnalysis {
+  visual_style: string
+  color_palette: string[]
+  composition: string
+  text_overlays: Array<{ text: string; style: string; position: string }>
+  graphics_and_branding: string
+  scene_types: Array<{ type: string; percentage: number }>
+  transitions: string
+  production_quality: { score: number; notes: string }
+  mood_and_energy: string
+  presenter_info: string
+}
+
+export interface YouTubeAudioStyle {
+  music_type: string
+  sound_effects: string[]
+  audio_quality: string
+  voice_style: string
+  audio_branding: string
+  background_music_usage: string
+  speaking_pace: string
+  energy_level: string
+}
+
+export interface YouTubeSynthesis {
+  summary: string
+  content_analysis: {
+    main_topics: string[]
+    key_points: string[]
+    target_audience: string
+    content_type: string
+    tone: string
+  }
+  audio_style?: YouTubeAudioStyle
+  production_style: {
+    overall_quality: string
+    format: string
+    pacing: string
+    editing_style: string
+  }
+  brand_elements: {
+    visual_identity: string
+    verbal_identity: string
+    music_and_sound: string
+  }
+  key_quotes: string[]
+  content_structure: {
+    intro_style: string
+    body_format: string
+    outro_style: string
+    call_to_action: string | null
+    estimated_sections?: string
+  }
+  recommendations: string[]
+}
+
+export interface YouTubeAnalysis {
+  url: string
+  metadata: YouTubeVideoMetadata
+  transcript: { text: string; segments: number } | null
+  visual_analysis: YouTubeVisualAnalysis | null
+  synthesis: YouTubeSynthesis | null
+  frame_count: number
+  analyzed_at: string
+}
+
+// --- Document Analysis Types (for image, pptx, pdf, docx) ---
+
+export interface DocumentVisualAnalysis {
+  description: string
+  content_summary: string
+  brand_colors: string[]
+  color_analysis: string
+  typography: string
+  logos_and_icons: string
+  layout_style: string
+  imagery_style: string
+  key_text_detected: string[]
+  visual_hierarchy: string
+  mood_and_tone: string
+  brand_personality: string
+  emotional_impact: string
+  style_keywords: string[]
+  suggested_use_cases: string
+}
+
+export interface DocumentSynthesis {
+  summary: string
+  document_type: string
+  key_topics: string[]
+  key_insights: string[]
+  brand_elements: {
+    voice_and_tone: string
+    visual_identity: string
+    key_messaging: string
+    target_audience: string
+  }
+  content_structure: string
+  brand_personality_traits: string[]
+  style_direction: string
+  actionable_takeaways: string[]
+  recommendations: string[]
+}
+
+export interface DocumentAnalysis {
+  file_name: string
+  file_type: DocumentFileType
+  text_content: string | null
+  text_stats: { characters: number; words: number } | null
+  visual_analysis: DocumentVisualAnalysis | null
+  synthesis: DocumentSynthesis | null
+  analyzed_at: string
 }
