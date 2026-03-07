@@ -26,9 +26,16 @@ export function validateExternalURL(url: string): void {
     /^172\.(1[6-9]|2\d|3[01])\./,
     /^192\.168\./,
     /^169\.254\./,
-    /^\[::1\]$/,
+    /^\[?::1\]?$/,                // IPv6 loopback
+    /^\[?::ffff:/i,               // IPv4-mapped IPv6
+    /^\[?fe80:/i,                 // IPv6 link-local
+    /^\[?fc00:/i,                 // IPv6 unique local
+    /^\[?fd[0-9a-f]{2}:/i,       // IPv6 unique local (fd00::/8)
+    /^\[?::(?:\]|$)/,            // IPv6 unspecified
     /^0\./,
-    /^metadata\.google\./,
+    /^0x/i,                       // Hex IP notation (e.g. 0x7f000001)
+    /^\d+$/,                      // Decimal IP notation
+    /^metadata\./i,               // Cloud metadata endpoints (GCP, AWS, Azure)
   ]
 
   if (blockedPatterns.some(p => p.test(hostname))) {
@@ -73,23 +80,6 @@ export async function extractText(
       return extractImage(input as Buffer, 'image')
     default:
       throw new Error(`Unsupported file type: ${fileType}`)
-  }
-}
-
-function extractImage(buffer: Buffer, fileName: string): ExtractionResult {
-  const base64 = buffer.toString('base64')
-  const ext = fileName.split('.').pop()?.toLowerCase() || 'png'
-  const mimeMap: Record<string, string> = {
-    png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp',
-  }
-
-  return {
-    text: '',
-    metadata: {
-      image_base64: base64,
-      image_mime_type: mimeMap[ext] || 'image/png',
-      file_name: fileName,
-    },
   }
 }
 
@@ -238,6 +228,23 @@ async function extractPPTX(buffer: Buffer): Promise<ExtractionResult> {
       slide_count: slideFiles.length,
       image_count: imageEntries.length,
       embedded_images: imageEntries,
+    },
+  }
+}
+
+function extractImage(buffer: Buffer, fileName: string): ExtractionResult {
+  const base64 = buffer.toString('base64')
+  const ext = fileName.split('.').pop()?.toLowerCase() || 'png'
+  const mimeMap: Record<string, string> = {
+    png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp',
+  }
+
+  return {
+    text: '',
+    metadata: {
+      image_base64: base64,
+      image_mime_type: mimeMap[ext] || 'image/png',
+      file_name: fileName,
     },
   }
 }
