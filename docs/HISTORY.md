@@ -1,6 +1,6 @@
 # A47 Media Workbench - Project History
 
-*Last Updated: February 11, 2026*
+*Last Updated: March 8, 2026*
 
 ## Version History
 
@@ -33,6 +33,35 @@ Full Figma template integration: upload JSON → edit layers → render images. 
 
 ### v1.0 (Feb 9-10, 2026)
 Figma plugin page linked to Figma Community. Keyword web search: Grok live search → URL verification → scrape + deep research → Claude summarization → insert into `news` table. Carousel copy quality fixes (character limits, minimum word counts, credit field enforcement). Body size limit fix for large Figma JSON uploads.
+
+### v1.1 (Feb 11 - Feb 28, 2026)
+- **Text content generation** (Feb 11-13): Blog Post Long/Short, LinkedIn Post, Newsletter, Tweet Thread. Text formats skip storyboard — angle as creative brief. Upstream merge from Ken.
+- **Platform redesign** (Feb 19-20): Full Figma design parity (Phases 11-22). Semantic color tokens, glassmorphism removal, sidebar/header/landing/auth/settings/lens/library/automations redesign. Brand colors Red (#FF3C51) + Navy (#12122E).
+- **Audio content generation** (Feb 19): Short Audio format with structured JSON script + Qwen3-TTS synthesis via DashScope.
+- **Video automation pipeline** (Feb 21): Dynamic video types (presenter/voiceover/kinetic), VPS worker integration, frontend polling. CSP media-src fix.
+- **Wizard right panel redesign** (Feb 22): 40/60 split layout, AnimatePresence transitions, RecipeCard context accumulator, per-step detail views.
+- **Automation wireup** (Feb 22): Wizard 8→5 steps, Run Now, validation before toggle, execution engine with article/angle selection, help docs, credit system, onboarding checklist, FAQ chatbot.
+- **News detail page** (Feb 23): Title from deep research, expandable origin, 500-word extraction limit, relevance signals strip.
+- **B-roll clip acquisition** (Feb 24): YouTube (yt-dlp) → Pexels API → T2I+Ken Burns per-clip fallback chain, streaming downloads, Zod API validation, URL allowlist, yt-dlp cache, query sanitization.
+- **A/V sync timing orchestrator** (Feb 24): `timing-orchestrator.ts` as single source of truth for scene offsets, whisper.cpp word-level timestamps, FFmpeg PTS reset flags.
+- **GCP YouTube download proxy** (Feb 24-25): Express proxy on `a47-yt-proxy` VM (`136.113.202.246:3200`), PM2 managed, Bearer auth. Replaced YouTube Data API v3 with yt-dlp native `ytsearch` (better relevance, no quota).
+- **OmniHuman 1.5 integration** (Feb 26): BytePlus audio-driven talking head replaces DashScope wan2.6-i2v for presenter on-cam clips. Concurrency mutex (1 concurrent request). Signed requests via `byteplus-signer.ts`.
+- **Voice Design custom voices** (Feb 26): Ali & Aisha voices via DashScope Voice Design API (`qwen3-tts-vd-2026-01-26`). Baked-in personality/prosody. TTS pipeline auto-routes to Voice Design model.
+- **Crossfade scene transitions** (Feb 26): `xfadeConcat()` with 0.4s dissolve between scenes. Hides OmniHuman pose discontinuities.
+- **Longer on-cam clips** (Feb 26): 3→5s `onCamDurationSec`, minimum scene duration 7s. Reduces cut frequency ~40%.
+- **Misc fixes**: Vercel Analytics CSP, video polling UI, YouTube cookies, B-roll duration trim, video script route migrated from OpenAI to OpenRouter.
+
+### v1.2 (Mar 1-8, 2026)
+- **Carousel fixes** (Mar 1): Text truncation fix (maxTokens 4096→8192), Carousel 5 webhook fix, OmniHuman 429 timeout (3min→10min), VPS deployment stale dir fix.
+- **B-roll quality** (Mar 1-2): Clip scorer title-match relevance bonus, visual orchestrator hybrid queries, smart timestamps via transcript analysis, DataCard dim overlay.
+- **Carousel text limit enforcement** (Mar 3): `enforceTextLimits()` server-side with sentence-boundary trimming. `buildTemplateLimitsLookup()` shared helper.
+- **Carousel per-slide re-render** (Mar 3): Ported n8n workflow builder JS to VPS. New `/api/comfyui/render-slide` endpoint. Consolidated edit buttons.
+- **Carousel editor performance** (Mar 5): React.memo, RAF-batched fontSize writebacks, imperative hover, debounced ResizeObserver. Banner text layer on breaking_news templates. Banner frame image→shape change.
+- **Carousel user image upload** (Mar 5): "Upload Your Own" tab in SeedreamImageField. Client-side compression. HEIC error message.
+- **n8n callback sourceImageUrls** (Mar 5): Injection into `carousel_copy.slides[i].content.image_url` for live text mode backgrounds.
+- **Video pipeline speed optimization** (Mar 6): Bundle cache (saves 15-30s/render), parallel scene processing (26.5min→8m52s), ultrafast intermediates, smart trim, skip redundant normalize.
+- **Merge regression fix** (Mar 7): PR #87 "accept mine" overwrote 76 files. Restored 12 files (+331/-12 lines).
+- **n8n callback fixes** (Mar 8): Array serialization (comma-joined→JSON arrays), Supabase `/public/` URL requirement, upload size limits (compression threshold 4MB→3.5MB, server MAX_FILE_SIZE→4MB).
 
 ---
 
@@ -106,6 +135,21 @@ Added full text-format content generation pipeline. New formats: Blog Post Long 
 
 ### Feb 18, 2026 - Documentation
 Documented text content generation logic in `docs/TEXT-CONTENT-GENERATION.md`: wizard flow, API route branch logic, angle-as-storyboard-substitute, prompt architecture (shared preambles + per-format structure), TypeScript types, display routing, refinement constraints, and key design decision (why storyboard is skipped for text).
+
+### Feb 19-20, 2026 - Platform Redesign & Audio Pipeline
+Full Figma design parity across 22 phases. Replaced glassmorphism with semantic color tokens (Red #FF3C51 + Navy #12122E). Audio content generation pipeline with Short Audio format, structured JSON scripts, Qwen3-TTS synthesis. Video script route migrated from OpenAI to OpenRouter.
+
+### Feb 21-23, 2026 - Video Pipeline & Wizard Redesign
+Video automation pipeline with 3 dynamic types (presenter/voiceover/kinetic), VPS worker integration, frontend polling. Wizard right panel redesigned to 40/60 split layout with AnimatePresence transitions and RecipeCard context accumulator. Automation wireup: wizard 8→5 steps, Run Now, execution engine, help docs, credit system, FAQ chatbot. News detail page improvements.
+
+### Feb 24-26, 2026 - B-roll & Voice Improvements
+B-roll clip acquisition with YouTube→Pexels→T2I fallback chain. A/V sync timing orchestrator. GCP YouTube download proxy deployed. OmniHuman 1.5 replaced DashScope wan2.6-i2v for presenter clips. Voice Design custom voices for Ali & Aisha. Crossfade transitions. Longer on-cam clips (3→5s).
+
+### Mar 1-3, 2026 - Carousel Quality Sprint
+Fixed carousel text truncation (maxTokens 4096→8192), Carousel 5 webhook, OmniHuman timeout. Server-side text limit enforcement (`enforceTextLimits()`). Per-slide re-render via VPS ComfyUI. B-roll quality: clip scorer title-match bonus, visual orchestrator hybrid queries, smart timestamps.
+
+### Mar 5-8, 2026 - Carousel Editor & n8n Fixes
+Carousel editor performance (React.memo, RAF batching, imperative hover). Banner text editing on breaking_news templates. User image upload with client-side compression. n8n callback fixes: sourceImageUrls injection, array serialization, Supabase `/public/` URL requirement. Video pipeline speed optimization (bundle cache, parallel scenes, ultrafast intermediates). Merge regression recovery from PR #87.
 
 ---
 
