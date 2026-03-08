@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 
 const STORAGE_BUCKET = 'ai-generated-images'
-const MAX_FILE_SIZE = 5 * 1024 * 1024 // 5MB
+const MAX_FILE_SIZE = 10 * 1024 * 1024 // 10MB — client compresses to ~3.5MB before upload
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 
 const EXT_MAP: Record<string, string> = {

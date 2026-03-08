@@ -5,8 +5,8 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { Sparkles, Loader2, Upload, Image as ImageIcon, AlertCircle } from 'lucide-react'
 
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp']
-const MAX_FILE_SIZE = 5 * 1024 * 1024 // 5MB
-const UPLOAD_LIMIT = 4 * 1024 * 1024  // 4MB — Vercel body limit safe threshold
+const MAX_FILE_SIZE = 10 * 1024 * 1024 // 10MB — client-side compression handles reduction to ~3.5MB before upload
+const UPLOAD_LIMIT = 3.5 * 1024 * 1024  // 3.5MB — compress before hitting Vercel's 4.5MB API route limit
 
 /** Compress image client-side to stay under Vercel's body limit */
 function compressImage(file: File, maxBytes: number): Promise<File> {
