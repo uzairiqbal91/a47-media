@@ -2,11 +2,18 @@
 
 import { useState, useEffect, useCallback } from 'react'
 import Link from 'next/link'
-import { Pencil } from 'lucide-react'
 import { FormatContentDisplay, AudioPlayer } from '@/components/content-display'
 import { isStructuredTextContent } from '@/types/text-content'
 import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
-import type { AudioFileMetadata, HeroImageMetadata } from '@/types/database'
+import { Pencil } from 'lucide-react'
+import { SlideEditModal } from '@/components/carousel/SlideEditModal'
+import type { AudioFileMetadata, HeroImageMetadata, CarouselSlideStructure, CarouselSlideCopy, CarouselStructure, CarouselCopy } from '@/types/database'
+
+interface FieldLimits {
+  min_words: number
+  max_words: number
+  max_characters?: number
+}
 
 interface FinalContentDisplayProps {
   contentData: any
@@ -27,7 +34,11 @@ interface FinalContentDisplayProps {
   formatSpecName: string
   audioFile?: AudioFileMetadata | null
   heroImage?: HeroImageMetadata | null
+  // Carousel editing props
+  isEditable?: boolean
   runId?: string
+  templateLimitsLookup?: Record<string, Record<string, FieldLimits>> | null
+  onSlideUpdated?: (position: number, newImageUrl: string, newCopy: CarouselSlideCopy) => void
 }
 
 export function FinalContentDisplay({
@@ -39,17 +50,22 @@ export function FinalContentDisplay({
   formatSpecName,
   audioFile,
   heroImage,
+  isEditable,
   runId,
+  templateLimitsLookup,
+  onSlideUpdated,
 }: FinalContentDisplayProps) {
   const [currentSlide, setCurrentSlide] = useState(0)
   const [modalOpen, setModalOpen] = useState(false)
   const [modalImageIndex, setModalImageIndex] = useState(0)
   const [isDownloadingZip, setIsDownloadingZip] = useState(false)
+  const [editingSlide, setEditingSlide] = useState<number | null>(null)
 
   const totalSlides = generatedImageUrls?.length || 0
 
-  // Keyboard navigation
+  // Keyboard navigation — suppressed when edit modal is open
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
+    if (editingSlide !== null) return
     if (modalOpen) {
       if (e.key === 'Escape') setModalOpen(false)
       if (e.key === 'ArrowLeft' && totalSlides > 0) {
@@ -59,7 +75,7 @@ export function FinalContentDisplay({
         setModalImageIndex(prev => (prev < totalSlides - 1 ? prev + 1 : 0))
       }
     }
-  }, [modalOpen, totalSlides])
+  }, [modalOpen, totalSlides, editingSlide])
 
   useEffect(() => {
     window.addEventListener('keydown', handleKeyDown)
@@ -247,7 +263,7 @@ export function FinalContentDisplay({
           <div className="relative w-full max-w-md">
             {/* Current slide */}
             <div
-              className="rounded-xl overflow-hidden border border bg-white shadow-sm cursor-pointer"
+              className="rounded-xl overflow-hidden border border bg-white shadow-sm cursor-pointer relative group"
               onClick={() => openModal(currentSlide)}
             >
               <img
@@ -291,23 +307,24 @@ export function FinalContentDisplay({
           {totalSlides > 1 && (
             <div className="mt-3 flex gap-2 overflow-x-auto pb-2 max-w-full">
               {generatedImageUrls.map((url, i) => (
-                <button
-                  key={i}
-                  onClick={() => setCurrentSlide(i)}
-                  className={`flex-shrink-0 w-14 h-14 rounded-lg overflow-hidden border-2 transition-all ${
-                    i === currentSlide
-                      ? 'border-primary shadow-md'
-                      : 'border hover:border-foreground/20'
-                  }`}
-                >
-                  <img src={url} alt={`Slide ${i + 1}`} className="w-full h-full object-cover" />
-                </button>
+                <div key={i} className="relative flex-shrink-0">
+                  <button
+                    onClick={() => setCurrentSlide(i)}
+                    className={`w-14 h-14 rounded-lg overflow-hidden border-2 transition-all ${
+                      i === currentSlide
+                        ? 'border-primary shadow-md'
+                        : 'border hover:border-foreground/20'
+                    }`}
+                  >
+                    <img src={url} alt={`Slide ${i + 1}`} className="w-full h-full object-cover" />
+                  </button>
+                </div>
               ))}
             </div>
           )}
 
           {/* Edit Carousel button — links to full-page visual editor */}
-          {runId && (
+          {isEditable && runId && (
             <Link
               href={`/dashboard/carousel/${runId}/edit`}
               className="mt-4 w-full max-w-md px-6 py-3 bg-primary text-white rounded-xl text-base font-semibold hover:bg-primary/90 transition-colors flex items-center justify-center gap-2.5 shadow-sm"
@@ -380,6 +397,26 @@ export function FinalContentDisplay({
               </div>
             </div>
           </div>
+        )}
+
+        {/* Slide Edit Modal */}
+        {isEditable && editingSlide !== null && runId && carouselStructure?.slides?.[editingSlide] && carouselCopy?.slides?.[editingSlide] && (
+          <SlideEditModal
+            isOpen={editingSlide !== null}
+            onClose={() => setEditingSlide(null)}
+            slidePosition={editingSlide}
+            slideStructure={carouselStructure.slides[editingSlide] as CarouselSlideStructure}
+            slideCopy={carouselCopy.slides[editingSlide] as CarouselSlideCopy}
+            currentImageUrl={generatedImageUrls[editingSlide]}
+            templateLimits={
+              templateLimitsLookup?.[carouselCopy.slides[editingSlide].template_id] ?? null
+            }
+            runId={runId}
+            onSlideUpdated={(position, newImageUrl, newCopy) => {
+              onSlideUpdated?.(position, newImageUrl, newCopy)
+              setEditingSlide(null)
+            }}
+          />
         )}
       </>
     )

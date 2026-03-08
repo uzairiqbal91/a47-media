@@ -1,3 +1,5 @@
+export const maxDuration = 300
+
 import { NextRequest, NextResponse } from 'next/server'
 import { after } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
@@ -5,7 +7,11 @@ import { extractText } from '@/lib/rag/extractors'
 import { chunkText } from '@/lib/rag/chunker'
 import { generateEmbeddingsBatched } from '@/lib/rag/embeddings'
 import { storeChunkVectors } from '@/lib/rag/vector-store'
+import { callOpenRouter, callOpenRouterVision, parseAIResponse, VISION_MODEL } from '@/lib/ai/openrouter'
+import { DOCUMENT_IMAGE_ANALYSIS_PROMPT, DOCUMENT_SYNTHESIS_PROMPT } from '@/lib/ai/document-prompts'
+import { buildAnalysisChunks } from '@/lib/rag/analysis-chunks'
 import type { DocumentFileType } from '@/types/brand-rag'
+import type { DocumentVisualAnalysis, DocumentSynthesis, DocumentAnalysis } from '@/types/brand-rag'
 
 interface ProcessableDocument {
   id: string
@@ -107,7 +113,7 @@ async function processDocument(doc: ProcessableDocument, userId: string) {
     // 1. Extract text
     let input: Buffer | string
 
-    if (doc.file_type === 'pdf' || doc.file_type === 'docx') {
+    if (doc.file_type === 'pdf' || doc.file_type === 'docx' || doc.file_type === 'pptx' || doc.file_type === 'image') {
       // Download from storage
       const { data: fileData, error: downloadError } = await serviceClient.storage
         .from('brand-documents')
@@ -126,50 +132,107 @@ async function processDocument(doc: ProcessableDocument, userId: string) {
     console.log(`[RAG Process] Extracting text from ${doc.file_type}: ${doc.file_name}`)
     const extraction = await extractText(doc.file_type, input)
 
-    if (!extraction.text || extraction.text.trim().length === 0) {
+    // Images may have no text — that's ok, vision will analyze them
+    const hasText = extraction.text && extraction.text.trim().length > 0
+
+    if (!hasText && doc.file_type !== 'image') {
       throw new Error('No text could be extracted from the document')
     }
 
     console.log(`[RAG Process] Extracted ${extraction.text.length} chars from ${doc.file_name}`)
 
-    // 2. Chunk the text
-    const chunks = chunkText(extraction.text, {
-      chunkSize: 1000,
-      chunkOverlap: 200,
-      sourceFile: doc.file_name,
-    })
+    let storedCount = 0
 
-    if (chunks.length === 0) {
-      throw new Error('No chunks generated from extracted text')
+    if (hasText) {
+      // 2. Chunk the text
+      const chunks = chunkText(extraction.text, {
+        chunkSize: 1000,
+        chunkOverlap: 200,
+        sourceFile: doc.file_name,
+      })
+
+      if (chunks.length > 0) {
+        // 3. Generate embeddings in batches
+        console.log(`[RAG Process] Generating embeddings for ${chunks.length} chunks...`)
+        const chunkTexts = chunks.map(c => c.content)
+        const embeddings = await generateEmbeddingsBatched(chunkTexts, 20)
+        console.log(`[RAG Process] Generated ${embeddings.length} embeddings (${embeddings[0]?.length || 0} dims each)`)
+
+        // 4. Store chunks with embeddings in Vector Bucket
+        storedCount = await storeChunkVectors(chunks, embeddings, {
+          document_id: doc.id,
+          user_id: userId,
+          file_name: doc.file_name,
+          file_type: doc.file_type,
+        })
+
+        console.log(`[RAG Process] Successfully stored ${storedCount} vectors for ${doc.file_name}`)
+      }
     }
 
-    // 3. Generate embeddings in batches
-    console.log(`[RAG Process] Generating embeddings for ${chunks.length} chunks...`)
-    const chunkTexts = chunks.map(c => c.content)
-    const embeddings = await generateEmbeddingsBatched(chunkTexts, 20)
-    console.log(`[RAG Process] Generated ${embeddings.length} embeddings (${embeddings[0]?.length || 0} dims each)`)
+    // For images: store a placeholder chunk with file reference so RAG can find it
+    if (doc.file_type === 'image' && storedCount === 0) {
+      const placeholderText = `[Image: ${doc.file_name}] Brand image uploaded for visual analysis.`
+      const placeholderChunks = chunkText(placeholderText, {
+        chunkSize: 1000,
+        chunkOverlap: 0,
+        sourceFile: doc.file_name,
+      })
+      const placeholderEmbeddings = await generateEmbeddingsBatched(
+        placeholderChunks.map(c => c.content), 1
+      )
+      storedCount = await storeChunkVectors(placeholderChunks, placeholderEmbeddings, {
+        document_id: doc.id,
+        user_id: userId,
+        file_name: doc.file_name,
+        file_type: doc.file_type,
+      })
+    }
 
-    // 4. Store chunks with embeddings in Vector Bucket
-    const storedCount = await storeChunkVectors(chunks, embeddings, {
-      document_id: doc.id,
-      user_id: userId,
-      file_name: doc.file_name,
-      file_type: doc.file_type,
-    })
+    // 5. Build metadata for extraction
+    const extractionMetadata: Record<string, unknown> = { ...extraction.metadata }
+    // Don't store large base64 images in metadata — remove before saving
+    delete extractionMetadata.image_base64
+    delete extractionMetadata.embedded_images
 
-    console.log(`[RAG Process] Successfully stored ${storedCount} vectors for ${doc.file_name}`)
+    const updatedMetadata: Record<string, unknown> = {
+      ...(doc.metadata as Record<string, unknown>),
+      extraction: extractionMetadata,
+      total_characters: extraction.text.length,
+      // NOTE: No longer storing image_base64 or embedded_images in metadata.
+      // Analysis runs inline during processing using the file buffer directly,
+      // so we don't need to persist large base64 blobs in the DB.
+    }
 
-    // 5. Update document status
+    // 6. Run AI analysis (vision + synthesis) BEFORE marking as completed
+    // This ensures the frontend sees analysis data as soon as status becomes 'completed'
+    let totalChunks = storedCount
+    try {
+      const fileBuffer = (doc.file_type === 'pdf' || doc.file_type === 'docx' || doc.file_type === 'pptx' || doc.file_type === 'image')
+        ? input as Buffer : null
+
+      const embeddedImages = doc.file_type === 'pptx'
+        ? (extraction.metadata.embedded_images as Array<{ base64: string; mimeType: string }> | undefined)
+        : undefined
+      const analysis = await analyzeDocument(doc, fileBuffer, extraction.text, embeddedImages, userId, storedCount)
+
+      if (analysis) {
+        updatedMetadata.document_analysis = analysis
+        totalChunks += analysis._analysis_chunks_stored || 0
+        console.log(`[RAG Process] Analysis complete for ${doc.file_name}`)
+      }
+    } catch (analysisErr) {
+      // Analysis is optional — don't fail the whole process
+      console.error(`[RAG Process] Analysis failed for ${doc.file_name}:`, analysisErr)
+    }
+
+    // 7. Mark as completed with all data (extraction + analysis) in one write
     await serviceClient
       .from('brand_documents')
       .update({
         status: 'completed',
-        chunk_count: chunks.length,
-        metadata: {
-          ...(doc.metadata as Record<string, unknown>),
-          extraction: extraction.metadata,
-          total_characters: extraction.text.length,
-        },
+        chunk_count: totalChunks,
+        metadata: updatedMetadata,
       })
       .eq('id', doc.id)
 
@@ -184,5 +247,109 @@ async function processDocument(doc: ProcessableDocument, userId: string) {
       .eq('id', doc.id)
 
     throw error // Re-throw for the caller
+  }
+}
+
+/**
+ * Run AI analysis on a document: vision (for images/pptx) + synthesis + store in vector store.
+ * Returns the DocumentAnalysis object with an extra _analysis_chunks_stored count.
+ */
+async function analyzeDocument(
+  doc: ProcessableDocument,
+  fileBuffer: Buffer | null,
+  textContent: string,
+  pptxImages: Array<{ base64: string; mimeType: string }> | undefined,
+  userId: string,
+  vectorIndexOffset: number = 0
+): Promise<(DocumentAnalysis & { _analysis_chunks_stored: number }) | null> {
+  const fileType = doc.file_type as string
+  let visualAnalysis: DocumentVisualAnalysis | null = null
+  let analysisText: string | null = textContent && textContent.trim().length > 0 ? textContent : null
+
+  // --- Visual Analysis (Llama Vision) ---
+  if (fileType === 'image' && fileBuffer) {
+    const ext = doc.file_name.split('.').pop()?.toLowerCase() || 'png'
+    const mimeMap: Record<string, string> = {
+      png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp',
+    }
+    const base64 = fileBuffer.toString('base64')
+
+    console.log(`[RAG Analyze] Running vision on image: ${doc.file_name}`)
+    const visionResult = await callOpenRouterVision(
+      DOCUMENT_IMAGE_ANALYSIS_PROMPT,
+      [{ base64, mimeType: mimeMap[ext] || 'image/png' }],
+      'Analyze this brand image for visual elements, colors, typography, layout, and mood.',
+      { maxTokens: 4096, temperature: 0.3, model: VISION_MODEL }
+    )
+    visualAnalysis = parseAIResponse(visionResult) as DocumentVisualAnalysis
+  } else if (fileType === 'pptx') {
+    const embeddedImages = pptxImages
+    if (embeddedImages && embeddedImages.length > 0) {
+      const imagesToAnalyze = embeddedImages.slice(0, 5)
+      console.log(`[RAG Analyze] Running vision on ${imagesToAnalyze.length} PPTX images`)
+      const visionResult = await callOpenRouterVision(
+        DOCUMENT_IMAGE_ANALYSIS_PROMPT,
+        imagesToAnalyze.map(img => ({ base64: img.base64, mimeType: img.mimeType })),
+        `Analyze these ${imagesToAnalyze.length} presentation slide images as a cohesive brand asset.`,
+        { maxTokens: 4096, temperature: 0.3, model: VISION_MODEL }
+      )
+      visualAnalysis = parseAIResponse(visionResult) as DocumentVisualAnalysis
+    }
+  }
+
+  // --- Synthesis (Claude) ---
+  console.log(`[RAG Analyze] Running synthesis for: ${doc.file_name}`)
+  const synthesisInput = [
+    `Document: ${doc.file_name} (${fileType})`,
+    analysisText ? `\n--- EXTRACTED TEXT ---\n${analysisText.slice(0, 8000)}` : '\n[No text content — image-only document]',
+    visualAnalysis ? `\n--- VISUAL ANALYSIS ---\n${JSON.stringify(visualAnalysis, null, 2)}` : '',
+  ].join('\n')
+
+  const synthesisResult = await callOpenRouter(
+    DOCUMENT_SYNTHESIS_PROMPT,
+    synthesisInput,
+    { maxTokens: 4096, temperature: 0.3 }
+  )
+  const synthesis = parseAIResponse(synthesisResult) as DocumentSynthesis
+
+  // --- Store analysis insights as vector chunks for RAG search ---
+  const analysisChunks = buildAnalysisChunks(doc.file_name, synthesis, visualAnalysis)
+
+  let analysisChunksStored = 0
+  if (analysisChunks.length > 0) {
+    console.log(`[RAG Analyze] Storing ${analysisChunks.length} analysis chunks for ${doc.file_name}`)
+    const allChunks = analysisChunks.flatMap(text =>
+      chunkText(text, { chunkSize: 1000, chunkOverlap: 100, sourceFile: doc.file_name })
+    )
+    const embeddings = await generateEmbeddingsBatched(allChunks.map(c => c.content), 20)
+    // Offset analysis chunk indices to avoid key collision with text/placeholder chunks
+    try {
+      analysisChunksStored = await storeChunkVectors(allChunks, embeddings, {
+        document_id: doc.id,
+        user_id: userId,
+        file_name: doc.file_name,
+        file_type: doc.file_type,
+      }, vectorIndexOffset)
+      console.log(`[RAG Analyze] Stored ${analysisChunksStored} analysis vectors for ${doc.file_name} (offset: ${vectorIndexOffset})`)
+    } catch (vecErr) {
+      // Vector storage failure shouldn't block analysis — the analysis data is still saved in metadata
+      console.error(`[RAG Analyze] Vector storage failed for ${doc.file_name}, continuing:`, vecErr instanceof Error ? vecErr.message : vecErr)
+    }
+  }
+
+  const textStats = analysisText ? {
+    characters: analysisText.length,
+    words: analysisText.split(/\s+/).filter(Boolean).length,
+  } : null
+
+  return {
+    file_name: doc.file_name,
+    file_type: doc.file_type,
+    text_content: analysisText ? analysisText.slice(0, 10000) : null,
+    text_stats: textStats,
+    visual_analysis: visualAnalysis,
+    synthesis,
+    analyzed_at: new Date().toISOString(),
+    _analysis_chunks_stored: analysisChunksStored,
   }
 }

@@ -10,7 +10,7 @@ import { mapSlideToTemplateInputs, mapContentToTemplateInputs } from '@/lib/figm
 import { FinalContentDisplay } from '@/components/history/FinalContentDisplay'
 import { FormatContentDisplay } from '@/components/content-display'
 import { isStructuredTextContent } from '@/types/text-content'
-import type { WizardData } from './ContentWizard'
+import type { WizardData } from '@/types/wizard'
 
 interface Step7Props {
   wizardData: WizardData
@@ -654,7 +654,7 @@ export function Step7GenerateContent({
               </div>
 
               <Button
-                variant="primary"
+                variant="default"
                 size="sm"
                 onClick={handleCopy}
                 className="flex-shrink-0"
@@ -706,7 +706,7 @@ export function Step7GenerateContent({
                   />
                   <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-3">
                     <Button
-                      variant="primary"
+                      variant="default"
                       size="sm"
                       onClick={handleDownloadInfographic}
                     >
@@ -946,7 +946,7 @@ export function Step7GenerateContent({
                 </Button>
                 {!allVersions.find(v => v.version_number === currentVersion)?.is_current && (
                   <Button
-                    variant="primary"
+                    variant="default"
                     size="sm"
                     onClick={() => handleMakeCurrentVersion(currentVersion)}
                     className="ml-auto"
@@ -1108,7 +1108,7 @@ export function Step7GenerateContent({
           {/* Action Buttons */}
           <div className="flex items-center gap-4">
             <Button
-              variant="primary"
+              variant="default"
               size="lg"
               onClick={handleSaveAndExit}
               className="flex-1"

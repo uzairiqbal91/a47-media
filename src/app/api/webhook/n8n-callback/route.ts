@@ -17,12 +17,29 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/** Validate URL is from a trusted source (Supabase storage) */
+function isAllowedImageUrl(url: unknown): url is string {
+  if (typeof url !== 'string') return false
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+  return url.startsWith('https://') && (
+    (supabaseUrl && url.startsWith(`${supabaseUrl}/storage/`)) ||
+    url.includes('.supabase.co/storage/')
+  )
+}
+
 export async function POST(request: NextRequest) {
   try {
-    // Validate auth (skip if N8N_CALLBACK_SECRET not configured — local dev)
+    // Validate auth — strict in production, lenient in development
     const authHeader = request.headers.get('authorization')
     const expectedSecret = process.env.N8N_CALLBACK_SECRET
-    if (expectedSecret && authHeader !== `Bearer ${expectedSecret}`) {
+    const isDev = process.env.NODE_ENV === 'development'
+    if (!isDev && (!expectedSecret || authHeader !== `Bearer ${expectedSecret}`)) {
+      console.error('[n8n Callback] Unauthorized request (production mode requires N8N_CALLBACK_SECRET)')
+      return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 })
+    }
+    if (isDev && expectedSecret && authHeader !== `Bearer ${expectedSecret}`) {
       console.error('[n8n Callback] Unauthorized request')
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 })
     }
@@ -30,23 +47,38 @@ export async function POST(request: NextRequest) {
     const body = await request.json()
     const { runId, imageUrls, sourceImageUrls } = body
 
-    if (!runId || !Array.isArray(imageUrls) || imageUrls.length === 0) {
+    if (!runId || !UUID_REGEX.test(runId) || !Array.isArray(imageUrls) || imageUrls.length === 0) {
       console.error('[n8n Callback] Invalid payload:', { runId, imageUrlCount: imageUrls?.length })
       return NextResponse.json(
-        { success: false, error: 'Missing runId or imageUrls' },
+        { success: false, error: 'Missing or invalid runId, or missing imageUrls' },
         { status: 400 }
       )
     }
 
-    console.log('[n8n Callback] Received', imageUrls.length, 'image URLs for run:', runId,
-      sourceImageUrls?.length ? `(${sourceImageUrls.length} source images)` : '(no source images)')
+    // Validate all image URLs are from trusted sources
+    const validImageUrls = imageUrls.filter(isAllowedImageUrl)
+    if (validImageUrls.length === 0) {
+      console.error('[n8n Callback] No valid image URLs in payload. Received:', imageUrls.slice(0, 3))
+      return NextResponse.json(
+        { success: false, error: 'No valid image URLs provided' },
+        { status: 400 }
+      )
+    }
+    if (validImageUrls.length < imageUrls.length) {
+      console.warn('[n8n Callback] Filtered out', imageUrls.length - validImageUrls.length, 'invalid image URLs')
+    }
+
+    console.log('[n8n Callback] Received', validImageUrls.length, 'image URLs for run:', runId)
+    if (sourceImageUrls?.length) {
+      console.log('[n8n Callback] Also received', sourceImageUrls.length, 'source image URLs')
+    }
 
     const supabase = await createServiceClient()
 
-    // Save rendered image URLs
+    // Update generated_image_urls (rendered PNGs)
     const { error } = await supabase
       .from('content_outputs')
-      .update({ generated_image_urls: imageUrls })
+      .update({ generated_image_urls: validImageUrls })
       .eq('run_id', runId)
       .eq('is_current', true)
 
@@ -58,7 +90,7 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // Inject sourceImageUrls into carousel_copy.slides[i].content.image_url
+    // If source image URLs provided, inject validated ones into carousel_copy for live text rendering
     if (Array.isArray(sourceImageUrls) && sourceImageUrls.length > 0) {
       const { data: contentOutput, error: fetchErr } = await supabase
         .from('content_outputs')
@@ -67,31 +99,29 @@ export async function POST(request: NextRequest) {
         .eq('is_current', true)
         .single()
 
-      if (fetchErr || !contentOutput?.carousel_copy?.slides) {
-        console.warn('[n8n Callback] Could not fetch carousel_copy for source image injection:', fetchErr?.message)
-      } else {
-        const slides = contentOutput.carousel_copy.slides
-        let injected = 0
+      if (!fetchErr && contentOutput?.carousel_copy?.slides) {
+        const copy = contentOutput.carousel_copy
+        let updated = false
 
-        for (let i = 0; i < slides.length && i < sourceImageUrls.length; i++) {
-          if (sourceImageUrls[i]) {
-            if (!slides[i].content) slides[i].content = {}
-            slides[i].content.image_url = sourceImageUrls[i]
-            injected++
+        for (let i = 0; i < copy.slides.length; i++) {
+          const srcUrl = sourceImageUrls[i]
+          if (srcUrl && isAllowedImageUrl(srcUrl) && copy.slides[i]?.content) {
+            copy.slides[i].content.image_url = srcUrl
+            updated = true
           }
         }
 
-        if (injected > 0) {
+        if (updated) {
           const { error: copyErr } = await supabase
             .from('content_outputs')
-            .update({ carousel_copy: contentOutput.carousel_copy })
+            .update({ carousel_copy: copy })
             .eq('run_id', runId)
             .eq('is_current', true)
 
           if (copyErr) {
-            console.error('[n8n Callback] Failed to inject source images into carousel_copy:', copyErr.message)
+            console.error('[n8n Callback] Failed to update carousel_copy with source images:', copyErr.message)
           } else {
-            console.log('[n8n Callback] Injected', injected, 'source image URLs into carousel_copy')
+            console.log('[n8n Callback] Injected source image URLs into carousel_copy')
           }
         }
       }

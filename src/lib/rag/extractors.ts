@@ -26,9 +26,16 @@ export function validateExternalURL(url: string): void {
     /^172\.(1[6-9]|2\d|3[01])\./,
     /^192\.168\./,
     /^169\.254\./,
-    /^\[::1\]$/,
+    /^\[?::1\]?$/,                // IPv6 loopback
+    /^\[?::ffff:/i,               // IPv4-mapped IPv6
+    /^\[?fe80:/i,                 // IPv6 link-local
+    /^\[?fc00:/i,                 // IPv6 unique local
+    /^\[?fd[0-9a-f]{2}:/i,       // IPv6 unique local (fd00::/8)
+    /^\[?::(?:\]|$)/,            // IPv6 unspecified
     /^0\./,
-    /^metadata\.google\./,
+    /^0x/i,                       // Hex IP notation (e.g. 0x7f000001)
+    /^\d+$/,                      // Decimal IP notation
+    /^metadata\./i,               // Cloud metadata endpoints (GCP, AWS, Azure)
   ]
 
   if (blockedPatterns.some(p => p.test(hostname))) {
@@ -67,23 +74,44 @@ export async function extractText(
       return extractURL(input as string)
     case 'youtube':
       return extractYouTube(input as string)
+    case 'pptx':
+      return extractPPTX(input as Buffer)
+    case 'image':
+      return extractImage(input as Buffer, 'image')
     default:
       throw new Error(`Unsupported file type: ${fileType}`)
   }
 }
 
 async function extractPDF(buffer: Buffer): Promise<ExtractionResult> {
+  // pdf-parse v2 uses a class-based API. Use require() (not import()) to ensure
+  // correct CJS resolution inside Next.js server/after() context.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const pdfParse = require('pdf-parse')
-  const data = await pdfParse(buffer)
-  return {
-    text: data.text,
-    metadata: {
-      pages: data.numpages,
-      info: data.info,
-    },
+  const { PDFParse } = require('pdf-parse') as {
+    PDFParse: new (opts: { data: Buffer }) => {
+      getText(): Promise<{ text: string; pages: unknown[]; total: number }>
+      getInfo(): Promise<{ total: number; info?: unknown }>
+      destroy(): Promise<void>
+    }
+  }
+  const parser = new PDFParse({ data: buffer })
+  try {
+    const [textResult, infoResult] = await Promise.all([
+      parser.getText(),
+      parser.getInfo().catch(() => null),
+    ])
+    return {
+      text: textResult.text ?? '',
+      metadata: {
+        pages: infoResult?.total ?? null,
+        info: infoResult ?? null,
+      },
+    }
+  } finally {
+    await parser.destroy().catch(() => null)
   }
 }
+
 
 async function extractDOCX(buffer: Buffer): Promise<ExtractionResult> {
   const mammoth = await import('mammoth')
@@ -144,6 +172,79 @@ async function extractURL(url: string): Promise<ExtractionResult> {
     metadata: {
       source_url: url,
       content_type: response.headers.get('content-type') || 'unknown',
+    },
+  }
+}
+
+async function extractPPTX(buffer: Buffer): Promise<ExtractionResult> {
+  const JSZip = (await import('jszip')).default
+  const zip = await JSZip.loadAsync(buffer)
+
+  const slideTexts: string[] = []
+  const imageEntries: Array<{ name: string; base64: string; mimeType: string }> = []
+
+  const slideFiles = Object.keys(zip.files)
+    .filter(f => /^ppt\/slides\/slide\d+\.xml$/.test(f))
+    .sort((a, b) => {
+      const numA = parseInt(a.match(/slide(\d+)/)?.[1] || '0')
+      const numB = parseInt(b.match(/slide(\d+)/)?.[1] || '0')
+      return numA - numB
+    })
+
+  for (const slidePath of slideFiles) {
+    const xml = await zip.files[slidePath].async('string')
+    const texts = Array.from(xml.matchAll(/<a:t>([^<]*)<\/a:t>/g))
+      .map(m => m[1].trim())
+      .filter(Boolean)
+    if (texts.length > 0) {
+      const slideNum = slidePath.match(/slide(\d+)/)?.[1] || '?'
+      slideTexts.push(`[Slide ${slideNum}]\n${texts.join(' ')}`)
+    }
+  }
+
+  const mediaFiles = Object.keys(zip.files)
+    .filter(f => /^ppt\/media\//.test(f) && /\.(png|jpg|jpeg|gif|bmp|webp)$/i.test(f))
+    .slice(0, 10)
+
+  for (const mediaPath of mediaFiles) {
+    const data = await zip.files[mediaPath].async('base64')
+    const ext = mediaPath.split('.').pop()?.toLowerCase() || 'png'
+    const mimeMap: Record<string, string> = {
+      png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg',
+      gif: 'image/gif', bmp: 'image/bmp', webp: 'image/webp',
+    }
+    imageEntries.push({
+      name: mediaPath.split('/').pop() || mediaPath,
+      base64: data,
+      mimeType: mimeMap[ext] || 'image/png',
+    })
+  }
+
+  const text = slideTexts.join('\n\n')
+
+  return {
+    text,
+    metadata: {
+      slide_count: slideFiles.length,
+      image_count: imageEntries.length,
+      embedded_images: imageEntries,
+    },
+  }
+}
+
+function extractImage(buffer: Buffer, fileName: string): ExtractionResult {
+  const base64 = buffer.toString('base64')
+  const ext = fileName.split('.').pop()?.toLowerCase() || 'png'
+  const mimeMap: Record<string, string> = {
+    png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp',
+  }
+
+  return {
+    text: '',
+    metadata: {
+      image_base64: base64,
+      image_mime_type: mimeMap[ext] || 'image/png',
+      file_name: fileName,
     },
   }
 }

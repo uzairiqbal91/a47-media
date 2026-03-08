@@ -616,20 +616,20 @@ export interface CarouselStructure {
 }
 
 export interface SlideLayerOverride {
-  x?: number          // absolute px in 1080x1350 space
+  x?: number
   y?: number
   width?: number
   height?: number
-  fontSize?: number   // text layers only
-  opacity?: number    // 0.0 - 1.0
-  hidden?: boolean    // hides layer from canvas + render
-  isCustom?: boolean  // marks as user-added text layer
-  contentKey?: string // maps to content[key] for custom text
-  fontFamily?: string // for custom layers
-  fontWeight?: string // CSS font-weight ('500', '600', '700', 'bold')
-  color?: string      // hex color for custom text
+  fontSize?: number
+  opacity?: number
+  hidden?: boolean
+  isCustom?: boolean
+  contentKey?: string
+  fontFamily?: string
+  fontWeight?: string
+  color?: string
   textAlign?: 'left' | 'center' | 'right'
-  lineHeight?: number // Konva lineHeight multiplier
+  lineHeight?: number
 }
 
 export interface CarouselSlideCopy {

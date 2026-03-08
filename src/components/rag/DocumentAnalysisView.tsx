@@ -181,7 +181,7 @@ export function DocumentAnalysisView({ analysis, onClose }: DocumentAnalysisView
                     <span className="text-sm text-foreground">{visual_analysis.content_summary}</span>
                   </div>
                 )}
-                {visual_analysis.brand_colors?.length > 0 && (
+                {visual_analysis.brand_colors && visual_analysis.brand_colors.length > 0 && (
                   <div>
                     <p className="text-xs font-medium text-muted-foreground mb-1.5">Brand Colors</p>
                     <div className="flex flex-wrap gap-2">
@@ -260,7 +260,7 @@ export function DocumentAnalysisView({ analysis, onClose }: DocumentAnalysisView
                     <span className="text-sm text-foreground">{visual_analysis.visual_hierarchy}</span>
                   </div>
                 )}
-                {visual_analysis.style_keywords?.length > 0 && (
+                {visual_analysis.style_keywords && visual_analysis.style_keywords.length > 0 && (
                   <div>
                     <p className="text-xs font-medium text-muted-foreground mb-1.5">Style Keywords</p>
                     <div className="flex flex-wrap gap-1.5">
@@ -270,7 +270,7 @@ export function DocumentAnalysisView({ analysis, onClose }: DocumentAnalysisView
                     </div>
                   </div>
                 )}
-                {visual_analysis.key_text_detected?.length > 0 && (
+                {visual_analysis.key_text_detected && visual_analysis.key_text_detected.length > 0 && (
                   <div>
                     <p className="text-xs font-medium text-muted-foreground mb-1.5">Key Text Detected</p>
                     <div className="flex flex-wrap gap-1.5">

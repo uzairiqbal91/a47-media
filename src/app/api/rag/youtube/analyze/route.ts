@@ -1,6 +1,8 @@
+export const maxDuration = 300
+
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { callOpenRouter, callOpenRouterVision, parseAIResponse } from '@/lib/ai/openrouter'
+import { callOpenRouter, callOpenRouterVision, parseAIResponse, YOUTUBE_VISION_MODEL } from '@/lib/ai'
 import { YOUTUBE_FRAME_ANALYSIS_PROMPT, YOUTUBE_SYNTHESIS_PROMPT } from '@/lib/ai/youtube-prompts'
 import { chunkText } from '@/lib/rag/chunker'
 import { generateEmbeddingsBatched } from '@/lib/rag/embeddings'
@@ -148,7 +150,7 @@ export async function POST(request: NextRequest) {
           YOUTUBE_FRAME_ANALYSIS_PROMPT,
           images,
           `These ${selectedFrames.length} frames were extracted at timestamps: ${timestamps}. Analyze all frames together.`,
-          { maxTokens: 4096, temperature: 0.3 }
+          { maxTokens: 4096, temperature: 0.3, model: YOUTUBE_VISION_MODEL }
         )
         visualAnalysis = parseAIResponse(visionResponse)
       } catch (err) {
@@ -239,7 +241,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     console.error('YouTube analysis error:', error)
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'YouTube analysis failed' },
+      { error: 'YouTube analysis failed. Please try again.' },
       { status: 500 }
     )
   }
