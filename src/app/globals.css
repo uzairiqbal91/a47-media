@@ -2,6 +2,57 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Carousel editor fonts — self-hosted from VPS to match ComfyUI rendering exactly */
+@font-face {
+  font-family: 'Saira SemiCondensed Carousel';
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+  src: url('/fonts/carousel/SairaSemiCondensed-Medium.ttf') format('truetype');
+}
+@font-face {
+  font-family: 'Saira SemiCondensed Carousel';
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+  src: url('/fonts/carousel/SairaSemiCondensed-SemiBold.ttf') format('truetype');
+}
+@font-face {
+  font-family: 'Saira SemiCondensed Carousel';
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+  src: url('/fonts/carousel/SairaSemiCondensed-Bold.ttf') format('truetype');
+}
+@font-face {
+  font-family: 'Saira SemiCondensed Carousel';
+  font-weight: 800;
+  font-style: normal;
+  font-display: swap;
+  src: url('/fonts/carousel/SairaSemiCondensed-ExtraBold.ttf') format('truetype');
+}
+@font-face {
+  font-family: 'Montserrat Carousel';
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+  src: url('/fonts/carousel/Montserrat-Medium.ttf') format('truetype');
+}
+@font-face {
+  font-family: 'Montserrat Carousel';
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+  src: url('/fonts/carousel/Montserrat-SemiBold.ttf') format('truetype');
+}
+@font-face {
+  font-family: 'Montserrat Carousel';
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+  src: url('/fonts/carousel/Montserrat-Bold.ttf') format('truetype');
+}
+
 @layer base {
   :root {
     /* A47 Brand Colors */

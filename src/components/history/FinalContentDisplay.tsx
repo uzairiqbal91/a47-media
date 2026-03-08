@@ -1,6 +1,8 @@
 'use client'
 
 import { useState, useEffect, useCallback } from 'react'
+import Link from 'next/link'
+import { Pencil } from 'lucide-react'
 import { FormatContentDisplay, AudioPlayer } from '@/components/content-display'
 import { isStructuredTextContent } from '@/types/text-content'
 import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
@@ -25,6 +27,7 @@ interface FinalContentDisplayProps {
   formatSpecName: string
   audioFile?: AudioFileMetadata | null
   heroImage?: HeroImageMetadata | null
+  runId?: string
 }
 
 export function FinalContentDisplay({
@@ -36,6 +39,7 @@ export function FinalContentDisplay({
   formatSpecName,
   audioFile,
   heroImage,
+  runId,
 }: FinalContentDisplayProps) {
   const [currentSlide, setCurrentSlide] = useState(0)
   const [modalOpen, setModalOpen] = useState(false)
@@ -300,6 +304,17 @@ export function FinalContentDisplay({
                 </button>
               ))}
             </div>
+          )}
+
+          {/* Edit Carousel button — links to full-page visual editor */}
+          {runId && (
+            <Link
+              href={`/dashboard/carousel/${runId}/edit`}
+              className="mt-4 w-full max-w-md px-6 py-3 bg-primary text-white rounded-xl text-base font-semibold hover:bg-primary/90 transition-colors flex items-center justify-center gap-2.5 shadow-sm"
+            >
+              <Pencil className="w-5 h-5" />
+              Edit Carousel
+            </Link>
           )}
         </div>
 

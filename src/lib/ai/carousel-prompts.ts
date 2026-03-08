@@ -201,11 +201,11 @@ Return ONLY valid JSON with content for each slide:
       "template_id": "breaking_news_neutral",
       "content": {
         "headline": "exactly 8-12 words here",
-        "banner": "1-3 WORDS"
+        "banner_text": "1-3 WORDS (e.g. BREAKING NEWS)"
       },
       "word_counts": {
         "headline": 10,
-        "banner": 2
+        "banner_text": 2
       },
       "image_url": "the provided image URL if template requires image"
     }

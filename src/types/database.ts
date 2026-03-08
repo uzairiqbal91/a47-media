@@ -615,12 +615,30 @@ export interface CarouselStructure {
   slides: CarouselSlideStructure[]
 }
 
+export interface SlideLayerOverride {
+  x?: number          // absolute px in 1080x1350 space
+  y?: number
+  width?: number
+  height?: number
+  fontSize?: number   // text layers only
+  opacity?: number    // 0.0 - 1.0
+  hidden?: boolean    // hides layer from canvas + render
+  isCustom?: boolean  // marks as user-added text layer
+  contentKey?: string // maps to content[key] for custom text
+  fontFamily?: string // for custom layers
+  fontWeight?: string // CSS font-weight ('500', '600', '700', 'bold')
+  color?: string      // hex color for custom text
+  textAlign?: 'left' | 'center' | 'right'
+  lineHeight?: number // Konva lineHeight multiplier
+}
+
 export interface CarouselSlideCopy {
   position: number
   template_id: string
   content: Record<string, string>
   word_counts: Record<string, number>
   image_url?: string
+  layer_overrides?: Record<string, SlideLayerOverride>
 }
 
 export interface CarouselCopy {

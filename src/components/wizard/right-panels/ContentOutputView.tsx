@@ -276,6 +276,7 @@ export const ContentOutputView = React.memo(function ContentOutputView({
                 carouselCopy={content.carousel_copy}
                 generatedImageUrls={generatedImageUrls}
                 formatSpecName={formatSpecName}
+                runId={runId || undefined}
               />
             ) : (
               <div className="bg-muted/50 rounded-xl border overflow-hidden">
