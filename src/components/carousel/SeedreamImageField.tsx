@@ -135,7 +135,7 @@ export function SeedreamImageField({ currentImageUrl, onImageSelect }: SeedreamI
 
     // Client-side size validation
     if (file.size > MAX_FILE_SIZE) {
-      setUploadError('File must be under 5 MB.')
+      setUploadError(`File must be under ${MAX_FILE_SIZE / (1024 * 1024)} MB.`)
       return
     }
 
@@ -353,7 +353,7 @@ export function SeedreamImageField({ currentImageUrl, onImageSelect }: SeedreamI
                 <p className="text-sm font-medium text-foreground mb-1">
                   {uploadedPreviewUrl ? 'Upload a different image' : 'Drop image here or click to browse'}
                 </p>
-                <p className="text-xs text-muted-foreground">JPEG, PNG, or WebP — max 5 MB</p>
+                <p className="text-xs text-muted-foreground">JPEG, PNG, or WebP — max 10 MB</p>
               </>
             )}
           </div>
