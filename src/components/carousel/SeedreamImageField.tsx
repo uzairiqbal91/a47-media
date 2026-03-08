@@ -5,8 +5,8 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { Sparkles, Loader2, Upload, Image as ImageIcon, AlertCircle } from 'lucide-react'
 
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp']
-const MAX_FILE_SIZE = 5 * 1024 * 1024 // 5MB
-const UPLOAD_LIMIT = 4 * 1024 * 1024  // 4MB — Vercel body limit safe threshold
+const MAX_FILE_SIZE = 10 * 1024 * 1024 // 10MB — client-side compression handles reduction to ~3.5MB before upload
+const UPLOAD_LIMIT = 3.5 * 1024 * 1024  // 3.5MB — compress before hitting Vercel's 4.5MB API route limit
 
 /** Compress image client-side to stay under Vercel's body limit */
 function compressImage(file: File, maxBytes: number): Promise<File> {
@@ -135,7 +135,7 @@ export function SeedreamImageField({ currentImageUrl, onImageSelect }: SeedreamI
 
     // Client-side size validation
     if (file.size > MAX_FILE_SIZE) {
-      setUploadError('File must be under 5 MB.')
+      setUploadError(`File must be under ${MAX_FILE_SIZE / (1024 * 1024)} MB.`)
       return
     }
 
@@ -353,7 +353,7 @@ export function SeedreamImageField({ currentImageUrl, onImageSelect }: SeedreamI
                 <p className="text-sm font-medium text-foreground mb-1">
                   {uploadedPreviewUrl ? 'Upload a different image' : 'Drop image here or click to browse'}
                 </p>
-                <p className="text-xs text-muted-foreground">JPEG, PNG, or WebP — max 5 MB</p>
+                <p className="text-xs text-muted-foreground">JPEG, PNG, or WebP — max 10 MB</p>
               </>
             )}
           </div>

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 
 const STORAGE_BUCKET = 'ai-generated-images'
-const MAX_FILE_SIZE = 5 * 1024 * 1024 // 5MB
+const MAX_FILE_SIZE = 4 * 1024 * 1024 // 4MB — must stay under Vercel's 4.5MB API route body limit
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 
 const EXT_MAP: Record<string, string> = {
@@ -40,7 +40,7 @@ export async function POST(request: NextRequest) {
 
     // Validate file size
     if (file.size > MAX_FILE_SIZE) {
-      return NextResponse.json({ error: 'File must be under 5 MB' }, { status: 400 })
+      return NextResponse.json({ error: 'File must be under 4 MB' }, { status: 400 })
     }
 
     // Convert to Uint8Array
