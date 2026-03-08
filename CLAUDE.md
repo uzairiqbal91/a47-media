@@ -39,10 +39,15 @@ vercel ls                  # Check deployment status
 - **Text limits**: `enforceTextLimits()` in `src/lib/templates/enforceTextLimits.ts` -- server-side enforcement after AI generation. Char limits > word counts. `buildTemplateLimitsLookup()` feeds per-field limits to copy prompt.
 
 ### n8n Webhooks
-- **Fire-and-forget**: Step 7 triggers webhook, DB trigger populates `generated_image_urls`, frontend polls.
+- **Awaited fetch**: `/api/webhook/n8n-images` sends payload to n8n with `callbackSecret` and **awaits** the response (not fire-and-forget) — Vercel kills the function before n8n receives it otherwise.
 - **Smart retrigger**: "Check Again" only when zero images (partial = still working).
-- **Callback**: `/api/webhook/n8n-callback` accepts `{ runId, imageUrls, sourceImageUrls }`. Auth: `N8N_CALLBACK_SECRET` Bearer token.
+- **Callback**: `/api/webhook/n8n-callback` accepts `{ runId, imageUrls, sourceImageUrls }`. Auth: lenient — skips check if `N8N_CALLBACK_SECRET` not configured (local dev), validates Bearer token if set.
 - **Do NOT inject `news.image_scrape_url`** -- external URLs unreachable from VPS. Only Seedream URLs from callback.
+
+### Git / Merge Safety
+- **After pulling upstream**: Always run `git diff HEAD~1 HEAD --stat` to check scope. If unexpectedly large, investigate before continuing.
+- **Never "accept mine" wholesale** on merge conflicts — inspect each file, especially files you didn't author.
+- **Recovery**: `git show HEAD~1:<file>` to get pre-merge version, `git diff HEAD~1 HEAD -- <file>` to see what was removed.
 
 ### Figma
 - Body size limit: `50mb` in `next.config.js`.
@@ -57,6 +62,8 @@ vercel ls                  # Check deployment status
 | Role | Model |
 |------|-------|
 | Primary | Claude Sonnet 4.5 via OpenRouter |
+| Vision (docs/images) | Llama 4 Maverick via OpenRouter |
+| Vision (YouTube) | Llama 3.2 90B Vision via OpenRouter |
 | Search | Grok 4.1 Fast `:online` |
 | TTS (stock) | Qwen3-TTS-Instruct-Flash (DashScope) |
 | TTS (custom) | Qwen3-TTS-VD-2026-01-26 (Ali/Aisha) |
@@ -87,7 +94,7 @@ All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `aud
 
 ### AI System
 - `/src/lib/ai/index.ts` — Barrel re-exports all prompts + utilities
-- `/src/lib/ai/openrouter.ts` — callOpenRouter, callOpenRouterImageGen, parseAIResponse
+- `/src/lib/ai/openrouter.ts` — callOpenRouter, callOpenRouterVision, callOpenRouterImageGen, parseAIResponse. Vision models: VISION_MODEL (Llama 4 Maverick), YOUTUBE_VISION_MODEL (Llama 3.2 90B, exported)
 
 ### Template System
 - `/src/lib/templates/getTemplatesForCarousel.ts` — Runtime DB query with selection_criteria
@@ -260,6 +267,7 @@ Verify complete workflow and edge cases:
 - Verify n8n image generation (download individual/all, different formats)
 
 **Recently Completed**:
+- Merge regression fix (a8d56e0): Commit "facebook integrated on frontend" (PR #87) overwrote 76 files via bad merge conflict resolution ("accept mine" on all files). Restored 12 files (+331/-12 lines): `globals.css` (7 @font-face declarations for Saira SemiCondensed + Montserrat Carousel), `FinalContentDisplay.tsx` (Edit Carousel button + runId prop), `FinalContentVersionedDisplay.tsx` / `ContentOutputView.tsx` / `Step7GenerateContent.tsx` (runId prop threading), `n8n-callback/route.ts` (sourceImageUrls injection + lenient auth), `n8n-images/route.ts` (callbackSecret + awaited fetch), `database.ts` (SlideLayerOverride interface + layer_overrides), `openrouter.ts` (callOpenRouterVision function + VISION_MODEL/YOUTUBE_VISION_MODEL constants + VisionContentPart type), `carousel-prompts.ts` / `SeedreamImageField.tsx` / `runs/[id]/content/route.ts` (carousel fixes). Recovery method: `git show HEAD~1:<file>` + `git diff HEAD~1 HEAD -- <file>`. Documented in `docs/solutions/code-review/merge-conflict-accept-mine-silent-feature-reversion.md`. (Mar 7, 2026)
 - Video pipeline speed optimization (Phase 1+2): (1) **Bundle cache** — `bundle-cache.ts` caches Remotion webpack bundle at startup, reused for all renders (saves 15-30s/job). `getBundlePublicDir()` resolves runtime asset dir inside cached bundle. (2) **Parallel scene processing** — `concurrency.ts` with p-queue (`SCENE_CONCURRENCY=2`) processes scenes concurrently; `renderMutex` serializes CPU-bound Chromium renders. (3) **Ultrafast intermediates** — `-preset ultrafast -crf 23` for intermediate encodes (`USE_ULTRAFAST_PRESET=true`), normalizeVideo drops from 2-4s → 0.3-0.6s. (4) **Smart trim** — `trimToExactDuration()` uses stream copy when drift < 0.5s (`ENABLE_SMART_TRIM=true`). (5) **Skip redundant normalize** — `SKIP_REDUNDANT_NORMALIZE=true` skips normalization on clips already at 720x1280/30fps/yuv420p. **Critical bug fixed**: Remotion `staticFile()` resolves to `{bundleLocation}/public/`, not original `publicDir`. Per-render files must go into bundle's `public/` dir via `getBundlePublicDir()`. Documented in `docs/solutions/integration-issues/remotion-bundle-cache-public-dir-mismatch.md`. **Results**: Scene processing 26.5min → 8m52s, normalizes 2-4s → 0.3-0.6s, bundle 15-30s → 0s. Feature flags: `ENABLE_BUNDLE_CACHE`, `USE_ULTRAFAST_PRESET`, `SKIP_REDUNDANT_NORMALIZE`, `ENABLE_SMART_TRIM`, `SCENE_CONCURRENCY`, `DASHSCOPE_CONCURRENCY`. VPS backup at `/opt/a47-video-worker.bak-20260306/`. (Mar 6, 2026)
 - Carousel editor performance + banner text editing: **Performance** — (A1) Removed VPS re-fetch on banner_frame/logo drag (only base_image triggers re-fetch now), (A2) `React.memo` on KonvaCanvas, EditorCanvas, PropertiesPanel, SlideStrip, EditorToolbar, (A3) RAF-batched fontSize writebacks (N re-renders → 1 per frame), (A4) debounced ResizeObserver (100ms), (A5) imperative hover updates via `useRef` + `batchDraw()` (no React re-render on hover). **Banner text** — (B1) Added `banner_text` editable text layer to all 3 breaking_news templates in `template-layers.ts` (left-aligned, Saira SemiCondensed 700, white, zIndex 2 above banner_frame). (B2) Default "BREAKING NEWS" injected on init in CarouselEditor.tsx. (B3) VPS `carousel_workflow_builder.js` updated with `banner_text` layer config + `addTextLayer()` calls for all 3 templates. **Banner frame fix** — Changed `banner_frame` from `type: 'image'` (Figma PNG with baked-in text) to `type: 'shape'` with `fillColor: '#FF3C51'` — KonvaCanvas renders a clean red Rect in live text mode, eliminating baked text showing through. Actual Figma PNG dimensions are 385x60 (not 960x80). VPS `omit_text` guard kept on banner_frame so text-free BG skips it. Also fixed SeedreamImageField hydration warning with `suppressHydrationWarning`. All deployed to VPS. (Mar 5, 2026)
 - Carousel user image upload: Added "Upload Your Own" tab to `SeedreamImageField` — users can click-to-browse or drag-and-drop JPEG/PNG/WebP images (5MB max). New API route `POST /api/carousel/upload-image` uploads to Supabase `ai-generated-images/uploads/{userId8}_{timestamp}.{ext}`. Includes HEIC-specific error message for iPhone users. Uses same `onImageSelect(url)` callback as AI generation — downstream re-render, text-free BG, and save all work identically. (Mar 5, 2026)

@@ -44,9 +44,11 @@ export async function POST(request: NextRequest) {
 
     console.log('[n8n API] Triggering graphic generation for run:', payload.runId, 'newsId:', payload.newsId)
 
-    // Build the callback URL from the request origin
-    const origin = request.headers.get('origin') || request.headers.get('referer')?.replace(/\/[^/]*$/, '') || ''
-    const callbackUrl = `${origin}/api/webhook/n8n-callback`
+    // Build the callback URL from server-side env var (not client origin header)
+    const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || (process.env.VERCEL_URL
+      ? `https://${process.env.VERCEL_URL}`
+      : request.headers.get('origin') || '')
+    const callbackUrl = `${siteUrl}/api/webhook/n8n-callback`
     const callbackSecret = process.env.N8N_CALLBACK_SECRET || ''
 
     // Await the fetch so Vercel doesn't kill the function before n8n receives it
@@ -60,6 +62,7 @@ export async function POST(request: NextRequest) {
           callbackUrl,
           callbackSecret,
         }),
+        signal: AbortSignal.timeout(15_000), // 15s — enough for webhook acknowledgment
       })
 
       console.log('[n8n API] n8n responded:', n8nResponse.status, n8nResponse.statusText)
@@ -68,7 +71,7 @@ export async function POST(request: NextRequest) {
         const errorText = await n8nResponse.text().catch(() => 'no body')
         console.error('[n8n API] n8n rejected webhook:', n8nResponse.status, errorText)
         return NextResponse.json(
-          { success: false, error: `n8n returned ${n8nResponse.status}: ${errorText}` },
+          { success: false, error: 'Image generation service returned an error' },
           { status: 502 }
         )
       }

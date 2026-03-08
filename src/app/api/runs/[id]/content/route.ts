@@ -526,6 +526,29 @@ Generate the copy now.
         carouselCopy.slides = enforcedSlides
       }
 
+      // Inject template-specific defaults and normalize field names
+      if (carouselCopy.slides) {
+        for (const slide of carouselCopy.slides) {
+          if (!slide.content) slide.content = {}
+
+          // Normalize: AI may output "banner" but template expects "banner_text"
+          if (slide.content.banner && !slide.content.banner_text) {
+            slide.content.banner_text = slide.content.banner
+            delete slide.content.banner
+          }
+
+          // breaking_news templates need "BREAKING NEWS" banner text
+          if (slide.template_id?.startsWith('breaking_news_') && !slide.content.banner_text) {
+            slide.content.banner_text = 'BREAKING NEWS'
+          }
+
+          // All templates need a credit field (defaults to brand name or "A47 News")
+          if (!slide.content.credit) {
+            slide.content.credit = 'A47 News'
+          }
+        }
+      }
+
       // Inject source IDs for traceability
       carouselCopy.news_id = news.id
       carouselCopy.artifact_id = storyboardArtifact?.id

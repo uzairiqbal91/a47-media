@@ -628,7 +628,7 @@ export interface SlideLayerOverride {
   fontFamily?: string
   fontWeight?: string
   color?: string
-  textAlign?: string
+  textAlign?: 'left' | 'center' | 'right'
   lineHeight?: number
 }
 

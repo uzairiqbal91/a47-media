@@ -6,6 +6,49 @@ import { Sparkles, Loader2, Upload, Image as ImageIcon, AlertCircle } from 'luci
 
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 const MAX_FILE_SIZE = 5 * 1024 * 1024 // 5MB
+const UPLOAD_LIMIT = 4 * 1024 * 1024  // 4MB — Vercel body limit safe threshold
+
+/** Compress image client-side to stay under Vercel's body limit */
+function compressImage(file: File, maxBytes: number): Promise<File> {
+  return new Promise((resolve, reject) => {
+    const img = new Image()
+    const url = URL.createObjectURL(file)
+    img.onload = () => {
+      URL.revokeObjectURL(url)
+      // Scale down if very large (max 2048px on longest side)
+      const maxDim = 2048
+      let { width, height } = img
+      if (width > maxDim || height > maxDim) {
+        const scale = maxDim / Math.max(width, height)
+        width = Math.round(width * scale)
+        height = Math.round(height * scale)
+      }
+      const canvas = document.createElement('canvas')
+      canvas.width = width
+      canvas.height = height
+      const ctx = canvas.getContext('2d')!
+      ctx.drawImage(img, 0, 0, width, height)
+      // Try quality levels until under limit
+      const tryQuality = (q: number) => {
+        canvas.toBlob(
+          (blob) => {
+            if (!blob) return reject(new Error('Compression failed'))
+            if (blob.size <= maxBytes || q <= 0.3) {
+              resolve(new File([blob], file.name, { type: 'image/jpeg' }))
+            } else {
+              tryQuality(q - 0.1)
+            }
+          },
+          'image/jpeg',
+          q
+        )
+      }
+      tryQuality(0.85)
+    }
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Failed to load image')) }
+    img.src = url
+  })
+}
 
 interface GeneratedImage {
   url: string
@@ -99,8 +142,14 @@ export function SeedreamImageField({ currentImageUrl, onImageSelect }: SeedreamI
     setIsUploading(true)
 
     try {
+      // Compress if over Vercel's body limit
+      let uploadFile = file
+      if (file.size > UPLOAD_LIMIT) {
+        uploadFile = await compressImage(file, UPLOAD_LIMIT)
+      }
+
       const formData = new FormData()
-      formData.append('file', file)
+      formData.append('file', uploadFile)
 
       const res = await fetch('/api/carousel/upload-image', {
         method: 'POST',
