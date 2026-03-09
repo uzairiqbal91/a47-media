@@ -51,15 +51,34 @@ export default function BrandRAGPage() {
     return () => clearInterval(interval)
   }, [documents, fetchDocuments])
 
-  const handleUploadComplete = () => {
-    // Immediate refresh to show the new document in the list
+  const handleUploadComplete = (doc?: { id: string; file_name: string; file_type: string; status: string }) => {
+    if (doc) {
+      // Instantly add the document to the list so user sees it immediately
+      setDocuments(prev => {
+        if (prev.some(d => d.id === doc.id)) return prev
+        return [{
+          id: doc.id,
+          user_id: '',
+          file_name: doc.file_name,
+          file_type: (doc.file_type || 'pdf') as BrandDocument['file_type'],
+          file_size: null,
+          storage_path: null,
+          source_url: null,
+          status: (doc.status || 'processing') as BrandDocument['status'],
+          error_message: null,
+          chunk_count: 0,
+          metadata: {},
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        }, ...prev]
+      })
+    }
+    // Background refresh to get full data from server
     fetchDocuments()
-    // Follow-up refreshes to catch status transitions
-    setTimeout(() => fetchDocuments(), 1000)
     setTimeout(() => {
       fetchDocuments()
       setVectorRefreshKey(k => k + 1)
-    }, 3000)
+    }, 2000)
   }
 
   const handleDocumentChange = () => {

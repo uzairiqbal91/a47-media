@@ -84,31 +84,17 @@ export async function extractText(
 }
 
 async function extractPDF(buffer: Buffer): Promise<ExtractionResult> {
-  // pdf-parse v2 uses a class-based API. Use require() (not import()) to ensure
-  // correct CJS resolution inside Next.js server/after() context.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { PDFParse } = require('pdf-parse') as {
-    PDFParse: new (opts: { data: Buffer }) => {
-      getText(): Promise<{ text: string; pages: unknown[]; total: number }>
-      getInfo(): Promise<{ total: number; info?: unknown }>
-      destroy(): Promise<void>
-    }
-  }
-  const parser = new PDFParse({ data: buffer })
-  try {
-    const [textResult, infoResult] = await Promise.all([
-      parser.getText(),
-      parser.getInfo().catch(() => null),
-    ])
-    return {
-      text: textResult.text ?? '',
-      metadata: {
-        pages: infoResult?.total ?? null,
-        info: infoResult ?? null,
-      },
-    }
-  } finally {
-    await parser.destroy().catch(() => null)
+  // Use unpdf — pure JS PDF parser that works in serverless (Vercel/Lambda).
+  // pdf-parse v2 requires DOMMatrix (browser API) which breaks on Vercel.
+  const { extractText: extractPdfText, getDocumentProxy } = await import('unpdf')
+  const pdf = await getDocumentProxy(new Uint8Array(buffer))
+  const { text, totalPages } = await extractPdfText(pdf)
+  const fullText = Array.isArray(text) ? text.join('\n') : (text ?? '')
+  return {
+    text: fullText,
+    metadata: {
+      pages: totalPages ?? null,
+    },
   }
 }
 

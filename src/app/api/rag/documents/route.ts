@@ -30,12 +30,26 @@ export async function GET() {
       )
     }
 
-    // Strip large base64 blobs from metadata to keep response small
+    // Strip large blobs from metadata to keep response small and fast
     const cleanDocuments = (documents || []).map(doc => {
       if (doc.metadata && typeof doc.metadata === 'object') {
         const meta = { ...doc.metadata } as Record<string, unknown>
+        // Remove large base64 blobs
         delete meta.image_base64
         delete meta.embedded_images
+        // Keep document_analysis but strip text_content (can be huge)
+        if (meta.document_analysis && typeof meta.document_analysis === 'object') {
+          const analysis = { ...(meta.document_analysis as Record<string, unknown>) }
+          delete analysis.text_content
+          meta.document_analysis = analysis
+        }
+        // Clean extraction metadata
+        if (meta.extraction && typeof meta.extraction === 'object') {
+          const extraction = { ...(meta.extraction as Record<string, unknown>) }
+          delete extraction.embedded_images
+          delete extraction.image_base64
+          meta.extraction = extraction
+        }
         return { ...doc, metadata: meta }
       }
       return doc
