@@ -9,13 +9,13 @@ import {
   Loader2,
   AlertCircle,
 } from 'lucide-react'
-import type { YouTubeAnalysis } from '@/types/brand-rag'
+import type { YouTubeAnalysis, DocumentFileType, DocumentStatus } from '@/types/brand-rag'
 
 interface UploadedDocument {
   id: string
   file_name: string
-  file_type: string
-  status: string
+  file_type: DocumentFileType
+  status: DocumentStatus
 }
 
 interface DocumentUploadZoneProps {
@@ -68,7 +68,7 @@ export function DocumentUploadZone({ onUploadComplete, onYouTubeAnalysis }: Docu
   const [uploadingType, setUploadingType] = useState<UploadTab | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
-  const uploadAndProcess = async (formDataOrBody: FormData | object, isFormData: boolean, fileName?: string) => {
+  const uploadAndProcess = useCallback(async (formDataOrBody: FormData | object, isFormData: boolean, fileName?: string) => {
     setUploading(true)
     setError(null)
     setAllFileStagesDone(false)
@@ -135,7 +135,7 @@ export function DocumentUploadZone({ onUploadComplete, onYouTubeAnalysis }: Docu
       setFileStage(0)
       setAllFileStagesDone(false)
     }
-  }
+  }, [onUploadComplete])
 
   const handleYouTubeAnalyze = async () => {
     if (!urlInput.trim()) {
@@ -187,7 +187,7 @@ export function DocumentUploadZone({ onUploadComplete, onYouTubeAnalysis }: Docu
     }
   }
 
-  const handleFileUpload = async (file: File) => {
+  const handleFileUpload = useCallback(async (file: File) => {
     const lowerName = file.name.toLowerCase()
     const hasValidType = VALID_FILE_TYPES.includes(file.type)
     const hasValidExt = VALID_EXTENSIONS.some(ext => lowerName.endsWith(ext))
@@ -200,14 +200,14 @@ export function DocumentUploadZone({ onUploadComplete, onYouTubeAnalysis }: Docu
     const formData = new FormData()
     formData.append('file', file)
     await uploadAndProcess(formData, true, file.name)
-  }
+  }, [uploadAndProcess])
 
   const handleDrop = useCallback((e: React.DragEvent) => {
     e.preventDefault()
     setDragOver(false)
     const file = e.dataTransfer.files[0]
     if (file) handleFileUpload(file)
-  }, [])
+  }, [handleFileUpload])
 
   const handleURLSubmit = async (type: 'url' | 'youtube') => {
     if (type === 'youtube') {

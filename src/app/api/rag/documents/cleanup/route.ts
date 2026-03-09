@@ -43,6 +43,7 @@ export async function POST() {
 
     return NextResponse.json({ success: true, cleaned, total: docs.length })
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : 'Cleanup failed' }, { status: 500 })
+    console.error('[Cleanup] Error:', err)
+    return NextResponse.json({ error: 'Cleanup failed' }, { status: 500 })
   }
 }
