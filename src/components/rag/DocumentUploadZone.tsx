@@ -11,8 +11,15 @@ import {
 } from 'lucide-react'
 import type { YouTubeAnalysis } from '@/types/brand-rag'
 
+interface UploadedDocument {
+  id: string
+  file_name: string
+  file_type: string
+  status: string
+}
+
 interface DocumentUploadZoneProps {
-  onUploadComplete: () => void
+  onUploadComplete: (doc?: UploadedDocument) => void
   onYouTubeAnalysis?: (analysis: YouTubeAnalysis, documentId: string) => void
 }
 
@@ -32,10 +39,9 @@ const YOUTUBE_STAGES = [
 ]
 
 const FILE_STAGES = [
-  'Uploading and indexing...',
-  'Analyzing content...',
-  'Extracting brand elements...',
-  'Generating insights...',
+  'Uploading document...',
+  'Starting analysis...',
+  'Processing in background...',
 ]
 
 const VALID_FILE_TYPES = [
@@ -48,53 +54,6 @@ const VALID_FILE_TYPES = [
 ]
 
 const VALID_EXTENSIONS = ['.pdf', '.docx', '.pptx', '.jpg', '.jpeg', '.png', '.webp']
-
-/**
- * Poll /api/rag/documents until the given document reaches 'completed' or 'failed'.
- * Calls onStageAdvance at timed intervals to advance the UI step indicator.
- */
-async function pollUntilDone(
-  documentId: string,
-  onStageAdvance: (stage: number) => void,
-): Promise<{ status: 'completed' | 'failed' | 'timeout'; errorMessage?: string }> {
-  const POLL_MS = 2500
-  const MAX_POLLS = 72 // ~3 minutes max
-
-  const stageSchedule = [
-    { atMs: 5000, stage: 1 },
-    { atMs: 12000, stage: 2 },
-    { atMs: 20000, stage: 3 },
-  ]
-  const startTime = Date.now()
-  let lastStageScheduled = -1
-
-  for (let i = 0; i < MAX_POLLS; i++) {
-    await new Promise<void>((resolve) => setTimeout(resolve, POLL_MS))
-
-    const elapsed = Date.now() - startTime
-    for (const entry of stageSchedule) {
-      if (elapsed >= entry.atMs && entry.stage > lastStageScheduled) {
-        onStageAdvance(entry.stage)
-        lastStageScheduled = entry.stage
-      }
-    }
-
-    try {
-      const res = await fetch('/api/rag/documents')
-      if (!res.ok) continue
-      const data = await res.json()
-      const doc = (data.documents as Array<{ id: string; status: string; error_message?: string }> | undefined)
-        ?.find((d) => d.id === documentId)
-      if (!doc) continue
-      if (doc.status === 'completed') return { status: 'completed' }
-      if (doc.status === 'failed') return { status: 'failed', errorMessage: doc.error_message }
-    } catch {
-      // network hiccup — keep polling
-    }
-  }
-
-  return { status: 'timeout' }
-}
 
 export function DocumentUploadZone({ onUploadComplete, onYouTubeAnalysis }: DocumentUploadZoneProps) {
   const [activeTab, setActiveTab] = useState<UploadTab>('file')
@@ -124,7 +83,7 @@ export function DocumentUploadZone({ onUploadComplete, onYouTubeAnalysis }: Docu
     }
 
     try {
-      // ── Step 1: Upload ──────────────────────────────────────────────────────
+      // ── Stage 0: Uploading document... ────────────────────────────────────
       const uploadRes = await fetch('/api/rag/upload', {
         method: 'POST',
         ...(isFormData
@@ -137,7 +96,9 @@ export function DocumentUploadZone({ onUploadComplete, onYouTubeAnalysis }: Docu
       const uploadData = await uploadRes.json()
       if (!uploadRes.ok) throw new Error(uploadData.error || 'Upload failed')
 
-      // ── Step 2: Kick off background processing (returns 202 immediately) ────
+      if (isFileUpload) setFileStage(1) // Starting analysis...
+
+      // ── Stage 1: Starting analysis... ─────────────────────────────────────
       const processRes = await fetch('/api/rag/process', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -148,26 +109,23 @@ export function DocumentUploadZone({ onUploadComplete, onYouTubeAnalysis }: Docu
         throw new Error(d.error || 'Processing failed to start')
       }
 
-      if (isFileUpload) {
-        // ── Poll until backend finishes, advancing step indicators as we go ──
-        const result = await pollUntilDone(
-          uploadData.document.id,
-          (stage) => setFileStage(stage),
-        )
+      if (isFileUpload) setFileStage(2) // Processing in background...
 
-        // Mark all steps complete
-        setAllFileStagesDone(true)
+      // Brief pause to show final stage
+      await new Promise<void>((resolve) => setTimeout(resolve, 600))
 
-        // Brief pause to show the "all done" state
-        await new Promise<void>((resolve) => setTimeout(resolve, 800))
+      // Mark all steps done
+      setAllFileStagesDone(true)
+      await new Promise<void>((resolve) => setTimeout(resolve, 500))
 
-        if (result.status === 'failed') {
-          throw new Error(result.errorMessage || 'Processing failed. Please try again.')
-        }
-      }
-
-      // Refresh list AFTER steps complete — doc appears with "Learning..." or "Ready"
-      onUploadComplete()
+      // Hand off to list — document appears with "Learning..." status
+      // Background polling in the page will update to "Ready" when done
+      onUploadComplete({
+        id: uploadData.document.id,
+        file_name: uploadData.document.file_name,
+        file_type: uploadData.document.file_type,
+        status: 'processing',
+      })
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong. Please try again.')
     } finally {
