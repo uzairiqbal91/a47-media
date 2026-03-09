@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import { resolve } from 'node:path';
 import { mkdirSync, existsSync, rmSync } from 'node:fs';
+import { execFile } from 'node:child_process';
 
 import type { WorkerJob, SceneResult, SceneInstruction, OverlayItem, OverlayIntent, VideoWorkerMode } from './types.js';
 import { DashScopeClient } from './pipeline/dashscope-client.js';
@@ -17,6 +18,9 @@ import { warmupTransitionClip, getTransitionClipPath, getTransitionDuration } fr
 import { sceneQueue, logConcurrencyConfig } from './concurrency.js';
 import { RunLogger } from './run-logger.js';
 import { logToSheets } from './sheets-logger.js';
+import { orchestrateVisuals, applyVisualBrief } from './pipeline/visual-orchestrator.js';
+import { findHighlightSnippets, type HighlightSnippet } from './pipeline/highlight-finder.js';
+import type { VisualCategory } from './pipeline/clip-scorer.js';
 import * as video from './pipeline/video.js';
 import { logger } from './logger.js';
 
@@ -153,7 +157,7 @@ async function processJob(job: WorkerJob): Promise<void> {
     });
 
     const workerMode: VideoWorkerMode = job.videoType?.worker_mode || 'presenter';
-    const sceneConfig = job.videoType?.scene_config || {};
+    const sceneConfig = (job.videoType?.scene_config || { brollAudioVolume: 0, clipDurationSec: 5 }) as unknown as import('./types.js').SceneConfig;
 
     const { scenes, expansionLog } = await expandStoryboard({
       videoStructure: job.videoStructure,
@@ -628,6 +632,17 @@ function checkYtDlp(): void {
       logger.warn('yt-dlp not found — YouTube clip acquisition will be skipped (T2I fallback only)');
     } else {
       logger.info({ version: stdout.trim() }, 'yt-dlp available');
+    }
+  });
+}
+
+function checkWhisper(): void {
+  const whisperPath = process.env.WHISPER_PATH || '/opt/whisper.cpp/whisper-cli';
+  execFile(whisperPath, ['--help'], (err: Error | null) => {
+    if (err) {
+      logger.warn({ whisperPath }, 'whisper.cpp not found — captions will use even-spacing fallback');
+    } else {
+      logger.info({ whisperPath }, 'whisper.cpp available');
     }
   });
 }

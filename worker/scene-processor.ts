@@ -2,8 +2,7 @@ import { resolve } from 'node:path';
 import { copyFileSync } from 'node:fs';
 import type { SceneInstruction, SceneResult, VideoWorkerMode, SceneConfig, ClipInfo } from './types.js';
 import type { SceneLog } from './run-logger.js';
-import { getPresenter, getPresenterFromPayload, type PresenterConfig } from './presenters.js';
-import type { PresenterPayload } from './types.js';
+import { getPresenter, getPresenterFromPayload, type PresenterConfig, type PresenterPayload } from './presenters.js';
 import { DashScopeClient } from './pipeline/dashscope-client.js';
 import { TaskPoller } from './pipeline/task-poller.js';
 import { generateTTS } from './pipeline/tts.js';
@@ -475,9 +474,11 @@ async function processPresenterScene(
 
   sceneLog.i2v = {
     model: I2V_MODEL,
+    prompt: scene.videoPrompt || '',
+    negativePrompt: presenter.negativePrompt || '',
     portraitUrl: presenter.portraitUrl,
     audioUrl: supabaseOnCamUrl,
-    resolution: 720,
+    resolution: '720',
     durationSec: effectiveOnCamSec,
     taskId: i2vResult.taskId,
     videoUrl: i2vResult.videoUrl,

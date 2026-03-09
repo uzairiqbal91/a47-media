@@ -30,6 +30,16 @@ export interface WorkerJob {
     emotional_arc?: string;
   } | null;
   videoType?: VideoTypeConfig | null;
+  presenterConfig?: {
+    slug: string;
+    name: string;
+    voice: string;
+    videoPromptBase: string;
+    negativePrompt: string;
+    backgroundPromptFragment?: string;
+    compositeUrl?: string | null;
+  } | null;
+  sceneConfig?: SceneConfig;
 }
 
 export interface VideoStructure {
@@ -88,7 +98,7 @@ export interface SceneInstruction {
   /** B-roll video search queries (set by visual orchestrator) */
   brollVideoQueries?: string[];
   /** Visual brief from orchestrator */
-  visualBrief?: unknown;
+  visualBrief?: SceneVisualBrief;
   textCards?: {
     headline: string;
     subtitle?: string;
@@ -245,4 +255,31 @@ export interface OverlayItem {
   position: 'center' | 'bottom';
   fontSize: number;
   animation: 'scale-up' | 'fade-in' | 'none';
+}
+
+// ── Visual Orchestrator Types ──────────────────────────────────────
+
+export interface SceneVisualBrief {
+  sceneIndex: number;
+  visual_intent: string;
+  search_queries: string[];
+  search_phrases?: {
+    tier1_specific: string;
+    tier1_alt: string;
+    tier2_broad: string;
+    tier2_alt: string;
+  };
+  avoid: string[];
+  visual_category: string;
+  mood: string;
+  forbidden_subjects?: string[];
+  primary_concept?: string;
+  emotional_tone?: string;
+  narrative_moment?: string;
+  image_prompt_guidance?: string;
+}
+
+export interface VideoVisualBrief {
+  visual_arc: string;
+  scenes: SceneVisualBrief[];
 }

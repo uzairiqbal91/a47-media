@@ -40,7 +40,7 @@ export function getPresenter(name: string): PresenterConfig {
   return presenter;
 }
 
-interface PresenterPayload {
+export interface PresenterPayload {
   slug: string;
   name: string;
   voice: string;

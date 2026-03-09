@@ -34,6 +34,16 @@ export interface BrollLog {
   }>;
   fallbackUsed: boolean;
   totalImages: number;
+  candidatesDownloaded?: number;
+  clips?: Array<{
+    source: string;
+    durationSec: number;
+    videoId?: string;
+    videoTitle?: string;
+    query?: string;
+    acquisitionElapsedMs?: number;
+  }>;
+  scoringTokenUsage?: { inputTokens: number; outputTokens: number };
 }
 
 export interface I2VLog {
@@ -144,6 +154,15 @@ export interface RunLog {
     splitDialogueEnabled?: boolean;
   };
 
+  orchestrator?: {
+    inputTokens: number;
+    outputTokens: number;
+  } | null;
+
+  visualBrief?: unknown | null;
+
+  highlightFinder?: Record<string, unknown> | null;
+
   uploads: Array<{
     type: string;
     path: string;
@@ -217,6 +236,18 @@ export class RunLogger {
 
   setAssembly(data: Partial<RunLog['assembly']>): void {
     Object.assign(this.log.assembly, data);
+  }
+
+  setOrchestratorTokens(inputTokens: number, outputTokens: number): void {
+    this.log.orchestrator = { inputTokens, outputTokens };
+  }
+
+  setVisualBrief(brief: unknown): void {
+    this.log.visualBrief = brief;
+  }
+
+  setHighlightFinder(data: Record<string, unknown>): void {
+    this.log.highlightFinder = data;
   }
 
   setCompleted(finalVideoUrl: string): void {
