@@ -126,6 +126,9 @@ export interface YouTubeAnalysis {
   analyzed_at: string
 }
 
+// --- Site Type for URL extraction metadata ---
+export type SiteType = 'website' | 'ecommerce' | 'blog_or_article' | 'newsletter_or_content' | 'corporate_or_brand' | 'news_or_media' | 'social_media' | 'social_media_post'
+
 // --- Document Analysis Types (for image, pptx, pdf, docx) ---
 
 export interface DocumentVisualAnalysis {
@@ -144,6 +147,33 @@ export interface DocumentVisualAnalysis {
   emotional_impact?: string
   style_keywords?: string[]
   suggested_use_cases?: string
+}
+
+// --- Social Post Visual Analysis (Instagram/Facebook individual posts) ---
+
+export interface SocialPostVisualAnalysis {
+  post_type?: string
+  products_detected?: Array<{
+    product: string
+    category?: string
+    how_presented?: string
+    presentation_style?: string
+  }>
+  visual_brand_signals?: {
+    dominant_colors?: string[]
+    color_mood?: string
+    content_format?: string
+    photography_style?: string
+    lighting?: string
+    composition?: string
+    text_overlays?: string[]
+    brand_marks?: string
+  }
+  visual_mood?: string
+  target_audience_signal?: string
+  content_strategy_signal?: string
+  key_observations?: string[]
+  actionable_insights?: string[]
 }
 
 export interface DocumentSynthesis {
@@ -169,7 +199,7 @@ export interface DocumentAnalysis {
   file_type: DocumentFileType
   text_content: string | null
   text_stats: { characters: number; words: number } | null
-  visual_analysis: DocumentVisualAnalysis | null
+  visual_analysis: DocumentVisualAnalysis | SocialPostVisualAnalysis | null
   synthesis: DocumentSynthesis | null
   analyzed_at: string
 }
