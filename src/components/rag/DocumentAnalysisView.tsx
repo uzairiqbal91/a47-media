@@ -6,6 +6,7 @@ import {
   FileText,
   Image,
   Presentation,
+  Globe,
   Lightbulb,
   Palette,
   MessageSquare,
@@ -17,10 +18,12 @@ import {
   Target,
   Sparkles,
   Heart,
-  Tags,
   Compass,
+  Instagram,
+  Camera,
+  ShoppingBag,
 } from 'lucide-react'
-import type { DocumentAnalysis } from '@/types/brand-rag'
+import type { DocumentAnalysis, DocumentVisualAnalysis, SocialPostVisualAnalysis } from '@/types/brand-rag'
 
 interface DocumentAnalysisViewProps {
   analysis: DocumentAnalysis
@@ -32,6 +35,12 @@ const FILE_TYPE_LABELS: Record<string, { label: string; icon: typeof FileText }>
   docx: { label: 'Word Document', icon: FileText },
   pptx: { label: 'PowerPoint', icon: Presentation },
   image: { label: 'Image', icon: Image },
+  url: { label: 'Web Page', icon: Globe },
+}
+
+/** Detect if this analysis is from a social media post (different vision schema) */
+function isSocialPostAnalysis(analysis: DocumentAnalysis): boolean {
+  return analysis.synthesis?.document_type === 'social_media_post'
 }
 
 function Section({ title, icon: Icon, children, defaultOpen = true }: {
@@ -61,6 +70,7 @@ export function DocumentAnalysisView({ analysis, onClose }: DocumentAnalysisView
   const { synthesis, visual_analysis, text_content, text_stats } = analysis
   const fileConfig = FILE_TYPE_LABELS[analysis.file_type] || FILE_TYPE_LABELS.pdf
   const FileIcon = fileConfig.icon
+  const isPost = isSocialPostAnalysis(analysis)
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
@@ -118,7 +128,7 @@ export function DocumentAnalysisView({ analysis, onClose }: DocumentAnalysisView
               <div className="space-y-3 text-sm">
                 {synthesis.brand_elements.voice_and_tone && synthesis.brand_elements.voice_and_tone !== 'Not applicable' && (
                   <div>
-                    <span className="text-xs font-medium text-muted-foreground block mb-0.5">Voice & Tone</span>
+                    <span className="text-xs font-medium text-muted-foreground block mb-0.5">Voice &amp; Tone</span>
                     <span className="text-foreground">{synthesis.brand_elements.voice_and_tone}</span>
                   </div>
                 )}
@@ -168,131 +178,295 @@ export function DocumentAnalysisView({ analysis, onClose }: DocumentAnalysisView
             </Section>
           )}
 
-          {/* Visual Analysis */}
-          {visual_analysis && (
+          {/* ── Social Post Visual Analysis (Instagram / Facebook posts) ── */}
+          {visual_analysis && isPost && (() => {
+            const va = visual_analysis as SocialPostVisualAnalysis
+            const products = va.products_detected || []
+            const signals = va.visual_brand_signals || {}
+            return (
+              <Section title="Post Visual Analysis" icon={Camera}>
+                <div className="space-y-4">
+                  {/* Post type */}
+                  {va.post_type && (
+                    <div className="flex items-center gap-2">
+                      <Instagram className="w-3.5 h-3.5 text-muted-foreground" />
+                      <span className="text-xs font-medium text-muted-foreground">Post Type:</span>
+                      <span className="px-2.5 py-0.5 bg-primary/10 text-primary rounded-full text-xs font-medium">
+                        {va.post_type.replace(/_/g, ' ')}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Products detected */}
+                  {products.length > 0 && (
+                    <div>
+                      <div className="flex items-center gap-1.5 mb-2">
+                        <ShoppingBag className="w-3.5 h-3.5 text-muted-foreground" />
+                        <span className="text-xs font-medium text-muted-foreground">Products Detected</span>
+                      </div>
+                      <div className="space-y-2">
+                        {products.map((p, i) => (
+                          <div key={i} className="bg-muted/50 rounded-lg p-3 text-sm space-y-1">
+                            <div className="font-medium text-foreground">{p.product}</div>
+                            {p.category && <div className="text-xs text-muted-foreground">Category: {p.category}</div>}
+                            {p.how_presented && (
+                              <div className="text-xs text-foreground/80">
+                                <span className="font-medium">How shown:</span> {p.how_presented}
+                              </div>
+                            )}
+                            {p.presentation_style && (
+                              <span className="inline-block px-2 py-0.5 bg-primary/10 text-primary rounded-full text-xs">
+                                {p.presentation_style.replace(/_/g, ' ')}
+                              </span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Visual mood */}
+                  {va.visual_mood && (
+                    <div className="bg-muted/50 rounded-lg p-3">
+                      <span className="text-xs font-medium text-muted-foreground block mb-0.5">Visual Mood</span>
+                      <span className="text-sm text-foreground italic">{va.visual_mood}</span>
+                    </div>
+                  )}
+
+                  {/* Visual brand signals */}
+                  {Object.keys(signals).length > 0 && (
+                    <div className="space-y-2">
+                      {signals.photography_style && (
+                        <div className="flex items-start gap-2">
+                          <Camera className="w-3.5 h-3.5 text-muted-foreground mt-0.5 shrink-0" />
+                          <div>
+                            <span className="text-xs text-muted-foreground block">Photography Style</span>
+                            <span className="text-sm text-foreground">
+                              {signals.photography_style}{signals.lighting ? ` · ${signals.lighting}` : ''}
+                            </span>
+                          </div>
+                        </div>
+                      )}
+                      {signals.composition && (
+                        <div className="flex items-start gap-2">
+                          <Layout className="w-3.5 h-3.5 text-muted-foreground mt-0.5 shrink-0" />
+                          <div>
+                            <span className="text-xs text-muted-foreground block">Composition</span>
+                            <span className="text-sm text-foreground">{signals.composition}</span>
+                          </div>
+                        </div>
+                      )}
+                      {signals.dominant_colors && (signals.dominant_colors as string[]).length > 0 && (
+                        <div>
+                          <span className="text-xs font-medium text-muted-foreground block mb-1.5">Dominant Colors</span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {(signals.dominant_colors as string[]).map((c: string, i: number) => (
+                              <span key={i} className="px-2.5 py-1 bg-muted text-foreground rounded-full text-xs">{c}</span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      {signals.text_overlays && (signals.text_overlays as string[]).length > 0 && (
+                        <div>
+                          <span className="text-xs font-medium text-muted-foreground block mb-1.5">Text in Image</span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {(signals.text_overlays as string[]).map((t: string, i: number) => (
+                              <span key={i} className="px-2.5 py-1 bg-muted text-foreground rounded-full text-xs">&ldquo;{t}&rdquo;</span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      {signals.brand_marks && (
+                        <div className="flex items-start gap-2">
+                          <Palette className="w-3.5 h-3.5 text-muted-foreground mt-0.5 shrink-0" />
+                          <div>
+                            <span className="text-xs text-muted-foreground block">Brand Marks</span>
+                            <span className="text-sm text-foreground">{signals.brand_marks}</span>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Target audience signal */}
+                  {va.target_audience_signal && (
+                    <div className="flex items-start gap-2">
+                      <Target className="w-3.5 h-3.5 text-muted-foreground mt-0.5 shrink-0" />
+                      <div>
+                        <span className="text-xs text-muted-foreground block">Target Audience Signal</span>
+                        <span className="text-sm text-foreground">{va.target_audience_signal}</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Content strategy signal */}
+                  {va.content_strategy_signal && (
+                    <div className="bg-muted/50 rounded-lg p-3">
+                      <span className="text-xs font-medium text-muted-foreground block mb-0.5">Content Strategy Signal</span>
+                      <span className="text-sm text-foreground">{va.content_strategy_signal}</span>
+                    </div>
+                  )}
+
+                  {/* Key observations */}
+                  {va.key_observations && (va.key_observations as string[]).length > 0 && (
+                    <div>
+                      <span className="text-xs font-medium text-muted-foreground block mb-1.5">Key Observations</span>
+                      <ul className="space-y-1">
+                        {(va.key_observations as string[]).map((obs: string, i: number) => (
+                          <li key={i} className="text-sm text-foreground flex items-start gap-2">
+                            <span className="text-primary mt-1">&#8226;</span>{obs}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {/* Actionable insights */}
+                  {va.actionable_insights && (va.actionable_insights as string[]).length > 0 && (
+                    <div>
+                      <span className="text-xs font-medium text-muted-foreground block mb-1.5">Actionable Insights</span>
+                      <ul className="space-y-1">
+                        {(va.actionable_insights as string[]).map((ins: string, i: number) => (
+                          <li key={i} className="text-sm text-foreground flex items-start gap-2">
+                            <span className="text-primary mt-1">&#8226;</span>{ins}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              </Section>
+            )
+          })()}
+
+          {/* ── Standard Visual Analysis (images, PPTX) ── */}
+          {visual_analysis && !isPost && (() => {
+            const va = visual_analysis as DocumentVisualAnalysis
+            return (
             <Section title="Visual Analysis" icon={Eye}>
               <div className="space-y-3">
-                {visual_analysis.description && (
-                  <p className="text-sm text-foreground">{visual_analysis.description}</p>
+                {va.description && (
+                  <p className="text-sm text-foreground">{va.description}</p>
                 )}
-                {visual_analysis.content_summary && (
+                {va.content_summary && (
                   <div className="bg-muted/50 rounded-lg p-3">
                     <span className="text-xs font-medium text-muted-foreground block mb-0.5">Content Summary</span>
-                    <span className="text-sm text-foreground">{visual_analysis.content_summary}</span>
+                    <span className="text-sm text-foreground">{va.content_summary}</span>
                   </div>
                 )}
-                {visual_analysis.brand_colors && visual_analysis.brand_colors.length > 0 && (
+                {va.brand_colors && va.brand_colors.length > 0 && (
                   <div>
                     <p className="text-xs font-medium text-muted-foreground mb-1.5">Brand Colors</p>
                     <div className="flex flex-wrap gap-2">
-                      {visual_analysis.brand_colors.map((color, i) => (
+                      {va.brand_colors.map((color, i) => (
                         <div key={i} className="flex items-center gap-1.5">
                           <div className="w-6 h-6 rounded-md border border-border" style={{ backgroundColor: color }} />
                           <span className="text-xs text-muted-foreground font-mono">{color}</span>
                         </div>
                       ))}
                     </div>
-                    {visual_analysis.color_analysis && (
-                      <p className="text-xs text-muted-foreground mt-1.5">{visual_analysis.color_analysis}</p>
+                    {va.color_analysis && (
+                      <p className="text-xs text-muted-foreground mt-1.5">{va.color_analysis}</p>
                     )}
                   </div>
                 )}
-                {visual_analysis.typography && (
+                {va.typography && (
                   <div className="flex items-start gap-2">
                     <Type className="w-3.5 h-3.5 text-muted-foreground mt-0.5 shrink-0" />
                     <div>
                       <span className="text-xs text-muted-foreground block">Typography</span>
-                      <span className="text-sm text-foreground">{visual_analysis.typography}</span>
+                      <span className="text-sm text-foreground">{va.typography}</span>
                     </div>
                   </div>
                 )}
-                {visual_analysis.logos_and_icons && (
+                {va.logos_and_icons && (
                   <div className="flex items-start gap-2">
                     <Palette className="w-3.5 h-3.5 text-muted-foreground mt-0.5 shrink-0" />
                     <div>
-                      <span className="text-xs text-muted-foreground block">Logos & Icons</span>
-                      <span className="text-sm text-foreground">{visual_analysis.logos_and_icons}</span>
+                      <span className="text-xs text-muted-foreground block">Logos &amp; Icons</span>
+                      <span className="text-sm text-foreground">{va.logos_and_icons}</span>
                     </div>
                   </div>
                 )}
-                {visual_analysis.layout_style && (
+                {va.layout_style && (
                   <div className="flex items-start gap-2">
                     <Layout className="w-3.5 h-3.5 text-muted-foreground mt-0.5 shrink-0" />
                     <div>
                       <span className="text-xs text-muted-foreground block">Layout Style</span>
-                      <span className="text-sm text-foreground">{visual_analysis.layout_style}</span>
+                      <span className="text-sm text-foreground">{va.layout_style}</span>
                     </div>
                   </div>
                 )}
-                {visual_analysis.imagery_style && (
+                {va.imagery_style && (
                   <div>
                     <span className="text-xs font-medium text-muted-foreground block mb-0.5">Imagery Style</span>
-                    <span className="text-sm text-foreground">{visual_analysis.imagery_style}</span>
+                    <span className="text-sm text-foreground">{va.imagery_style}</span>
                   </div>
                 )}
-                {visual_analysis.mood_and_tone && (
+                {va.mood_and_tone && (
                   <div>
-                    <span className="text-xs font-medium text-muted-foreground block mb-0.5">Mood & Tone</span>
-                    <span className="text-sm text-foreground">{visual_analysis.mood_and_tone}</span>
+                    <span className="text-xs font-medium text-muted-foreground block mb-0.5">Mood &amp; Tone</span>
+                    <span className="text-sm text-foreground">{va.mood_and_tone}</span>
                   </div>
                 )}
-                {visual_analysis.brand_personality && (
+                {va.brand_personality && (
                   <div className="flex items-start gap-2">
                     <Sparkles className="w-3.5 h-3.5 text-muted-foreground mt-0.5 shrink-0" />
                     <div>
                       <span className="text-xs text-muted-foreground block">Brand Personality</span>
-                      <span className="text-sm text-foreground">{visual_analysis.brand_personality}</span>
+                      <span className="text-sm text-foreground">{va.brand_personality}</span>
                     </div>
                   </div>
                 )}
-                {visual_analysis.emotional_impact && (
+                {va.emotional_impact && (
                   <div className="flex items-start gap-2">
                     <Heart className="w-3.5 h-3.5 text-muted-foreground mt-0.5 shrink-0" />
                     <div>
                       <span className="text-xs text-muted-foreground block">Emotional Impact</span>
-                      <span className="text-sm text-foreground">{visual_analysis.emotional_impact}</span>
+                      <span className="text-sm text-foreground">{va.emotional_impact}</span>
                     </div>
                   </div>
                 )}
-                {visual_analysis.visual_hierarchy && (
+                {va.visual_hierarchy && (
                   <div>
                     <span className="text-xs font-medium text-muted-foreground block mb-0.5">Visual Hierarchy</span>
-                    <span className="text-sm text-foreground">{visual_analysis.visual_hierarchy}</span>
+                    <span className="text-sm text-foreground">{va.visual_hierarchy}</span>
                   </div>
                 )}
-                {visual_analysis.style_keywords && visual_analysis.style_keywords.length > 0 && (
+                {va.style_keywords && va.style_keywords.length > 0 && (
                   <div>
                     <p className="text-xs font-medium text-muted-foreground mb-1.5">Style Keywords</p>
                     <div className="flex flex-wrap gap-1.5">
-                      {visual_analysis.style_keywords.map((kw, i) => (
+                      {va.style_keywords.map((kw, i) => (
                         <span key={i} className="px-2.5 py-1 bg-primary/10 text-primary rounded-full text-xs font-medium">{kw}</span>
                       ))}
                     </div>
                   </div>
                 )}
-                {visual_analysis.key_text_detected && visual_analysis.key_text_detected.length > 0 && (
+                {va.key_text_detected && va.key_text_detected.length > 0 && (
                   <div>
                     <p className="text-xs font-medium text-muted-foreground mb-1.5">Key Text Detected</p>
                     <div className="flex flex-wrap gap-1.5">
-                      {visual_analysis.key_text_detected.map((text, i) => (
+                      {va.key_text_detected.map((text, i) => (
                         <span key={i} className="px-2.5 py-1 bg-muted text-foreground rounded-full text-xs">{text}</span>
                       ))}
                     </div>
                   </div>
                 )}
-                {visual_analysis.suggested_use_cases && (
+                {va.suggested_use_cases && (
                   <div className="bg-muted/50 rounded-lg p-3">
                     <span className="text-xs font-medium text-muted-foreground block mb-0.5">Suggested Use Cases</span>
-                    <span className="text-sm text-foreground">{visual_analysis.suggested_use_cases}</span>
+                    <span className="text-sm text-foreground">{va.suggested_use_cases}</span>
                   </div>
                 )}
               </div>
             </Section>
-          )}
+            )
+          })()}
 
           {/* Topics */}
           {synthesis?.key_topics && synthesis.key_topics.length > 0 && (
-            <Section title="Key Topics" icon={Lightbulb} defaultOpen={false}>
+            <Section title="Key Topics" icon={Compass} defaultOpen={false}>
               <div className="flex flex-wrap gap-1.5">
                 {synthesis.key_topics.map((topic, i) => (
                   <span key={i} className="px-2.5 py-1 bg-muted text-foreground rounded-full text-xs">{topic}</span>

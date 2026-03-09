@@ -7,8 +7,8 @@ import { extractText } from '@/lib/rag/extractors'
 import { chunkText } from '@/lib/rag/chunker'
 import { generateEmbeddingsBatched } from '@/lib/rag/embeddings'
 import { storeChunkVectors } from '@/lib/rag/vector-store'
-import { callOpenRouter, callOpenRouterVision, parseAIResponse, VISION_MODEL } from '@/lib/ai/openrouter'
-import { DOCUMENT_IMAGE_ANALYSIS_PROMPT, DOCUMENT_SYNTHESIS_PROMPT } from '@/lib/ai/document-prompts'
+import { callOpenRouter, callOpenRouterVision, parseAIResponse, VISION_MODEL, GEMINI_FLASH_MODEL } from '@/lib/ai/openrouter'
+import { DOCUMENT_IMAGE_ANALYSIS_PROMPT, DOCUMENT_SYNTHESIS_PROMPT, WEB_PAGE_SYNTHESIS_PROMPT, SOCIAL_MEDIA_SYNTHESIS_PROMPT, SOCIAL_POST_VISION_PROMPT, SOCIAL_POST_SYNTHESIS_PROMPT } from '@/lib/ai/document-prompts'
 import { buildAnalysisChunks } from '@/lib/rag/analysis-chunks'
 import type { DocumentFileType } from '@/types/brand-rag'
 import type { DocumentVisualAnalysis, DocumentSynthesis, DocumentAnalysis } from '@/types/brand-rag'
@@ -194,6 +194,7 @@ async function processDocument(doc: ProcessableDocument, userId: string) {
     // Don't store large base64 images in metadata — remove before saving
     delete extractionMetadata.image_base64
     delete extractionMetadata.embedded_images
+    delete extractionMetadata.social_post_image_base64
 
     const updatedMetadata: Record<string, unknown> = {
       ...(doc.metadata as Record<string, unknown>),
@@ -214,7 +215,7 @@ async function processDocument(doc: ProcessableDocument, userId: string) {
       const embeddedImages = doc.file_type === 'pptx'
         ? (extraction.metadata.embedded_images as Array<{ base64: string; mimeType: string }> | undefined)
         : undefined
-      const analysis = await analyzeDocument(doc, fileBuffer, extraction.text, embeddedImages, userId, storedCount)
+      const analysis = await analyzeDocument(doc, fileBuffer, extraction.text, embeddedImages, userId, storedCount, extractionMetadata)
 
       if (analysis) {
         updatedMetadata.document_analysis = analysis
@@ -260,7 +261,8 @@ async function analyzeDocument(
   textContent: string,
   pptxImages: Array<{ base64: string; mimeType: string }> | undefined,
   userId: string,
-  vectorIndexOffset: number = 0
+  vectorIndexOffset: number = 0,
+  extractionMeta: Record<string, unknown> = {}
 ): Promise<(DocumentAnalysis & { _analysis_chunks_stored: number }) | null> {
   const fileType = doc.file_type as string
   let visualAnalysis: DocumentVisualAnalysis | null = null
@@ -297,18 +299,58 @@ async function analyzeDocument(
     }
   }
 
-  // --- Synthesis (Claude) ---
+  // --- Social post vision analysis (Instagram/Facebook individual posts) ---
+  const isSocialPost = fileType === 'url' && extractionMeta.site_type === 'social_media_post'
+  if (isSocialPost) {
+    const socialImageB64 = extractionMeta.social_post_image_base64 as string | undefined
+    const socialImageMime = (extractionMeta.social_post_image_mime as string | undefined) || 'image/jpeg'
+    if (socialImageB64) {
+      console.log(`[RAG Analyze] Running vision on social post image`)
+      try {
+        const visionResult = await callOpenRouterVision(
+          SOCIAL_POST_VISION_PROMPT,
+          [{ base64: socialImageB64, mimeType: socialImageMime }],
+          'Analyze this social media post image: detect products, presentation style, visual brand signals, and content strategy.',
+          { maxTokens: 2048, temperature: 0.3, model: VISION_MODEL }
+        )
+        visualAnalysis = parseAIResponse(visionResult) as DocumentVisualAnalysis
+      } catch (visionErr) {
+        console.warn('[RAG Analyze] Social post vision failed:', visionErr instanceof Error ? visionErr.message : visionErr)
+      }
+    }
+  }
+
+
   console.log(`[RAG Analyze] Running synthesis for: ${doc.file_name}`)
+
+  // Lookup table for site-type → synthesis config
+  const SYNTHESIS_CONFIG: Record<string, { prompt: string; model: string }> = {
+    social_media_post: { prompt: SOCIAL_POST_SYNTHESIS_PROMPT, model: GEMINI_FLASH_MODEL },
+    social_media: { prompt: SOCIAL_MEDIA_SYNTHESIS_PROMPT, model: GEMINI_FLASH_MODEL },
+    website: { prompt: WEB_PAGE_SYNTHESIS_PROMPT, model: GEMINI_FLASH_MODEL },
+    ecommerce: { prompt: WEB_PAGE_SYNTHESIS_PROMPT, model: GEMINI_FLASH_MODEL },
+    blog_or_article: { prompt: WEB_PAGE_SYNTHESIS_PROMPT, model: GEMINI_FLASH_MODEL },
+    newsletter_or_content: { prompt: WEB_PAGE_SYNTHESIS_PROMPT, model: GEMINI_FLASH_MODEL },
+    corporate_or_brand: { prompt: WEB_PAGE_SYNTHESIS_PROMPT, model: GEMINI_FLASH_MODEL },
+    news_or_media: { prompt: WEB_PAGE_SYNTHESIS_PROMPT, model: GEMINI_FLASH_MODEL },
+  }
+
+  const siteType = fileType === 'url' ? (extractionMeta.site_type as string) : undefined
+  const synthConfig = siteType ? SYNTHESIS_CONFIG[siteType] : undefined
+  const synthesisPrompt = synthConfig?.prompt || DOCUMENT_SYNTHESIS_PROMPT
+  const synthesisModel = synthConfig?.model
+  if (synthConfig) console.log(`[RAG Analyze] Using ${siteType} synthesis config + ${synthesisModel}`)
+
   const synthesisInput = [
     `Document: ${doc.file_name} (${fileType})`,
-    analysisText ? `\n--- EXTRACTED TEXT ---\n${analysisText.slice(0, 8000)}` : '\n[No text content — image-only document]',
+    analysisText ? `\n--- EXTRACTED CONTENT ---\n${analysisText.slice(0, 8000)}` : '\n[No text content — image-only document]',
     visualAnalysis ? `\n--- VISUAL ANALYSIS ---\n${JSON.stringify(visualAnalysis, null, 2)}` : '',
   ].join('\n')
 
   const synthesisResult = await callOpenRouter(
-    DOCUMENT_SYNTHESIS_PROMPT,
+    synthesisPrompt,
     synthesisInput,
-    { maxTokens: 4096, temperature: 0.3 }
+    { maxTokens: 4096, temperature: 0.3, ...(synthesisModel ? { model: synthesisModel } : {}) }
   )
   const synthesis = parseAIResponse(synthesisResult) as DocumentSynthesis
 

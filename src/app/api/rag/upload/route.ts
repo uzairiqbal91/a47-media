@@ -41,9 +41,9 @@ export async function POST(request: NextRequest) {
       const lowerName = fileName.toLowerCase()
       const fileType = lowerName.endsWith('.pdf') ? 'pdf'
         : lowerName.endsWith('.docx') ? 'docx'
-        : lowerName.endsWith('.pptx') ? 'pptx'
-        : (lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg') || lowerName.endsWith('.png') || lowerName.endsWith('.webp')) ? 'image'
-        : null
+          : lowerName.endsWith('.pptx') ? 'pptx'
+            : (lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg') || lowerName.endsWith('.png') || lowerName.endsWith('.webp')) ? 'image'
+              : null
 
       if (!fileType) {
         return NextResponse.json(
@@ -142,10 +142,10 @@ export async function POST(request: NextRequest) {
         )
       }
 
-      // Derive a file name from the URL
+      // Use the full URL as the display name in the document list
       const fileName = file_type === 'youtube'
-        ? `YouTube: ${url.slice(0, 60)}`
-        : new URL(url).hostname + new URL(url).pathname.slice(0, 50)
+        ? `YouTube: ${url.slice(0, 80)}`
+        : url
 
       const { data: doc, error: dbError } = await supabase
         .from('brand_documents')

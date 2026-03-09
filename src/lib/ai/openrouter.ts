@@ -4,6 +4,8 @@ const MODEL = 'anthropic/claude-sonnet-4.5'
 export const VISION_MODEL = 'meta-llama/llama-4-maverick'
 // For YouTube frame analysis — Llama 3.2 90B Vision
 export const YOUTUBE_VISION_MODEL = 'meta-llama/llama-3.2-90b-vision-instruct'
+// For web page URL analysis — Gemini 2.0 Flash (very affordable, fast, great at structured JSON)
+export const GEMINI_FLASH_MODEL = 'google/gemini-2.0-flash-001'
 const MAX_RETRIES = 3
 const RETRY_DELAY = 1000 // 1 second
 
