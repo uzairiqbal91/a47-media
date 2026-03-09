@@ -209,20 +209,41 @@ export async function POST(request: NextRequest) {
 
     // Update the document record with analysis in metadata
     const serviceClient = await createServiceClient()
-    await serviceClient
+    const analysisPayload = {
+      youtube_analysis: analysis,
+      source_url: url,
+      title: videoMeta.title,
+      channel: videoMeta.channel,
+      duration: videoMeta.duration,
+      thumbnail: videoMeta.thumbnail,
+    }
+
+    let payloadSize = 0
+    try {
+      payloadSize = JSON.stringify(analysisPayload).length
+    } catch (jsonErr) {
+      console.error('[YouTube] Cannot serialize metadata:', jsonErr)
+    }
+    console.log('[YouTube] Saving metadata for doc', doc.id.slice(0, 8), '— payload size:', payloadSize, 'bytes')
+
+    const { data: updateData, error: updateError } = await serviceClient
       .from('brand_documents')
       .update({
-        file_name: `YouTube: ${videoMeta.title.slice(0, 80)}`,
-        metadata: {
-          youtube_analysis: analysis,
-          source_url: url,
-          title: videoMeta.title,
-          channel: videoMeta.channel,
-          duration: videoMeta.duration,
-          thumbnail: videoMeta.thumbnail,
-        },
+        file_name: `YouTube: ${Array.from(videoMeta.title).slice(0, 80).join('')}`,
+        status: 'completed',
+        metadata: analysisPayload,
       })
       .eq('id', doc.id)
+      .select('id, file_name, status, metadata')
+      .single()
+
+    if (updateError) {
+      console.error('[YouTube] Metadata update FAILED:', updateError.message, updateError.code, updateError.details)
+    } else {
+      const savedMeta = updateData?.metadata as Record<string, unknown> | null
+      const hasYtAnalysis = savedMeta ? 'youtube_analysis' in savedMeta : false
+      console.log('[YouTube] Metadata saved for doc', doc.id.slice(0, 8), '— file_name:', updateData?.file_name?.slice(0, 40), '— has youtube_analysis:', hasYtAnalysis)
+    }
 
     // Fire-and-forget: chunk + embed for RAG indexing
     indexYouTubeForRAG(doc.id, user.id, videoMeta.title, analysis, serviceClient).catch((err) => {
