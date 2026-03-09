@@ -50,6 +50,10 @@ export interface VideoBeat {
   shot_type: string;
   visual_description: string;
   narration: string;
+  /** On-cam narration — what presenter says on camera (split dialogue) */
+  onCamNarration?: string;
+  /** B-roll narration — what narrates over b-roll (split dialogue) */
+  brollNarration?: string;
   audio_notes?: string;
   on_screen_text?: string;
   article_anchor?: string;
@@ -74,13 +78,35 @@ export interface SceneInstruction {
   videoPrompt: string;
   brollQueries: string[];
   brollImagePrompts: string[];
-  onCamDurationSec: number;
+  /** Optional — legacy path reads it, new split-dialogue path ignores it */
+  onCamDurationSec?: number;
   presenter: 'ali' | 'aisha';
+  /** On-cam dialogue for split dialogue mode (presenter speaks on camera) */
+  onCamDialogue?: string;
+  /** B-roll narration for split dialogue mode (narrates over b-roll) */
+  brollNarration?: string;
+  /** B-roll video search queries (set by visual orchestrator) */
+  brollVideoQueries?: string[];
+  /** Visual brief from orchestrator */
+  visualBrief?: unknown;
   textCards?: {
     headline: string;
     subtitle?: string;
   }[];
   overlayIntents?: OverlayIntent[];
+}
+
+export interface ClipInfo {
+  path: string;
+  durationSec: number;
+  type: 'oncam' | 'broll';
+  isHorizontal: boolean;
+}
+
+export interface SceneConfig {
+  brollAudioVolume: number;
+  clipDurationSec: number;
+  cardDurationSec?: number;
 }
 
 // ── Overlay Intents (LLM output — relative timing from scene start) ─
@@ -142,6 +168,8 @@ export interface SceneResult {
   fullAudioPath: string;
   fullAudioUrl: string;
   elapsedMs: number;
+  wordTimestamps?: WordChunk[];
+  clips?: ClipInfo[];
 }
 
 // ── Progress Callback ───────────────────────────────────────────────

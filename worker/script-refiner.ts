@@ -39,6 +39,8 @@ interface RefinedBeat {
   beat_number: number;
   narration: string;
   word_count: number;
+  onCamNarration?: string;
+  brollNarration?: string;
 }
 
 // ── System Prompt ────────────────────────────────────────────────────
@@ -91,9 +93,17 @@ function buildUserPrompt(input: RefinerInput): { prompt: string; totalDraftWords
 
   const totalDraftWords = beatDrafts.reduce((sum, text) => sum + countWords(text), 0);
 
+  // Detect if any beats have split narration
+  const hasSplitNarration = allBeats.some((b) => b.onCamNarration?.trim() || b.brollNarration?.trim());
+
   const beatsSection = allBeats.map((beat, i) => {
     const words = countWords(beat.narration);
-    return `Beat ${i + 1} (duration: ${beat.timing}, words: ${words}):\n${beat.narration}`;
+    let section = `Beat ${i + 1} (duration: ${beat.timing}, words: ${words}):\n${beat.narration}`;
+    if (hasSplitNarration && beat.onCamNarration && beat.brollNarration) {
+      section += `\n  onCamNarration: ${beat.onCamNarration}`;
+      section += `\n  brollNarration: ${beat.brollNarration}`;
+    }
+    return section;
   }).join('\n\n');
 
   const angleSection = input.selectedAngle
@@ -116,7 +126,7 @@ DRAFT NARRATION BEATS:
 ${beatsSection}
 
 Rewrite each beat's narration for natural spoken delivery. Return JSON:
-{ "beats": [{ "beat_number": 1, "narration": "refined text", "word_count": N }, ...] }`;
+{ "beats": [{ "beat_number": 1, "narration": "refined full text", "word_count": N${hasSplitNarration ? ', "onCamNarration": "on-camera sentence(s)", "brollNarration": "b-roll narration"' : ''} }, ...] }${hasSplitNarration ? '\nIMPORTANT: Each beat has split narration (onCamNarration + brollNarration). Refine BOTH separately. narration = onCamNarration + brollNarration combined. Preserve the split — onCamNarration must be complete sentence(s) the presenter says on camera.' : ''}`;
 
   return { prompt, totalDraftWords, beatDrafts };
 }
@@ -299,6 +309,13 @@ IMPORTANT: Your previous attempt had ${totalRefinedWords} words but the budget i
       if (refined?.narration) {
         beat.narration = refined.narration;
         beatsRefined.push(refined.narration);
+        // Apply split narration fields if present
+        if (refined.onCamNarration) {
+          beat.onCamNarration = refined.onCamNarration;
+        }
+        if (refined.brollNarration) {
+          beat.brollNarration = refined.brollNarration;
+        }
       } else {
         beatsRefined.push(beat.narration);
       }

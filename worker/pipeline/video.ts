@@ -410,6 +410,80 @@ export function darkenVideo(
   });
 }
 
+// ── Audio Concat (filter-based — handles different sample rates) ──────
+
+/**
+ * Concatenate audio files using FFmpeg filter-based concat.
+ * Uses filter_complex instead of concat demuxer to handle different
+ * sample rates (e.g. ElevenLabs 44100Hz + DashScope 24000Hz).
+ */
+export function concatAudio(
+  inputPaths: string[],
+  outputPath: string,
+): Promise<string> {
+  if (inputPaths.length === 0) throw new Error('No audio files to concat');
+  if (inputPaths.length === 1) {
+    copyFileSync(inputPaths[0], outputPath);
+    return Promise.resolve(outputPath);
+  }
+
+  const n = inputPaths.length;
+  const inputs = inputPaths.map((_, i) => `[${i}:a]`).join('');
+  const filterComplex = `${inputs}concat=n=${n}:v=0:a=1[aout]`;
+
+  const ffmpegPath = (ffmpegStatic as unknown as string) || 'ffmpeg';
+  const args: string[] = [];
+  for (const p of inputPaths) {
+    args.push('-i', p);
+  }
+  args.push(
+    '-filter_complex', filterComplex,
+    '-map', '[aout]',
+    '-c:a', 'pcm_s16le',
+    '-y',
+    outputPath,
+  );
+
+  logger.info({ files: n }, 'Concat audio (filter-based)');
+
+  return new Promise((resolve, reject) => {
+    execFile(ffmpegPath, args, { maxBuffer: 10 * 1024 * 1024 }, (err, _stdout, stderr) => {
+      if (err) {
+        logger.error({ err: err.message, stderr: stderr?.slice(-500) }, 'Audio concat failed');
+        reject(err);
+        return;
+      }
+      logger.info({ outputPath }, 'Audio concat complete');
+      resolve(outputPath);
+    });
+  });
+}
+
+// ── Insert Transition Clips ──────────────────────────────────────────
+
+/**
+ * Interleave a transition clip between scene videos, then concat copy.
+ * Delegates to concatCopy() — no reimplementation.
+ */
+export async function insertTransitionClips(
+  scenePaths: string[],
+  transitionPath: string,
+  outputPath: string,
+): Promise<string> {
+  const interleaved: string[] = [];
+  for (let i = 0; i < scenePaths.length; i++) {
+    interleaved.push(scenePaths[i]);
+    if (i < scenePaths.length - 1) {
+      interleaved.push(transitionPath);
+    }
+  }
+  logger.info(
+    { scenes: scenePaths.length, transitions: scenePaths.length - 1 },
+    'Inserting transition clips between scenes',
+  );
+  return concatCopy(interleaved, outputPath);
+}
+
 // ── Crossfade Concat (smooth transitions between scenes) ─────────────
 // Uses FFmpeg xfade (video) + acrossfade (audio) to dissolve between clips.
 // Falls back to concatCopy if clips are too short for transitions.
@@ -488,8 +562,8 @@ export async function xfadeConcat(
     '-map', '[outv]',
     '-map', '[outa]',
     '-c:v', 'libx264',
-    '-crf', '18',
-    '-preset', 'fast',
+    '-crf', INTERMEDIATE_CRF,
+    '-preset', INTERMEDIATE_PRESET,
     '-c:a', 'aac',
     '-b:a', '192k',
     '-y',

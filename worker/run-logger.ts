@@ -59,7 +59,7 @@ export interface SceneLog {
   videoPrompt: string;
   brollQueries: string[];
   brollImagePrompts: string[];
-  onCamDurationSec: number;
+  onCamDurationSec?: number;
   tts: TTSLog | null;
   broll: BrollLog | null;
   i2v: I2VLog | null;
@@ -80,12 +80,14 @@ export interface ScriptExpansionLog {
     id: string;
     beatRef: string;
     dialogue: string;
+    onCamDialogue?: string;
+    brollNarration?: string;
     ttsVoice: string;
     ttsInstructions: string;
     videoPrompt: string;
     brollQueries: string[];
     brollImagePrompts: string[];
-    onCamDurationSec: number;
+    onCamDurationSec?: number;
     presenter: string;
     overlayIntents?: unknown[];
   }>;
@@ -138,6 +140,8 @@ export interface RunLog {
     captionCount: number | null;
     remotionFrames: number | null;
     finalVideoUrl: string | null;
+    transitionsEnabled?: boolean;
+    splitDialogueEnabled?: boolean;
   };
 
   uploads: Array<{

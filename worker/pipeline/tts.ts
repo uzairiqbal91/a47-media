@@ -7,6 +7,11 @@
  *   - Cloned voices (clone:*) → qwen3-tts-vc-2026-01-22 (no instructions)
  */
 
+import { writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import ffmpegStatic from 'ffmpeg-static';
 import type { DashScopeClient } from './dashscope-client.js';
 import { logger } from '../logger.js';
 
@@ -27,9 +32,10 @@ const FLASH_ONLY_VOICES = new Set([
 
 // ── Voice Type Detection ────────────────────────────────────────────
 
-type VoiceType = 'instruct' | 'flash' | 'design' | 'clone';
+type VoiceType = 'instruct' | 'flash' | 'design' | 'clone' | 'elevenlabs';
 
 function detectVoiceType(voiceId: string): VoiceType {
+  if (voiceId.startsWith('elevenlabs:')) return 'elevenlabs';
   if (voiceId.startsWith('qwen-tts-vd-')) return 'design';
   if (voiceId.startsWith('clone:')) return 'clone';
   if (FLASH_ONLY_VOICES.has(voiceId)) return 'flash';
@@ -38,6 +44,7 @@ function detectVoiceType(voiceId: string): VoiceType {
 
 function getModelForVoiceType(type: VoiceType): string {
   switch (type) {
+    case 'elevenlabs': return ELEVENLABS_MODEL;
     case 'design': return MODEL_VOICE_DESIGN;
     case 'clone': return MODEL_CLONE;
     case 'flash': return MODEL_FLASH;
@@ -91,6 +98,101 @@ function prepareTTSText(text: string): string {
     .trim();
 }
 
+// ── ElevenLabs TTS ──────────────────────────────────────────────────
+
+const ELEVENLABS_API_BASE = 'https://api.elevenlabs.io/v1';
+const ELEVENLABS_MODEL = 'eleven_turbo_v2_5';
+const ELEVENLABS_OUTPUT_FORMAT = 'mp3_44100_128';
+const ELEVENLABS_MAX_RETRIES = 3;
+const ELEVENLABS_RETRY_BASE_DELAY_MS = 1000;
+
+const ELEVENLABS_VOICE_SETTINGS = {
+  stability: 0.80,
+  similarity_boost: 0.75,
+  style: 0.0,
+  use_speaker_boost: true,
+};
+
+function prepareElevenLabsText(text: string): string {
+  return text
+    .replace(/\((?:PAUSE|LONGER\s+PAUSE|BEAT)\)/gi, '...')
+    .replace(/\((?:SLOWER|FASTER|SOFTER|LOUDER|EMPHASIZE(?::\s*(?:"[^"]*"|'[^']*'))?)\)/gi, '')
+    .replace(/(?:\.{3}\s*){2,}/g, '... ')
+    .replace(/ {2,}/g, ' ')
+    .trim();
+}
+
+const execFileAsync = promisify(execFile);
+
+async function convertMp3ToWav(mp3Path: string, wavPath: string): Promise<void> {
+  const ffmpegPath = (ffmpegStatic as unknown as string) || 'ffmpeg';
+  await execFileAsync(ffmpegPath, [
+    '-y', '-i', mp3Path,
+    '-ar', '44100', '-ac', '1', '-c:a', 'pcm_s16le',
+    wavPath,
+  ]);
+  logger.info({ mp3Path, wavPath }, 'ElevenLabs TTS: MP3 → WAV conversion complete');
+}
+
+async function callElevenLabsTTS(
+  voiceId: string,
+  text: string,
+  workDir: string,
+): Promise<{ wavPath: string; characters: number }> {
+  const apiKey = process.env.ELEVENLABS_API_KEY;
+  if (!apiKey) throw new Error('ELEVENLABS_API_KEY is not configured');
+
+  const preparedText = prepareElevenLabsText(text);
+  let lastError: Error | null = null;
+
+  for (let attempt = 0; attempt < ELEVENLABS_MAX_RETRIES; attempt++) {
+    try {
+      const response = await fetch(
+        `${ELEVENLABS_API_BASE}/text-to-speech/${voiceId}`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'xi-api-key': apiKey,
+            'Accept': 'audio/mpeg',
+          },
+          body: JSON.stringify({
+            text: preparedText,
+            model_id: ELEVENLABS_MODEL,
+            output_format: ELEVENLABS_OUTPUT_FORMAT,
+            voice_settings: ELEVENLABS_VOICE_SETTINGS,
+          }),
+        },
+      );
+
+      if (!response.ok) {
+        const errorBody = await response.text().catch(() => '');
+        throw new Error(`ElevenLabs API error ${response.status}: ${errorBody}`);
+      }
+
+      const mp3Buffer = Buffer.from(await response.arrayBuffer());
+      const mp3Path = resolve(workDir, `elevenlabs_${Date.now()}.mp3`);
+      writeFileSync(mp3Path, mp3Buffer);
+
+      const wavPath = mp3Path.replace(/\.mp3$/, '.wav');
+      await convertMp3ToWav(mp3Path, wavPath);
+
+      return { wavPath, characters: preparedText.length };
+    } catch (error) {
+      lastError = error instanceof Error ? error : new Error(String(error));
+      logger.warn(
+        { attempt: attempt + 1, error: lastError.message },
+        'ElevenLabs TTS: Attempt failed',
+      );
+      if (attempt < ELEVENLABS_MAX_RETRIES - 1) {
+        await new Promise((r) => setTimeout(r, ELEVENLABS_RETRY_BASE_DELAY_MS * Math.pow(2, attempt)));
+      }
+    }
+  }
+
+  throw lastError ?? new Error('ElevenLabs TTS synthesis failed after retries');
+}
+
 // ── Public API ──────────────────────────────────────────────────────
 
 export interface TTSOptions {
@@ -99,6 +201,11 @@ export interface TTSOptions {
   instructions?: string;
   /** Override model explicitly (e.g. from DB config) */
   model?: string;
+  /**
+   * Working directory for ElevenLabs temp WAV files.
+   * Required when voice starts with 'elevenlabs:'.
+   */
+  workDir?: string;
 }
 
 export interface TTSResult {
@@ -125,6 +232,29 @@ export async function generateTTS(
   const { voice, instructions, model: modelOverride } = options;
 
   const voiceType = detectVoiceType(voice);
+
+  // ElevenLabs: early return — bypasses DashScope entirely
+  if (voiceType === 'elevenlabs') {
+    const elVoiceId = voice.slice('elevenlabs:'.length);
+    const workDir = options.workDir;
+    if (!workDir) throw new Error('ElevenLabs TTS requires options.workDir');
+
+    const start = Date.now();
+    logger.info({ voice, voiceId: elVoiceId, model: ELEVENLABS_MODEL }, 'TTS: ElevenLabs synthesis');
+
+    const { wavPath, characters } = await callElevenLabsTTS(elVoiceId, options.text, workDir);
+    const elapsed = Date.now() - start;
+
+    logger.info({ voice, model: ELEVENLABS_MODEL, characters, elapsed: `${elapsed}ms` }, 'TTS: ElevenLabs complete');
+
+    return {
+      audioUrl: wavPath,
+      characters,
+      model: ELEVENLABS_MODEL,
+      voiceType: 'elevenlabs',
+    };
+  }
+
   const model = modelOverride || getModelForVoiceType(voiceType);
   const supportsInstructions = voiceType === 'instruct';
 

@@ -12,8 +12,8 @@ export interface PresenterConfig {
 export const PRESENTERS: Record<'ali' | 'aisha', PresenterConfig> = {
   ali: {
     name: 'Ali',
-    voice: 'Neil',
-    portraitUrl: `${SUPABASE_URL}/storage/v1/object/public/${BUCKET}/A47/Ali/portrait.png`,
+    voice: 'elevenlabs:onwK4e9ZLuTAKqWW03F9',
+    portraitUrl: `${SUPABASE_URL}/storage/v1/object/public/${BUCKET}/A47/Ali/portrait-gemini-v2.png`,
     videoPromptBase:
       'A young Arab man with short black hair and neat fade, wearing a dark charcoal crew-neck t-shirt, speaking directly to camera, quiet indoor room, soft window light from left, close-up selfie framing, straight-on angle, 9:16 vertical, camera fixed',
     negativePrompt:
@@ -38,4 +38,34 @@ export function getPresenter(name: string): PresenterConfig {
     return PRESENTERS.ali;
   }
   return presenter;
+}
+
+interface PresenterPayload {
+  slug: string;
+  name: string;
+  voice: string;
+  videoPromptBase: string;
+  negativePrompt: string;
+  backgroundPromptFragment?: string;
+  compositeUrl?: string | null;
+}
+
+/**
+ * Build a PresenterConfig from the payload sent by the frontend.
+ * Falls back to hardcoded Ali if no payload is provided.
+ */
+export function getPresenterFromPayload(payload?: PresenterPayload | null): PresenterConfig {
+  if (!payload) {
+    return PRESENTERS.ali;
+  }
+  return {
+    name: payload.name,
+    voice: payload.voice,
+    // Always use the hardcoded portrait — compositeUrl is the old background-composite system (hidden)
+    portraitUrl: PRESENTERS[payload.slug.toLowerCase() as keyof typeof PRESENTERS]?.portraitUrl || PRESENTERS.ali.portraitUrl,
+    videoPromptBase: payload.videoPromptBase + (payload.backgroundPromptFragment
+      ? `, ${payload.backgroundPromptFragment}`
+      : ', quiet indoor room, soft window light from left'),
+    negativePrompt: payload.negativePrompt || PRESENTERS.ali.negativePrompt,
+  };
 }
