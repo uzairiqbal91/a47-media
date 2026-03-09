@@ -129,39 +129,39 @@ export interface YouTubeAnalysis {
 // --- Document Analysis Types (for image, pptx, pdf, docx) ---
 
 export interface DocumentVisualAnalysis {
-  description: string
-  content_summary: string
-  brand_colors: string[]
-  color_analysis: string
-  typography: string
-  logos_and_icons: string
-  layout_style: string
-  imagery_style: string
-  key_text_detected: string[]
-  visual_hierarchy: string
-  mood_and_tone: string
-  brand_personality: string
-  emotional_impact: string
-  style_keywords: string[]
-  suggested_use_cases: string
+  description?: string
+  content_summary?: string
+  brand_colors?: string[]
+  color_analysis?: string
+  typography?: string
+  logos_and_icons?: string
+  layout_style?: string
+  imagery_style?: string
+  key_text_detected?: string[]
+  visual_hierarchy?: string
+  mood_and_tone?: string
+  brand_personality?: string
+  emotional_impact?: string
+  style_keywords?: string[]
+  suggested_use_cases?: string
 }
 
 export interface DocumentSynthesis {
-  summary: string
-  document_type: string
-  key_topics: string[]
-  key_insights: string[]
-  brand_elements: {
-    voice_and_tone: string
-    visual_identity: string
-    key_messaging: string
-    target_audience: string
+  summary?: string
+  document_type?: string
+  key_topics?: string[]
+  key_insights?: string[]
+  brand_elements?: {
+    voice_and_tone?: string
+    visual_identity?: string
+    key_messaging?: string
+    target_audience?: string
   }
-  content_structure: string
-  brand_personality_traits: string[]
-  style_direction: string
-  actionable_takeaways: string[]
-  recommendations: string[]
+  content_structure?: string
+  brand_personality_traits?: string[]
+  style_direction?: string
+  actionable_takeaways?: string[]
+  recommendations?: string[]
 }
 
 export interface DocumentAnalysis {

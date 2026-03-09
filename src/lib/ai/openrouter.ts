@@ -1,7 +1,7 @@
 const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions'
 const MODEL = 'anthropic/claude-sonnet-4.5'
 // For document/image brand analysis — Llama 4 Maverick (high-res vision)
-const VISION_MODEL = 'meta-llama/llama-4-maverick'
+export const VISION_MODEL = 'meta-llama/llama-4-maverick'
 // For YouTube frame analysis — Llama 3.2 90B Vision
 export const YOUTUBE_VISION_MODEL = 'meta-llama/llama-3.2-90b-vision-instruct'
 const MAX_RETRIES = 3
@@ -366,7 +366,7 @@ export async function callOpenRouterVision(
     timeout?: number
   } = {}
 ): Promise<string> {
-  const { temperature = 0.4, maxTokens = 4096, model, timeout = 120_000 } = options
+  const { temperature = 0.3, maxTokens = 4096, model, timeout = 180_000 } = options
 
   const contentParts: VisionContentPart[] = images.map((img) => {
     if ('url' in img) {

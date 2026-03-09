@@ -55,7 +55,7 @@ export { YOUTUBE_FRAME_ANALYSIS_PROMPT, YOUTUBE_SYNTHESIS_PROMPT } from './youtu
 export { DOCUMENT_IMAGE_ANALYSIS_PROMPT, DOCUMENT_SYNTHESIS_PROMPT } from './document-prompts'
 
 // OpenRouter client
-export { callOpenRouter, callOpenRouterImageGen, callOpenRouterVision, parseAIResponse } from './openrouter'
+export { callOpenRouter, callOpenRouterImageGen, callOpenRouterVision, parseAIResponse, VISION_MODEL, YOUTUBE_VISION_MODEL } from './openrouter'
 
 // TTS provider abstraction
 export { getProvider, getVoiceIdFromConfig, getProviderName, validateVoiceConfig } from './tts-provider'

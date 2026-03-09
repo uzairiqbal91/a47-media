@@ -1,10 +1,13 @@
+export const maxDuration = 300
+
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { callOpenRouter, callOpenRouterVision, parseAIResponse } from '@/lib/ai/openrouter'
+import { callOpenRouter, callOpenRouterVision, parseAIResponse, VISION_MODEL } from '@/lib/ai/openrouter'
 import { DOCUMENT_IMAGE_ANALYSIS_PROMPT, DOCUMENT_SYNTHESIS_PROMPT } from '@/lib/ai/document-prompts'
 import { chunkText } from '@/lib/rag/chunker'
 import { generateEmbeddingsBatched } from '@/lib/rag/embeddings'
 import { storeChunkVectors } from '@/lib/rag/vector-store'
+import { buildAnalysisChunks } from '@/lib/rag/analysis-chunks'
 import type { DocumentAnalysis, DocumentVisualAnalysis, DocumentSynthesis } from '@/types/brand-rag'
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -78,7 +81,7 @@ export async function POST(request: NextRequest) {
         DOCUMENT_IMAGE_ANALYSIS_PROMPT,
         [{ base64, mimeType }],
         'Analyze this brand image for visual elements, colors, typography, layout, and mood.',
-        { maxTokens: 4096, temperature: 0.3 }
+        { maxTokens: 4096, temperature: 0.3, model: VISION_MODEL }
       )
       visualAnalysis = parseAIResponse(visionResult) as DocumentVisualAnalysis
     } else if (fileType === 'pptx') {
@@ -95,7 +98,7 @@ export async function POST(request: NextRequest) {
           DOCUMENT_IMAGE_ANALYSIS_PROMPT,
           imagesToAnalyze.map(img => ({ base64: img.base64, mimeType: img.mimeType })),
           `Analyze these ${imagesToAnalyze.length} presentation slide images as a cohesive brand asset. Look for brand colors, typography, logos, and visual style patterns across all slides.`,
-          { maxTokens: 4096, temperature: 0.3 }
+          { maxTokens: 4096, temperature: 0.3, model: VISION_MODEL }
         )
         visualAnalysis = parseAIResponse(visionResult) as DocumentVisualAnalysis
       }
@@ -166,51 +169,7 @@ export async function POST(request: NextRequest) {
       .eq('id', document_id)
 
     // --- Store analysis insights as vector chunks for RAG search ---
-    const analysisChunks: string[] = []
-
-    if (synthesis.summary) {
-      analysisChunks.push(`[Document Analysis: ${doc.file_name}]\nSummary: ${synthesis.summary}`)
-    }
-    if (synthesis.key_insights?.length > 0) {
-      analysisChunks.push(`[Key Insights: ${doc.file_name}]\n${synthesis.key_insights.map((ins: string) => `- ${ins}`).join('\n')}`)
-    }
-    if (synthesis.brand_elements) {
-      const be = synthesis.brand_elements
-      const parts: string[] = []
-      if (be.voice_and_tone && be.voice_and_tone !== 'Not applicable') parts.push(`Voice & Tone: ${be.voice_and_tone}`)
-      if (be.visual_identity && be.visual_identity !== 'Not applicable') parts.push(`Visual Identity: ${be.visual_identity}`)
-      if (be.key_messaging && be.key_messaging !== 'Not applicable') parts.push(`Key Messaging: ${be.key_messaging}`)
-      if (be.target_audience && be.target_audience !== 'Not applicable') parts.push(`Target Audience: ${be.target_audience}`)
-      if (parts.length > 0) {
-        analysisChunks.push(`[Brand Elements: ${doc.file_name}]\n${parts.join('\n')}`)
-      }
-    }
-    if (visualAnalysis) {
-      const vaParts: string[] = []
-      if (visualAnalysis.description) vaParts.push(`Description: ${visualAnalysis.description}`)
-      if (visualAnalysis.content_summary) vaParts.push(`Content Summary: ${visualAnalysis.content_summary}`)
-      if (visualAnalysis.brand_colors?.length > 0) vaParts.push(`Brand Colors: ${visualAnalysis.brand_colors.join(', ')}`)
-      if (visualAnalysis.color_analysis) vaParts.push(`Color Analysis: ${visualAnalysis.color_analysis}`)
-      if (visualAnalysis.typography) vaParts.push(`Typography: ${visualAnalysis.typography}`)
-      if (visualAnalysis.logos_and_icons) vaParts.push(`Logos & Icons: ${visualAnalysis.logos_and_icons}`)
-      if (visualAnalysis.layout_style) vaParts.push(`Layout: ${visualAnalysis.layout_style}`)
-      if (visualAnalysis.imagery_style) vaParts.push(`Imagery Style: ${visualAnalysis.imagery_style}`)
-      if (visualAnalysis.mood_and_tone) vaParts.push(`Mood & Tone: ${visualAnalysis.mood_and_tone}`)
-      if (visualAnalysis.brand_personality) vaParts.push(`Brand Personality: ${visualAnalysis.brand_personality}`)
-      if (visualAnalysis.emotional_impact) vaParts.push(`Emotional Impact: ${visualAnalysis.emotional_impact}`)
-      if (visualAnalysis.key_text_detected?.length > 0) vaParts.push(`Key Text: ${visualAnalysis.key_text_detected.join(', ')}`)
-      if (visualAnalysis.style_keywords?.length > 0) vaParts.push(`Style Keywords: ${visualAnalysis.style_keywords.join(', ')}`)
-      if (visualAnalysis.suggested_use_cases) vaParts.push(`Suggested Use Cases: ${visualAnalysis.suggested_use_cases}`)
-      if (vaParts.length > 0) {
-        analysisChunks.push(`[Visual Analysis: ${doc.file_name}]\n${vaParts.join('\n')}`)
-      }
-    }
-    if (synthesis.recommendations?.length > 0) {
-      analysisChunks.push(`[Recommendations: ${doc.file_name}]\n${synthesis.recommendations.map((r: string) => `- ${r}`).join('\n')}`)
-    }
-    if (synthesis.actionable_takeaways?.length > 0) {
-      analysisChunks.push(`[Takeaways: ${doc.file_name}]\n${synthesis.actionable_takeaways.map((t: string) => `- ${t}`).join('\n')}`)
-    }
+    const analysisChunks = buildAnalysisChunks(doc.file_name, synthesis, visualAnalysis)
 
     if (analysisChunks.length > 0) {
       console.log(`[Doc Analyze] Storing ${analysisChunks.length} analysis chunks in vector store for ${doc.file_name}`)
@@ -246,7 +205,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     console.error('[Doc Analyze] Error:', error)
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Analysis failed' },
+      { error: 'Document analysis failed. Please try again.' },
       { status: 500 }
     )
   }
