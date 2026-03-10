@@ -113,15 +113,20 @@ export default function NotificationsPage() {
     setLoadingMore(false)
   }
 
-  const handleMarkAsRead = async (id: string) => {
+  const handleToggleRead = async (id: string, currentlyRead: boolean) => {
+    const newReadState = !currentlyRead
     try {
-      await fetch(`/api/notifications/${id}/read`, { method: 'POST' })
+      await fetch(`/api/notifications/${id}/read`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ read: newReadState }),
+      })
       setNotifications(prev =>
-        prev.map(n => (n.id === id ? { ...n, is_read: true } : n))
+        prev.map(n => (n.id === id ? { ...n, is_read: newReadState } : n))
       )
-      setUnreadCount(prev => Math.max(0, prev - 1))
+      setUnreadCount(prev => newReadState ? Math.max(0, prev - 1) : prev + 1)
     } catch (error) {
-      console.error('Failed to mark notification as read:', error)
+      console.error('Failed to toggle notification read state:', error)
     }
   }
 
@@ -224,13 +229,10 @@ export default function NotificationsPage() {
           {notifications.map((notification) => (
             <div
               key={notification.id}
-              onClick={() => {
-                if (!notification.is_read) handleMarkAsRead(notification.id)
-              }}
-              className={`flex gap-4 p-4 rounded-lg border cursor-pointer transition-colors ${
+              className={`flex gap-4 p-4 rounded-lg border transition-colors ${
                 !notification.is_read
-                  ? 'bg-blue-50/50 border-blue-100 hover:bg-blue-50/80'
-                  : 'bg-card hover:bg-muted/50 border-transparent'
+                  ? 'bg-blue-50/50 border-blue-100'
+                  : 'bg-card border-transparent'
               }`}
             >
               {getNotificationIcon(notification.type)}
@@ -260,12 +262,17 @@ export default function NotificationsPage() {
                   {notification.related_run_id && (
                     <Link
                       href={`/dashboard/history/${notification.related_run_id}`}
-                      onClick={(e: React.MouseEvent) => e.stopPropagation()}
-                      className="text-xs text-primary hover:underline ml-auto"
+                      className="text-xs text-primary hover:underline"
                     >
                       View content
                     </Link>
                   )}
+                  <button
+                    onClick={() => handleToggleRead(notification.id, notification.is_read)}
+                    className="text-xs text-muted-foreground hover:text-foreground ml-auto transition-colors"
+                  >
+                    {notification.is_read ? 'Mark unread' : 'Mark read'}
+                  </button>
                 </div>
               </div>
             </div>

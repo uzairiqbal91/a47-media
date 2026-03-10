@@ -15,9 +15,20 @@ export async function POST(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
+    // Support toggling: body may contain { read: false } to mark as unread
+    let markAsRead = true
+    try {
+      const body = await request.json()
+      if (body && typeof body.read === 'boolean') {
+        markAsRead = body.read
+      }
+    } catch {
+      // No body or invalid JSON — default to marking as read
+    }
+
     const { error } = await supabase
       .from('notifications')
-      .update({ is_read: true })
+      .update({ is_read: markAsRead })
       .eq('id', id)
       .eq('publisher_id', user.id)
 

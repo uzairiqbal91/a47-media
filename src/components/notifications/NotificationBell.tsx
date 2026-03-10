@@ -87,15 +87,20 @@ export function NotificationBell() {
     return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [])
 
-  const handleMarkAsRead = async (id: string) => {
+  const handleToggleRead = async (id: string, currentlyRead: boolean) => {
+    const newReadState = !currentlyRead
     try {
-      await fetch(`/api/notifications/${id}/read`, { method: 'POST' })
+      await fetch(`/api/notifications/${id}/read`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ read: newReadState }),
+      })
       setNotifications(prev =>
-        prev.map(n => (n.id === id ? { ...n, is_read: true } : n))
+        prev.map(n => (n.id === id ? { ...n, is_read: newReadState } : n))
       )
-      setUnreadCount(prev => Math.max(0, prev - 1))
+      setUnreadCount(prev => newReadState ? Math.max(0, prev - 1) : prev + 1)
     } catch (error) {
-      console.error('Failed to mark notification as read:', error)
+      console.error('Failed to toggle notification read state:', error)
     }
   }
 
@@ -204,12 +209,7 @@ export function NotificationBell() {
               notifications.map((notification) => (
                 <div
                   key={notification.id}
-                  onClick={() => {
-                    if (!notification.is_read) {
-                      handleMarkAsRead(notification.id)
-                    }
-                  }}
-                  className={`px-4 py-3 border-b border-border/50 last:border-b-0 cursor-pointer hover:bg-muted/50 transition-colors ${
+                  className={`px-4 py-3 border-b border-border/50 last:border-b-0 hover:bg-muted/50 transition-colors ${
                     !notification.is_read ? 'bg-blue-50/50' : ''
                   }`}
                 >
@@ -224,16 +224,24 @@ export function NotificationBell() {
                       </p>
                       {notification.preview_data?.article_title && (
                         <p className="text-xs text-muted-foreground mt-1 truncate">
-                          "{notification.preview_data.article_title}"
+                          &ldquo;{notification.preview_data.article_title}&rdquo;
                         </p>
                       )}
                       <p className="text-xs text-muted-foreground/60 mt-1">
                         {getTimeAgo(notification.created_at)}
                       </p>
                     </div>
-                    {!notification.is_read && (
-                      <div className="w-2 h-2 bg-primary rounded-full flex-shrink-0 mt-2" />
-                    )}
+                    <button
+                      onClick={() => handleToggleRead(notification.id, notification.is_read)}
+                      className="flex-shrink-0 mt-1 p-1 rounded-full hover:bg-muted transition-colors group/btn"
+                      title={notification.is_read ? 'Mark as unread' : 'Mark as read'}
+                    >
+                      {notification.is_read ? (
+                        <div className="w-3 h-3 rounded-full border-2 border-muted-foreground/30 group-hover/btn:border-primary transition-colors" />
+                      ) : (
+                        <div className="w-3 h-3 rounded-full bg-primary group-hover/btn:bg-primary/70 transition-colors" />
+                      )}
+                    </button>
                   </div>
                 </div>
               ))
