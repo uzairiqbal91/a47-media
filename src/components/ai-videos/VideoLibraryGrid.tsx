@@ -7,9 +7,10 @@ interface VideoLibraryGridProps {
   videos: AiVideoGeneration[]
   onDelete: (id: string) => Promise<void>
   onRetry: (video: AiVideoGeneration) => void
+  onSelect?: (video: AiVideoGeneration) => void
 }
 
-export function VideoLibraryGrid({ videos, onDelete, onRetry }: VideoLibraryGridProps) {
+export function VideoLibraryGrid({ videos, onDelete, onRetry, onSelect }: VideoLibraryGridProps) {
   if (videos.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center py-20 text-center">
@@ -35,6 +36,7 @@ export function VideoLibraryGrid({ videos, onDelete, onRetry }: VideoLibraryGrid
           video={video}
           onDelete={onDelete}
           onRetry={onRetry}
+          onSelect={onSelect}
         />
       ))}
     </div>

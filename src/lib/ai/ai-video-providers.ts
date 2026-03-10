@@ -12,6 +12,7 @@
 
 const ALLOWED_VIDEO_HOSTS = [
   'ark.ap-southeast.bytepluses.com',
+  'volces.com',                                 // Seedance video CDN (*.tos-ap-southeast-1.volces.com)
   'dashscope-intl.aliyuncs.com',
   'cdn.dashscope.cn',
   'tos-cn-i-qvj2lq49k0.cloud.bytedance.com',  // BytePlus CDN
@@ -29,16 +30,18 @@ export function isAllowedVideoUrl(url: string): boolean {
 
 // ============================================================
 // BytePlus ModelArk — Seedance 1.5
+// Docs: https://docs.byteplus.com/en/docs/ModelArk/1520757
+// POST /contents/generations/tasks → task id → GET /contents/generations/tasks/{id}
 // Status values: submitted (→ pending), processing, succeeded, failed
 // ============================================================
 
 const ARK_BASE = 'https://ark.ap-southeast.bytepluses.com/api/v3'
 
 export interface SeedanceOptions {
-  aspect_ratio: string
-  duration: number
-  resolution: string
-  camera_fixed: boolean
+  ratio: string       // '16:9', '9:16', '1:1', '4:3', '3:4', '21:9', 'adaptive'
+  duration: number    // 5 or 10
+  generate_audio: boolean
+  watermark: boolean
 }
 
 export async function submitSeedanceJob(
@@ -49,14 +52,10 @@ export async function submitSeedanceJob(
   const apiKey = process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
   if (!apiKey) throw new Error('ARK_API_KEY / BYTEPLUS_API_KEY not configured')
 
-  const promptText = [
-    prompt,
-    `--ratio ${options.aspect_ratio}`,
-    `--resolution ${options.resolution}`,
-    `--duration ${options.duration}`,
-    options.camera_fixed ? '--camerafixed true' : '',
-    negativePrompt ? `--negative_prompt ${negativePrompt}` : '',
-  ].filter(Boolean).join(' ')
+  // Build content array — text prompt (+ optional negative prompt appended)
+  const content: { type: string; text?: string }[] = [
+    { type: 'text', text: negativePrompt ? `${prompt} --negative_prompt ${negativePrompt}` : prompt },
+  ]
 
   const res = await fetch(`${ARK_BASE}/contents/generations/tasks`, {
     method: 'POST',
@@ -66,7 +65,11 @@ export async function submitSeedanceJob(
     },
     body: JSON.stringify({
       model: 'seedance-1-5-pro-251215',
-      content: [{ type: 'text', text: promptText }],
+      content,
+      ratio: options.ratio,
+      duration: options.duration,
+      generate_audio: options.generate_audio,
+      watermark: options.watermark,
     }),
     signal: AbortSignal.timeout(30_000),
   })
@@ -102,7 +105,7 @@ export async function pollSeedanceJob(taskId: string): Promise<{
 
   return {
     status,
-    videoUrl: status === 'succeeded' ? (data.output?.video_url as string | undefined) : undefined,
+    videoUrl: status === 'succeeded' ? (data.content?.video_url as string | undefined) : undefined,
   }
 }
 
@@ -143,6 +146,8 @@ export async function submitWanJob(
         input: {
           prompt,
           ...(negativePrompt ? { negative_prompt: negativePrompt } : {}),
+        },
+        parameters: {
           size: options.size,
           duration: options.duration,
           prompt_extend: options.prompt_extend,

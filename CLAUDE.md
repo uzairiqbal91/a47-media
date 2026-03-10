@@ -14,7 +14,7 @@ npm run build              # Production build
 vercel ls                  # Check deployment status
 ```
 
-**Key URLs**: `/dashboard`, `/dashboard/create`, `/dashboard/templates` (`?tab=brand-kit`), `/dashboard/library`, `/dashboard/help`
+**Key URLs**: `/dashboard`, `/dashboard/create`, `/dashboard/templates` (`?tab=brand-kit`), `/dashboard/library`, `/dashboard/ai-videos`, `/dashboard/help`
 
 ---
 
@@ -46,6 +46,16 @@ vercel ls                  # Check deployment status
 - **sourceImageUrls must use `/public/`**: Supabase storage URLs must include `/public/` segment — `/storage/v1/object/public/image_automation/{id}` not `/storage/v1/object/image_automation/{id}`. Without `/public/`, browser and VPS ComfyUI cannot load the images.
 - **Do NOT inject `news.image_scrape_url`** -- external URLs unreachable from VPS. Only Seedream URLs from callback.
 
+### AI Videos
+- **Seedance poll response path**: `data.content.video_url` (NOT `data.output.video_url`). BytePlus ModelArk Seedance 1.5 returns video URL at `data.content.video_url`.
+- **SSRF allowlist**: `ALLOWED_VIDEO_HOSTS` in `ai-video-providers.ts` — must include `volces.com` (Seedance CDN) and `dashscope-intl.aliyuncs.com` (Wan CDN). Uses `.endsWith()` for subdomain matching.
+- **`maxDuration = 120`**: Required on `[id]/route.ts` — downloads 8-100MB video from provider CDN and re-uploads to Supabase storage.
+- **Storage bucket `ai_videos`**: Public bucket with RLS policies on `storage.objects` — upload/delete scoped to user's own `{uid}/*` folder via `storage.foldername(name)[1]`.
+- **Stale job cleanup**: `cleanupStaleJobs()` auto-fails rows stuck in `pending`/`processing` for >30 min. Runs before rate limit check.
+- **Poll debounce**: 10s debounce on `[id]/route.ts` via `updated_at` timestamp — prevents multi-tab external API amplification.
+- **Rate limit**: 10 generations per hour per user (DB-backed, counts non-cancelled rows from last hour).
+- **DashScope Wan API**: Requires `X-DashScope-Async: enable` header. `input` has prompt/negative_prompt, `parameters` has size/duration.
+
 ### Git / Merge Safety
 - **After pulling upstream**: Always run `git diff HEAD~1 HEAD --stat` to check scope. If unexpectedly large, investigate before continuing.
 - **Never "accept mine" wholesale** on merge conflicts — inspect each file, especially files you didn't author.
@@ -71,6 +81,8 @@ vercel ls                  # Check deployment status
 | TTS (custom) | Qwen3-TTS-VD-2026-01-26 (Ali/Aisha) |
 | TTS (ElevenLabs) | eleven_multilingual_v2 |
 | I2V | BytePlus OmniHuman 1.5 |
+| T2V (Seedance) | BytePlus Seedance 1.5 via ModelArk |
+| T2V (Wan) | DashScope Wan 2.6 T2V |
 
 ### Prompt Files
 All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `audio-prompts.ts`, `infographic-prompts.ts`, `lens-prompts.ts`, `search-prompts.ts`, `video-storyboard-prompt.ts`, `help-prompts.ts`, `article-prompts.ts`
@@ -156,6 +168,20 @@ All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `aud
 - `/src/app/api/webhook/n8n-callback/route.ts` — n8n callback: persists `generated_image_urls` + injects `sourceImageUrls` into carousel_copy
 - `/src/lib/carousel/template-layers.ts` — Template layer definitions for Konva live text rendering (1080x1350 coordinate space). Supports `type: 'text' | 'image' | 'shape'` layers with `fillColor` for shape layers (e.g. banner bar) and `staticAssetUrl` for client-side image loading (e.g. logo).
 
+### AI Video Generator
+- `/src/app/dashboard/ai-videos/page.tsx` — SSR page with auth + initial video fetch (`.limit(50)`)
+- `/src/components/ai-videos/AiVideoStudio.tsx` — Main orchestrator (form + preview + grid, polling with AbortController)
+- `/src/components/ai-videos/VideoGeneratorForm.tsx` — Prompt textarea (hero) + inline model dropdown + options + generate button
+- `/src/components/ai-videos/VideoLibraryGrid.tsx` — 3-column grid of VideoCards
+- `/src/components/ai-videos/VideoCard.tsx` — Card states: processing (shimmer), failed (retry), completed (hover-play, click-to-preview)
+- `/src/components/ai-videos/VideoPreview.tsx` — Large preview with video player, download, copy link, regenerate, delete
+- `/src/lib/ai/ai-video-models.ts` — Model registry (Seedance 1.5, Wan 2.6), options config, type exports
+- `/src/lib/ai/ai-video-providers.ts` — Submit/poll functions for BytePlus ModelArk + DashScope, SSRF URL allowlist
+- `/src/app/api/ai-videos/route.ts` — GET (list, `.limit(50)`) + POST (validate, rate limit 10/hr, submit to provider)
+- `/src/app/api/ai-videos/[id]/route.ts` — GET (poll + download + reupload, `maxDuration=120`, 10s debounce) + DELETE (soft-cancel or hard-delete)
+- `/supabase/migrations/20260310_create_ai_video_generations.sql` — Table + RLS + indexes
+- `/supabase/migrations/20260310_ai_videos_storage_policies.sql` — Storage bucket policies (user-scoped upload/delete, public read)
+
 ### Key API Routes
 - `/src/app/api/runs/[id]/content/refine/route.ts` — Content refinement (6 presets)
 - `/src/app/api/runs/[id]/content/route.ts` — Content generation (carousel/infographic/video/text/audio)
@@ -224,7 +250,7 @@ All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `aud
 | Variable | Purpose |
 |----------|---------|
 | `OPENROUTER_API_KEY` | AI (Claude + Grok) |
-| `DASHSCOPE_API_KEY` | TTS synthesis |
+| `DASHSCOPE_API_KEY` | TTS synthesis + Wan 2.6 T2V (AI Videos) |
 | `ELEVENLABS_API_KEY` | ElevenLabs TTS (optional) |
 | `FIGMA_API_URL` | `http://72.62.254.27:8200` |
 | `N8N_GRAPHIC_WEBHOOK_URL` | Image generation |
@@ -234,6 +260,7 @@ All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `aud
 | `YT_PROXY_URL` | `http://136.113.202.246:3200` |
 | `YT_PROXY_SECRET` | Proxy auth |
 | `BYTEPLUS_AK/SK` | OmniHuman 1.5 (VPS) |
+| `BYTEPLUS_MODELARK_API_KEY` | Seedance 1.5 T2V (AI Videos page) |
 | `ENABLE_BUNDLE_CACHE` | Remotion bundle cache (default: true) (VPS) |
 | `SCENE_CONCURRENCY` | Parallel scene processing limit (default: 2) (VPS) |
 | `DASHSCOPE_CONCURRENCY` | DashScope API call limit (default: 4) (VPS) |
@@ -269,6 +296,7 @@ Verify complete workflow and edge cases:
 - Verify n8n image generation (download individual/all, different formats)
 
 **Recently Completed** (older entries in [docs/HISTORY.md](docs/HISTORY.md)):
+- AI Video Generator page (`/dashboard/ai-videos`): Full-stack text-to-video generation with Seedance 1.5 (BytePlus) and Wan 2.6 (DashScope). Components: AiVideoStudio, VideoGeneratorForm, VideoLibraryGrid, VideoPreview. Backend polls provider API → downloads to Supabase `ai_videos` bucket. Rate limit 10/hr/user (DB-backed). P1/P2 code review fixes: `maxDuration=120`, storage RLS policies, stale job cleanup, pagination, buffer optimization, poll debounce. Documented in `docs/solutions/security-issues/video-generator-code-review-p1-p2-fixes.md`. (Mar 10, 2026)
 - Carousel "Current" image tab fix + upload size fix: n8n `/public/` URL fix, array serialization fix, upload compression threshold 4MB→3.5MB, `MAX_FILE_SIZE` raised to 10MB client / 4MB server. (Mar 8, 2026)
 - Merge regression fix (a8d56e0): PR #87 overwrote 76 files via "accept mine" merge. Restored 12 files. Documented in `docs/solutions/code-review/merge-conflict-accept-mine-silent-feature-reversion.md`. (Mar 7, 2026)
 - Video pipeline speed optimization: Bundle cache (15-30s→0s), parallel scene processing (26.5min→8m52s), ultrafast intermediates, smart trim. Feature flags: `ENABLE_BUNDLE_CACHE`, `SCENE_CONCURRENCY`, `DASHSCOPE_CONCURRENCY`. (Mar 6, 2026)

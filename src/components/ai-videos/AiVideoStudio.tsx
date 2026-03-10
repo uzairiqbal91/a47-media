@@ -4,6 +4,7 @@ import { useState, useRef, useEffect } from 'react'
 import { toast } from 'sonner'
 import { VideoGeneratorForm } from './VideoGeneratorForm'
 import { VideoLibraryGrid } from './VideoLibraryGrid'
+import { VideoPreview } from './VideoPreview'
 import type { AiVideoGeneration, ModelId } from '@/lib/ai/ai-video-models'
 
 export interface SubmitFormData {
@@ -36,6 +37,7 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
   const [videos, setVideos] = useState<AiVideoGeneration[]>(initialVideos)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [retryData, setRetryData] = useState<Partial<SubmitFormData> | null>(null)
+  const [previewVideo, setPreviewVideo] = useState<AiVideoGeneration | null>(null)
 
   // Map of id → AbortController — supports multiple concurrent polling jobs
   const abortMapRef = useRef<Map<string, AbortController>>(new Map())
@@ -62,6 +64,9 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
           if (res.ok) {
             const video: AiVideoGeneration = await res.json()
             setVideos(prev => prev.map(v => v.id === id ? video : v))
+            if (video.status === 'completed' && video.video_url) {
+              setPreviewVideo(video)
+            }
             if (['completed', 'failed', 'cancelled'].includes(video.status)) break
           }
         } catch (err) {
@@ -133,7 +138,7 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
       // Optimistic update — show as processing immediately
       const optimisticVideo: AiVideoGeneration = {
         id,
-        user_id: '',
+        publisher_id: '',
         status: 'processing',
         prompt: formData.prompt,
         negative_prompt: formData.negativePrompt || null,
@@ -201,6 +206,22 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
           prefillData={retryData}
         />
 
+        {/* Live Preview */}
+        {previewVideo && previewVideo.video_url && (
+          <VideoPreview
+            video={previewVideo}
+            onClose={() => setPreviewVideo(null)}
+            onDelete={async () => {
+              await handleDelete(previewVideo.id)
+              setPreviewVideo(null)
+            }}
+            onRetry={() => {
+              handleRetry(previewVideo)
+              setPreviewVideo(null)
+            }}
+          />
+        )}
+
         {/* Video Library */}
         <div>
           <h2 className="text-base font-semibold text-foreground mb-4">
@@ -215,6 +236,12 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
             videos={videos}
             onDelete={handleDelete}
             onRetry={handleRetry}
+            onSelect={(video) => {
+              if (video.status === 'completed' && video.video_url) {
+                setPreviewVideo(video)
+                window.scrollTo({ top: 0, behavior: 'smooth' })
+              }
+            }}
           />
         </div>
       </div>

@@ -66,45 +66,11 @@ export function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }: Vide
   const selectedModel = AI_VIDEO_MODELS[model]
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-6">
-      {/* Model Selector */}
-      <div>
-        <label className="text-sm font-medium text-foreground mb-3 block">Select Model</label>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          {(Object.entries(AI_VIDEO_MODELS) as [ModelId, typeof AI_VIDEO_MODELS[ModelId]][]).map(([id, m]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => handleModelChange(id)}
-              className={cn(
-                'text-left px-4 py-4 rounded-xl border-2 transition-all',
-                model === id
-                  ? 'border-primary bg-primary/5 shadow-sm'
-                  : 'border-border bg-card hover:border-primary/40 hover:bg-accent/30'
-              )}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <p className="font-semibold text-sm text-foreground">{m.label}</p>
-                  <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">{m.description}</p>
-                </div>
-                {model === id && (
-                  <div className="flex-shrink-0 w-4 h-4 rounded-full bg-primary flex items-center justify-center mt-0.5">
-                    <svg className="w-2.5 h-2.5 text-white" fill="currentColor" viewBox="0 0 20 20">
-                      <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
-                    </svg>
-                  </div>
-                )}
-              </div>
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Prompt Input */}
-      <div>
+    <form onSubmit={handleSubmit} className="space-y-5">
+      {/* Prompt — hero element */}
+      <div className="rounded-xl border border-border bg-card p-4 shadow-sm focus-within:ring-2 focus-within:ring-primary/40 focus-within:border-primary transition-all">
         <div className="flex items-center justify-between mb-2">
-          <label htmlFor="prompt" className="text-sm font-medium text-foreground">
+          <label htmlFor="prompt" className="text-sm font-semibold text-foreground">
             Describe your video
           </label>
           {promptLength > 0 && (
@@ -120,115 +86,149 @@ export function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }: Vide
         </div>
         <textarea
           id="prompt"
-          rows={4}
+          rows={5}
           value={prompt}
           onChange={e => setPrompt(e.target.value)}
           placeholder="A cinematic aerial shot of a newsroom at night, warm lights glowing through glass windows, city skyline in the background..."
           className={cn(
-            'w-full rounded-lg border px-3 py-2.5 text-sm resize-y',
-            'bg-background text-foreground placeholder:text-muted-foreground',
-            'focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary',
-            'transition-colors',
-            promptLength > maxPromptChars ? 'border-destructive' : 'border-input'
+            'w-full bg-transparent text-sm resize-y border-0 p-0',
+            'text-foreground placeholder:text-muted-foreground/60',
+            'focus:outline-none focus:ring-0',
+            'leading-relaxed',
+            promptLength > maxPromptChars ? 'text-destructive' : ''
           )}
-          maxLength={maxPromptChars + 100}  // soft browser limit above server limit
+          maxLength={maxPromptChars + 100}
         />
-      </div>
 
-      {/* Model-specific Options */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
-        {(Object.entries(selectedModel.options) as [string, Record<string, unknown>][]).map(([key, opt]) => {
-          const currentValue = options[key] ?? opt.default
+        {/* Inline controls row */}
+        <div className="flex items-center gap-3 mt-3 pt-3 border-t border-border/60">
+          {/* Model dropdown */}
+          <div className="flex items-center gap-2">
+            <label htmlFor="model-select" className="text-xs text-muted-foreground whitespace-nowrap">Model</label>
+            <select
+              id="model-select"
+              value={model}
+              onChange={e => handleModelChange(e.target.value as ModelId)}
+              className={cn(
+                'rounded-md border border-input bg-background text-xs font-medium px-2 py-1.5',
+                'focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary',
+                'text-foreground cursor-pointer'
+              )}
+            >
+              {(Object.entries(AI_VIDEO_MODELS) as [ModelId, typeof AI_VIDEO_MODELS[ModelId]][]).map(([id, m]) => (
+                <option key={id} value={id}>{m.label}</option>
+              ))}
+            </select>
+          </div>
 
-          if (opt.type === 'select') {
-            const choices = opt.choices as (string | number | { label: string; value: string })[]
-            return (
-              <div key={key}>
-                <label className="text-xs font-medium text-muted-foreground mb-1.5 block">
-                  {opt.label as string}
-                </label>
-                <select
-                  value={String(currentValue)}
-                  onChange={e => {
-                    const val = typeof opt.default === 'number' ? Number(e.target.value) : e.target.value
-                    handleOptionChange(key, val)
-                  }}
-                  className={cn(
-                    'w-full rounded-md border border-input bg-background text-sm px-2.5 py-1.5',
-                    'focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary',
-                    'text-foreground'
-                  )}
-                >
-                  {choices.map(c => {
-                    const isObj = typeof c === 'object' && c !== null
-                    const val = isObj ? (c as { value: string }).value : String(c)
-                    const label = isObj ? (c as { label: string }).label : String(c)
-                    return (
-                      <option key={val} value={val}>{label}</option>
-                    )
-                  })}
-                </select>
-              </div>
-            )
-          }
+          <div className="h-4 w-px bg-border/60" />
 
-          if (opt.type === 'range') {
-            return (
-              <div key={key}>
-                <label className="text-xs font-medium text-muted-foreground mb-1.5 flex items-center justify-between">
-                  <span>{opt.label as string}</span>
-                  <span className="text-foreground font-semibold">{String(currentValue)}{opt.suffix as string}</span>
-                </label>
-                <input
-                  type="range"
-                  min={opt.min as number}
-                  max={opt.max as number}
-                  value={Number(currentValue)}
-                  onChange={e => handleOptionChange(key, Number(e.target.value))}
-                  className="w-full accent-primary"
-                />
-                <div className="flex justify-between text-[10px] text-muted-foreground mt-0.5">
-                  <span>{opt.min as number}{opt.suffix as string}</span>
-                  <span>{opt.max as number}{opt.suffix as string}</span>
+          {/* Quick options inline */}
+          {(Object.entries(selectedModel.options) as [string, Record<string, unknown>][]).map(([key, opt]) => {
+            const currentValue = options[key] ?? opt.default
+
+            if (opt.type === 'select') {
+              const choices = opt.choices as (string | number | { label: string; value: string })[]
+              return (
+                <div key={key} className="flex items-center gap-1.5">
+                  <label className="text-xs text-muted-foreground whitespace-nowrap">{opt.label as string}</label>
+                  <select
+                    value={String(currentValue)}
+                    onChange={e => {
+                      const val = typeof opt.default === 'number' ? Number(e.target.value) : e.target.value
+                      handleOptionChange(key, val)
+                    }}
+                    className={cn(
+                      'rounded-md border border-input bg-background text-xs px-2 py-1.5',
+                      'focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary',
+                      'text-foreground cursor-pointer'
+                    )}
+                  >
+                    {choices.map(c => {
+                      const isObj = typeof c === 'object' && c !== null
+                      const val = isObj ? (c as { value: string }).value : String(c)
+                      const label = isObj ? (c as { label: string }).label : `${String(c)}${opt.suffix ? opt.suffix as string : ''}`
+                      return <option key={val} value={val}>{label}</option>
+                    })}
+                  </select>
                 </div>
-              </div>
-            )
-          }
+              )
+            }
 
-          if (opt.type === 'boolean') {
-            return (
-              <div key={key}>
-                <label className="text-xs font-medium text-muted-foreground mb-1.5 block">
-                  {opt.label as string}
-                </label>
-                <button
-                  type="button"
-                  onClick={() => handleOptionChange(key, !currentValue)}
-                  className={cn(
-                    'relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-primary/40',
-                    currentValue ? 'bg-primary' : 'bg-muted'
-                  )}
-                  role="switch"
-                  aria-checked={Boolean(currentValue)}
-                  aria-label={opt.label as string}
-                >
-                  <span className={cn(
-                    'inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform',
-                    currentValue ? 'translate-x-6' : 'translate-x-1'
-                  )} />
-                </button>
-                {opt.help ? (
-                  <p className="text-[10px] text-muted-foreground mt-1">{String(opt.help)}</p>
-                ) : null}
-              </div>
-            )
-          }
+            if (opt.type === 'range') {
+              return (
+                <div key={key} className="flex items-center gap-1.5">
+                  <label className="text-xs text-muted-foreground whitespace-nowrap">{opt.label as string}</label>
+                  <input
+                    type="range"
+                    min={opt.min as number}
+                    max={opt.max as number}
+                    value={Number(currentValue)}
+                    onChange={e => handleOptionChange(key, Number(e.target.value))}
+                    className="w-16 accent-primary h-4"
+                  />
+                  <span className="text-xs font-medium text-foreground tabular-nums w-6">{String(currentValue)}{opt.suffix as string}</span>
+                </div>
+              )
+            }
 
-          return null
-        })}
+            if (opt.type === 'boolean') {
+              return (
+                <div key={key} className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleOptionChange(key, !currentValue)}
+                    className={cn(
+                      'relative inline-flex h-5 w-9 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-primary/40',
+                      currentValue ? 'bg-primary' : 'bg-muted'
+                    )}
+                    role="switch"
+                    aria-checked={Boolean(currentValue)}
+                    aria-label={opt.label as string}
+                  >
+                    <span className={cn(
+                      'inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform',
+                      currentValue ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                    )} />
+                  </button>
+                  <label className="text-xs text-muted-foreground whitespace-nowrap cursor-pointer" onClick={() => handleOptionChange(key, !currentValue)}>
+                    {opt.label as string}
+                  </label>
+                </div>
+              )
+            }
+
+            return null
+          })}
+
+          {/* Generate button — right-aligned */}
+          <div className="ml-auto">
+            <Button
+              type="submit"
+              disabled={isSubmitting || promptLength === 0 || promptLength > maxPromptChars || negativePrompt.length > 500}
+              size="sm"
+              className="px-4 gap-1.5"
+            >
+              {isSubmitting ? (
+                <>
+                  <Spinner className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Generating...</span>
+                </>
+              ) : (
+                <>
+                  <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                      d="M13 10V3L4 14h7v7l9-11h-7z" />
+                  </svg>
+                  Generate
+                </>
+              )}
+            </Button>
+          </div>
+        </div>
       </div>
 
-      {/* Advanced Options (Negative Prompt) */}
+      {/* Advanced Options (Negative Prompt) — below the card */}
       <div>
         <button
           type="button"
@@ -278,29 +278,6 @@ export function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }: Vide
           </div>
         )}
       </div>
-
-      {/* Generate Button */}
-      <Button
-        type="submit"
-        disabled={isSubmitting || promptLength === 0 || promptLength > maxPromptChars || negativePrompt.length > 500}
-        className="w-full sm:w-auto px-8"
-        size="lg"
-      >
-        {isSubmitting ? (
-          <>
-            <Spinner className="h-4 w-4" />
-            Generating...
-          </>
-        ) : (
-          <>
-            <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                d="M13 10V3L4 14h7v7l9-11h-7z" />
-            </svg>
-            Generate Video
-          </>
-        )}
-      </Button>
     </form>
   )
 }

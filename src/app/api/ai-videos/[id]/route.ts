@@ -6,6 +6,9 @@ import {
   isAllowedVideoUrl,
 } from '@/lib/ai/ai-video-providers'
 
+// Allow up to 120s for download+reupload of large video files (Vercel serverless default is 10s)
+export const maxDuration = 120
+
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!
 const BUCKET = 'ai_videos'
 
@@ -25,7 +28,7 @@ export async function GET(
     .from('ai_video_generations')
     .select('*')
     .eq('id', id)
-    .eq('user_id', user.id)  // ownership check
+    .eq('publisher_id', user.id)  // ownership check
     .maybeSingle()            // returns null instead of throwing PGRST116
 
   if (error || !row) return NextResponse.json({ error: 'Not found' }, { status: 404 })
@@ -36,7 +39,21 @@ export async function GET(
   }
 
   // If processing, poll the external API for status updates
+  // Debounce: skip if last poll was <10s ago (prevents multi-tab API amplification)
+  const lastUpdated = new Date(row.updated_at).getTime()
+  const secondsSinceUpdate = (Date.now() - lastUpdated) / 1000
+
+  if (row.status === 'processing' && row.external_task_id && secondsSinceUpdate < 10) {
+    return NextResponse.json(row)
+  }
+
   if (row.status === 'processing' && row.external_task_id) {
+    // Touch updated_at to debounce concurrent polls
+    await serviceClient
+      .from('ai_video_generations')
+      .update({ updated_at: new Date().toISOString() })
+      .eq('id', row.id)
+      .eq('status', 'processing')
     try {
       const result = row.model === 'seedance-1-5'
         ? await pollSeedanceJob(row.external_task_id)
@@ -96,7 +113,7 @@ export async function GET(
 
         const { error: uploadError } = await serviceClient.storage
           .from(BUCKET)
-          .upload(storagePath, new Uint8Array(videoBuffer), {
+          .upload(storagePath, videoBuffer, {
             contentType: 'video/mp4',
             upsert: false,
           })
@@ -158,12 +175,12 @@ export async function DELETE(
 
   const serviceClient = await createServiceClient()
 
-  // Fetch row with double ownership guard (serviceClient + .eq user_id)
+  // Fetch row with double ownership guard (serviceClient + .eq publisher_id)
   const { data: row, error } = await serviceClient
     .from('ai_video_generations')
-    .select('id, user_id, status, storage_path')
+    .select('id, publisher_id, status, storage_path')
     .eq('id', id)
-    .eq('user_id', user.id)
+    .eq('publisher_id', user.id)
     .maybeSingle()
 
   if (error || !row) return NextResponse.json({ error: 'Not found' }, { status: 404 })
@@ -188,7 +205,7 @@ export async function DELETE(
     .from('ai_video_generations')
     .delete()
     .eq('id', row.id)
-    .eq('user_id', user.id)
+    .eq('publisher_id', user.id)
 
   return NextResponse.json({ success: true })
 }

@@ -12,7 +12,7 @@ export const AI_VIDEO_MODELS = {
     maxPromptChars: 1500,
     maxNegativePromptChars: 500,
     options: {
-      aspectRatio: {
+      ratio: {
         label: 'Aspect Ratio',
         type: 'select' as const,
         choices: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'] as const,
@@ -25,17 +25,16 @@ export const AI_VIDEO_MODELS = {
         default: 5,
         suffix: 's',
       },
-      resolution: {
-        label: 'Resolution',
-        type: 'select' as const,
-        choices: ['480p', '720p', '1080p'] as const,
-        default: '720p',
+      generateAudio: {
+        label: 'Generate Audio',
+        type: 'boolean' as const,
+        default: true,
+        help: 'AI-generated sound effects and ambient audio',
       },
-      cameraFixed: {
-        label: 'Fixed Camera',
+      watermark: {
+        label: 'Watermark',
         type: 'boolean' as const,
         default: false,
-        help: 'Disables camera motion — keeps the shot static',
       },
     },
   },
@@ -100,7 +99,7 @@ export function getDefaultOptions(modelId: ModelId): Record<string, unknown> {
 /** Type for a video generation record from the database */
 export interface AiVideoGeneration {
   id: string
-  user_id: string
+  publisher_id: string
   prompt: string
   negative_prompt?: string | null
   model: ModelId

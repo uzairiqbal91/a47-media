@@ -15,8 +15,9 @@ export default async function AiVideosPage() {
   const { data: videos } = await supabase
     .from('ai_video_generations')
     .select('*')
-    .eq('user_id', user.id)
+    .eq('publisher_id', user.id)
     .order('created_at', { ascending: false })
+    .limit(50)
 
   return (
     <div className="flex-1 overflow-auto">

@@ -57,9 +57,10 @@ interface VideoCardProps {
   video: AiVideoGeneration
   onDelete: (id: string) => Promise<void>
   onRetry: (video: AiVideoGeneration) => void
+  onSelect?: (video: AiVideoGeneration) => void
 }
 
-export function VideoCard({ video, onDelete, onRetry }: VideoCardProps) {
+export function VideoCard({ video, onDelete, onRetry, onSelect }: VideoCardProps) {
   const [copiedLink, setCopiedLink] = useState(false)
   const [showConfirmDelete, setShowConfirmDelete] = useState(false)
   const [isDeleting, setIsDeleting] = useState(false)
@@ -197,8 +198,9 @@ export function VideoCard({ video, onDelete, onRetry }: VideoCardProps) {
 
   return (
     <div className="rounded-xl border border-border bg-card overflow-hidden group">
-      {/* Video preview */}
+      {/* Video preview — click to open large preview */}
       <div className="relative aspect-video bg-black overflow-hidden cursor-pointer"
+        onClick={() => onSelect?.(video)}
         onMouseEnter={() => videoRef.current?.play()}
         onMouseLeave={() => {
           if (videoRef.current) {

@@ -3,16 +3,33 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { submitSeedanceJob, submitWanJob } from '@/lib/ai/ai-video-providers'
 import { isValidModelId } from '@/lib/ai/ai-video-models'
 
+// Auto-fail rows stuck in processing for >30 min (orphaned by crashes/timeouts)
+async function cleanupStaleJobs(
+  userId: string,
+  serviceClient: Awaited<ReturnType<typeof createServiceClient>>
+) {
+  const thirtyMinAgo = new Date(Date.now() - 30 * 60 * 1000).toISOString()
+  await serviceClient
+    .from('ai_video_generations')
+    .update({ status: 'failed', error_message: 'Generation timed out' })
+    .eq('publisher_id', userId)
+    .in('status', ['pending', 'processing'])
+    .lt('created_at', thirtyMinAgo)
+}
+
 // Persistent rate limit: 10 generations per hour per user (DB-backed, serverless-safe)
 async function checkRateLimit(
   userId: string,
   serviceClient: Awaited<ReturnType<typeof createServiceClient>>
 ) {
+  // Clean up stale jobs first so they don't count toward the limit
+  await cleanupStaleJobs(userId, serviceClient)
+
   const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString()
   const { count, error } = await serviceClient
     .from('ai_video_generations')
     .select('*', { count: 'exact', head: true })
-    .eq('user_id', userId)
+    .eq('publisher_id', userId)
     .neq('status', 'cancelled')
     .gte('created_at', oneHourAgo)
 
@@ -29,8 +46,9 @@ export async function GET() {
   const { data, error } = await supabase
     .from('ai_video_generations')
     .select('*')
-    .eq('user_id', user.id)
+    .eq('publisher_id', user.id)
     .order('created_at', { ascending: false })
+    .limit(50)
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
   return NextResponse.json({ videos: data })
@@ -90,7 +108,7 @@ export async function POST(req: NextRequest) {
   const { data: row, error: insertError } = await serviceClient
     .from('ai_video_generations')
     .insert({
-      user_id: user.id,
+      publisher_id: user.id,
       prompt: prompt.trim(),
       negative_prompt: (negativePrompt as string | undefined)?.trim() || null,
       model,
@@ -110,10 +128,10 @@ export async function POST(req: NextRequest) {
 
     if (model === 'seedance-1-5') {
       const seedanceOpts = {
-        aspect_ratio: (safeOptions.aspectRatio as string) ?? '16:9',
+        ratio: (safeOptions.ratio as string) ?? '16:9',
         duration: (safeOptions.duration as number) ?? 5,
-        resolution: (safeOptions.resolution as string) ?? '720p',
-        camera_fixed: (safeOptions.cameraFixed as boolean) ?? false,
+        generate_audio: (safeOptions.generateAudio as boolean) ?? true,
+        watermark: (safeOptions.watermark as boolean) ?? false,
       }
       externalTaskId = await submitSeedanceJob(
         prompt.trim(),
