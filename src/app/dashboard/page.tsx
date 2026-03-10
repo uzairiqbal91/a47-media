@@ -22,7 +22,7 @@ import {
 const ARTICLES_PER_PAGE = 9
 
 export default function DashboardPage() {
-  const [user, setUser] = useState<{ user_metadata?: { display_name?: string }; email?: string } | null>(null)
+  const [user, setUser] = useState<{ user_metadata?: { display_name?: string; full_name?: string }; email?: string } | null>(null)
   const [hasLens, setHasLens] = useState(false)
   const [hasCompletedRun, setHasCompletedRun] = useState(false)
   const [allArticles, setAllArticles] = useState<WizardArticle[]>([])
@@ -137,7 +137,7 @@ export default function DashboardPage() {
     )
   }
 
-  const displayName = user?.user_metadata?.display_name || user?.email?.split('@')[0] || ''
+  const displayName = user?.user_metadata?.display_name || user?.user_metadata?.full_name || user?.email?.split('@')[0] || ''
 
   return (
     <div className="max-w-7xl mx-auto space-y-6">

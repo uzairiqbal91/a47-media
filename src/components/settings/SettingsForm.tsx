@@ -649,7 +649,8 @@ if (didMatch) {
                 </form>
               </div>
 
-              {/* Security Card */}
+              {/* Security Card — only show Change Password for users with email/password identity */}
+              {user.identities?.some((i) => i.provider === 'email') && (
               <div className="rounded-lg border bg-muted/30 p-4 flex items-center justify-between">
                 <div className="flex items-center gap-3">
                   <div className="bg-secondary p-2 rounded-lg text-white">
@@ -669,6 +670,7 @@ if (didMatch) {
                   Change Password
                 </Button>
               </div>
+              )}
             </div>
           </div>
         </TabsContent>
