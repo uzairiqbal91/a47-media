@@ -19,6 +19,7 @@ import {
   Radio,
   HelpCircle,
   Menu,
+  Sparkles,
 } from 'lucide-react'
 
 const navItems = [
@@ -30,6 +31,7 @@ const navItems = [
   { label: 'Templates', href: '/dashboard/templates', icon: LayoutTemplate },
   { label: 'Automations', href: '/dashboard/automations', icon: Wand2 },
   { label: 'Video', href: '/dashboard/video', icon: Video },
+  { label: 'AI Videos', href: '/dashboard/ai-videos', icon: Sparkles },
   { label: 'Podcasts', href: '/dashboard/podcasts', icon: Radio },
 ]
 

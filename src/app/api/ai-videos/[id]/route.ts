@@ -1,0 +1,194 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import {
+  pollSeedanceJob,
+  pollWanJob,
+  isAllowedVideoUrl,
+} from '@/lib/ai/ai-video-providers'
+
+const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!
+const BUCKET = 'ai_videos'
+
+// GET /api/ai-videos/[id] — poll status; triggers download+reupload on completion
+export async function GET(
+  req: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const { id } = await params
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const serviceClient = await createServiceClient()
+
+  const { data: row, error } = await serviceClient
+    .from('ai_video_generations')
+    .select('*')
+    .eq('id', id)
+    .eq('user_id', user.id)  // ownership check
+    .maybeSingle()            // returns null instead of throwing PGRST116
+
+  if (error || !row) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+
+  // Terminal statuses — return immediately, no external API call needed
+  if (['completed', 'failed', 'cancelled'].includes(row.status)) {
+    return NextResponse.json(row)
+  }
+
+  // If processing, poll the external API for status updates
+  if (row.status === 'processing' && row.external_task_id) {
+    try {
+      const result = row.model === 'seedance-1-5'
+        ? await pollSeedanceJob(row.external_task_id)
+        : await pollWanJob(row.external_task_id)
+
+      if (result.status === 'succeeded' && result.videoUrl) {
+        // SSRF check: validate hostname before fetching from external URL
+        if (!isAllowedVideoUrl(result.videoUrl)) {
+          await serviceClient
+            .from('ai_video_generations')
+            .update({ status: 'failed', error_message: 'Invalid video URL from provider' })
+            .eq('id', row.id)
+          return NextResponse.json({ ...row, status: 'failed' })
+        }
+
+        // Idempotency guard: check-and-set — only one request can claim the transition
+        // .maybeSingle() returns null if another concurrent request already claimed it
+        const { data: claimed } = await serviceClient
+          .from('ai_video_generations')
+          .update({ status: 'processing' })  // update to same value just to claim the row
+          .eq('id', row.id)
+          .eq('status', 'processing')
+          .select('id')
+          .maybeSingle()
+
+        if (!claimed) {
+          // Another request is handling completion — return current state
+          return NextResponse.json(row)
+        }
+
+        // Download from external provider
+        // arrayBuffer() loads the full file into memory (~8-22 MB for 5s 720p)
+        const videoResponse = await fetch(result.videoUrl, {
+          signal: AbortSignal.timeout(120_000),
+        })
+
+        if (!videoResponse.ok) {
+          await serviceClient
+            .from('ai_video_generations')
+            .update({ status: 'failed', error_message: 'Failed to download video from provider' })
+            .eq('id', row.id)
+          return NextResponse.json({ ...row, status: 'failed' })
+        }
+
+        // Validate content-type before uploading
+        const contentType = videoResponse.headers.get('content-type') ?? ''
+        if (!contentType.startsWith('video/')) {
+          await serviceClient
+            .from('ai_video_generations')
+            .update({ status: 'failed', error_message: 'Provider returned non-video content' })
+            .eq('id', row.id)
+          return NextResponse.json({ ...row, status: 'failed' })
+        }
+
+        const videoBuffer = await videoResponse.arrayBuffer()
+        const storagePath = `${user.id}/${row.id}.mp4`
+
+        const { error: uploadError } = await serviceClient.storage
+          .from(BUCKET)
+          .upload(storagePath, new Uint8Array(videoBuffer), {
+            contentType: 'video/mp4',
+            upsert: false,
+          })
+
+        if (uploadError) {
+          await serviceClient
+            .from('ai_video_generations')
+            .update({ status: 'failed', error_message: 'Storage upload failed' })
+            .eq('id', row.id)
+          return NextResponse.json({ ...row, status: 'failed' })
+        }
+
+        const videoUrl = `${SUPABASE_URL}/storage/v1/object/public/${BUCKET}/${storagePath}`
+
+        const { data: completedRow } = await serviceClient
+          .from('ai_video_generations')
+          .update({
+            status: 'completed',
+            storage_path: storagePath,
+            video_url: videoUrl,
+            completed_at: new Date().toISOString(),
+          })
+          .eq('id', row.id)
+          .select()
+          .single()
+
+        return NextResponse.json(completedRow ?? { ...row, status: 'completed', video_url: videoUrl })
+      }
+
+      if (result.status === 'failed') {
+        await serviceClient
+          .from('ai_video_generations')
+          .update({ status: 'failed', error_message: 'Model generation failed' })
+          .eq('id', row.id)
+        return NextResponse.json({ ...row, status: 'failed' })
+      }
+
+      // Still pending or processing — return current DB state
+      return NextResponse.json(row)
+    } catch (err) {
+      // Transient network error — don't mark failed. Client will retry.
+      console.error('[ai-videos] Poll error for job', row.id, err instanceof Error ? err.message : err)
+      return NextResponse.json(row)
+    }
+  }
+
+  return NextResponse.json(row)
+}
+
+// DELETE /api/ai-videos/[id]
+export async function DELETE(
+  req: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const { id } = await params
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const serviceClient = await createServiceClient()
+
+  // Fetch row with double ownership guard (serviceClient + .eq user_id)
+  const { data: row, error } = await serviceClient
+    .from('ai_video_generations')
+    .select('id, user_id, status, storage_path')
+    .eq('id', id)
+    .eq('user_id', user.id)
+    .maybeSingle()
+
+  if (error || !row) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+
+  // In-progress: soft-cancel to prevent orphaned completion handler
+  if (['pending', 'processing'].includes(row.status)) {
+    await serviceClient
+      .from('ai_video_generations')
+      .update({ status: 'cancelled' })
+      .eq('id', row.id)
+    return NextResponse.json({ success: true })
+  }
+
+  // Delete storage file if exists (use storage_path column, not URL parsing)
+  if (row.storage_path) {
+    await serviceClient.storage.from(BUCKET).remove([row.storage_path])
+    // Non-fatal: proceed with DB delete regardless of storage result
+  }
+
+  // Delete DB row (second ownership guard in .eq)
+  await serviceClient
+    .from('ai_video_generations')
+    .delete()
+    .eq('id', row.id)
+    .eq('user_id', user.id)
+
+  return NextResponse.json({ success: true })
+}
