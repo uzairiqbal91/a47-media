@@ -244,11 +244,11 @@ export function NotificationBell() {
           {notifications.length > 0 && (
             <div className="px-4 py-3 bg-muted/50 border-t border">
               <Link
-                href="/dashboard/automations"
+                href="/dashboard/notifications"
                 className="text-sm text-primary hover:underline"
                 onClick={() => setIsOpen(false)}
               >
-                View all automations
+                View all notifications
               </Link>
             </div>
           )}
