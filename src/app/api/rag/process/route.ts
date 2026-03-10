@@ -362,6 +362,8 @@ async function analyzeDocument(
     const allChunks = analysisChunks.flatMap(text =>
       chunkText(text, { chunkSize: 1000, chunkOverlap: 100, sourceFile: doc.file_name })
     )
+    // Re-index: chunkText resets chunk_index to 0 per call, so flatMap produces duplicates
+    allChunks.forEach((chunk, i) => { chunk.metadata.chunk_index = i })
     const embeddings = await generateEmbeddingsBatched(allChunks.map(c => c.content), 20)
     // Offset analysis chunk indices to avoid key collision with text/placeholder chunks
     try {
