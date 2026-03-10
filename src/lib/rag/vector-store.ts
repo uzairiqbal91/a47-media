@@ -73,7 +73,8 @@ export async function storeChunkVectors(
   }>,
   embeddings: number[][],
   docMeta: ChunkMeta,
-  indexOffset: number = 0
+  indexOffset: number = 0,
+  chunkType: 'content' | 'analysis' = 'content'
 ) {
   const index = await getVectorIndex()
 
@@ -88,6 +89,7 @@ export async function storeChunkVectors(
       uid: docMeta.user_id,
       fname: docMeta.file_name,
       ftype: docMeta.file_type,
+      ctype: chunkType,
     }),
   }))
 

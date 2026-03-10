@@ -3,6 +3,10 @@ import type { DocumentVisualAnalysis, DocumentSynthesis } from '@/types/brand-ra
 /**
  * Build text chunks from document analysis results for vector storage.
  * Shared between the standalone analyze route and the inline process route.
+ *
+ * Each chunk is prefixed with [Section: FileName] for context when retrieved via RAG search.
+ * All analysis chunks get stored with chunk_type='analysis' metadata to distinguish
+ * them from raw extracted text chunks (chunk_type='content').
  */
 export function buildAnalysisChunks(
   fileName: string,
@@ -11,8 +15,15 @@ export function buildAnalysisChunks(
 ): string[] {
   const chunks: string[] = []
 
+  // --- Synthesis sections ---
   if (synthesis?.summary) {
     chunks.push(`[Document Analysis: ${fileName}]\nSummary: ${synthesis.summary}`)
+  }
+  if (synthesis?.document_type) {
+    chunks.push(`[Document Type: ${fileName}]\nType: ${synthesis.document_type}`)
+  }
+  if (synthesis?.key_topics && synthesis.key_topics.length > 0) {
+    chunks.push(`[Key Topics: ${fileName}]\n${synthesis.key_topics.map(t => `- ${t}`).join('\n')}`)
   }
   if (synthesis?.key_insights && synthesis.key_insights.length > 0) {
     chunks.push(`[Key Insights: ${fileName}]\n${synthesis.key_insights.map(ins => `- ${ins}`).join('\n')}`)
@@ -28,6 +39,11 @@ export function buildAnalysisChunks(
       chunks.push(`[Brand Elements: ${fileName}]\n${parts.join('\n')}`)
     }
   }
+  if (synthesis?.content_structure) {
+    chunks.push(`[Content Structure: ${fileName}]\n${synthesis.content_structure}`)
+  }
+
+  // --- Visual Analysis sections ---
   if (visualAnalysis) {
     const vaParts: string[] = []
     if (visualAnalysis.description) vaParts.push(`Description: ${visualAnalysis.description}`)
@@ -38,6 +54,7 @@ export function buildAnalysisChunks(
     if (visualAnalysis.logos_and_icons) vaParts.push(`Logos & Icons: ${visualAnalysis.logos_and_icons}`)
     if (visualAnalysis.layout_style) vaParts.push(`Layout: ${visualAnalysis.layout_style}`)
     if (visualAnalysis.imagery_style) vaParts.push(`Imagery Style: ${visualAnalysis.imagery_style}`)
+    if (visualAnalysis.visual_hierarchy) vaParts.push(`Visual Hierarchy: ${visualAnalysis.visual_hierarchy}`)
     if (visualAnalysis.mood_and_tone) vaParts.push(`Mood & Tone: ${visualAnalysis.mood_and_tone}`)
     if (visualAnalysis.brand_personality) vaParts.push(`Brand Personality: ${visualAnalysis.brand_personality}`)
     if (visualAnalysis.emotional_impact) vaParts.push(`Emotional Impact: ${visualAnalysis.emotional_impact}`)
@@ -48,6 +65,8 @@ export function buildAnalysisChunks(
       chunks.push(`[Visual Analysis: ${fileName}]\n${vaParts.join('\n')}`)
     }
   }
+
+  // --- Brand personality & style ---
   if (synthesis?.brand_personality_traits && synthesis.brand_personality_traits.length > 0 || synthesis?.style_direction) {
     const sdParts: string[] = []
     if (synthesis?.brand_personality_traits && synthesis.brand_personality_traits.length > 0) sdParts.push(`Brand Personality Traits: ${synthesis.brand_personality_traits.join(', ')}`)
@@ -56,6 +75,8 @@ export function buildAnalysisChunks(
       chunks.push(`[Brand Style & Personality: ${fileName}]\n${sdParts.join('\n')}`)
     }
   }
+
+  // --- Recommendations & takeaways ---
   if (synthesis?.recommendations && synthesis.recommendations.length > 0) {
     chunks.push(`[Recommendations: ${fileName}]\n${synthesis.recommendations.map(r => `- ${r}`).join('\n')}`)
   }

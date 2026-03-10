@@ -370,7 +370,7 @@ async function analyzeDocument(
         user_id: userId,
         file_name: doc.file_name,
         file_type: doc.file_type,
-      }, vectorIndexOffset)
+      }, vectorIndexOffset, 'analysis')
       console.log(`[RAG Analyze] Stored ${analysisChunksStored} analysis vectors for ${doc.file_name} (offset: ${vectorIndexOffset})`)
     } catch (vecErr) {
       // Vector storage failure shouldn't block analysis — the analysis data is still saved in metadata

@@ -184,7 +184,7 @@ export async function POST(request: NextRequest) {
         user_id: user.id,
         file_name: doc.file_name,
         file_type: doc.file_type as string,
-      }, existingChunks)
+      }, existingChunks, 'analysis')
       console.log(`[Doc Analyze] Stored ${stored} analysis vectors for ${doc.file_name}`)
 
       // Update chunk count to include analysis chunks
