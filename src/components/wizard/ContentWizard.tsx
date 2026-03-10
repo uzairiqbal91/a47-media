@@ -66,6 +66,7 @@ export function ContentWizard({
   const [maxStepReached, setMaxStepReached] = useState(0)
   const [wizardData, setWizardData] = useState<WizardData>({
     article: preselectedArticle || null,
+    additionalArticles: null,
     lens: preselectedLens || null,
     format: null,
     angles: null,
@@ -76,6 +77,7 @@ export function ContentWizard({
     generatedImages: null,
     videoType: null,
     presenterConfig: null,
+    articleDiscoveryStatus: null,
   })
 
   // Right panel state
