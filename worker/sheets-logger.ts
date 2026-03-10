@@ -6,10 +6,11 @@ const SHEET_ID = process.env.GOOGLE_SHEET_ID || '';
 const SERVICE_EMAIL = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL || '';
 const PRIVATE_KEY = (process.env.GOOGLE_PRIVATE_KEY || '').replace(/\\n/g, '\n');
 
-// ── DashScope Pricing (USD) ─────────────────────────────────────────────
-const PRICE_I2V_PER_SEC_720P = 0.10;   // wan2.6-i2v at 720P
-const PRICE_T2I_PER_IMAGE = 0.03;      // wan2.6-image
-const PRICE_TTS_PER_10K_CHARS = 0.115; // qwen3-tts-instruct-flash
+// ── Pricing (USD) ───────────────────────────────────────────────────────
+const PRICE_I2V_PER_SEC_720P = 0.10;            // BytePlus OmniHuman 1.5 at 720P
+const PRICE_T2I_PER_IMAGE = 0.03;               // DashScope wan2.6-image
+const PRICE_TTS_DASHSCOPE_PER_10K = 0.115;      // DashScope qwen3-tts-instruct-flash
+const PRICE_TTS_ELEVENLABS_PER_10K = 5.00;      // ElevenLabs eleven_turbo_v2_5 ($0.50/1K chars)
 
 function calculateRunCost(log: RunLog): number {
   let total = 0;
@@ -26,9 +27,12 @@ function calculateRunCost(log: RunLog): number {
       total += imageCount * PRICE_T2I_PER_IMAGE;
     }
 
-    // TTS cost — billed per 10K characters
+    // TTS cost — rate depends on provider
     if (scene.tts?.characters) {
-      total += (scene.tts.characters / 10_000) * PRICE_TTS_PER_10K_CHARS;
+      const ttsRate = scene.tts.model?.startsWith('eleven_')
+        ? PRICE_TTS_ELEVENLABS_PER_10K
+        : PRICE_TTS_DASHSCOPE_PER_10K;
+      total += (scene.tts.characters / 10_000) * ttsRate;
     }
   }
 

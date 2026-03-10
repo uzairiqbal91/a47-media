@@ -96,6 +96,26 @@ SCENE RULES (HARD LIMITS):
    - 61-90s: 4-6 scenes
    - >90s: 5-8 scenes
 
+---
+
+NARRATION SPLIT (PRESENTER MODE):
+Each beat MUST have TWO narration fields plus the combined field:
+- "onCamNarration": 1-2 complete sentences the presenter says while looking at camera.
+  This is the hook, setup, or opening thought for the scene. Minimum 5 words.
+  Must be a COMPLETE sentence — the presenter finishes this thought before cutting to b-roll.
+- "brollNarration": Remaining narration that plays as voiceover while b-roll footage shows.
+  Supporting detail, evidence, data, or visual description.
+- "narration": Full text = onCamNarration + " " + brollNarration (kept for word budget validation).
+
+Word budget split:
+- On-cam: ~30-40% of the scene's total words (minimum 5 words, at least one complete sentence)
+- B-roll: ~60-70% of the scene's total words
+- Both fields must sum to the scene's total word count
+
+Each beat must also include "onCam_word_count" and "broll_word_count" alongside "word_count".
+
+---
+
 WORD BUDGET ENFORCEMENT:
 Before outputting JSON, compute total_words = sum of all narration word counts.
 If |total_words - (target_duration × 2.5)| > 5%, rewrite scenes to hit the budget.
@@ -282,7 +302,11 @@ OUTPUT JSON SCHEMA:
         "shot_type": "close-up",
         "visual_description": "concrete b-roll scene description",
         "narration": "FULL TTS-ready dialogue — every word will be spoken aloud exactly as written",
+        "onCamNarration": "Complete sentence(s) presenter says on camera (min 5 words)",
+        "brollNarration": "Narration that plays over b-roll footage",
         "word_count": 20,
+        "onCam_word_count": 8,
+        "broll_word_count": 12,
         "audio_notes": "TTS delivery guidance — emotion, pacing, emphasis (10-30 words)",
         "on_screen_text": "key statistic for on-screen overlay, or empty string if none",
         "article_anchor": "specific article quote or fact this beat references"
@@ -299,7 +323,8 @@ OUTPUT JSON SCHEMA:
     "duration_math": "pass|fail — timestamps sum to Xs, target is Xs",
     "angle_fidelity": "pass|fail",
     "lens_alignment": "pass|fail",
-    "anchor_coverage": "pass|fail"
+    "anchor_coverage": "pass|fail",
+    "split_narration": "pass|fail — every beat has onCamNarration (≥5 words) + brollNarration, sum matches narration"
   }
 }
 

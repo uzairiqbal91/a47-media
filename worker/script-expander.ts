@@ -340,6 +340,8 @@ OVERLAY INTENTS RULES:
   "id": "s1-hook",
   "beatRef": "1.1",
   "dialogue": "exact narration text from the beat",
+  "onCamDialogue": "sentence(s) for on-camera delivery (from beat's onCamNarration)",
+  "brollNarration": "narration over b-roll footage (from beat's brollNarration)",
   "ttsVoice": "Neil",
   "ttsInstructions": "delivery style guidance for TTS",
   "videoPrompt": "full DashScope video prompt with appearance + expression + framing",
@@ -352,6 +354,12 @@ OVERLAY INTENTS RULES:
     { "type": "caption", "style": "pill" }
   ]
 }
+SPLIT DIALOGUE (presenter mode):
+- If the beat has onCamNarration: copy it EXACTLY to onCamDialogue
+- If the beat has brollNarration: copy it EXACTLY to brollNarration
+- dialogue = the FULL combined narration text (onCam + broll)
+- If no split narration fields exist, set onCamDialogue and brollNarration to empty strings
+
 OVERLAY INTENTS RULES:
 - Every scene MUST have a caption intent (pick style: highlight/pill/plain)
 - First scene SHOULD have a lower-third (presenter intro)
@@ -441,7 +449,8 @@ ${buildOutputSchema(workerMode)}`;
 
   // Force dialogue passthrough — override if AI deviated from storyboard narration
   for (let i = 0; i < Math.min(parsed.length, allBeats.length); i++) {
-    const storyboardNarration = allBeats[i].narration?.trim();
+    const beat = allBeats[i];
+    const storyboardNarration = beat.narration?.trim();
     if (storyboardNarration && parsed[i].dialogue?.trim() !== storyboardNarration) {
       logger.warn({
         sceneId: parsed[i].id,
@@ -449,6 +458,14 @@ ${buildOutputSchema(workerMode)}`;
         got: parsed[i].dialogue?.slice(0, 60),
       }, 'Expander rewrote dialogue — forcing storyboard narration');
       parsed[i].dialogue = storyboardNarration;
+    }
+
+    // Pass through split dialogue fields from storyboard (presenter mode)
+    if (beat.onCamNarration?.trim()) {
+      parsed[i].onCamDialogue = beat.onCamNarration.trim();
+    }
+    if (beat.brollNarration?.trim()) {
+      parsed[i].brollNarration = beat.brollNarration.trim();
     }
   }
 
@@ -465,6 +482,8 @@ ${buildOutputSchema(workerMode)}`;
       id: s.id,
       beatRef: s.beatRef,
       dialogue: s.dialogue,
+      onCamDialogue: s.onCamDialogue || '',
+      brollNarration: s.brollNarration || '',
       ttsVoice: s.ttsVoice,
       ttsInstructions: s.ttsInstructions,
       videoPrompt: s.videoPrompt,
