@@ -133,6 +133,16 @@ async function uploadToFacebook(
       })
       .eq("id", contentOutputId)
 
+    // Create success notification
+    await serviceClient.from("notifications").insert({
+      publisher_id: userId,
+      type: "system",
+      title: "Facebook upload complete",
+      message: `"${title}" has been uploaded to Facebook.`,
+      preview_data: { facebook_url: facebookUrl, facebook_video_id: video_id },
+      is_read: false,
+    })
+
     console.log("[Facebook Upload] Complete. Video ID:", video_id)
   } catch (err) {
     console.error("[Facebook Upload] Failed:", (err as Error).message)
@@ -142,6 +152,16 @@ async function uploadToFacebook(
       .from("content_outputs")
       .update({ facebook_upload_status: "failed" })
       .eq("id", contentOutputId)
+
+    // Create failure notification
+    const errorReason = (err as Error).message?.slice(0, 500) ?? "Unknown error"
+    await serviceClient.from("notifications").insert({
+      publisher_id: userId,
+      type: "system",
+      title: "Facebook upload failed",
+      message: `"${title}" failed to upload to Facebook: ${errorReason}`,
+      is_read: false,
+    })
 
     // If auth error, mark connection as disconnected
     const errorMsg = (err as Error).message.toLowerCase()

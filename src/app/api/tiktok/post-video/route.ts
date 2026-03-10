@@ -164,9 +164,29 @@ async function uploadToTikTok(
       }
     }
 
+    // Create success notification
+    await serviceClient.from("notifications").insert({
+      publisher_id: userId,
+      type: "system",
+      title: "TikTok upload complete",
+      message: `Your video has been uploaded to TikTok. It may take a few minutes to appear while TikTok processes it.`,
+      preview_data: { tiktok_publish_id: publish_id },
+      is_read: false,
+    })
+
     console.log("[TikTok Upload] Complete. Video ID:", videoId, "Publish ID:", publish_id)
   } catch (err) {
     console.error("[TikTok Upload] Failed:", (err as Error).message)
+
+    // Create failure notification
+    const errorReason = (err as Error).message?.slice(0, 500) ?? "Unknown error"
+    await serviceClient.from("notifications").insert({
+      publisher_id: userId,
+      type: "system",
+      title: "TikTok upload failed",
+      message: `Video failed to upload to TikTok: ${errorReason}`,
+      is_read: false,
+    })
 
     // If auth error, mark connection as disconnected
     const errorMsg = (err as Error).message.toLowerCase()
