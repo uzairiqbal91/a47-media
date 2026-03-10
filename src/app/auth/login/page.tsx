@@ -38,15 +38,20 @@ function LoginForm() {
   const handleGoogleSignIn = async () => {
     setError('')
     setLoading(true)
-    const supabase = createClient()
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: 'google',
-      options: {
-        redirectTo: `${window.location.origin}/auth/callback`,
-      },
-    })
-    if (error) {
-      setError(error.message)
+    try {
+      const supabase = createClient()
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo: `${window.location.origin}/auth/callback`,
+        },
+      })
+      if (error) {
+        setError(error.message)
+        setLoading(false)
+      }
+    } catch (err) {
+      setError('Failed to initiate Google sign-in. Please try again.')
       setLoading(false)
     }
   }
@@ -104,6 +109,7 @@ function LoginForm() {
 
         {/* Google Sign-In */}
         <Button
+          type="button"
           variant="outline"
           disabled={loading}
           onClick={handleGoogleSignIn}
