@@ -76,18 +76,12 @@ async function getValidAccessToken(
 
 async function uploadToTikTok(
   userId: string,
-  contentOutputId: string,
+  videoId: string,
   caption: string,
   privacyLevel: string,
   videoUrl: string
 ): Promise<void> {
   const serviceClient = await createServiceClient()
-
-  // Update status to uploading
-  await serviceClient
-    .from("content_outputs")
-    .update({ tiktok_upload_status: "uploading" })
-    .eq("id", contentOutputId)
 
   let tempVideoPath: string | null = null
 
@@ -170,26 +164,9 @@ async function uploadToTikTok(
       }
     }
 
-    // Step 3: Update content_outputs with success
-    await serviceClient
-      .from("content_outputs")
-      .update({
-        tiktok_upload_status: "completed",
-        tiktok_publish_id: publish_id,
-        tiktok_video_id: publish_id, // Best available ID until TikTok processes
-        tiktok_url: null, // TikTok delays URL until moderation completes
-      })
-      .eq("id", contentOutputId)
-
-    console.log("[TikTok Upload] Complete. Publish ID:", publish_id)
+    console.log("[TikTok Upload] Complete. Video ID:", videoId, "Publish ID:", publish_id)
   } catch (err) {
     console.error("[TikTok Upload] Failed:", (err as Error).message)
-
-    // Update content_outputs with failure status
-    await serviceClient
-      .from("content_outputs")
-      .update({ tiktok_upload_status: "failed" })
-      .eq("id", contentOutputId)
 
     // If auth error, mark connection as disconnected
     const errorMsg = (err as Error).message.toLowerCase()
@@ -222,8 +199,6 @@ export async function POST(req: NextRequest) {
     }
 
     const { content_output_id, caption, privacy_level } = await req.json()
-    console.log('content_output_id received:', content_output_id) // ← add this
-
 
     if (!content_output_id || !caption) {
       return NextResponse.json(
@@ -232,15 +207,13 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    // Look up video URL server-side from content_outputs
+    // Look up video URL from videos table
     const serviceClient = await createServiceClient()
     const { data: output, error: outputError } = await serviceClient
-  .from("videos")  // ← was "content_outputs"
+      .from("videos")
       .select("video_url")
       .eq("id", content_output_id)
       .single()
-
-      console.log('DB result:', output, 'error:', outputError) // ← add this
 
     if (outputError || !output?.video_url) {
       return NextResponse.json({ error: "Video not found" }, { status: 404 })

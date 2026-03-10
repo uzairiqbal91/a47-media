@@ -11,22 +11,29 @@ export function NotificationBell() {
   const [isLoading, setIsLoading] = useState(false)
   const dropdownRef = useRef<HTMLDivElement>(null)
 
-  const fetchNotifications = async () => {
-    try {
-      const response = await fetch('/api/notifications?limit=10')
-      const data = await response.json()
-
-      if (response.ok) {
-        setNotifications(data.notifications || [])
-        setUnreadCount(data.unread_count || 0)
-      }
-    } catch (error) {
-      console.error('Failed to fetch notifications:', error)
-    }
-  }
-
   // Initial fetch and visibility-gated polling
   useEffect(() => {
+    let aborted = false
+    const controller = new AbortController()
+
+    const fetchNotifications = async () => {
+      try {
+        const response = await fetch('/api/notifications?limit=10', {
+          signal: controller.signal,
+        })
+        if (aborted) return
+        const data = await response.json()
+
+        if (response.ok) {
+          setNotifications(data.notifications || [])
+          setUnreadCount(data.unread_count || 0)
+        }
+      } catch (error) {
+        if ((error as Error).name === 'AbortError') return
+        console.error('Failed to fetch notifications:', error)
+      }
+    }
+
     fetchNotifications()
 
     // Poll every 60 seconds, but only when tab is visible
@@ -47,7 +54,7 @@ export function NotificationBell() {
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        fetchNotifications() // Immediate fetch on tab focus
+        fetchNotifications()
         startPolling()
       } else {
         stopPolling()
@@ -56,12 +63,13 @@ export function NotificationBell() {
 
     document.addEventListener('visibilitychange', handleVisibilityChange)
 
-    // Only start polling if tab is already visible
     if (document.visibilityState === 'visible') {
       startPolling()
     }
 
     return () => {
+      aborted = true
+      controller.abort()
       stopPolling()
       document.removeEventListener('visibilitychange', handleVisibilityChange)
     }

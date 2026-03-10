@@ -12,9 +12,11 @@ import type { WizardData } from '@/types/wizard'
 interface TikTokPostModalProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  wizardData: WizardData
+  wizardData?: WizardData
   videoUrl: string
   contentOutputId: string
+  /** Optional title used when posting from Video Library (no wizardData) */
+  videoTitle?: string
   onPosted?: () => void
 }
 
@@ -37,46 +39,54 @@ function TikTokIcon({ className }: { className?: string }) {
   )
 }
 
-function generateDefaultCaption(wizardData: WizardData): string {
+function generateDefaultCaption(wizardData?: WizardData, videoTitle?: string): string {
   const parts: string[] = []
 
-  // Title
-  if (wizardData.article?.title) {
-    parts.push(wizardData.article.title)
+  if (wizardData) {
+    // Full wizard context available
+    if (wizardData.article?.title) {
+      parts.push(wizardData.article.title)
+    }
+
+    const angle = wizardData.angles?.[wizardData.selectedAngle ?? 0]
+    if (angle?.one_sentence_thesis) {
+      parts.push(angle.one_sentence_thesis)
+    }
+
+    parts.push('Produced with A47 Media Workbench')
+
+    const tags: string[] = []
+    if (angle?.tags && Array.isArray(angle.tags)) {
+      tags.push(...angle.tags)
+    }
+    if (wizardData.article?.category) {
+      tags.push(wizardData.article.category)
+    }
+    tags.push('news', 'A47')
+
+    const uniqueTags = Array.from(new Set(tags.map(t => t.trim()).filter(Boolean)))
+    const hashtags = uniqueTags.map(t => `#${t.replace(/\s+/g, '')}`).join(' ')
+
+    const caption = parts.join('\n\n') + '\n\n' + hashtags
+    return caption.slice(0, TIKTOK_CAPTION_MAX)
   }
 
-  // Thesis
-  const angle = wizardData.angles?.[wizardData.selectedAngle ?? 0]
-  if (angle?.one_sentence_thesis) {
-    parts.push(angle.one_sentence_thesis)
+  // Fallback: posting from Video Library with just a title
+  if (videoTitle) {
+    parts.push(videoTitle)
   }
-
-  // Credit
   parts.push('Produced with A47 Media Workbench')
+  parts.push('#news #A47')
 
-  // Hashtags
-  const tags: string[] = []
-  if (angle?.tags && Array.isArray(angle.tags)) {
-    tags.push(...angle.tags)
-  }
-  if (wizardData.article?.category) {
-    tags.push(wizardData.article.category)
-  }
-  tags.push('news', 'A47')
-
-  const uniqueTags = Array.from(new Set(tags.map(t => t.trim()).filter(Boolean)))
-  const hashtags = uniqueTags.map(t => `#${t.replace(/\s+/g, '')}`).join(' ')
-
-  const caption = parts.join('\n\n') + '\n\n' + hashtags
-  return caption.slice(0, TIKTOK_CAPTION_MAX)
+  return parts.join('\n\n').slice(0, TIKTOK_CAPTION_MAX)
 }
 
 export function TikTokPostModal({
   open,
   onOpenChange,
   wizardData,
-  videoUrl,
   contentOutputId,
+  videoTitle,
   onPosted,
 }: TikTokPostModalProps) {
   const [caption, setCaption] = useState('')
@@ -88,12 +98,12 @@ export function TikTokPostModal({
   // Pre-fill on open
   useEffect(() => {
     if (open && modalState === 'idle') {
-      setCaption(generateDefaultCaption(wizardData))
+      setCaption(generateDefaultCaption(wizardData, videoTitle))
       setPrivacyLevel('SELF_ONLY')
       setErrorMessage('')
       setPollingCount(0)
     }
-  }, [open, wizardData, modalState])
+  }, [open, wizardData, videoTitle, modalState])
 
   // Poll for upload completion after submitting
   useEffect(() => {
@@ -173,7 +183,9 @@ export function TikTokPostModal({
         throw new Error(data.error || 'Failed to start upload')
       }
 
-      // Upload started — polling will detect completion
+      // Upload started in background via after() — show success immediately
+      setModalState('success')
+      onPosted?.()
     } catch (err) {
       setModalState('error')
       setErrorMessage((err as Error).message)

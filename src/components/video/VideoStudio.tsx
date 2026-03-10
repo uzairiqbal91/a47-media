@@ -7,6 +7,7 @@ import { Badge } from '@/components/ui/badge'
 import { VideoCreateTab } from './VideoCreateTab'
 import { VideoLibraryGrid } from './VideoLibraryGrid'
 import { VideoWizardModal } from './VideoWizardModal'
+import { TikTokPostModal } from '@/components/wizard/TikTokPostModal'
 import { createClient } from '@/lib/supabase/client'
 import { useSocialConnections } from '@/hooks/use-social-connections'
 import { cn } from '@/lib/utils/cn'
@@ -69,6 +70,8 @@ export function VideoStudio({ articles, videos }: VideoStudioProps) {
   const [youtubeUploadSuccess, setYoutubeUploadSuccess] = useState(false)
   const [youtubeUploadError, setYoutubeUploadError] = useState<string | null>(null)
   const [openShareDropdown, setOpenShareDropdown] = useState<string | null>(null)
+  const [showTiktokModal, setShowTiktokModal] = useState(false)
+  const [tiktokUploadVideo, setTiktokUploadVideo] = useState<VideoRecord | null>(null)
 
   const selectedArticle = articles.find((a) => String(a.news_id) === selectedArticleId)
 
@@ -342,10 +345,11 @@ const handleShareToYoutube = async (video: VideoRecord) => {
             setOpenShareDropdown={setOpenShareDropdown}
             onShareToYoutube={handleShareToYoutube}
             onShareToPlatform={(video, platform) => {
-              // For now, only YouTube has a full posting flow.
-              // Other connected platforms will open their modal here when implemented.
               if (platform === 'youtube') {
                 handleShareToYoutube(video)
+              } else if (platform === 'tiktok') {
+                setTiktokUploadVideo(video)
+                setShowTiktokModal(true)
               }
             }}
             isConnected={isConnected}
@@ -535,6 +539,24 @@ const handleShareToYoutube = async (video: VideoRecord) => {
             )}
           </div>
         </div>
+      )}
+
+      {/* TikTok Upload Modal */}
+      {tiktokUploadVideo && (
+        <TikTokPostModal
+          open={showTiktokModal}
+          onOpenChange={(open) => {
+            setShowTiktokModal(open)
+            if (!open) setTiktokUploadVideo(null)
+          }}
+          contentOutputId={tiktokUploadVideo.id}
+          videoUrl={tiktokUploadVideo.video_url}
+          videoTitle={tiktokUploadVideo.title}
+          onPosted={() => {
+            setShowTiktokModal(false)
+            setTiktokUploadVideo(null)
+          }}
+        />
       )}
     </>
   )
