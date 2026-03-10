@@ -12,9 +12,9 @@ import { isStructuredTextContent } from '@/types/text-content'
 import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
 import type { VoiceConfig } from '@/lib/ai/dashscope-tts'
 import { downloadFile, downloadText, downloadAsZip } from '@/lib/downloads'
-import type { AudioFileMetadata, ClonedVoice, StockVoice, HeroImageMetadata } from '@/types/database'
+import type { AudioFileMetadata, HeroImageMetadata } from '@/types/database'
 import { ContentOutputView } from './right-panels/ContentOutputView'
-import { Play, Pause } from 'lucide-react'
+import { Check } from 'lucide-react'
 import type { WizardData, WizardContent } from '@/types/wizard'
 import { CAROUSEL_FORMATS, getRefinementPresets, type RefinementPreset } from '@/lib/wizard/format-config'
 import { toast } from 'sonner'
@@ -88,34 +88,12 @@ export function Step6GenerateContent({
     || content?.carousel_copy?.slides?.length
     || 0
 
-  // Audio voice state (kept here since it's UI state, not hook logic)
-  const [stockVoices, setStockVoices] = useState<StockVoice[]>([])
-  const [selectedVoice, setSelectedVoice] = useState<string>('Aiden')
-  const [selectedGuestVoice, setSelectedGuestVoice] = useState<string>('Jennifer')
-  const [selectedProvider, setSelectedProvider] = useState<'dashscope' | 'elevenlabs'>('dashscope')
-  const [clonedVoices, setClonedVoices] = useState<ClonedVoice[]>([])
-  const [selectedClonedVoice, setSelectedClonedVoice] = useState<string | null>(null)
-  const [selectedGuestClonedVoice, setSelectedGuestClonedVoice] = useState<string | null>(null)
-  const [useClonedVoice, setUseClonedVoice] = useState(false)
-  const [useClonedGuestVoice, setUseClonedGuestVoice] = useState(false)
+  // Hardcoded Ali (HOST) + Aisha (GUEST) voice configs for all audio formats
+  const hostVoiceConfig: VoiceConfig = { type: 'design', dashscopeVoiceId: 'a47_ali' }
+  const guestVoiceConfig: VoiceConfig = { type: 'design', dashscopeVoiceId: 'a47_aisha' }
 
-  // Build VoiceConfig from UI state
-  const buildVoiceConfig = useCallback((voiceId: string, isCloned: boolean, clonedId: string | null): VoiceConfig => {
-    if (isCloned && clonedId) {
-      // Find the cloned voice to get the DashScope voice ID
-      const cv = clonedVoices.find(v => v.id === clonedId)
-      if (cv?.dashscope_voice_id) {
-        return { type: 'clone', dashscopeVoiceId: cv.dashscope_voice_id, model: cv.dashscope_model || undefined }
-      }
-    }
-    if (selectedProvider === 'elevenlabs') {
-      return { type: 'elevenlabs', voiceId }
-    }
-    return { type: 'stock', voiceId: voiceId as import('@/lib/ai/dashscope-tts').QwenTTSVoice }
-  }, [clonedVoices, selectedProvider])
-
-  const hostVoiceConfig = buildVoiceConfig(selectedVoice, useClonedVoice, selectedClonedVoice)
-  const guestVoiceConfig = buildVoiceConfig(selectedGuestVoice, useClonedGuestVoice, selectedGuestClonedVoice)
+  // Script review state for audio formats
+  const [isScriptApproved, setIsScriptApproved] = useState(false)
 
   // Infographic aspect ratio state
   const [selectedAspectRatio, setSelectedAspectRatio] = useState('9:16')
@@ -202,52 +180,7 @@ export function Step6GenerateContent({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wizardData.runId])
 
-  // Fetch stock + cloned voices for audio format + auto-select brand kit voice
-  useEffect(() => {
-    if (!isAudioFormat) return
-
-    const fetchVoices = async () => {
-      try {
-        // Fetch stock voices from DB and cloned voices in parallel
-        const [stockRes, clonedRes] = await Promise.all([
-          fetch('/api/voices/stock'),
-          fetch('/api/voices'),
-        ])
-
-        // Stock voices
-        const stockData = await stockRes.json()
-        if (Array.isArray(stockData.voices)) {
-          setStockVoices(stockData.voices)
-        }
-
-        // Cloned voices
-        const clonedData = await clonedRes.json()
-        const voicesArr = Array.isArray(clonedData) ? clonedData : (clonedData.voices || [])
-        if (Array.isArray(voicesArr)) {
-          const readyVoices = voicesArr.filter((v: ClonedVoice) => v.status === 'ready')
-          console.log('[Step6] Voices fetched:', stockData.voices?.length || 0, 'stock,', readyVoices.length, 'cloned')
-          setClonedVoices(readyVoices)
-
-          // Auto-select brand kit linked voice
-          const brandKitRes = await fetch('/api/brand-kit')
-          const brandKitData = await brandKitRes.json()
-          if (brandKitData.success && brandKitData.brandKit?.cloned_voice_id) {
-            const linkedVoice = readyVoices.find(
-              (v: ClonedVoice) => v.id === brandKitData.brandKit.cloned_voice_id
-            )
-            if (linkedVoice) {
-              setSelectedClonedVoice(linkedVoice.id)
-              setUseClonedVoice(true)
-            }
-          }
-        }
-      } catch (err) {
-        console.error('[Step6] Failed to fetch voices:', err)
-      }
-    }
-
-    fetchVoices()
-  }, [isAudioFormat])
+  // Voice fetching removed — all audio formats use hardcoded Ali/Aisha voices
 
   // ── Carousel editing: template limits + slide update handler ──
   const [templateLimitsLookup, setTemplateLimitsLookup] = useState<
@@ -348,11 +281,16 @@ export function Step6GenerateContent({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isGenerating, content, error, currentVersion, imagePolling.imagePollingState, imagePolling.generatedImageUrls, audioGen.audioFile, heroImagePolling.heroImage, videoPolling.videoPollingState, videoPolling.videoUrl, videoPolling.videoProgress, videoPolling.videoStage, videoPolling.videoPollingElapsed, onRightPanelUpdate, templateLimitsLookup, handleSlideUpdated])
 
+  const isNewsRoundup = wizardData.format?.spec_name === 'News Roundup Podcast'
+  const discoveryReady = !isNewsRoundup || wizardData.articleDiscoveryStatus === 'complete' || wizardData.articleDiscoveryStatus === 'failed'
+
+  // Auto-trigger content generation on mount (waits for article discovery if News Roundup)
   useEffect(() => {
-    if (!content && !isGenerating && wizardData.runId) {
+    if (!content && !isGenerating && wizardData.runId && discoveryReady) {
       generateContent()
     }
-  }, [])
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [discoveryReady])
 
   const generateContent = async () => {
     // Abort any prior in-flight generation
@@ -867,6 +805,40 @@ export function Step6GenerateContent({
         </p>
       </div>
 
+      {/* Article discovery status for News Roundup */}
+      {isNewsRoundup && !discoveryReady && (
+        <div className="mb-4 p-3 bg-muted/50 rounded-xl border flex items-center gap-3">
+          <Spinner className="w-4 h-4" />
+          <div>
+            <p className="text-sm font-medium text-foreground font-['Montserrat',sans-serif]">Finding related stories...</p>
+            <p className="text-xs text-muted-foreground">Script generation will start once article discovery completes.</p>
+          </div>
+        </div>
+      )}
+
+      {isNewsRoundup && wizardData.additionalArticles && wizardData.additionalArticles.length > 0 && (
+        <div className="mb-4 p-3 bg-muted/50 rounded-xl border">
+          <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2 font-['Montserrat',sans-serif]">
+            Source Articles ({wizardData.additionalArticles.length + 1})
+          </p>
+          <ul className="space-y-1">
+            {wizardData.article && (
+              <li className="text-xs text-foreground font-['Montserrat',sans-serif] flex items-center gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-primary flex-shrink-0" />
+                {wizardData.article.title}
+                <span className="text-muted-foreground">(seed)</span>
+              </li>
+            )}
+            {wizardData.additionalArticles.map((a, i) => (
+              <li key={a.news_id || i} className="text-xs text-foreground font-['Montserrat',sans-serif] flex items-center gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-muted-foreground/40 flex-shrink-0" />
+                {a.title}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {/* Insufficient Credits Banner */}
       {insufficientCredits && (
         <div className="bg-primary/5 border border-primary/20 rounded-xl p-6 mb-6">
@@ -1114,7 +1086,7 @@ export function Step6GenerateContent({
           {isAudioFormat && content && (isAudioScriptOutput(content) || isPodcastScriptOutput(content)) && (() => {
             const isPodcast = isPodcastScriptOutput(content)
             const totalTurns = isPodcast
-              ? content.script.segments.reduce((acc: number, seg: any) => acc + (seg.dialogue?.length || 0), 0)
+              ? content.script.segments.reduce((acc: number, seg: { dialogue?: unknown[] }) => acc + (seg.dialogue?.length || 0), 0)
               : content.script.segments.length
 
             return (
@@ -1123,293 +1095,35 @@ export function Step6GenerateContent({
                   <svg className="w-4 h-4 text-green-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
                   </svg>
-                  Generate Audio
+                  Audio Generation
                   {isPodcast && (
                     <span className="text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full font-semibold">
-                      2-person podcast
+                      2-person
                     </span>
                   )}
                 </h4>
 
-                {/* Voice Picker(s) */}
-                {!audioGen.audioFile && (
+                {/* Voice info (hardcoded Ali + Aisha) */}
+                <div className="mb-3 flex items-center gap-2 text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                  <span className="px-2 py-0.5 bg-blue-50 text-blue-700 rounded font-medium">Ali (Host)</span>
+                  {isPodcast && <span className="px-2 py-0.5 bg-emerald-50 text-emerald-700 rounded font-medium">Aisha (Guest)</span>}
+                </div>
+
+                {/* Script review gate */}
+                {!isScriptApproved && !audioGen.audioFile && (
                   <div className="mb-3">
-                    {/* Provider Toggle */}
-                    <div className="flex gap-1 mb-3 p-0.5 bg-muted rounded-lg">
-                      <button
-                        onClick={() => { setSelectedProvider('dashscope'); setUseClonedVoice(false); setUseClonedGuestVoice(false) }}
-                        className={`flex-1 px-3 py-1.5 text-xs font-semibold rounded-md transition-all ${
-                          selectedProvider === 'dashscope'
-                            ? 'bg-background text-foreground shadow-sm'
-                            : 'text-muted-foreground hover:text-foreground'
-                        }`}
-                      >
-                        DashScope
-                      </button>
-                      <button
-                        onClick={() => { setSelectedProvider('elevenlabs'); setUseClonedVoice(false); setUseClonedGuestVoice(false) }}
-                        className={`flex-1 px-3 py-1.5 text-xs font-semibold rounded-md transition-all ${
-                          selectedProvider === 'elevenlabs'
-                            ? 'bg-background text-foreground shadow-sm'
-                            : 'text-muted-foreground hover:text-foreground'
-                        }`}
-                      >
-                        ElevenLabs
-                      </button>
-                    </div>
-
-                    {(() => {
-                      const filteredVoices = stockVoices.filter(v => v.provider === selectedProvider)
-                      const showClonedVoices = selectedProvider === 'dashscope'
-
-                      return isPodcast ? (
-                      <div className="grid grid-cols-2 gap-3">
-                        <div>
-                          <label className="block text-xs font-semibold text-blue-700 mb-1.5">Host Voice</label>
-                          <div className="space-y-1.5">
-                            {showClonedVoices && clonedVoices.map((cv) => (
-                              <div
-                                key={`host-clone-${cv.id}`}
-                                role="button"
-                                tabIndex={0}
-                                onClick={() => {
-                                  setUseClonedVoice(true)
-                                  setSelectedClonedVoice(cv.id)
-                                }}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter' || e.key === ' ') {
-                                    e.preventDefault()
-                                    setUseClonedVoice(true)
-                                    setSelectedClonedVoice(cv.id)
-                                  }
-                                }}
-                                className={`w-full p-2 rounded-lg border text-left transition-all ${
-                                  useClonedVoice && selectedClonedVoice === cv.id
-                                    ? 'border-blue-500 bg-blue-50 ring-1 ring-blue-500'
-                                    : 'border hover:border-foreground/20'
-                                }`}
-                              >
-                                <div className="text-xs font-semibold text-foreground">{cv.name}</div>
-                                <div className="text-[10px] text-muted-foreground">Cloned voice</div>
-                              </div>
-                            ))}
-                            {filteredVoices.map((v) => (
-                              <div
-                                key={v.voice_id}
-                                role="button"
-                                tabIndex={0}
-                                onClick={() => {
-                                  setUseClonedVoice(false)
-                                  setSelectedVoice(v.voice_id)
-                                }}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter' || e.key === ' ') {
-                                    e.preventDefault()
-                                    setUseClonedVoice(false)
-                                    setSelectedVoice(v.voice_id)
-                                  }
-                                }}
-                                className={`w-full p-2 rounded-lg border text-left transition-all ${
-                                  !useClonedVoice && selectedVoice === v.voice_id
-                                    ? 'border-blue-500 bg-blue-50 ring-1 ring-blue-500'
-                                    : 'border hover:border-foreground/20'
-                                }`}
-                              >
-                                <div className="flex items-center justify-between">
-                                  <div className="min-w-0">
-                                    <div className="text-xs font-semibold text-foreground">{v.voice_label}</div>
-                                    <div className="text-[10px] text-muted-foreground truncate">{v.description}</div>
-                                  </div>
-                                  {v.public_url && (
-                                    <button
-                                      onClick={(e) => {
-                                        e.stopPropagation()
-                                        audioGen.playVoicePreview(v.public_url, v.voice_id)
-                                      }}
-                                      className="p-1 rounded-full hover:bg-muted transition-colors flex-shrink-0 ml-1"
-                                      aria-label={`Preview ${v.voice_label} voice`}
-                                    >
-                                      {audioGen.previewingVoice === v.voice_id ? (
-                                        <Pause className="w-3 h-3 text-primary" />
-                                      ) : (
-                                        <Play className="w-3 h-3 text-muted-foreground" />
-                                      )}
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-emerald-700 mb-1.5">Guest Voice</label>
-                          <div className="space-y-1.5">
-                            {showClonedVoices && clonedVoices.map((cv) => (
-                              <div
-                                key={`guest-clone-${cv.id}`}
-                                role="button"
-                                tabIndex={0}
-                                onClick={() => {
-                                  setUseClonedGuestVoice(true)
-                                  setSelectedGuestClonedVoice(cv.id)
-                                }}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter' || e.key === ' ') {
-                                    e.preventDefault()
-                                    setUseClonedGuestVoice(true)
-                                    setSelectedGuestClonedVoice(cv.id)
-                                  }
-                                }}
-                                className={`w-full p-2 rounded-lg border text-left transition-all ${
-                                  useClonedGuestVoice && selectedGuestClonedVoice === cv.id
-                                    ? 'border-emerald-500 bg-emerald-50 ring-1 ring-emerald-500'
-                                    : 'border hover:border-foreground/20'
-                                }`}
-                              >
-                                <div className="text-xs font-semibold text-foreground">{cv.name}</div>
-                                <div className="text-[10px] text-muted-foreground">Cloned voice</div>
-                              </div>
-                            ))}
-                            {filteredVoices.map((v) => (
-                              <div
-                                key={v.voice_id}
-                                role="button"
-                                tabIndex={0}
-                                onClick={() => {
-                                  setUseClonedGuestVoice(false)
-                                  setSelectedGuestVoice(v.voice_id)
-                                }}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter' || e.key === ' ') {
-                                    e.preventDefault()
-                                    setUseClonedGuestVoice(false)
-                                    setSelectedGuestVoice(v.voice_id)
-                                  }
-                                }}
-                                className={`w-full p-2 rounded-lg border text-left transition-all ${
-                                  !useClonedGuestVoice && selectedGuestVoice === v.voice_id
-                                    ? 'border-emerald-500 bg-emerald-50 ring-1 ring-emerald-500'
-                                    : 'border hover:border-foreground/20'
-                                }`}
-                              >
-                                <div className="flex items-center justify-between">
-                                  <div className="min-w-0">
-                                    <div className="text-xs font-semibold text-foreground">{v.voice_label}</div>
-                                    <div className="text-[10px] text-muted-foreground truncate">{v.description}</div>
-                                  </div>
-                                  {v.public_url && (
-                                    <button
-                                      onClick={(e) => {
-                                        e.stopPropagation()
-                                        audioGen.playVoicePreview(v.public_url, v.voice_id)
-                                      }}
-                                      className="p-1 rounded-full hover:bg-muted transition-colors flex-shrink-0 ml-1"
-                                      aria-label={`Preview ${v.voice_label} voice`}
-                                    >
-                                      {audioGen.previewingVoice === v.voice_id ? (
-                                        <Pause className="w-3 h-3 text-primary" />
-                                      ) : (
-                                        <Play className="w-3 h-3 text-muted-foreground" />
-                                      )}
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
-                    ) : (
-                      <>
-                        {/* Cloned Voices Section (DashScope only) */}
-                        {showClonedVoices && clonedVoices.length > 0 && (
-                          <>
-                            <label className="block text-xs font-semibold text-foreground mb-1.5">Your Voices</label>
-                            <div className="grid grid-cols-3 gap-1.5 mb-3">
-                              {clonedVoices.map((cv) => (
-                                <div
-                                  key={cv.id}
-                                  role="button"
-                                  tabIndex={0}
-                                  onClick={() => {
-                                    setUseClonedVoice(true)
-                                    setSelectedClonedVoice(cv.id)
-                                  }}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter' || e.key === ' ') {
-                                      e.preventDefault()
-                                      setUseClonedVoice(true)
-                                      setSelectedClonedVoice(cv.id)
-                                    }
-                                  }}
-                                  className={`p-2 rounded-lg border text-left transition-all ${
-                                    useClonedVoice && selectedClonedVoice === cv.id
-                                      ? 'border-primary bg-primary/5 ring-1 ring-primary'
-                                      : 'border hover:border-foreground/20'
-                                  }`}
-                                >
-                                  <div className="text-xs font-semibold text-foreground">{cv.name}</div>
-                                  <div className="text-[10px] text-muted-foreground">Cloned voice</div>
-                                </div>
-                              ))}
-                            </div>
-                          </>
-                        )}
-
-                        <label className="block text-xs font-semibold text-foreground mb-1.5">
-                          {showClonedVoices && clonedVoices.length > 0 ? 'Stock Voices' : 'Select Voice'}
-                        </label>
-                        <div className="grid grid-cols-3 gap-1.5">
-                          {filteredVoices.map((v) => (
-                            <div
-                              key={v.voice_id}
-                              role="button"
-                              tabIndex={0}
-                              onClick={() => {
-                                setUseClonedVoice(false)
-                                setSelectedVoice(v.voice_id)
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter' || e.key === ' ') {
-                                  e.preventDefault()
-                                  setUseClonedVoice(false)
-                                  setSelectedVoice(v.voice_id)
-                                }
-                              }}
-                              className={`p-2 rounded-lg border text-left transition-all ${
-                                !useClonedVoice && selectedVoice === v.voice_id
-                                  ? 'border-primary bg-primary/5 ring-1 ring-primary'
-                                  : 'border hover:border-foreground/20'
-                              }`}
-                            >
-                              <div className="flex items-center justify-between">
-                                <div className="min-w-0">
-                                  <div className="text-xs font-semibold text-foreground">{v.voice_label}</div>
-                                  <div className="text-[10px] text-muted-foreground truncate">{v.description}</div>
-                                </div>
-                                {v.public_url && (
-                                  <button
-                                    onClick={(e) => {
-                                      e.stopPropagation()
-                                      audioGen.playVoicePreview(v.public_url, v.voice_id)
-                                    }}
-                                    className="p-1 rounded-full hover:bg-muted transition-colors flex-shrink-0 ml-1"
-                                    aria-label={`Preview ${v.voice_label} voice`}
-                                  >
-                                    {audioGen.previewingVoice === v.voice_id ? (
-                                      <Pause className="w-3 h-3 text-primary" />
-                                    ) : (
-                                      <Play className="w-3 h-3 text-muted-foreground" />
-                                    )}
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      </>
-                    )
-                    })()}
+                    <p className="text-xs text-muted-foreground mb-2 font-['Montserrat',sans-serif]">
+                      Review the script in the right panel. When satisfied, approve to generate audio.
+                    </p>
+                    <Button
+                      variant="default"
+                      size="default"
+                      onClick={() => setIsScriptApproved(true)}
+                      className="w-full"
+                    >
+                      <Check className="w-4 h-4" />
+                      Approve Script
+                    </Button>
                   </div>
                 )}
 
@@ -1420,8 +1134,8 @@ export function Step6GenerateContent({
                   </div>
                 )}
 
-                {/* Generate button */}
-                {!audioGen.audioFile && (
+                {/* Generate button (shown after script approval) */}
+                {isScriptApproved && !audioGen.audioFile && (
                   <Button
                     variant="default"
                     size="default"
@@ -1448,10 +1162,10 @@ export function Step6GenerateContent({
                 {/* Re-generate link (when audio already generated) */}
                 {audioGen.audioFile && (
                   <button
-                    onClick={() => { audioGen.setAudioFile(null); audioGen.setAudioError(null) }}
+                    onClick={() => { audioGen.setAudioFile(null); audioGen.setAudioError(null); setIsScriptApproved(false) }}
                     className="text-xs text-primary hover:text-primary/80 font-semibold"
                   >
-                    Re-generate with different voice{isPodcast ? 's' : ''}
+                    Re-generate audio
                   </button>
                 )}
               </div>

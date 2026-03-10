@@ -818,9 +818,59 @@ Generate the copy now.
         systemPrompt = audioPrompt
         maxTokens = getAudioFormatMaxTokens(format.spec_name)
 
-        const articleContent = news?.deep_research_article || news?.summary || '(No article content available)'
+        const isNewsRoundup = format.spec_name === 'News Roundup Podcast'
 
-        userPrompt = `
+        if (isNewsRoundup) {
+          // NEWS ROUNDUP: Multi-article prompt (seed + discovered articles)
+          const { data: runArticles } = await supabase
+            .from('run_articles')
+            .select('news_id, display_order')
+            .eq('run_id', runId)
+            .order('display_order', { ascending: true })
+
+          // Fetch all article details (seed + discovered)
+          const allNewsIds = [run.news_id, ...(runArticles || []).map(ra => ra.news_id)].filter(Boolean)
+          const uniqueNewsIds = Array.from(new Set(allNewsIds))
+
+          const { data: allArticles } = await supabase
+            .from('news')
+            .select('news_id, title, summary, deep_research_article, category, date')
+            .in('news_id', uniqueNewsIds)
+
+          const articleSummaries = (allArticles || []).map((a, i) => ({
+            story_number: i + 1,
+            title: a.title || '(Untitled)',
+            summary: a.deep_research_article?.slice(0, 500) || a.summary || '(No summary)',
+            category: a.category,
+            date: a.date,
+          }))
+
+          console.log(`[Content Route] News Roundup: ${articleSummaries.length} articles for run ${runId}`)
+
+          userPrompt = `
+## Articles to Cover (${articleSummaries.length} stories)
+${JSON.stringify(articleSummaries, null, 2)}
+
+---
+
+## CREATOR LENS
+${lensMarkdown}
+${brandContext ? `\n${brandContext}\n` : ''}
+---
+
+## FORMAT SPECIFICATION
+Format: ${format.spec_name}
+${JSON.stringify(format.spec_details, null, 2)}
+
+---
+
+Generate a 3–5 minute news roundup podcast script covering all ${articleSummaries.length} stories above. Each story should get roughly equal coverage (30–60 seconds each). Return structured JSON matching the schema defined in your system prompt.
+`.trim()
+        } else {
+          // STANDARD AUDIO: Single article + storyboard
+          const articleContent = news?.deep_research_article || news?.summary || '(No article content available)'
+
+          userPrompt = `
 ## SOURCE ARTICLE
 **Title:** ${news?.title || 'Untitled Article'}
 
@@ -846,6 +896,7 @@ ${JSON.stringify(format.spec_details, null, 2)}
 
 Using the storyboard as your narrative outline, produce a word-for-word broadcast script following the segment count and duration targets specified in your system prompt. Return structured JSON matching the schema defined in your system prompt.
 `.trim()
+        }
 
       } else if (textPrompt && isTextFormat) {
         // TEXT FORMAT: Use format-specific prompt with angle data (storyboard optional)

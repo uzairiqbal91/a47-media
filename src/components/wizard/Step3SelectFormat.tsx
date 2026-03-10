@@ -2,12 +2,12 @@
 
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { createClient } from '@/lib/supabase/client'
-import { Check, Video, Mic, FileText, Image, ChevronDown } from 'lucide-react'
+import { Check, Video, Mic, FileText, Image, ChevronDown, Loader2, Newspaper } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { FormatPreviewCard } from './right-panels/FormatPreviewCard'
 import { CardSlider } from './right-panels/CardSlider'
 import { RightPanelLayout } from './right-panels/RightPanelLayout'
-import type { WizardData, WizardFormatSpec, VideoType, PresenterConfig } from '@/types/wizard'
+import type { WizardData, WizardArticle, WizardFormatSpec, VideoType, PresenterConfig } from '@/types/wizard'
 import type { Presenter, PresenterBackground, PresenterComposite, TtsVoice } from '@/types/database'
 
 interface Step3Props {
@@ -295,12 +295,15 @@ export function Step3SelectFormat({
         if (details.aspect_ratio) {
           badgeLabels.push(details.aspect_ratio)
         }
+        if (details.multi_article) {
+          badgeLabels.push('multi-article')
+        }
 
         return (
           <FormatPreviewCard
             key={format.id}
             title={format.spec_name}
-            description={details.notes || undefined}
+            description={details.notes || (format.spec_name === 'News Roundup Podcast' ? 'AI discovers related stories from your seed article' : undefined)}
             badges={badgeLabels}
             selected={selectedFormatId === format.id}
             onClick={() => setSelectedFormatId(format.id)}
@@ -377,8 +380,40 @@ export function Step3SelectFormat({
 
       if (runError) throw runError
 
-      updateWizardData({ format, videoType, runId: run.id, presenterConfig })
+      const isNewsRoundup = format.spec_name === 'News Roundup Podcast'
+
+      updateWizardData({
+        format,
+        videoType,
+        runId: run.id,
+        presenterConfig,
+        ...(isNewsRoundup ? { articleDiscoveryStatus: 'discovering' as const } : {}),
+      })
       nextStep()
+
+      // Fire-and-forget article discovery for News Roundup
+      if (isNewsRoundup) {
+        fetch(`/api/runs/${run.id}/discover-articles`, { method: 'POST' })
+          .then(res => res.json())
+          .then(data => {
+            if (data.status === 'complete' || data.status === 'no_results') {
+              const discovered: WizardArticle[] = (data.articles || []).map((a: { news_id: string; title: string; summary?: string }) => ({
+                news_id: a.news_id,
+                title: a.title,
+                summary: a.summary || null,
+              }))
+              updateWizardData({
+                additionalArticles: discovered,
+                articleDiscoveryStatus: 'complete',
+              })
+            } else {
+              updateWizardData({ articleDiscoveryStatus: 'failed' })
+            }
+          })
+          .catch(() => {
+            updateWizardData({ articleDiscoveryStatus: 'failed' })
+          })
+      }
     } catch (error) {
       console.error('Error creating run:', error)
       alert('Failed to set up your content run. Please try again.')
