@@ -16,7 +16,6 @@ import {
   LayoutTemplate,
   Wand2,
   Video,
-  Radio,
   HelpCircle,
   Menu,
   Sparkles,
@@ -32,7 +31,6 @@ const navItems = [
   { label: 'Automations', href: '/dashboard/automations', icon: Wand2 },
   { label: 'Video', href: '/dashboard/video', icon: Video },
   { label: 'AI Videos', href: '/dashboard/ai-videos', icon: Sparkles },
-  { label: 'Podcasts', href: '/dashboard/podcasts', icon: Radio },
 ]
 
 function isRouteActive(pathname: string | null, href: string): boolean {
