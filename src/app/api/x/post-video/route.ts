@@ -188,11 +188,38 @@ export async function POST(req: NextRequest) {
     const tweetData = await tweetRes.json()
     if (!tweetRes.ok) throw new Error(tweetData?.detail ?? "Failed to post tweet")
 
+    // Create success notification
+    const tweetId = tweetData.data?.id
+    await serviceClient.from("notifications").insert({
+      publisher_id: user.id,
+      type: "system",
+      title: "Posted to X",
+      message: `Your video has been posted to X.`,
+      preview_data: { tweet_id: tweetId, tweet_url: tweetId ? `https://x.com/i/status/${tweetId}` : null },
+      is_read: false,
+    })
+
     return NextResponse.json({
       message: "Video posted successfully!",
-      tweet_id: tweetData.data?.id,
+      tweet_id: tweetId,
     })
   } catch (err) {
+    // Best-effort failure notification
+    try {
+      const supabase = await createClient()
+      const { data: { user: failUser } } = await supabase.auth.getUser()
+      if (failUser) {
+        const svc = await createServiceClient()
+        await svc.from("notifications").insert({
+          publisher_id: failUser.id,
+          type: "system",
+          title: "X post failed",
+          message: `Video failed to post to X: ${(err as Error).message?.slice(0, 500)}`,
+          is_read: false,
+        })
+      }
+    } catch { /* best-effort */ }
+
     return NextResponse.json({ error: (err as Error).message }, { status: 500 })
   }
 }

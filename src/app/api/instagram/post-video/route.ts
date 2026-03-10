@@ -120,11 +120,37 @@ export async function POST(req: NextRequest) {
       throw new Error(publishData?.error?.message ?? "Failed to publish reel");
     }
 
+    // Create success notification
+    await serviceClient.from("notifications").insert({
+      publisher_id: user.id,
+      type: "system",
+      title: "Instagram Reel published",
+      message: `Your Reel has been published to Instagram.`,
+      preview_data: { instagram_media_id: publishData.id },
+      is_read: false,
+    });
+
     return NextResponse.json({
       message: "Reel published successfully!",
       media_id: publishData.id,
     });
   } catch (err) {
+    // Best-effort failure notification
+    try {
+      const supabase = await createClient();
+      const { data: { user: failUser } } = await supabase.auth.getUser();
+      if (failUser) {
+        const svc = await createServiceClient();
+        await svc.from("notifications").insert({
+          publisher_id: failUser.id,
+          type: "system",
+          title: "Instagram upload failed",
+          message: `Reel failed to publish: ${(err as Error).message?.slice(0, 500)}`,
+          is_read: false,
+        });
+      }
+    } catch { /* best-effort */ }
+
     return NextResponse.json({ error: (err as Error).message }, { status: 500 });
   }
 }
