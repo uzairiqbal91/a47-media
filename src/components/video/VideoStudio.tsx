@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useCallback, useEffect } from 'react'
+import { useState, useCallback, useEffect, useRef } from 'react'
 import { useSearchParams, useRouter } from 'next/navigation'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Badge } from '@/components/ui/badge'
@@ -66,12 +66,16 @@ export function VideoStudio({ articles, videos }: VideoStudioProps) {
     privacy: 'private',
     tags: '',
   })
-  const [uploadingToYoutube, setUploadingToYoutube] = useState(false)
-  const [youtubeUploadSuccess, setYoutubeUploadSuccess] = useState(false)
-  const [youtubeUploadError, setYoutubeUploadError] = useState<string | null>(null)
+  const [youtubeModalPhase, setYoutubeModalPhase] = useState<
+    | { phase: 'form' }
+    | { phase: 'uploading' }
+    | { phase: 'success' }
+    | { phase: 'error'; message: string }
+  >({ phase: 'form' })
   const [openShareDropdown, setOpenShareDropdown] = useState<string | null>(null)
   const [showTiktokModal, setShowTiktokModal] = useState(false)
   const [tiktokUploadVideo, setTiktokUploadVideo] = useState<VideoRecord | null>(null)
+  const pollAbortRef = useRef<AbortController | null>(null)
 
   const selectedArticle = articles.find((a) => String(a.news_id) === selectedArticleId)
 
@@ -190,8 +194,12 @@ const handleShareToYoutube = async (video: VideoRecord) => {
   const handleYoutubeUpload = async () => {
     if (!youtubeUploadVideo || !youtubeForm.title) return
 
-    setUploadingToYoutube(true)
-    setYoutubeUploadError(null)
+    // Cancel any previous polling loop
+    pollAbortRef.current?.abort()
+    const abortController = new AbortController()
+    pollAbortRef.current = abortController
+
+    setYoutubeModalPhase({ phase: 'uploading' })
 
     try {
       const res = await fetch('/api/youtube/post-video', {
@@ -200,7 +208,6 @@ const handleShareToYoutube = async (video: VideoRecord) => {
         credentials: 'include',
         body: JSON.stringify({
           content_output_id: youtubeUploadVideo.id,
-          video_url: youtubeUploadVideo.video_s3_url,
           title: youtubeForm.title,
           description: youtubeForm.description,
           privacy: youtubeForm.privacy,
@@ -213,61 +220,74 @@ const handleShareToYoutube = async (video: VideoRecord) => {
 
       if (!res.ok) {
         const err = await res.json()
-        setYoutubeUploadError(err.error || 'Upload failed')
-        setUploadingToYoutube(false)
+        setYoutubeModalPhase({ phase: 'error', message: err.error || 'Upload failed' })
         return
       }
 
       // Poll for actual upload completion (runs in after())
       const contentOutputId = youtubeUploadVideo.id
-      const pollInterval = 5000 // 5s
-      const maxPollTime = 180000 // 3 min
+      const POLL_INTERVAL_MS = 5000
+      const MAX_POLL_TIME_MS = 180000 // 3 min
+      const MAX_CONSECUTIVE_FAILURES = 5
       const startTime = Date.now()
+      const supabase = createClient()
+      let consecutiveFailures = 0
 
-      const poll = async () => {
-        while (Date.now() - startTime < maxPollTime) {
-          await new Promise((r) => setTimeout(r, pollInterval))
-          try {
-            const supabase = createClient()
-            const { data } = await supabase
-              .from('content_outputs')
-              .select('youtube_upload_status, youtube_url, youtube_upload_error')
-              .eq('id', contentOutputId)
-              .single()
+      while (Date.now() - startTime < MAX_POLL_TIME_MS) {
+        if (abortController.signal.aborted) return
+        await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS))
+        if (abortController.signal.aborted) return
 
-            if (data?.youtube_upload_status === 'completed') {
-              setYoutubeUploadSuccess(true)
-              setUploadingToYoutube(false)
-              return
-            }
-            if (data?.youtube_upload_status === 'failed') {
-              setYoutubeUploadError(data.youtube_upload_error || 'Upload failed on YouTube. Please try again.')
-              setUploadingToYoutube(false)
-              return
-            }
-            // Still 'uploading' — continue polling
-          } catch {
-            // Polling error — continue
+        try {
+          const { data } = await supabase
+            .from('content_outputs')
+            .select('youtube_upload_status, youtube_url, youtube_upload_error')
+            .eq('id', contentOutputId)
+            .single()
+
+          consecutiveFailures = 0 // Reset on success
+
+          if (data?.youtube_upload_status === 'completed') {
+            setYoutubeModalPhase({ phase: 'success' })
+            return
+          }
+          if (data?.youtube_upload_status === 'failed') {
+            setYoutubeModalPhase({
+              phase: 'error',
+              message: data.youtube_upload_error || 'Upload failed on YouTube. Please try again.',
+            })
+            return
+          }
+          // Still 'uploading' — continue polling
+        } catch (pollErr) {
+          consecutiveFailures++
+          console.warn('[YouTube Poll] Query failed:', pollErr)
+          if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+            setYoutubeModalPhase({
+              phase: 'error',
+              message: 'Unable to check upload status. The upload may still be processing — check your YouTube Studio.',
+            })
+            return
           }
         }
-
-        // Timeout — but upload may still be running
-        setYoutubeUploadError('Upload is taking longer than expected. Check your YouTube Studio for status.')
-        setUploadingToYoutube(false)
       }
 
-      poll()
+      // Timeout — but upload may still be running
+      setYoutubeModalPhase({
+        phase: 'error',
+        message: 'Upload is taking longer than expected. Check your YouTube Studio for status.',
+      })
     } catch {
-      setYoutubeUploadError('Network error. Please try again.')
-      setUploadingToYoutube(false)
+      setYoutubeModalPhase({ phase: 'error', message: 'Network error. Please try again.' })
     }
   }
 
   const handleCloseYoutubeModal = () => {
+    pollAbortRef.current?.abort()
+    pollAbortRef.current = null
     setShowYoutubeModal(false)
     setYoutubeUploadVideo(null)
-    setYoutubeUploadSuccess(false)
-    setYoutubeUploadError(null)
+    setYoutubeModalPhase({ phase: 'form' })
     setYoutubeForm({ title: '', description: '', privacy: 'private', tags: '' })
   }
 
@@ -396,7 +416,7 @@ const handleShareToYoutube = async (video: VideoRecord) => {
             </div>
 
             <div className="p-6 space-y-4">
-              {youtubeUploadSuccess ? (
+              {youtubeModalPhase.phase === 'success' ? (
                 <div className="flex flex-col items-center py-8 text-center">
                   <div className="w-16 h-16 bg-green-100 rounded-full flex items-center justify-center mb-4">
                     <svg className="w-8 h-8 text-green-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -414,7 +434,7 @@ const handleShareToYoutube = async (video: VideoRecord) => {
                     Done
                   </button>
                 </div>
-              ) : youtubeUploadError ? (
+              ) : youtubeModalPhase.phase === 'error' ? (
                 <div className="flex flex-col items-center py-8 text-center">
                   <div className="w-16 h-16 bg-destructive/10 rounded-full flex items-center justify-center mb-4">
                     <svg className="w-8 h-8 text-destructive" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -423,7 +443,7 @@ const handleShareToYoutube = async (video: VideoRecord) => {
                   </div>
                   <h3 className="text-lg font-bold text-foreground mb-2">Upload failed</h3>
                   <p className="text-sm text-muted-foreground mb-6">
-                    {youtubeUploadError}
+                    {youtubeModalPhase.message}
                   </p>
                   <div className="flex gap-3 w-full">
                     <button
@@ -433,16 +453,14 @@ const handleShareToYoutube = async (video: VideoRecord) => {
                       Close
                     </button>
                     <button
-                      onClick={() => {
-                        setYoutubeUploadError(null)
-                      }}
+                      onClick={() => setYoutubeModalPhase({ phase: 'form' })}
                       className="flex-1 px-5 py-2.5 bg-primary text-white rounded-xl font-semibold hover:bg-primary/90 transition-colors"
                     >
                       Try Again
                     </button>
                   </div>
                 </div>
-              ) : uploadingToYoutube ? (
+              ) : youtubeModalPhase.phase === 'uploading' ? (
                 <div className="flex flex-col items-center py-8 text-center">
                   <div className="w-16 h-16 bg-red-50 rounded-full flex items-center justify-center mb-4">
                     <div className="animate-spin rounded-full h-8 w-8 border-2 border-red-200 border-t-[#FF0000]" />
@@ -512,7 +530,7 @@ const handleShareToYoutube = async (video: VideoRecord) => {
               )}
             </div>
 
-            {!youtubeUploadSuccess && !youtubeUploadError && !uploadingToYoutube && (
+            {youtubeModalPhase.phase === 'form' && (
               <div className="p-6 border-t flex justify-end gap-3">
                 <button
                   onClick={handleCloseYoutubeModal}

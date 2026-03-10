@@ -7,10 +7,48 @@ import { createOAuthClient } from "../route"
 
 export const maxDuration = 300 // 5 minutes — requires Vercel Pro
 
+const VALID_PRIVACY = ["private", "unlisted", "public"] as const
+const MAX_TITLE_LENGTH = 100
+const MAX_DESCRIPTION_LENGTH = 5000
+
 function extractSupabasePath(publicUrl: string): string {
   const marker = "/object/public/videos/"
   const idx = publicUrl.indexOf(marker)
   return idx === -1 ? publicUrl : publicUrl.slice(idx + marker.length)
+}
+
+function getErrorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message
+  return String(err)
+}
+
+/** Shared helper: download OAuth token + create authenticated YouTube client */
+async function getAuthenticatedYoutubeClient(
+  serviceClient: Awaited<ReturnType<typeof createServiceClient>>,
+  userId: string
+) {
+  const { data: tokenData, error: tokenError } = await serviceClient.storage
+    .from("videos")
+    .download(`${userId}/youtube/token.json`)
+
+  if (tokenError) throw new Error(`Token download failed: ${tokenError.message}`)
+
+  const tokens = JSON.parse(await tokenData.text())
+  const oauth2Client = createOAuthClient()
+  oauth2Client.setCredentials(tokens)
+
+  // Handle token refresh — persist merged tokens
+  oauth2Client.on("tokens", async (newTokens) => {
+    const merged = { ...tokens, ...newTokens }
+    await serviceClient.storage
+      .from("videos")
+      .upload(`${userId}/youtube/token.json`, Buffer.from(JSON.stringify(merged), "utf8"), {
+        contentType: "application/json",
+        upsert: true,
+      })
+  })
+
+  return { oauth2Client, tokens }
 }
 
 async function uploadToYoutube(
@@ -32,28 +70,8 @@ async function uploadToYoutube(
 
   try {
     console.log("[YouTube Upload] Step 1: Downloading OAuth token...")
-    const { data: tokenData, error: tokenError } = await serviceClient.storage
-      .from("videos")
-      .download(`${userId}/youtube/token.json`)
-
-    if (tokenError) throw new Error(`Token download failed: ${tokenError.message}`)
-
-    const tokens = JSON.parse(await tokenData.text())
+    const { oauth2Client } = await getAuthenticatedYoutubeClient(serviceClient, userId)
     console.log("[YouTube Upload] Step 2: Token loaded, setting credentials...")
-
-    const oauth2Client = createOAuthClient()
-    oauth2Client.setCredentials(tokens)
-
-    // Handle token refresh — persist merged tokens
-    oauth2Client.on("tokens", async (newTokens) => {
-      const merged = { ...tokens, ...newTokens }
-      await serviceClient.storage
-        .from("videos")
-        .upload(`${userId}/youtube/token.json`, Buffer.from(JSON.stringify(merged), "utf8"), {
-          contentType: "application/json",
-          upsert: true,
-        })
-    })
 
     console.log("[YouTube Upload] Step 3: Downloading video from Supabase...")
     const { data: videoData, error: videoError } = await serviceClient.storage
@@ -96,17 +114,18 @@ async function uploadToYoutube(
       publisher_id: userId,
       type: "system",
       title: "YouTube upload complete",
-      message: `"${title}" has been uploaded to YouTube.`,
+      message: `"${title.slice(0, MAX_TITLE_LENGTH)}" has been uploaded to YouTube.`,
       preview_data: { youtube_url: youtubeUrl, youtube_video_id: youtubeVideoId },
       is_read: false,
     })
 
     console.log("[YouTube Upload] Complete. Video ID:", youtubeVideoId)
   } catch (err) {
-    console.error("[YouTube Upload] Failed:", (err as Error).message)
+    const errorMessage = getErrorMessage(err)
+    console.error("[YouTube Upload] Failed:", errorMessage)
 
     // Update content_outputs with failure status + error message
-    const errorReason = (err as Error).message?.slice(0, 500) ?? "Unknown error"
+    const errorReason = errorMessage.slice(0, 500) || "Unknown error"
     await serviceClient
       .from("content_outputs")
       .update({ youtube_upload_status: "failed", youtube_upload_error: errorReason })
@@ -117,12 +136,12 @@ async function uploadToYoutube(
       publisher_id: userId,
       type: "system",
       title: "YouTube upload failed",
-      message: `"${title}" failed to upload: ${errorReason}`,
+      message: `"${title.slice(0, MAX_TITLE_LENGTH)}" failed to upload: ${errorReason}`,
       is_read: false,
     })
 
     // If auth error, mark connection as disconnected
-    const errorMsg = (err as Error).message.toLowerCase()
+    const errorMsg = errorMessage.toLowerCase()
     if (errorMsg.includes("invalid_grant") || errorMsg.includes("token has been expired or revoked")) {
       await serviceClient
         .from("social_connections")
@@ -142,7 +161,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
     }
 
-    const { content_output_id, title, description, privacy, tags, video_url } = await req.json()
+    const { content_output_id, title, description, privacy, tags } = await req.json()
 
     if (!content_output_id || !title) {
       return NextResponse.json(
@@ -151,36 +170,48 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    const serviceClient = await createServiceClient()
-
-    // Use passed video_url, or fall back to DB lookup
-    let resolvedVideoUrl = video_url
-    if (!resolvedVideoUrl) {
-      const { data: output } = await serviceClient
-        .from("content_outputs")
-        .select("video_url")
-        .eq("id", content_output_id)
-        .single()
-      resolvedVideoUrl = output?.video_url
+    // Input validation
+    if (title.length > MAX_TITLE_LENGTH) {
+      return NextResponse.json({ error: `Title must be ${MAX_TITLE_LENGTH} characters or fewer` }, { status: 400 })
+    }
+    if (description && description.length > MAX_DESCRIPTION_LENGTH) {
+      return NextResponse.json({ error: `Description must be ${MAX_DESCRIPTION_LENGTH} characters or fewer` }, { status: 400 })
+    }
+    if (privacy && !VALID_PRIVACY.includes(privacy)) {
+      return NextResponse.json({ error: "Invalid privacy setting. Must be private, unlisted, or public." }, { status: 400 })
     }
 
+    const serviceClient = await createServiceClient()
+
+    // Ownership check: verify content_output belongs to this user via runs table
+    const { data: output } = await serviceClient
+      .from("content_outputs")
+      .select("video_url, run_id")
+      .eq("id", content_output_id)
+      .single()
+
+    if (!output?.run_id) {
+      return NextResponse.json({ error: "Video not found" }, { status: 404 })
+    }
+
+    const { data: run } = await serviceClient
+      .from("runs")
+      .select("publisher_id")
+      .eq("id", output.run_id)
+      .single()
+
+    if (!run || run.publisher_id !== user.id) {
+      return NextResponse.json({ error: "Video not found" }, { status: 404 })
+    }
+
+    const resolvedVideoUrl = output.video_url
     if (!resolvedVideoUrl) {
       return NextResponse.json({ error: "Video not found" }, { status: 404 })
     }
 
     // Pre-check: verify the user has a YouTube channel before starting upload
     try {
-      const { data: tokenData, error: tokenError } = await serviceClient.storage
-        .from("videos")
-        .download(`${user.id}/youtube/token.json`)
-
-      if (tokenError) {
-        return NextResponse.json({ error: "YouTube not connected. Please reconnect in Settings." }, { status: 401 })
-      }
-
-      const tokens = JSON.parse(await tokenData.text())
-      const oauth2Client = createOAuthClient()
-      oauth2Client.setCredentials(tokens)
+      const { oauth2Client } = await getAuthenticatedYoutubeClient(serviceClient, user.id)
 
       const yt = google.youtube({ version: "v3", auth: oauth2Client })
       const channelRes = await yt.channels.list({ part: ["id"], mine: true })
@@ -193,7 +224,7 @@ export async function POST(req: NextRequest) {
         )
       }
     } catch (preCheckErr) {
-      const msg = (preCheckErr as Error).message?.toLowerCase() ?? ""
+      const msg = getErrorMessage(preCheckErr).toLowerCase()
       if (msg.includes("invalid_grant") || msg.includes("token has been expired or revoked")) {
         await serviceClient
           .from("social_connections")
@@ -205,9 +236,9 @@ export async function POST(req: NextRequest) {
           { status: 401 }
         )
       }
-      console.error("[YouTube Pre-check] Failed:", (preCheckErr as Error).message)
+      console.error("[YouTube Pre-check] Failed:", getErrorMessage(preCheckErr))
       return NextResponse.json(
-        { error: `YouTube pre-check failed: ${(preCheckErr as Error).message}` },
+        { error: "YouTube pre-check failed. Please try again or reconnect your account." },
         { status: 500 }
       )
     }
@@ -230,6 +261,6 @@ export async function POST(req: NextRequest) {
     })
   } catch (err) {
     console.error("[YouTube Post] Error:", err)
-    return NextResponse.json({ error: (err as Error).message }, { status: 500 })
+    return NextResponse.json({ error: "An unexpected error occurred" }, { status: 500 })
   }
 }

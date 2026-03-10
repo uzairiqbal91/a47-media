@@ -39,7 +39,7 @@ const SHARE_PLATFORMS = [
     id: 'tiktok',
     name: 'TikTok',
     color: '#010101',
-    hoverBg: 'hover:bg-neutral-100',
+    hoverBg: 'hover:bg-muted',
     icon: (
       <svg className="w-5 h-5 text-[#010101] flex-shrink-0" viewBox="0 0 24 24" fill="currentColor">
         <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-2.88 2.5 2.89 2.89 0 0 1-2.89-2.89 2.89 2.89 0 0 1 2.89-2.89c.28 0 .54.04.79.1V9.01a6.33 6.33 0 0 0-.79-.05 6.34 6.34 0 0 0-6.34 6.34 6.34 6.34 0 0 0 6.34 6.34 6.34 6.34 0 0 0 6.33-6.34V8.69a8.17 8.17 0 0 0 4.78 1.52V6.76a4.85 4.85 0 0 1-1.01-.07z" />
@@ -72,7 +72,7 @@ const SHARE_PLATFORMS = [
     id: 'x',
     name: 'X (Twitter)',
     color: '#000000',
-    hoverBg: 'hover:bg-neutral-100',
+    hoverBg: 'hover:bg-muted',
     icon: (
       <svg className="w-5 h-5 text-[#000000] flex-shrink-0" viewBox="0 0 24 24" fill="currentColor">
         <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
@@ -304,14 +304,15 @@ export function VideoLibraryGrid({
                             size="sm"
                             className="h-7 w-7 p-0 text-muted-foreground hover:text-primary"
                             onClick={(e) => toggleShareDropdown(e, video.id)}
+                            aria-label="Share video"
                           >
                             <Share2 className="w-3.5 h-3.5" />
                           </Button>
 
                           {openShareDropdown === video.id && (
-                            <div className="absolute bottom-full right-0 mb-2 w-48 bg-white rounded-xl shadow-xl border border-neutral-200 overflow-hidden z-20">
+                            <div className="absolute bottom-full right-0 mb-2 w-48 bg-card rounded-xl shadow-xl border overflow-hidden z-20">
                               <div className="p-2">
-                                <p className="text-xs text-neutral-400 font-medium px-2 py-1 mb-1">
+                                <p className="text-xs text-muted-foreground font-medium px-2 py-1 mb-1">
                                   Share to
                                 </p>
 
@@ -325,13 +326,12 @@ export function VideoLibraryGrid({
                                     >
                                       {platform.icon}
                                       <span
-                                        className="text-sm font-medium text-neutral-700 transition-colors flex-1"
-                                        style={{ '--hover-color': platform.color } as React.CSSProperties}
+                                        className="text-sm font-medium text-foreground transition-colors flex-1"
                                       >
                                         {platform.name}
                                       </span>
                                       {!connected && (
-                                        <ExternalLink className="w-3 h-3 text-neutral-300" />
+                                        <ExternalLink className="w-3 h-3 text-muted-foreground/50" />
                                       )}
                                     </button>
                                   )
