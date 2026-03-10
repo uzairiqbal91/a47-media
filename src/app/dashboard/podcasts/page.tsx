@@ -5,5 +5,5 @@ import { redirect } from 'next/navigation'
  * Redirect to library filtered by audio format.
  */
 export default function PodcastsPage() {
-  redirect('/dashboard/library?format=audio')
+  redirect('/dashboard/library')
 }

@@ -79,11 +79,15 @@ BEGIN
         WHEN v_episode.storage_path IS NOT NULL THEN
           jsonb_build_object(
             'storage_path', v_episode.storage_path,
-            'host_voice', v_episode.host_voice,
-            'guest_voice', v_episode.guest_voice,
-            'tts_provider', v_episode.tts_provider,
-            'word_count', v_episode.word_count,
-            'estimated_duration_seconds', v_episode.estimated_duration_seconds,
+            'file_url', '',  -- will be re-signed on page load
+            'voice_id', v_episode.host_voice,
+            'guest_voice_id', v_episode.guest_voice,
+            'provider', v_episode.tts_provider,
+            'model', 'qwen3-tts-vd',
+            'generated_at', v_episode.completed_at,
+            'total_segments', COALESCE(jsonb_array_length(v_episode.script_json->'script'->'segments'), 0),
+            'news_id', COALESCE(v_first_news_id::text, ''),
+            'content_version', 1,
             'migrated', true
           )
         ELSE NULL
