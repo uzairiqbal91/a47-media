@@ -91,15 +91,35 @@ async function uploadToYoutube(
       })
       .eq("id", contentOutputId)
 
+    // Create success notification
+    await serviceClient.from("notifications").insert({
+      publisher_id: userId,
+      type: "system",
+      title: "YouTube upload complete",
+      message: `"${title}" has been uploaded to YouTube.`,
+      preview_data: { youtube_url: youtubeUrl, youtube_video_id: youtubeVideoId },
+      is_read: false,
+    })
+
     console.log("[YouTube Upload] Complete. Video ID:", youtubeVideoId)
   } catch (err) {
     console.error("[YouTube Upload] Failed:", (err as Error).message)
 
-    // Update content_outputs with failure status
+    // Update content_outputs with failure status + error message
+    const errorReason = (err as Error).message?.slice(0, 500) ?? "Unknown error"
     await serviceClient
       .from("content_outputs")
-      .update({ youtube_upload_status: "failed" })
+      .update({ youtube_upload_status: "failed", youtube_upload_error: errorReason })
       .eq("id", contentOutputId)
+
+    // Create failure notification
+    await serviceClient.from("notifications").insert({
+      publisher_id: userId,
+      type: "system",
+      title: "YouTube upload failed",
+      message: `"${title}" failed to upload: ${errorReason}`,
+      is_read: false,
+    })
 
     // If auth error, mark connection as disconnected
     const errorMsg = (err as Error).message.toLowerCase()
@@ -146,6 +166,50 @@ export async function POST(req: NextRequest) {
 
     if (!resolvedVideoUrl) {
       return NextResponse.json({ error: "Video not found" }, { status: 404 })
+    }
+
+    // Pre-check: verify the user has a YouTube channel before starting upload
+    try {
+      const { data: tokenData, error: tokenError } = await serviceClient.storage
+        .from("videos")
+        .download(`${user.id}/youtube/token.json`)
+
+      if (tokenError) {
+        return NextResponse.json({ error: "YouTube not connected. Please reconnect in Settings." }, { status: 401 })
+      }
+
+      const tokens = JSON.parse(await tokenData.text())
+      const oauth2Client = createOAuthClient()
+      oauth2Client.setCredentials(tokens)
+
+      const yt = google.youtube({ version: "v3", auth: oauth2Client })
+      const channelRes = await yt.channels.list({ part: ["id"], mine: true })
+      const channels = channelRes.data.items ?? []
+
+      if (channels.length === 0) {
+        return NextResponse.json(
+          { error: "Your Google account doesn't have a YouTube channel. Create one at youtube.com before posting." },
+          { status: 400 }
+        )
+      }
+    } catch (preCheckErr) {
+      const msg = (preCheckErr as Error).message?.toLowerCase() ?? ""
+      if (msg.includes("invalid_grant") || msg.includes("token has been expired or revoked")) {
+        await serviceClient
+          .from("social_connections")
+          .update({ connected: false, connected_at: null })
+          .eq("publisher_id", user.id)
+          .eq("platform", "youtube")
+        return NextResponse.json(
+          { error: "YouTube connection expired. Please reconnect in Settings." },
+          { status: 401 }
+        )
+      }
+      console.error("[YouTube Pre-check] Failed:", (preCheckErr as Error).message)
+      return NextResponse.json(
+        { error: `YouTube pre-check failed: ${(preCheckErr as Error).message}` },
+        { status: 500 }
+      )
     }
 
     // Use after() to extend function lifetime past response
