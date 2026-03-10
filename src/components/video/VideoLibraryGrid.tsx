@@ -97,7 +97,6 @@ interface VideoLibraryGridProps {
   onDelete: (id: string) => Promise<void>
   openShareDropdown?: string | null
   setOpenShareDropdown?: Dispatch<SetStateAction<string | null>>
-  onShareToYoutube?: (video: VideoRecord) => Promise<void>
   onShareToPlatform?: (video: VideoRecord, platform: string) => void
   isConnected?: (platform: string) => boolean
 }
@@ -108,7 +107,6 @@ export function VideoLibraryGrid({
   onDelete,
   openShareDropdown = null,
   setOpenShareDropdown,
-  onShareToYoutube,
   onShareToPlatform,
   isConnected,
 }: VideoLibraryGridProps) {
@@ -149,12 +147,6 @@ export function VideoLibraryGrid({
   const handlePlatformClick = (e: React.MouseEvent, video: VideoRecord, platformId: string) => {
     e.stopPropagation()
     setOpenShareDropdown?.(null)
-
-    // YouTube has its own dedicated handler (backward compat)
-    if (platformId === 'youtube' && onShareToYoutube) {
-      onShareToYoutube(video)
-      return
-    }
 
     // Check connection status — show branded prompt if not connected
     if (isConnected && !isConnected(platformId)) {
@@ -297,7 +289,7 @@ export function VideoLibraryGrid({
                       </Button>
 
                       {/* Share dropdown */}
-                      {onShareToYoutube && setOpenShareDropdown && (
+                      {onShareToPlatform && setOpenShareDropdown && (
                         <div className="relative">
                           <Button
                             variant="ghost"

@@ -58,7 +58,8 @@ async function uploadToYoutube(
   description: string,
   privacy: string,
   tags: string[],
-  videoUrl: string
+  videoUrl: string,
+  preCheckedOAuthClient: InstanceType<typeof google.auth.OAuth2>
 ): Promise<void> {
   const serviceClient = await createServiceClient()
 
@@ -69,8 +70,8 @@ async function uploadToYoutube(
     .eq("id", contentOutputId)
 
   try {
-    console.log("[YouTube Upload] Step 1: Downloading OAuth token...")
-    const { oauth2Client } = await getAuthenticatedYoutubeClient(serviceClient, userId)
+    console.log("[YouTube Upload] Step 1: Using pre-checked OAuth client...")
+    const oauth2Client = preCheckedOAuthClient
     console.log("[YouTube Upload] Step 2: Token loaded, setting credentials...")
 
     console.log("[YouTube Upload] Step 3: Downloading video from Supabase...")
@@ -124,11 +125,18 @@ async function uploadToYoutube(
     const errorMessage = getErrorMessage(err)
     console.error("[YouTube Upload] Failed:", errorMessage)
 
-    // Update content_outputs with failure status + error message
-    const errorReason = errorMessage.slice(0, 500) || "Unknown error"
+    // Map known errors to user-friendly messages; keep raw error in logs only
+    const userFacingError = errorMessage.toLowerCase().includes("quota")
+      ? "YouTube upload quota exceeded. Please try again later."
+      : errorMessage.toLowerCase().includes("too large") || errorMessage.toLowerCase().includes("file size")
+        ? "Video file is too large for YouTube."
+        : errorMessage.toLowerCase().includes("invalid_grant") || errorMessage.toLowerCase().includes("token has been expired")
+          ? "YouTube connection expired. Please reconnect in Settings."
+          : "Upload failed. Please try again."
+
     await serviceClient
       .from("content_outputs")
-      .update({ youtube_upload_status: "failed", youtube_upload_error: errorReason })
+      .update({ youtube_upload_status: "failed", youtube_upload_error: userFacingError })
       .eq("id", contentOutputId)
 
     // Create failure notification
@@ -136,7 +144,7 @@ async function uploadToYoutube(
       publisher_id: userId,
       type: "system",
       title: "YouTube upload failed",
-      message: `"${title.slice(0, MAX_TITLE_LENGTH)}" failed to upload: ${errorReason}`,
+      message: `"${title.slice(0, MAX_TITLE_LENGTH)}" failed to upload. ${userFacingError}`,
       is_read: false,
     })
 
@@ -183,24 +191,15 @@ export async function POST(req: NextRequest) {
 
     const serviceClient = await createServiceClient()
 
-    // Ownership check: verify content_output belongs to this user via runs table
+    // Ownership check: verify content_output belongs to this user via runs join
     const { data: output } = await serviceClient
       .from("content_outputs")
-      .select("video_url, run_id")
+      .select("video_url, run_id, runs!inner(publisher_id)")
       .eq("id", content_output_id)
+      .eq("runs.publisher_id", user.id)
       .single()
 
-    if (!output?.run_id) {
-      return NextResponse.json({ error: "Video not found" }, { status: 404 })
-    }
-
-    const { data: run } = await serviceClient
-      .from("runs")
-      .select("publisher_id")
-      .eq("id", output.run_id)
-      .single()
-
-    if (!run || run.publisher_id !== user.id) {
+    if (!output) {
       return NextResponse.json({ error: "Video not found" }, { status: 404 })
     }
 
@@ -210,8 +209,10 @@ export async function POST(req: NextRequest) {
     }
 
     // Pre-check: verify the user has a YouTube channel before starting upload
+    let preCheckedOAuthClient: InstanceType<typeof google.auth.OAuth2>
     try {
       const { oauth2Client } = await getAuthenticatedYoutubeClient(serviceClient, user.id)
+      preCheckedOAuthClient = oauth2Client
 
       const yt = google.youtube({ version: "v3", auth: oauth2Client })
       const channelRes = await yt.channels.list({ part: ["id"], mine: true })
@@ -252,7 +253,8 @@ export async function POST(req: NextRequest) {
         description || "",
         privacy || "unlisted",
         tags || [],
-        resolvedVideoUrl
+        resolvedVideoUrl,
+        preCheckedOAuthClient
       )
     )
 

@@ -7,6 +7,11 @@ import { createClient, createServiceClient } from "@/lib/supabase/server"
 
 const TIKTOK_API_BASE = "https://open.tiktokapis.com/v2"
 
+function getErrorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message
+  return String(err)
+}
+
 function extractSupabasePath(publicUrl: string): string {
   const marker = "/object/public/videos/"
   const idx = publicUrl.indexOf(marker)
@@ -176,20 +181,20 @@ async function uploadToTikTok(
 
     console.log("[TikTok Upload] Complete. Video ID:", videoId, "Publish ID:", publish_id)
   } catch (err) {
-    console.error("[TikTok Upload] Failed:", (err as Error).message)
+    const errorMessage = getErrorMessage(err)
+    console.error("[TikTok Upload] Failed:", errorMessage)
 
     // Create failure notification
-    const errorReason = (err as Error).message?.slice(0, 500) ?? "Unknown error"
     await serviceClient.from("notifications").insert({
       publisher_id: userId,
       type: "system",
       title: "TikTok upload failed",
-      message: `Video failed to upload to TikTok: ${errorReason}`,
+      message: `Video failed to upload to TikTok. Please try again.`,
       is_read: false,
     })
 
     // If auth error, mark connection as disconnected
-    const errorMsg = (err as Error).message.toLowerCase()
+    const errorMsg = errorMessage.toLowerCase()
     if (
       errorMsg.includes("access_token_invalid") ||
       errorMsg.includes("token refresh failed") ||
@@ -227,15 +232,30 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    // Look up video URL from videos table
     const serviceClient = await createServiceClient()
-    const { data: output, error: outputError } = await serviceClient
-      .from("videos")
-      .select("video_url")
+
+    // Ownership check: verify content_output belongs to this user via runs table
+    const { data: output } = await serviceClient
+      .from("content_outputs")
+      .select("video_url, run_id")
       .eq("id", content_output_id)
       .single()
 
-    if (outputError || !output?.video_url) {
+    if (!output?.run_id) {
+      return NextResponse.json({ error: "Video not found" }, { status: 404 })
+    }
+
+    const { data: run } = await serviceClient
+      .from("runs")
+      .select("publisher_id")
+      .eq("id", output.run_id)
+      .single()
+
+    if (!run || run.publisher_id !== user.id) {
+      return NextResponse.json({ error: "Video not found" }, { status: 404 })
+    }
+
+    if (!output.video_url) {
       return NextResponse.json({ error: "Video not found" }, { status: 404 })
     }
 
@@ -255,6 +275,6 @@ export async function POST(req: NextRequest) {
     })
   } catch (err) {
     console.error("[TikTok Post] Error:", err)
-    return NextResponse.json({ error: (err as Error).message }, { status: 500 })
+    return NextResponse.json({ error: "An unexpected error occurred" }, { status: 500 })
   }
 }

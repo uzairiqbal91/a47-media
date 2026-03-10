@@ -79,6 +79,13 @@ export function VideoStudio({ articles, videos }: VideoStudioProps) {
 
   const selectedArticle = articles.find((a) => String(a.news_id) === selectedArticleId)
 
+  // ── Abort polling on unmount ─────────────────────────────────────────────
+  useEffect(() => {
+    return () => {
+      pollAbortRef.current?.abort()
+    }
+  }, [])
+
   // ── Close share dropdown when clicking outside ───────────────────────────
   useEffect(() => {
     const handleClickOutside = () => setOpenShareDropdown(null)
@@ -363,7 +370,6 @@ const handleShareToYoutube = async (video: VideoRecord) => {
             onDelete={handleDeleteVideo}
             openShareDropdown={openShareDropdown}
             setOpenShareDropdown={setOpenShareDropdown}
-            onShareToYoutube={handleShareToYoutube}
             onShareToPlatform={(video, platform) => {
               if (platform === 'youtube') {
                 handleShareToYoutube(video)
@@ -391,9 +397,9 @@ const handleShareToYoutube = async (video: VideoRecord) => {
       {/* YouTube Upload Modal */}
       {showYoutubeModal && (
         <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full overflow-hidden">
+          <div className="bg-card rounded-2xl shadow-2xl max-w-lg w-full overflow-hidden">
 
-            <div className="p-6 border-b border-neutral-200 flex items-center justify-between">
+            <div className="p-6 border-b flex items-center justify-between">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 bg-red-100 rounded-xl flex items-center justify-center">
                   <svg className="w-6 h-6 text-[#FF0000]" viewBox="0 0 24 24" fill="currentColor">
@@ -401,15 +407,15 @@ const handleShareToYoutube = async (video: VideoRecord) => {
                   </svg>
                 </div>
                 <div>
-                  <h2 className="text-lg font-bold text-neutral-900">Post to YouTube</h2>
-                  <p className="text-sm text-neutral-500">Fill in your video details</p>
+                  <h2 className="text-lg font-bold text-foreground">Post to YouTube</h2>
+                  <p className="text-sm text-muted-foreground">Fill in your video details</p>
                 </div>
               </div>
               <button
                 onClick={handleCloseYoutubeModal}
-                className="p-2 hover:bg-neutral-100 rounded-lg transition-colors"
+                className="p-2 hover:bg-muted rounded-lg transition-colors"
               >
-                <svg className="w-5 h-5 text-neutral-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <svg className="w-5 h-5 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
                 </svg>
               </button>
