@@ -21,6 +21,22 @@ export default function SignUpPage() {
   const [showPassword, setShowPassword] = useState(false)
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
 
+  const handleGoogleSignIn = async () => {
+    setError('')
+    setLoading(true)
+    const supabase = createClient()
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        redirectTo: `${window.location.origin}/auth/callback`,
+      },
+    })
+    if (error) {
+      setError(error.message)
+      setLoading(false)
+    }
+  }
+
   const handleSignUp = async (e: React.FormEvent) => {
     e.preventDefault()
     setError('')
@@ -134,6 +150,7 @@ export default function SignUpPage() {
         <Button
           variant="outline"
           disabled={loading}
+          onClick={handleGoogleSignIn}
           className="w-full h-11 font-semibold flex items-center justify-center gap-2 bg-white text-gray-700 border-gray-200 hover:bg-gray-50 hover:text-gray-900 mb-6"
         >
           <svg className="h-5 w-5" viewBox="0 0 24 24">
