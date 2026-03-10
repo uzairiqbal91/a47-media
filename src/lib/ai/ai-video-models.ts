@@ -87,6 +87,11 @@ export function isValidModelId(id: string): id is ModelId {
   return id in AI_VIDEO_MODELS
 }
 
+/** Human-readable labels derived from the model registry */
+export const MODEL_LABELS: Record<ModelId, string> = Object.fromEntries(
+  Object.entries(AI_VIDEO_MODELS).map(([k, v]) => [k, v.label])
+) as Record<ModelId, string>
+
 export function getDefaultOptions(modelId: ModelId): Record<string, unknown> {
   const model = AI_VIDEO_MODELS[modelId]
   const defaults: Record<string, unknown> = {}

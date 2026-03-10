@@ -4,6 +4,11 @@
 -- Path pattern: {publisher_id}/{video_id}.mp4
 -- ============================================================
 
+-- Create the bucket (idempotent — skips if already exists)
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('ai_videos', 'ai_videos', true)
+ON CONFLICT (id) DO NOTHING;
+
 -- Users can read any file (bucket is public for sharing video links)
 CREATE POLICY "Public read access for ai_videos"
   ON storage.objects FOR SELECT

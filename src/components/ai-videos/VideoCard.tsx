@@ -4,13 +4,9 @@ import { useState, useRef, useEffect } from 'react'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
-import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
+import { MODEL_LABELS, type AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import type { SubmitFormData } from './AiVideoStudio'
-
-const MODEL_LABELS: Record<string, string> = {
-  'seedance-1-5': 'Seedance 1.5',
-  'wan-2-6-t2v': 'Wan 2.6',
-}
+import { isIOS, copyToClipboard } from './utils'
 
 function timeAgo(dateStr: string): string {
   const diff = Date.now() - new Date(dateStr).getTime()
@@ -31,27 +27,7 @@ function formatElapsed(dateStr: string): string {
   return mins > 0 ? `${mins}m ${remainSecs}s` : `${secs}s`
 }
 
-// iOS detection for download fallback
-function isIOS(): boolean {
-  if (typeof navigator === 'undefined') return false
-  return /iPad|iPhone|iPod/.test(navigator.userAgent)
-}
 
-// Clipboard fallback for older browsers
-async function copyToClipboard(text: string): Promise<void> {
-  if (navigator.clipboard) {
-    return navigator.clipboard.writeText(text)
-  }
-  // Legacy fallback
-  const el = document.createElement('textarea')
-  el.value = text
-  el.style.position = 'fixed'
-  el.style.opacity = '0'
-  document.body.appendChild(el)
-  el.select()
-  document.execCommand('copy')
-  document.body.removeChild(el)
-}
 
 interface VideoCardProps {
   video: AiVideoGeneration
@@ -90,9 +66,12 @@ export function VideoCard({ video, onDelete, onRetry, onSelect }: VideoCardProps
 
   async function handleDelete() {
     setIsDeleting(true)
-    await onDelete(video.id)
-    setIsDeleting(false)
-    setShowConfirmDelete(false)
+    try {
+      await onDelete(video.id)
+      setShowConfirmDelete(false)
+    } finally {
+      setIsDeleting(false)
+    }
   }
 
   // --- IN-PROGRESS CARD ---
@@ -168,25 +147,6 @@ export function VideoCard({ video, onDelete, onRetry, onSelect }: VideoCardProps
                 Delete
               </Button>
             </div>
-          </div>
-        </div>
-      </div>
-    )
-  }
-
-  // --- CANCELLED CARD --- (shouldn't normally be shown, but handle gracefully)
-  if (video.status === 'cancelled') {
-    return (
-      <div className="rounded-xl border border-border bg-card/50 overflow-hidden opacity-60">
-        <div className="aspect-video bg-muted flex items-center justify-center">
-          <p className="text-xs text-muted-foreground">Cancelled</p>
-        </div>
-        <div className="p-3">
-          <div className="flex justify-end">
-            <Button size="sm" variant="ghost" className="h-7 px-2 text-xs text-muted-foreground hover:text-destructive"
-              onClick={() => onDelete(video.id)}>
-              Remove
-            </Button>
           </div>
         </div>
       </div>

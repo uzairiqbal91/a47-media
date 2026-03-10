@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { submitSeedanceJob, submitWanJob } from '@/lib/ai/ai-video-providers'
-import { isValidModelId } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, isValidModelId, type ModelId } from '@/lib/ai/ai-video-models'
+
+// Allow up to 60s for external API submission (Seedance/Wan submit can take up to 30s)
+export const maxDuration = 60
 
 // Auto-fail rows stuck in processing for >30 min (orphaned by crashes/timeouts)
 async function cleanupStaleJobs(
@@ -89,9 +92,15 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Invalid model — must be seedance-1-5 or wan-2-6-t2v' }, { status: 400 })
   }
 
-  const safeOptions = (options && typeof options === 'object' && !Array.isArray(options))
+  // Whitelist expected option keys per model — reject unknown keys, use defaults for missing
+  const rawOptions = (options && typeof options === 'object' && !Array.isArray(options))
     ? (options as Record<string, unknown>)
     : {}
+  const modelSchema = AI_VIDEO_MODELS[model as ModelId].options
+  const safeOptions: Record<string, unknown> = {}
+  for (const [key, def] of Object.entries(modelSchema)) {
+    safeOptions[key] = key in rawOptions ? rawOptions[key] : def.default
+  }
 
   const serviceClient = await createServiceClient()
 

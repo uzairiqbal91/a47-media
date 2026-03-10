@@ -3,31 +3,8 @@
 import { useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
-import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
-
-const MODEL_LABELS: Record<string, string> = {
-  'seedance-1-5': 'Seedance 1.5',
-  'wan-2-6-t2v': 'Wan 2.6',
-}
-
-function isIOS(): boolean {
-  if (typeof navigator === 'undefined') return false
-  return /iPad|iPhone|iPod/.test(navigator.userAgent)
-}
-
-async function copyToClipboard(text: string): Promise<void> {
-  if (navigator.clipboard) {
-    return navigator.clipboard.writeText(text)
-  }
-  const el = document.createElement('textarea')
-  el.value = text
-  el.style.position = 'fixed'
-  el.style.opacity = '0'
-  document.body.appendChild(el)
-  el.select()
-  document.execCommand('copy')
-  document.body.removeChild(el)
-}
+import { MODEL_LABELS, type AiVideoGeneration } from '@/lib/ai/ai-video-models'
+import { isIOS, copyToClipboard } from './utils'
 
 interface VideoPreviewProps {
   video: AiVideoGeneration

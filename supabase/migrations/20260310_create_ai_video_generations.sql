@@ -32,14 +32,8 @@ CREATE INDEX IF NOT EXISTS idx_ai_video_gens_rate_limit
   ON public.ai_video_generations(publisher_id, status, created_at DESC);
 
 -- Reuse existing updated_at trigger function (from brand-rag-setup migration).
--- CREATE OR REPLACE is idempotent — safe to run even if function already exists.
-CREATE OR REPLACE FUNCTION update_updated_at_column()
-RETURNS TRIGGER AS $$
-BEGIN
-  NEW.updated_at = NOW();
-  RETURN NEW;
-END;
-$$ LANGUAGE plpgsql;
+-- Do NOT use CREATE OR REPLACE here — it would silently modify the shared function
+-- used by other tables (e.g., brand_documents). The function already exists.
 
 DROP TRIGGER IF EXISTS ai_video_generations_updated_at ON public.ai_video_generations;
 CREATE TRIGGER ai_video_generations_updated_at

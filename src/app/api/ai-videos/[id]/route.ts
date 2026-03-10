@@ -108,6 +108,17 @@ export async function GET(
           return NextResponse.json({ ...row, status: 'failed' })
         }
 
+        // Size guard: reject videos over 100 MB to prevent OOM on Vercel serverless
+        const MAX_VIDEO_BYTES = 100 * 1024 * 1024
+        const contentLength = parseInt(videoResponse.headers.get('content-length') ?? '0', 10)
+        if (contentLength > MAX_VIDEO_BYTES) {
+          await serviceClient
+            .from('ai_video_generations')
+            .update({ status: 'failed', error_message: `Video too large (${Math.round(contentLength / 1024 / 1024)}MB). Max 100MB.` })
+            .eq('id', row.id)
+          return NextResponse.json({ ...row, status: 'failed', error_message: 'Video too large' })
+        }
+
         const videoBuffer = await videoResponse.arrayBuffer()
         const storagePath = `${user.id}/${row.id}.mp4`
 

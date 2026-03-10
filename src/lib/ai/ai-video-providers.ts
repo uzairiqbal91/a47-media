@@ -37,6 +37,13 @@ export function isAllowedVideoUrl(url: string): boolean {
 
 const ARK_BASE = 'https://ark.ap-southeast.bytepluses.com/api/v3'
 
+// Task IDs from external APIs must be alphanumeric (with hyphens/underscores) — defense-in-depth
+const TASK_ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/
+function validateTaskId(taskId: string, provider: string): string {
+  if (!TASK_ID_PATTERN.test(taskId)) throw new Error(`${provider}: invalid task ID format`)
+  return taskId
+}
+
 export interface SeedanceOptions {
   ratio: string       // '16:9', '9:16', '1:1', '4:3', '3:4', '21:9', 'adaptive'
   duration: number    // 5 or 10
@@ -49,8 +56,8 @@ export async function submitSeedanceJob(
   options: SeedanceOptions,
   negativePrompt?: string | null
 ): Promise<string> {
-  const apiKey = process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
-  if (!apiKey) throw new Error('ARK_API_KEY / BYTEPLUS_API_KEY not configured')
+  const apiKey = process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY
+  if (!apiKey) throw new Error('BYTEPLUS_MODELARK_API_KEY not configured')
 
   // Build content array — text prompt (+ optional negative prompt appended)
   const content: { type: string; text?: string }[] = [
@@ -81,17 +88,17 @@ export async function submitSeedanceJob(
 
   const data = await res.json()
   if (!data.id) throw new Error('Seedance: no task id in response')
-  return data.id
+  return validateTaskId(data.id, 'Seedance')
 }
 
 export async function pollSeedanceJob(taskId: string): Promise<{
   status: 'pending' | 'processing' | 'succeeded' | 'failed'
   videoUrl?: string
 }> {
-  const apiKey = process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
-  if (!apiKey) throw new Error('ARK_API_KEY / BYTEPLUS_API_KEY not configured')
+  const apiKey = process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY
+  if (!apiKey) throw new Error('BYTEPLUS_MODELARK_API_KEY not configured')
 
-  const res = await fetch(`${ARK_BASE}/contents/generations/tasks/${taskId}`, {
+  const res = await fetch(`${ARK_BASE}/contents/generations/tasks/${encodeURIComponent(taskId)}`, {
     headers: { 'Authorization': `Bearer ${apiKey}` },
     signal: AbortSignal.timeout(15_000),
   })
@@ -166,7 +173,7 @@ export async function submitWanJob(
   const data = await res.json()
   const taskId = data.output?.task_id
   if (!taskId) throw new Error('Wan: no task_id in response')
-  return taskId
+  return validateTaskId(taskId, 'Wan')
 }
 
 export async function pollWanJob(taskId: string): Promise<{
@@ -176,7 +183,7 @@ export async function pollWanJob(taskId: string): Promise<{
   const apiKey = process.env.DASHSCOPE_API_KEY
   if (!apiKey) throw new Error('DASHSCOPE_API_KEY not configured')
 
-  const res = await fetch(`${DASHSCOPE_BASE}/tasks/${taskId}`, {
+  const res = await fetch(`${DASHSCOPE_BASE}/tasks/${encodeURIComponent(taskId)}`, {
     headers: { 'Authorization': `Bearer ${apiKey}` },
     signal: AbortSignal.timeout(15_000),
   })

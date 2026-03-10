@@ -133,7 +133,11 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
         return
       }
 
-      const { id } = await res.json()
+      const { id } = await res.json().catch(() => {
+        toast.error('Failed to read server response')
+        return {} as { id?: string }
+      })
+      if (!id) return
 
       // Optimistic update — show as processing immediately
       const optimisticVideo: AiVideoGeneration = {
