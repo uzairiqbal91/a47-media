@@ -498,7 +498,9 @@ async function extractSocialViaGrok(url: string, platform: string, handle: strin
   const apiKey = process.env.OPENROUTER_API_KEY
   if (!apiKey) throw new Error('OPENROUTER_API_KEY not configured')
 
-  const userPrompt = `Analyze the ${platform} account "${handle}" (profile URL: ${url}) and provide detailed brand intelligence.
+  const userPrompt = `Analyze the ${platform} account "@${handle}" and provide detailed brand intelligence.
+
+IMPORTANT: Do NOT try to visit, fetch, or scrape the URL. Use your own training knowledge and live web search to find information about this account.
 
 Based on your knowledge of this account, provide:
 1. What this account/brand is (company, individual, product, etc.)
@@ -522,23 +524,23 @@ If this account is a well-known brand, be specific and factual. If it's a smalle
       'HTTP-Referer': 'https://publisher.ai',
     },
     body: JSON.stringify({
-      model: 'google/gemini-2.0-flash-001', // Fast (2-5s) + broad brand knowledge
+      model: 'x-ai/grok-4.1-fast:online', // Grok with live web search for social media knowledge
       messages: [
         {
           role: 'system',
-          content: 'You are a social media brand analyst with deep knowledge of major brands, businesses, and content creators across Instagram and Facebook.',
+          content: 'You are a social media brand analyst. Use your web search capabilities to find current information about brand accounts on Instagram and Facebook. Always provide substantive analysis — never say you cannot access a page or that it requires JavaScript.',
         },
         { role: 'user', content: userPrompt },
       ],
       temperature: 0.3,
       max_tokens: 2000,
     }),
-    signal: AbortSignal.timeout(45000), // 45s — Gemini Flash is fast so this is generous
+    signal: AbortSignal.timeout(45000),
   })
 
   if (!res.ok) {
     const err = await res.text()
-    throw new Error(`Grok API error ${res.status}: ${err.slice(0, 200)}`)
+    throw new Error(`Social AI analysis error ${res.status}: ${err.slice(0, 200)}`)
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -546,7 +548,13 @@ If this account is a well-known brand, be specific and factual. If it's a smalle
   const content: string = json?.choices?.[0]?.message?.content || ''
 
   if (!content || content.length < 50) {
-    throw new Error('Grok returned insufficient data for social media analysis')
+    throw new Error('AI returned insufficient data for social media analysis')
+  }
+
+  // Guard against AI returning "can't access" type responses
+  const lowerContent = content.toLowerCase()
+  if (lowerContent.includes('javascript rendering') || lowerContent.includes("can't be extracted") || lowerContent.includes('cannot access')) {
+    throw new Error('AI could not analyze this social media account. Try uploading a screenshot of the profile instead.')
   }
 
   return {
