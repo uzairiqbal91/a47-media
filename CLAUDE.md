@@ -14,7 +14,7 @@ npm run build              # Production build
 vercel ls                  # Check deployment status
 ```
 
-**Key URLs**: `/dashboard`, `/dashboard/create`, `/dashboard/templates` (`?tab=brand-kit`), `/dashboard/library`, `/dashboard/help`
+**Key URLs**: `/dashboard`, `/dashboard/create`, `/dashboard/templates` (`?tab=brand-kit`), `/dashboard/library`, `/dashboard/ai-videos`, `/dashboard/help`
 
 ---
 
@@ -39,10 +39,27 @@ vercel ls                  # Check deployment status
 - **Text limits**: `enforceTextLimits()` in `src/lib/templates/enforceTextLimits.ts` -- server-side enforcement after AI generation. Char limits > word counts. `buildTemplateLimitsLookup()` feeds per-field limits to copy prompt.
 
 ### n8n Webhooks
-- **Fire-and-forget**: Step 7 triggers webhook, DB trigger populates `generated_image_urls`, frontend polls.
+- **Awaited fetch**: `/api/webhook/n8n-images` sends payload to n8n with `callbackSecret` and **awaits** the response (not fire-and-forget) — Vercel kills the function before n8n receives it otherwise.
 - **Smart retrigger**: "Check Again" only when zero images (partial = still working).
-- **Callback**: `/api/webhook/n8n-callback` accepts `{ runId, imageUrls, sourceImageUrls }`. Auth: `N8N_CALLBACK_SECRET` Bearer token.
+- **Callback**: `/api/webhook/n8n-callback` accepts `{ runId, imageUrls, sourceImageUrls }`. Auth: lenient — skips check if `N8N_CALLBACK_SECRET` not configured (local dev), validates Bearer token if set.
+- **n8n callback arrays**: `imageUrls` and `sourceImageUrls` MUST be JSON arrays, not comma-joined strings. Use `{{JSON.stringify(Array.isArray($json.imageUrls) ? $json.imageUrls : $json.imageUrls.split(','))}}` in n8n HTTP node body.
+- **sourceImageUrls must use `/public/`**: Supabase storage URLs must include `/public/` segment — `/storage/v1/object/public/image_automation/{id}` not `/storage/v1/object/image_automation/{id}`. Without `/public/`, browser and VPS ComfyUI cannot load the images.
 - **Do NOT inject `news.image_scrape_url`** -- external URLs unreachable from VPS. Only Seedream URLs from callback.
+
+### AI Videos
+- **Seedance poll response path**: `data.content.video_url` (NOT `data.output.video_url`). BytePlus ModelArk Seedance 1.5 returns video URL at `data.content.video_url`.
+- **SSRF allowlist**: `ALLOWED_VIDEO_HOSTS` in `ai-video-providers.ts` — must include `volces.com` (Seedance CDN) and `dashscope-intl.aliyuncs.com` (Wan CDN). Uses `.endsWith()` for subdomain matching.
+- **`maxDuration = 120`**: Required on `[id]/route.ts` — downloads 8-100MB video from provider CDN and re-uploads to Supabase storage.
+- **Storage bucket `ai_videos`**: Public bucket with RLS policies on `storage.objects` — upload/delete scoped to user's own `{uid}/*` folder via `storage.foldername(name)[1]`.
+- **Stale job cleanup**: `cleanupStaleJobs()` auto-fails rows stuck in `pending`/`processing` for >30 min. Runs before rate limit check.
+- **Poll debounce**: 10s debounce on `[id]/route.ts` via `updated_at` timestamp — prevents multi-tab external API amplification.
+- **Rate limit**: 10 generations per hour per user (DB-backed, counts non-cancelled rows from last hour).
+- **DashScope Wan API**: Requires `X-DashScope-Async: enable` header. `input` has prompt/negative_prompt, `parameters` has size/duration.
+
+### Git / Merge Safety
+- **After pulling upstream**: Always run `git diff HEAD~1 HEAD --stat` to check scope. If unexpectedly large, investigate before continuing.
+- **Never "accept mine" wholesale** on merge conflicts — inspect each file, especially files you didn't author.
+- **Recovery**: `git show HEAD~1:<file>` to get pre-merge version, `git diff HEAD~1 HEAD -- <file>` to see what was removed.
 
 ### Figma
 - Body size limit: `50mb` in `next.config.js`.
@@ -57,11 +74,15 @@ vercel ls                  # Check deployment status
 | Role | Model |
 |------|-------|
 | Primary | Claude Sonnet 4.5 via OpenRouter |
+| Vision (docs/images) | Llama 4 Maverick via OpenRouter |
+| Vision (YouTube) | Llama 3.2 90B Vision via OpenRouter |
 | Search | Grok 4.1 Fast `:online` |
 | TTS (stock) | Qwen3-TTS-Instruct-Flash (DashScope) |
 | TTS (custom) | Qwen3-TTS-VD-2026-01-26 (Ali/Aisha) |
 | TTS (ElevenLabs) | eleven_multilingual_v2 |
 | I2V | BytePlus OmniHuman 1.5 |
+| T2V (Seedance) | BytePlus Seedance 1.5 via ModelArk |
+| T2V (Wan) | DashScope Wan 2.6 T2V |
 
 ### Prompt Files
 All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `audio-prompts.ts`, `infographic-prompts.ts`, `lens-prompts.ts`, `search-prompts.ts`, `video-storyboard-prompt.ts`, `help-prompts.ts`, `article-prompts.ts`
@@ -87,7 +108,7 @@ All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `aud
 
 ### AI System
 - `/src/lib/ai/index.ts` — Barrel re-exports all prompts + utilities
-- `/src/lib/ai/openrouter.ts` — callOpenRouter, callOpenRouterImageGen, parseAIResponse
+- `/src/lib/ai/openrouter.ts` — callOpenRouter, callOpenRouterVision, callOpenRouterImageGen, parseAIResponse. Vision models: VISION_MODEL (Llama 4 Maverick), YOUTUBE_VISION_MODEL (Llama 3.2 90B, exported)
 
 ### Template System
 - `/src/lib/templates/getTemplatesForCarousel.ts` — Runtime DB query with selection_criteria
@@ -146,6 +167,20 @@ All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `aud
 - `/src/app/api/carousel/[runId]/save-overrides/route.ts` — Save carousel copy edits (text + layer overrides + image_url)
 - `/src/app/api/webhook/n8n-callback/route.ts` — n8n callback: persists `generated_image_urls` + injects `sourceImageUrls` into carousel_copy
 - `/src/lib/carousel/template-layers.ts` — Template layer definitions for Konva live text rendering (1080x1350 coordinate space). Supports `type: 'text' | 'image' | 'shape'` layers with `fillColor` for shape layers (e.g. banner bar) and `staticAssetUrl` for client-side image loading (e.g. logo).
+
+### AI Video Generator
+- `/src/app/dashboard/ai-videos/page.tsx` — SSR page with auth + initial video fetch (`.limit(50)`)
+- `/src/components/ai-videos/AiVideoStudio.tsx` — Main orchestrator (form + preview + grid, polling with AbortController)
+- `/src/components/ai-videos/VideoGeneratorForm.tsx` — Prompt textarea (hero) + inline model dropdown + options + generate button
+- `/src/components/ai-videos/VideoLibraryGrid.tsx` — 3-column grid of VideoCards
+- `/src/components/ai-videos/VideoCard.tsx` — Card states: processing (shimmer), failed (retry), completed (hover-play, click-to-preview)
+- `/src/components/ai-videos/VideoPreview.tsx` — Large preview with video player, download, copy link, regenerate, delete
+- `/src/lib/ai/ai-video-models.ts` — Model registry (Seedance 1.5, Wan 2.6), options config, type exports
+- `/src/lib/ai/ai-video-providers.ts` — Submit/poll functions for BytePlus ModelArk + DashScope, SSRF URL allowlist
+- `/src/app/api/ai-videos/route.ts` — GET (list, `.limit(50)`) + POST (validate, rate limit 10/hr, submit to provider)
+- `/src/app/api/ai-videos/[id]/route.ts` — GET (poll + download + reupload, `maxDuration=120`, 10s debounce) + DELETE (soft-cancel or hard-delete)
+- `/supabase/migrations/20260310_create_ai_video_generations.sql` — Table + RLS + indexes
+- `/supabase/migrations/20260310_ai_videos_storage_policies.sql` — Storage bucket policies (user-scoped upload/delete, public read)
 
 ### Key API Routes
 - `/src/app/api/runs/[id]/content/refine/route.ts` — Content refinement (6 presets)
@@ -215,7 +250,7 @@ All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `aud
 | Variable | Purpose |
 |----------|---------|
 | `OPENROUTER_API_KEY` | AI (Claude + Grok) |
-| `DASHSCOPE_API_KEY` | TTS synthesis |
+| `DASHSCOPE_API_KEY` | TTS synthesis + Wan 2.6 T2V (AI Videos) |
 | `ELEVENLABS_API_KEY` | ElevenLabs TTS (optional) |
 | `FIGMA_API_URL` | `http://72.62.254.27:8200` |
 | `N8N_GRAPHIC_WEBHOOK_URL` | Image generation |
@@ -225,6 +260,7 @@ All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `aud
 | `YT_PROXY_URL` | `http://136.113.202.246:3200` |
 | `YT_PROXY_SECRET` | Proxy auth |
 | `BYTEPLUS_AK/SK` | OmniHuman 1.5 (VPS) |
+| `BYTEPLUS_MODELARK_API_KEY` | Seedance 1.5 T2V (AI Videos page) |
 | `ENABLE_BUNDLE_CACHE` | Remotion bundle cache (default: true) (VPS) |
 | `SCENE_CONCURRENCY` | Parallel scene processing limit (default: 2) (VPS) |
 | `DASHSCOPE_CONCURRENCY` | DashScope API call limit (default: 4) (VPS) |
@@ -259,55 +295,31 @@ Verify complete workflow and edge cases:
 - Test all regeneration flows and version navigation
 - Verify n8n image generation (download individual/all, different formats)
 
-**Recently Completed**:
-- Video pipeline speed optimization (Phase 1+2): (1) **Bundle cache** — `bundle-cache.ts` caches Remotion webpack bundle at startup, reused for all renders (saves 15-30s/job). `getBundlePublicDir()` resolves runtime asset dir inside cached bundle. (2) **Parallel scene processing** — `concurrency.ts` with p-queue (`SCENE_CONCURRENCY=2`) processes scenes concurrently; `renderMutex` serializes CPU-bound Chromium renders. (3) **Ultrafast intermediates** — `-preset ultrafast -crf 23` for intermediate encodes (`USE_ULTRAFAST_PRESET=true`), normalizeVideo drops from 2-4s → 0.3-0.6s. (4) **Smart trim** — `trimToExactDuration()` uses stream copy when drift < 0.5s (`ENABLE_SMART_TRIM=true`). (5) **Skip redundant normalize** — `SKIP_REDUNDANT_NORMALIZE=true` skips normalization on clips already at 720x1280/30fps/yuv420p. **Critical bug fixed**: Remotion `staticFile()` resolves to `{bundleLocation}/public/`, not original `publicDir`. Per-render files must go into bundle's `public/` dir via `getBundlePublicDir()`. Documented in `docs/solutions/integration-issues/remotion-bundle-cache-public-dir-mismatch.md`. **Results**: Scene processing 26.5min → 8m52s, normalizes 2-4s → 0.3-0.6s, bundle 15-30s → 0s. Feature flags: `ENABLE_BUNDLE_CACHE`, `USE_ULTRAFAST_PRESET`, `SKIP_REDUNDANT_NORMALIZE`, `ENABLE_SMART_TRIM`, `SCENE_CONCURRENCY`, `DASHSCOPE_CONCURRENCY`. VPS backup at `/opt/a47-video-worker.bak-20260306/`. (Mar 6, 2026)
-- Carousel editor performance + banner text editing: **Performance** — (A1) Removed VPS re-fetch on banner_frame/logo drag (only base_image triggers re-fetch now), (A2) `React.memo` on KonvaCanvas, EditorCanvas, PropertiesPanel, SlideStrip, EditorToolbar, (A3) RAF-batched fontSize writebacks (N re-renders → 1 per frame), (A4) debounced ResizeObserver (100ms), (A5) imperative hover updates via `useRef` + `batchDraw()` (no React re-render on hover). **Banner text** — (B1) Added `banner_text` editable text layer to all 3 breaking_news templates in `template-layers.ts` (left-aligned, Saira SemiCondensed 700, white, zIndex 2 above banner_frame). (B2) Default "BREAKING NEWS" injected on init in CarouselEditor.tsx. (B3) VPS `carousel_workflow_builder.js` updated with `banner_text` layer config + `addTextLayer()` calls for all 3 templates. **Banner frame fix** — Changed `banner_frame` from `type: 'image'` (Figma PNG with baked-in text) to `type: 'shape'` with `fillColor: '#FF3C51'` — KonvaCanvas renders a clean red Rect in live text mode, eliminating baked text showing through. Actual Figma PNG dimensions are 385x60 (not 960x80). VPS `omit_text` guard kept on banner_frame so text-free BG skips it. Also fixed SeedreamImageField hydration warning with `suppressHydrationWarning`. All deployed to VPS. (Mar 5, 2026)
-- Carousel user image upload: Added "Upload Your Own" tab to `SeedreamImageField` — users can click-to-browse or drag-and-drop JPEG/PNG/WebP images (5MB max). New API route `POST /api/carousel/upload-image` uploads to Supabase `ai-generated-images/uploads/{userId8}_{timestamp}.{ext}`. Includes HEIC-specific error message for iPhone users. Uses same `onImageSelect(url)` callback as AI generation — downstream re-render, text-free BG, and save all work identically. (Mar 5, 2026)
-- n8n callback sourceImageUrls injection: Rewrote `/api/webhook/n8n-callback` to accept optional `sourceImageUrls` array from n8n. These Seedream AI-generated URLs from Supabase `image_automation` bucket are injected into `carousel_copy.slides[i].content.image_url` so the carousel editor can fetch text-free backgrounds for live text mode. Removed the incorrect `news.image_scrape_url` injection from content route and pipeline (external URLs are unreachable from VPS). n8n workflow needs HTTP Request node alongside Respond to Webhook to POST callback with `{ runId, imageUrls, sourceImageUrls }`. Auth: `N8N_CALLBACK_SECRET` Bearer token. (Mar 5, 2026)
-- Server-side carousel text limit enforcement: Added `enforceTextLimits()` utility in `src/lib/templates/enforceTextLimits.ts`. Validates all carousel copy fields against template `max_characters` and `max_words` after AI generation, before DB insert. Smart-trims at sentence boundaries (prefers complete sentences), falls back to word boundary + period. Skips `credit` fields, recalculates `word_counts`. Also extracted `buildTemplateLimitsLookup()` as shared helper (DRYs content route + automation pipeline). Wired into both `content/route.ts` (line ~531) and `automation/pipeline.ts` (line ~568). Root cause: AI (Sonnet 4.5) generated 121 chars for a 94-char field; n8n's own truncation stripped the last word while keeping the period, producing "...was never the." instead of "...was never the target." Debug: `docs/debug/carousel-text-truncation-run-d4c00a72.md`. (Mar 3, 2026)
-- B-roll quality & smart timestamp improvements: (1) Smart timestamps via `smart-timestamp.ts` — caption-based transcript analysis picks relevant timestamps instead of fixed 5s offset (Gemini tier disabled due to hallucination — always returned 10s via OpenRouter). (2) 720x1280 forced normalization via scale+pad in `normalizeOnly()`. (3) Dynamic on-cam/b-roll split via `computeOnCamDuration()` (60/40 ratio, 3s min b-roll). (4) Timestamp-aware dedup — `isSegmentUsed()` allows different segments of same video across scenes. (5) Deeper search pool — MAX_CANDIDATES 5→8. (6) Highlight snippeting enabled. Feature flags: `ENABLE_SMART_TIMESTAMPS=true`, `ENABLE_HIGHLIGHT_SNIPPETING=true`, `ENABLE_MULTI_ORIENTATION_BROLL=false`. All deployed to VPS. Documented in `docs/solutions/integration-issues/gemini-openrouter-video-analysis-hallucination-fallback-to-transcript.md`. (Mar 2, 2026)
-- Carousel text truncation fix: `maxTokens` increased from 4096 → 8192 for both structure and copy carousel generation steps (in `content/route.ts` and `automation/pipeline.ts`). Root cause: carousel_7/10 JSON exceeded 4096 tokens, `jsonrepair` silently patched broken JSON but incomplete sentences survived. Also injected `templateLimitsLookup` with per-field `max_characters` into the copy prompt so step 2 has actual DB character limits. (Mar 1, 2026)
-- B-roll clip scorer title-match relevance bonus: `clip-scorer.ts` now considers candidate titles — shown to Haiku vision + keyword extraction bonus (+0.10 for 1 match, +0.15 for 2+). Fixes topically-perfect YouTube clips losing to generic Pexels stock footage. `clip-acquirer.ts` passes `candidateTitles` to `scoreClips()`. Documented in `docs/solutions/logic-errors/clip-scorer-ignoring-title-relevance-bonus.md`. Deployed to VPS. (Mar 1, 2026)
-- Visual orchestrator B-roll quality fixes: YouTube-friendly system prompt rules in `visual-orchestrator.ts` + hybrid query merge in `applyVisualBrief()` (interleaves entity queries at positions 0,2 with narrative queries at 1,3). Run analysis confirmed dramatic improvement in B-roll relevance. (Mar 1, 2026)
-- DataCard dim overlay: Soft black background overlay (45% opacity) fades in before DataCard appears and fades out when it exits. Self-contained in `DataCard.tsx` — only activates for data cards. Deployed to VPS. (Mar 1, 2026)
-- Carousel per-slide re-render 502 fix: `render-slide` route was calling `/api/a47/render` (Figma backend) instead of `/api/comfyui/render-slide` (ComfyUI). Fix: ported 144KB n8n workflow builder JS to VPS as `carousel_workflow_builder.js`, added `POST /api/comfyui/render-slide` FastAPI proxy endpoint (node subprocess → ComfyUI → Supabase upload), updated Next.js route to inject logo from `brand_kits` + credit fallback, use `GraphicEdits/{runId}/` path to bypass `on_graphic_image_upload` DB trigger. Also consolidated 3 edit buttons → single "Edit Slide X" below thumbnails, hidden on end slides. End-to-end test passed. Documented in `docs/solutions/integration-issues/carousel-render-slide-wrong-vps-endpoint.md`. (Mar 3, 2026)
-- Carousel 5 webhook fix: n8n webhook wasn't triggering for Carousel 5 format. Root cause: condition checked `wizardData.storyboard?.graphic_structure` (can be null) instead of `isCarouselFormat`. Also fixed wrong table name `content_runs` → `runs` in `/api/webhook/n8n-images/route.ts`. (Mar 1, 2026)
-- BytePlus OmniHuman 429 timeout fix: Increased `DEFAULT_TIMEOUT_MS` from 180,000ms (3 min) to 600,000ms (10 min) in `omnihuman.ts`. Client-side timeout was creating orphaned tasks that blocked BytePlus concurrency slot for hours. Documented in `docs/solutions/integration-issues/byteplus-omnihuman-429-client-timeout-mismatch.md`. (Mar 1, 2026)
-- VPS deployment fix: Discovered stale root-level `remotion/` directory was overwriting compiled JS during `cp -r remotion dist/`. Fixed deploy command to explicitly copy from `worker/remotion/`. Documented in `docs/solutions/build-errors/remotion-deployment-stale-source-overwrite.md`. (Mar 1, 2026)
-- Voice Design custom voices for Ali & Aisha: Created via DashScope Voice Design API (`qwen3-tts-vd-2026-01-26`), baked-in personality/prosody. Voice IDs stored in `tts_voices` table, `presenters.default_voice` updated. TTS pipeline auto-routes `qwen-tts-vd-*` voices to Voice Design model. Step 3 dropdown shows description as primary label for design voices, sorted to top. (Feb 26, 2026)
-- OmniHuman 1.5 integration: BytePlus audio-driven talking head replaces DashScope wan2.6-i2v for presenter on-cam clips. `worker/pipeline/omnihuman.ts` handles submit→poll→download with concurrency mutex (1 concurrent request). Signed requests via `byteplus-signer.ts`. (Feb 26, 2026)
-- Crossfade scene transitions: `xfadeConcat()` in `video.ts` — FFmpeg `xfade`+`acrossfade` with 0.4s dissolve between scenes. Hides OmniHuman pose discontinuities. Falls back to hard-cut on failure. Used for presenter/voiceover; kinetic stays hard-cut. (Feb 26, 2026)
-- Longer on-cam clips: `onCamDurationSec` increased from 3→5s in script expander, minimum scene duration raised to 7s in storyboard prompt. Reduces cut frequency by ~40%, giving OmniHuman gestures time to settle. (Feb 26, 2026)
-- Video quality brainstorm: `docs/brainstorms/2026-02-25-video-quality-review-brainstorm.md` — 4 issues (robotic voice, avatar-voice mismatch, hand discontinuity, format variety) with priority matrix and phased improvement plan. (Feb 25-26, 2026)
-- GCP YouTube download proxy deployed: Express proxy on `a47-yt-proxy` VM (`136.113.202.246:3200`), PM2 managed, Bearer auth, firewall-restricted to Hostinger IP. clip-acquirer.ts integrated with proxy-first fallback chain. End-to-end tested — 3/5 B-roll clips via proxy in test run. (Feb 25, 2026)
-- GCP YouTube download proxy plan: Architecture, VM setup guide, security hardening. See `docs/plans/2026-02-24-feat-gcp-youtube-download-proxy-plan.md` (Feb 24, 2026)
-- YouTube Data API v3 replaced with GCP proxy search: Removed `searchYouTube()`, `YOUTUBE_API_KEY`, quota tracking. New `downloadViaProxySearch()` calls `POST /search-download` on GCP proxy — yt-dlp native `ytsearch` (better relevance, no quota). `AcquiredClip` now includes `videoId`, `videoTitle`, `query` for run log traceability. (Feb 25, 2026)
-- YouTube cookies fix: yt-dlp `--cookies` flag deployed + cookies.txt on VPS + PM2 restart to pick up file (Feb 24, 2026)
-- A/V sync timing orchestrator: `timing-orchestrator.ts` as single source of truth for scene offsets, whisper.cpp word-level timestamps, FFmpeg PTS reset flags, replaced 3 independent offset accumulators (Feb 24, 2026)
-- Performance analysis documented: 7 bottlenecks identified (Remotion re-bundle 15-30s, sequential scenes 60-120s, redundant normalizeVideo 20-40s) — see `video-pipeline-performance.md` memory file (Feb 24, 2026)
-- B-roll duration trim fix: explicit `trimToExactDuration()` after `concatClips()` in all 3 modes — FFmpeg `-shortest` is unreliable with `-c:v copy` (Feb 24, 2026)
-- Vercel Analytics CSP fix: added `https://va.vercel-scripts.com` to `script-src` in `next.config.js` (Feb 24, 2026)
-- Video polling UI fix: `setIsGenerating(false)` before `startPolling()` in Step6 video branch (Feb 24, 2026)
-- B-roll clip acquisition: YouTube (yt-dlp) → Pexels API → T2I+Ken Burns per-clip fallback chain, streaming downloads, Zod API validation, URL allowlist, yt-dlp cache, query sanitization (Feb 24, 2026)
-- News detail page improvements: title from deep research, expandable origin, 500-word extraction limit, relevance signals strip (Feb 23, 2026)
-- Automation wireup: wizard 8→5 steps, Run Now, validation before toggle, execution engine with article/angle selection, help docs, credit system, onboarding checklist, FAQ chatbot (Feb 22, 2026)
-- Wizard right panel redesign: 40/60 split layout, AnimatePresence transitions, RecipeCard context accumulator, per-step detail views (Feb 22, 2026)
-- Video pipeline fixes: CSP media-src for Supabase video playback, video player on history page, storyboard maxTokens 6144→8192 for video (Feb 21, 2026)
-- Video automation pipeline: dynamic video types (presenter/voiceover/kinetic), VPS worker integration, frontend polling (Feb 21, 2026)
-- Platform redesign Phases 11-22: full Figma design parity, semantic tokens, glassmorphism removal, sidebar/header/landing/auth/settings/lens/library/automations (Feb 20, 2026)
-- Audio content generation pipeline: Short Audio format with structured JSON script + Qwen3-TTS synthesis (Feb 19, 2026)
-- Video script route migrated from OpenAI to OpenRouter (Feb 19, 2026)
-- Search card UX: expandable cards with executive summary (Feb 11, 2026)
-- Smart retrigger: "Check Again" button now retriggers n8n webhook when zero images (Feb 11, 2026)
-- Keyword web search (Feb 10, 2026)
-- Carousel copy quality fixes (Feb 10, 2026)
-- Figma template integration (Feb 6, 2026)
+**Recently Completed** (older entries in [docs/HISTORY.md](docs/HISTORY.md)):
+- AI Video Generator page (`/dashboard/ai-videos`): Full-stack text-to-video generation with Seedance 1.5 (BytePlus) and Wan 2.6 (DashScope). Components: AiVideoStudio, VideoGeneratorForm, VideoLibraryGrid, VideoPreview. Backend polls provider API → downloads to Supabase `ai_videos` bucket. Rate limit 10/hr/user (DB-backed). P1/P2 code review fixes: `maxDuration=120`, storage RLS policies, stale job cleanup, pagination, buffer optimization, poll debounce. Documented in `docs/solutions/security-issues/video-generator-code-review-p1-p2-fixes.md`. (Mar 10, 2026)
+- Carousel "Current" image tab fix + upload size fix: n8n `/public/` URL fix, array serialization fix, upload compression threshold 4MB→3.5MB, `MAX_FILE_SIZE` raised to 10MB client / 4MB server. (Mar 8, 2026)
+- Merge regression fix (a8d56e0): PR #87 overwrote 76 files via "accept mine" merge. Restored 12 files. Documented in `docs/solutions/code-review/merge-conflict-accept-mine-silent-feature-reversion.md`. (Mar 7, 2026)
+- Video pipeline speed optimization: Bundle cache (15-30s→0s), parallel scene processing (26.5min→8m52s), ultrafast intermediates, smart trim. Feature flags: `ENABLE_BUNDLE_CACHE`, `SCENE_CONCURRENCY`, `DASHSCOPE_CONCURRENCY`. (Mar 6, 2026)
+- Carousel editor performance + banner text editing: React.memo, RAF-batched fontSize, imperative hover. Banner text layer on breaking_news templates. Banner frame changed from image→shape. (Mar 5, 2026)
+- Carousel user image upload + n8n callback sourceImageUrls injection. (Mar 5, 2026)
+- Server-side carousel text limit enforcement: `enforceTextLimits()` in `src/lib/templates/enforceTextLimits.ts`. (Mar 3, 2026)
+- Carousel per-slide re-render 502 fix: Ported n8n workflow builder to VPS, new `/api/comfyui/render-slide` endpoint. (Mar 3, 2026)
+- B-roll quality improvements: Smart timestamps, clip scorer title-match bonus, visual orchestrator hybrid queries, DataCard dim overlay. (Mar 1-2, 2026)
+- Carousel fixes: Text truncation (maxTokens 4096→8192), Carousel 5 webhook, OmniHuman 429 timeout, VPS deployment stale dir. (Mar 1, 2026)
 
 ---
 
 ## Active Issues
 
-- n8n download testing: Individual/batch download and ZIP handling need verification
-- Mobile scroll performance: Large content may lag
-- API timeout handling: Long AI generation needs progress indicators
-- Multiple GoTrueClient warning: Cosmetic -- implement singleton pattern
+- **Run status naming** (P1): `Step6ReviewStoryboard` sets `'complete'`, content route sets `'completed'` — intentional dual-status but confusingly similar. Dashboard/library filter on `'completed'` only. Consider renaming `'complete'` → `'storyboard_approved'`.
+- **Pexels host allowlist** (P1): `clip-acquirer.ts` line 385 uses `.endsWith(h)` for host validation — allows subdomain bypass (e.g. `evil-videos.pexels.com`). Fix: `host === h || host.endsWith('.' + h)`.
+- **API timeout handling** (P2): Content/storyboard routes missing `maxDuration` export — Vercel may kill long AI calls. Step7 lacks `AbortController`. Progress UI exists but backend timeout resilience incomplete.
+- Mobile scroll performance (P3): No virtualization/lazy loading for large content displays. Low priority unless users report lag.
+
+### Resolved (Verified Mar 8, 2026)
+- ~~n8n download/ZIP~~: Code fully implemented (`handleDownloadSingle`, `handleDownloadZip` in FinalContentDisplay). QA task only.
+- ~~GoTrueClient warning~~: `@supabase/ssr` has built-in singleton pattern (`cachedBrowserClient`). No action needed.
+- ~~Missing auth on API routes~~ (027): All `/api/runs/[id]/` routes now have `getUser()` + `publisher_id` ownership checks.
+- ~~Audio storyboard exemption~~ (039): `isStoryboardExempt()` in `format-config.ts` exempts audio format.
+- ~~brand_kits 406~~: `.eq('publisher_id', user.id)` + PGRST116 handling present in Step7.
+- ~~library privacy~~: Library queries user's own `runs` (not `news` table). Dashboard has `source_type = editorial` filter.

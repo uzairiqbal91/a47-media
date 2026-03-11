@@ -813,6 +813,7 @@ export function Step7GenerateContent({
                   carouselCopy={content.carousel_copy}
                   generatedImageUrls={generatedImageUrls}
                   formatSpecName={wizardData.format?.spec_name || ''}
+                  runId={wizardData.runId || undefined}
                 />
               ) : (
                 <div className="bg-white/60 rounded-xl border border-neutral-200 overflow-hidden">

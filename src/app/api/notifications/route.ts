@@ -13,20 +13,21 @@ export async function GET(request: NextRequest) {
 
     const { searchParams } = new URL(request.url)
     const limit = parseInt(searchParams.get('limit') || '10')
+    const offset = parseInt(searchParams.get('offset') || '0')
     const unreadOnly = searchParams.get('unread_only') === 'true'
 
     let query = supabase
       .from('notifications')
-      .select('*')
+      .select('*', { count: 'exact' })
       .eq('publisher_id', user.id)
       .order('created_at', { ascending: false })
-      .limit(limit)
+      .range(offset, offset + limit - 1)
 
     if (unreadOnly) {
       query = query.eq('is_read', false)
     }
 
-    const { data: notifications, error } = await query
+    const { data: notifications, error, count: totalCount } = await query
 
     if (error) {
       console.error('Error fetching notifications:', error)
@@ -44,6 +45,7 @@ export async function GET(request: NextRequest) {
       success: true,
       notifications: notifications || [],
       unread_count: unreadCount || 0,
+      total_count: totalCount || 0,
     })
   } catch (error) {
     console.error('Error in GET /api/notifications:', error)

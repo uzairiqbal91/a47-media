@@ -83,7 +83,7 @@ export function getProviderName(config: VoiceConfig): 'dashscope' | 'elevenlabs'
 // VOICE CONFIG VALIDATION
 // ============================================
 
-const VALID_VOICE_CONFIG_TYPES = ['stock', 'clone', 'elevenlabs'] as const
+const VALID_VOICE_CONFIG_TYPES = ['stock', 'design', 'clone', 'elevenlabs'] as const
 // ElevenLabs voice IDs are 20-char alphanumeric strings
 const ELEVENLABS_VOICE_ID_PATTERN = /^[a-zA-Z0-9]{15,30}$/
 
@@ -114,6 +114,12 @@ export function validateVoiceConfig(config: unknown): string | null {
   if (c.type === 'stock') {
     if (!c.voiceId || typeof c.voiceId !== 'string') {
       return 'Stock voice config must include a voiceId string'
+    }
+  }
+
+  if (c.type === 'design') {
+    if (!c.dashscopeVoiceId || typeof c.dashscopeVoiceId !== 'string') {
+      return 'Design voice config must include a dashscopeVoiceId string'
     }
   }
 

@@ -34,6 +34,16 @@ export interface BrollLog {
   }>;
   fallbackUsed: boolean;
   totalImages: number;
+  candidatesDownloaded?: number;
+  clips?: Array<{
+    source: string;
+    durationSec: number;
+    videoId?: string;
+    videoTitle?: string;
+    query?: string;
+    acquisitionElapsedMs?: number;
+  }>;
+  scoringTokenUsage?: { inputTokens: number; outputTokens: number };
 }
 
 export interface I2VLog {
@@ -59,7 +69,7 @@ export interface SceneLog {
   videoPrompt: string;
   brollQueries: string[];
   brollImagePrompts: string[];
-  onCamDurationSec: number;
+  onCamDurationSec?: number;
   tts: TTSLog | null;
   broll: BrollLog | null;
   i2v: I2VLog | null;
@@ -80,12 +90,14 @@ export interface ScriptExpansionLog {
     id: string;
     beatRef: string;
     dialogue: string;
+    onCamDialogue?: string;
+    brollNarration?: string;
     ttsVoice: string;
     ttsInstructions: string;
     videoPrompt: string;
     brollQueries: string[];
     brollImagePrompts: string[];
-    onCamDurationSec: number;
+    onCamDurationSec?: number;
     presenter: string;
     overlayIntents?: unknown[];
   }>;
@@ -138,7 +150,18 @@ export interface RunLog {
     captionCount: number | null;
     remotionFrames: number | null;
     finalVideoUrl: string | null;
+    transitionsEnabled?: boolean;
+    splitDialogueEnabled?: boolean;
   };
+
+  orchestrator?: {
+    inputTokens: number;
+    outputTokens: number;
+  } | null;
+
+  visualBrief?: unknown | null;
+
+  highlightFinder?: Record<string, unknown> | null;
 
   uploads: Array<{
     type: string;
@@ -213,6 +236,18 @@ export class RunLogger {
 
   setAssembly(data: Partial<RunLog['assembly']>): void {
     Object.assign(this.log.assembly, data);
+  }
+
+  setOrchestratorTokens(inputTokens: number, outputTokens: number): void {
+    this.log.orchestrator = { inputTokens, outputTokens };
+  }
+
+  setVisualBrief(brief: unknown): void {
+    this.log.visualBrief = brief;
+  }
+
+  setHighlightFinder(data: Record<string, unknown>): void {
+    this.log.highlightFinder = data;
   }
 
   setCompleted(finalVideoUrl: string): void {

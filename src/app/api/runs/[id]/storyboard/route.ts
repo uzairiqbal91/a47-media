@@ -116,9 +116,9 @@ export async function POST(
     let videoBeatGuidance = ''
     let durationSec = 0
     let totalWords = 0
+    let contentDurationSec = 0
     if (formatType === 'video') {
       durationSec = parseDurationSeconds(specDetails as Record<string, unknown>)
-      totalWords = Math.round(durationSec * 2.5)
 
       // Scene count range based on duration
       let sceneRange = '3-5'
@@ -127,14 +127,23 @@ export async function POST(
       else if (durationSec <= 90) sceneRange = '4-6'
       else sceneRange = '5-8'
 
+      // Subtract transition overhead from content duration
+      // Transition clips (~1s each) are inserted between scenes
+      const TRANSITION_DURATION_SEC = 1.0
+      const maxScenes = parseInt(sceneRange.split('-')[1], 10) || 5
+      const transitionOverhead = (maxScenes - 1) * TRANSITION_DURATION_SEC
+      contentDurationSec = Math.max(durationSec - transitionOverhead, durationSec * 0.8)
+      totalWords = Math.round(contentDurationSec * 2.5)
+
       videoBeatGuidance = `
 VIDEO TIMING CONTRACT:
-- Target duration: ${durationSec}s
+- Target total duration: ${durationSec}s (including ~${Math.round(transitionOverhead)}s for branded transitions between scenes)
+- Content duration: ${contentDurationSec}s (narration + visuals)
 - Scene count: ${sceneRange} scenes
 - Total word budget: ${totalWords} words (HARD TARGET, ±5% tolerance = ${Math.round(totalWords * 0.95)}-${Math.round(totalWords * 1.05)} words)
 - Words per second: 2.5 (TTS calibration rate)
 - Per scene: 5-10s duration
-- Timestamps MUST be contiguous and sum to EXACTLY ${durationSec}s
+- Timestamps MUST be contiguous and sum to EXACTLY ${contentDurationSec}s
 - Narration MUST be complete, speakable, TTS-ready text — NOT summaries or outlines
 
 WORD-TO-DURATION TABLE:
@@ -192,10 +201,10 @@ Generate a production-ready video storyboard for this story.
 CRITICAL REQUIREMENTS:
 1. Design the best narrative structure for this story + angle + creator voice + duration.
 2. Write FINAL TTS-ready dialogue in each beat's narration field — every word will be spoken aloud exactly as written by text-to-speech. There is NO expansion step after you.
-3. Hit the total word budget within ±5% of ${totalWords} words (= ${durationSec}s × 2.5 words/sec).
+3. Hit the total word budget within ±5% of ${totalWords} words (= ${contentDurationSec}s content × 2.5 words/sec).
 4. Each beat's word count must match its duration at 2.5 words/second. Include word_count per beat.
 5. Write all dialogue in the creator's voice from the lens document.
-6. Ensure timestamps are contiguous and sum to EXACTLY ${durationSec}s.
+6. Ensure timestamps are contiguous and sum to EXACTLY ${contentDurationSec}s (content duration, excluding transitions).
 7. Include presenter name in generation_meta.presenter ("${(run.presenters as any)?.slug || 'ali'}").
 8. Include all universal elements (narrative_framework, narrative_strategy, audience_starting_point, key_facts, pacing_notes, quality_checks).
 `.trim()
@@ -274,9 +283,8 @@ Make it actionable for content creators to execute from.
       const actualWords = beats.reduce((sum: number, b: any) => {
         return sum + (b.narration || '').split(/\s+/).filter(Boolean).length
       }, 0)
-      const targetWords = Math.round(durationSec * 2.5)
-      const deviation = targetWords > 0 ? Math.abs(actualWords - targetWords) / targetWords : 0
-      console.log(`[Storyboard] Word budget: target=${targetWords}, actual=${actualWords}, deviation=${(deviation * 100).toFixed(1)}%, beats=${beats.length}`)
+      const deviation = totalWords > 0 ? Math.abs(actualWords - totalWords) / totalWords : 0
+      console.log(`[Storyboard] Word budget: target=${totalWords} (content), actual=${actualWords}, deviation=${(deviation * 100).toFixed(1)}%, beats=${beats.length}, totalDuration=${durationSec}s`)
     }
 
     // Get existing storyboard versions to determine next version number

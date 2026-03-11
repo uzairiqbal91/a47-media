@@ -235,6 +235,7 @@ export function FinalContentVersionedDisplay({
             generatedImageUrls={selectedVersion.generated_image_urls || null}
             formatSpecName={formatSpecName}
             audioFile={selectedVersion.audio_file || null}
+            runId={runId}
           />
         )}
 

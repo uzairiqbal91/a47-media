@@ -1,6 +1,11 @@
 import { createClient, createServiceClient } from "@/lib/supabase/server"
 import { NextRequest, NextResponse } from "next/server"
 
+function getErrorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message
+  return String(err)
+}
+
 function extractSupabasePath(publicUrl: string): string {
   const marker = "/object/public/videos/"
   const idx = publicUrl.indexOf(marker)
@@ -61,15 +66,41 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
     }
 
-    const { video_url, tweet_text } = await req.json()
+    const { content_output_id, tweet_text } = await req.json()
 
-    if (!video_url) {
-      return NextResponse.json({ error: "video_url is required" }, { status: 400 })
+    if (!content_output_id) {
+      return NextResponse.json({ error: "content_output_id is required" }, { status: 400 })
     }
 
     const serviceClient = await createServiceClient()
 
-    // 2. Download token from Supabase
+    // 2. Ownership check: verify content_output belongs to this user via runs table
+    const { data: output } = await serviceClient
+      .from("content_outputs")
+      .select("video_url, run_id")
+      .eq("id", content_output_id)
+      .single()
+
+    if (!output?.run_id) {
+      return NextResponse.json({ error: "Video not found" }, { status: 404 })
+    }
+
+    const { data: run } = await serviceClient
+      .from("runs")
+      .select("publisher_id")
+      .eq("id", output.run_id)
+      .single()
+
+    if (!run || run.publisher_id !== user.id) {
+      return NextResponse.json({ error: "Video not found" }, { status: 404 })
+    }
+
+    const video_url = output.video_url
+    if (!video_url) {
+      return NextResponse.json({ error: "Video not found" }, { status: 404 })
+    }
+
+    // 3. Download token from Supabase
     const { data: tokenData, error: tokenError } = await serviceClient.storage
       .from("videos")
       .download(`${user.id}/x/token.json`)
@@ -188,11 +219,39 @@ export async function POST(req: NextRequest) {
     const tweetData = await tweetRes.json()
     if (!tweetRes.ok) throw new Error(tweetData?.detail ?? "Failed to post tweet")
 
+    // Create success notification
+    const tweetId = tweetData.data?.id
+    await serviceClient.from("notifications").insert({
+      publisher_id: user.id,
+      type: "system",
+      title: "Posted to X",
+      message: `Your video has been posted to X.`,
+      preview_data: { tweet_id: tweetId, tweet_url: tweetId ? `https://x.com/i/status/${tweetId}` : null },
+      is_read: false,
+    })
+
     return NextResponse.json({
       message: "Video posted successfully!",
-      tweet_id: tweetData.data?.id,
+      tweet_id: tweetId,
     })
   } catch (err) {
-    return NextResponse.json({ error: (err as Error).message }, { status: 500 })
+    // Best-effort failure notification
+    try {
+      const supabase = await createClient()
+      const { data: { user: failUser } } = await supabase.auth.getUser()
+      if (failUser) {
+        const svc = await createServiceClient()
+        await svc.from("notifications").insert({
+          publisher_id: failUser.id,
+          type: "system",
+          title: "X post failed",
+          message: `Video failed to post to X. Please try again.`,
+          is_read: false,
+        })
+      }
+    } catch { /* best-effort */ }
+
+    console.error("[X Post] Error:", getErrorMessage(err))
+    return NextResponse.json({ error: "An unexpected error occurred" }, { status: 500 })
   }
 }

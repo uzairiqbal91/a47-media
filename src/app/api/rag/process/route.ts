@@ -200,6 +200,7 @@ async function processDocument(doc: ProcessableDocument, userId: string) {
     // Don't store large base64 images in metadata — remove before saving
     delete extractionMetadata.image_base64
     delete extractionMetadata.embedded_images
+    delete extractionMetadata.social_post_image_base64
 
     const updatedMetadata: Record<string, unknown> = {
       ...(doc.metadata as Record<string, unknown>),
@@ -327,24 +328,24 @@ async function analyzeDocument(
 
 
   console.log(`[RAG Analyze] Running synthesis for: ${doc.file_name}`)
-  const isSocialMedia = fileType === 'url' && extractionMeta.site_type === 'social_media'
-  const isWebPage = fileType === 'url' && !isSocialMedia && !isSocialPost
 
-  let synthesisPrompt = DOCUMENT_SYNTHESIS_PROMPT
-  let synthesisModel: string | undefined
-  if (isSocialPost) {
-    synthesisPrompt = SOCIAL_POST_SYNTHESIS_PROMPT
-    synthesisModel = GEMINI_FLASH_MODEL
-    console.log(`[RAG Analyze] Using social post synthesis + Gemini Flash`)
-  } else if (isSocialMedia) {
-    synthesisPrompt = SOCIAL_MEDIA_SYNTHESIS_PROMPT
-    synthesisModel = GEMINI_FLASH_MODEL
-    console.log(`[RAG Analyze] Using social media prompt + Gemini Flash`)
-  } else if (isWebPage) {
-    synthesisPrompt = WEB_PAGE_SYNTHESIS_PROMPT
-    synthesisModel = GEMINI_FLASH_MODEL
-    console.log(`[RAG Analyze] Using web page prompt + Gemini Flash`)
+  // Lookup table for site-type → synthesis config
+  const SYNTHESIS_CONFIG: Record<string, { prompt: string; model: string }> = {
+    social_media_post: { prompt: SOCIAL_POST_SYNTHESIS_PROMPT, model: GEMINI_FLASH_MODEL },
+    social_media: { prompt: SOCIAL_MEDIA_SYNTHESIS_PROMPT, model: GEMINI_FLASH_MODEL },
+    website: { prompt: WEB_PAGE_SYNTHESIS_PROMPT, model: GEMINI_FLASH_MODEL },
+    ecommerce: { prompt: WEB_PAGE_SYNTHESIS_PROMPT, model: GEMINI_FLASH_MODEL },
+    blog_or_article: { prompt: WEB_PAGE_SYNTHESIS_PROMPT, model: GEMINI_FLASH_MODEL },
+    newsletter_or_content: { prompt: WEB_PAGE_SYNTHESIS_PROMPT, model: GEMINI_FLASH_MODEL },
+    corporate_or_brand: { prompt: WEB_PAGE_SYNTHESIS_PROMPT, model: GEMINI_FLASH_MODEL },
+    news_or_media: { prompt: WEB_PAGE_SYNTHESIS_PROMPT, model: GEMINI_FLASH_MODEL },
   }
+
+  const siteType = fileType === 'url' ? (extractionMeta.site_type as string) : undefined
+  const synthConfig = siteType ? SYNTHESIS_CONFIG[siteType] : undefined
+  const synthesisPrompt = synthConfig?.prompt || DOCUMENT_SYNTHESIS_PROMPT
+  const synthesisModel = synthConfig?.model
+  if (synthConfig) console.log(`[RAG Analyze] Using ${siteType} synthesis config + ${synthesisModel}`)
 
   const synthesisInput = [
     `Document: ${doc.file_name} (${fileType})`,

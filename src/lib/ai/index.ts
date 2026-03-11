@@ -52,10 +52,10 @@ export { FAQ_CHATBOT_SYSTEM_PROMPT } from './help-prompts'
 export { YOUTUBE_FRAME_ANALYSIS_PROMPT, YOUTUBE_SYNTHESIS_PROMPT } from './youtube-prompts'
 
 // Document analysis prompts
-export { DOCUMENT_IMAGE_ANALYSIS_PROMPT, DOCUMENT_SYNTHESIS_PROMPT } from './document-prompts'
+export { DOCUMENT_IMAGE_ANALYSIS_PROMPT, DOCUMENT_SYNTHESIS_PROMPT, WEB_PAGE_SYNTHESIS_PROMPT, SOCIAL_MEDIA_SYNTHESIS_PROMPT, SOCIAL_POST_VISION_PROMPT, SOCIAL_POST_SYNTHESIS_PROMPT } from './document-prompts'
 
 // OpenRouter client
-export { callOpenRouter, callOpenRouterImageGen, callOpenRouterVision, parseAIResponse, VISION_MODEL, YOUTUBE_VISION_MODEL } from './openrouter'
+export { callOpenRouter, callOpenRouterImageGen, callOpenRouterVision, parseAIResponse, VISION_MODEL, YOUTUBE_VISION_MODEL, GEMINI_FLASH_MODEL } from './openrouter'
 
 // TTS provider abstraction
 export { getProvider, getVoiceIdFromConfig, getProviderName, validateVoiceConfig } from './tts-provider'

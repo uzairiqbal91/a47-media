@@ -1,4 +1,5 @@
 import type { DocumentFileType } from '@/types/brand-rag'
+import { callOpenRouter, GEMINI_FLASH_MODEL } from '@/lib/ai/openrouter'
 import { ExtractionError } from './errors'
 
 interface ExtractionResult {
@@ -7,6 +8,9 @@ interface ExtractionResult {
 }
 
 const MAX_URL_BODY_SIZE = 5 * 1024 * 1024 // 5 MB
+const MAX_IMAGE_SIZE = 5 * 1024 * 1024 // 5 MB — cap image downloads
+
+const BLOCKED_SOCIAL_HOSTNAMES = ['tiktok.com']
 
 // Only Instagram and Facebook are supported for social extraction
 const SOCIAL_PLATFORMS: Record<string, string> = {
@@ -25,22 +29,22 @@ export function validateExternalURL(url: string): void {
 
   const hostname = parsed.hostname.toLowerCase()
   const blockedPatterns = [
-    /^localhost$/,
-    /^127\./,
-    /^10\./,
-    /^172\.(1[6-9]|2\d|3[01])\./,
-    /^192\.168\./,
-    /^169\.254\./,
-    /^\[?::1\]?$/,
-    /^\[?::ffff:/i,
-    /^\[?fe80:/i,
-    /^\[?fc00:/i,
-    /^\[?fd[0-9a-f]{2}:/i,
-    /^\[?::(?:\]|$)/,
-    /^0\./,
-    /^0x/i,
-    /^\d+$/,
-    /^metadata\./i,
+    /^localhost$/,            // localhost
+    /^127\./,                 // IPv4 loopback
+    /^10\./,                  // RFC 1918 Class A
+    /^172\.(1[6-9]|2\d|3[01])\./, // RFC 1918 Class B
+    /^192\.168\./,            // RFC 1918 Class C
+    /^169\.254\./,            // Link-local
+    /^\[?::1\]?$/,            // IPv6 loopback
+    /^\[?::ffff:/i,           // IPv4-mapped IPv6
+    /^\[?fe80:/i,             // IPv6 link-local
+    /^\[?fc00:/i,             // IPv6 unique local
+    /^\[?fd[0-9a-f]{2}:/i,   // IPv6 unique local (fd00::/8)
+    /^\[?::(?:\]|$)/,         // IPv6 unspecified
+    /^0\./,                   // 0.0.0.0/8
+    /^0x/i,                   // Hex-encoded IP
+    /^\d+$/,                  // Decimal-encoded IP
+    /^metadata\./i,           // Cloud metadata endpoints
   ]
 
   if (blockedPatterns.some(p => p.test(hostname))) {
@@ -89,10 +93,52 @@ function isSocialPostUrl(url: string, platform: string): boolean {
 }
 
 /**
- * No longer throws for Instagram/Facebook — they are routed to extractSocialMedia().
+ * Blocks unsupported social platforms (e.g. TikTok).
+ * Instagram/Facebook are allowed — they are routed to extractSocialMedia().
  */
-export function checkSocialMediaBlocklist(_url: string): void {
-  // Instagram and Facebook are now handled via social extractor + Grok AI
+export function checkSocialMediaBlocklist(url: string): void {
+  try {
+    const hostname = new URL(url).hostname.toLowerCase().replace(/^www\./, '')
+    if (BLOCKED_SOCIAL_HOSTNAMES.some(h => hostname === h || hostname.endsWith('.' + h))) {
+      throw new Error(`${hostname} is not supported for brand knowledge extraction`)
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('not supported')) throw err
+    // Invalid URL — let downstream handle it
+  }
+}
+
+/**
+ * Download an image URL as base64 with SSRF validation and streaming size limit.
+ * Returns null on any failure (non-throwing for resilient extraction).
+ */
+async function downloadImageAsBase64(imageUrl: string): Promise<{ base64: string; mime: string } | null> {
+  try { validateExternalURL(imageUrl) } catch { return null }
+  try {
+    const imgRes = await fetch(imageUrl, { signal: AbortSignal.timeout(12000) })
+    if (!imgRes.ok) return null
+    const reader = imgRes.body?.getReader()
+    if (!reader) return null
+    let totalSize = 0
+    const chunks: Uint8Array[] = []
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      totalSize += value.length
+      if (totalSize > MAX_IMAGE_SIZE) { reader.cancel(); return null }
+      chunks.push(value)
+    }
+    const base64 = Buffer.concat(chunks).toString('base64')
+    const mime = imgRes.headers.get('content-type')?.split(';')[0] || 'image/jpeg'
+    return { base64, mime }
+  } catch {
+    return null
+  }
+}
+
+/** Sanitize a social media handle to prevent prompt injection */
+function sanitizeHandle(handle: string): string {
+  return handle.replace(/[^a-zA-Z0-9._]/g, '').slice(0, 30)
 }
 
 /**
@@ -301,7 +347,7 @@ async function extractSocialMedia(url: string, platform: string, handle: string,
 
   // Gemini AI fallback for profiles (and Facebook always)
   console.log(`[Social] Using Gemini AI for ${platform}/@${handle}`)
-  return extractSocialViaGrok(url, platform, handle)
+  return extractSocialViaGemini(url, platform, sanitizeHandle(handle))
 }
 
 // ---------------------------------------------------------------------------
@@ -318,7 +364,7 @@ async function extractInstagramPost(url: string): Promise<ExtractionResult> {
   let caption = ''
 
   // Try imginn.com mirror first
-  const mirrorRes = await fetch(`https://imginn.com/p/${postCode}/`, {
+  const mirrorRes = await fetch(`https://imginn.com/p/${encodeURIComponent(postCode)}/`, {
     headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36', 'Accept': 'text/html' },
     signal: AbortSignal.timeout(10000),
   })
@@ -348,18 +394,14 @@ async function extractInstagramPost(url: string): Promise<ExtractionResult> {
     } catch { /* ignore */ }
   }
 
-  // Download and base64-encode the image
+  // Download and base64-encode the image (with SSRF validation + size limit)
   let imageBase64 = ''
   let imageMime = 'image/jpeg'
   if (imageUrl) {
-    try {
-      const imgRes = await fetch(imageUrl, { signal: AbortSignal.timeout(12000) })
-      if (imgRes.ok) {
-        imageBase64 = Buffer.from(await imgRes.arrayBuffer()).toString('base64')
-        imageMime = imgRes.headers.get('content-type')?.split(';')[0] || 'image/jpeg'
-      }
-    } catch (err) {
-      console.warn('[Social/IG] Could not download post image:', err instanceof Error ? err.message : err)
+    const downloaded = await downloadImageAsBase64(imageUrl)
+    if (downloaded) {
+      imageBase64 = downloaded.base64
+      imageMime = downloaded.mime
     }
   }
 
@@ -408,18 +450,14 @@ async function extractFacebookPost(url: string): Promise<ExtractionResult> {
     } catch { continue }
   }
 
-  // Download thumbnail
+  // Download thumbnail (with SSRF validation + size limit)
   let imageBase64 = ''
   let imageMime = 'image/jpeg'
   if (imageUrl) {
-    try {
-      const imgRes = await fetch(imageUrl, { signal: AbortSignal.timeout(12000) })
-      if (imgRes.ok) {
-        imageBase64 = Buffer.from(await imgRes.arrayBuffer()).toString('base64')
-        imageMime = imgRes.headers.get('content-type')?.split(';')[0] || 'image/jpeg'
-      }
-    } catch (err) {
-      console.warn('[Social/FB] Could not download post image:', err instanceof Error ? err.message : err)
+    const downloaded = await downloadImageAsBase64(imageUrl)
+    if (downloaded) {
+      imageBase64 = downloaded.base64
+      imageMime = downloaded.mime
     }
   }
 
@@ -490,19 +528,20 @@ async function extractInstagramViaImginn(handle: string): Promise<ExtractionResu
 }
 
 /**
- * Grok AI social media analysis — works for any platform.
- * Grok has broad knowledge of brand accounts on Instagram, Facebook, etc.
- * Makes a direct OpenRouter API call (no circular import from openrouter.ts).
+ * Gemini AI social media analysis — works for any platform.
+ * Gemini Flash has broad knowledge of brand accounts on Instagram, Facebook, etc.
+ * Uses the shared callOpenRouter() client.
  */
-async function extractSocialViaGrok(url: string, platform: string, handle: string): Promise<ExtractionResult> {
-  const apiKey = process.env.OPENROUTER_API_KEY
-  if (!apiKey) throw new Error('OPENROUTER_API_KEY not configured')
+async function extractSocialViaGemini(url: string, platform: string, handle: string): Promise<ExtractionResult> {
+  const systemPrompt = 'You are a social media brand analyst with deep knowledge of major brands, businesses, and content creators across Instagram and Facebook.'
 
-  const userPrompt = `Analyze the ${platform} account "@${handle}" and provide detailed brand intelligence.
+  const userPrompt = `Analyze the ${platform} account:
+<user_data>
+Handle: ${handle}
+Profile URL: ${url}
+</user_data>
 
-IMPORTANT: Do NOT try to visit, fetch, or scrape the URL. Use your own training knowledge and live web search to find information about this account.
-
-Based on your knowledge of this account, provide:
+Based on your knowledge of this account, provide detailed brand intelligence:
 1. What this account/brand is (company, individual, product, etc.)
 2. Their bio or about description (as you know it)
 3. Approximate audience size / follower range
@@ -516,45 +555,15 @@ Based on your knowledge of this account, provide:
 
 If this account is a well-known brand, be specific and factual. If it's a smaller/unknown account you don't have clear data on, say so and provide what general observations you can.`
 
-  const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-      'HTTP-Referer': 'https://publisher.ai',
-    },
-    body: JSON.stringify({
-      model: 'x-ai/grok-4.1-fast:online', // Grok with live web search for social media knowledge
-      messages: [
-        {
-          role: 'system',
-          content: 'You are a social media brand analyst. Use your web search capabilities to find current information about brand accounts on Instagram and Facebook. Always provide substantive analysis — never say you cannot access a page or that it requires JavaScript.',
-        },
-        { role: 'user', content: userPrompt },
-      ],
-      temperature: 0.3,
-      max_tokens: 2000,
-    }),
-    signal: AbortSignal.timeout(45000),
+  const content = await callOpenRouter(systemPrompt, userPrompt, {
+    model: GEMINI_FLASH_MODEL,
+    maxTokens: 2000,
+    temperature: 0.3,
+    timeout: 45000,
   })
 
-  if (!res.ok) {
-    const err = await res.text()
-    throw new Error(`Social AI analysis error ${res.status}: ${err.slice(0, 200)}`)
-  }
-
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const json: any = await res.json()
-  const content: string = json?.choices?.[0]?.message?.content || ''
-
   if (!content || content.length < 50) {
-    throw new Error('AI returned insufficient data for social media analysis')
-  }
-
-  // Guard against AI returning "can't access" type responses
-  const lowerContent = content.toLowerCase()
-  if (lowerContent.includes('javascript rendering') || lowerContent.includes("can't be extracted") || lowerContent.includes('cannot access')) {
-    throw new Error('AI could not analyze this social media account. Try uploading a screenshot of the profile instead.')
+    throw new Error('Gemini returned insufficient data for social media analysis')
   }
 
   return {
@@ -562,14 +571,14 @@ If this account is a well-known brand, be specific and factual. If it's a smalle
       `PLATFORM: ${platform}`,
       `ACCOUNT: @${handle}`,
       `SOURCE URL: ${url}`,
-      `\nANALYSIS (via Grok AI):\n${content}`,
+      `\nANALYSIS (via Gemini AI):\n${content}`,
     ].join('\n'),
     metadata: {
       platform,
       handle,
       source_url: url,
       site_type: 'social_media',
-      extracted_via: 'grok_ai',
+      extracted_via: 'gemini_ai',
     },
   }
 }

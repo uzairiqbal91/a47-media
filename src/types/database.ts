@@ -251,6 +251,7 @@ export interface AudioFileMetadata {
   total_segments: number      // How many script segments were stitched
   news_id: string
   content_version: number     // Which content_outputs version this was synthesised from
+  migrated?: boolean          // True for episodes migrated from podcast_episodes table
 }
 
 // ============================================
@@ -628,7 +629,7 @@ export interface SlideLayerOverride {
   fontFamily?: string
   fontWeight?: string
   color?: string
-  textAlign?: string
+  textAlign?: 'left' | 'center' | 'right'
   lineHeight?: number
 }
 

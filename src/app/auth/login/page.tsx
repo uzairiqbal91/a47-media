@@ -26,7 +26,35 @@ function LoginForm() {
         router.replace('/auth/login')
       }, 100)
     }
+    const oauthError = searchParams.get('error')
+    if (oauthError) {
+      setError(oauthError)
+      setTimeout(() => {
+        router.replace('/auth/login')
+      }, 100)
+    }
   }, [searchParams, router])
+
+  const handleGoogleSignIn = async () => {
+    setError('')
+    setLoading(true)
+    try {
+      const supabase = createClient()
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo: `${window.location.origin}/auth/callback`,
+        },
+      })
+      if (error) {
+        setError(error.message)
+        setLoading(false)
+      }
+    } catch (err) {
+      setError('Failed to initiate Google sign-in. Please try again.')
+      setLoading(false)
+    }
+  }
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -81,8 +109,10 @@ function LoginForm() {
 
         {/* Google Sign-In */}
         <Button
+          type="button"
           variant="outline"
           disabled={loading}
+          onClick={handleGoogleSignIn}
           className="w-full h-11 font-semibold flex items-center justify-center gap-2 bg-white text-gray-700 border-gray-200 hover:bg-gray-50 hover:text-gray-900 mb-6"
         >
           <svg className="h-5 w-5" viewBox="0 0 24 24">

@@ -4,6 +4,11 @@ import { createClient, createServiceClient } from "@/lib/supabase/server"
 
 const GRAPH_API = "https://graph.facebook.com/v22.0"
 
+function getErrorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message
+  return String(err)
+}
+
 function extractSupabasePath(publicUrl: string): string {
   const marker = "/object/public/videos/"
   const idx = publicUrl.indexOf(marker)
@@ -133,9 +138,20 @@ async function uploadToFacebook(
       })
       .eq("id", contentOutputId)
 
+    // Create success notification
+    await serviceClient.from("notifications").insert({
+      publisher_id: userId,
+      type: "system",
+      title: "Facebook upload complete",
+      message: `"${title}" has been uploaded to Facebook.`,
+      preview_data: { facebook_url: facebookUrl, facebook_video_id: video_id },
+      is_read: false,
+    })
+
     console.log("[Facebook Upload] Complete. Video ID:", video_id)
   } catch (err) {
-    console.error("[Facebook Upload] Failed:", (err as Error).message)
+    const errorMessage = getErrorMessage(err)
+    console.error("[Facebook Upload] Failed:", errorMessage)
 
     // Update content_outputs with failure status
     await serviceClient
@@ -143,8 +159,17 @@ async function uploadToFacebook(
       .update({ facebook_upload_status: "failed" })
       .eq("id", contentOutputId)
 
+    // Create failure notification
+    await serviceClient.from("notifications").insert({
+      publisher_id: userId,
+      type: "system",
+      title: "Facebook upload failed",
+      message: `"${title}" failed to upload to Facebook. Please try again.`,
+      is_read: false,
+    })
+
     // If auth error, mark connection as disconnected
-    const errorMsg = (err as Error).message.toLowerCase()
+    const errorMsg = errorMessage.toLowerCase()
     if (
       errorMsg.includes("oauthexception") ||
       errorMsg.includes("token has expired") ||
@@ -178,15 +203,30 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    // Look up video URL server-side from content_outputs
     const serviceClient = await createServiceClient()
-   const { data: output, error: outputError } = await serviceClient
-  .from("videos")
-  .select("video_url")
-  .eq("id", content_output_id)
-  .single()
 
-    if (outputError || !output?.video_url) {
+    // Ownership check: verify content_output belongs to this user via runs table
+    const { data: output } = await serviceClient
+      .from("content_outputs")
+      .select("video_url, run_id")
+      .eq("id", content_output_id)
+      .single()
+
+    if (!output?.run_id) {
+      return NextResponse.json({ error: "Video not found" }, { status: 404 })
+    }
+
+    const { data: run } = await serviceClient
+      .from("runs")
+      .select("publisher_id")
+      .eq("id", output.run_id)
+      .single()
+
+    if (!run || run.publisher_id !== user.id) {
+      return NextResponse.json({ error: "Video not found" }, { status: 404 })
+    }
+
+    if (!output.video_url) {
       return NextResponse.json({ error: "Video not found" }, { status: 404 })
     }
 
@@ -208,6 +248,6 @@ export async function POST(req: NextRequest) {
     })
   } catch (err) {
     console.error("[Facebook Post] Error:", err)
-    return NextResponse.json({ error: (err as Error).message }, { status: 500 })
+    return NextResponse.json({ error: "An unexpected error occurred" }, { status: 500 })
   }
 }

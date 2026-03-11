@@ -8,6 +8,14 @@ export async function GET(request: NextRequest) {
   // Sanitize redirect: only allow relative paths (prevent open redirect)
   const next = nextParam.startsWith('/') && !nextParam.startsWith('//') ? nextParam : '/dashboard'
 
+  // Handle OAuth errors (e.g. user cancelled, token error, state mismatch)
+  const oauthError = searchParams.get('error_description') || searchParams.get('error')
+  if (oauthError) {
+    return NextResponse.redirect(
+      `${origin}/auth/login?error=${encodeURIComponent(oauthError)}`
+    )
+  }
+
   if (code) {
     const supabase = await createClient()
     const { error } = await supabase.auth.exchangeCodeForSession(code)
@@ -18,5 +26,5 @@ export async function GET(request: NextRequest) {
   }
 
   // If code exchange failed or no code, redirect to login with error
-  return NextResponse.redirect(`${origin}/auth/login`)
+  return NextResponse.redirect(`${origin}/auth/login?error=${encodeURIComponent('Authentication failed. Please try again.')}`)
 }

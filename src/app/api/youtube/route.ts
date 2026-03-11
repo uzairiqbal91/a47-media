@@ -4,7 +4,10 @@ import { createClient } from "@/lib/supabase/server"
 import { cookies } from "next/headers"
 import { randomBytes } from "crypto"
 
-const SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
+const SCOPES = [
+  "https://www.googleapis.com/auth/youtube.upload",
+  "https://www.googleapis.com/auth/youtube.readonly",
+]
 
 function createOAuthClient() {
   const clientId = process.env.YOUTUBE_CLIENT_ID

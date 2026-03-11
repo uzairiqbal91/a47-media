@@ -5,7 +5,50 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { Sparkles, Loader2, Upload, Image as ImageIcon, AlertCircle } from 'lucide-react'
 
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp']
-const MAX_FILE_SIZE = 5 * 1024 * 1024 // 5MB
+const MAX_FILE_SIZE = 10 * 1024 * 1024 // 10MB — client-side compression handles reduction to ~3.5MB before upload
+const UPLOAD_LIMIT = 3.5 * 1024 * 1024  // 3.5MB — compress before hitting Vercel's 4.5MB API route limit
+
+/** Compress image client-side to stay under Vercel's body limit */
+function compressImage(file: File, maxBytes: number): Promise<File> {
+  return new Promise((resolve, reject) => {
+    const img = new Image()
+    const url = URL.createObjectURL(file)
+    img.onload = () => {
+      URL.revokeObjectURL(url)
+      // Scale down if very large (max 2048px on longest side)
+      const maxDim = 2048
+      let { width, height } = img
+      if (width > maxDim || height > maxDim) {
+        const scale = maxDim / Math.max(width, height)
+        width = Math.round(width * scale)
+        height = Math.round(height * scale)
+      }
+      const canvas = document.createElement('canvas')
+      canvas.width = width
+      canvas.height = height
+      const ctx = canvas.getContext('2d')!
+      ctx.drawImage(img, 0, 0, width, height)
+      // Try quality levels until under limit
+      const tryQuality = (q: number) => {
+        canvas.toBlob(
+          (blob) => {
+            if (!blob) return reject(new Error('Compression failed'))
+            if (blob.size <= maxBytes || q <= 0.3) {
+              resolve(new File([blob], file.name, { type: 'image/jpeg' }))
+            } else {
+              tryQuality(q - 0.1)
+            }
+          },
+          'image/jpeg',
+          q
+        )
+      }
+      tryQuality(0.85)
+    }
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Failed to load image')) }
+    img.src = url
+  })
+}
 
 interface GeneratedImage {
   url: string
@@ -92,15 +135,21 @@ export function SeedreamImageField({ currentImageUrl, onImageSelect }: SeedreamI
 
     // Client-side size validation
     if (file.size > MAX_FILE_SIZE) {
-      setUploadError('File must be under 5 MB.')
+      setUploadError(`File must be under ${MAX_FILE_SIZE / (1024 * 1024)} MB.`)
       return
     }
 
     setIsUploading(true)
 
     try {
+      // Compress if over Vercel's body limit
+      let uploadFile = file
+      if (file.size > UPLOAD_LIMIT) {
+        uploadFile = await compressImage(file, UPLOAD_LIMIT)
+      }
+
       const formData = new FormData()
-      formData.append('file', file)
+      formData.append('file', uploadFile)
 
       const res = await fetch('/api/carousel/upload-image', {
         method: 'POST',
@@ -304,7 +353,7 @@ export function SeedreamImageField({ currentImageUrl, onImageSelect }: SeedreamI
                 <p className="text-sm font-medium text-foreground mb-1">
                   {uploadedPreviewUrl ? 'Upload a different image' : 'Drop image here or click to browse'}
                 </p>
-                <p className="text-xs text-muted-foreground">JPEG, PNG, or WebP — max 5 MB</p>
+                <p className="text-xs text-muted-foreground">JPEG, PNG, or WebP — max 10 MB</p>
               </>
             )}
           </div>

@@ -7,6 +7,8 @@ import { YOUTUBE_FRAME_ANALYSIS_PROMPT, YOUTUBE_SYNTHESIS_PROMPT } from '@/lib/a
 import { chunkText } from '@/lib/rag/chunker'
 import { generateEmbeddingsBatched } from '@/lib/rag/embeddings'
 import { storeChunkVectors } from '@/lib/rag/vector-store'
+import type { YouTubeVideoMetadata, YouTubeVisualAnalysis, YouTubeSynthesis, YouTubeAnalysis } from '@/types/brand-rag'
+import type { SupabaseClient } from '@supabase/supabase-js'
 
 const VIDEO_WORKER_URL = process.env.VIDEO_WORKER_URL || 'http://72.62.254.27:3100'
 const VIDEO_WORKER_SECRET = process.env.VIDEO_WORKER_SECRET || ''
@@ -16,16 +18,8 @@ interface FrameData {
   base64: string
 }
 
-interface VideoMetadata {
-  title: string
-  channel: string
-  duration: number
-  resolution: string
-  thumbnail: string
-  upload_date: string
-  view_count: number
-  description: string
-}
+// Re-use YouTubeVideoMetadata from brand-rag types
+type VideoMetadata = YouTubeVideoMetadata
 
 function isYouTubeUrl(url: string): boolean {
   try {
@@ -138,7 +132,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Analyze frames with vision AI (if we have frames)
-    let visualAnalysis: Record<string, any> | null = null
+    let visualAnalysis: YouTubeVisualAnalysis | null = null
 
     if (framesData && framesData.frames.length > 0) {
       const selectedFrames = selectEvenFrames(framesData.frames, 12)
@@ -152,7 +146,7 @@ export async function POST(request: NextRequest) {
           `These ${selectedFrames.length} frames were extracted at timestamps: ${timestamps}. Analyze all frames together.`,
           { maxTokens: 4096, temperature: 0.3, model: YOUTUBE_VISION_MODEL }
         )
-        visualAnalysis = parseAIResponse(visionResponse)
+        visualAnalysis = parseAIResponse<YouTubeVisualAnalysis>(visionResponse)
       } catch (err) {
         console.error('[YouTube] Vision analysis failed:', err)
       }
@@ -184,14 +178,14 @@ export async function POST(request: NextRequest) {
       instructions: 'Provide the BEST possible analysis using whatever data is available. Do NOT say "unable to determine" — instead make educated inferences from the available data. If transcript is missing, infer topics from the title and description. If visual analysis is missing, describe likely visual style based on the content type.',
     })
 
-    let synthesisResult: Record<string, any> | null = null
+    let synthesisResult: YouTubeSynthesis | null = null
     try {
       const synthesisResponse = await callOpenRouter(
         YOUTUBE_SYNTHESIS_PROMPT,
         synthesisInput,
         { maxTokens: 4096, temperature: 0.3 }
       )
-      synthesisResult = parseAIResponse(synthesisResponse)
+      synthesisResult = parseAIResponse<YouTubeSynthesis>(synthesisResponse)
     } catch (err) {
       console.error('[YouTube] Synthesis failed:', err)
     }
@@ -218,15 +212,7 @@ export async function POST(request: NextRequest) {
       thumbnail: videoMeta.thumbnail,
     }
 
-    let payloadSize = 0
-    try {
-      payloadSize = JSON.stringify(analysisPayload).length
-    } catch (jsonErr) {
-      console.error('[YouTube] Cannot serialize metadata:', jsonErr)
-    }
-    console.log('[YouTube] Saving metadata for doc', doc.id.slice(0, 8), '— payload size:', payloadSize, 'bytes')
-
-    const { data: updateData, error: updateError } = await serviceClient
+    const { error: updateError } = await serviceClient
       .from('brand_documents')
       .update({
         file_name: `YouTube: ${Array.from(videoMeta.title).slice(0, 80).join('')}`,
@@ -234,15 +220,9 @@ export async function POST(request: NextRequest) {
         metadata: analysisPayload,
       })
       .eq('id', doc.id)
-      .select('id, file_name, status, metadata')
-      .single()
 
     if (updateError) {
-      console.error('[YouTube] Metadata update FAILED:', updateError.message, updateError.code, updateError.details)
-    } else {
-      const savedMeta = updateData?.metadata as Record<string, unknown> | null
-      const hasYtAnalysis = savedMeta ? 'youtube_analysis' in savedMeta : false
-      console.log('[YouTube] Metadata saved for doc', doc.id.slice(0, 8), '— file_name:', updateData?.file_name?.slice(0, 40), '— has youtube_analysis:', hasYtAnalysis)
+      console.error('[YouTube] Metadata update failed:', updateError.message, updateError.code)
     }
 
     // Fire-and-forget: chunk + embed for RAG indexing
@@ -549,7 +529,13 @@ function decodeHTMLEntities(text: string): string {
     .replace(/\n/g, ' ')
 }
 
-async function fetchOEmbed(url: string): Promise<any> {
+interface OEmbedResponse {
+  title?: string
+  author_name?: string
+  thumbnail_url?: string
+}
+
+async function fetchOEmbed(url: string): Promise<OEmbedResponse | null> {
   const res = await fetch(
     `https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`,
     { signal: AbortSignal.timeout(10_000) }
@@ -605,8 +591,8 @@ async function indexYouTubeForRAG(
   documentId: string,
   userId: string,
   title: string,
-  analysis: any,
-  serviceClient: any
+  analysis: YouTubeAnalysis,
+  serviceClient: SupabaseClient
 ) {
   const parts: string[] = []
 

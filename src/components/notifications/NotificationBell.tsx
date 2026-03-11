@@ -11,22 +11,29 @@ export function NotificationBell() {
   const [isLoading, setIsLoading] = useState(false)
   const dropdownRef = useRef<HTMLDivElement>(null)
 
-  const fetchNotifications = async () => {
-    try {
-      const response = await fetch('/api/notifications?limit=10')
-      const data = await response.json()
-
-      if (response.ok) {
-        setNotifications(data.notifications || [])
-        setUnreadCount(data.unread_count || 0)
-      }
-    } catch (error) {
-      console.error('Failed to fetch notifications:', error)
-    }
-  }
-
   // Initial fetch and visibility-gated polling
   useEffect(() => {
+    let aborted = false
+    const controller = new AbortController()
+
+    const fetchNotifications = async () => {
+      try {
+        const response = await fetch('/api/notifications?limit=10', {
+          signal: controller.signal,
+        })
+        if (aborted) return
+        const data = await response.json()
+
+        if (response.ok) {
+          setNotifications(data.notifications || [])
+          setUnreadCount(data.unread_count || 0)
+        }
+      } catch (error) {
+        if ((error as Error).name === 'AbortError') return
+        console.error('Failed to fetch notifications:', error)
+      }
+    }
+
     fetchNotifications()
 
     // Poll every 60 seconds, but only when tab is visible
@@ -47,7 +54,7 @@ export function NotificationBell() {
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        fetchNotifications() // Immediate fetch on tab focus
+        fetchNotifications()
         startPolling()
       } else {
         stopPolling()
@@ -56,12 +63,13 @@ export function NotificationBell() {
 
     document.addEventListener('visibilitychange', handleVisibilityChange)
 
-    // Only start polling if tab is already visible
     if (document.visibilityState === 'visible') {
       startPolling()
     }
 
     return () => {
+      aborted = true
+      controller.abort()
       stopPolling()
       document.removeEventListener('visibilitychange', handleVisibilityChange)
     }
@@ -79,15 +87,20 @@ export function NotificationBell() {
     return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [])
 
-  const handleMarkAsRead = async (id: string) => {
+  const handleToggleRead = async (id: string, currentlyRead: boolean) => {
+    const newReadState = !currentlyRead
     try {
-      await fetch(`/api/notifications/${id}/read`, { method: 'POST' })
+      await fetch(`/api/notifications/${id}/read`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ read: newReadState }),
+      })
       setNotifications(prev =>
-        prev.map(n => (n.id === id ? { ...n, is_read: true } : n))
+        prev.map(n => (n.id === id ? { ...n, is_read: newReadState } : n))
       )
-      setUnreadCount(prev => Math.max(0, prev - 1))
+      setUnreadCount(prev => newReadState ? Math.max(0, prev - 1) : prev + 1)
     } catch (error) {
-      console.error('Failed to mark notification as read:', error)
+      console.error('Failed to toggle notification read state:', error)
     }
   }
 
@@ -196,12 +209,7 @@ export function NotificationBell() {
               notifications.map((notification) => (
                 <div
                   key={notification.id}
-                  onClick={() => {
-                    if (!notification.is_read) {
-                      handleMarkAsRead(notification.id)
-                    }
-                  }}
-                  className={`px-4 py-3 border-b border-border/50 last:border-b-0 cursor-pointer hover:bg-muted/50 transition-colors ${
+                  className={`px-4 py-3 border-b border-border/50 last:border-b-0 hover:bg-muted/50 transition-colors ${
                     !notification.is_read ? 'bg-blue-50/50' : ''
                   }`}
                 >
@@ -216,16 +224,24 @@ export function NotificationBell() {
                       </p>
                       {notification.preview_data?.article_title && (
                         <p className="text-xs text-muted-foreground mt-1 truncate">
-                          "{notification.preview_data.article_title}"
+                          &ldquo;{notification.preview_data.article_title}&rdquo;
                         </p>
                       )}
                       <p className="text-xs text-muted-foreground/60 mt-1">
                         {getTimeAgo(notification.created_at)}
                       </p>
                     </div>
-                    {!notification.is_read && (
-                      <div className="w-2 h-2 bg-primary rounded-full flex-shrink-0 mt-2" />
-                    )}
+                    <button
+                      onClick={() => handleToggleRead(notification.id, notification.is_read)}
+                      className="flex-shrink-0 mt-1 p-1 rounded-full hover:bg-muted transition-colors group/btn"
+                      title={notification.is_read ? 'Mark as unread' : 'Mark as read'}
+                    >
+                      {notification.is_read ? (
+                        <div className="w-3 h-3 rounded-full border-2 border-muted-foreground/30 group-hover/btn:border-primary transition-colors" />
+                      ) : (
+                        <div className="w-3 h-3 rounded-full bg-primary group-hover/btn:bg-primary/70 transition-colors" />
+                      )}
+                    </button>
                   </div>
                 </div>
               ))
@@ -236,11 +252,11 @@ export function NotificationBell() {
           {notifications.length > 0 && (
             <div className="px-4 py-3 bg-muted/50 border-t border">
               <Link
-                href="/dashboard/automations"
+                href="/dashboard/notifications"
                 className="text-sm text-primary hover:underline"
                 onClick={() => setIsOpen(false)}
               >
-                View all automations
+                View all notifications
               </Link>
             </div>
           )}

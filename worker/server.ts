@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import { resolve } from 'node:path';
 import { mkdirSync, existsSync, rmSync } from 'node:fs';
+import { execFile } from 'node:child_process';
 
 import type { WorkerJob, SceneResult, SceneInstruction, OverlayItem, OverlayIntent, VideoWorkerMode } from './types.js';
 import { DashScopeClient } from './pipeline/dashscope-client.js';
@@ -13,9 +14,13 @@ import { uploadToSupabase } from './pipeline/upload.js';
 import { evenSpacingFallback, chunksToOverlayItems } from './pipeline/captions.js';
 import { renderOverlays, renderTextCards, renderMasterOverlays } from './remotion/render.js';
 import { warmupBundle } from './remotion/bundle-cache.js';
+import { warmupTransitionClip, getTransitionClipPath, getTransitionDuration } from './transition-cache.js';
 import { sceneQueue, logConcurrencyConfig } from './concurrency.js';
 import { RunLogger } from './run-logger.js';
 import { logToSheets } from './sheets-logger.js';
+import { orchestrateVisuals, applyVisualBrief } from './pipeline/visual-orchestrator.js';
+import { findHighlightSnippets, type HighlightSnippet } from './pipeline/highlight-finder.js';
+import type { VisualCategory } from './pipeline/clip-scorer.js';
 import * as video from './pipeline/video.js';
 import { logger } from './logger.js';
 
@@ -51,6 +56,7 @@ function convertOverlayIntents(
   sceneResults: SceneResult[],
   totalDurationSec: number,
   fps: number,
+  transitionDurationSec = 0,
 ): unknown[] {
   const elements: unknown[] = [];
   let cumulativeOffset = 0;
@@ -64,19 +70,17 @@ function convertOverlayIntents(
       // Skip title-cards (disabled for now)
       if (intent.type === 'title-card') continue;
       if (intent.type === 'caption') {
-        // Build word chunks from actual dialogue + TTS duration
-        const chunks = evenSpacingFallback(result.dialogue, result.totalDurationSec);
-        const captionChunks = chunks.map((c) => ({
+        // Build frame-based word chunks for CaptionBlock component
+        const rawChunks = evenSpacingFallback(result.dialogue, result.totalDurationSec);
+        const chunks = rawChunks.map((c) => ({
           text: c.text,
           startFrame: Math.round((cumulativeOffset + c.startMs / 1000) * fps),
           endFrame: Math.round((cumulativeOffset + c.endMs / 1000) * fps) - 1,
         }));
         elements.push({
           type: 'caption',
-          chunks: captionChunks,
-          style: intent.style,
+          chunks,
           highlightColor: intent.highlightColor,
-          fontSize: intent.fontSize,
         });
       } else {
         // Convert relative sec → absolute frames
@@ -88,7 +92,11 @@ function convertOverlayIntents(
       }
     }
 
+    // Advance offset: scene duration + transition clip (if not last scene)
     cumulativeOffset += result.totalDurationSec;
+    if (i < scenes.length - 1) {
+      cumulativeOffset += transitionDurationSec;
+    }
   }
 
   // Auto-add logo-bug for full video
@@ -122,8 +130,8 @@ async function processJob(job: WorkerJob): Promise<void> {
     const allBeats = job.videoStructure.acts.flatMap((a) => a.beats);
     runLog.setInput({
       newsTitle: job.newsTitle,
-      newsContentPreview: job.newsContent.slice(0, 500),
-      lensMarkdownPreview: job.lensMarkdown.slice(0, 500),
+      newsContentPreview: (job.newsContent || '').slice(0, 500),
+      lensMarkdownPreview: (job.lensMarkdown || '').slice(0, 500),
       durationSec: job.durationSec,
       beatCount: allBeats.length,
       acts: job.videoStructure.acts.map((act) => ({
@@ -147,13 +155,13 @@ async function processJob(job: WorkerJob): Promise<void> {
     });
 
     const workerMode: VideoWorkerMode = job.videoType?.worker_mode || 'presenter';
-    const sceneConfig = job.videoType?.scene_config || {};
+    const sceneConfig = (job.videoType?.scene_config || { brollAudioVolume: 0, clipDurationSec: 5 }) as unknown as import('./types.js').SceneConfig;
 
     const { scenes, expansionLog } = await expandStoryboard({
       videoStructure: job.videoStructure,
       newsTitle: job.newsTitle,
-      newsContent: job.newsContent,
-      lensMarkdown: job.lensMarkdown,
+      newsContent: job.newsContent || '',
+      lensMarkdown: job.lensMarkdown || '',
       durationSec: job.durationSec,
       selectedAngle: job.selectedAngle || null,
       videoType: job.videoType || undefined,
@@ -172,7 +180,7 @@ async function processJob(job: WorkerJob): Promise<void> {
 
     const { brief: visualBrief, tokenUsage: orchestratorTokens } = await orchestrateVisuals({
       newsTitle: job.newsTitle,
-      newsContent: job.newsContent,
+      newsContent: job.newsContent || '',
       scenes,
     });
 
@@ -313,10 +321,23 @@ async function processJob(job: WorkerJob): Promise<void> {
 
     const stitchedPath = resolve(workDir, 'stitched_all_scenes.mp4');
     const composedPaths = sceneResults.map((r) => r.composedVideoPath);
-    await video.concatCopy(composedPaths, stitchedPath);
+
+    // Insert branded transition clips between scenes (feature-flagged, excludes kinetic)
+    const transitionPath = getTransitionClipPath();
+    const useTransitions = process.env.ENABLE_TRANSITION_CLIPS === 'true'
+      && !!transitionPath
+      && workerMode !== 'kinetic';
+
+    if (useTransitions) {
+      logger.info({ transitionPath, scenes: composedPaths.length }, 'Inserting transition clips');
+      await video.insertTransitionClips(composedPaths, transitionPath, stitchedPath);
+    } else {
+      await video.concatCopy(composedPaths, stitchedPath);
+    }
 
     const stitchedMeta = await video.probe(stitchedPath);
-    logger.info({ duration: stitchedMeta.duration }, 'Scenes stitched');
+    const effectiveTransitionDuration = useTransitions ? getTransitionDuration() : 0;
+    logger.info({ duration: stitchedMeta.duration, transitions: useTransitions }, 'Scenes stitched');
 
     // Phase 4: Captions (skip for kinetic — no dialogue)
     const remotionFrames = Math.ceil(stitchedMeta.duration * FPS);
@@ -392,12 +413,14 @@ async function processJob(job: WorkerJob): Promise<void> {
           stage: 'Building visual effects...',
         });
 
-        const elements = convertOverlayIntents(scenes, sceneResults, stitchedMeta.duration, FPS);
+        const elements = convertOverlayIntents(scenes, sceneResults, stitchedMeta.duration, FPS, effectiveTransitionDuration);
 
         runLog.setAssembly({
           totalDurationSec: stitchedMeta.duration,
           captionCount: elements.length,
           remotionFrames,
+          transitionsEnabled: useTransitions,
+          splitDialogueEnabled: process.env.ENABLE_SPLIT_DIALOGUE === 'true',
         });
 
         await reportProgress({
@@ -431,11 +454,15 @@ async function processJob(job: WorkerJob): Promise<void> {
         const allOverlays: OverlayItem[] = [];
         let cumulativeOffset = 0;
 
-        for (const result of sceneResults) {
+        for (let idx = 0; idx < sceneResults.length; idx++) {
+          const result = sceneResults[idx];
           const chunks = evenSpacingFallback(result.dialogue, result.totalDurationSec);
           const overlays = chunksToOverlayItems(chunks, cumulativeOffset, FPS);
           allOverlays.push(...overlays);
           cumulativeOffset += result.totalDurationSec;
+          if (idx < sceneResults.length - 1) {
+            cumulativeOffset += effectiveTransitionDuration;
+          }
         }
 
         runLog.setAssembly({
@@ -555,6 +582,9 @@ app.get('/health', (_req, res) => {
     memoryMB: Math.round(mem.rss / 1024 / 1024),
     heapUsedMB: Math.round(mem.heapUsed / 1024 / 1024),
     bundleCacheEnabled: process.env.ENABLE_BUNDLE_CACHE !== 'false',
+    transitionClipsEnabled: process.env.ENABLE_TRANSITION_CLIPS === 'true',
+    transitionClipReady: !!getTransitionClipPath(),
+    splitDialogueEnabled: process.env.ENABLE_SPLIT_DIALOGUE === 'true',
     uptimeSec: Math.round(process.uptime()),
   });
 });
@@ -604,6 +634,17 @@ function checkYtDlp(): void {
   });
 }
 
+function checkWhisper(): void {
+  const whisperPath = process.env.WHISPER_PATH || '/opt/whisper.cpp/whisper-cli';
+  execFile(whisperPath, ['--help'], (err: Error | null) => {
+    if (err) {
+      logger.warn({ whisperPath }, 'whisper.cpp not found — captions will use even-spacing fallback');
+    } else {
+      logger.info({ whisperPath }, 'whisper.cpp available');
+    }
+  });
+}
+
 if (!process.env.PEXELS_API_KEY) {
   logger.warn('PEXELS_API_KEY not set — Pexels clip acquisition will be skipped');
 }
@@ -639,6 +680,15 @@ logConcurrencyConfig();
 warmupBundle().catch((err) => {
   logger.warn({ err: (err as Error).message }, 'Remotion bundle warmup failed — will bundle on first render');
 });
+
+// Pre-warm transition clip cache (non-blocking, feature-flagged)
+if (process.env.ENABLE_TRANSITION_CLIPS === 'true') {
+  warmupTransitionClip().catch((err) => {
+    logger.warn({ err: (err as Error).message }, 'Transition clip warmup failed — transitions will be skipped');
+  });
+} else {
+  logger.info('Transition clips DISABLED (set ENABLE_TRANSITION_CLIPS=true to enable)');
+}
 
 
 app.listen(PORT, () => {

@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { FormatPreviewCard } from './right-panels/FormatPreviewCard'
 import { CardSlider } from './right-panels/CardSlider'
 import { RightPanelLayout } from './right-panels/RightPanelLayout'
-import type { WizardData, WizardFormatSpec, VideoType, PresenterConfig } from '@/types/wizard'
+import type { WizardData, WizardArticle, WizardFormatSpec, VideoType, PresenterConfig } from '@/types/wizard'
 import type { Presenter, PresenterBackground, PresenterComposite, TtsVoice } from '@/types/database'
 
 interface Step3Props {
@@ -92,6 +92,7 @@ export function Step3SelectFormat({
   )
   const [isCreatingRun, setIsCreatingRun] = useState(false)
   const isCreatingRunRef = useRef(false)
+  const discoveryAbortRef = useRef<AbortController | null>(null)
 
   // Presenter customization state
   const [presenters, setPresenters] = useState<Presenter[]>([])
@@ -182,10 +183,11 @@ export function Step3SelectFormat({
   // Sort: Voice Design voices (recommended) first, then stock voices
   const voiceList = useMemo(() => {
     const base = showVoiceOnly ? voices : filteredVoices
+    const isCustomVoice = (n: string) => n.startsWith('qwen-tts-vd-') || n.startsWith('elevenlabs:')
     return [...base].sort((a, b) => {
-      const aDesign = a.name.startsWith('qwen-tts-vd-') ? 0 : 1
-      const bDesign = b.name.startsWith('qwen-tts-vd-') ? 0 : 1
-      return aDesign - bDesign
+      const aCustom = isCustomVoice(a.name) ? 0 : 1
+      const bCustom = isCustomVoice(b.name) ? 0 : 1
+      return aCustom - bCustom
     })
   }, [showVoiceOnly, voices, filteredVoices])
 
@@ -218,8 +220,8 @@ export function Step3SelectFormat({
   // Build presenter config for saving
   const presenterConfig: PresenterConfig | null = useMemo(() => {
     if (!showCustomization) return null
-    if (showPresenterUI && selectedPresenterId && selectedBackgroundId && selectedVoiceName) {
-      return { presenterId: selectedPresenterId, backgroundId: selectedBackgroundId, voiceName: selectedVoiceName }
+    if (showPresenterUI && selectedPresenterId && selectedVoiceName) {
+      return { presenterId: selectedPresenterId, backgroundId: selectedBackgroundId || '', voiceName: selectedVoiceName }
     }
     if (showVoiceOnly && selectedVoiceName) {
       return { presenterId: '', backgroundId: '', voiceName: selectedVoiceName }
@@ -294,12 +296,15 @@ export function Step3SelectFormat({
         if (details.aspect_ratio) {
           badgeLabels.push(details.aspect_ratio)
         }
+        if (details.multi_article) {
+          badgeLabels.push('multi-article')
+        }
 
         return (
           <FormatPreviewCard
             key={format.id}
             title={format.spec_name}
-            description={details.notes || undefined}
+            description={details.notes || (details.multi_article ? 'AI discovers related stories from your seed article' : undefined)}
             badges={badgeLabels}
             selected={selectedFormatId === format.id}
             onClick={() => setSelectedFormatId(format.id)}
@@ -376,8 +381,57 @@ export function Step3SelectFormat({
 
       if (runError) throw runError
 
-      updateWizardData({ format, videoType, runId: run.id, presenterConfig })
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const isMultiArticle = !!(format.spec_details as any)?.multi_article
+
+      // Abort any previous discovery request
+      if (discoveryAbortRef.current) {
+        discoveryAbortRef.current.abort()
+        discoveryAbortRef.current = null
+      }
+
+      updateWizardData({
+        format,
+        videoType,
+        runId: run.id,
+        presenterConfig,
+        ...(isMultiArticle ? { articleDiscoveryStatus: 'discovering' as const } : {}),
+      })
       nextStep()
+
+      // Fire-and-forget article discovery for multi-article formats
+      if (isMultiArticle) {
+        const abortController = new AbortController()
+        discoveryAbortRef.current = abortController
+
+        fetch(`/api/runs/${run.id}/discover-articles`, {
+          method: 'POST',
+          signal: abortController.signal,
+        })
+          .then(res => res.json())
+          .then(data => {
+            // Guard against stale response if format changed
+            if (abortController.signal.aborted) return
+
+            if (data.status === 'complete' || data.status === 'no_results') {
+              const discovered: WizardArticle[] = (data.articles || []).map((a: { news_id: string; title: string; summary?: string }) => ({
+                news_id: a.news_id,
+                title: a.title,
+                summary: a.summary || null,
+              }))
+              updateWizardData({
+                additionalArticles: discovered,
+                articleDiscoveryStatus: 'complete',
+              })
+            } else {
+              updateWizardData({ articleDiscoveryStatus: 'failed' })
+            }
+          })
+          .catch((err) => {
+            if (err?.name === 'AbortError') return
+            updateWizardData({ articleDiscoveryStatus: 'failed' })
+          })
+      }
     } catch (error) {
       console.error('Error creating run:', error)
       alert('Failed to set up your content run. Please try again.')
@@ -479,54 +533,7 @@ export function Step3SelectFormat({
             </div>
           )}
 
-          {/* Background selection (presenter mode only) */}
-          {showPresenterUI && backgrounds.length > 0 && (
-            <div>
-              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3 font-['Montserrat',sans-serif]">
-                Background
-              </p>
-              <div className="grid grid-cols-2 gap-2">
-                {backgrounds.map(bg => {
-                  const isSelected = selectedBackgroundId === bg.id
-                  const composite = composites.find(
-                    c => c.presenter_id === selectedPresenterId && c.background_id === bg.id
-                  )
-                  return (
-                    <button
-                      key={bg.id}
-                      onClick={() => setSelectedBackgroundId(bg.id)}
-                      className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-all ${
-                        isSelected
-                          ? 'bg-primary/5 border-2 border-primary'
-                          : 'bg-background/60 border border-border hover:bg-muted/50'
-                      }`}
-                    >
-                      <div className="w-10 h-10 rounded-lg bg-muted overflow-hidden flex-shrink-0 flex items-center justify-center">
-                        {(composite?.composite_url || bg.thumbnail_url) ? (
-                          <img
-                            src={composite?.composite_url || bg.thumbnail_url || ''}
-                            alt={bg.name}
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <span className="text-[10px] text-muted-foreground">{bg.slug}</span>
-                        )}
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <p className="text-xs font-semibold text-foreground font-['Montserrat',sans-serif] truncate">
-                          {bg.name}
-                        </p>
-                        {bg.description && (
-                          <p className="text-[10px] text-muted-foreground truncate">{bg.description}</p>
-                        )}
-                      </div>
-                      {isSelected && <Check className="w-3 h-3 text-primary flex-shrink-0" />}
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-          )}
+          {/* Background selection — hidden until composites are regenerated with v2 portraits */}
 
           {/* Voice selection (presenter + voiceover modes) */}
           {voiceList.length > 0 && (
@@ -543,8 +550,8 @@ export function Step3SelectFormat({
                     {selectedVoiceName
                       ? (() => {
                           const sv = voiceList.find(v => v.name === selectedVoiceName)
-                          const isDesign = selectedVoiceName.startsWith('qwen-tts-vd-')
-                          return isDesign && sv?.description ? sv.description : `${selectedVoiceName} — ${sv?.description || ''}`
+                          const isCustom = selectedVoiceName.startsWith('qwen-tts-vd-') || selectedVoiceName.startsWith('elevenlabs:')
+                          return isCustom && sv?.description ? sv.description : `${selectedVoiceName} — ${sv?.description || ''}`
                         })()
                       : 'Select a voice'}
                   </span>
@@ -565,7 +572,7 @@ export function Step3SelectFormat({
                         }`}
                       >
                         <div className="flex-1 min-w-0">
-                          {v.name.startsWith('qwen-tts-vd-') ? (
+                          {(v.name.startsWith('qwen-tts-vd-') || v.name.startsWith('elevenlabs:')) ? (
                             <span className="text-sm font-medium text-foreground font-['Montserrat',sans-serif]">
                               {v.description || v.name}
                             </span>

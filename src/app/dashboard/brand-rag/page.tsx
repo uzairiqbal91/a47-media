@@ -60,7 +60,7 @@ export default function BrandRAGPage() {
           id: doc.id,
           user_id: '',
           file_name: doc.file_name,
-          file_type: doc.file_type as BrandDocument['file_type'],
+          file_type: (doc.file_type || 'pdf') as BrandDocument['file_type'],
           file_size: null,
           storage_path: null,
           source_url: null,

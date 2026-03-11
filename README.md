@@ -1,10 +1,10 @@
 # A47 Media Workbench
 
-*Last Updated: February 23, 2026*
+*Last Updated: March 8, 2026*
 
 AI-powered content automation platform that transforms verified news articles into publish-ready multi-format content while maintaining authentic brand voice through the "House Lens" system.
 
-**Stack**: Next.js 14 + React 18 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
+**Stack**: Next.js 14 + React 19 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
 
 ---
 
@@ -135,9 +135,10 @@ See [CLAUDE.md](CLAUDE.md) for detailed setup and project-specific patterns.
 **Key Capabilities**:
 - House Lens System - Define brand voice across 6 structured sections
 - Multi-Format Output - Video, audio, text, graphic generation
-- Video Automation - VPS worker pipeline (TTS, I2V/T2I, FFmpeg, Remotion overlays)
+- Video Automation - VPS worker pipeline (TTS, OmniHuman talking head, FFmpeg, Remotion overlays, B-roll acquisition with YouTube/Pexels/T2I fallback chain)
 - Keyword Web Search - Grok live search + deep research + summarization
 - Carousel Generation - Dynamic template selection from database
+- Carousel Editor - Live text rendering (Konva), banner text editing, user image upload, per-slide re-render via VPS ComfyUI
 - Figma Template Integration - Upload JSON, edit layers, render images
 - Automations - Scheduled content generation with article/angle selection
 - Help & Onboarding - FAQ chatbot, documentation, onboarding checklist
