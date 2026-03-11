@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { FormatPreviewCard } from './right-panels/FormatPreviewCard'
 import { CardSlider } from './right-panels/CardSlider'
 import { RightPanelLayout } from './right-panels/RightPanelLayout'
-import type { WizardData, WizardFormatSpec, VideoType, PresenterConfig } from '@/types/wizard'
+import type { WizardData, WizardArticle, WizardFormatSpec, VideoType, PresenterConfig } from '@/types/wizard'
 import type { Presenter, PresenterBackground, PresenterComposite, TtsVoice } from '@/types/database'
 
 interface Step3Props {
@@ -92,6 +92,7 @@ export function Step3SelectFormat({
   )
   const [isCreatingRun, setIsCreatingRun] = useState(false)
   const isCreatingRunRef = useRef(false)
+  const discoveryAbortRef = useRef<AbortController | null>(null)
 
   // Presenter customization state
   const [presenters, setPresenters] = useState<Presenter[]>([])
@@ -295,12 +296,15 @@ export function Step3SelectFormat({
         if (details.aspect_ratio) {
           badgeLabels.push(details.aspect_ratio)
         }
+        if (details.multi_article) {
+          badgeLabels.push('multi-article')
+        }
 
         return (
           <FormatPreviewCard
             key={format.id}
             title={format.spec_name}
-            description={details.notes || undefined}
+            description={details.notes || (details.multi_article ? 'AI discovers related stories from your seed article' : undefined)}
             badges={badgeLabels}
             selected={selectedFormatId === format.id}
             onClick={() => setSelectedFormatId(format.id)}
@@ -377,8 +381,57 @@ export function Step3SelectFormat({
 
       if (runError) throw runError
 
-      updateWizardData({ format, videoType, runId: run.id, presenterConfig })
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const isMultiArticle = !!(format.spec_details as any)?.multi_article
+
+      // Abort any previous discovery request
+      if (discoveryAbortRef.current) {
+        discoveryAbortRef.current.abort()
+        discoveryAbortRef.current = null
+      }
+
+      updateWizardData({
+        format,
+        videoType,
+        runId: run.id,
+        presenterConfig,
+        ...(isMultiArticle ? { articleDiscoveryStatus: 'discovering' as const } : {}),
+      })
       nextStep()
+
+      // Fire-and-forget article discovery for multi-article formats
+      if (isMultiArticle) {
+        const abortController = new AbortController()
+        discoveryAbortRef.current = abortController
+
+        fetch(`/api/runs/${run.id}/discover-articles`, {
+          method: 'POST',
+          signal: abortController.signal,
+        })
+          .then(res => res.json())
+          .then(data => {
+            // Guard against stale response if format changed
+            if (abortController.signal.aborted) return
+
+            if (data.status === 'complete' || data.status === 'no_results') {
+              const discovered: WizardArticle[] = (data.articles || []).map((a: { news_id: string; title: string; summary?: string }) => ({
+                news_id: a.news_id,
+                title: a.title,
+                summary: a.summary || null,
+              }))
+              updateWizardData({
+                additionalArticles: discovered,
+                articleDiscoveryStatus: 'complete',
+              })
+            } else {
+              updateWizardData({ articleDiscoveryStatus: 'failed' })
+            }
+          })
+          .catch((err) => {
+            if (err?.name === 'AbortError') return
+            updateWizardData({ articleDiscoveryStatus: 'failed' })
+          })
+      }
     } catch (error) {
       console.error('Error creating run:', error)
       alert('Failed to set up your content run. Please try again.')

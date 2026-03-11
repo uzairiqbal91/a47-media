@@ -96,6 +96,7 @@ export type Step1ActiveTile = 'browse' | 'research'
 /** Core wizard state */
 export interface WizardData {
   article: WizardArticle | null
+  additionalArticles: WizardArticle[] | null
   lens: WizardLens | null
   format: WizardFormatSpec | null
   angles: WizardAngle[] | null
@@ -106,6 +107,8 @@ export interface WizardData {
   generatedImages: string[] | null
   videoType: VideoType | null
   presenterConfig: PresenterConfig | null
+  /** Status of article discovery for News Roundup format */
+  articleDiscoveryStatus: 'idle' | 'discovering' | 'complete' | 'failed' | null
 }
 
 /** Shared props for all step components */
@@ -120,7 +123,7 @@ export interface WizardStepProps {
 export const STEP_DOWNSTREAM_FIELDS: Record<string, (keyof WizardData)[]> = {
   article: ['lens', 'format', 'angles', 'storyboard', 'content', 'runId', 'generatedImages', 'videoType'],
   lens: ['format', 'angles', 'storyboard', 'content', 'runId', 'generatedImages', 'videoType'],
-  format: ['angles', 'storyboard', 'content', 'runId', 'generatedImages', 'videoType', 'presenterConfig'],
+  format: ['angles', 'storyboard', 'content', 'runId', 'generatedImages', 'videoType', 'presenterConfig', 'additionalArticles', 'articleDiscoveryStatus'],
   angles: ['storyboard', 'content', 'generatedImages'],
   storyboard: ['content', 'generatedImages'],
 }

@@ -1,14 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { fetchCandidateArticles, selectArticlesByTopic } from '@/lib/podcast/article-selector'
-import { callOpenRouter, parseAIResponse, getTTSInstructions } from '@/lib/ai'
+import { callOpenRouter, parseAIResponse } from '@/lib/ai'
 import { GENERATE_NEWS_ROUNDUP_PODCAST } from '@/lib/ai/audio-prompts'
-import { chunkTextForTTS, concatenateWavBuffers, interleaveWithSilence } from '@/lib/ai/dashscope-tts'
-import { getProvider, getVoiceIdFromConfig } from '@/lib/ai/tts-provider'
 import { isPodcastScriptOutput } from '@/types/audio-content'
 import type { PodcastScriptOutput } from '@/types/audio-content'
 import type { NewsArticle } from '@/types/database'
 import type { VoiceConfig } from '@/lib/ai/dashscope-tts'
+import { synthesizeAudio } from '@/lib/audio/synthesize-audio'
 
 const STUCK_EPISODE_THRESHOLD_MS = 15 * 60 * 1000 // 15 minutes
 const MAX_TOPIC_LENGTH = 500
@@ -228,45 +227,16 @@ Generate a 3–5 minute news roundup podcast script covering all ${articles.leng
       })
       .eq('id', episodeId)
 
-    // TTS synthesis
+    // TTS synthesis using shared utility
     const hostConfig: VoiceConfig = { type: 'stock', voiceId: 'Aiden' }
     const guestConfig: VoiceConfig = { type: 'stock', voiceId: 'Jennifer' }
-    const hostProvider = getProvider(hostConfig)
-    const hostVoiceId = getVoiceIdFromConfig(hostConfig)
-    const guestVoiceId = getVoiceIdFromConfig(guestConfig)
-    const defaultInstructions = getTTSInstructions('News Roundup Podcast') || ''
 
-    const allSegmentBuffers: ArrayBuffer[] = []
+    const ttsResult = await synthesizeAudio(scriptJson, {
+      hostVoice: hostConfig,
+      guestVoice: guestConfig,
+    })
 
-    for (const segment of scriptJson.script.segments) {
-      for (const turn of segment.dialogue) {
-        const isHost = turn.speaker === 'HOST'
-        const voiceId = isHost ? hostVoiceId : guestVoiceId
-        const turnInstructions = turn.tts_instructions || defaultInstructions
-        const cleanText = hostProvider.prepareText(turn.text)
-        const textChunks = chunkTextForTTS(cleanText, hostProvider.defaultChunkSize)
-
-        const chunkBuffers: ArrayBuffer[] = []
-        for (const chunk of textChunks) {
-          const buffer = await hostProvider.synthesize(chunk, voiceId, {
-            instructions: turnInstructions,
-          })
-          chunkBuffers.push(buffer)
-        }
-
-        const turnBuffer = chunkBuffers.length === 1
-          ? chunkBuffers[0]
-          : concatenateWavBuffers(chunkBuffers)
-
-        allSegmentBuffers.push(turnBuffer)
-      }
-    }
-
-    // Interleave with silence: 0.5s between dialogue turns
-    const withSilence = interleaveWithSilence(allSegmentBuffers, 0.5)
-    const finalBuffer = withSilence.length === 1
-      ? withSilence[0]
-      : concatenateWavBuffers(withSilence)
+    const finalBuffer = ttsResult.buffer
 
     // Upload WAV to Supabase storage
     const storagePath = `${publisherId}/podcasts/${episodeId}/episode.wav`
