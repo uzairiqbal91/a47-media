@@ -4,15 +4,26 @@
  * Bucket: brand-knowledge
  * Index:  document-chunks (1536 dims, cosine distance)
  * Key:    {user_id}_{document_id}_{chunk_index}
+ *
+ * Metadata schema (abbreviated keys for Supabase string-only metadata):
+ *   doc_id  - brand_documents.id
+ *   uid     - user_id
+ *   fname   - file_name
+ *   ftype   - file_type (pdf, url, image, etc.)
+ *   ctype   - chunk_type: 'content' | 'analysis'
+ *   stype   - section_type slug (from SECTION_TYPE_MAP in analysis-chunks.ts)
+ *   content - chunk text (truncated to 4000 chars)
  */
 
 import { createServiceClient } from '@/lib/supabase/server'
+import type { Chunk } from './chunker'
 import type { RAGSearchResult } from '@/types/brand-rag'
 
 const BUCKET_NAME = 'brand-knowledge'
 const INDEX_NAME = 'document-chunks'
 const DIMENSIONS = 1536
 const MAX_BATCH_SIZE = 500
+const MAX_CONTENT_METADATA_CHARS = 4000
 
 interface ChunkMeta {
   document_id: string
@@ -22,10 +33,10 @@ interface ChunkMeta {
 }
 
 /**
- * Get (or lazily create) the vector index handle.
- * Supabase Vector Buckets API returns { data, error } — does NOT throw.
+ * Initialize the vector index (creates bucket + index if needed).
+ * Called once per serverless function lifecycle via cached promise.
  */
-async function getVectorIndex() {
+async function initVectorIndex() {
   const supabase = await createServiceClient()
 
   // Ensure bucket exists (no-op if already created)
@@ -50,11 +61,24 @@ async function getVectorIndex() {
   return bucket.index(INDEX_NAME)
 }
 
+/** Cached index promise — avoids redundant createBucket/createIndex calls. */
+let indexPromise: ReturnType<typeof initVectorIndex> | null = null
+
+async function getVectorIndex() {
+  if (!indexPromise) {
+    indexPromise = initVectorIndex().catch(err => {
+      indexPromise = null // Reset on failure so next call retries
+      throw err
+    })
+  }
+  return indexPromise
+}
+
 /**
  * Convert all metadata values to strings only.
  * Supabase Vector Buckets metadata schema only accepts string | boolean | string[].
  */
-function toStringMetadata(obj: Record<string, any>): Record<string, string> {
+function toStringMetadata(obj: Record<string, unknown>): Record<string, string> {
   const result: Record<string, string> = {}
   for (const [key, value] of Object.entries(obj)) {
     result[key] = String(value)
@@ -67,37 +91,38 @@ function toStringMetadata(obj: Record<string, any>): Record<string, string> {
  * Batches in groups of 500 (API limit).
  */
 export async function storeChunkVectors(
-  chunks: Array<{
-    content: string
-    metadata: { chunk_index: number; char_start: number; char_end: number; [key: string]: any }
-  }>,
+  chunks: Chunk[],
   embeddings: number[][],
   docMeta: ChunkMeta,
-  indexOffset: number = 0
+  indexOffset: number = 0,
+  chunkType: 'content' | 'analysis' = 'content'
 ) {
   const index = await getVectorIndex()
 
-  const vectors = chunks.map((chunk, i) => ({
-    key: `${docMeta.user_id}_${docMeta.document_id}_${chunk.metadata.chunk_index + indexOffset}`,
-    data: {
-      float32: embeddings[i],
-    },
-    metadata: toStringMetadata({
-      content: chunk.content.slice(0, 4000),
+  const vectors = chunks.map((chunk, i) => {
+    if (chunk.content.length > MAX_CONTENT_METADATA_CHARS) {
+      console.warn(`[VectorStore] Chunk ${i} truncated from ${chunk.content.length} to ${MAX_CONTENT_METADATA_CHARS} chars (doc: ${docMeta.file_name})`)
+    }
+
+    const meta: Record<string, unknown> = {
+      content: chunk.content.slice(0, MAX_CONTENT_METADATA_CHARS),
       doc_id: docMeta.document_id,
       uid: docMeta.user_id,
       fname: docMeta.file_name,
       ftype: docMeta.file_type,
-    }),
-  }))
-
-  // Log the first vector's metadata types for debugging
-  if (vectors.length > 0) {
-    const meta = vectors[0].metadata
-    console.log('[VectorStore] First vector metadata types:', Object.fromEntries(
-      Object.entries(meta).map(([k, v]) => [k, `${typeof v}: ${String(v).slice(0, 30)}`])
-    ))
-  }
+      ctype: chunkType,
+    }
+    if (chunk.metadata.section_type) {
+      meta.stype = chunk.metadata.section_type
+    }
+    return {
+      key: `${docMeta.user_id}_${docMeta.document_id}_${chunk.metadata.chunk_index + indexOffset}`,
+      data: {
+        float32: embeddings[i],
+      },
+      metadata: toStringMetadata(meta),
+    }
+  })
 
   for (let i = 0; i < vectors.length; i += MAX_BATCH_SIZE) {
     const batch = vectors.slice(i, i + MAX_BATCH_SIZE)
@@ -140,15 +165,16 @@ export async function searchBrandKnowledge(
   return data.vectors
     .map((v: any) => {
       const similarity = 1 - (v.distance ?? 0)
+      const meta = v.metadata ?? {}
       return {
         id: v.key,
-        document_id: v.metadata?.doc_id ?? '',
-        content: v.metadata?.content ?? '',
+        document_id: meta.doc_id ?? '',
+        content: meta.content ?? '',
         similarity,
-        metadata: v.metadata ?? {},
-        chunk_index: Number(v.metadata?.cidx ?? 0),
-        file_name: v.metadata?.fname ?? '',
-        file_type: v.metadata?.ftype ?? 'pdf',
+        metadata: meta,
+        chunk_index: Number(meta.cidx ?? 0),
+        file_name: meta.fname ?? '',
+        file_type: meta.ftype ?? 'pdf',
       } as RAGSearchResult
     })
     .filter((r) => r.similarity >= matchThreshold)

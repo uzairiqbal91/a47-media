@@ -4,24 +4,44 @@ interface ChunkOptions {
   sourceFile: string
 }
 
-interface Chunk {
+export interface Chunk {
   content: string
   metadata: {
     chunk_index: number
     char_start: number
     char_end: number
     source_file: string
+    section_type?: string
   }
 }
 
+/** Short documents below this threshold are stored as a single chunk. */
+const SHORT_DOC_THRESHOLD = 800
+
 /**
  * Split text into overlapping chunks for embedding.
+ * Short documents (< 800 chars) are stored as a single chunk.
  */
 export function chunkText(text: string, options: ChunkOptions): Chunk[] {
   const { chunkSize, chunkOverlap, sourceFile } = options
   const chunks: Chunk[] = []
 
   if (!text || text.trim().length === 0) return chunks
+
+  // Short documents: store as single chunk without splitting
+  const trimmed = text.trim()
+  if (trimmed.length <= SHORT_DOC_THRESHOLD) {
+    chunks.push({
+      content: trimmed,
+      metadata: {
+        chunk_index: 0,
+        char_start: 0,
+        char_end: text.length,
+        source_file: sourceFile,
+      },
+    })
+    return chunks
+  }
 
   let start = 0
   let chunkIndex = 0

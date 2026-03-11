@@ -186,8 +186,10 @@ export interface DocumentSynthesis {
     visual_identity?: string
     key_messaging?: string
     target_audience?: string
+    music_and_sound?: string
+    verbal_identity?: string
   }
-  content_structure?: string
+  content_structure?: string | Record<string, unknown>
   brand_personality_traits?: string[]
   style_direction?: string
   actionable_takeaways?: string[]

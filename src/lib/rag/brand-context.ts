@@ -1,5 +1,5 @@
 import { generateEmbedding } from './embeddings'
-import { createServiceClient } from '@/lib/supabase/server'
+import { searchBrandKnowledge } from './vector-store'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 interface BrandContextOptions {
@@ -43,17 +43,15 @@ export async function fetchBrandContext(
       return ''
     }
 
-    const serviceClient = await createServiceClient()
+    let ragResults
+    try {
+      ragResults = await searchBrandKnowledge(queryEmbedding, userId, matchCount, matchThreshold)
+    } catch (err) {
+      console.warn('[BrandContext] Vector search failed:', err instanceof Error ? err.message : err)
+      return ''
+    }
 
-    const { data: ragResults, error } = await serviceClient
-      .rpc('search_brand_knowledge', {
-        query_embedding: JSON.stringify(queryEmbedding),
-        match_user_id: userId,
-        match_count: matchCount,
-        match_threshold: matchThreshold,
-      })
-
-    if (error || !ragResults || ragResults.length === 0) {
+    if (!ragResults || ragResults.length === 0) {
       return ''
     }
 
@@ -62,19 +60,21 @@ export async function fetchBrandContext(
     const documentTags: string[] = []
 
     for (const chunk of ragResults) {
-      const content = (chunk.content as string) || ''
-      const source = (chunk.file_name as string) || 'unknown'
+      const content = chunk.content || ''
+      const source = chunk.file_name || 'unknown'
+      const stype = typeof chunk.metadata?.stype === 'string' ? chunk.metadata.stype : ''
+      const typeAttr = stype ? ` type="${escapeXml(stype)}"` : ''
 
       if (totalChars + content.length > maxContextChars) {
         // Include partial if we have room for at least 200 chars
         const remaining = maxContextChars - totalChars
         if (remaining > 200) {
-          documentTags.push(`<document index="${documentTags.length + 1}" source="${escapeXml(source)}">\n${content.slice(0, remaining)}\n</document>`)
+          documentTags.push(`<document index="${documentTags.length + 1}" source="${escapeXml(source)}"${typeAttr}>\n${content.slice(0, remaining)}\n</document>`)
         }
         break
       }
 
-      documentTags.push(`<document index="${documentTags.length + 1}" source="${escapeXml(source)}">\n${content}\n</document>`)
+      documentTags.push(`<document index="${documentTags.length + 1}" source="${escapeXml(source)}"${typeAttr}>\n${content}\n</document>`)
       totalChars += content.length
     }
 
@@ -134,5 +134,5 @@ export async function getOrCacheBrandContext(
 }
 
 function escapeXml(str: string): string {
-  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;')
 }

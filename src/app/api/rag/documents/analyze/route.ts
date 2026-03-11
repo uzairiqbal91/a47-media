@@ -4,10 +4,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter, callOpenRouterVision, parseAIResponse, VISION_MODEL } from '@/lib/ai/openrouter'
 import { DOCUMENT_IMAGE_ANALYSIS_PROMPT, DOCUMENT_SYNTHESIS_PROMPT } from '@/lib/ai/document-prompts'
-import { chunkText } from '@/lib/rag/chunker'
 import { generateEmbeddingsBatched } from '@/lib/rag/embeddings'
 import { storeChunkVectors } from '@/lib/rag/vector-store'
-import { buildAnalysisChunks } from '@/lib/rag/analysis-chunks'
+import { buildAnalysisChunks, smartChunkAnalysisTexts } from '@/lib/rag/analysis-chunks'
 import type { DocumentAnalysis, DocumentVisualAnalysis, DocumentSynthesis } from '@/types/brand-rag'
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -173,18 +172,17 @@ export async function POST(request: NextRequest) {
 
     if (analysisChunks.length > 0) {
       console.log(`[Doc Analyze] Storing ${analysisChunks.length} analysis chunks in vector store for ${doc.file_name}`)
-      const allChunks = analysisChunks.flatMap(text =>
-        chunkText(text, { chunkSize: 1000, chunkOverlap: 100, sourceFile: doc.file_name })
-      )
+
+      const allChunks = smartChunkAnalysisTexts(analysisChunks, doc.file_name)
       const embeddings = await generateEmbeddingsBatched(allChunks.map(c => c.content), 20)
       // Offset by existing chunk_count to avoid key collisions
-      const existingChunks = (doc as any).chunk_count || 0
+      const existingChunks = (doc.chunk_count as number) || 0
       const stored = await storeChunkVectors(allChunks, embeddings, {
         document_id: doc.id,
         user_id: user.id,
         file_name: doc.file_name,
         file_type: doc.file_type as string,
-      }, existingChunks)
+      }, existingChunks, 'analysis')
       console.log(`[Doc Analyze] Stored ${stored} analysis vectors for ${doc.file_name}`)
 
       // Update chunk count to include analysis chunks

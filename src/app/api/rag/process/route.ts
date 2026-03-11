@@ -6,10 +6,10 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { extractText } from '@/lib/rag/extractors'
 import { chunkText } from '@/lib/rag/chunker'
 import { generateEmbeddingsBatched } from '@/lib/rag/embeddings'
-import { storeChunkVectors } from '@/lib/rag/vector-store'
+import { storeChunkVectors, deleteDocumentVectors } from '@/lib/rag/vector-store'
 import { callOpenRouter, callOpenRouterVision, parseAIResponse, VISION_MODEL, GEMINI_FLASH_MODEL } from '@/lib/ai/openrouter'
 import { DOCUMENT_IMAGE_ANALYSIS_PROMPT, DOCUMENT_SYNTHESIS_PROMPT, WEB_PAGE_SYNTHESIS_PROMPT, SOCIAL_MEDIA_SYNTHESIS_PROMPT, SOCIAL_POST_VISION_PROMPT, SOCIAL_POST_SYNTHESIS_PROMPT } from '@/lib/ai/document-prompts'
-import { buildAnalysisChunks } from '@/lib/rag/analysis-chunks'
+import { buildAnalysisChunks, smartChunkAnalysisTexts } from '@/lib/rag/analysis-chunks'
 import type { DocumentFileType } from '@/types/brand-rag'
 import type { DocumentVisualAnalysis, DocumentSynthesis, DocumentAnalysis } from '@/types/brand-rag'
 
@@ -104,11 +104,15 @@ async function processDocument(doc: ProcessableDocument, userId: string) {
   const serviceClient = await createServiceClient()
 
   try {
-    // 0. Clean up any partial chunks from a previous failed attempt
-    await serviceClient
-      .from('document_chunks')
-      .delete()
-      .eq('document_id', doc.id)
+    // 0. Clean up any partial vectors from a previous failed attempt
+    const { data: existingDoc } = await serviceClient
+      .from('brand_documents')
+      .select('chunk_count')
+      .eq('id', doc.id)
+      .single()
+    if (existingDoc?.chunk_count && existingDoc.chunk_count > 0) {
+      await deleteDocumentVectors(doc.id, userId, existingDoc.chunk_count)
+    }
 
     // 1. Extract text
     let input: Buffer | string
@@ -360,9 +364,8 @@ async function analyzeDocument(
   let analysisChunksStored = 0
   if (analysisChunks.length > 0) {
     console.log(`[RAG Analyze] Storing ${analysisChunks.length} analysis chunks for ${doc.file_name}`)
-    const allChunks = analysisChunks.flatMap(text =>
-      chunkText(text, { chunkSize: 1000, chunkOverlap: 100, sourceFile: doc.file_name })
-    )
+
+    const allChunks = smartChunkAnalysisTexts(analysisChunks, doc.file_name)
     const embeddings = await generateEmbeddingsBatched(allChunks.map(c => c.content), 20)
     // Offset analysis chunk indices to avoid key collision with text/placeholder chunks
     try {
@@ -371,7 +374,7 @@ async function analyzeDocument(
         user_id: userId,
         file_name: doc.file_name,
         file_type: doc.file_type,
-      }, vectorIndexOffset)
+      }, vectorIndexOffset, 'analysis')
       console.log(`[RAG Analyze] Stored ${analysisChunksStored} analysis vectors for ${doc.file_name} (offset: ${vectorIndexOffset})`)
     } catch (vecErr) {
       // Vector storage failure shouldn't block analysis — the analysis data is still saved in metadata
