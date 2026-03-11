@@ -1,9 +1,11 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
+import { useSearchParams, useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { Zap, ArrowUpRight, ArrowDownRight, Receipt, Sparkles } from 'lucide-react'
+import { Zap, ArrowUpRight, ArrowDownRight, Receipt, Sparkles, Loader2 } from 'lucide-react'
+import { toast } from 'sonner'
 import type { CreditTransaction } from '@/types/database'
 import { PRICING_TIERS } from '@/lib/credits/constants'
 
@@ -15,9 +17,64 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
   const [balance, setBalance] = useState(initialBalance ?? 0)
   const [transactions, setTransactions] = useState<CreditTransaction[]>([])
   const [isLoadingTransactions, setIsLoadingTransactions] = useState(false)
+  const [loadingTier, setLoadingTier] = useState<string | null>(null)
+  const searchParams = useSearchParams()
+  const router = useRouter()
+
+  // Handle success/cancel redirect from Stripe
+  useEffect(() => {
+    const success = searchParams.get('success')
+    const cancelled = searchParams.get('cancelled')
+
+    if (success === 'true') {
+      toast.success('Payment received! Your credits will appear shortly.')
+      // Clean up URL params
+      router.replace('/dashboard/settings?tab=billing')
+      // Re-fetch balance after short delay (webhook race condition)
+      setTimeout(async () => {
+        try {
+          const res = await fetch('/api/credits')
+          if (res.ok) {
+            const data = await res.json()
+            setBalance(data.balance)
+          }
+        } catch { /* silent */ }
+        fetchTransactions()
+      }, 3000)
+    } else if (cancelled === 'true') {
+      toast('Purchase cancelled. No charges were made.')
+      router.replace('/dashboard/settings?tab=billing')
+    }
+  }, [searchParams, router])
 
   useEffect(() => {
     fetchTransactions()
+  }, [])
+
+  const handleBuyCredits = useCallback(async (tierName: string) => {
+    setLoadingTier(tierName)
+    try {
+      const res = await fetch('/api/checkout/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tierName }),
+      })
+
+      if (!res.ok) {
+        const data = await res.json()
+        toast.error(data.error || 'Failed to start checkout')
+        return
+      }
+
+      const { url } = await res.json()
+      if (url) {
+        window.location.href = url
+      }
+    } catch {
+      toast.error('Failed to start checkout')
+    } finally {
+      setLoadingTier(null)
+    }
   }, [])
 
   const fetchTransactions = async () => {
@@ -104,10 +161,17 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
                 <Button
                   variant={isPopular ? 'default' : 'outline'}
                   size="sm"
-                  disabled
+                  disabled={loadingTier !== null || balance + tier.credits > 100000}
+                  onClick={() => handleBuyCredits(tier.name)}
                   className="w-full font-['Montserrat',sans-serif] font-semibold"
                 >
-                  Coming Soon
+                  {loadingTier === tier.name ? (
+                    <><Loader2 className="h-3 w-3 animate-spin mr-1" /> Processing...</>
+                  ) : balance + tier.credits > 100000 ? (
+                    'Exceeds Limit'
+                  ) : (
+                    'Buy Credits'
+                  )}
                 </Button>
               </div>
             )
@@ -115,7 +179,7 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
         </div>
 
         <p className="text-xs text-muted-foreground text-center mt-4 font-['Montserrat',sans-serif]">
-          Stripe payment integration coming soon. Volume discounts from $0.25 to $0.17 per credit.
+          Secure payments via Stripe. Volume discounts from $0.25 to $0.17 per credit.
         </p>
       </div>
 
