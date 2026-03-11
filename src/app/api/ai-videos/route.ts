@@ -142,11 +142,11 @@ export async function POST(req: NextRequest) {
       ? safeOptions.ratio as string
       : '16:9'),
     duration: Math.min(Math.max(Number(safeOptions.duration ?? 5), 4), 12),
-    resolution: (['480p', '720p', '1080p'].includes(safeOptions.resolution as string)
+    resolution: (['720p', '1080p'].includes(safeOptions.resolution as string)
       ? safeOptions.resolution as string
       : '720p'),
     generate_audio: typeof safeOptions.generateAudio === 'boolean' ? safeOptions.generateAudio : true,
-    watermark: typeof safeOptions.watermark === 'boolean' ? safeOptions.watermark : false,
+    watermark: false,
     firstFrameUrl,
     lastFrameUrl,
   }

@@ -31,7 +31,7 @@ export const AI_VIDEO_MODELS = {
       resolution: {
         label: 'Resolution',
         type: 'pill-group' as const,
-        choices: ['480p', '720p', '1080p'] as const,
+        choices: ['720p', '1080p'] as const,
         default: '720p',
       },
       quantity: {
@@ -48,11 +48,6 @@ export const AI_VIDEO_MODELS = {
         type: 'boolean' as const,
         default: true,
         help: 'AI-generated sound effects and ambient audio',
-      },
-      watermark: {
-        label: 'Watermark',
-        type: 'boolean' as const,
-        default: false,
       },
     },
   },
@@ -73,7 +68,6 @@ export interface SeedanceFormOptions {
   resolution: string
   quantity: number
   generateAudio: boolean
-  watermark: boolean
   firstFrameUrl?: string
   lastFrameUrl?: string
 }
