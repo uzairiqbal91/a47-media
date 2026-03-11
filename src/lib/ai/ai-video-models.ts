@@ -14,19 +14,37 @@ export const AI_VIDEO_MODELS = {
     options: {
       ratio: {
         label: 'Aspect Ratio',
-        type: 'select' as const,
-        choices: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'] as const,
+        type: 'icon-grid' as const,
+        choices: ['21:9', '16:9', '4:3', '1:1', '3:4', '9:16', 'adaptive'] as const,
+        labels: ['21:9', '16:9', '4:3', '1:1', '3:4', '9:16', 'Smart'] as const,
         default: '16:9',
       },
       duration: {
         label: 'Duration',
-        type: 'select' as const,
-        choices: [5, 10] as const,
+        type: 'range' as const,
+        min: 4,
+        max: 12,
+        step: 1,
         default: 5,
         suffix: 's',
       },
+      resolution: {
+        label: 'Resolution',
+        type: 'pill-group' as const,
+        choices: ['480p', '720p', '1080p'] as const,
+        default: '720p',
+      },
+      quantity: {
+        label: 'Videos',
+        type: 'range' as const,
+        min: 1,
+        max: 4,
+        step: 1,
+        default: 1,
+        suffix: '',
+      },
       generateAudio: {
-        label: 'Generate Audio',
+        label: 'Output sound',
         type: 'boolean' as const,
         default: true,
         help: 'AI-generated sound effects and ambient audio',
@@ -38,59 +56,31 @@ export const AI_VIDEO_MODELS = {
       },
     },
   },
-  'wan-2-6-t2v': {
-    label: 'Wan 2.6',
-    provider: 'dashscope' as const,
-    modelId: 'wan2.6-t2v',
-    description: 'Alibaba DashScope — creative, detailed, up to 15s duration',
-    maxPromptChars: 1500,
-    maxNegativePromptChars: 500,
-    options: {
-      size: {
-        label: 'Resolution',
-        type: 'select' as const,
-        choices: [
-          { label: '16:9 (1280×720)',      value: '1280*720' },
-          { label: '9:16 (720×1280)',      value: '720*1280' },
-          { label: '16:9 HD (1920×1080)', value: '1920*1080' },
-          { label: '9:16 HD (1080×1920)', value: '1080*1920' },
-          { label: '1:1 (960×960)',        value: '960*960' },
-        ] as const,
-        default: '1280*720',
-      },
-      duration: {
-        label: 'Duration',
-        type: 'range' as const,
-        min: 2,
-        max: 15,
-        default: 5,
-        suffix: 's',
-      },
-      promptExtend: {
-        label: 'AI Prompt Enhancement',
-        type: 'boolean' as const,
-        default: true,
-        help: 'LLM rewrites your prompt for better results',
-      },
-      watermark: {
-        label: 'AI Watermark',
-        type: 'boolean' as const,
-        default: false,
-      },
-    },
-  },
 } as const
 
 export type ModelId = keyof typeof AI_VIDEO_MODELS
 
+/** Display labels for video cards — includes legacy models for historical rows */
+export const MODEL_LABELS: Record<string, string> = {
+  'seedance-1-5': 'Seedance 1.5',
+  'wan-2-6-t2v': 'Wan 2.6',  // keep for historical rows display
+}
+
+/** Typed options for Seedance form submissions */
+export interface SeedanceFormOptions {
+  ratio: string
+  duration: number
+  resolution: string
+  quantity: number
+  generateAudio: boolean
+  watermark: boolean
+  firstFrameUrl?: string
+  lastFrameUrl?: string
+}
+
 export function isValidModelId(id: string): id is ModelId {
   return id in AI_VIDEO_MODELS
 }
-
-/** Human-readable labels derived from the model registry */
-export const MODEL_LABELS: Record<ModelId, string> = Object.fromEntries(
-  Object.entries(AI_VIDEO_MODELS).map(([k, v]) => [k, v.label])
-) as Record<ModelId, string>
 
 export function getDefaultOptions(modelId: ModelId): Record<string, unknown> {
   const model = AI_VIDEO_MODELS[modelId]

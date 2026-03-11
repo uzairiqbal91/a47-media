@@ -29,6 +29,54 @@ function formatElapsed(dateStr: string): string {
 
 
 
+function PromptText({ prompt }: { prompt: string }) {
+  const [expanded, setExpanded] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const isLong = prompt.length > 80
+
+  async function handleCopy(e: React.MouseEvent) {
+    e.stopPropagation()
+    try {
+      await copyToClipboard(prompt)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    } catch {
+      // Clipboard unavailable
+    }
+  }
+
+  return (
+    <div className="group/prompt relative">
+      <button type="button" onClick={() => isLong && setExpanded(v => !v)} className={cn('text-left w-full', isLong && 'cursor-pointer')}>
+        <p className={cn('text-xs text-muted-foreground leading-relaxed pr-5', !expanded && 'line-clamp-2')}>
+          {prompt}
+        </p>
+      </button>
+      <button
+        type="button"
+        onClick={handleCopy}
+        title="Copy prompt"
+        className="absolute top-0 right-0 opacity-0 group-hover/prompt:opacity-100 transition-opacity p-0.5 rounded text-muted-foreground hover:text-foreground"
+      >
+        {copied ? (
+          <svg className="h-3 w-3 text-green-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+          </svg>
+        ) : (
+          <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2" />
+          </svg>
+        )}
+      </button>
+      {isLong && (
+        <button type="button" onClick={() => setExpanded(v => !v)} className="text-[10px] text-primary/70 hover:text-primary mt-0.5 inline-block">
+          {expanded ? 'Show less' : 'Show more'}
+        </button>
+      )}
+    </div>
+  )
+}
+
 interface VideoCardProps {
   video: AiVideoGeneration
   onDelete: (id: string) => Promise<void>
@@ -40,11 +88,10 @@ export function VideoCard({ video, onDelete, onRetry, onSelect }: VideoCardProps
   const [copiedLink, setCopiedLink] = useState(false)
   const [showConfirmDelete, setShowConfirmDelete] = useState(false)
   const [isDeleting, setIsDeleting] = useState(false)
-  const [promptExpanded, setPromptExpanded] = useState(false)
   const [elapsed, setElapsed] = useState('')
   const videoRef = useRef<HTMLVideoElement>(null)
 
-  // Live elapsed timer for in-progress cards
+  // Live elapsed timer for in-progress cards (bounded: max ~8 concurrent timers at quantity=4 x 2 batches)
   useEffect(() => {
     if (!['pending', 'processing'].includes(video.status)) return
     const update = () => setElapsed(formatElapsed(video.created_at))
@@ -90,7 +137,7 @@ export function VideoCard({ video, onDelete, onRetry, onSelect }: VideoCardProps
           </div>
         </div>
         <div className="p-3 space-y-2">
-          <p className="text-xs text-muted-foreground line-clamp-2 leading-relaxed">{video.prompt}</p>
+          <PromptText prompt={video.prompt} />
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-1 text-[10px] font-medium text-muted-foreground bg-muted px-2 py-0.5 rounded-full">
               {MODEL_LABELS[video.model] ?? video.model}
@@ -124,7 +171,7 @@ export function VideoCard({ video, onDelete, onRetry, onSelect }: VideoCardProps
           )}
         </div>
         <div className="p-3 space-y-2">
-          <p className="text-xs text-muted-foreground line-clamp-2 leading-relaxed">{video.prompt}</p>
+          <PromptText prompt={video.prompt} />
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1 text-[10px] font-medium text-muted-foreground bg-muted px-2 py-0.5 rounded-full">
               {MODEL_LABELS[video.model] ?? video.model}
@@ -174,7 +221,7 @@ export function VideoCard({ video, onDelete, onRetry, onSelect }: VideoCardProps
           src={video.video_url}
           muted
           playsInline
-          preload="metadata"
+          preload="none"
           className="w-full h-full object-cover"
         />
         {/* Overlay gradient */}
@@ -213,18 +260,7 @@ export function VideoCard({ video, onDelete, onRetry, onSelect }: VideoCardProps
       {/* Card content */}
       <div className="p-3 space-y-2.5">
         {/* Prompt */}
-        <button
-          type="button"
-          onClick={() => setPromptExpanded(v => !v)}
-          className="text-left w-full"
-        >
-          <p className={cn(
-            'text-xs text-foreground leading-relaxed',
-            promptExpanded ? '' : 'line-clamp-3'
-          )}>
-            {video.prompt}
-          </p>
-        </button>
+        <PromptText prompt={video.prompt} />
 
         {/* Meta row */}
         <div className="flex items-center justify-between text-[10px] text-muted-foreground">
@@ -277,7 +313,7 @@ export function VideoCard({ video, onDelete, onRetry, onSelect }: VideoCardProps
               'inline-flex items-center gap-1 rounded-md border border-input bg-background px-2.5 py-1',
               'text-xs font-medium transition-colors',
               copiedLink
-                ? 'text-green-600 border-green-300 bg-green-50'
+                ? 'text-primary border-primary/30 bg-primary/5'
                 : 'text-foreground hover:bg-accent'
             )}
           >

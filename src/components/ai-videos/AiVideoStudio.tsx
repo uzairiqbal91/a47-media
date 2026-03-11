@@ -95,7 +95,7 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
 
   // Resume polling for any in-progress videos on mount (handles page refresh)
   useEffect(() => {
-    const inProgress = initialVideos.filter(v => v.status === 'processing')
+    const inProgress = initialVideos.filter(v => ['pending', 'processing'].includes(v.status))
     inProgress.forEach(v => {
       if (!abortMapRef.current.has(v.id)) {
         pollJob(v.id)
@@ -133,27 +133,25 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
         return
       }
 
-      const { id } = await res.json().catch(() => {
-        toast.error('Failed to read server response')
-        return {} as { id?: string }
-      })
-      if (!id) return
+      const body = await res.json()
+      // API returns { ids: string[] } for quantity>=1; accept legacy { id: string } too
+      const ids: string[] = body.ids ?? (body.id ? [body.id] : [])
 
-      // Optimistic update — show as processing immediately
-      const optimisticVideo: AiVideoGeneration = {
+      // Optimistic update — prepend shimmer cards for all videos in a single state update
+      const now = new Date().toISOString()
+      const optimisticVideos: AiVideoGeneration[] = ids.map(id => ({
         id,
         publisher_id: '',
-        status: 'processing',
+        status: 'processing' as const,
         prompt: formData.prompt,
         negative_prompt: formData.negativePrompt || null,
         model: formData.model,
         options: formData.options,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      }
-
-      setVideos(prev => [optimisticVideo, ...prev])
-      pollJob(id)
+        created_at: now,
+        updated_at: now,
+      }))
+      setVideos(prev => [...optimisticVideos, ...prev])
+      ids.forEach(id => pollJob(id))
     } finally {
       setIsSubmitting(false)
     }

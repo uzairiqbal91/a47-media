@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import {
   pollSeedanceJob,
-  pollWanJob,
   isAllowedVideoUrl,
 } from '@/lib/ai/ai-video-providers'
 
@@ -14,7 +13,7 @@ const BUCKET = 'ai_videos'
 
 // GET /api/ai-videos/[id] — poll status; triggers download+reupload on completion
 export async function GET(
-  req: NextRequest,
+  _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params
@@ -55,9 +54,17 @@ export async function GET(
       .eq('id', row.id)
       .eq('status', 'processing')
     try {
-      const result = row.model === 'seedance-1-5'
-        ? await pollSeedanceJob(row.external_task_id)
-        : await pollWanJob(row.external_task_id)
+      // Legacy wan-2-6-t2v rows: migration should have cleaned them up,
+      // but return failed immediately if any somehow reach polling.
+      if (row.model !== 'seedance-1-5') {
+        await serviceClient
+          .from('ai_video_generations')
+          .update({ status: 'failed', error_message: 'Model no longer supported' })
+          .eq('id', row.id)
+        return NextResponse.json({ ...row, status: 'failed' })
+      }
+
+      const result = await pollSeedanceJob(row.external_task_id)
 
       if (result.status === 'succeeded' && result.videoUrl) {
         // SSRF check: validate hostname before fetching from external URL
@@ -108,15 +115,14 @@ export async function GET(
           return NextResponse.json({ ...row, status: 'failed' })
         }
 
-        // Size guard: reject videos over 100 MB to prevent OOM on Vercel serverless
-        const MAX_VIDEO_BYTES = 100 * 1024 * 1024
-        const contentLength = parseInt(videoResponse.headers.get('content-length') ?? '0', 10)
-        if (contentLength > MAX_VIDEO_BYTES) {
+        // Size guard: reject videos over 100MB to prevent OOM on serverless
+        const contentLength = Number(videoResponse.headers.get('content-length') ?? 0)
+        if (contentLength > 100 * 1024 * 1024) {
           await serviceClient
             .from('ai_video_generations')
-            .update({ status: 'failed', error_message: `Video too large (${Math.round(contentLength / 1024 / 1024)}MB). Max 100MB.` })
+            .update({ status: 'failed', error_message: 'Video file too large (>100MB)' })
             .eq('id', row.id)
-          return NextResponse.json({ ...row, status: 'failed', error_message: 'Video too large' })
+          return NextResponse.json({ ...row, status: 'failed' })
         }
 
         const videoBuffer = await videoResponse.arrayBuffer()
@@ -176,7 +182,7 @@ export async function GET(
 
 // DELETE /api/ai-videos/[id]
 export async function DELETE(
-  req: NextRequest,
+  _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params
@@ -189,7 +195,7 @@ export async function DELETE(
   // Fetch row with double ownership guard (serviceClient + .eq publisher_id)
   const { data: row, error } = await serviceClient
     .from('ai_video_generations')
-    .select('id, publisher_id, status, storage_path')
+    .select('id, publisher_id, status, storage_path, options')
     .eq('id', id)
     .eq('publisher_id', user.id)
     .maybeSingle()
@@ -209,6 +215,22 @@ export async function DELETE(
   if (row.storage_path) {
     await serviceClient.storage.from(BUCKET).remove([row.storage_path])
     // Non-fatal: proceed with DB delete regardless of storage result
+  }
+
+  // Clean up frame upload images if they exist in options
+  if (row.options && typeof row.options === 'object') {
+    const opts = row.options as Record<string, unknown>
+    const framePaths: string[] = []
+    for (const key of ['firstFrameUrl', 'lastFrameUrl'] as const) {
+      const url = opts[key]
+      if (typeof url === 'string' && url.includes('/ai_videos/')) {
+        const storagePath = url.split('/ai_videos/')[1]
+        if (storagePath) framePaths.push(storagePath)
+      }
+    }
+    if (framePaths.length > 0) {
+      await serviceClient.storage.from(BUCKET).remove(framePaths)
+    }
   }
 
   // Delete DB row (second ownership guard in .eq)
