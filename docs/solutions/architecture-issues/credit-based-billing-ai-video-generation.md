@@ -1,0 +1,80 @@
+---
+title: "Credit-Based Billing for AI Video Generation"
+category: architecture-issues
+date: 2026-03-12
+tags: [credits, billing, postgres, rls, idempotency, refunds, ai-video, supabase]
+module: AI Videos, Credits
+symptom: "Rate limiting (10/hr) was too blunt; needed usage-based billing with credit deduction and failure refunds"
+root_cause: "No credit integration existed for AI video generation — rate limiting was a placeholder"
+---
+
+# Credit-Based Billing for AI Video Generation
+
+## Problem
+
+AI video generation on `/dashboard/ai-videos` used a simple rate limit (10 generations/hour) with no cost tracking. Needed real usage-based billing: 720p = 1 credit/sec, 1080p = 2 credits/sec, with upfront deduction and automatic refunds on failure.
+
+## Root Cause
+
+The credit system (`credits` table, `credit_transactions`) existed but had no integration with AI video generation. No deduction/refund functions existed in Postgres, and the `ai_video_generations` table lacked `credit_cost`/`credits_refunded` columns.
+
+## Solution
+
+### 1. Postgres Functions (SECURITY DEFINER)
+
+Created `deduct_credits()` and `refund_credits()` as `SECURITY DEFINER` functions with `SET search_path = public` (CVE-2018-1058 prevention). Both use `REVOKE EXECUTE FROM PUBLIC` + `GRANT TO service_role`.
+
+- **Deduction**: Atomic `UPDATE ... WHERE balance >= p_amount RETURNING` — fails with RAISE EXCEPTION if insufficient.
+- **Refund**: Idempotent via `p_video_gen_id` parameter — checks `credits_refunded` flag + updates balance in single transaction. Prevents double-refund on concurrent calls.
+
+### 2. Upfront Deduction Pattern
+
+POST `/api/ai-videos`:
+1. Calculate total cost: `perVideoCost × quantity`
+2. Call `deduct_credits()` RPC — returns 402 if insufficient
+3. Batch `.insert([rows])` — atomic all-or-nothing in Postgres
+4. If insert fails → refund entire batch
+5. Submit to provider per-row — refund individually on submission failure
+
+### 3. Refund on All Failure Paths
+
+Shared helper `refundVideoCredits()` used across 4 call sites:
+- POST route: submission failure per-row
+- GET poll: provider reports failure (7 distinct failure paths)
+- DELETE: user cancels in-progress generation
+- Stale cleanup: auto-fail rows stuck >30 min
+
+### 4. TOCTOU Race Fix in Stale Cleanup
+
+`cleanupStaleJobs()` was vulnerable: SELECT stale rows → UPDATE to failed → but a concurrent poll could complete a video between SELECT and UPDATE. Fix: re-fetch rows after UPDATE to verify which actually transitioned to `failed`, then refund only those.
+
+### 5. RLS Policies
+
+Added RLS on `credits` and `credit_transactions` tables — SELECT-only for authenticated users scoped to `publisher_id = auth.uid()`. Mutations only via service role RPC functions.
+
+### 6. Balance Ceiling
+
+CHECK constraint: `balance <= 100000` prevents overflow from bugs or exploits.
+
+## Key Files
+
+- `supabase/migrations/20260312_ai_video_credits.sql` — Core migration
+- `supabase/migrations/20260312_ai_video_credits_review_fixes.sql` — RLS + ownership + ceiling
+- `src/lib/credits/constants.ts` — Pricing tiers, default balance (240)
+- `src/lib/credits/refund-video-credits.ts` — Shared idempotent refund helper
+- `src/lib/ai/ai-video-models.ts` — `calculateVideoCreditCost()`, `SeedanceResolution` type
+- `src/app/api/ai-videos/route.ts` — POST with credit deduction flow
+
+## Prevention
+
+- Always use `SECURITY DEFINER` + `SET search_path` for Postgres functions that bypass RLS.
+- Make refund operations idempotent via a flag column (`credits_refunded`) checked atomically.
+- Use batch `.insert([])` for all-or-nothing semantics instead of sequential inserts with partial rollback.
+- After bulk UPDATE, re-fetch to confirm which rows actually changed (TOCTOU guard).
+- Return HTTP 402 (not 400/500) for payment/credit-related insufficient funds errors.
+
+## Related
+
+- `docs/solutions/security-issues/video-generator-code-review-p1-p2-fixes.md` — Earlier P1/P2 fixes for the video generator
+- `docs/brainstorms/2026-03-12-ai-video-credits-system-brainstorm.md` — Original brainstorm
+- `docs/plans/2026-03-12-001-feat-ai-video-credits-system-plan.md` — Implementation plan
