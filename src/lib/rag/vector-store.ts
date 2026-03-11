@@ -69,7 +69,7 @@ function toStringMetadata(obj: Record<string, any>): Record<string, string> {
 export async function storeChunkVectors(
   chunks: Array<{
     content: string
-    metadata: { chunk_index: number; char_start: number; char_end: number; [key: string]: any }
+    metadata: { chunk_index: number; char_start: number; char_end: number; section_type?: string; [key: string]: any }
   }>,
   embeddings: number[][],
   docMeta: ChunkMeta,
@@ -78,20 +78,26 @@ export async function storeChunkVectors(
 ) {
   const index = await getVectorIndex()
 
-  const vectors = chunks.map((chunk, i) => ({
-    key: `${docMeta.user_id}_${docMeta.document_id}_${chunk.metadata.chunk_index + indexOffset}`,
-    data: {
-      float32: embeddings[i],
-    },
-    metadata: toStringMetadata({
+  const vectors = chunks.map((chunk, i) => {
+    const meta: Record<string, any> = {
       content: chunk.content.slice(0, 4000),
       doc_id: docMeta.document_id,
       uid: docMeta.user_id,
       fname: docMeta.file_name,
       ftype: docMeta.file_type,
       ctype: chunkType,
-    }),
-  }))
+    }
+    if (chunk.metadata.section_type) {
+      meta.stype = chunk.metadata.section_type
+    }
+    return {
+      key: `${docMeta.user_id}_${docMeta.document_id}_${chunk.metadata.chunk_index + indexOffset}`,
+      data: {
+        float32: embeddings[i],
+      },
+      metadata: toStringMetadata(meta),
+    }
+  })
 
   // Log the first vector's metadata types for debugging
   if (vectors.length > 0) {
@@ -142,15 +148,16 @@ export async function searchBrandKnowledge(
   return data.vectors
     .map((v: any) => {
       const similarity = 1 - (v.distance ?? 0)
+      const meta = v.metadata ?? {}
       return {
         id: v.key,
-        document_id: v.metadata?.doc_id ?? '',
-        content: v.metadata?.content ?? '',
+        document_id: meta.doc_id ?? '',
+        content: meta.content ?? '',
         similarity,
-        metadata: v.metadata ?? {},
-        chunk_index: Number(v.metadata?.cidx ?? 0),
-        file_name: v.metadata?.fname ?? '',
-        file_type: v.metadata?.ftype ?? 'pdf',
+        metadata: meta,
+        chunk_index: Number(meta.cidx ?? 0),
+        file_name: meta.fname ?? '',
+        file_type: meta.ftype ?? 'pdf',
       } as RAGSearchResult
     })
     .filter((r) => r.similarity >= matchThreshold)

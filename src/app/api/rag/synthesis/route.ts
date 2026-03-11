@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server'
-import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { createClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse, BRAND_SYNTHESIS_SYSTEM_PROMPT } from '@/lib/ai'
 import { generateEmbedding } from '@/lib/rag/embeddings'
+import { searchBrandKnowledge } from '@/lib/rag/vector-store'
 
 export const maxDuration = 60
 
@@ -49,9 +50,7 @@ export async function POST() {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    // 1. Fetch all brand document chunks via RAG
-    const serviceClient = await createServiceClient()
-
+    // 1. Fetch all brand document chunks via Vector Buckets
     // Get a broad embedding from a general brand query to pull diverse chunks
     let brandChunks: { content: string; file_name: string }[] = []
     try {
@@ -59,16 +58,15 @@ export async function POST() {
         'brand identity voice values audience content guidelines themes'
       )
 
-      const { data: ragResults } = await serviceClient
-        .rpc('search_brand_knowledge', {
-          query_embedding: JSON.stringify(queryEmbedding),
-          match_user_id: user.id,
-          match_count: 20,
-          match_threshold: 0.15, // Lower threshold to get broader coverage
-        })
+      const ragResults = await searchBrandKnowledge(
+        queryEmbedding,
+        user.id,
+        20,
+        0.15 // Lower threshold to get broader coverage
+      )
 
       if (ragResults && ragResults.length > 0) {
-        brandChunks = ragResults.map((r: { content: string; file_name: string }) => ({
+        brandChunks = ragResults.map((r) => ({
           content: r.content,
           file_name: r.file_name,
         }))
