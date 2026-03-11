@@ -1,11 +1,16 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
+import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
-import { AI_VIDEO_MODELS, getDefaultOptions, type ModelId } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, getDefaultOptions } from '@/lib/ai/ai-video-models'
 import type { SubmitFormData } from './AiVideoStudio'
+
+// Only one model now
+const MODEL_ID = 'seedance-1-5' as const
+type ModelId = typeof MODEL_ID
 
 interface VideoGeneratorFormProps {
   onSubmit: (data: SubmitFormData) => Promise<void>
@@ -13,62 +18,227 @@ interface VideoGeneratorFormProps {
   prefillData?: Partial<SubmitFormData> | null
 }
 
+// ── Frame Upload Slot ────────────────────────────────────────
+
+interface FrameUploadSlotProps {
+  label: string
+  url: string | null
+  isUploading: boolean
+  onUpload: (file: File) => Promise<void>
+  onClear: () => void
+}
+
+function FrameUploadSlot({ label, url, isUploading, onUpload, onClear }: FrameUploadSlotProps) {
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0]
+    if (!file) return
+    await onUpload(file)
+    e.target.value = ''
+  }
+
+  return (
+    <div
+      className={cn(
+        'relative w-16 h-16 rounded-lg border-2 border-dashed transition-colors',
+        url ? 'border-border cursor-default' : 'border-border/50 hover:border-primary/50 cursor-pointer',
+        isUploading ? 'opacity-60 pointer-events-none' : ''
+      )}
+      onClick={() => !url && inputRef.current?.click()}
+    >
+      <input
+        ref={inputRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp"
+        className="hidden"
+        onChange={handleFileChange}
+      />
+      {isUploading ? (
+        <Spinner className="absolute inset-0 m-auto h-4 w-4" />
+      ) : url ? (
+        <>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={url} alt={label} className="w-full h-full object-cover rounded-lg" />
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); onClear() }}
+            className="absolute -top-1.5 -right-1.5 h-4 w-4 rounded-full bg-background border border-border flex items-center justify-center text-muted-foreground hover:text-destructive"
+            aria-label={`Remove ${label}`}
+          >
+            <svg className="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </>
+      ) : (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-1">
+          <svg className="h-4 w-4 text-muted-foreground/50" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5}
+              d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+          </svg>
+          <span className="text-[10px] text-muted-foreground/50 leading-tight text-center">{label}</span>
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ── Ratio Icon ───────────────────────────────────────────────
+
+function RatioIcon({ ratio, className }: { ratio: string; className?: string }) {
+  const dims: Record<string, { w: number; h: number }> = {
+    '21:9':     { w: 21, h: 9  },
+    '16:9':     { w: 16, h: 9  },
+    '4:3':      { w: 4,  h: 3  },
+    '1:1':      { w: 1,  h: 1  },
+    '3:4':      { w: 3,  h: 4  },
+    '9:16':     { w: 9,  h: 16 },
+    'adaptive': { w: 10, h: 10 },
+  }
+  const d = dims[ratio] ?? { w: 1, h: 1 }
+  const maxDim = 16
+  const scale = maxDim / Math.max(d.w, d.h)
+  const w = Math.round(d.w * scale)
+  const h = Math.round(d.h * scale)
+  const x = Math.round((maxDim - w) / 2)
+  const y = Math.round((maxDim - h) / 2)
+
+  if (ratio === 'adaptive') {
+    return (
+      <svg className={className} viewBox="0 0 16 16" fill="none">
+        <path d="M8 2l1 3 3 1-3 1-1 3-1-3-3-1 3-1 1-3z" stroke="currentColor" strokeWidth={1.2} strokeLinejoin="round" />
+      </svg>
+    )
+  }
+
+  return (
+    <svg className={className} viewBox="0 0 16 16" fill="none">
+      <rect x={x} y={y} width={w} height={h} rx={1} stroke="currentColor" strokeWidth={1.5} />
+    </svg>
+  )
+}
+
+// ── Main Component ───────────────────────────────────────────
+
 export function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }: VideoGeneratorFormProps) {
-  const [model, setModel] = useState<ModelId>('seedance-1-5')
+  const model: ModelId = MODEL_ID
   const [prompt, setPrompt] = useState('')
   const [negativePrompt, setNegativePrompt] = useState('')
-  const [options, setOptions] = useState<Record<string, unknown>>(getDefaultOptions('seedance-1-5'))
+  const [options, setOptions] = useState<Record<string, unknown>>(getDefaultOptions(MODEL_ID))
   const [showAdvanced, setShowAdvanced] = useState(false)
+  const [showSettings, setShowSettings] = useState(false)
 
-  const maxPromptChars = AI_VIDEO_MODELS[model].maxPromptChars
+  const [firstFrameUrl, setFirstFrameUrl] = useState<string | null>(null)
+  const [lastFrameUrl, setLastFrameUrl] = useState<string | null>(null)
+  const [isUploadingFirst, setIsUploadingFirst] = useState(false)
+  const [isUploadingLast, setIsUploadingLast] = useState(false)
+
+  const selectedModel = AI_VIDEO_MODELS[model]
+  const maxPromptChars = selectedModel.maxPromptChars
   const promptLength = prompt.length
   const promptPercentage = (promptLength / maxPromptChars) * 100
 
   // Apply prefill data when "Try Again" is clicked
   useEffect(() => {
     if (prefillData) {
-      if (prefillData.model) setModel(prefillData.model)
       if (prefillData.prompt !== undefined) setPrompt(prefillData.prompt)
       if (prefillData.negativePrompt !== undefined) setNegativePrompt(prefillData.negativePrompt ?? '')
       if (prefillData.options) setOptions(prefillData.options)
       if (prefillData.negativePrompt) setShowAdvanced(true)
+      if (prefillData.options?.firstFrameUrl) setFirstFrameUrl(prefillData.options.firstFrameUrl as string)
+      if (prefillData.options?.lastFrameUrl) setLastFrameUrl(prefillData.options.lastFrameUrl as string)
     }
   }, [prefillData])
-
-  // Reset options to defaults when model changes
-  function handleModelChange(newModel: ModelId) {
-    setModel(newModel)
-    setOptions(getDefaultOptions(newModel))
-  }
 
   function handleOptionChange(key: string, value: unknown) {
     setOptions(prev => ({ ...prev, [key]: value }))
   }
 
+  async function handleFrameUpload(slot: 'first' | 'last', file: File) {
+    const setUploading = slot === 'first' ? setIsUploadingFirst : setIsUploadingLast
+    setUploading(true)
+    try {
+      const formData = new FormData()
+      formData.append('file', file)
+      const res = await fetch('/api/ai-videos/upload-frame', { method: 'POST', body: formData })
+      if (!res.ok) {
+        const { error } = await res.json().catch(() => ({ error: 'Upload failed' }))
+        toast.error(error ?? 'Failed to upload frame image')
+        return
+      }
+      const { url } = await res.json()
+      if (slot === 'first') setFirstFrameUrl(url)
+      else setLastFrameUrl(url)
+    } finally {
+      setUploading(false)
+    }
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     if (isSubmitting || promptLength === 0 || promptLength > maxPromptChars) return
+    if (isUploadingFirst || isUploadingLast) return
 
     await onSubmit({
       prompt,
       negativePrompt: negativePrompt.trim() || undefined,
       model,
-      options,
+      options: {
+        ...options,
+        firstFrameUrl: firstFrameUrl ?? undefined,
+        lastFrameUrl: lastFrameUrl ?? undefined,
+      },
     })
 
-    // Clear form after successful submit
     setPrompt('')
     setNegativePrompt('')
     setOptions(getDefaultOptions(model))
     setShowAdvanced(false)
+    setShowSettings(false)
+    setFirstFrameUrl(null)
+    setLastFrameUrl(null)
   }
 
-  const selectedModel = AI_VIDEO_MODELS[model]
+  const durationSec = Number(options.duration ?? 5)
+  const frames = Math.round(durationSec * 24)
+  const quantity = Number(options.quantity ?? 1)
+  const resolution = String(options.resolution ?? '720p')
+  const ratioValue = String(options.ratio ?? '16:9')
+  const ratioLabels = selectedModel.options.ratio.labels as readonly string[]
+  const ratioChoices = selectedModel.options.ratio.choices as readonly string[]
+  const ratioLabel = ratioLabels[ratioChoices.indexOf(ratioValue)] ?? ratioValue
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
-      {/* Prompt — hero element */}
+      {/* Main card */}
       <div className="rounded-xl border border-border bg-card p-4 shadow-sm focus-within:ring-2 focus-within:ring-primary/40 focus-within:border-primary transition-all">
+
+        {/* Frame upload slots */}
+        <div className="flex items-start gap-3 mb-3">
+          <FrameUploadSlot
+            label="First frame"
+            url={firstFrameUrl}
+            isUploading={isUploadingFirst}
+            onUpload={(file) => handleFrameUpload('first', file)}
+            onClear={() => setFirstFrameUrl(null)}
+          />
+          <FrameUploadSlot
+            label="Last frame"
+            url={lastFrameUrl}
+            isUploading={isUploadingLast}
+            onUpload={(file) => handleFrameUpload('last', file)}
+            onClear={() => setLastFrameUrl(null)}
+          />
+          <div className="flex-1 min-w-0">
+            <p className="text-xs text-muted-foreground leading-snug">
+              Upload a first and/or last frame to guide the motion.
+              Leave empty for text-to-video.
+            </p>
+          </div>
+        </div>
+
+        {/* Prompt */}
         <div className="flex items-center justify-between mb-2">
           <label htmlFor="prompt" className="text-sm font-semibold text-foreground">
             Describe your video
@@ -77,7 +247,7 @@ export function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }: Vide
             <span className={cn(
               'text-xs tabular-nums',
               promptPercentage >= 100 ? 'text-destructive font-medium' :
-              promptPercentage >= 90 ? 'text-amber-500' :
+              promptPercentage >= 90  ? 'text-amber-500' :
               'text-muted-foreground'
             )}>
               {promptLength} / {maxPromptChars}
@@ -86,7 +256,7 @@ export function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }: Vide
         </div>
         <textarea
           id="prompt"
-          rows={5}
+          rows={4}
           value={prompt}
           onChange={e => setPrompt(e.target.value)}
           placeholder="A cinematic aerial shot of a newsroom at night, warm lights glowing through glass windows, city skyline in the background..."
@@ -100,112 +270,86 @@ export function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }: Vide
           maxLength={maxPromptChars + 100}
         />
 
-        {/* Inline controls row */}
-        <div className="flex items-center gap-3 mt-3 pt-3 border-t border-border/60">
-          {/* Model dropdown */}
-          <div className="flex items-center gap-2">
-            <label htmlFor="model-select" className="text-xs text-muted-foreground whitespace-nowrap">Model</label>
-            <select
-              id="model-select"
-              value={model}
-              onChange={e => handleModelChange(e.target.value as ModelId)}
-              className={cn(
-                'rounded-md border border-input bg-background text-xs font-medium px-2 py-1.5',
-                'focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary',
-                'text-foreground cursor-pointer'
-              )}
-            >
-              {(Object.entries(AI_VIDEO_MODELS) as [ModelId, typeof AI_VIDEO_MODELS[ModelId]][]).map(([id, m]) => (
-                <option key={id} value={id}>{m.label}</option>
-              ))}
-            </select>
-          </div>
+        {/* Inline chips row */}
+        <div className="flex items-center gap-2 mt-3 pt-3 border-t border-border/60 flex-wrap">
+          {/* Ratio chip */}
+          <button type="button" onClick={() => setShowSettings(true)}
+            className="flex items-center gap-1 rounded-md border border-border bg-background text-xs px-2 py-1 text-muted-foreground hover:border-primary/50 hover:text-foreground transition-colors"
+            title="Change aspect ratio">
+            <RatioIcon ratio={ratioValue} className="h-3 w-3" />
+            <span>{ratioLabel}</span>
+          </button>
 
-          <div className="h-4 w-px bg-border/60" />
+          {/* Resolution chip */}
+          <button type="button" onClick={() => setShowSettings(true)}
+            className="rounded-md border border-border bg-background text-xs px-2 py-1 text-muted-foreground hover:border-primary/50 hover:text-foreground transition-colors"
+            title="Change resolution">
+            {resolution}
+          </button>
 
-          {/* Quick options inline */}
-          {(Object.entries(selectedModel.options) as [string, Record<string, unknown>][]).map(([key, opt]) => {
-            const currentValue = options[key] ?? opt.default
+          {/* Duration chip */}
+          <button type="button" onClick={() => setShowSettings(true)}
+            className="rounded-md border border-border bg-background text-xs px-2 py-1 text-muted-foreground hover:border-primary/50 hover:text-foreground transition-colors whitespace-nowrap"
+            title="Change duration">
+            {durationSec}s <span className="text-muted-foreground/60">/ {frames}f</span>
+          </button>
 
-            if (opt.type === 'select') {
-              const choices = opt.choices as (string | number | { label: string; value: string })[]
-              return (
-                <div key={key} className="flex items-center gap-1.5">
-                  <label className="text-xs text-muted-foreground whitespace-nowrap">{opt.label as string}</label>
-                  <select
-                    value={String(currentValue)}
-                    onChange={e => {
-                      const val = typeof opt.default === 'number' ? Number(e.target.value) : e.target.value
-                      handleOptionChange(key, val)
-                    }}
-                    className={cn(
-                      'rounded-md border border-input bg-background text-xs px-2 py-1.5',
-                      'focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary',
-                      'text-foreground cursor-pointer'
-                    )}
-                  >
-                    {choices.map(c => {
-                      const isObj = typeof c === 'object' && c !== null
-                      const val = isObj ? (c as { value: string }).value : String(c)
-                      const label = isObj ? (c as { label: string }).label : `${String(c)}${opt.suffix ? opt.suffix as string : ''}`
-                      return <option key={val} value={val}>{label}</option>
-                    })}
-                  </select>
-                </div>
-              )
-            }
+          {/* Quantity chip */}
+          <button type="button" onClick={() => setShowSettings(true)}
+            className="rounded-md border border-border bg-background text-xs px-2 py-1 text-muted-foreground hover:border-primary/50 hover:text-foreground transition-colors whitespace-nowrap"
+            title="Change number of videos">
+            {quantity} {quantity === 1 ? 'video' : 'videos'}
+          </button>
 
-            if (opt.type === 'range') {
-              return (
-                <div key={key} className="flex items-center gap-1.5">
-                  <label className="text-xs text-muted-foreground whitespace-nowrap">{opt.label as string}</label>
-                  <input
-                    type="range"
-                    min={opt.min as number}
-                    max={opt.max as number}
-                    value={Number(currentValue)}
-                    onChange={e => handleOptionChange(key, Number(e.target.value))}
-                    className="w-16 accent-primary h-4"
-                  />
-                  <span className="text-xs font-medium text-foreground tabular-nums w-6">{String(currentValue)}{opt.suffix as string}</span>
-                </div>
-              )
-            }
+          {/* Audio toggle */}
+          <button
+            type="button"
+            onClick={() => handleOptionChange('generateAudio', !options.generateAudio)}
+            className={cn(
+              'relative inline-flex h-5 w-9 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-primary/40',
+              options.generateAudio ? 'bg-primary' : 'bg-muted'
+            )}
+            role="switch"
+            aria-checked={Boolean(options.generateAudio)}
+            aria-label="Output sound"
+          >
+            <span className={cn(
+              'inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform',
+              options.generateAudio ? 'translate-x-[18px]' : 'translate-x-[3px]'
+            )} />
+          </button>
+          <span
+            className="text-xs text-muted-foreground cursor-pointer whitespace-nowrap select-none"
+            onClick={() => handleOptionChange('generateAudio', !options.generateAudio)}
+          >
+            Sound
+          </span>
 
-            if (opt.type === 'boolean') {
-              return (
-                <div key={key} className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => handleOptionChange(key, !currentValue)}
-                    className={cn(
-                      'relative inline-flex h-5 w-9 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-primary/40',
-                      currentValue ? 'bg-primary' : 'bg-muted'
-                    )}
-                    role="switch"
-                    aria-checked={Boolean(currentValue)}
-                    aria-label={opt.label as string}
-                  >
-                    <span className={cn(
-                      'inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform',
-                      currentValue ? 'translate-x-[18px]' : 'translate-x-[3px]'
-                    )} />
-                  </button>
-                  <label className="text-xs text-muted-foreground whitespace-nowrap cursor-pointer" onClick={() => handleOptionChange(key, !currentValue)}>
-                    {opt.label as string}
-                  </label>
-                </div>
-              )
-            }
+          {/* Settings toggle */}
+          <button type="button" onClick={() => setShowSettings(v => !v)}
+            className={cn(
+              'flex items-center gap-1 text-xs transition-colors',
+              showSettings ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
+            )}>
+            <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+            </svg>
+          </button>
 
-            return null
-          })}
-
-          {/* Generate button — right-aligned */}
+          {/* Generate button */}
           <div className="ml-auto">
             <Button
               type="submit"
-              disabled={isSubmitting || promptLength === 0 || promptLength > maxPromptChars || negativePrompt.length > 500}
+              disabled={
+                isSubmitting ||
+                promptLength === 0 ||
+                promptLength > maxPromptChars ||
+                negativePrompt.length > 500 ||
+                isUploadingFirst ||
+                isUploadingLast
+              }
               size="sm"
               className="px-4 gap-1.5"
             >
@@ -220,7 +364,7 @@ export function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }: Vide
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
                       d="M13 10V3L4 14h7v7l9-11h-7z" />
                   </svg>
-                  Generate
+                  {quantity > 1 ? `Generate ×${quantity}` : 'Generate'}
                 </>
               )}
             </Button>
@@ -228,17 +372,122 @@ export function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }: Vide
         </div>
       </div>
 
-      {/* Advanced Options (Negative Prompt) — below the card */}
+      {/* Settings panel */}
+      {showSettings && (
+        <div className="rounded-xl border border-border bg-card p-4 space-y-4">
+          <div className="flex items-center justify-between">
+            <span className="text-sm font-semibold text-foreground">Settings</span>
+            <button type="button" onClick={() => setShowSettings(false)}
+              className="p-1 rounded-md text-muted-foreground hover:text-foreground transition-colors">
+              <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
+
+          {(Object.entries(selectedModel.options) as [string, Record<string, unknown>][]).map(([key, opt]) => {
+            const currentValue = options[key] ?? opt.default
+
+            if (opt.type === 'icon-grid') {
+              const choices = opt.choices as readonly string[]
+              const labels = opt.labels as readonly string[]
+              return (
+                <div key={key}>
+                  <label className="text-xs text-muted-foreground mb-2 block">{opt.label as string}</label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {choices.map((choice, i) => (
+                      <button key={choice} type="button" onClick={() => handleOptionChange(key, choice)}
+                        className={cn(
+                          'flex flex-col items-center gap-0.5 rounded-lg border px-2.5 py-2 text-[10px] font-medium transition-colors min-w-[40px]',
+                          currentValue === choice
+                            ? 'border-primary bg-primary/10 text-primary'
+                            : 'border-border bg-background text-muted-foreground hover:border-primary/50'
+                        )}>
+                        <RatioIcon ratio={choice} className="h-4 w-4" />
+                        <span>{labels[i]}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )
+            }
+
+            if (opt.type === 'pill-group') {
+              const choices = opt.choices as readonly string[]
+              return (
+                <div key={key} className="flex items-center gap-3">
+                  <label className="text-xs text-muted-foreground whitespace-nowrap w-20">{opt.label as string}</label>
+                  <div className="flex gap-1">
+                    {choices.map(choice => (
+                      <button key={choice} type="button" onClick={() => handleOptionChange(key, choice)}
+                        className={cn(
+                          'rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
+                          currentValue === choice
+                            ? 'border-primary bg-primary/10 text-primary'
+                            : 'border-border bg-background text-muted-foreground hover:border-primary/50'
+                        )}>
+                        {choice}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )
+            }
+
+            if (opt.type === 'range') {
+              return (
+                <div key={key} className="flex items-center gap-3">
+                  <label className="text-xs text-muted-foreground whitespace-nowrap w-20">{opt.label as string}</label>
+                  <input
+                    type="range"
+                    min={opt.min as number}
+                    max={opt.max as number}
+                    step={(opt.step as number | undefined) ?? 1}
+                    value={Number(currentValue)}
+                    onChange={e => handleOptionChange(key, Number(e.target.value))}
+                    className="flex-1 accent-primary h-4"
+                  />
+                  <span className="text-xs font-medium text-foreground tabular-nums w-16 text-right">
+                    {String(currentValue)}{opt.suffix as string}
+                    {key === 'duration' && (
+                      <span className="text-muted-foreground/60"> / {Math.round(Number(currentValue) * 24)}f</span>
+                    )}
+                  </span>
+                </div>
+              )
+            }
+
+            // boolean — skip generateAudio (shown inline in chips row)
+            if (opt.type === 'boolean' && key !== 'generateAudio') {
+              return (
+                <div key={key} className="flex items-center gap-3">
+                  <label className="text-xs text-muted-foreground whitespace-nowrap w-20">{opt.label as string}</label>
+                  <button type="button" onClick={() => handleOptionChange(key, !currentValue)}
+                    className={cn(
+                      'relative inline-flex h-5 w-9 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-primary/40',
+                      currentValue ? 'bg-primary' : 'bg-muted'
+                    )}
+                    role="switch" aria-checked={Boolean(currentValue)} aria-label={opt.label as string}>
+                    <span className={cn(
+                      'inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform',
+                      currentValue ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                    )} />
+                  </button>
+                </div>
+              )
+            }
+
+            return null
+          })}
+        </div>
+      )}
+
+      {/* Advanced options (negative prompt) */}
       <div>
-        <button
-          type="button"
-          onClick={() => setShowAdvanced(v => !v)}
-          className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors"
-        >
-          <svg
-            className={cn('h-3 w-3 transition-transform', showAdvanced ? 'rotate-90' : '')}
-            fill="none" viewBox="0 0 24 24" stroke="currentColor"
-          >
+        <button type="button" onClick={() => setShowAdvanced(v => !v)}
+          className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors">
+          <svg className={cn('h-3 w-3 transition-transform', showAdvanced ? 'rotate-90' : '')}
+            fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
           </svg>
           Advanced options

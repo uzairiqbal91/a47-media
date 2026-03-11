@@ -133,27 +133,27 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
         return
       }
 
-      const { id } = await res.json().catch(() => {
-        toast.error('Failed to read server response')
-        return {} as { id?: string }
+      const body = await res.json()
+      // API returns { ids: string[] } for quantity>=1; accept legacy { id: string } too
+      const ids: string[] = body.ids ?? (body.id ? [body.id] : [])
+
+      // Optimistic update — prepend one shimmer card per video immediately
+      const now = new Date().toISOString()
+      ids.forEach(id => {
+        const optimisticVideo: AiVideoGeneration = {
+          id,
+          publisher_id: '',
+          status: 'processing',
+          prompt: formData.prompt,
+          negative_prompt: formData.negativePrompt || null,
+          model: formData.model,
+          options: formData.options,
+          created_at: now,
+          updated_at: now,
+        }
+        setVideos(prev => [optimisticVideo, ...prev])
+        pollJob(id)
       })
-      if (!id) return
-
-      // Optimistic update — show as processing immediately
-      const optimisticVideo: AiVideoGeneration = {
-        id,
-        publisher_id: '',
-        status: 'processing',
-        prompt: formData.prompt,
-        negative_prompt: formData.negativePrompt || null,
-        model: formData.model,
-        options: formData.options,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      }
-
-      setVideos(prev => [optimisticVideo, ...prev])
-      pollJob(id)
     } finally {
       setIsSubmitting(false)
     }

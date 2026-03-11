@@ -2,7 +2,6 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import {
   pollSeedanceJob,
-  pollWanJob,
   isAllowedVideoUrl,
 } from '@/lib/ai/ai-video-providers'
 
@@ -14,7 +13,7 @@ const BUCKET = 'ai_videos'
 
 // GET /api/ai-videos/[id] — poll status; triggers download+reupload on completion
 export async function GET(
-  req: NextRequest,
+  _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params
@@ -55,9 +54,17 @@ export async function GET(
       .eq('id', row.id)
       .eq('status', 'processing')
     try {
-      const result = row.model === 'seedance-1-5'
-        ? await pollSeedanceJob(row.external_task_id)
-        : await pollWanJob(row.external_task_id)
+      // Legacy wan-2-6-t2v rows: migration should have cleaned them up,
+      // but return failed immediately if any somehow reach polling.
+      if (row.model !== 'seedance-1-5') {
+        await serviceClient
+          .from('ai_video_generations')
+          .update({ status: 'failed', error_message: 'Model no longer supported' })
+          .eq('id', row.id)
+        return NextResponse.json({ ...row, status: 'failed' })
+      }
+
+      const result = await pollSeedanceJob(row.external_task_id)
 
       if (result.status === 'succeeded' && result.videoUrl) {
         // SSRF check: validate hostname before fetching from external URL
@@ -106,17 +113,6 @@ export async function GET(
             .update({ status: 'failed', error_message: 'Provider returned non-video content' })
             .eq('id', row.id)
           return NextResponse.json({ ...row, status: 'failed' })
-        }
-
-        // Size guard: reject videos over 100 MB to prevent OOM on Vercel serverless
-        const MAX_VIDEO_BYTES = 100 * 1024 * 1024
-        const contentLength = parseInt(videoResponse.headers.get('content-length') ?? '0', 10)
-        if (contentLength > MAX_VIDEO_BYTES) {
-          await serviceClient
-            .from('ai_video_generations')
-            .update({ status: 'failed', error_message: `Video too large (${Math.round(contentLength / 1024 / 1024)}MB). Max 100MB.` })
-            .eq('id', row.id)
-          return NextResponse.json({ ...row, status: 'failed', error_message: 'Video too large' })
         }
 
         const videoBuffer = await videoResponse.arrayBuffer()
@@ -176,7 +172,7 @@ export async function GET(
 
 // DELETE /api/ai-videos/[id]
 export async function DELETE(
-  req: NextRequest,
+  _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params
