@@ -2,11 +2,9 @@ interface ChunkOptions {
   chunkSize: number
   chunkOverlap: number
   sourceFile: string
-  /** File type for source prefix (e.g. 'pdf', 'url'). If provided, chunks get a [Source: ...] prefix. */
-  fileType?: string
 }
 
-interface Chunk {
+export interface Chunk {
   content: string
   metadata: {
     chunk_index: number
@@ -14,7 +12,6 @@ interface Chunk {
     char_end: number
     source_file: string
     section_type?: string
-    [key: string]: any
   }
 }
 
@@ -24,21 +21,18 @@ const SHORT_DOC_THRESHOLD = 800
 /**
  * Split text into overlapping chunks for embedding.
  * Short documents (< 800 chars) are stored as a single chunk.
- * When fileType is provided, each chunk is prefixed with source context.
  */
 export function chunkText(text: string, options: ChunkOptions): Chunk[] {
-  const { chunkSize, chunkOverlap, sourceFile, fileType } = options
+  const { chunkSize, chunkOverlap, sourceFile } = options
   const chunks: Chunk[] = []
 
   if (!text || text.trim().length === 0) return chunks
-
-  const sourcePrefix = fileType ? `[Source: ${sourceFile} (${fileType})]\n` : ''
 
   // Short documents: store as single chunk without splitting
   const trimmed = text.trim()
   if (trimmed.length <= SHORT_DOC_THRESHOLD) {
     chunks.push({
-      content: sourcePrefix + trimmed,
+      content: trimmed,
       metadata: {
         chunk_index: 0,
         char_start: 0,
@@ -79,7 +73,7 @@ export function chunkText(text: string, options: ChunkOptions): Chunk[] {
     const content = text.slice(start, end).trim()
     if (content.length > 0) {
       chunks.push({
-        content: sourcePrefix + content,
+        content,
         metadata: {
           chunk_index: chunkIndex,
           char_start: start,

@@ -4,10 +4,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter, callOpenRouterVision, parseAIResponse, VISION_MODEL } from '@/lib/ai/openrouter'
 import { DOCUMENT_IMAGE_ANALYSIS_PROMPT, DOCUMENT_SYNTHESIS_PROMPT } from '@/lib/ai/document-prompts'
-import { chunkText } from '@/lib/rag/chunker'
 import { generateEmbeddingsBatched } from '@/lib/rag/embeddings'
 import { storeChunkVectors } from '@/lib/rag/vector-store'
-import { buildAnalysisChunks } from '@/lib/rag/analysis-chunks'
+import { buildAnalysisChunks, smartChunkAnalysisTexts } from '@/lib/rag/analysis-chunks'
 import type { DocumentAnalysis, DocumentVisualAnalysis, DocumentSynthesis } from '@/types/brand-rag'
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -174,35 +173,10 @@ export async function POST(request: NextRequest) {
     if (analysisChunks.length > 0) {
       console.log(`[Doc Analyze] Storing ${analysisChunks.length} analysis chunks in vector store for ${doc.file_name}`)
 
-      // Smart chunking: only split sections that exceed 1200 chars, preserve small ones as-is
-      const ANALYSIS_SPLIT_THRESHOLD = 1200
-      const allChunks: Array<{ content: string; metadata: { chunk_index: number; char_start: number; char_end: number; section_type?: string; [key: string]: any } }> = []
-      let chunkIdx = 0
-
-      for (const text of analysisChunks) {
-        // Extract section type from [Section: fileName] header
-        const sectionType = extractSectionType(text)
-
-        if (text.length <= ANALYSIS_SPLIT_THRESHOLD) {
-          allChunks.push({
-            content: text,
-            metadata: { chunk_index: chunkIdx, char_start: 0, char_end: text.length, source_file: doc.file_name, section_type: sectionType },
-          })
-          chunkIdx++
-        } else {
-          const subChunks = chunkText(text, { chunkSize: 1000, chunkOverlap: 100, sourceFile: doc.file_name })
-          for (const sub of subChunks) {
-            sub.metadata.chunk_index = chunkIdx
-            sub.metadata.section_type = sectionType
-            allChunks.push(sub)
-            chunkIdx++
-          }
-        }
-      }
-
+      const allChunks = smartChunkAnalysisTexts(analysisChunks, doc.file_name)
       const embeddings = await generateEmbeddingsBatched(allChunks.map(c => c.content), 20)
       // Offset by existing chunk_count to avoid key collisions
-      const existingChunks = (doc as any).chunk_count || 0
+      const existingChunks = (doc.chunk_count as number) || 0
       const stored = await storeChunkVectors(allChunks, embeddings, {
         document_id: doc.id,
         user_id: user.id,
@@ -233,25 +207,4 @@ export async function POST(request: NextRequest) {
       { status: 500 }
     )
   }
-}
-
-/** Map [Header: fileName] patterns to section type slugs for vector metadata. */
-const SECTION_TYPE_MAP: Record<string, string> = {
-  'document analysis': 'summary',
-  'document type': 'summary',
-  'key topics': 'key_topics',
-  'key insights': 'key_insights',
-  'brand elements': 'brand_elements',
-  'content structure': 'summary',
-  'brand style & personality': 'brand_elements',
-  'recommendations': 'recommendations',
-  'takeaways': 'takeaways',
-  'visual analysis': 'visual_analysis',
-}
-
-function extractSectionType(chunkText: string): string | undefined {
-  const match = chunkText.match(/^\[([^\]:]+?)(?::|\])/)
-  if (!match) return undefined
-  const header = match[1].trim().toLowerCase()
-  return SECTION_TYPE_MAP[header] || header.replace(/\s+/g, '_')
 }

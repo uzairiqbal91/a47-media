@@ -62,7 +62,7 @@ export async function fetchBrandContext(
     for (const chunk of ragResults) {
       const content = chunk.content || ''
       const source = chunk.file_name || 'unknown'
-      const stype = (chunk.metadata?.stype as string) || ''
+      const stype = typeof chunk.metadata?.stype === 'string' ? chunk.metadata.stype : ''
       const typeAttr = stype ? ` type="${escapeXml(stype)}"` : ''
 
       if (totalChars + content.length > maxContextChars) {
@@ -134,5 +134,5 @@ export async function getOrCacheBrandContext(
 }
 
 function escapeXml(str: string): string {
-  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;')
 }

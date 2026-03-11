@@ -1,4 +1,69 @@
-import type { DocumentVisualAnalysis, DocumentSynthesis } from '@/types/brand-rag'
+import type { DocumentVisualAnalysis, DocumentSynthesis, SocialPostVisualAnalysis } from '@/types/brand-rag'
+import { chunkText, type Chunk } from './chunker'
+
+/** Map [Header: fileName] patterns to section type slugs for vector metadata. */
+export const SECTION_TYPE_MAP: Record<string, string> = {
+  'document analysis': 'summary',
+  'document type': 'summary',
+  'key topics': 'key_topics',
+  'key insights': 'key_insights',
+  'brand elements': 'brand_elements',
+  'content structure': 'summary',
+  'brand style & personality': 'brand_elements',
+  'recommendations': 'recommendations',
+  'takeaways': 'takeaways',
+  'visual analysis': 'visual_analysis',
+}
+
+/**
+ * Extract a section type slug from a `[Header: fileName]` prefix.
+ * Known headers map to canonical slugs; unknown headers are sanitized and capped at 50 chars.
+ */
+export function extractSectionType(text: string): string | undefined {
+  const match = text.match(/^\[([^\]:]+?)(?::|\])/)
+  if (!match) return undefined
+  const header = match[1].trim().toLowerCase()
+  if (SECTION_TYPE_MAP[header]) return SECTION_TYPE_MAP[header]
+  const slug = header.replace(/[^a-z0-9_\s]/g, '').replace(/\s+/g, '_').slice(0, 50)
+  return slug || 'other'
+}
+
+/**
+ * Smart-chunk analysis text blocks for vector storage.
+ * Sections under 1200 chars are kept as single chunks; larger ones are split.
+ * Each chunk gets a section_type derived from its `[Header: ...]` prefix.
+ */
+const ANALYSIS_SPLIT_THRESHOLD = 1200
+
+export function smartChunkAnalysisTexts(
+  analysisChunks: string[],
+  sourceFile: string
+): Chunk[] {
+  const allChunks: Chunk[] = []
+  let chunkIdx = 0
+
+  for (const text of analysisChunks) {
+    const sectionType = extractSectionType(text)
+
+    if (text.length <= ANALYSIS_SPLIT_THRESHOLD) {
+      allChunks.push({
+        content: text,
+        metadata: { chunk_index: chunkIdx, char_start: 0, char_end: text.length, source_file: sourceFile, section_type: sectionType },
+      })
+      chunkIdx++
+    } else {
+      const subChunks = chunkText(text, { chunkSize: 1000, chunkOverlap: 100, sourceFile })
+      for (const sub of subChunks) {
+        sub.metadata.chunk_index = chunkIdx
+        sub.metadata.section_type = sectionType
+        allChunks.push(sub)
+        chunkIdx++
+      }
+    }
+  }
+
+  return allChunks
+}
 
 /**
  * Build text chunks from document analysis results for vector storage.
@@ -13,10 +78,8 @@ import type { DocumentVisualAnalysis, DocumentSynthesis } from '@/types/brand-ra
  */
 export function buildAnalysisChunks(
   fileName: string,
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  synthesis: any,
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  visualAnalysis: any
+  synthesis: DocumentSynthesis | null,
+  visualAnalysis: DocumentVisualAnalysis | SocialPostVisualAnalysis | null
 ): string[] {
   const chunks: string[] = []
 
@@ -31,10 +94,10 @@ export function buildAnalysisChunks(
       chunks.push(`[Document Type: ${fileName}]\nType: ${synthesis.document_type}`)
     }
     if (Array.isArray(synthesis.key_topics) && synthesis.key_topics.length > 0) {
-      chunks.push(`[Key Topics: ${fileName}]\n${synthesis.key_topics.map((t: string) => `- ${t}`).join('\n')}`)
+      chunks.push(`[Key Topics: ${fileName}]\n${synthesis.key_topics.map(t => `- ${t}`).join('\n')}`)
     }
     if (Array.isArray(synthesis.key_insights) && synthesis.key_insights.length > 0) {
-      chunks.push(`[Key Insights: ${fileName}]\n${synthesis.key_insights.map((ins: string) => `- ${ins}`).join('\n')}`)
+      chunks.push(`[Key Insights: ${fileName}]\n${synthesis.key_insights.map(ins => `- ${ins}`).join('\n')}`)
     }
     if (synthesis.brand_elements) {
       const be = synthesis.brand_elements
@@ -66,49 +129,50 @@ export function buildAnalysisChunks(
       }
     }
     if (Array.isArray(synthesis.recommendations) && synthesis.recommendations.length > 0) {
-      chunks.push(`[Recommendations: ${fileName}]\n${synthesis.recommendations.map((r: string) => `- ${r}`).join('\n')}`)
+      chunks.push(`[Recommendations: ${fileName}]\n${synthesis.recommendations.map(r => `- ${r}`).join('\n')}`)
     }
     if (Array.isArray(synthesis.actionable_takeaways) && synthesis.actionable_takeaways.length > 0) {
-      chunks.push(`[Takeaways: ${fileName}]\n${synthesis.actionable_takeaways.map((t: string) => `- ${t}`).join('\n')}`)
+      chunks.push(`[Takeaways: ${fileName}]\n${synthesis.actionable_takeaways.map(t => `- ${t}`).join('\n')}`)
     }
   }
 
   // --- Visual Analysis sections ---
   if (visualAnalysis) {
-    // Standard document visual analysis fields
     const stdParts: string[] = []
-    if (visualAnalysis.description) stdParts.push(`Description: ${visualAnalysis.description}`)
-    if (visualAnalysis.content_summary) stdParts.push(`Content Summary: ${visualAnalysis.content_summary}`)
-    if (Array.isArray(visualAnalysis.brand_colors) && visualAnalysis.brand_colors.length > 0) stdParts.push(`Brand Colors: ${visualAnalysis.brand_colors.join(', ')}`)
-    if (visualAnalysis.color_analysis) stdParts.push(`Color Analysis: ${visualAnalysis.color_analysis}`)
-    if (visualAnalysis.typography) stdParts.push(`Typography: ${visualAnalysis.typography}`)
-    if (visualAnalysis.logos_and_icons) stdParts.push(`Logos & Icons: ${visualAnalysis.logos_and_icons}`)
-    if (visualAnalysis.layout_style) stdParts.push(`Layout: ${visualAnalysis.layout_style}`)
-    if (visualAnalysis.imagery_style) stdParts.push(`Imagery Style: ${visualAnalysis.imagery_style}`)
-    if (visualAnalysis.visual_hierarchy) stdParts.push(`Visual Hierarchy: ${visualAnalysis.visual_hierarchy}`)
-    if (visualAnalysis.mood_and_tone) stdParts.push(`Mood & Tone: ${visualAnalysis.mood_and_tone}`)
-    if (visualAnalysis.brand_personality) stdParts.push(`Brand Personality: ${visualAnalysis.brand_personality}`)
-    if (visualAnalysis.emotional_impact) stdParts.push(`Emotional Impact: ${visualAnalysis.emotional_impact}`)
-    if (Array.isArray(visualAnalysis.key_text_detected) && visualAnalysis.key_text_detected.length > 0) stdParts.push(`Key Text: ${visualAnalysis.key_text_detected.join(', ')}`)
-    if (Array.isArray(visualAnalysis.style_keywords) && visualAnalysis.style_keywords.length > 0) stdParts.push(`Style Keywords: ${visualAnalysis.style_keywords.join(', ')}`)
-    if (visualAnalysis.suggested_use_cases) stdParts.push(`Suggested Use Cases: ${visualAnalysis.suggested_use_cases}`)
+
+    // Standard document visual analysis fields (shared across types)
+    if ('description' in visualAnalysis && visualAnalysis.description) stdParts.push(`Description: ${visualAnalysis.description}`)
+    if ('content_summary' in visualAnalysis && visualAnalysis.content_summary) stdParts.push(`Content Summary: ${visualAnalysis.content_summary}`)
+    if ('brand_colors' in visualAnalysis && Array.isArray(visualAnalysis.brand_colors) && visualAnalysis.brand_colors.length > 0) stdParts.push(`Brand Colors: ${visualAnalysis.brand_colors.join(', ')}`)
+    if ('color_analysis' in visualAnalysis && visualAnalysis.color_analysis) stdParts.push(`Color Analysis: ${visualAnalysis.color_analysis}`)
+    if ('typography' in visualAnalysis && visualAnalysis.typography) stdParts.push(`Typography: ${visualAnalysis.typography}`)
+    if ('logos_and_icons' in visualAnalysis && visualAnalysis.logos_and_icons) stdParts.push(`Logos & Icons: ${visualAnalysis.logos_and_icons}`)
+    if ('layout_style' in visualAnalysis && visualAnalysis.layout_style) stdParts.push(`Layout: ${visualAnalysis.layout_style}`)
+    if ('imagery_style' in visualAnalysis && visualAnalysis.imagery_style) stdParts.push(`Imagery Style: ${visualAnalysis.imagery_style}`)
+    if ('visual_hierarchy' in visualAnalysis && visualAnalysis.visual_hierarchy) stdParts.push(`Visual Hierarchy: ${visualAnalysis.visual_hierarchy}`)
+    if ('mood_and_tone' in visualAnalysis && visualAnalysis.mood_and_tone) stdParts.push(`Mood & Tone: ${visualAnalysis.mood_and_tone}`)
+    if ('brand_personality' in visualAnalysis && visualAnalysis.brand_personality) stdParts.push(`Brand Personality: ${visualAnalysis.brand_personality}`)
+    if ('emotional_impact' in visualAnalysis && visualAnalysis.emotional_impact) stdParts.push(`Emotional Impact: ${visualAnalysis.emotional_impact}`)
+    if ('key_text_detected' in visualAnalysis && Array.isArray(visualAnalysis.key_text_detected) && visualAnalysis.key_text_detected.length > 0) stdParts.push(`Key Text: ${visualAnalysis.key_text_detected.join(', ')}`)
+    if ('style_keywords' in visualAnalysis && Array.isArray(visualAnalysis.style_keywords) && visualAnalysis.style_keywords.length > 0) stdParts.push(`Style Keywords: ${visualAnalysis.style_keywords.join(', ')}`)
+    if ('suggested_use_cases' in visualAnalysis && visualAnalysis.suggested_use_cases) stdParts.push(`Suggested Use Cases: ${visualAnalysis.suggested_use_cases}`)
 
     // Social post visual analysis fields (from SOCIAL_POST_VISION_PROMPT)
-    if (visualAnalysis.post_type) stdParts.push(`Post Type: ${visualAnalysis.post_type}`)
-    if (visualAnalysis.visual_mood) stdParts.push(`Visual Mood: ${visualAnalysis.visual_mood}`)
-    if (visualAnalysis.target_audience_signal) stdParts.push(`Target Audience Signal: ${visualAnalysis.target_audience_signal}`)
-    if (visualAnalysis.content_strategy_signal) stdParts.push(`Content Strategy: ${visualAnalysis.content_strategy_signal}`)
+    if ('post_type' in visualAnalysis && visualAnalysis.post_type) stdParts.push(`Post Type: ${visualAnalysis.post_type}`)
+    if ('visual_mood' in visualAnalysis && visualAnalysis.visual_mood) stdParts.push(`Visual Mood: ${visualAnalysis.visual_mood}`)
+    if ('target_audience_signal' in visualAnalysis && visualAnalysis.target_audience_signal) stdParts.push(`Target Audience Signal: ${visualAnalysis.target_audience_signal}`)
+    if ('content_strategy_signal' in visualAnalysis && visualAnalysis.content_strategy_signal) stdParts.push(`Content Strategy: ${visualAnalysis.content_strategy_signal}`)
 
     // Products detected in social posts
-    if (Array.isArray(visualAnalysis.products_detected) && visualAnalysis.products_detected.length > 0) {
-      const productLines = visualAnalysis.products_detected.map((p: { product?: string; category?: string; how_presented?: string; presentation_style?: string }) =>
+    if ('products_detected' in visualAnalysis && Array.isArray(visualAnalysis.products_detected) && visualAnalysis.products_detected.length > 0) {
+      const productLines = visualAnalysis.products_detected.map(p =>
         `- ${p.product || 'Unknown'} (${p.category || 'other'}): ${p.how_presented || ''} [${p.presentation_style || ''}]`
       )
       stdParts.push(`Products Detected:\n${productLines.join('\n')}`)
     }
 
     // Visual brand signals from social posts
-    if (visualAnalysis.visual_brand_signals) {
+    if ('visual_brand_signals' in visualAnalysis && visualAnalysis.visual_brand_signals) {
       const vbs = visualAnalysis.visual_brand_signals
       if (Array.isArray(vbs.dominant_colors) && vbs.dominant_colors.length > 0) stdParts.push(`Dominant Colors: ${vbs.dominant_colors.join(', ')}`)
       if (vbs.color_mood) stdParts.push(`Color Mood: ${vbs.color_mood}`)
@@ -121,11 +185,11 @@ export function buildAnalysisChunks(
     }
 
     // Key observations and actionable insights from social post vision
-    if (Array.isArray(visualAnalysis.key_observations) && visualAnalysis.key_observations.length > 0) {
-      stdParts.push(`Key Observations:\n${visualAnalysis.key_observations.map((o: string) => `- ${o}`).join('\n')}`)
+    if ('key_observations' in visualAnalysis && Array.isArray(visualAnalysis.key_observations) && visualAnalysis.key_observations.length > 0) {
+      stdParts.push(`Key Observations:\n${visualAnalysis.key_observations.map(o => `- ${o}`).join('\n')}`)
     }
-    if (Array.isArray(visualAnalysis.actionable_insights) && visualAnalysis.actionable_insights.length > 0) {
-      stdParts.push(`Actionable Insights:\n${visualAnalysis.actionable_insights.map((i: string) => `- ${i}`).join('\n')}`)
+    if ('actionable_insights' in visualAnalysis && Array.isArray(visualAnalysis.actionable_insights) && visualAnalysis.actionable_insights.length > 0) {
+      stdParts.push(`Actionable Insights:\n${visualAnalysis.actionable_insights.map(i => `- ${i}`).join('\n')}`)
     }
 
     if (stdParts.length > 0) {
