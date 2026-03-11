@@ -5,7 +5,7 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
-import { AI_VIDEO_MODELS, getDefaultOptions, type ModelId } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, getDefaultOptions, calculateVideoCreditCost, isSeedanceResolution, type ModelId, type SeedanceResolution } from '@/lib/ai/ai-video-models'
 import type { SubmitFormData } from './AiVideoStudio'
 
 // Only one model now
@@ -205,6 +205,13 @@ export function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }: Vide
   const quantity = Number(options.quantity ?? 1)
   const resolution = String(options.resolution ?? '720p')
   const ratioValue = String(options.ratio ?? '16:9')
+
+  // Credit cost preview
+  const safeResolution: SeedanceResolution = isSeedanceResolution(resolution)
+    ? resolution
+    : '720p'
+  const perVideoCost = calculateVideoCreditCost(durationSec, safeResolution)
+  const totalCreditCost = perVideoCost * quantity
   const ratioLabels = selectedModel.options.ratio.labels as readonly string[]
   const ratioChoices = selectedModel.options.ratio.choices as readonly string[]
   const ratioLabel = ratioLabels[ratioChoices.indexOf(ratioValue)] ?? ratioValue
@@ -365,6 +372,7 @@ export function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }: Vide
                       d="M13 10V3L4 14h7v7l9-11h-7z" />
                   </svg>
                   {quantity > 1 ? `Generate ×${quantity}` : 'Generate'}
+                  <span className="text-[10px] opacity-70">({totalCreditCost} cr)</span>
                 </>
               )}
             </Button>

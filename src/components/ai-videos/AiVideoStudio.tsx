@@ -5,7 +5,8 @@ import { toast } from 'sonner'
 import { VideoGeneratorForm } from './VideoGeneratorForm'
 import { VideoLibraryGrid } from './VideoLibraryGrid'
 import { VideoPreview } from './VideoPreview'
-import type { AiVideoGeneration, ModelId } from '@/lib/ai/ai-video-models'
+import type { AiVideoGeneration, ModelId, SeedanceResolution } from '@/lib/ai/ai-video-models'
+import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 
 export interface SubmitFormData {
   prompt: string
@@ -121,9 +122,11 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
         body: JSON.stringify(formData),
       })
 
-      if (res.status === 429) {
-        const { error } = await res.json()
-        toast.error(error ?? 'Hourly generation limit reached. Try again later.')
+      if (res.status === 402) {
+        const { error, required } = await res.json()
+        toast.error(error ?? 'Insufficient credits', {
+          description: required ? `This generation requires ${required} credits.` : undefined,
+        })
         return
       }
 
@@ -137,6 +140,12 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
       // API returns { ids: string[] } for quantity>=1; accept legacy { id: string } too
       const ids: string[] = body.ids ?? (body.id ? [body.id] : [])
 
+      // Calculate per-video credit cost from form options
+      const duration = Number(formData.options.duration ?? 5)
+      const resStr = String(formData.options.resolution ?? '720p')
+      const resolution = (['720p', '1080p'].includes(resStr) ? resStr : '720p') as SeedanceResolution
+      const perVideoCost = calculateVideoCreditCost(duration, resolution)
+
       // Optimistic update — prepend shimmer cards for all videos in a single state update
       const now = new Date().toISOString()
       const optimisticVideos: AiVideoGeneration[] = ids.map(id => ({
@@ -147,6 +156,8 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
         negative_prompt: formData.negativePrompt || null,
         model: formData.model,
         options: formData.options,
+        credit_cost: perVideoCost,
+        credits_refunded: false,
         created_at: now,
         updated_at: now,
       }))

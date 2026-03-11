@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
 
 export async function GET() {
   try {
@@ -22,10 +23,10 @@ export async function GET() {
       const serviceClient = await createServiceClient()
       const { data: newCredits, error: insertError } = await serviceClient
         .from('credits')
-        .insert({
-          publisher_id: user.id,
-          balance: 1000,
-        })
+        .upsert(
+          { publisher_id: user.id, balance: DEFAULT_CREDIT_BALANCE },
+          { onConflict: 'publisher_id', ignoreDuplicates: true }
+        )
         .select()
         .single()
 

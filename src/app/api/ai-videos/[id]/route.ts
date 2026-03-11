@@ -4,6 +4,7 @@ import {
   pollSeedanceJob,
   isAllowedVideoUrl,
 } from '@/lib/ai/ai-video-providers'
+import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 
 // Allow up to 120s for download+reupload of large video files (Vercel serverless default is 10s)
 export const maxDuration = 120
@@ -61,6 +62,7 @@ export async function GET(
           .from('ai_video_generations')
           .update({ status: 'failed', error_message: 'Model no longer supported' })
           .eq('id', row.id)
+        await refundVideoCredits(serviceClient, row.id, user.id, row.credit_cost, 'model no longer supported')
         return NextResponse.json({ ...row, status: 'failed' })
       }
 
@@ -73,6 +75,7 @@ export async function GET(
             .from('ai_video_generations')
             .update({ status: 'failed', error_message: 'Invalid video URL from provider' })
             .eq('id', row.id)
+          await refundVideoCredits(serviceClient, row.id, user.id, row.credit_cost, 'invalid video URL')
           return NextResponse.json({ ...row, status: 'failed' })
         }
 
@@ -102,6 +105,7 @@ export async function GET(
             .from('ai_video_generations')
             .update({ status: 'failed', error_message: 'Failed to download video from provider' })
             .eq('id', row.id)
+          await refundVideoCredits(serviceClient, row.id, user.id, row.credit_cost, 'download failed')
           return NextResponse.json({ ...row, status: 'failed' })
         }
 
@@ -112,6 +116,7 @@ export async function GET(
             .from('ai_video_generations')
             .update({ status: 'failed', error_message: 'Provider returned non-video content' })
             .eq('id', row.id)
+          await refundVideoCredits(serviceClient, row.id, user.id, row.credit_cost, 'non-video content')
           return NextResponse.json({ ...row, status: 'failed' })
         }
 
@@ -122,6 +127,7 @@ export async function GET(
             .from('ai_video_generations')
             .update({ status: 'failed', error_message: 'Video file too large (>100MB)' })
             .eq('id', row.id)
+          await refundVideoCredits(serviceClient, row.id, user.id, row.credit_cost, 'video too large')
           return NextResponse.json({ ...row, status: 'failed' })
         }
 
@@ -140,6 +146,7 @@ export async function GET(
             .from('ai_video_generations')
             .update({ status: 'failed', error_message: 'Storage upload failed' })
             .eq('id', row.id)
+          await refundVideoCredits(serviceClient, row.id, user.id, row.credit_cost, 'storage upload failed')
           return NextResponse.json({ ...row, status: 'failed' })
         }
 
@@ -165,6 +172,7 @@ export async function GET(
           .from('ai_video_generations')
           .update({ status: 'failed', error_message: 'Model generation failed' })
           .eq('id', row.id)
+        await refundVideoCredits(serviceClient, row.id, user.id, row.credit_cost, 'model generation failed')
         return NextResponse.json({ ...row, status: 'failed' })
       }
 
@@ -195,19 +203,20 @@ export async function DELETE(
   // Fetch row with double ownership guard (serviceClient + .eq publisher_id)
   const { data: row, error } = await serviceClient
     .from('ai_video_generations')
-    .select('id, publisher_id, status, storage_path, options')
+    .select('id, publisher_id, status, storage_path, options, credit_cost')
     .eq('id', id)
     .eq('publisher_id', user.id)
     .maybeSingle()
 
   if (error || !row) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
-  // In-progress: soft-cancel to prevent orphaned completion handler
+  // In-progress: soft-cancel to prevent orphaned completion handler + refund credits
   if (['pending', 'processing'].includes(row.status)) {
     await serviceClient
       .from('ai_video_generations')
       .update({ status: 'cancelled' })
       .eq('id', row.id)
+    await refundVideoCredits(serviceClient, row.id, user.id, row.credit_cost, 'cancelled by user')
     return NextResponse.json({ success: true })
   }
 
