@@ -15,7 +15,6 @@ import {
   BookOpen,
   LayoutTemplate,
   Wand2,
-  Video,
   HelpCircle,
   Menu,
   Sparkles,
@@ -29,7 +28,6 @@ const navItems = [
   { label: 'Brand Knowledge', href: '/dashboard/brand-rag', icon: BookOpen },
   { label: 'Templates', href: '/dashboard/templates', icon: LayoutTemplate },
   { label: 'Automations', href: '/dashboard/automations', icon: Wand2 },
-  { label: 'Video', href: '/dashboard/video', icon: Video },
   { label: 'AI Videos', href: '/dashboard/ai-videos', icon: Sparkles },
 ]
 
