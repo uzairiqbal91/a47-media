@@ -5,6 +5,7 @@ import { DashboardNav } from '@/components/dashboard/DashboardNav'
 import { DashboardHeader } from '@/components/dashboard/DashboardHeader'
 import { FAQChatWidget } from '@/components/help/FAQChatWidget'
 import { BackgroundJobManager } from '@/components/BackgroundJobManager'
+import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
 
 export default async function DashboardLayout({
   children,
@@ -33,7 +34,10 @@ export default async function DashboardLayout({
       const serviceClient = await createServiceClient()
       const { data: newCredits } = await serviceClient
         .from('credits')
-        .insert({ publisher_id: user.id, balance: 1000 })
+        .upsert(
+          { publisher_id: user.id, balance: DEFAULT_CREDIT_BALANCE },
+          { onConflict: 'publisher_id', ignoreDuplicates: true }
+        )
         .select('balance')
         .single()
       if (newCredits) creditBalance = newCredits.balance

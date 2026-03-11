@@ -1,11 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { submitSeedanceJob } from '@/lib/ai/ai-video-providers'
-import { AI_VIDEO_MODELS, isValidModelId } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, isValidModelId, calculateVideoCreditCost, isSeedanceResolution } from '@/lib/ai/ai-video-models'
+import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
+import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 
 // Allow up to 120s for multi-quantity sequential API submissions (up to 4 × 30s)
 export const maxDuration = 120
+
+// Must match RAISE EXCEPTION text in deduct_credits() — see 20260312_ai_video_credits.sql
+const INSUFFICIENT_CREDITS_ERROR = 'Insufficient credits'
 
 // Validate frame URLs point to the authenticated user's own Supabase uploads
 const FRAME_URL_PREFIX = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/ai_videos/`
@@ -16,37 +21,49 @@ function isValidFrameUrl(url: string | undefined, userId: string): boolean {
 }
 
 // Auto-fail rows stuck in processing for >30 min (orphaned by crashes/timeouts)
+// Refunds credits for each stale row via atomic idempotency guard
 async function cleanupStaleJobs(
   userId: string,
   serviceClient: Awaited<ReturnType<typeof createServiceClient>>
 ) {
   const thirtyMinAgo = new Date(Date.now() - 30 * 60 * 1000).toISOString()
+
+  // Fetch stale rows first (need credit_cost for refunds)
+  const { data: staleRows } = await serviceClient
+    .from('ai_video_generations')
+    .select('id, credit_cost')
+    .eq('publisher_id', userId)
+    .in('status', ['pending', 'processing'])
+    .lt('created_at', thirtyMinAgo)
+
+  if (!staleRows || staleRows.length === 0) return
+
+  // Status guard: only update rows still in pending/processing to prevent overwriting
+  // concurrently-completed videos
   await serviceClient
     .from('ai_video_generations')
     .update({ status: 'failed', error_message: 'Generation timed out' })
     .eq('publisher_id', userId)
     .in('status', ['pending', 'processing'])
-    .lt('created_at', thirtyMinAgo)
-}
+    .in('id', staleRows.map(r => r.id))
 
-// Persistent rate limit: 10 generations per hour per user (DB-backed, serverless-safe)
-async function checkRateLimit(
-  userId: string,
-  serviceClient: Awaited<ReturnType<typeof createServiceClient>>
-) {
-  // Clean up stale jobs first so they don't count toward the limit
-  await cleanupStaleJobs(userId, serviceClient)
-
-  const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString()
-  const { count, error } = await serviceClient
+  // Re-fetch only rows that were actually transitioned to failed by us (TOCTOU guard:
+  // a concurrent poll may have completed a video between the SELECT and UPDATE above,
+  // and the status guard prevents overwriting it — but we must not refund completed rows)
+  const { data: failedRows } = await serviceClient
     .from('ai_video_generations')
-    .select('*', { count: 'exact', head: true })
+    .select('id, credit_cost')
     .eq('publisher_id', userId)
-    .neq('status', 'cancelled')
-    .gte('created_at', oneHourAgo)
+    .eq('status', 'failed')
+    .eq('error_message', 'Generation timed out')
+    .in('id', staleRows.map(r => r.id))
 
-  if (error) throw new Error('Rate limit check failed')
-  return { count: count ?? 0 }
+  // Refund credits only for rows actually marked failed (idempotent via p_video_gen_id)
+  await Promise.all(
+    (failedRows ?? []).map(row =>
+      refundVideoCredits(serviceClient, row.id, userId, row.credit_cost, 'generation timed out')
+    )
+  )
 }
 
 // GET /api/ai-videos — list user's videos (newest first)
@@ -121,19 +138,40 @@ export async function POST(req: NextRequest) {
 
   const serviceClient = await createServiceClient()
 
+  // Clean up stale jobs (auto-fail rows stuck >30 min) and refund their credits
+  await cleanupStaleJobs(user.id, serviceClient)
+
   // Extract and clamp quantity (route-level concern — not passed to provider)
   const quantity = Math.min(Math.max(Number(safeOptions.quantity ?? 1), 1), 4)
 
-  // Persistent rate limit check — accounts for quantity BEFORE any DB inserts
-  const { count } = await checkRateLimit(user.id, serviceClient)
-  const remaining = 10 - count
-  if (remaining < quantity) {
-    return NextResponse.json(
-      {
-        error: `Generating ${quantity} video${quantity > 1 ? 's' : ''} would exceed the hourly limit. You have ${remaining} slot${remaining !== 1 ? 's' : ''} remaining.`,
-      },
-      { status: 429 }
-    )
+  // Validate and clamp duration/resolution for cost calculation
+  const resolution: SeedanceResolution = isSeedanceResolution(safeOptions.resolution)
+    ? safeOptions.resolution
+    : '720p'
+  const duration = Math.min(Math.max(Math.round(Number(safeOptions.duration ?? 5)), 4), 12)
+
+  // Calculate total credit cost: per-video cost × quantity
+  const perVideoCost = calculateVideoCreditCost(duration, resolution)
+  const totalCost = perVideoCost * quantity
+
+  // Upfront credit deduction — atomic in Postgres (balance check + deduct + log)
+  const description = `AI Video generation — ${quantity > 1 ? `${quantity}× ` : ''}${duration}s @ ${resolution} — ${totalCost} credits`
+  try {
+    await serviceClient.rpc('deduct_credits', {
+      p_publisher_id: user.id,
+      p_amount: totalCost,
+      p_description: description,
+    })
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err)
+    if (message.includes(INSUFFICIENT_CREDITS_ERROR)) {
+      return NextResponse.json(
+        { error: 'Insufficient credits', required: totalCost },
+        { status: 402 }
+      )
+    }
+    console.error('[ai-videos] credit deduction failed:', err)
+    return NextResponse.json({ error: 'Credit deduction failed' }, { status: 500 })
   }
 
   // Build provider options (quantity NOT included — provider receives one call per video)
@@ -141,10 +179,8 @@ export async function POST(req: NextRequest) {
     ratio: (['21:9', '16:9', '4:3', '1:1', '3:4', '9:16', 'adaptive'].includes(safeOptions.ratio as string)
       ? safeOptions.ratio as string
       : '16:9'),
-    duration: Math.min(Math.max(Number(safeOptions.duration ?? 5), 4), 12),
-    resolution: (['720p', '1080p'].includes(safeOptions.resolution as string)
-      ? safeOptions.resolution as string
-      : '720p'),
+    duration,
+    resolution,
     generate_audio: typeof safeOptions.generateAudio === 'boolean' ? safeOptions.generateAudio : true,
     watermark: false,
     firstFrameUrl,
@@ -156,35 +192,37 @@ export async function POST(req: NextRequest) {
 
   // Insert-first, submit-second: every external API call has a corresponding DB row.
   // This prevents orphaned tasks on crash and makes rate limiting atomic. (#189)
-  const rowIds: string[] = []
 
-  // Phase 1: Insert N pending rows (reserves rate limit slots)
-  for (let i = 0; i < quantity; i++) {
-    const { data: row, error: insertError } = await serviceClient
-      .from('ai_video_generations')
-      .insert({
-        publisher_id: user.id,
-        prompt: prompt.trim(),
-        negative_prompt: negativePromptStr?.trim() || null,
-        model,
-        options: dbOptions,
-        status: 'pending',
+  // Phase 1: Batch insert N pending rows (atomic — all or nothing in Postgres)
+  const rows = Array.from({ length: quantity }, () => ({
+    publisher_id: user.id,
+    prompt: prompt.trim(),
+    negative_prompt: negativePromptStr?.trim() || null,
+    model,
+    options: dbOptions,
+    status: 'pending' as const,
+    credit_cost: perVideoCost,
+  }))
+
+  const { data: insertedRows, error: insertError } = await serviceClient
+    .from('ai_video_generations')
+    .insert(rows)
+    .select('id')
+
+  if (insertError || !insertedRows) {
+    // Refund entire batch — no rows were inserted (Postgres INSERT is atomic)
+    try {
+      await serviceClient.rpc('refund_credits', {
+        p_publisher_id: user.id,
+        p_amount: totalCost,
+        p_description: `AI Video refund — batch insert failed — ${totalCost} credits`,
       })
-      .select()
-      .single()
-
-    if (insertError || !row) {
-      // Mark any already-inserted rows as failed
-      if (rowIds.length > 0) {
-        await serviceClient
-          .from('ai_video_generations')
-          .update({ status: 'failed', error_message: 'Batch insert partially failed' })
-          .in('id', rowIds)
-      }
-      return NextResponse.json({ error: 'Failed to create job' }, { status: 500 })
+    } catch (refundErr) {
+      console.error('[ai-videos] batch refund failed:', refundErr)
     }
-    rowIds.push(row.id)
+    return NextResponse.json({ error: 'Failed to create job' }, { status: 500 })
   }
+  const rowIds = insertedRows.map(r => r.id)
 
   // Phase 2: Submit to provider, update each row to processing or failed
   for (let i = 0; i < rowIds.length; i++) {
@@ -200,6 +238,8 @@ export async function POST(req: NextRequest) {
         .from('ai_video_generations')
         .update({ status: 'failed', error_message: 'Failed to submit to model API' })
         .eq('id', rowIds[i])
+      // Refund per-row on submission failure
+      await refundVideoCredits(serviceClient, rowIds[i], user.id, perVideoCost, 'submission failed')
     }
   }
 

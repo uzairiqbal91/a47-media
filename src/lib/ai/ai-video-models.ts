@@ -61,15 +61,34 @@ export const MODEL_LABELS: Record<string, string> = {
   'wan-2-6-t2v': 'Wan 2.6',  // keep for historical rows display
 }
 
+/** Derive resolution type from model config for compile-time safety */
+export type SeedanceResolution = (typeof AI_VIDEO_MODELS)['seedance-1-5']['options']['resolution']['choices'][number]
+
 /** Typed options for Seedance form submissions */
 export interface SeedanceFormOptions {
-  ratio: string
+  ratio: (typeof AI_VIDEO_MODELS)['seedance-1-5']['options']['ratio']['choices'][number]
   duration: number
-  resolution: string
+  resolution: SeedanceResolution
   quantity: number
   generateAudio: boolean
   firstFrameUrl?: string
   lastFrameUrl?: string
+}
+
+/** Credit cost multipliers — keyed by resolution for exhaustive checking */
+/** Type guard for SeedanceResolution — validates against model config choices */
+export function isSeedanceResolution(value: unknown): value is SeedanceResolution {
+  return typeof value === 'string' && (AI_VIDEO_MODELS['seedance-1-5'].options.resolution.choices as readonly string[]).includes(value)
+}
+
+const RESOLUTION_MULTIPLIERS: Record<SeedanceResolution, number> = {
+  '720p': 1,
+  '1080p': 2,
+}
+
+/** Calculate credit cost for a single video: duration × resolution multiplier */
+export function calculateVideoCreditCost(duration: number, resolution: SeedanceResolution): number {
+  return duration * RESOLUTION_MULTIPLIERS[resolution]
 }
 
 export function isValidModelId(id: string): id is ModelId {
@@ -99,6 +118,8 @@ export interface AiVideoGeneration {
   video_url?: string | null
   duration_sec?: number | null
   error_message?: string | null
+  credit_cost: number
+  credits_refunded: boolean
   created_at: string
   updated_at: string
   completed_at?: string | null
