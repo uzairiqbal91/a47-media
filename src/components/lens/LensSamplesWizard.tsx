@@ -306,7 +306,7 @@ export function LensSamplesWizard() {
 
   const currentStep = STEPS[currentStepIndex]
 
-  const renderStepContent = useCallback((stepId: string) => {
+  const renderStepContent = (stepId: string) => {
     const stepIndex = STEPS.findIndex(s => s.id === stepId)
     const isReviewStep = stepId === 'review'
 
@@ -531,7 +531,7 @@ export function LensSamplesWizard() {
         )}
       </div>
     )
-  }, [lensName, samples, currentStepIndex, error, successMessage, isGenerating, lensData, hasUnsavedChanges, isSaving, validSampleCount, canProceed, nextStep, prevStep, handleGenerate, handleSave, handleMarkDefinitive])
+  }
 
   return (
     <div className="w-full flex flex-col overflow-hidden bg-background" style={{ height: 'calc(100vh - 4rem)' }}>

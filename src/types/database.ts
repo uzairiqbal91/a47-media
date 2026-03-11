@@ -232,7 +232,7 @@ export interface StockVoice {
   description: string
   gender: string
   public_url: string
-  provider: string
+  provider: 'dashscope' | 'elevenlabs'
   model: string
 }
 

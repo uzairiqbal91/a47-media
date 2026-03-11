@@ -1,5 +1,5 @@
 ---
-status: pending
+status: complete
 priority: p3
 issue_id: "111"
 tags: [code-review, agent-native, help, soft-delete]

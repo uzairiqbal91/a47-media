@@ -310,7 +310,7 @@ export function LensQAWizard() {
     return count
   }, [formData])
 
-  const renderStepContent = useCallback((stepId: string) => {
+  const renderStepContent = (stepId: string) => {
     const currentStep = STEPS.find(s => s.id === stepId)
     if (!currentStep) return null
 
@@ -606,7 +606,7 @@ export function LensQAWizard() {
         )}
       </div>
     )
-  }, [formData, currentStepIndex, error, successMessage, isGenerating, lensData, hasUnsavedChanges, isSaving, canProceed, nextStep, prevStep, handleGenerate, handleSave, handleMarkDefinitive])
+  }
 
   const currentStep = STEPS[currentStepIndex]
 

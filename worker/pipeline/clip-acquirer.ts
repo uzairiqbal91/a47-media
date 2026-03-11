@@ -90,7 +90,7 @@ export interface ClipAcquireOptions {
 export interface AcquiredClip {
   localPath: string;
   source: 'youtube' | 'pexels' | 'storyblocks' | 'ai-generated';
-  durationSec: number;
+  durationSec: number; // Target duration requested, not actual post-normalization duration
   videoId?: string;
   videoTitle?: string;
   query?: string;
@@ -100,7 +100,7 @@ export interface AcquiredClip {
 }
 
 type DownloadResult =
-  | { ok: true; videoUrl: string; videoId: string; videoTitle?: string }
+  | { ok: true; videoId: string; videoTitle?: string }
   | { ok: false; error: string };
 
 // ── Security ────────────────────────────────────────────────────────
@@ -320,14 +320,11 @@ async function downloadYouTube(
   if (YT_PROXY_AVAILABLE) {
     const proxyResult = await downloadViaProxySearch(sanitized, outputPath, 5, 5, requestId);
     if (proxyResult.ok) {
-      const videoUrl = proxyResult.videoId
-        ? `https://www.youtube.com/watch?v=${proxyResult.videoId}`
-        : '';
       logger.info(
         { videoId: proxyResult.videoId, videoTitle: proxyResult.videoTitle, via: 'gcp-proxy-search' },
         'YouTube clip downloaded via GCP proxy search',
       );
-      return { ok: true, videoUrl, videoId: proxyResult.videoId, videoTitle: proxyResult.videoTitle };
+      return { ok: true, videoId: proxyResult.videoId, videoTitle: proxyResult.videoTitle };
     }
     logger.info(
       { error: proxyResult.error, retryable: proxyResult.retryable },
@@ -425,7 +422,7 @@ async function downloadPexels(
     const fileStream = createWriteStream(outputPath);
     await pipeline(Readable.fromWeb(videoRes.body as ReadableStream<Uint8Array>), limiter, fileStream);
 
-    return { ok: true, videoUrl: pexelsVideo.url, videoId: String(pexelsVideo.id) };
+    return { ok: true, videoId: String(pexelsVideo.id) };
   } catch (err) {
     return { ok: false, error: (err as Error).message };
   }

@@ -172,12 +172,16 @@ export function concatCopy(inputPaths: string[], outputPath: string): Promise<st
   });
 }
 
-export function replaceAudio(
+export async function replaceAudio(
   videoPath: string,
   audioPath: string,
   outputPath: string,
 ): Promise<string> {
   logger.info({ videoPath, audioPath }, 'Replacing audio track');
+
+  // Probe video duration for explicit -t flag (more reliable than -shortest with -c:v copy)
+  const meta = await probe(videoPath);
+  const durationFlag = meta.duration > 0 ? ['-t', String(meta.duration)] : ['-shortest'];
 
   return new Promise((resolve, reject) => {
     ffmpeg()
@@ -189,7 +193,7 @@ export function replaceAudio(
         '-b:a', '192k',
         '-map', '0:v:0',
         '-map', '1:a:0',
-        '-shortest',
+        ...durationFlag,
       ])
       .output(outputPath)
       .on('end', () => {

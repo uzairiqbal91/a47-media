@@ -25,9 +25,13 @@ export function ArticleDetailActions({ articleId, articleTitle }: ArticleDetailA
       }
     }
 
-    await navigator.clipboard.writeText(url)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
+    try {
+      await navigator.clipboard.writeText(url)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    } catch {
+      // Clipboard API unavailable (insecure context or permission denied)
+    }
   }
 
   return (

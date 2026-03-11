@@ -53,16 +53,21 @@ export class ElevenLabsProvider implements TTSProvider {
         if (!response.ok) {
           const errorBody = await response.text().catch(() => '')
 
-          // Don't retry non-retryable errors
+          console.error(`[ElevenLabs TTS] API error ${response.status}: ${errorBody}`)
+
+          // Non-retryable 4xx errors (all except 429 Too Many Requests)
           if (response.status === 401) {
             throw new Error('ElevenLabs API key is invalid. Check your ELEVENLABS_API_KEY.')
           }
           if (response.status === 402) {
             throw new Error('ElevenLabs quota exceeded. Please check your ElevenLabs plan or switch to DashScope.')
           }
+          if (response.status >= 400 && response.status < 500 && response.status !== 429) {
+            throw new Error(`[non-retryable] ElevenLabs API error (${response.status}). Please try again or switch to a different voice.`)
+          }
 
-          console.error(`[ElevenLabs TTS] API error ${response.status}: ${errorBody}`)
-          throw new Error(`ElevenLabs API error (${response.status}). Please try again or switch to a different voice.`)
+          // 429 and 5xx are retryable
+          throw new Error(`ElevenLabs API error (${response.status}). Retrying...`)
         }
 
         const pcmBuffer = await response.arrayBuffer()
@@ -71,13 +76,14 @@ export class ElevenLabsProvider implements TTSProvider {
         lastError = error instanceof Error ? error : new Error(String(error))
         console.error(`[ElevenLabs TTS] Attempt ${attempt + 1}/${MAX_RETRIES} failed:`, lastError.message)
 
-        // Don't retry auth or quota errors
-        if (lastError.message.includes('API key is invalid') || lastError.message.includes('quota exceeded')) {
+        // Don't retry non-retryable errors (auth, quota, other 4xx)
+        if (lastError.message.includes('[non-retryable]') || lastError.message.includes('API key is invalid') || lastError.message.includes('quota exceeded')) {
           throw lastError
         }
 
         if (attempt < MAX_RETRIES - 1) {
-          const delay = RETRY_BASE_DELAY_MS * Math.pow(2, attempt)
+          const jitter = Math.random() * 0.5 + 0.75 // 0.75x–1.25x
+          const delay = Math.round(RETRY_BASE_DELAY_MS * Math.pow(2, attempt) * jitter)
           await new Promise(resolve => setTimeout(resolve, delay))
         }
       }

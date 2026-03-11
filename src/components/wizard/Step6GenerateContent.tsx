@@ -384,6 +384,7 @@ export function Step6GenerateContent({
       router.refresh()
 
       await fetchAllVersions()
+      if (abortController.signal.aborted) return
 
       // Check if images already exist in DB
       if (isCarouselFormat) {

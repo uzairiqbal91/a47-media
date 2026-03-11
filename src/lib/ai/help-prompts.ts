@@ -14,6 +14,9 @@ CONTENT CREATION (6-Step Wizard):
 HOUSE LENS:
 Your brand voice profile across 6 sections: Brand Voice & Personality, Target Audience, Topics Covered, Tone & Style, Editorial Perspective, and Content Goals. Create from Q&A or by uploading sample articles. Multiple lenses supported for different brands.
 
+ARCHIVING A HOUSE LENS:
+You can archive a lens you no longer need. Archiving is a soft-delete — the lens becomes hidden from selection but existing content made with it is preserved. Archiving is blocked if the lens is used by an active automation or set as your default lens; deactivate the automation or change your default first. To restore an archived lens, use the restore option from the lens management page.
+
 OUTPUT FORMATS:
 - Text: Blog Post (Long/Short), LinkedIn Post, Newsletter, Tweet Thread
 - Audio: Short Audio, Podcast Script (multi-speaker)
