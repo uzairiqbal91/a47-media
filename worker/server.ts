@@ -9,6 +9,7 @@ import { DashScopeClient } from './pipeline/dashscope-client.js';
 import { TaskPoller } from './pipeline/task-poller.js';
 import { expandStoryboard } from './script-expander.js';
 import { processScene } from './scene-processor.js';
+import { resetYtBotBlocked } from './pipeline/clip-acquirer.js';
 import { reportProgress, reportCompletion, reportError } from './progress-reporter.js';
 import { uploadToSupabase } from './pipeline/upload.js';
 import { evenSpacingFallback, chunksToOverlayItems } from './pipeline/captions.js';
@@ -255,6 +256,9 @@ async function processJob(job: WorkerJob): Promise<void> {
     // Phase 2: Process scenes (parallel with bounded concurrency via p-queue)
     // SCENE_CONCURRENCY=1 reverts to sequential behavior (safety fallback)
     const progressPerScene = 70 / scenes.length;
+
+    // Reset YouTube bot-blocked flag once per job (not per scene)
+    resetYtBotBlocked();
 
     // Cross-scene dedup state for B-roll clip acquisition (shared, mutable)
     // Small race window with concurrency > 1 — worst case: occasional duplicate B-roll clip

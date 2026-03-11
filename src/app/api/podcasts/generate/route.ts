@@ -6,7 +6,7 @@ import { GENERATE_NEWS_ROUNDUP_PODCAST } from '@/lib/ai/audio-prompts'
 import { isPodcastScriptOutput } from '@/types/audio-content'
 import type { PodcastScriptOutput } from '@/types/audio-content'
 import type { NewsArticle } from '@/types/database'
-import type { VoiceConfig } from '@/lib/ai/dashscope-tts'
+import type { VoiceConfig } from '@/lib/ai/tts-provider'
 import { synthesizeAudio } from '@/lib/audio/synthesize-audio'
 
 const STUCK_EPISODE_THRESHOLD_MS = 15 * 60 * 1000 // 15 minutes

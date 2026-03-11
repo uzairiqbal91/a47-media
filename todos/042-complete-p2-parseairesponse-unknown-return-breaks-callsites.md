@@ -1,5 +1,5 @@
 ---
-status: pending
+status: complete
 priority: p1
 issue_id: "042"
 tags: [code-review, wizard-overhaul, typescript, breaking-change]

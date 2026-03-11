@@ -1,11 +1,24 @@
 /**
  * TTS Provider abstraction layer.
  *
- * Defines a common interface for TTS providers (DashScope, ElevenLabs)
- * and provides a factory function to route VoiceConfig to the correct provider.
+ * Defines a common interface for TTS providers (DashScope, ElevenLabs),
+ * the VoiceConfig discriminated union, and a factory function to route
+ * VoiceConfig to the correct provider.
  */
 
-import type { VoiceConfig } from './dashscope-tts'
+import type { QwenTTSVoice } from './dashscope-tts'
+import { DashScopeProvider } from './dashscope-tts'
+import { ElevenLabsProvider } from './elevenlabs-tts'
+
+// ============================================
+// VOICE CONFIG (provider-neutral)
+// ============================================
+
+export type VoiceConfig =
+  | { type: 'stock'; voiceId: QwenTTSVoice }
+  | { type: 'design'; dashscopeVoiceId: string; model?: string }
+  | { type: 'clone'; dashscopeVoiceId: string; model?: string }
+  | { type: 'elevenlabs'; voiceId: string }
 
 // ============================================
 // PROVIDER INTERFACE
@@ -18,6 +31,7 @@ export interface TTSOptions {
 
 export interface TTSProvider {
   name: string
+  modelName: string
   defaultChunkSize: number
   synthesize(text: string, voiceId: string, options?: TTSOptions): Promise<ArrayBuffer>
   prepareText(text: string): string
@@ -37,18 +51,14 @@ let elevenLabsProviderInstance: TTSProvider | undefined
 export function getProvider(config: VoiceConfig): TTSProvider {
   if (config.type === 'elevenlabs') {
     if (!elevenLabsProviderInstance) {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const { ElevenLabsProvider } = require('./elevenlabs-tts')
-      elevenLabsProviderInstance = new ElevenLabsProvider() as TTSProvider
+      elevenLabsProviderInstance = new ElevenLabsProvider()
     }
     return elevenLabsProviderInstance
   }
 
-  // DashScope handles both 'stock' and 'clone' types
+  // DashScope handles 'stock', 'design', and 'clone' types
   if (!dashScopeProviderInstance) {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { DashScopeProvider } = require('./dashscope-tts')
-    dashScopeProviderInstance = new DashScopeProvider() as TTSProvider
+    dashScopeProviderInstance = new DashScopeProvider()
   }
   return dashScopeProviderInstance
 }

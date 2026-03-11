@@ -4,7 +4,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { getProviderName, validateVoiceConfig } from '@/lib/ai/tts-provider'
 import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
-import type { VoiceConfig } from '@/lib/ai/dashscope-tts'
+import type { VoiceConfig } from '@/lib/ai/tts-provider'
 import { synthesizeAudio, buildAudioFileMetadata } from '@/lib/audio/synthesize-audio'
 
 /**

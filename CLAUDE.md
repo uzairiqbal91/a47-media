@@ -312,12 +312,13 @@ Verify complete workflow and edge cases:
 
 ## Active Issues
 
-- **Run status naming** (P1): `Step6ReviewStoryboard` sets `'complete'`, content route sets `'completed'` — intentional dual-status but confusingly similar. Dashboard/library filter on `'completed'` only. Consider renaming `'complete'` → `'storyboard_approved'`.
-- **Pexels host allowlist** (P1): `clip-acquirer.ts` line 385 uses `.endsWith(h)` for host validation — allows subdomain bypass (e.g. `evil-videos.pexels.com`). Fix: `host === h || host.endsWith('.' + h)`.
 - **API timeout handling** (P2): Content/storyboard routes missing `maxDuration` export — Vercel may kill long AI calls. Step7 lacks `AbortController`. Progress UI exists but backend timeout resilience incomplete.
 - Mobile scroll performance (P3): No virtualization/lazy loading for large content displays. Low priority unless users report lag.
 
-### Resolved (Verified Mar 8, 2026)
+### Resolved (Verified Mar 12, 2026)
+- ~~Run status mismatch~~ (026): Step6ReviewStoryboard now sets `'completed'` (was `'complete'`). Matches dashboard/library filters.
+- ~~Pexels host allowlist bypass~~ (093): `clip-acquirer.ts` now uses `host === h || host.endsWith('.' + h)` for safe subdomain matching.
+- ~~Wizard state loss~~ (028): `beforeunload` warning added to ContentWizard when article selected or runId exists.
 - ~~n8n download/ZIP~~: Code fully implemented (`handleDownloadSingle`, `handleDownloadZip` in FinalContentDisplay). QA task only.
 - ~~GoTrueClient warning~~: `@supabase/ssr` has built-in singleton pattern (`cachedBrowserClient`). No action needed.
 - ~~Missing auth on API routes~~ (027): All `/api/runs/[id]/` routes now have `getUser()` + `publisher_id` ownership checks.

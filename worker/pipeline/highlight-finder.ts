@@ -262,7 +262,7 @@ async function downloadSection(
     if (!res.ok || !res.body) return false;
 
     const fileStream = createWriteStream(outputPath);
-    await pipeline(Readable.fromWeb(res.body as never), fileStream);
+    await pipeline(Readable.fromWeb(res.body as ReadableStream<Uint8Array>), fileStream);
 
     const stats = await stat(outputPath);
     return stats.size >= 10_000;

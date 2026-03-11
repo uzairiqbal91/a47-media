@@ -103,6 +103,18 @@ export function ContentWizard({
     setWizardData(prev => ({ ...prev, ...updates }))
   }, [])
 
+  // Warn before losing in-progress wizard state
+  useEffect(() => {
+    const hasProgress = wizardData.runId || wizardData.article
+    if (!hasProgress) return
+
+    const handler = (e: BeforeUnloadEvent) => {
+      e.preventDefault()
+    }
+    window.addEventListener('beforeunload', handler)
+    return () => window.removeEventListener('beforeunload', handler)
+  }, [wizardData.runId, wizardData.article])
+
   // Compute selection summaries for completed steps
   const selectionSummaries = useMemo(() => {
     const summaries: Record<string, string> = {}
@@ -288,10 +300,10 @@ export function ContentWizard({
         </div>
       </div>
 
-      {/* Two-panel layout */}
-      <div className="flex-1 flex overflow-hidden">
+      {/* Two-panel layout: stacked on mobile, side-by-side on md+ */}
+      <div className="flex-1 flex flex-col md:flex-row overflow-hidden">
         {/* Left Panel — Accordion */}
-        <div className="w-full md:w-[40%] border-r border-border overflow-y-auto">
+        <div className="w-full md:w-[40%] border-b md:border-b-0 md:border-r border-border overflow-y-auto">
           <WizardAccordion
             steps={steps}
             currentStepIndex={currentStepIndex}
@@ -303,8 +315,8 @@ export function ContentWizard({
           />
         </div>
 
-        {/* Right Panel */}
-        <div className="hidden md:flex md:w-[60%] bg-muted/50 overflow-y-auto">
+        {/* Right Panel — below accordion on mobile, side panel on md+ */}
+        <div className="flex w-full md:w-[60%] bg-muted/50 overflow-y-auto min-h-[200px] md:min-h-0">
           <AnimatePresence mode="wait">
             {rightPanelContent && (
               <motion.div

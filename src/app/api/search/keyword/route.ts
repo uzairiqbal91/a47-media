@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { callOpenRouter, parseAIResponse, SEARCH_SYSTEM_PROMPT } from '@/lib/ai'
+import { callOpenRouter, parseAIResponse, SEARCH_SYSTEM_PROMPT, sanitizeForPrompt } from '@/lib/ai'
 
 const GROK_MODEL = 'x-ai/grok-4.1-fast:online'
 
@@ -23,7 +23,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Search query is required' }, { status: 400 })
     }
 
-    const trimmedQuery = query.trim()
+    const trimmedQuery = sanitizeForPrompt(query.trim(), 500)
     console.log('[Search] Keyword search for:', trimmedQuery)
 
     // Call Grok with live web + X/Twitter search

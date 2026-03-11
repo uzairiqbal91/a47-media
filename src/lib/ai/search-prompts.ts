@@ -3,6 +3,8 @@
  * Adapted from n8n news_prod.json pipeline agents.
  */
 
+import { sanitizeForPrompt } from './prompt-safety'
+
 /**
  * Grok Keyword Search — finds trending articles from last 48 hours.
  * Model: x-ai/grok-4.1-fast:online
@@ -44,7 +46,9 @@ EDITORIAL STANDARDS:
 - Verification: Cross-reference Tier-1 sources (Reuters, AP, BBC, Bloomberg, Gov portals). Reject unverified speculation.`
 
 export function buildDeepResearchUser(title: string, url: string): string {
-  return `Perform a deep-dive investigation: ${title}. Primary source link: ${url}.
+  const safeTitle = sanitizeForPrompt(title, 500)
+  const safeUrl = sanitizeForPrompt(url, 2000)
+  return `Perform a deep-dive investigation: ${safeTitle}. Primary source link: ${safeUrl}.
 
 Produce the MASTER REFERENCE ARTICLE with these mandatory sections:
 

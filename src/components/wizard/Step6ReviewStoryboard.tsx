@@ -992,7 +992,7 @@ export function Step6ReviewStoryboard({
       await supabase
         .from('runs')
         .update({
-          status: 'complete',
+          status: 'completed',
           completed_at: new Date().toISOString()
         })
         .eq('id', wizardData.runId)

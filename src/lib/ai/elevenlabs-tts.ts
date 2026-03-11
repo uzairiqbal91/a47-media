@@ -16,33 +16,7 @@ const BITS_PER_SAMPLE = 16
 const NUM_CHANNELS = 1
 const MAX_RETRIES = 3
 const RETRY_BASE_DELAY_MS = 1000
-
-// ============================================
-// CURATED VOICE CATALOG
-// ============================================
-
-/**
- * Curated ElevenLabs voices suitable for news/broadcast content.
- * These are official pre-made voices from ElevenLabs.
- */
-export const ELEVENLABS_VOICES = [
-  { id: 'pNInz6obpgDQGcFmaJgB', label: 'Adam', description: 'Deep, professional narration', gender: 'male' },
-  { id: 'ErXwobaYiN019PkySvjV', label: 'Antoni', description: 'Well-rounded, clear', gender: 'male' },
-  { id: 'VR6AewLTigWG4xSOukaG', label: 'Arnold', description: 'Crisp, authoritative', gender: 'male' },
-  { id: 'EXAVITQu4vr4xnSDxMaL', label: 'Bella', description: 'Soft, warm, conversational', gender: 'female' },
-  { id: 'onwK4e9ZLuTAKqWW03F9', label: 'Daniel', description: 'British, authoritative news', gender: 'male' },
-  { id: 'jsCqWAovK2LkecY7zXl4', label: 'Freya', description: 'Warm, professional female', gender: 'female' },
-  { id: 'oWAxZDx7w5VEj9dCyTzz', label: 'Grace', description: 'Gentle, composed', gender: 'female' },
-  { id: 'TX3LPaxmHKxFdv7VOQHJ', label: 'Liam', description: 'Young, articulate', gender: 'male' },
-  { id: 'XB0fDUnXU5powFXDhCwa', label: 'Charlotte', description: 'Warm, mature, Swedish English', gender: 'female' },
-  { id: 'JBFqnCBsd6RMkjVDRZzb', label: 'George', description: 'Warm British, storytelling', gender: 'male' },
-  { id: 'IKne3meq5aSn9XLyUdCD', label: 'Charlie', description: 'Natural Australian English', gender: 'male' },
-  { id: 'ThT5KcBeYPX3keUQqHPh', label: 'Dorothy', description: 'Pleasant, upbeat British', gender: 'female' },
-  { id: 'pFZP5JQG7iQjIQuC4Bku', label: 'Lily', description: 'Warm, clear British', gender: 'female' },
-  { id: '21m00Tcm4TlvDq8ikWAM', label: 'Rachel', description: 'Calm, composed American', gender: 'female' },
-] as const
-
-export type ElevenLabsVoiceId = typeof ELEVENLABS_VOICES[number]['id']
+const FETCH_TIMEOUT_MS = 30_000
 
 // ============================================
 // PROVIDER IMPLEMENTATION
@@ -50,6 +24,7 @@ export type ElevenLabsVoiceId = typeof ELEVENLABS_VOICES[number]['id']
 
 export class ElevenLabsProvider implements TTSProvider {
   name = 'elevenlabs'
+  modelName = 'eleven_multilingual_v2'
   defaultChunkSize = 2000 // ElevenLabs handles much longer text than DashScope
 
   async synthesize(text: string, voiceId: string, _options?: TTSOptions): Promise<ArrayBuffer> {
@@ -72,6 +47,7 @@ export class ElevenLabsProvider implements TTSProvider {
             model_id: 'eleven_multilingual_v2',
             output_format: OUTPUT_FORMAT,
           }),
+          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
         })
 
         if (!response.ok) {
@@ -85,7 +61,8 @@ export class ElevenLabsProvider implements TTSProvider {
             throw new Error('ElevenLabs quota exceeded. Please check your ElevenLabs plan or switch to DashScope.')
           }
 
-          throw new Error(`ElevenLabs API error ${response.status}: ${errorBody}`)
+          console.error(`[ElevenLabs TTS] API error ${response.status}: ${errorBody}`)
+          throw new Error(`ElevenLabs API error (${response.status}). Please try again or switch to a different voice.`)
         }
 
         const pcmBuffer = await response.arrayBuffer()

@@ -10,7 +10,7 @@ import { execFile } from 'node:child_process';
 import { resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { createWriteStream } from 'node:fs';
-import { Readable } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
 import { unlink, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -52,8 +52,13 @@ const YT_PROXY_SECRET = process.env.YT_PROXY_SECRET || '';
 const YT_PROXY_AVAILABLE = Boolean(YT_PROXY_URL && YT_PROXY_SECRET);
 const MULTI_ORIENTATION_ENABLED = process.env.ENABLE_MULTI_ORIENTATION_BROLL === 'true';
 
-// Fast-fail flag (reset per run in acquireSceneClips)
+// Fast-fail flag — reset once per job via resetYtBotBlocked(), NOT per scene
 let ytBotBlocked = false;
+
+/** Call once per job (before the scene loop) to allow fresh YouTube attempts. */
+export function resetYtBotBlocked(): void {
+  ytBotBlocked = false;
+}
 
 // ── Pexels Response Validation ──────────────────────────────────────
 
@@ -181,7 +186,7 @@ async function downloadViaProxySearch(
     }
 
     const fileStream = createWriteStream(outputPath);
-    await pipeline(Readable.fromWeb(res.body as never), fileStream);
+    await pipeline(Readable.fromWeb(res.body as ReadableStream<Uint8Array>), fileStream);
 
     const stats = await stat(outputPath);
     if (stats.size < 10_000) {
@@ -276,7 +281,7 @@ async function downloadByVideoId(
     }
 
     const fileStream = createWriteStream(outputPath);
-    await pipeline(Readable.fromWeb(res.body as never), fileStream);
+    await pipeline(Readable.fromWeb(res.body as ReadableStream<Uint8Array>), fileStream);
 
     const stats = await stat(outputPath);
     if (stats.size < 10_000) {
@@ -382,13 +387,19 @@ async function downloadPexels(
 
     // Validate download URL against known Pexels hosts
     const downloadUrl = new URL(file.link);
-    if (downloadUrl.protocol !== 'https:' || !PEXELS_ALLOWED_HOSTS.some((h) => downloadUrl.host.endsWith(h))) {
+    if (downloadUrl.protocol !== 'https:' || !PEXELS_ALLOWED_HOSTS.some((h) => downloadUrl.host === h || downloadUrl.host.endsWith('.' + h))) {
       return { ok: false, error: `Unexpected download host: ${downloadUrl.host}` };
     }
 
     const videoRes = await fetch(file.link, {
       signal: AbortSignal.timeout(timeoutMs),
+      redirect: 'manual',
     });
+
+    // Block redirects — re-validating the redirect target is complex, just reject
+    if (videoRes.status >= 300 && videoRes.status < 400) {
+      return { ok: false, error: 'Unexpected redirect from Pexels CDN' };
+    }
 
     if (!videoRes.ok) return { ok: false, error: `Video download failed: ${videoRes.status}` };
 
@@ -398,10 +409,21 @@ async function downloadPexels(
       return { ok: false, error: `File too large: ${Math.round(contentLength / 1024 / 1024)}MB` };
     }
 
-    // Stream to disk instead of buffering in memory
+    // Stream to disk with byte-counting limit (defends against chunked transfer without Content-Length)
     if (!videoRes.body) return { ok: false, error: 'Empty response body' };
+    let bytesWritten = 0;
+    const limiter = new Transform({
+      transform(chunk, _encoding, callback) {
+        bytesWritten += chunk.length;
+        if (bytesWritten > PEXELS_MAX_FILE_BYTES) {
+          callback(new Error(`Download exceeded max file size (${Math.round(PEXELS_MAX_FILE_BYTES / 1024 / 1024)}MB)`));
+        } else {
+          callback(null, chunk);
+        }
+      },
+    });
     const fileStream = createWriteStream(outputPath);
-    await pipeline(Readable.fromWeb(videoRes.body as never), fileStream);
+    await pipeline(Readable.fromWeb(videoRes.body as ReadableStream<Uint8Array>), limiter, fileStream);
 
     return { ok: true, videoUrl: pexelsVideo.url, videoId: String(pexelsVideo.id) };
   } catch (err) {
@@ -932,8 +954,6 @@ export async function acquireSceneClips(
   visualBrief?: SceneVisualBrief, // from visual orchestrator (improves scorer context)
   highlightSnippet?: HighlightSnippet, // pre-downloaded snippet from highlight finder (competes in scoring)
 ): Promise<{ clipPaths: string[]; totalDurationSec: number; clipLogs: AcquiredClip[]; categories: VisualCategory[]; scoringTokenUsage: { inputTokens: number; outputTokens: number } }> {
-  // Reset per-run flag so new video generations retry YouTube
-  ytBotBlocked = false;
   const clipDuration = options.targetDurationSec || DEFAULT_CLIP_DURATION_SEC;
   const numClips = Math.max(1, Math.ceil(totalDurationSec / clipDuration));
 

@@ -14,7 +14,7 @@ import { getProvider, getVoiceIdFromConfig, getProviderName } from '@/lib/ai/tts
 import { getTTSInstructions } from '@/lib/ai'
 import { isPodcastScriptOutput, isAudioScriptOutput } from '@/types/audio-content'
 import type { AudioScriptOutput, PodcastScriptOutput } from '@/types/audio-content'
-import type { VoiceConfig } from '@/lib/ai/dashscope-tts'
+import type { VoiceConfig } from '@/lib/ai/tts-provider'
 import type { AudioFileMetadata } from '@/types/database'
 
 export interface SynthesizeAudioOptions {
@@ -40,10 +40,23 @@ export interface SynthesizeAudioResult {
  * Synthesize audio from an AI-generated script.
  * Handles both single-narrator (AudioScriptOutput) and two-person (PodcastScriptOutput) formats.
  */
+/** Maximum total characters allowed for TTS synthesis (prevents unbounded API calls) */
+const MAX_TTS_TEXT_LENGTH = 50_000
+
 export async function synthesizeAudio(
   script: AudioScriptOutput | PodcastScriptOutput,
   options: SynthesizeAudioOptions
 ): Promise<SynthesizeAudioResult> {
+  // Validate total text length to prevent unbounded API calls
+  const totalText = isPodcastScriptOutput(script)
+    ? script.script.segments.flatMap(s => s.dialogue.map(d => d.text)).join('')
+    : isAudioScriptOutput(script)
+      ? script.script.segments.map(s => s.script).join('')
+      : ''
+  if (totalText.length > MAX_TTS_TEXT_LENGTH) {
+    throw new Error(`Script text exceeds maximum length (${MAX_TTS_TEXT_LENGTH} chars). Please shorten the content.`)
+  }
+
   const { hostVoice, guestVoice } = options
 
   // Derive format name and TTS instructions
@@ -128,11 +141,7 @@ export async function synthesizeAudio(
 
   const providerName = getProviderName(hostVoice)
   const resolvedGuestVoiceId = guestVoice ? getVoiceIdFromConfig(guestVoice) : undefined
-  const modelUsed = providerName === 'elevenlabs'
-    ? 'eleven_multilingual_v2'
-    : hostVoice.type === 'clone' ? 'qwen3-tts-vc-2026-01-22'
-    : hostVoice.type === 'design' ? 'qwen3-tts-vd-2026-01-26'
-    : 'qwen3-tts-instruct-flash'
+  const modelUsed = hostProvider.modelName
 
   return {
     buffer: finalBuffer,

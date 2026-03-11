@@ -30,7 +30,8 @@ import {
 } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { getTemplatesForCarousel, formatTemplatesForPrompt, buildTemplateLimitsLookup, enforceTextLimits } from '@/lib/templates'
-import type { QwenTTSVoice, VoiceConfig } from '@/lib/ai/dashscope-tts'
+import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
+import type { VoiceConfig } from '@/lib/ai/tts-provider'
 import {
   isAudioScriptOutput,
   isPodcastScriptOutput,
@@ -39,7 +40,7 @@ import type { AudioFileMetadata } from '@/types/database'
 import { synthesizeAudio, buildAudioFileMetadata } from '@/lib/audio/synthesize-audio'
 import { selectArticle } from './article-selector'
 import { selectBestAngle } from './angle-selector'
-import { CAROUSEL_FORMATS } from '@/lib/wizard/format-config'
+import { CAROUSEL_FORMATS, ASPECT_RATIO_DIMENSIONS, VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
 import { fetchBrandContext } from '@/lib/rag/brand-context'
 
 // Map spec_name to graphic_format identifier for AI
@@ -393,13 +394,29 @@ export async function generateContentForRun(
       throw new Error('Storyboard must have graphic_structure for infographic generation.')
     }
 
+    // #069: Resolve aspect ratio from automation config (if this is an automated run)
+    let aspectRatio = '9:16'
+    if (run.automation_id) {
+      const { data: automation } = await client
+        .from('automations')
+        .select('selection_criteria')
+        .eq('id', run.automation_id)
+        .single()
+      const configuredRatio = automation?.selection_criteria?.aspect_ratio
+      if (configuredRatio && VALID_ASPECT_RATIOS.includes(configuredRatio)) {
+        aspectRatio = configuredRatio
+      }
+    }
+    const dims = ASPECT_RATIO_DIMENSIONS[aspectRatio]
+
     const prompt = GENERATE_INFOGRAPHIC_PROMPT(
       graphicStructure,
       news?.title || 'Untitled Article',
-      news?.summary || ''
+      news?.summary || '',
+      dims ? { width: dims.width, height: dims.height, label: aspectRatio } : undefined
     )
 
-    const { base64Data, mimeType, textResponse } = await callOpenRouterImageGen(prompt)
+    const { base64Data, mimeType, textResponse } = await callOpenRouterImageGen(prompt, aspectRatio)
     const imageBuffer = Buffer.from(base64Data, 'base64')
     const imageBytes = new Uint8Array(imageBuffer)
 
@@ -1250,16 +1267,23 @@ export async function executeAutomation(
     }
 
     // Step 3: Create run record
+    const runInsert: Record<string, any> = {
+      publisher_id: automation.publisher_id,
+      news_id: article.news_id,
+      lens_version_id: lensVersion.id,
+      format_spec_id: automation.format_spec_id,
+      status: 'generating',
+      automation_id: automationId,
+    }
+
+    // #070: Include video_type_id if configured on the automation
+    if (automation.video_type_id) {
+      runInsert.video_type_id = automation.video_type_id
+    }
+
     const { data: run, error: runError } = await client
       .from('runs')
-      .insert({
-        publisher_id: automation.publisher_id,
-        news_id: article.news_id,
-        lens_version_id: lensVersion.id,
-        format_spec_id: automation.format_spec_id,
-        status: 'generating',
-        automation_id: automationId,
-      })
+      .insert(runInsert)
       .select()
       .single()
 

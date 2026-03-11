@@ -2,7 +2,7 @@
 
 import { useState, useRef, useCallback } from 'react'
 import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
-import type { VoiceConfig } from '@/lib/ai/dashscope-tts'
+import type { VoiceConfig } from '@/lib/ai/tts-provider'
 import type { AudioFileMetadata } from '@/types/database'
 import type { WizardContent } from '@/types/wizard'
 

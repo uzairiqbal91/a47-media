@@ -54,12 +54,15 @@ export { YOUTUBE_FRAME_ANALYSIS_PROMPT, YOUTUBE_SYNTHESIS_PROMPT } from './youtu
 // Document analysis prompts
 export { DOCUMENT_IMAGE_ANALYSIS_PROMPT, DOCUMENT_SYNTHESIS_PROMPT, WEB_PAGE_SYNTHESIS_PROMPT, SOCIAL_MEDIA_SYNTHESIS_PROMPT, SOCIAL_POST_VISION_PROMPT, SOCIAL_POST_SYNTHESIS_PROMPT } from './document-prompts'
 
+// Prompt safety (injection defense)
+export { sanitizeForPrompt, wrapUserContent } from './prompt-safety'
+
 // OpenRouter client
 export { callOpenRouter, callOpenRouterImageGen, callOpenRouterVision, parseAIResponse, VISION_MODEL, YOUTUBE_VISION_MODEL, GEMINI_FLASH_MODEL } from './openrouter'
 
 // TTS provider abstraction
 export { getProvider, getVoiceIdFromConfig, getProviderName, validateVoiceConfig } from './tts-provider'
-export type { TTSProvider, TTSOptions } from './tts-provider'
+export type { TTSProvider, TTSOptions, VoiceConfig } from './tts-provider'
 
 // ElevenLabs TTS
-export { ElevenLabsProvider, ELEVENLABS_VOICES, prepareElevenLabsText } from './elevenlabs-tts'
+export { ElevenLabsProvider, prepareElevenLabsText } from './elevenlabs-tts'

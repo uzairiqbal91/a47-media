@@ -266,7 +266,7 @@ async function processPresenterScene(
   highlightSnippet?: HighlightSnippet | null,
 ): Promise<ProcessSceneResult> {
   const sceneStart = Date.now();
-  const prefix = scene.id.replace(/-/g, '_');
+  const prefix = scene.id.replace(/[^a-zA-Z0-9_]/g, '_');
 
   logger.info({ sceneId: scene.id, presenter: presenter.name, mode: 'presenter' }, 'Processing scene');
 
@@ -623,7 +623,7 @@ async function processVoiceoverScene(
   highlightSnippet?: HighlightSnippet | null,
 ): Promise<ProcessSceneResult> {
   const sceneStart = Date.now();
-  const prefix = scene.id.replace(/-/g, '_');
+  const prefix = scene.id.replace(/[^a-zA-Z0-9_]/g, '_');
 
   logger.info({ sceneId: scene.id, mode: 'voiceover' }, 'Processing scene');
 
@@ -770,7 +770,7 @@ async function processKineticScene(
   highlightSnippet?: HighlightSnippet | null,
 ): Promise<ProcessSceneResult> {
   const sceneStart = Date.now();
-  const prefix = scene.id.replace(/-/g, '_');
+  const prefix = scene.id.replace(/[^a-zA-Z0-9_]/g, '_');
   const cardDurationSec = sceneConfig.cardDurationSec || DEFAULT_CARD_DURATION_SEC;
 
   logger.info({ sceneId: scene.id, mode: 'kinetic', cardDurationSec }, 'Processing scene');

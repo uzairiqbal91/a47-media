@@ -3,6 +3,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import {
   callOpenRouter,
   parseAIResponse,
+  sanitizeForPrompt,
   TOPIC_RESEARCH_SYSTEM_PROMPT,
   TOPIC_SYNTHESIS_PROMPT,
 } from '@/lib/ai'
@@ -32,8 +33,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Topic is required' }, { status: 400 })
     }
 
-    // Sanitize topic input
-    const topic = rawTopic.slice(0, 200).replace(/["\n\r]/g, ' ').trim()
+    // Sanitize topic input (length limit + injection defense)
+    const topic = sanitizeForPrompt(rawTopic, 200)
     if (topic.length < 3) {
       return NextResponse.json({ error: 'Topic must be at least 3 characters' }, { status: 400 })
     }

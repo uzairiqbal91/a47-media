@@ -1,11 +1,12 @@
-import { NextResponse } from 'next/server'
+import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 
 /**
- * List all lenses for the current user (id + name only).
+ * List lenses for the current user (id + name only).
  * GET /api/lens/list
+ * GET /api/lens/list?include_archived=true  — includes archived lenses with archived_at field
  */
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
     const supabase = await createClient()
     const { data: { user } } = await supabase.auth.getUser()
@@ -14,12 +15,18 @@ export async function GET() {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    const { data: lenses, error } = await supabase
+    const includeArchived = request.nextUrl.searchParams.get('include_archived') === 'true'
+
+    let query = supabase
       .from('lenses')
-      .select('id, name')
+      .select(includeArchived ? 'id, name, archived_at' : 'id, name')
       .eq('publisher_id', user.id)
-      .is('archived_at', null)
-      .order('created_at', { ascending: true })
+
+    if (!includeArchived) {
+      query = query.is('archived_at', null)
+    }
+
+    const { data: lenses, error } = await query.order('created_at', { ascending: true })
 
     if (error) {
       return NextResponse.json({ error: 'Failed to fetch lenses' }, { status: 500 })
