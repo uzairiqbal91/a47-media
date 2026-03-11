@@ -189,6 +189,27 @@ export function VideoCard({ video, onDelete, onRetry, onSelect }: VideoCardProps
         </div>
       </div>
 
+      {/* Source frames strip — shown when I2V frames were used */}
+      {(video.options?.firstFrameUrl || video.options?.lastFrameUrl) && (
+        <div className="flex items-center gap-1.5 px-3 py-2 bg-muted/40 border-t border-border">
+          <span className="text-[10px] text-muted-foreground shrink-0">From:</span>
+          {video.options?.firstFrameUrl && (
+            <div className="relative h-8 w-14 rounded overflow-hidden border border-border shrink-0">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={video.options.firstFrameUrl as string} alt="First frame" className="h-full w-full object-cover" />
+              <span className="absolute bottom-0 left-0 right-0 text-center text-[8px] text-white bg-black/50 leading-3 py-px">start</span>
+            </div>
+          )}
+          {video.options?.lastFrameUrl && (
+            <div className="relative h-8 w-14 rounded overflow-hidden border border-border shrink-0">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={video.options.lastFrameUrl as string} alt="Last frame" className="h-full w-full object-cover" />
+              <span className="absolute bottom-0 left-0 right-0 text-center text-[8px] text-white bg-black/50 leading-3 py-px">end</span>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Card content */}
       <div className="p-3 space-y-2.5">
         {/* Prompt */}

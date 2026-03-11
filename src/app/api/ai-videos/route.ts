@@ -168,6 +168,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ id: row.id, status: 'processing' }, { status: 202 })
   } catch (err) {
+    console.error('[ai-videos] model submission error:', err)
     // Always write a terminal status — never leave rows stuck in 'pending'
     await serviceClient
       .from('ai_video_generations')

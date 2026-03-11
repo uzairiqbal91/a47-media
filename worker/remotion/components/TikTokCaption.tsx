@@ -20,7 +20,7 @@ export const TikTokCaption: React.FC<TikTokCaptionProps> = ({
 }) => {
   const { fps } = useVideoConfig();
 
-  if (captions.length === 0) return null;
+  if (!captions || captions.length === 0) return null;
 
   return (
     <AbsoluteFill>

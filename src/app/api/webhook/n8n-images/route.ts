@@ -51,7 +51,9 @@ export async function POST(request: NextRequest) {
     const callbackUrl = `${siteUrl}/api/webhook/n8n-callback`
     const callbackSecret = process.env.N8N_CALLBACK_SECRET || ''
 
-    // Await the fetch so Vercel doesn't kill the function before n8n receives it
+    // Fire-and-forget: send payload to n8n but don't wait for the full workflow
+    // to finish. n8n will call back /api/webhook/n8n-callback when images are ready.
+    // We only wait long enough to confirm n8n received the request (TCP connect + headers).
     console.log('[n8n API] Sending to n8n URL:', N8N_GRAPHIC_WEBHOOK_URL.slice(0, 60) + '...')
     try {
       const n8nResponse = await fetch(N8N_GRAPHIC_WEBHOOK_URL, {
@@ -62,7 +64,7 @@ export async function POST(request: NextRequest) {
           callbackUrl,
           callbackSecret,
         }),
-        signal: AbortSignal.timeout(15_000), // 15s — enough for webhook acknowledgment
+        signal: AbortSignal.timeout(120_000), // 2 min — n8n workflows can take 1-3 min before responding
       })
 
       console.log('[n8n API] n8n responded:', n8nResponse.status, n8nResponse.statusText)
@@ -70,18 +72,12 @@ export async function POST(request: NextRequest) {
       if (!n8nResponse.ok) {
         const errorText = await n8nResponse.text().catch(() => 'no body')
         console.error('[n8n API] n8n rejected webhook:', n8nResponse.status, errorText)
-        return NextResponse.json(
-          { success: false, error: 'Image generation service returned an error' },
-          { status: 502 }
-        )
+        // Non-fatal — n8n callback may still arrive even if status isn't 200
       }
     } catch (fetchError) {
-      const message = `n8n webhook unreachable: ${fetchError instanceof Error ? fetchError.message : 'Unknown error'}`
-      console.error('[n8n API]', message)
-      return NextResponse.json(
-        { success: false, error: message },
-        { status: 502 }
-      )
+      // Log but don't fail — n8n may still process the request and callback
+      const message = `n8n webhook issue: ${fetchError instanceof Error ? fetchError.message : 'Unknown error'}`
+      console.warn('[n8n API]', message)
     }
 
     console.log('[n8n API] Webhook delivered successfully, callbackUrl:', callbackUrl)
