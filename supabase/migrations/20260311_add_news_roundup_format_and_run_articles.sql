@@ -38,6 +38,10 @@ CREATE POLICY "Users can insert their own run articles"
   ON run_articles FOR INSERT
   WITH CHECK (run_id IN (SELECT id FROM runs WHERE publisher_id = auth.uid()));
 
+CREATE POLICY "Users can update their own run articles"
+  ON run_articles FOR UPDATE
+  USING (run_id IN (SELECT id FROM runs WHERE publisher_id = auth.uid()));
+
 CREATE POLICY "Users can delete their own run articles"
   ON run_articles FOR DELETE
   USING (run_id IN (SELECT id FROM runs WHERE publisher_id = auth.uid()));
@@ -48,3 +52,11 @@ CREATE POLICY "Users can delete their own run articles"
 -- ============================================
 
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS migrated_from_episode_id UUID;
+
+-- Partial index for idempotency checks and rollback queries
+CREATE INDEX IF NOT EXISTS idx_runs_migrated_from_episode_id
+  ON runs(migrated_from_episode_id) WHERE migrated_from_episode_id IS NOT NULL;
+
+-- Unique constraint to prevent duplicate article links
+CREATE UNIQUE INDEX IF NOT EXISTS idx_run_articles_run_id_news_id
+  ON run_articles(run_id, news_id);

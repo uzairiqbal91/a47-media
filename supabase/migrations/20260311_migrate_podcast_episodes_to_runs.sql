@@ -2,6 +2,7 @@
 -- Migrate podcast_episodes → runs + content_outputs + run_articles
 -- Preserves all completed episode data for library visibility.
 -- Old tables retained for 2-week rollback window.
+-- Idempotent: skips already-migrated episodes.
 -- ============================================
 
 -- Step 1: Resolve the News Roundup Podcast format_spec_id
@@ -23,11 +24,15 @@ BEGIN
   END IF;
 
   -- Step 2: Iterate completed podcast episodes and create runs + content_outputs
+  -- Idempotency guard: skip episodes already migrated
   FOR v_episode IN
     SELECT pe.*
     FROM podcast_episodes pe
     WHERE pe.status = 'completed'
       AND pe.script_json IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM runs WHERE migrated_from_episode_id = pe.id
+      )
   LOOP
     -- Find the first article for this episode (used as seed/news_id on runs)
     SELECT pea.news_id INTO v_first_news_id
@@ -55,7 +60,7 @@ BEGIN
       v_first_news_id,
       'completed',
       v_episode.created_at,
-      v_episode.completed_at,
+      COALESCE(v_episode.completed_at, v_episode.created_at),
       v_episode.id
     )
     RETURNING id INTO v_run_id;
@@ -84,9 +89,9 @@ BEGIN
             'guest_voice_id', v_episode.guest_voice,
             'provider', v_episode.tts_provider,
             'model', 'qwen3-tts-vd',
-            'generated_at', v_episode.completed_at,
+            'generated_at', COALESCE(v_episode.completed_at, v_episode.created_at),
             'total_segments', COALESCE(jsonb_array_length(v_episode.script_json->'script'->'segments'), 0),
-            'news_id', COALESCE(v_first_news_id::text, ''),
+            'news_id', v_first_news_id::text,
             'content_version', 1,
             'migrated', true
           )
@@ -95,7 +100,7 @@ BEGIN
       v_episode.created_at
     );
 
-    -- Migrate episode articles → run_articles (skip the first one, it's the seed)
+    -- Migrate ALL episode articles → run_articles (including seed for canonical multi-article source)
     INSERT INTO run_articles (run_id, news_id, display_order, relevance_reason)
     SELECT
       v_run_id,
@@ -104,7 +109,6 @@ BEGIN
       'Migrated from podcast episode'
     FROM podcast_episode_articles pea
     WHERE pea.episode_id = v_episode.id
-      AND pea.news_id != COALESCE(v_first_news_id, '00000000-0000-0000-0000-000000000000'::uuid)
     ORDER BY pea.display_order;
 
     RAISE NOTICE 'Migrated episode % → run %', v_episode.id, v_run_id;

@@ -25,8 +25,6 @@ export async function POST(
       || { type: 'stock', voiceId: body.voice || 'Aiden' }
     const guestConfig: VoiceConfig | undefined = body.guestVoiceConfig
       || (body.guestVoice ? { type: 'stock', voiceId: body.guestVoice } : undefined)
-    const instructions: string | undefined = body.instructions
-
     // Validate VoiceConfig structure and voice IDs
     const hostError = validateVoiceConfig(hostConfig)
     if (hostError) {
@@ -107,7 +105,6 @@ export async function POST(
     const result = await synthesizeAudio(contentOutput.content, {
       hostVoice: hostConfig,
       guestVoice: guestConfig,
-      instructions,
     })
 
     // Create a new content_outputs version for this audio regeneration

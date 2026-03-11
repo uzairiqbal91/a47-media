@@ -234,7 +234,6 @@ Generate a 3–5 minute news roundup podcast script covering all ${articles.leng
     const ttsResult = await synthesizeAudio(scriptJson, {
       hostVoice: hostConfig,
       guestVoice: guestConfig,
-      silenceGapSeconds: 0.5,
     })
 
     const finalBuffer = ttsResult.buffer

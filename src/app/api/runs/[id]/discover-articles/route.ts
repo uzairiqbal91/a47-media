@@ -10,10 +10,11 @@ const GROK_MODEL = 'x-ai/grok-4.1-fast:online'
  * POST /api/runs/[id]/discover-articles
  *
  * Discovers related articles for a News Roundup by:
- * 1. Extracting topic from the seed article
- * 2. Searching the web via Grok for related articles
- * 3. Inserting discovered articles into news table
- * 4. Linking them via run_articles join table
+ * 1. Searching the web via Grok for related articles (topic extracted inline)
+ * 2. Inserting discovered articles into news table
+ * 3. Linking them via run_articles join table
+ *
+ * Idempotent: returns cached results if run_articles already exist.
  */
 export async function POST(
   request: NextRequest,
@@ -44,30 +45,43 @@ export async function POST(
       return NextResponse.json({ error: 'No seed article selected' }, { status: 400 })
     }
 
-    // Fetch seed article
+    // Idempotency check: if run_articles already exist, return cached results
+    const { data: existingRunArticles } = await supabase
+      .from('run_articles')
+      .select('news_id')
+      .eq('run_id', runId)
+
+    if (existingRunArticles && existingRunArticles.length > 0) {
+      const existingNewsIds = existingRunArticles.map(ra => ra.news_id)
+      const { data: cachedArticles } = await supabase
+        .from('news')
+        .select('news_id, title, summary')
+        .in('news_id', existingNewsIds)
+
+      return NextResponse.json({
+        topic: '(cached)',
+        articles: cachedArticles || [],
+        status: 'complete',
+      })
+    }
+
+    // Fetch seed article with privacy filter
     const { data: seedArticle } = await supabase
       .from('news')
       .select('title, summary, original_url, category')
       .eq('id', run.news_id)
+      .or(`source_type.eq.editorial,publisher_id.eq.${user.id}`)
       .single()
 
     if (!seedArticle) {
       return NextResponse.json({ error: 'Seed article not found' }, { status: 404 })
     }
 
-    // Step 1: Extract topic from seed article
-    const topicResponse = await callOpenRouter(
-      'You are a topic extractor. Given a news article title and summary, extract the core topic in 3-8 words. Return ONLY the topic text, no quotes or explanation.',
-      `Title: ${seedArticle.title}\nSummary: ${(seedArticle.summary || '').slice(0, 500)}`,
-      { maxTokens: 50, temperature: 0.1 }
-    )
-    const topic = topicResponse.trim().replace(/^["']|["']$/g, '')
-    console.log(`[DiscoverArticles] Extracted topic: "${topic}" from seed: "${seedArticle.title}"`)
-
-    // Step 2: Search web for related articles via Grok
+    // Search web for related articles via Grok (topic extraction folded into search prompt)
+    const seedSummary = (seedArticle.summary || '').slice(0, 500)
     const searchResponse = await callOpenRouter(
       SEARCH_SYSTEM_PROMPT,
-      `Find trending news articles about: ${topic}`,
+      `Find trending news articles related to: ${seedArticle.title}\n\nContext: ${seedSummary}`,
       { model: GROK_MODEL, temperature: 0.3, maxTokens: 4096 }
     )
 
@@ -75,7 +89,7 @@ export async function POST(
     if (!searchResults || !Array.isArray(searchResults)) {
       console.warn('[DiscoverArticles] Grok returned no valid results')
       return NextResponse.json({
-        topic,
+        topic: seedArticle.title,
         articles: [],
         status: 'no_results',
         message: 'No related articles found. Your roundup will be based on the seed article only.',
@@ -86,82 +100,85 @@ export async function POST(
     const seedUrl = seedArticle.original_url || ''
     const cleaned = searchResults
       .filter((r: Record<string, unknown>) => r.title && r.url && r.url !== seedUrl)
-      .slice(0, 7) // Cap at 7 additional articles
+      .slice(0, 7)
       .map((r: Record<string, unknown>) => ({
         title: r.title as string,
         summary: (r.executive_summary || r.summary || '') as string,
         url: r.url as string,
         source_name: (r.source_name || 'Unknown') as string,
-        published_date: (r.published_date || new Date().toISOString().split('T')[0]) as string,
+        published_date: (r.published_date || null) as string | null,
       }))
 
     if (cleaned.length === 0) {
       return NextResponse.json({
-        topic,
+        topic: seedArticle.title,
         articles: [],
         status: 'no_results',
         message: 'No related articles found. Your roundup will be based on the seed article only.',
       })
     }
 
-    // Step 3: Insert discovered articles into news table
-    const serviceClient = await createServiceClient()
+    // Batch dedup: check all URLs at once instead of N+1 sequential queries
+    const allUrls = cleaned.map(a => a.url)
+    const { data: existingNews } = await supabase
+      .from('news')
+      .select('news_id, title, summary, original_url')
+      .in('original_url', allUrls)
+
+    const existingByUrl = new Map(
+      (existingNews || []).map(n => [n.original_url, n])
+    )
+
     const insertedArticles: Array<{ news_id: string; title: string; summary: string }> = []
+    const toInsert: Array<Record<string, unknown>> = []
 
     for (const article of cleaned) {
-      // Check if article with same URL already exists
-      const { data: existing } = await supabase
-        .from('news')
-        .select('news_id, title, summary')
-        .eq('original_url', article.url)
-        .limit(1)
-        .maybeSingle()
-
+      const existing = existingByUrl.get(article.url)
       if (existing) {
         insertedArticles.push({
           news_id: existing.news_id,
           title: existing.title || article.title,
           summary: existing.summary || article.summary,
         })
-        continue
-      }
-
-      // Insert new article
-      const { data: newArticle, error: insertError } = await serviceClient
-        .from('news')
-        .insert({
+      } else {
+        toInsert.push({
           title: article.title,
           summary: article.summary,
           original_url: article.url,
           source_name: article.source_name,
-          date: article.published_date,
+          date: article.published_date || null,
           source_type: 'user_search',
           publisher_id: user.id,
           category: seedArticle.category || null,
         })
-        .select('news_id, title, summary')
-        .single()
-
-      if (insertError) {
-        console.warn(`[DiscoverArticles] Failed to insert article: ${article.title}`, insertError.message)
-        continue
-      }
-
-      if (newArticle) {
-        insertedArticles.push(newArticle)
       }
     }
 
-    // Step 4: Insert into run_articles join table
+    // Batch insert new articles (service client needed for news table writes)
+    if (toInsert.length > 0) {
+      const serviceClient = await createServiceClient()
+      const { data: newArticles, error: insertError } = await serviceClient
+        .from('news')
+        .insert(toInsert)
+        .select('news_id, title, summary')
+
+      if (insertError) {
+        console.warn('[DiscoverArticles] Batch insert failed:', insertError.message)
+      } else if (newArticles) {
+        insertedArticles.push(...newArticles)
+      }
+    }
+
+    // Insert into run_articles using user client (RLS enforced)
     if (insertedArticles.length > 0) {
       const runArticleRows = insertedArticles.map((a, i) => ({
         run_id: runId,
         news_id: a.news_id,
-        display_order: i + 1, // seed article is implicitly order 0
-        relevance_reason: `Related to topic: ${topic}`,
+        display_order: i + 1,
+        relevance_reason: `Related to: ${seedArticle.title}`,
       }))
 
-      const { error: linkError } = await serviceClient
+      const { error: linkError } = await supabase
         .from('run_articles')
         .insert(runArticleRows)
 
@@ -170,16 +187,15 @@ export async function POST(
       }
     }
 
-    console.log(`[DiscoverArticles] Discovered ${insertedArticles.length} articles for topic "${topic}"`)
+    console.log(`[DiscoverArticles] Discovered ${insertedArticles.length} articles for "${seedArticle.title}"`)
 
     return NextResponse.json({
-      topic,
+      topic: seedArticle.title,
       articles: insertedArticles,
       status: 'complete',
     })
   } catch (error) {
     console.error('[DiscoverArticles] Error:', error)
-    const message = error instanceof Error ? error.message : 'Article discovery failed'
-    return NextResponse.json({ error: message }, { status: 500 })
+    return NextResponse.json({ error: 'Article discovery failed' }, { status: 500 })
   }
 }

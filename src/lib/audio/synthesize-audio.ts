@@ -20,10 +20,8 @@ import type { AudioFileMetadata } from '@/types/database'
 export interface SynthesizeAudioOptions {
   hostVoice: VoiceConfig
   guestVoice?: VoiceConfig
-  /** Override silence gap between segments (seconds). Auto-detected from format if omitted. */
-  silenceGapSeconds?: number
-  /** Override TTS instructions. Auto-detected from format if omitted. */
-  instructions?: string
+  /** Format name for TTS instruction lookup. Extracted from script.generation_meta if omitted. */
+  formatName?: string
 }
 
 export interface SynthesizeAudioResult {
@@ -46,18 +44,13 @@ export async function synthesizeAudio(
   script: AudioScriptOutput | PodcastScriptOutput,
   options: SynthesizeAudioOptions
 ): Promise<SynthesizeAudioResult> {
-  const { hostVoice, guestVoice, instructions } = options
-
-  const isPodcast = isPodcastScriptOutput(script)
-  const isAudio = isAudioScriptOutput(script)
-
-  if (!isPodcast && !isAudio) {
-    throw new Error('Script is not a valid audio format (AudioScriptOutput or PodcastScriptOutput)')
-  }
+  const { hostVoice, guestVoice } = options
 
   // Derive format name and TTS instructions
-  const formatName = (script.generation_meta?.format as string) || ''
-  const finalInstructions = instructions || getTTSInstructions(formatName)
+  const formatName = options.formatName
+    || (script.generation_meta?.format as string)
+    || ''
+  const finalInstructions = getTTSInstructions(formatName)
 
   // Get provider and voice IDs
   const hostProvider = getProvider(hostVoice)
@@ -65,15 +58,15 @@ export async function synthesizeAudio(
 
   const allSegmentBuffers: ArrayBuffer[] = []
 
-  if (isPodcast) {
-    const podcastScript = script as PodcastScriptOutput
+  if (isPodcastScriptOutput(script)) {
+    // Two-person podcast format — script is now narrowed to PodcastScriptOutput
     const guestVoiceConfig: VoiceConfig = guestVoice || { type: 'stock', voiceId: 'Jennifer' }
-    const guestVoiceId = getVoiceIdFromConfig(guestVoiceConfig)
+    const guestVoiceIdResolved = getVoiceIdFromConfig(guestVoiceConfig)
 
-    for (const segment of podcastScript.script.segments) {
+    for (const segment of script.script.segments) {
       for (const turn of segment.dialogue) {
         const isHost = turn.speaker === 'HOST'
-        const voiceId = isHost ? hostVoiceId : guestVoiceId
+        const voiceId = isHost ? hostVoiceId : guestVoiceIdResolved
         const turnInstructions = turn.tts_instructions || finalInstructions
         const cleanText = hostProvider.prepareText(turn.text)
         const textChunks = chunkTextForTTS(cleanText, hostProvider.defaultChunkSize)
@@ -93,10 +86,9 @@ export async function synthesizeAudio(
         allSegmentBuffers.push(turnBuffer)
       }
     }
-  } else {
-    const audioScript = script as AudioScriptOutput
-
-    for (const segment of audioScript.script.segments) {
+  } else if (isAudioScriptOutput(script)) {
+    // Single-narrator audio format — script is now narrowed to AudioScriptOutput
+    for (const segment of script.script.segments) {
       const segmentInstructions = segment.tts_instructions || finalInstructions
       const cleanText = hostProvider.prepareText(segment.script)
       const textChunks = chunkTextForTTS(cleanText, hostProvider.defaultChunkSize)
@@ -115,17 +107,19 @@ export async function synthesizeAudio(
 
       allSegmentBuffers.push(segmentBuffer)
     }
+  } else {
+    throw new Error('Script is not a valid audio format (AudioScriptOutput or PodcastScriptOutput)')
   }
 
-  // Interleave silence gaps
-  const silenceGap = options.silenceGapSeconds
-    ?? (isPodcast ? 0.5 : formatName === 'Audio Essay' ? 1.0 : 0.75)
+  // Interleave silence gaps (auto-detected from format)
+  const isPodcast = isPodcastScriptOutput(script)
+  const silenceGap = isPodcast ? 0.5 : formatName === 'Audio Essay' ? 1.0 : 0.75
   const withSilence = interleaveWithSilence(allSegmentBuffers, silenceGap)
   const finalBuffer = withSilence.length === 1
     ? withSilence[0]
     : concatenateWavBuffers(withSilence)
 
-  // Build metadata
+  // Build metadata — use inline type guards to avoid `as` casts
   const totalSegments = isPodcast
     ? (script as PodcastScriptOutput).script.segments.reduce(
         (acc, seg) => acc + seg.dialogue.length, 0
@@ -133,7 +127,7 @@ export async function synthesizeAudio(
     : (script as AudioScriptOutput).script.segments.length
 
   const providerName = getProviderName(hostVoice)
-  const guestVoiceId = guestVoice ? getVoiceIdFromConfig(guestVoice) : undefined
+  const resolvedGuestVoiceId = guestVoice ? getVoiceIdFromConfig(guestVoice) : undefined
   const modelUsed = providerName === 'elevenlabs'
     ? 'eleven_multilingual_v2'
     : hostVoice.type === 'clone' ? 'qwen3-tts-vc-2026-01-22'
@@ -145,7 +139,7 @@ export async function synthesizeAudio(
     metadata: {
       totalSegments,
       hostVoiceId,
-      guestVoiceId: isPodcast ? (guestVoiceId || 'Jennifer') : undefined,
+      guestVoiceId: isPodcast ? (resolvedGuestVoiceId || 'Jennifer') : undefined,
       provider: providerName,
       model: modelUsed,
       formatName,

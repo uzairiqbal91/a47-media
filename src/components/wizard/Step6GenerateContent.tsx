@@ -10,7 +10,7 @@ import { mapSlideToTemplateInputs, mapContentToTemplateInputs } from '@/lib/figm
 import { Spinner } from '@/components/ui/spinner'
 import { isStructuredTextContent } from '@/types/text-content'
 import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
-import type { VoiceConfig } from '@/lib/ai/dashscope-tts'
+import { HARDCODED_HOST_VOICE, HARDCODED_GUEST_VOICE } from '@/lib/audio/synthesize-audio'
 import { downloadFile, downloadText, downloadAsZip } from '@/lib/downloads'
 import type { AudioFileMetadata, HeroImageMetadata } from '@/types/database'
 import { ContentOutputView } from './right-panels/ContentOutputView'
@@ -89,8 +89,8 @@ export function Step6GenerateContent({
     || 0
 
   // Hardcoded Ali (HOST) + Aisha (GUEST) voice configs for all audio formats
-  const hostVoiceConfig: VoiceConfig = { type: 'design', dashscopeVoiceId: 'a47_ali' }
-  const guestVoiceConfig: VoiceConfig = { type: 'design', dashscopeVoiceId: 'a47_aisha' }
+  const hostVoiceConfig = HARDCODED_HOST_VOICE
+  const guestVoiceConfig = HARDCODED_GUEST_VOICE
 
   // Script review state for audio formats
   const [isScriptApproved, setIsScriptApproved] = useState(false)
@@ -281,8 +281,9 @@ export function Step6GenerateContent({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isGenerating, content, error, currentVersion, imagePolling.imagePollingState, imagePolling.generatedImageUrls, audioGen.audioFile, heroImagePolling.heroImage, videoPolling.videoPollingState, videoPolling.videoUrl, videoPolling.videoProgress, videoPolling.videoStage, videoPolling.videoPollingElapsed, onRightPanelUpdate, templateLimitsLookup, handleSlideUpdated])
 
-  const isNewsRoundup = wizardData.format?.spec_name === 'News Roundup Podcast'
-  const discoveryReady = !isNewsRoundup || wizardData.articleDiscoveryStatus === 'complete' || wizardData.articleDiscoveryStatus === 'failed'
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const isMultiArticle = !!(wizardData.format?.spec_details as any)?.multi_article
+  const discoveryReady = !isMultiArticle || wizardData.articleDiscoveryStatus === 'complete' || wizardData.articleDiscoveryStatus === 'failed'
 
   // Auto-trigger content generation on mount (waits for article discovery if News Roundup)
   useEffect(() => {
@@ -806,7 +807,7 @@ export function Step6GenerateContent({
       </div>
 
       {/* Article discovery status for News Roundup */}
-      {isNewsRoundup && !discoveryReady && (
+      {isMultiArticle && !discoveryReady && (
         <div className="mb-4 p-3 bg-muted/50 rounded-xl border flex items-center gap-3">
           <Spinner className="w-4 h-4" />
           <div>
@@ -816,7 +817,7 @@ export function Step6GenerateContent({
         </div>
       )}
 
-      {isNewsRoundup && wizardData.additionalArticles && wizardData.additionalArticles.length > 0 && (
+      {isMultiArticle && wizardData.additionalArticles && wizardData.additionalArticles.length > 0 && (
         <div className="mb-4 p-3 bg-muted/50 rounded-xl border">
           <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2 font-['Montserrat',sans-serif]">
             Source Articles ({wizardData.additionalArticles.length + 1})

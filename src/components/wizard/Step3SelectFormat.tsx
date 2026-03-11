@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { createClient } from '@/lib/supabase/client'
-import { Check, Video, Mic, FileText, Image, ChevronDown, Loader2, Newspaper } from 'lucide-react'
+import { Check, Video, Mic, FileText, Image, ChevronDown } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { FormatPreviewCard } from './right-panels/FormatPreviewCard'
 import { CardSlider } from './right-panels/CardSlider'
@@ -92,6 +92,7 @@ export function Step3SelectFormat({
   )
   const [isCreatingRun, setIsCreatingRun] = useState(false)
   const isCreatingRunRef = useRef(false)
+  const discoveryAbortRef = useRef<AbortController | null>(null)
 
   // Presenter customization state
   const [presenters, setPresenters] = useState<Presenter[]>([])
@@ -303,7 +304,7 @@ export function Step3SelectFormat({
           <FormatPreviewCard
             key={format.id}
             title={format.spec_name}
-            description={details.notes || (format.spec_name === 'News Roundup Podcast' ? 'AI discovers related stories from your seed article' : undefined)}
+            description={details.notes || (details.multi_article ? 'AI discovers related stories from your seed article' : undefined)}
             badges={badgeLabels}
             selected={selectedFormatId === format.id}
             onClick={() => setSelectedFormatId(format.id)}
@@ -380,22 +381,38 @@ export function Step3SelectFormat({
 
       if (runError) throw runError
 
-      const isNewsRoundup = format.spec_name === 'News Roundup Podcast'
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const isMultiArticle = !!(format.spec_details as any)?.multi_article
+
+      // Abort any previous discovery request
+      if (discoveryAbortRef.current) {
+        discoveryAbortRef.current.abort()
+        discoveryAbortRef.current = null
+      }
 
       updateWizardData({
         format,
         videoType,
         runId: run.id,
         presenterConfig,
-        ...(isNewsRoundup ? { articleDiscoveryStatus: 'discovering' as const } : {}),
+        ...(isMultiArticle ? { articleDiscoveryStatus: 'discovering' as const } : {}),
       })
       nextStep()
 
-      // Fire-and-forget article discovery for News Roundup
-      if (isNewsRoundup) {
-        fetch(`/api/runs/${run.id}/discover-articles`, { method: 'POST' })
+      // Fire-and-forget article discovery for multi-article formats
+      if (isMultiArticle) {
+        const abortController = new AbortController()
+        discoveryAbortRef.current = abortController
+
+        fetch(`/api/runs/${run.id}/discover-articles`, {
+          method: 'POST',
+          signal: abortController.signal,
+        })
           .then(res => res.json())
           .then(data => {
+            // Guard against stale response if format changed
+            if (abortController.signal.aborted) return
+
             if (data.status === 'complete' || data.status === 'no_results') {
               const discovered: WizardArticle[] = (data.articles || []).map((a: { news_id: string; title: string; summary?: string }) => ({
                 news_id: a.news_id,
@@ -410,7 +427,8 @@ export function Step3SelectFormat({
               updateWizardData({ articleDiscoveryStatus: 'failed' })
             }
           })
-          .catch(() => {
+          .catch((err) => {
+            if (err?.name === 'AbortError') return
             updateWizardData({ articleDiscoveryStatus: 'failed' })
           })
       }
