@@ -70,19 +70,17 @@ function convertOverlayIntents(
       // Skip title-cards (disabled for now)
       if (intent.type === 'title-card') continue;
       if (intent.type === 'caption') {
-        // Build word chunks from actual dialogue + TTS duration
-        const chunks = evenSpacingFallback(result.dialogue, result.totalDurationSec);
-        const captionChunks = chunks.map((c) => ({
+        // Build frame-based word chunks for CaptionBlock component
+        const rawChunks = evenSpacingFallback(result.dialogue, result.totalDurationSec);
+        const chunks = rawChunks.map((c) => ({
           text: c.text,
           startFrame: Math.round((cumulativeOffset + c.startMs / 1000) * fps),
           endFrame: Math.round((cumulativeOffset + c.endMs / 1000) * fps) - 1,
         }));
         elements.push({
           type: 'caption',
-          chunks: captionChunks,
-          style: intent.style,
+          chunks,
           highlightColor: intent.highlightColor,
-          fontSize: intent.fontSize,
         });
       } else {
         // Convert relative sec → absolute frames
@@ -132,8 +130,8 @@ async function processJob(job: WorkerJob): Promise<void> {
     const allBeats = job.videoStructure.acts.flatMap((a) => a.beats);
     runLog.setInput({
       newsTitle: job.newsTitle,
-      newsContentPreview: job.newsContent.slice(0, 500),
-      lensMarkdownPreview: job.lensMarkdown.slice(0, 500),
+      newsContentPreview: (job.newsContent || '').slice(0, 500),
+      lensMarkdownPreview: (job.lensMarkdown || '').slice(0, 500),
       durationSec: job.durationSec,
       beatCount: allBeats.length,
       acts: job.videoStructure.acts.map((act) => ({
@@ -162,8 +160,8 @@ async function processJob(job: WorkerJob): Promise<void> {
     const { scenes, expansionLog } = await expandStoryboard({
       videoStructure: job.videoStructure,
       newsTitle: job.newsTitle,
-      newsContent: job.newsContent,
-      lensMarkdown: job.lensMarkdown,
+      newsContent: job.newsContent || '',
+      lensMarkdown: job.lensMarkdown || '',
       durationSec: job.durationSec,
       selectedAngle: job.selectedAngle || null,
       videoType: job.videoType || undefined,
@@ -182,7 +180,7 @@ async function processJob(job: WorkerJob): Promise<void> {
 
     const { brief: visualBrief, tokenUsage: orchestratorTokens } = await orchestrateVisuals({
       newsTitle: job.newsTitle,
-      newsContent: job.newsContent,
+      newsContent: job.newsContent || '',
       scenes,
     });
 

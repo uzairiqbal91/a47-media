@@ -223,16 +223,58 @@ git diff HEAD~1 HEAD -- path/to/file.ts
 # 3. Get the pre-merge version
 git show HEAD~1:path/to/file.ts
 
-# 4. If total revert needed
+# 4. Restore file to pre-merge state (preferred over pipe-to-file)
+git checkout HEAD~1 -- path/to/file.ts
+
+# 5. If total revert needed
 git revert -m 1 <merge-commit-hash>
 ```
 
-### 5. Post-Merge Verification
-After pulling upstream changes, always run:
+### 5. Post-Merge Verification Checklist
+After pulling upstream changes, run these in sequence:
+
 ```bash
-git diff HEAD~1 HEAD --stat | tail -1
-# If unexpectedly large, investigate before continuing work
+# 1. Scope check — investigate if more than ~20 files changed for a routine sync
+git diff HEAD~1 HEAD --stat | tee /tmp/merge-diff-stat.txt
+git diff HEAD~1 HEAD --name-only | wc -l
+
+# 2. Flag files with 100+ lines deleted (likely overwritten)
+git diff HEAD~1 HEAD --stat | grep -E '\-[0-9]{3,}'
+
+# 3. Check for uniform blame date (sign of wholesale overwrite)
+git blame --date=short src/lib/ai/openrouter.ts | awk '{print $4}' | sort -u
+# If only one date for a large file, it was likely blanket-replaced
+
+# 4. Verify critical exports still exist
+grep -l "callOpenRouterVision\|SlideLayerOverride\|createServiceClient" \
+  src/lib/ai/openrouter.ts src/types/database.ts
+
+# 5. Check font-face count (project-specific — should be 7)
+grep -c "@font-face" src/app/globals.css
+
+# 6. TypeScript and build
+npx tsc --noEmit
+npm run build
 ```
+
+### 6. Pre-Merge Safety (Backup Branch)
+Create a backup branch before any upstream sync — zero cost, instant recovery:
+```bash
+git branch backup/before-upstream-merge-$(date +%Y%m%d) HEAD
+git push origin backup/before-upstream-merge-$(date +%Y%m%d)
+```
+
+### 7. CODEOWNERS File
+Add a `CODEOWNERS` file to auto-request reviews from file authors on any PR:
+```
+# CODEOWNERS
+src/lib/ai/           @kenooimh
+src/components/figma/ @kenooimh
+src/app/api/webhook/  @kenooimh
+src/types/database.ts @kenooimh
+worker/               @kenooimh
+```
+GitHub enforces this: any PR touching owned files automatically requests the owner's review.
 
 ## Cross-References
 

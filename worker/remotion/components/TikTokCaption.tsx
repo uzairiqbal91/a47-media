@@ -4,7 +4,7 @@ import type { Caption } from '@remotion/captions';
 
 export interface TikTokCaptionProps {
   /** Word-level captions with absolute ms timestamps */
-  captions: Caption[];
+  captions?: Caption[] | null;
   /** Active word highlight color (default: gold #FFD700) */
   highlightColor?: string;
 }
@@ -20,7 +20,7 @@ export const TikTokCaption: React.FC<TikTokCaptionProps> = ({
 }) => {
   const { fps } = useVideoConfig();
 
-  if (captions.length === 0) return null;
+  if (!captions || captions.length === 0) return null;
 
   return (
     <AbsoluteFill>

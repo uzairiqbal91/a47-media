@@ -128,7 +128,7 @@ export async function normalizeVideo(inputPath: string, outputPath: string): Pro
         '-c:v', 'libx264',
         '-crf', INTERMEDIATE_CRF,
         '-preset', INTERMEDIATE_PRESET,
-        '-vf', `setpts=PTS-STARTPTS,fps=${FPS},format=yuv420p`,
+        '-vf', `setpts=PTS-STARTPTS,fps=${FPS},scale=720:1280,setsar=1:1,format=yuv420p`,
         '-af', 'asetpts=PTS-STARTPTS,aresample=44100,aformat=channel_layouts=stereo',
         '-c:a', 'aac',
         '-b:a', '192k',
