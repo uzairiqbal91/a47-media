@@ -102,7 +102,7 @@ export async function pollSeedanceJob(taskId: string): Promise<{
   const apiKey = process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
   if (!apiKey) throw new Error('ARK_API_KEY / BYTEPLUS_API_KEY not configured')
 
-  const res = await fetch(`${ARK_BASE}/contents/generations/tasks/${taskId}`, {
+  const res = await fetch(`${ARK_BASE}/contents/generations/tasks/${encodeURIComponent(taskId)}`, {
     headers: { 'Authorization': `Bearer ${apiKey}` },
     signal: AbortSignal.timeout(15_000),
   })

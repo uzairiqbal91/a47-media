@@ -48,7 +48,9 @@ vercel ls                  # Check deployment status
 
 ### AI Videos
 - **Seedance poll response path**: `data.content.video_url` (NOT `data.output.video_url`). BytePlus ModelArk Seedance 1.5 returns video URL at `data.content.video_url`.
-- **SSRF allowlist**: `ALLOWED_VIDEO_HOSTS` in `ai-video-providers.ts` — must include `volces.com` (Seedance CDN) and `dashscope-intl.aliyuncs.com` (Wan CDN). Uses `.endsWith()` for subdomain matching.
+- **SSRF allowlist**: `ALLOWED_VIDEO_HOSTS` in `ai-video-providers.ts` — must include `volces.com` (Seedance CDN). Uses `hostname === h || hostname.endsWith('.'+h)` for safe subdomain matching.
+- **Frame URL validation**: `firstFrameUrl`/`lastFrameUrl` MUST be validated against Supabase storage origin before forwarding to provider. Never pass arbitrary user URLs to external APIs.
+- **Insert-first pattern**: Multi-quantity POST inserts DB rows BEFORE external API calls. Prevents orphaned tasks and makes rate limiting atomic.
 - **`maxDuration = 120`**: Required on `[id]/route.ts` — downloads 8-100MB video from provider CDN and re-uploads to Supabase storage.
 - **Storage bucket `ai_videos`**: Public bucket with RLS policies on `storage.objects` — upload/delete scoped to user's own `{uid}/*` folder via `storage.foldername(name)[1]`.
 - **Stale job cleanup**: `cleanupStaleJobs()` auto-fails rows stuck in `pending`/`processing` for >30 min. Runs before rate limit check.
@@ -81,8 +83,7 @@ vercel ls                  # Check deployment status
 | TTS (custom) | Qwen3-TTS-VD-2026-01-26 (Ali/Aisha) |
 | TTS (ElevenLabs) | eleven_multilingual_v2 |
 | I2V | BytePlus OmniHuman 1.5 |
-| T2V (Seedance) | BytePlus Seedance 1.5 via ModelArk |
-| T2V (Wan) | DashScope Wan 2.6 T2V |
+| T2V (Seedance) | BytePlus Seedance 1.5 via ModelArk (AI Videos page) |
 
 ### Prompt Files
 All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `audio-prompts.ts`, `infographic-prompts.ts`, `lens-prompts.ts`, `search-prompts.ts`, `video-storyboard-prompt.ts`, `help-prompts.ts`, `article-prompts.ts`
@@ -250,7 +251,7 @@ All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `aud
 | Variable | Purpose |
 |----------|---------|
 | `OPENROUTER_API_KEY` | AI (Claude + Grok) |
-| `DASHSCOPE_API_KEY` | TTS synthesis + Wan 2.6 T2V (AI Videos) |
+| `DASHSCOPE_API_KEY` | TTS synthesis + Wan 2.6 T2I |
 | `ELEVENLABS_API_KEY` | ElevenLabs TTS (optional) |
 | `FIGMA_API_URL` | `http://72.62.254.27:8200` |
 | `N8N_GRAPHIC_WEBHOOK_URL` | Image generation |

@@ -1,11 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { submitSeedanceJob } from '@/lib/ai/ai-video-providers'
-import { isValidModelId } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, isValidModelId } from '@/lib/ai/ai-video-models'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
 
-// Allow up to 60s for external API submission (Seedance submit can take up to 30s)
-export const maxDuration = 60
+// Allow up to 120s for multi-quantity sequential API submissions (up to 4 × 30s)
+export const maxDuration = 120
+
+// Validate frame URLs point to the authenticated user's own Supabase uploads
+const FRAME_URL_PREFIX = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/ai_videos/`
+
+function isValidFrameUrl(url: string | undefined, userId: string): boolean {
+  if (!url) return true
+  return url.startsWith(`${FRAME_URL_PREFIX}${userId}/uploads/`)
+}
 
 // Auto-fail rows stuck in processing for >30 min (orphaned by crashes/timeouts)
 async function cleanupStaleJobs(
@@ -84,13 +92,17 @@ export async function POST(req: NextRequest) {
   if (prompt.length > 1500) {
     return NextResponse.json({ error: 'Prompt exceeds 1500 characters' }, { status: 400 })
   }
-  if (negativePrompt !== undefined && negativePrompt !== null) {
-    if (typeof negativePrompt !== 'string' || negativePrompt.length > 500) {
-      return NextResponse.json({ error: 'Negative prompt exceeds 500 characters' }, { status: 400 })
-    }
-  }
   if (!model || typeof model !== 'string' || !isValidModelId(model)) {
     return NextResponse.json({ error: 'Invalid model — must be seedance-1-5' }, { status: 400 })
+  }
+
+  // Use model config for negative prompt limit (#199)
+  const modelConfig = AI_VIDEO_MODELS[model]
+  const maxNegativeChars = modelConfig.maxNegativePromptChars
+  if (negativePrompt !== undefined && negativePrompt !== null) {
+    if (typeof negativePrompt !== 'string' || negativePrompt.length > maxNegativeChars) {
+      return NextResponse.json({ error: `Negative prompt exceeds ${maxNegativeChars} characters` }, { status: 400 })
+    }
   }
 
   const safeOptions = (options && typeof options === 'object' && !Array.isArray(options))
@@ -98,6 +110,14 @@ export async function POST(req: NextRequest) {
     : {}
 
   const negativePromptStr = (typeof negativePrompt === 'string' ? negativePrompt : undefined)
+
+  // Validate frame URLs point to user's own Supabase uploads (#188)
+  const firstFrameUrl = (typeof safeOptions.firstFrameUrl === 'string' && safeOptions.firstFrameUrl) || undefined
+  const lastFrameUrl = (typeof safeOptions.lastFrameUrl === 'string' && safeOptions.lastFrameUrl) || undefined
+
+  if (!isValidFrameUrl(firstFrameUrl, user.id) || !isValidFrameUrl(lastFrameUrl, user.id)) {
+    return NextResponse.json({ error: 'Frame URLs must be uploaded via the frame upload endpoint' }, { status: 400 })
+  }
 
   const serviceClient = await createServiceClient()
 
@@ -125,32 +145,21 @@ export async function POST(req: NextRequest) {
     resolution: (['480p', '720p', '1080p'].includes(safeOptions.resolution as string)
       ? safeOptions.resolution as string
       : '720p'),
-    generate_audio: (safeOptions.generateAudio as boolean) ?? true,
-    watermark: (safeOptions.watermark as boolean) ?? false,
-    firstFrameUrl: (safeOptions.firstFrameUrl as string | undefined) || undefined,
-    lastFrameUrl: (safeOptions.lastFrameUrl as string | undefined) || undefined,
+    generate_audio: typeof safeOptions.generateAudio === 'boolean' ? safeOptions.generateAudio : true,
+    watermark: typeof safeOptions.watermark === 'boolean' ? safeOptions.watermark : false,
+    firstFrameUrl,
+    lastFrameUrl,
   }
 
-  // Submit ALL N API calls first (no DB rows yet)
-  // If any call fails here, return 502 with zero DB rows created — clean failure
-  const taskIds: string[] = []
-  try {
-    for (let i = 0; i < quantity; i++) {
-      const taskId = await submitSeedanceJob(prompt.trim(), seedanceOpts, negativePromptStr)
-      taskIds.push(taskId)
-    }
-  } catch (err) {
-    console.error('[ai-videos] model submission error:', err)
-    return NextResponse.json(
-      { error: 'Failed to submit to model API' },
-      { status: 502 }
-    )
-  }
+  // Strip quantity from DB options — batch-level concern, not per-video (#201)
+  const { quantity: _qty, ...dbOptions } = safeOptions
 
-  // Insert N DB rows — one per task ID
-  // On partial insert failure: best-effort mark already-created rows as failed
+  // Insert-first, submit-second: every external API call has a corresponding DB row.
+  // This prevents orphaned tasks on crash and makes rate limiting atomic. (#189)
   const rowIds: string[] = []
-  for (let i = 0; i < taskIds.length; i++) {
+
+  // Phase 1: Insert N pending rows (reserves rate limit slots)
+  for (let i = 0; i < quantity; i++) {
     const { data: row, error: insertError } = await serviceClient
       .from('ai_video_generations')
       .insert({
@@ -158,14 +167,14 @@ export async function POST(req: NextRequest) {
         prompt: prompt.trim(),
         negative_prompt: negativePromptStr?.trim() || null,
         model,
-        options: safeOptions,   // store original options (includes quantity, frame URLs for retry)
+        options: dbOptions,
         status: 'pending',
       })
       .select()
       .single()
 
     if (insertError || !row) {
-      // Mark any already-inserted rows failed so they don't stay stuck in pending
+      // Mark any already-inserted rows as failed
       if (rowIds.length > 0) {
         await serviceClient
           .from('ai_video_generations')
@@ -174,13 +183,24 @@ export async function POST(req: NextRequest) {
       }
       return NextResponse.json({ error: 'Failed to create job' }, { status: 500 })
     }
-
-    await serviceClient
-      .from('ai_video_generations')
-      .update({ status: 'processing', external_task_id: taskIds[i] })
-      .eq('id', row.id)
-
     rowIds.push(row.id)
+  }
+
+  // Phase 2: Submit to provider, update each row to processing or failed
+  for (let i = 0; i < rowIds.length; i++) {
+    try {
+      const taskId = await submitSeedanceJob(prompt.trim(), seedanceOpts, negativePromptStr)
+      await serviceClient
+        .from('ai_video_generations')
+        .update({ status: 'processing', external_task_id: taskId })
+        .eq('id', rowIds[i])
+    } catch (err) {
+      console.error('[ai-videos] model submission error for row', rowIds[i], ':', err)
+      await serviceClient
+        .from('ai_video_generations')
+        .update({ status: 'failed', error_message: 'Failed to submit to model API' })
+        .eq('id', rowIds[i])
+    }
   }
 
   return NextResponse.json({ ids: rowIds, status: 'processing' }, { status: 202 })

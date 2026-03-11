@@ -66,6 +66,18 @@ export const MODEL_LABELS: Record<string, string> = {
   'wan-2-6-t2v': 'Wan 2.6',  // keep for historical rows display
 }
 
+/** Typed options for Seedance form submissions */
+export interface SeedanceFormOptions {
+  ratio: string
+  duration: number
+  resolution: string
+  quantity: number
+  generateAudio: boolean
+  watermark: boolean
+  firstFrameUrl?: string
+  lastFrameUrl?: string
+}
+
 export function isValidModelId(id: string): id is ModelId {
   return id in AI_VIDEO_MODELS
 }

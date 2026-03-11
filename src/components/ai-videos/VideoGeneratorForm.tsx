@@ -5,12 +5,11 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
-import { AI_VIDEO_MODELS, getDefaultOptions } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, getDefaultOptions, type ModelId } from '@/lib/ai/ai-video-models'
 import type { SubmitFormData } from './AiVideoStudio'
 
 // Only one model now
-const MODEL_ID = 'seedance-1-5' as const
-type ModelId = typeof MODEL_ID
+const MODEL_ID: ModelId = 'seedance-1-5'
 
 interface VideoGeneratorFormProps {
   onSubmit: (data: SubmitFormData) => Promise<void>
@@ -136,6 +135,7 @@ export function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }: Vide
 
   const selectedModel = AI_VIDEO_MODELS[model]
   const maxPromptChars = selectedModel.maxPromptChars
+  const maxNegativeChars = selectedModel.maxNegativePromptChars
   const promptLength = prompt.length
   const promptPercentage = (promptLength / maxPromptChars) * 100
 
@@ -346,7 +346,7 @@ export function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }: Vide
                 isSubmitting ||
                 promptLength === 0 ||
                 promptLength > maxPromptChars ||
-                negativePrompt.length > 500 ||
+                negativePrompt.length > maxNegativeChars ||
                 isUploadingFirst ||
                 isUploadingLast
               }
@@ -503,9 +503,9 @@ export function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }: Vide
               {negativePrompt.length > 0 && (
                 <span className={cn(
                   'text-xs tabular-nums',
-                  negativePrompt.length > 500 ? 'text-destructive font-medium' : 'text-muted-foreground'
+                  negativePrompt.length > maxNegativeChars ? 'text-destructive font-medium' : 'text-muted-foreground'
                 )}>
-                  {negativePrompt.length} / 500
+                  {negativePrompt.length} / {maxNegativeChars}
                 </span>
               )}
             </div>
@@ -522,7 +522,7 @@ export function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }: Vide
                 'transition-colors',
                 negativePrompt.length > 500 ? 'border-destructive' : 'border-input'
               )}
-              maxLength={600}
+              maxLength={maxNegativeChars + 100}
             />
           </div>
         )}

@@ -115,6 +115,16 @@ export async function GET(
           return NextResponse.json({ ...row, status: 'failed' })
         }
 
+        // Size guard: reject videos over 100MB to prevent OOM on serverless
+        const contentLength = Number(videoResponse.headers.get('content-length') ?? 0)
+        if (contentLength > 100 * 1024 * 1024) {
+          await serviceClient
+            .from('ai_video_generations')
+            .update({ status: 'failed', error_message: 'Video file too large (>100MB)' })
+            .eq('id', row.id)
+          return NextResponse.json({ ...row, status: 'failed' })
+        }
+
         const videoBuffer = await videoResponse.arrayBuffer()
         const storagePath = `${user.id}/${row.id}.mp4`
 
@@ -185,7 +195,7 @@ export async function DELETE(
   // Fetch row with double ownership guard (serviceClient + .eq publisher_id)
   const { data: row, error } = await serviceClient
     .from('ai_video_generations')
-    .select('id, publisher_id, status, storage_path')
+    .select('id, publisher_id, status, storage_path, options')
     .eq('id', id)
     .eq('publisher_id', user.id)
     .maybeSingle()
@@ -205,6 +215,22 @@ export async function DELETE(
   if (row.storage_path) {
     await serviceClient.storage.from(BUCKET).remove([row.storage_path])
     // Non-fatal: proceed with DB delete regardless of storage result
+  }
+
+  // Clean up frame upload images if they exist in options
+  if (row.options && typeof row.options === 'object') {
+    const opts = row.options as Record<string, unknown>
+    const framePaths: string[] = []
+    for (const key of ['firstFrameUrl', 'lastFrameUrl'] as const) {
+      const url = opts[key]
+      if (typeof url === 'string' && url.includes('/ai_videos/')) {
+        const storagePath = url.split('/ai_videos/')[1]
+        if (storagePath) framePaths.push(storagePath)
+      }
+    }
+    if (framePaths.length > 0) {
+      await serviceClient.storage.from(BUCKET).remove(framePaths)
+    }
   }
 
   // Delete DB row (second ownership guard in .eq)

@@ -91,7 +91,7 @@ export function VideoCard({ video, onDelete, onRetry, onSelect }: VideoCardProps
   const [elapsed, setElapsed] = useState('')
   const videoRef = useRef<HTMLVideoElement>(null)
 
-  // Live elapsed timer for in-progress cards
+  // Live elapsed timer for in-progress cards (bounded: max ~8 concurrent timers at quantity=4 x 2 batches)
   useEffect(() => {
     if (!['pending', 'processing'].includes(video.status)) return
     const update = () => setElapsed(formatElapsed(video.created_at))
@@ -221,7 +221,7 @@ export function VideoCard({ video, onDelete, onRetry, onSelect }: VideoCardProps
           src={video.video_url}
           muted
           playsInline
-          preload="metadata"
+          preload="none"
           className="w-full h-full object-cover"
         />
         {/* Overlay gradient */}
@@ -313,7 +313,7 @@ export function VideoCard({ video, onDelete, onRetry, onSelect }: VideoCardProps
               'inline-flex items-center gap-1 rounded-md border border-input bg-background px-2.5 py-1',
               'text-xs font-medium transition-colors',
               copiedLink
-                ? 'text-green-600 border-green-300 bg-green-50'
+                ? 'text-primary border-primary/30 bg-primary/5'
                 : 'text-foreground hover:bg-accent'
             )}
           >

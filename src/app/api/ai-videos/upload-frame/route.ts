@@ -10,6 +10,16 @@ const EXT_MAP: Record<string, string> = {
   'image/webp': 'webp',
 }
 
+// Validate file content via magic bytes — prevents MIME spoofing on public bucket
+function detectImageType(buf: Uint8Array): string | null {
+  if (buf.length < 12) return null
+  if (buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF) return 'image/jpeg'
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47) return 'image/png'
+  if (buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46 &&
+      buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50) return 'image/webp'
+  return null
+}
+
 export async function POST(request: NextRequest) {
   try {
     const supabase = await createClient()
@@ -35,14 +45,20 @@ export async function POST(request: NextRequest) {
     const arrayBuffer = await file.arrayBuffer()
     const uint8Array = new Uint8Array(arrayBuffer)
 
+    // Validate actual file content matches claimed type (prevents stored XSS via MIME spoofing)
+    const detectedType = detectImageType(uint8Array)
+    if (!detectedType) {
+      return NextResponse.json({ error: 'File content does not match a supported image format' }, { status: 400 })
+    }
+
     const serviceClient = await createServiceClient()
-    const ext = EXT_MAP[file.type] || 'jpg'
+    const ext = EXT_MAP[detectedType] || 'jpg'
     // Full UUID as first segment satisfies storage RLS policy: (foldername(name))[1] = auth.uid()
     const fileName = `${user.id}/uploads/${Date.now()}.${ext}`
 
     const { error: uploadError } = await serviceClient.storage
       .from(BUCKET)
-      .upload(fileName, uint8Array, { contentType: file.type, upsert: false })
+      .upload(fileName, uint8Array, { contentType: detectedType, upsert: false })
 
     if (uploadError) {
       console.error('[Upload Frame] Supabase upload failed:', uploadError.message)
