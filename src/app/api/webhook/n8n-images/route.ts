@@ -1,11 +1,15 @@
 /**
  * Server-side API route for n8n image generation webhook.
- * Fire-and-forget: sends payload to n8n and returns immediately.
- * n8n calls back /api/webhook/n8n-callback when images are ready.
+ * Awaits the fetch to n8n (with timeout) so Vercel doesn't kill the function
+ * before n8n receives the payload. n8n calls back /api/webhook/n8n-callback
+ * when images are ready.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+
+// Must match or exceed the AbortSignal timeout so Vercel keeps the function alive
+export const maxDuration = 120
 
 const N8N_GRAPHIC_WEBHOOK_URL = process.env.N8N_GRAPHIC_WEBHOOK_URL
 
@@ -51,10 +55,10 @@ export async function POST(request: NextRequest) {
     const callbackUrl = `${siteUrl}/api/webhook/n8n-callback`
     const callbackSecret = process.env.N8N_CALLBACK_SECRET || ''
 
-    // Fire-and-forget: send payload to n8n but don't wait for the full workflow
-    // to finish. n8n will call back /api/webhook/n8n-callback when images are ready.
-    // We only wait long enough to confirm n8n received the request (TCP connect + headers).
+    // Await the fetch so Vercel doesn't kill the function before n8n receives the payload.
+    // n8n workflows can take 1-3 min; the callback handles the result asynchronously.
     console.log('[n8n API] Sending to n8n URL:', N8N_GRAPHIC_WEBHOOK_URL.slice(0, 60) + '...')
+    let delivered = false
     try {
       const n8nResponse = await fetch(N8N_GRAPHIC_WEBHOOK_URL, {
         method: 'POST',
@@ -68,6 +72,7 @@ export async function POST(request: NextRequest) {
       })
 
       console.log('[n8n API] n8n responded:', n8nResponse.status, n8nResponse.statusText)
+      delivered = n8nResponse.ok
 
       if (!n8nResponse.ok) {
         const errorText = await n8nResponse.text().catch(() => 'no body')
@@ -75,12 +80,16 @@ export async function POST(request: NextRequest) {
         // Non-fatal — n8n callback may still arrive even if status isn't 200
       }
     } catch (fetchError) {
-      // Log but don't fail — n8n may still process the request and callback
-      const message = `n8n webhook issue: ${fetchError instanceof Error ? fetchError.message : 'Unknown error'}`
-      console.warn('[n8n API]', message)
+      // Fetch throw = n8n never received the request, no callback will arrive
+      const message = `n8n webhook unreachable: ${fetchError instanceof Error ? fetchError.message : 'Unknown error'}`
+      console.error('[n8n API]', message)
+      return NextResponse.json(
+        { success: false, error: 'Image generation service is unreachable' },
+        { status: 502 }
+      )
     }
 
-    console.log('[n8n API] Webhook delivered successfully, callbackUrl:', callbackUrl)
+    console.log(`[n8n API] Webhook ${delivered ? 'delivered successfully' : 'dispatch attempted (callback may still arrive)'}, callbackUrl:`, callbackUrl)
     return NextResponse.json({
       success: true,
       message: 'Image generation triggered'

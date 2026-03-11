@@ -15,8 +15,8 @@ export interface WorkerJob {
   videoStructure: VideoStructure;
   storyboard: Record<string, unknown>;
   newsTitle: string;
-  newsContent: string;
-  lensMarkdown: string;
+  newsContent?: string | null;
+  lensMarkdown?: string | null;
   formatSpec: FormatSpec;
   durationSec: number;
   selectedAngle?: {
@@ -163,9 +163,7 @@ export interface DataCardIntent {
 
 export interface CaptionIntent {
   type: 'caption';
-  style: 'highlight' | 'pill' | 'plain';
   highlightColor?: string;
-  fontSize?: number;
 }
 
 // ── Scene Result ────────────────────────────────────────────────────

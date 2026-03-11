@@ -160,8 +160,8 @@ async function processJob(job: WorkerJob): Promise<void> {
     const { scenes, expansionLog } = await expandStoryboard({
       videoStructure: job.videoStructure,
       newsTitle: job.newsTitle,
-      newsContent: job.newsContent,
-      lensMarkdown: job.lensMarkdown,
+      newsContent: job.newsContent || '',
+      lensMarkdown: job.lensMarkdown || '',
       durationSec: job.durationSec,
       selectedAngle: job.selectedAngle || null,
       videoType: job.videoType || undefined,
@@ -180,7 +180,7 @@ async function processJob(job: WorkerJob): Promise<void> {
 
     const { brief: visualBrief, tokenUsage: orchestratorTokens } = await orchestrateVisuals({
       newsTitle: job.newsTitle,
-      newsContent: job.newsContent,
+      newsContent: job.newsContent || '',
       scenes,
     });
 

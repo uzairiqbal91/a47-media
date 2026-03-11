@@ -4,7 +4,7 @@ import type { Caption } from '@remotion/captions';
 
 export interface TikTokCaptionProps {
   /** Word-level captions with absolute ms timestamps */
-  captions: Caption[];
+  captions?: Caption[] | null;
   /** Active word highlight color (default: gold #FFD700) */
   highlightColor?: string;
 }
