@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { LibraryFilterBar } from '@/components/library/LibraryFilterBar'
+import { PublishModal } from '@/components/library/PublishModal'
 import type {
   LibraryRun,
   LibraryContentOutput,
@@ -32,6 +33,7 @@ import {
   Video,
   ImageIcon,
   BarChart3,
+  Send,
 } from 'lucide-react'
 
 const LibraryAnalytics = lazy(() =>
@@ -111,6 +113,18 @@ export default function LibraryPage() {
   const [selectedFormat, setSelectedFormat] = useState<string | null>(null)
   const [selectedLens, setSelectedLens] = useState<string | null>(null)
 
+  // Publish modal state
+  const [publishOpen, setPublishOpen] = useState(false)
+  const [publishContext, setPublishContext] = useState<null | {
+    runId: string
+    format: string
+    specName?: string | null
+    articleTitle?: string | null
+    articleSummary?: string | null
+    articleCategory?: string | null
+    contentOutputId: string
+  }>(null)
+
   // Saved Articles state
   const [savedArticles, setSavedArticles] = useState<any[]>([])
   const [savedSearch, setSavedSearch] = useState('')
@@ -145,6 +159,7 @@ export default function LibraryPage() {
             news!runs_news_id_fkey (
               news_id,
               title,
+              summary,
               category,
               image_scrape_url
             ),
@@ -505,7 +520,34 @@ export default function LibraryPage() {
                             day: 'numeric',
                           })}
                         </span>
-                        <ArrowRight className="w-3.5 h-3.5 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity" />
+                        <div className="flex items-center gap-2">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-7 px-2 text-[10px] gap-1.5"
+                            disabled={!currentOutput?.id}
+                            onClick={(e) => {
+                              e.preventDefault()
+                              e.stopPropagation()
+                              if (!currentOutput?.id) return
+                              setPublishContext({
+                                runId: run.id,
+                                format: format?.format || '',
+                                specName: format?.spec_name || null,
+                                articleTitle: article?.title || null,
+                                articleSummary: article?.summary || null,
+                                articleCategory: article?.category || null,
+                                contentOutputId: currentOutput.id,
+                              })
+                              setPublishOpen(true)
+                            }}
+                            title="Publish"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            Publish
+                          </Button>
+                          <ArrowRight className="w-3.5 h-3.5 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity" />
+                        </div>
                       </div>
                     </Link>
                   )
@@ -527,6 +569,23 @@ export default function LibraryPage() {
                 </div>
               )}
             </>
+          )}
+
+          {publishContext && (
+            <PublishModal
+              open={publishOpen}
+              onOpenChange={(open) => {
+                setPublishOpen(open)
+                if (!open) setPublishContext(null)
+              }}
+              runId={publishContext.runId}
+              format={publishContext.format}
+              specName={publishContext.specName}
+              articleTitle={publishContext.articleTitle}
+              articleSummary={publishContext.articleSummary}
+              articleCategory={publishContext.articleCategory}
+              contentOutputId={publishContext.contentOutputId}
+            />
           )}
         </TabsContent>
 

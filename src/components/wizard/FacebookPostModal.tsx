@@ -13,9 +13,13 @@ import type { WizardData } from '@/types/wizard'
 interface FacebookPostModalProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  wizardData: WizardData
+  wizardData?: WizardData
   videoUrl: string
   contentOutputId: string
+  /** Fallbacks used when posting from Library (no wizardData). */
+  videoTitle?: string
+  summary?: string
+  category?: string
   onPosted?: () => void
 }
 
@@ -30,10 +34,10 @@ interface FacebookPage {
 const FB_TITLE_MAX = 100
 const FB_DESCRIPTION_MAX = 5000
 
-function generateDefaultTitle(wizardData: WizardData): string {
-  const articleTitle = wizardData.article?.title || ''
-  const angleTitle = wizardData.angles?.[wizardData.selectedAngle ?? 0]?.angle_title
-    || wizardData.angles?.[wizardData.selectedAngle ?? 0]?.title
+function generateDefaultTitle(wizardData?: WizardData, videoTitle?: string): string {
+  const articleTitle = wizardData?.article?.title || videoTitle || ''
+  const angleTitle = wizardData?.angles?.[wizardData.selectedAngle ?? 0]?.angle_title
+    || wizardData?.angles?.[wizardData.selectedAngle ?? 0]?.title
     || ''
 
   if (articleTitle && angleTitle) {
@@ -43,13 +47,13 @@ function generateDefaultTitle(wizardData: WizardData): string {
   return articleTitle.slice(0, FB_TITLE_MAX) || 'Untitled Video'
 }
 
-function generateDefaultDescription(wizardData: WizardData): string {
+function generateDefaultDescription(wizardData?: WizardData, summary?: string): string {
   const parts: string[] = []
 
-  const summary = wizardData.article?.summary || wizardData.article?.blurb || ''
-  if (summary) parts.push(summary)
+  const bestSummary = wizardData?.article?.summary || wizardData?.article?.blurb || summary || ''
+  if (bestSummary) parts.push(bestSummary)
 
-  const angle = wizardData.angles?.[wizardData.selectedAngle ?? 0]
+  const angle = wizardData?.angles?.[wizardData.selectedAngle ?? 0]
   if (angle?.one_sentence_thesis) parts.push(angle.one_sentence_thesis)
 
   parts.push('Produced with A47 Media Workbench')
@@ -64,6 +68,9 @@ export function FacebookPostModal({
   wizardData,
   videoUrl,
   contentOutputId,
+  videoTitle,
+  summary,
+  category,
   onPosted,
 }: FacebookPostModalProps) {
   const [title, setTitle] = useState('')
@@ -80,8 +87,8 @@ export function FacebookPostModal({
   useEffect(() => {
     if (!open || (modalState !== 'idle' && modalState !== 'error')) return
 
-    setTitle(generateDefaultTitle(wizardData))
-    setDescription(generateDefaultDescription(wizardData))
+    setTitle(generateDefaultTitle(wizardData, videoTitle))
+    setDescription(generateDefaultDescription(wizardData, summary))
     setErrorMessage('')
     setFacebookUrl('')
     setPollingCount(0)
@@ -107,7 +114,7 @@ export function FacebookPostModal({
         setTargetType('personal')
         setModalState('idle')
       })
-  }, [open, wizardData]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, wizardData, videoTitle, summary, category]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Poll for upload completion after submitting
   useEffect(() => {

@@ -14,7 +14,7 @@ import { HARDCODED_HOST_VOICE, HARDCODED_GUEST_VOICE } from '@/lib/audio/synthes
 import { downloadFile, downloadText, downloadAsZip } from '@/lib/downloads'
 import type { AudioFileMetadata, HeroImageMetadata } from '@/types/database'
 import { ContentOutputView } from './right-panels/ContentOutputView'
-import { Check } from 'lucide-react'
+import { Check, Youtube, Facebook } from 'lucide-react'
 import type { WizardData, WizardContent } from '@/types/wizard'
 import { CAROUSEL_FORMATS, getRefinementPresets, type RefinementPreset } from '@/lib/wizard/format-config'
 import { toast } from 'sonner'
@@ -30,7 +30,6 @@ import { useFacebookConnection } from './hooks/useFacebookConnection'
 import { YouTubePostModal } from './YouTubePostModal'
 import { TikTokPostModal } from './TikTokPostModal'
 import { FacebookPostModal } from './FacebookPostModal'
-import { Youtube, Facebook } from 'lucide-react'
 
 /** Lightweight shape of a content_outputs row used for version switching */
 interface ContentOutputRow {
@@ -60,7 +59,7 @@ interface Step6Props {
 export function Step6GenerateContent({
   wizardData,
   updateWizardData,
-  onRightPanelUpdate
+  onRightPanelUpdate,
 }: Step6Props) {
   const router = useRouter()
   const [isGenerating, setIsGenerating] = useState(false)
@@ -98,7 +97,7 @@ export function Step6GenerateContent({
   // Infographic aspect ratio state
   const [selectedAspectRatio, setSelectedAspectRatio] = useState('9:16')
 
-  // YouTube posting state
+  // Social posting state (video only)
   const youtubeConnection = useYouTubeConnection()
   const [showYouTubeModal, setShowYouTubeModal] = useState(false)
   const tiktokConnection = useTikTokConnection()
@@ -1398,9 +1397,7 @@ export function Step6GenerateContent({
               onClick={handleDone}
               className="w-full"
             >
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-              </svg>
+              <Check className="w-4 h-4" />
               Done
             </Button>
           </div>
