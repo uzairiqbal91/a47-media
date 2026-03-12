@@ -53,9 +53,12 @@ vercel ls                  # Check deployment status
 - **Insert-first pattern**: Multi-quantity POST inserts DB rows BEFORE external API calls. Prevents orphaned tasks and makes rate limiting atomic.
 - **`maxDuration = 120`**: Required on `[id]/route.ts` — downloads 8-100MB video from provider CDN and re-uploads to Supabase storage.
 - **Storage bucket `ai_videos`**: Public bucket with RLS policies on `storage.objects` — upload/delete scoped to user's own `{uid}/*` folder via `storage.foldername(name)[1]`.
-- **Stale job cleanup**: `cleanupStaleJobs()` auto-fails rows stuck in `pending`/`processing` for >30 min. Runs before rate limit check.
+- **Stale job cleanup**: `cleanupStaleJobs()` auto-fails rows stuck in `pending`/`processing` for >30 min. Refunds credits per stale row. Runs before submission.
 - **Poll debounce**: 10s debounce on `[id]/route.ts` via `updated_at` timestamp — prevents multi-tab external API amplification.
-- **Rate limit**: 10 generations per hour per user (DB-backed, counts non-cancelled rows from last hour).
+- **Credit billing**: Upfront `deduct_credits` RPC → refund on failure. Per-video cost via `calculateVideoCreditCost()`. 402 response for insufficient credits.
+- **Webhook (BytePlus callback)**: `/api/webhook/byteplus-video` receives instant status callbacks. Auth via `?token=BYTEPLUS_WEBHOOK_SECRET` query param. Handles succeeded (download+reupload), failed/expired. Idempotency guard prevents race with polling. Graceful degradation: if `BYTEPLUS_WEBHOOK_SECRET` not set, polling works as before (60s interval).
+- **Retry with backoff**: `submitSeedanceJob()` retries 3× on 429/5xx with exponential backoff (1s/2s/4s base + jitter). Client errors (400/401/403) fail immediately.
+- **Polling interval**: 60s (was 15s). Webhook handles fast path; polling is safety net only. 30 × 60s = 30-min timeout.
 - **DashScope Wan API**: Requires `X-DashScope-Async: enable` header. `input` has prompt/negative_prompt, `parameters` has size/duration.
 
 ### Git / Merge Safety
@@ -171,15 +174,16 @@ All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `aud
 
 ### AI Video Generator
 - `/src/app/dashboard/ai-videos/page.tsx` — SSR page with auth + initial video fetch (`.limit(50)`)
-- `/src/components/ai-videos/AiVideoStudio.tsx` — Main orchestrator (form + preview + grid, polling with AbortController)
-- `/src/components/ai-videos/VideoGeneratorForm.tsx` — Prompt textarea (hero) + inline model dropdown + options + generate button
-- `/src/components/ai-videos/VideoLibraryGrid.tsx` — 3-column grid of VideoCards
-- `/src/components/ai-videos/VideoCard.tsx` — Card states: processing (shimmer), failed (retry), completed (hover-play, click-to-preview)
-- `/src/components/ai-videos/VideoPreview.tsx` — Large preview with video player, download, copy link, regenerate, delete
+- `/src/components/ai-videos/AiVideoStudio.tsx` — Two-panel split layout orchestrator (380px form left, scrollable history right). Webhook+polling hybrid (60s fallback), credit billing (402), AbortController per job.
+- `/src/components/ai-videos/VideoGeneratorForm.tsx` — forwardRef with `focusPrompt()` handle. Prompt textarea + model dropdown + options + credit cost display + generate button.
+- `/src/components/ai-videos/VideoHistoryList.tsx` — Scrollable video list mapping to VideoRow components + empty state
+- `/src/components/ai-videos/VideoRow.tsx` — Expandable row with sub-components: InProgressRow (shimmer+timer+cancel), FailedRow (retry/delete), completed (hover-play, expand, download, copy link, delete)
+- `/src/components/ai-videos/utils.ts` — Shared utilities: `isIOS()`, `copyToClipboard()`
 - `/src/lib/ai/ai-video-models.ts` — Model registry (Seedance 1.5, Wan 2.6), options config, type exports
-- `/src/lib/ai/ai-video-providers.ts` — Submit/poll functions for BytePlus ModelArk + DashScope, SSRF URL allowlist
-- `/src/app/api/ai-videos/route.ts` — GET (list, `.limit(50)`) + POST (validate, rate limit 10/hr, submit to provider)
-- `/src/app/api/ai-videos/[id]/route.ts` — GET (poll + download + reupload, `maxDuration=120`, 10s debounce) + DELETE (soft-cancel or hard-delete)
+- `/src/lib/ai/ai-video-providers.ts` — Submit/poll functions for BytePlus ModelArk + DashScope, SSRF URL allowlist, retry with exponential backoff (3× on 429/5xx)
+- `/src/app/api/ai-videos/route.ts` — GET (list, `.limit(50)`) + POST (validate, credit billing via `deduct_credits` RPC, submit to provider with optional webhook callback URL)
+- `/src/app/api/ai-videos/[id]/route.ts` — GET (poll + download + reupload, `maxDuration=120`, 10s debounce) + DELETE (soft-cancel or hard-delete, refunds credits)
+- `/src/app/api/webhook/byteplus-video/route.ts` — BytePlus webhook receiver. Auth via `?token=` query param. Handles succeeded (SSRF check → idempotency guard → download → Supabase upload → DB update), failed/expired. Uses `createServiceClient()`.
 - `/supabase/migrations/20260310_create_ai_video_generations.sql` — Table + RLS + indexes
 - `/supabase/migrations/20260310_ai_videos_storage_policies.sql` — Storage bucket policies (user-scoped upload/delete, public read)
 
@@ -193,6 +197,7 @@ All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `aud
 - `/src/app/api/saved-articles/[articleId]/route.ts` — GET check saved, DELETE unsave
 - `/src/app/api/automations/[id]/run/route.ts` — Manual "Run Now" trigger for automations
 - `/src/app/api/automations/[id]/toggle/route.ts` — Enable/disable automation with validation
+- `/src/app/api/webhook/byteplus-video/route.ts` — BytePlus video generation webhook (instant status callbacks)
 - `/src/app/api/help/chat/route.ts` — FAQ chatbot (Claude via OpenRouter, FAQ_CHATBOT_SYSTEM_PROMPT)
 
 ### Automations
@@ -262,6 +267,7 @@ All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `aud
 | `YT_PROXY_SECRET` | Proxy auth |
 | `BYTEPLUS_AK/SK` | OmniHuman 1.5 (VPS) |
 | `BYTEPLUS_MODELARK_API_KEY` | Seedance 1.5 T2V (AI Videos page) |
+| `BYTEPLUS_WEBHOOK_SECRET` | BytePlus webhook auth token (optional — polling fallback if unset) |
 | `ENABLE_BUNDLE_CACHE` | Remotion bundle cache (default: true) (VPS) |
 | `SCENE_CONCURRENCY` | Parallel scene processing limit (default: 2) (VPS) |
 | `DASHSCOPE_CONCURRENCY` | DashScope API call limit (default: 4) (VPS) |
@@ -304,7 +310,8 @@ Verify complete workflow and edge cases:
 - Verify n8n image generation (download individual/all, different formats)
 
 **Recently Completed** (older entries in [docs/HISTORY.md](docs/HISTORY.md)):
-- AI Video Generator page (`/dashboard/ai-videos`): Full-stack text-to-video generation with Seedance 1.5 (BytePlus) and Wan 2.6 (DashScope). Components: AiVideoStudio, VideoGeneratorForm, VideoLibraryGrid, VideoPreview. Backend polls provider API → downloads to Supabase `ai_videos` bucket. Rate limit 10/hr/user (DB-backed). P1/P2 code review fixes: `maxDuration=120`, storage RLS policies, stale job cleanup, pagination, buffer optimization, poll debounce. Documented in `docs/solutions/security-issues/video-generator-code-review-p1-p2-fixes.md`. (Mar 10, 2026)
+- AI Video hackathon scaling (PR #109): BytePlus webhook for instant completion (`/api/webhook/byteplus-video`), retry with exponential backoff (3× on 429/5xx), credit billing integration (upfront deduct → refund on failure), polling reduced 15s→60s (webhook handles fast path). Split-panel layout: 380px form left + scrollable history list right (VideoHistoryList/VideoRow replacing VideoLibraryGrid/VideoCard/VideoPreview). New env var: `BYTEPLUS_WEBHOOK_SECRET`. (Mar 12, 2026)
+- AI Video Generator page (`/dashboard/ai-videos`): Full-stack text-to-video generation with Seedance 1.5 (BytePlus) and Wan 2.6 (DashScope). Backend polls provider API → downloads to Supabase `ai_videos` bucket. P1/P2 code review fixes: `maxDuration=120`, storage RLS policies, stale job cleanup, pagination, buffer optimization, poll debounce. Documented in `docs/solutions/security-issues/video-generator-code-review-p1-p2-fixes.md`. (Mar 10, 2026)
 - Carousel "Current" image tab fix + upload size fix: n8n `/public/` URL fix, array serialization fix, upload compression threshold 4MB→3.5MB, `MAX_FILE_SIZE` raised to 10MB client / 4MB server. (Mar 8, 2026)
 - Merge regression fix (a8d56e0): PR #87 overwrote 76 files via "accept mine" merge. Restored 12 files. Documented in `docs/solutions/code-review/merge-conflict-accept-mine-silent-feature-reversion.md`. (Mar 7, 2026)
 - Video pipeline speed optimization: Bundle cache (15-30s→0s), parallel scene processing (26.5min→8m52s), ultrafast intermediates, smart trim. Feature flags: `ENABLE_BUNDLE_CACHE`, `SCENE_CONCURRENCY`, `DASHSCOPE_CONCURRENCY`. (Mar 6, 2026)
@@ -326,6 +333,7 @@ Verify complete workflow and edge cases:
 - ~~Run status mismatch~~ (026): Step6ReviewStoryboard now sets `'completed'` (was `'complete'`). Matches dashboard/library filters.
 - ~~Pexels host allowlist bypass~~ (093): `clip-acquirer.ts` now uses `host === h || host.endsWith('.' + h)` for safe subdomain matching.
 - ~~Wizard state loss~~ (028): `beforeunload` warning added to ContentWizard when article selected or runId exists.
+
 - ~~n8n download/ZIP~~: Code fully implemented (`handleDownloadSingle`, `handleDownloadZip` in FinalContentDisplay). QA task only.
 - ~~GoTrueClient warning~~: `@supabase/ssr` has built-in singleton pattern (`cachedBrowserClient`). No action needed.
 - ~~Missing auth on API routes~~ (027): All `/api/runs/[id]/` routes now have `getUser()` + `publisher_id` ownership checks.
