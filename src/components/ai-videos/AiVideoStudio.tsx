@@ -48,7 +48,7 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
     abortMapRef.current.set(id, controller)
     const { signal } = controller
     let attempts = 0
-    const maxAttempts = 120  // 120 × 15s = 30 min timeout
+    const maxAttempts = 30   // 30 × 60s = 30 min timeout (webhook handles fast path)
 
     try {
       while (attempts < maxAttempts) {
@@ -77,7 +77,7 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
 
         attempts++
         if (attempts < maxAttempts) {
-          await cancellableSleep(15_000, signal)
+          await cancellableSleep(60_000, signal)
         }
       }
 

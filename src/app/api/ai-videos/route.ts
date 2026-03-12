@@ -187,6 +187,16 @@ export async function POST(req: NextRequest) {
     lastFrameUrl,
   }
 
+  // Webhook callback URL — only if secret is configured (graceful degradation)
+  const webhookSecret = process.env.BYTEPLUS_WEBHOOK_SECRET
+  if (webhookSecret) {
+    const siteUrl = process.env.NEXT_PUBLIC_SITE_URL
+      || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '')
+    if (siteUrl) {
+      seedanceOpts.callbackUrl = `${siteUrl}/api/webhook/byteplus-video?token=${webhookSecret}`
+    }
+  }
+
   // Strip quantity from DB options — batch-level concern, not per-video (#201)
   const { quantity: _qty, ...dbOptions } = safeOptions
 
