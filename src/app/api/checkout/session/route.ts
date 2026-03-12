@@ -66,6 +66,7 @@ export async function POST(req: Request) {
       line_items: [{ price: stripePriceId, quantity: 1 }],
       client_reference_id: user.id,
       customer_email: user.email ?? undefined,
+      allow_promotion_codes: true,
       metadata: {
         publisher_id: user.id,
         credits: String(tier.credits),
