@@ -20,8 +20,6 @@ export default async function AiVideosPage() {
     .limit(50)
 
   return (
-    <div className="flex-1 overflow-auto">
-      <AiVideoStudio initialVideos={(videos ?? []) as AiVideoGeneration[]} />
-    </div>
+    <AiVideoStudio initialVideos={(videos ?? []) as AiVideoGeneration[]} />
   )
 }

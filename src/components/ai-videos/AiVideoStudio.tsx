@@ -2,11 +2,9 @@
 
 import { useState, useRef, useEffect } from 'react'
 import { toast } from 'sonner'
-import { VideoGeneratorForm } from './VideoGeneratorForm'
-import { VideoLibraryGrid } from './VideoLibraryGrid'
-import { VideoPreview } from './VideoPreview'
-import type { AiVideoGeneration, ModelId, SeedanceResolution } from '@/lib/ai/ai-video-models'
-import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
+import { VideoGeneratorForm, type VideoGeneratorFormHandle } from './VideoGeneratorForm'
+import { VideoHistoryList } from './VideoHistoryList'
+import type { AiVideoGeneration, ModelId } from '@/lib/ai/ai-video-models'
 
 export interface SubmitFormData {
   prompt: string
@@ -38,17 +36,19 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
   const [videos, setVideos] = useState<AiVideoGeneration[]>(initialVideos)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [retryData, setRetryData] = useState<Partial<SubmitFormData> | null>(null)
-  const [previewVideo, setPreviewVideo] = useState<AiVideoGeneration | null>(null)
+  const [expandedId, setExpandedId] = useState<string | null>(null)
 
   // Map of id → AbortController — supports multiple concurrent polling jobs
   const abortMapRef = useRef<Map<string, AbortController>>(new Map())
+  // Ref to form handle for focusing prompt textarea on retry
+  const formRef = useRef<VideoGeneratorFormHandle>(null)
 
   async function pollJob(id: string) {
     const controller = new AbortController()
     abortMapRef.current.set(id, controller)
     const { signal } = controller
     let attempts = 0
-    const maxAttempts = 120  // 120 × 15s = 30 min timeout
+    const maxAttempts = 30   // 30 × 60s = 30 min timeout (webhook handles fast path)
 
     try {
       while (attempts < maxAttempts) {
@@ -65,9 +65,12 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
           if (res.ok) {
             const video: AiVideoGeneration = await res.json()
             setVideos(prev => prev.map(v => v.id === id ? video : v))
+
             if (video.status === 'completed' && video.video_url) {
-              setPreviewVideo(video)
+              // Auto-expand only if no row is currently expanded (don't interrupt user)
+              setExpandedId(prev => prev === null ? id : prev)
             }
+
             if (['completed', 'failed', 'cancelled'].includes(video.status)) break
           }
         } catch (err) {
@@ -77,7 +80,7 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
 
         attempts++
         if (attempts < maxAttempts) {
-          await cancellableSleep(15_000, signal)
+          await cancellableSleep(60_000, signal)
         }
       }
 
@@ -140,13 +143,7 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
       // API returns { ids: string[] } for quantity>=1; accept legacy { id: string } too
       const ids: string[] = body.ids ?? (body.id ? [body.id] : [])
 
-      // Calculate per-video credit cost from form options
-      const duration = Number(formData.options.duration ?? 5)
-      const resStr = String(formData.options.resolution ?? '720p')
-      const resolution = (['720p', '1080p'].includes(resStr) ? resStr : '720p') as SeedanceResolution
-      const perVideoCost = calculateVideoCreditCost(duration, resolution)
-
-      // Optimistic update — prepend shimmer cards for all videos in a single state update
+      // Optimistic update — prepend shimmer rows for all videos in a single state update
       const now = new Date().toISOString()
       const optimisticVideos: AiVideoGeneration[] = ids.map(id => ({
         id,
@@ -156,8 +153,6 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
         negative_prompt: formData.negativePrompt || null,
         model: formData.model,
         options: formData.options,
-        credit_cost: perVideoCost,
-        credits_refunded: false,
         created_at: now,
         updated_at: now,
       }))
@@ -175,6 +170,8 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
       const controller = abortMapRef.current.get(id)
       if (controller) controller.abort()
       setVideos(prev => prev.filter(v => v.id !== id))
+      // Clear expanded state if the deleted video was expanded
+      setExpandedId(prev => prev === id ? null : prev)
     } else {
       toast.error('Failed to delete video')
     }
@@ -187,76 +184,56 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
       model: video.model,
       options: video.options,
     })
-    // Scroll to top of page to show the form
-    window.scrollTo({ top: 0, behavior: 'smooth' })
+    // Focus the prompt textarea in the left panel (no window.scrollTo in split layout)
+    setTimeout(() => formRef.current?.focusPrompt(), 50)
+  }
+
+  function handleToggleExpand(id: string) {
+    setExpandedId(prev => prev === id ? null : id)
   }
 
   return (
-    <div className="min-h-screen bg-background">
-      {/* Header */}
-      <div className="border-b border-border bg-background/95 backdrop-blur sticky top-0 z-10">
-        <div className="max-w-6xl mx-auto px-6 py-4">
-          <div className="flex items-center gap-3">
-            <div className="p-2 rounded-lg bg-primary/10">
-              <svg className="h-5 w-5 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                  d="M15 10l4.553-2.069A1 1 0 0121 8.82v6.36a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
-              </svg>
-            </div>
-            <div>
-              <h1 className="text-lg font-semibold text-foreground">AI Videos</h1>
-              <p className="text-xs text-muted-foreground">Generate short videos from a text prompt</p>
-            </div>
+    // Bleed out of the layout's padding to reclaim full viewport height
+    // Pattern matches CarouselEditor: h-[calc(100vh-80px)] -mx-4 lg:-mx-8 -my-8
+    <div className="flex flex-col h-[calc(100vh-80px)] -mx-4 lg:-mx-8 -my-8">
+      {/* Two-panel row — min-h-0 is essential to prevent overflow */}
+      <div className="flex flex-1 min-h-0 flex-col md:flex-row">
+
+        {/* Left panel — form, independently scrollable */}
+        <div className="w-full md:w-[380px] md:shrink-0 border-b md:border-b-0 md:border-r border-border overflow-y-auto">
+          <div className="p-4">
+            <VideoGeneratorForm
+              ref={formRef}
+              onSubmit={handleSubmit}
+              isSubmitting={isSubmitting}
+              prefillData={retryData}
+            />
           </div>
         </div>
-      </div>
 
-      <div className="max-w-6xl mx-auto px-6 py-8 space-y-10">
-        {/* Generator Panel */}
-        <VideoGeneratorForm
-          onSubmit={handleSubmit}
-          isSubmitting={isSubmitting}
-          prefillData={retryData}
-        />
-
-        {/* Live Preview */}
-        {previewVideo && previewVideo.video_url && (
-          <VideoPreview
-            video={previewVideo}
-            onClose={() => setPreviewVideo(null)}
-            onDelete={async () => {
-              await handleDelete(previewVideo.id)
-              setPreviewVideo(null)
-            }}
-            onRetry={() => {
-              handleRetry(previewVideo)
-              setPreviewVideo(null)
-            }}
-          />
-        )}
-
-        {/* Video Library */}
-        <div>
-          <h2 className="text-base font-semibold text-foreground mb-4">
-            My Videos
+        {/* Right panel — scrollable history list */}
+        <div className="flex-1 overflow-y-auto">
+          {/* Right panel header */}
+          <div className="px-4 py-3 border-b border-border flex items-center gap-2 sticky top-0 bg-background/95 backdrop-blur z-10">
+            <h2 className="text-sm font-semibold text-foreground">
+              My Videos
+            </h2>
             {videos.length > 0 && (
-              <span className="ml-2 text-xs font-normal text-muted-foreground">
+              <span className="text-xs text-muted-foreground">
                 ({videos.length})
               </span>
             )}
-          </h2>
-          <VideoLibraryGrid
+          </div>
+
+          <VideoHistoryList
             videos={videos}
             onDelete={handleDelete}
             onRetry={handleRetry}
-            onSelect={(video) => {
-              if (video.status === 'completed' && video.video_url) {
-                setPreviewVideo(video)
-                window.scrollTo({ top: 0, behavior: 'smooth' })
-              }
-            }}
+            expandedId={expandedId}
+            onToggleExpand={handleToggleExpand}
           />
         </div>
+
       </div>
     </div>
   )

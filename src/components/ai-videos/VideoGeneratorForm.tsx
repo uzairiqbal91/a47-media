@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, forwardRef, useImperativeHandle } from 'react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
@@ -15,6 +15,10 @@ interface VideoGeneratorFormProps {
   onSubmit: (data: SubmitFormData) => Promise<void>
   isSubmitting: boolean
   prefillData?: Partial<SubmitFormData> | null
+}
+
+export interface VideoGeneratorFormHandle {
+  focusPrompt: () => void
 }
 
 // ── Frame Upload Slot ────────────────────────────────────────
@@ -120,7 +124,8 @@ function RatioIcon({ ratio, className }: { ratio: string; className?: string }) 
 
 // ── Main Component ───────────────────────────────────────────
 
-export function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }: VideoGeneratorFormProps) {
+export const VideoGeneratorForm = forwardRef<VideoGeneratorFormHandle, VideoGeneratorFormProps>(
+function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }, ref) {
   const model: ModelId = MODEL_ID
   const [prompt, setPrompt] = useState('')
   const [negativePrompt, setNegativePrompt] = useState('')
@@ -132,6 +137,12 @@ export function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }: Vide
   const [lastFrameUrl, setLastFrameUrl] = useState<string | null>(null)
   const [isUploadingFirst, setIsUploadingFirst] = useState(false)
   const [isUploadingLast, setIsUploadingLast] = useState(false)
+
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+
+  useImperativeHandle(ref, () => ({
+    focusPrompt: () => textareaRef.current?.focus(),
+  }))
 
   const selectedModel = AI_VIDEO_MODELS[model]
   const maxPromptChars = selectedModel.maxPromptChars
@@ -262,6 +273,7 @@ export function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }: Vide
           )}
         </div>
         <textarea
+          ref={textareaRef}
           id="prompt"
           rows={4}
           value={prompt}
@@ -528,7 +540,7 @@ export function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }: Vide
                 'bg-background text-foreground placeholder:text-muted-foreground',
                 'focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary',
                 'transition-colors',
-                negativePrompt.length > 500 ? 'border-destructive' : 'border-input'
+                negativePrompt.length > maxNegativeChars ? 'border-destructive' : 'border-input'
               )}
               maxLength={maxNegativeChars + 100}
             />
@@ -537,4 +549,6 @@ export function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }: Vide
       </div>
     </form>
   )
-}
+})
+
+VideoGeneratorForm.displayName = 'VideoGeneratorForm'

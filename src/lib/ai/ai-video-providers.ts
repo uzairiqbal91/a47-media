@@ -41,9 +41,24 @@ export interface SeedanceOptions {
   watermark: boolean
   firstFrameUrl?: string  // optional — triggers I2V mode
   lastFrameUrl?: string   // optional — can combine with firstFrameUrl
+  callbackUrl?: string    // optional — BytePlus sends status callbacks to this URL
 }
 // Note: quantity is deliberately excluded — it controls how many times route.ts
 // calls submitSeedanceJob(), not anything the provider needs to know.
+
+// Retry config for transient failures (429 rate-limit, 5xx server errors)
+const SUBMIT_MAX_RETRIES = 3
+const SUBMIT_BASE_DELAY_MS = 1_000 // 1s, 2s, 4s with jitter
+
+function isRetryableStatus(status: number): boolean {
+  return status === 429 || status >= 500
+}
+
+/** Sleep for `ms` ± random jitter (up to ±50%) to spread thundering-herd retries */
+function sleepWithJitter(ms: number): Promise<void> {
+  const jitter = ms * (0.5 + Math.random()) // 0.5x – 1.5x
+  return new Promise(resolve => setTimeout(resolve, jitter))
+}
 
 export async function submitSeedanceJob(
   prompt: string,
@@ -67,32 +82,54 @@ export async function submitSeedanceJob(
     text: negativePrompt ? `${prompt} --negative_prompt ${negativePrompt}` : prompt,
   })
 
-  const res = await fetch(`${ARK_BASE}/contents/generations/tasks`, {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: 'seedance-1-5-pro-251215',
-      content,
-      ratio: options.ratio,
-      duration: options.duration,
-      resolution: options.resolution,
-      generate_audio: options.generate_audio,
-      watermark: options.watermark,
-    }),
-    signal: AbortSignal.timeout(30_000),
+  const requestBody = JSON.stringify({
+    model: 'seedance-1-5-pro-251215',
+    content,
+    ratio: options.ratio,
+    duration: options.duration,
+    resolution: options.resolution,
+    generate_audio: options.generate_audio,
+    watermark: options.watermark,
+    ...(options.callbackUrl && { callback_url: options.callbackUrl }),
   })
 
-  if (!res.ok) {
+  let lastError: Error | null = null
+
+  for (let attempt = 0; attempt <= SUBMIT_MAX_RETRIES; attempt++) {
+    if (attempt > 0) {
+      const delay = SUBMIT_BASE_DELAY_MS * Math.pow(2, attempt - 1) // 1s, 2s, 4s
+      console.warn(`[seedance] retry ${attempt}/${SUBMIT_MAX_RETRIES} after ${delay}ms base delay`)
+      await sleepWithJitter(delay)
+    }
+
+    const res = await fetch(`${ARK_BASE}/contents/generations/tasks`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: requestBody,
+      signal: AbortSignal.timeout(30_000),
+    })
+
+    if (res.ok) {
+      const data = await res.json()
+      if (!data.id) throw new Error('Seedance: no task id in response')
+      return data.id
+    }
+
     const body = await res.text().catch(() => '')
-    throw new Error(`Seedance submit failed: ${res.status} ${body.slice(0, 200)}`)
+    lastError = new Error(`Seedance submit failed: ${res.status} ${body.slice(0, 200)}`)
+
+    // Only retry on 429 (rate limit) or 5xx (server error)
+    // 400/401/403 are client errors — retrying won't help
+    if (!isRetryableStatus(res.status)) {
+      throw lastError
+    }
   }
 
-  const data = await res.json()
-  if (!data.id) throw new Error('Seedance: no task id in response')
-  return data.id
+  // All retries exhausted
+  throw lastError ?? new Error('Seedance submit failed after retries')
 }
 
 export async function pollSeedanceJob(taskId: string): Promise<{
