@@ -155,6 +155,8 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
         options: formData.options,
         created_at: now,
         updated_at: now,
+        credit_cost: 0,
+        credits_refunded: false,
       }))
       setVideos(prev => [...optimisticVideos, ...prev])
       ids.forEach(id => pollJob(id))

@@ -33,18 +33,18 @@ async function cleanupStaleJobs(
     .from('ai_video_generations')
     .select('id, credit_cost')
     .eq('publisher_id', userId)
-    .in('status', ['pending', 'processing'])
+    .in('status', ['pending', 'processing', 'completing'])
     .lt('created_at', thirtyMinAgo)
 
   if (!staleRows || staleRows.length === 0) return
 
-  // Status guard: only update rows still in pending/processing to prevent overwriting
-  // concurrently-completed videos
+  // Status guard: only update rows still in pending/processing/completing to prevent
+  // overwriting concurrently-completed videos
   await serviceClient
     .from('ai_video_generations')
     .update({ status: 'failed', error_message: 'Generation timed out' })
     .eq('publisher_id', userId)
-    .in('status', ['pending', 'processing'])
+    .in('status', ['pending', 'processing', 'completing'])
     .in('id', staleRows.map(r => r.id))
 
   // Re-fetch only rows that were actually transitioned to failed by us (TOCTOU guard:

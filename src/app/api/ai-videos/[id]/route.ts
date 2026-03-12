@@ -79,11 +79,12 @@ export async function GET(
           return NextResponse.json({ ...row, status: 'failed' })
         }
 
-        // Idempotency guard: check-and-set — only one request can claim the transition
-        // .maybeSingle() returns null if another concurrent request already claimed it
+        // Idempotency guard: CAS transition processing → completing.
+        // Only one handler (webhook or poll) can claim the row; the loser's
+        // WHERE clause won't match and .maybeSingle() returns null.
         const { data: claimed } = await serviceClient
           .from('ai_video_generations')
-          .update({ status: 'processing' })  // update to same value just to claim the row
+          .update({ status: 'completing' })
           .eq('id', row.id)
           .eq('status', 'processing')
           .select('id')

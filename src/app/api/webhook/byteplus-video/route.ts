@@ -13,6 +13,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
+import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 
 // Allow up to 120s for video download + reupload (same as [id]/route.ts)
 export const maxDuration = 120
@@ -36,9 +37,10 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 })
   }
 
-  const taskId = body.id as string | undefined
-  const status = body.status as string | undefined
-  const videoUrl = (body.content as Record<string, unknown> | undefined)?.video_url as string | undefined
+  const taskId = typeof body.id === 'string' ? body.id : undefined
+  const status = typeof body.status === 'string' ? body.status : undefined
+  const content = body.content && typeof body.content === 'object' ? body.content as Record<string, unknown> : undefined
+  const videoUrl = typeof content?.video_url === 'string' ? content.video_url : undefined
 
   if (!taskId || !status) {
     return NextResponse.json({ error: 'Missing id or status' }, { status: 400 })
@@ -54,7 +56,7 @@ export async function POST(req: NextRequest) {
   // 4. Look up DB row by external_task_id — only match rows still processing
   const { data: row } = await serviceClient
     .from('ai_video_generations')
-    .select('id, publisher_id, status')
+    .select('id, publisher_id, status, credit_cost')
     .eq('external_task_id', taskId)
     .eq('status', 'processing')
     .maybeSingle()
@@ -71,6 +73,7 @@ export async function POST(req: NextRequest) {
       .update({ status: 'failed', error_message: `Generation ${status}` })
       .eq('id', row.id)
       .eq('status', 'processing')
+    await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, `generation ${status}`)
     return NextResponse.json({ received: true })
   }
 
@@ -82,13 +85,16 @@ export async function POST(req: NextRequest) {
         .from('ai_video_generations')
         .update({ status: 'failed', error_message: 'Invalid video URL from provider' })
         .eq('id', row.id)
+      await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, 'invalid video URL')
       return NextResponse.json({ received: true })
     }
 
-    // Idempotency guard — only one handler (webhook or poll) can claim the row
+    // Idempotency guard — CAS transition processing → completing.
+    // Only one handler (webhook or poll) can claim the row; the loser's
+    // WHERE clause won't match and .maybeSingle() returns null.
     const { data: claimed } = await serviceClient
       .from('ai_video_generations')
-      .update({ status: 'processing' })
+      .update({ status: 'completing' })
       .eq('id', row.id)
       .eq('status', 'processing')
       .select('id')
@@ -109,6 +115,7 @@ export async function POST(req: NextRequest) {
         .from('ai_video_generations')
         .update({ status: 'failed', error_message: 'Failed to download video from provider' })
         .eq('id', row.id)
+      await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, 'download failed')
       return NextResponse.json({ received: true })
     }
 
@@ -119,6 +126,18 @@ export async function POST(req: NextRequest) {
         .from('ai_video_generations')
         .update({ status: 'failed', error_message: 'Provider returned non-video content' })
         .eq('id', row.id)
+      await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, 'non-video content')
+      return NextResponse.json({ received: true })
+    }
+
+    // Size guard: reject videos over 100MB to prevent OOM on serverless
+    const contentLength = Number(videoResponse.headers.get('content-length') ?? 0)
+    if (contentLength > 100 * 1024 * 1024) {
+      await serviceClient
+        .from('ai_video_generations')
+        .update({ status: 'failed', error_message: 'Video file too large (>100MB)' })
+        .eq('id', row.id)
+      await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, 'video too large')
       return NextResponse.json({ received: true })
     }
 
@@ -138,6 +157,7 @@ export async function POST(req: NextRequest) {
         .from('ai_video_generations')
         .update({ status: 'failed', error_message: 'Storage upload failed' })
         .eq('id', row.id)
+      await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, 'storage upload failed')
       return NextResponse.json({ received: true })
     }
 
