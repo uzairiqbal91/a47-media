@@ -1,0 +1,84 @@
+import { NextResponse } from 'next/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { PRICING_TIERS } from '@/lib/credits/constants'
+import { getStripe, getStripePriceId } from '@/lib/stripe'
+
+function getSiteUrl(): string {
+  if (process.env.NEXT_PUBLIC_SITE_URL) return process.env.NEXT_PUBLIC_SITE_URL
+  if (process.env.VERCEL_URL) return `https://${process.env.VERCEL_URL}`
+  return 'http://localhost:3000'
+}
+
+export async function POST(req: Request) {
+  try {
+    // Authenticate
+    const supabase = await createClient()
+    const { data: { user } } = await supabase.auth.getUser()
+
+    if (!user) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+
+    // Parse and validate tier
+    const body = await req.json()
+    const { tierName } = body as { tierName?: string }
+
+    if (!tierName) {
+      return NextResponse.json({ error: 'Missing tierName' }, { status: 400 })
+    }
+
+    const tier = PRICING_TIERS.find(t => t.name === tierName)
+    if (!tier) {
+      return NextResponse.json({ error: 'Invalid tier' }, { status: 400 })
+    }
+
+    // Look up Stripe Price ID (server-only)
+    const stripePriceId = getStripePriceId(tierName)
+    if (!stripePriceId) {
+      console.error('[Checkout] Stripe Price ID not configured for tier:', tierName)
+      return NextResponse.json({ error: 'Payment not configured for this tier' }, { status: 500 })
+    }
+
+    // Ceiling check: fetch current balance
+    const serviceClient = await createServiceClient()
+    const { data: credits } = await serviceClient
+      .from('credits')
+      .select('balance')
+      .eq('publisher_id', user.id)
+      .single()
+
+    const currentBalance = credits?.balance ?? 0
+    if (currentBalance + tier.credits > 100000) {
+      return NextResponse.json(
+        { error: 'Purchase would exceed credit limit (100,000)' },
+        { status: 400 }
+      )
+    }
+
+    // Create Stripe Checkout Session
+    const stripe = getStripe()
+    const siteUrl = getSiteUrl()
+
+    const session = await stripe.checkout.sessions.create({
+      mode: 'payment',
+      line_items: [{ price: stripePriceId, quantity: 1 }],
+      client_reference_id: user.id,
+      customer_email: user.email ?? undefined,
+      metadata: {
+        publisher_id: user.id,
+        credits: String(tier.credits),
+        tier_name: tier.name,
+      },
+      success_url: `${siteUrl}/dashboard/settings?tab=billing&success=true`,
+      cancel_url: `${siteUrl}/dashboard/settings?tab=billing&cancelled=true`,
+    })
+
+    return NextResponse.json({ url: session.url })
+  } catch (error) {
+    console.error('[Checkout] Error creating session:', error)
+    return NextResponse.json(
+      { error: 'Failed to create checkout session' },
+      { status: 500 }
+    )
+  }
+}

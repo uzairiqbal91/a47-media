@@ -265,6 +265,13 @@ All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `aud
 | `ENABLE_BUNDLE_CACHE` | Remotion bundle cache (default: true) (VPS) |
 | `SCENE_CONCURRENCY` | Parallel scene processing limit (default: 2) (VPS) |
 | `DASHSCOPE_CONCURRENCY` | DashScope API call limit (default: 4) (VPS) |
+| `STRIPE_SECRET_KEY` | Stripe API secret key |
+| `STRIPE_WEBHOOK_SECRET` | Stripe webhook signing secret |
+| `STRIPE_PRICE_STARTER` | Stripe Price ID for Starter tier |
+| `STRIPE_PRICE_BASIC` | Stripe Price ID for Basic tier |
+| `STRIPE_PRICE_STANDARD` | Stripe Price ID for Standard tier |
+| `STRIPE_PRICE_PRO` | Stripe Price ID for Pro tier |
+| `STRIPE_PRICE_ENTERPRISE` | Stripe Price ID for Enterprise tier |
 
 ---
 
