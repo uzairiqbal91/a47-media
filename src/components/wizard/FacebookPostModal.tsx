@@ -133,21 +133,22 @@ export function FacebookPostModal({
       try {
         const supabase = createClient()
         const { data } = await supabase
-          .from('content_outputs')
-          .select('facebook_upload_status, facebook_video_id, facebook_url')
-          .eq('id', contentOutputId)
-          .single()
+          .from('content_output_posts')
+          .select('status, url, error_message')
+          .eq('content_output_id', contentOutputId)
+          .eq('platform', 'facebook')
+          .maybeSingle()
 
-        if (data?.facebook_upload_status === 'completed' && data?.facebook_url) {
-          setFacebookUrl(data.facebook_url)
+        if (data?.status === 'completed') {
+          if (data?.url) setFacebookUrl(data.url)
           setModalState('success')
           onPosted?.()
           return
         }
 
-        if (data?.facebook_upload_status === 'failed') {
+        if (data?.status === 'failed') {
           setModalState('error')
-          setErrorMessage('Facebook upload failed. Please try again.')
+          setErrorMessage(data?.error_message || 'Facebook upload failed. Please try again.')
           return
         }
       } catch (err) {

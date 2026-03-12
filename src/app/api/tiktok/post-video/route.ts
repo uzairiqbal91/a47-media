@@ -4,18 +4,13 @@ import { v4 as uuidv4 } from "uuid"
 import { NextRequest, NextResponse } from "next/server"
 import { after } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
+import { parseSupabaseVideoUrl } from "@/lib/storage/parseSupabaseVideoUrl"
 
 const TIKTOK_API_BASE = "https://open.tiktokapis.com/v2"
 
 function getErrorMessage(err: unknown): string {
   if (err instanceof Error) return err.message
   return String(err)
-}
-
-function extractSupabasePath(publicUrl: string): string {
-  const marker = "/object/public/videos/"
-  const idx = publicUrl.indexOf(marker)
-  return idx === -1 ? publicUrl : publicUrl.slice(idx + marker.length)
 }
 
 /**
@@ -91,13 +86,30 @@ async function uploadToTikTok(
   let tempVideoPath: string | null = null
 
   try {
+    // Update status to uploading
+    await serviceClient
+      .from("content_output_posts")
+      .upsert(
+        {
+          publisher_id: userId,
+          content_output_id: videoId,
+          platform: "tiktok",
+          method: "api",
+          status: "uploading",
+          error_message: null,
+          payload: { caption, privacy_level: privacyLevel },
+        },
+        { onConflict: "content_output_id,platform" }
+      )
+
     // Get valid access token (refreshes if expired)
     const accessToken = await getValidAccessToken(userId, serviceClient)
 
     // Download video from Supabase Storage
+    const { bucket, path: objectPath } = parseSupabaseVideoUrl(videoUrl)
     const { data: videoData, error: videoError } = await serviceClient.storage
-      .from("videos")
-      .download(extractSupabasePath(videoUrl))
+      .from(bucket)
+      .download(objectPath)
 
     if (videoError) throw new Error(`Video download failed: ${videoError.message}`)
 
@@ -179,10 +191,28 @@ async function uploadToTikTok(
       is_read: false,
     })
 
+    await serviceClient
+      .from("content_output_posts")
+      .update({
+        status: "completed",
+        external_id: publish_id,
+        url: null,
+        error_message: null,
+        payload: { caption, privacy_level: privacyLevel, publish_id },
+      })
+      .eq("content_output_id", videoId)
+      .eq("platform", "tiktok")
+
     console.log("[TikTok Upload] Complete. Video ID:", videoId, "Publish ID:", publish_id)
   } catch (err) {
     const errorMessage = getErrorMessage(err)
     console.error("[TikTok Upload] Failed:", errorMessage)
+
+    await serviceClient
+      .from("content_output_posts")
+      .update({ status: "failed", error_message: "Upload failed. Please try again." })
+      .eq("content_output_id", videoId)
+      .eq("platform", "tiktok")
 
     // Create failure notification
     await serviceClient.from("notifications").insert({

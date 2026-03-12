@@ -1,18 +1,13 @@
 import { NextRequest, NextResponse } from "next/server"
 import { after } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
+import { parseSupabaseVideoUrl } from "@/lib/storage/parseSupabaseVideoUrl"
 
 const GRAPH_API = "https://graph.facebook.com/v22.0"
 
 function getErrorMessage(err: unknown): string {
   if (err instanceof Error) return err.message
   return String(err)
-}
-
-function extractSupabasePath(publicUrl: string): string {
-  const marker = "/object/public/videos/"
-  const idx = publicUrl.indexOf(marker)
-  return idx === -1 ? publicUrl : publicUrl.slice(idx + marker.length)
 }
 
 async function getAccessToken(
@@ -45,9 +40,19 @@ async function uploadToFacebook(
 
   // Update status to uploading
   await serviceClient
-    .from("content_outputs")
-    .update({ facebook_upload_status: "uploading" })
-    .eq("id", contentOutputId)
+    .from("content_output_posts")
+    .upsert(
+      {
+        publisher_id: userId,
+        content_output_id: contentOutputId,
+        platform: "facebook",
+        method: "api",
+        status: "uploading",
+        error_message: null,
+        payload: pageId ? { target_type: targetType, page_id: pageId } : { target_type: targetType },
+      },
+      { onConflict: "content_output_id,platform" }
+    )
 
   try {
     // Download stored OAuth tokens
@@ -63,9 +68,10 @@ async function uploadToFacebook(
     const { access_token, target_id } = await getAccessToken(token_data, targetType, pageId)
 
     // Download video from Supabase Storage
+    const { bucket, path: objectPath } = parseSupabaseVideoUrl(videoUrl)
     const { data: videoData, error: videoError } = await serviceClient.storage
-      .from("videos")
-      .download(extractSupabasePath(videoUrl))
+      .from(bucket)
+      .download(objectPath)
 
     if (videoError) throw new Error(`Video download failed: ${videoError.message}`)
 
@@ -128,15 +134,17 @@ async function uploadToFacebook(
     // Construct Facebook video URL (upload API doesn't return one)
     const facebookUrl = `https://www.facebook.com/${target_id}/videos/${video_id}/`
 
-    // Update content_outputs with success status
+    // Update post row with success status
     await serviceClient
-      .from("content_outputs")
+      .from("content_output_posts")
       .update({
-        facebook_upload_status: "completed",
-        facebook_video_id: video_id,
-        facebook_url: facebookUrl,
+        status: "completed",
+        external_id: video_id,
+        url: facebookUrl,
+        error_message: null,
       })
-      .eq("id", contentOutputId)
+      .eq("content_output_id", contentOutputId)
+      .eq("platform", "facebook")
 
     // Create success notification
     await serviceClient.from("notifications").insert({
@@ -153,11 +161,12 @@ async function uploadToFacebook(
     const errorMessage = getErrorMessage(err)
     console.error("[Facebook Upload] Failed:", errorMessage)
 
-    // Update content_outputs with failure status
+    // Update post row with failure status
     await serviceClient
-      .from("content_outputs")
-      .update({ facebook_upload_status: "failed" })
-      .eq("id", contentOutputId)
+      .from("content_output_posts")
+      .update({ status: "failed", error_message: "Upload failed. Please try again." })
+      .eq("content_output_id", contentOutputId)
+      .eq("platform", "facebook")
 
     // Create failure notification
     await serviceClient.from("notifications").insert({

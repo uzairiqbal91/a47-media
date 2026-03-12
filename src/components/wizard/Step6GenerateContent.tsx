@@ -30,6 +30,7 @@ import { useFacebookConnection } from './hooks/useFacebookConnection'
 import { YouTubePostModal } from './YouTubePostModal'
 import { TikTokPostModal } from './TikTokPostModal'
 import { FacebookPostModal } from './FacebookPostModal'
+import { fetchContentOutputPosts, indexPostsByPlatform } from '@/lib/social/content-output-posts'
 
 /** Lightweight shape of a content_outputs row used for version switching */
 interface ContentOutputRow {
@@ -44,9 +45,6 @@ interface ContentOutputRow {
   infographic_image?: { image_url: string; [key: string]: unknown } | null
   audio_file?: AudioFileMetadata | null
   hero_image?: HeroImageMetadata | null
-  youtube_upload_status?: string | null
-  tiktok_upload_status?: string | null
-  facebook_upload_status?: string | null
 }
 
 interface Step6Props {
@@ -104,6 +102,7 @@ export function Step6GenerateContent({
   const [showTikTokModal, setShowTikTokModal] = useState(false)
   const facebookConnection = useFacebookConnection()
   const [showFacebookModal, setShowFacebookModal] = useState(false)
+  const [postsByPlatform, setPostsByPlatform] = useState<Record<string, { status?: string; url?: string | null }>>({})
 
   // Background generation tracking
   const addJob = useBackgroundJobs(state => state.addJob)
@@ -129,6 +128,16 @@ export function Step6GenerateContent({
       console.error('Error fetching versions:', error)
     }
   }, [wizardData.runId])
+
+  const refreshPosts = useCallback(async (contentOutputId: string | null | undefined) => {
+    if (!contentOutputId) return
+    try {
+      const posts = await fetchContentOutputPosts(contentOutputId)
+      setPostsByPlatform(indexPostsByPlatform(posts))
+    } catch (err) {
+      console.error('[Step6] Failed to load content_output_posts:', err)
+    }
+  }, [])
 
   const imagePolling = useImagePolling({
     runId: wizardData.runId,
@@ -279,6 +288,13 @@ export function Step6GenerateContent({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isGenerating, content, error, currentVersion, imagePolling.imagePollingState, imagePolling.generatedImageUrls, audioGen.audioFile, heroImagePolling.heroImage, videoPolling.videoPollingState, videoPolling.videoUrl, videoPolling.videoProgress, videoPolling.videoStage, videoPolling.videoPollingElapsed, onRightPanelUpdate, templateLimitsLookup, handleSlideUpdated])
+
+  // Load per-platform post status for the current output (video only)
+  useEffect(() => {
+    if (!isVideoFormat) return
+    const currentOutput = allVersions.find(v => v.is_current) || allVersions[allVersions.length - 1]
+    void refreshPosts(currentOutput?.id)
+  }, [isVideoFormat, allVersions, refreshPosts])
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const isMultiArticle = !!(wizardData.format?.spec_details as any)?.multi_article
@@ -1313,8 +1329,7 @@ export function Step6GenerateContent({
 
             {/* Post to YouTube — visible only for video format when video is ready */}
             {isVideoFormat && videoPolling.videoPollingState === 'ready' && videoPolling.videoUrl && (() => {
-              const currentOutput = allVersions.find(v => v.is_current)
-              const isPosted = currentOutput?.youtube_upload_status === 'completed'
+              const isPosted = postsByPlatform.youtube?.status === 'completed'
 
               return (
                 <Button
@@ -1339,8 +1354,7 @@ export function Step6GenerateContent({
 
             {/* Post to TikTok — visible only for video format when video is ready */}
             {isVideoFormat && videoPolling.videoPollingState === 'ready' && videoPolling.videoUrl && (() => {
-              const currentOutput = allVersions.find(v => v.is_current)
-              const isPosted = currentOutput?.tiktok_upload_status === 'completed'
+              const isPosted = postsByPlatform.tiktok?.status === 'completed'
 
               return (
                 <Button
@@ -1367,8 +1381,7 @@ export function Step6GenerateContent({
 
             {/* Post to Facebook — visible only for video format when video is ready */}
             {isVideoFormat && videoPolling.videoPollingState === 'ready' && videoPolling.videoUrl && (() => {
-              const currentOutput = allVersions.find(v => v.is_current)
-              const isPosted = currentOutput?.facebook_upload_status === 'completed'
+              const isPosted = postsByPlatform.facebook?.status === 'completed'
 
               return (
                 <Button
@@ -1412,7 +1425,10 @@ export function Step6GenerateContent({
                 wizardData={wizardData}
                 videoUrl={videoPolling.videoUrl || ''}
                 contentOutputId={currentOutput?.id || (content as Record<string, any>)?.content_output_id || ''}
-                onPosted={() => fetchAllVersions()}
+                onPosted={async () => {
+                  await fetchAllVersions()
+                  await refreshPosts(currentOutput?.id || (content as Record<string, any>)?.content_output_id)
+                }}
               />
             )
           })()}
@@ -1427,7 +1443,10 @@ export function Step6GenerateContent({
                 wizardData={wizardData}
                 videoUrl={videoPolling.videoUrl || ''}
                 contentOutputId={currentOutput?.id || (content as Record<string, any>)?.content_output_id || ''}
-                onPosted={() => fetchAllVersions()}
+                onPosted={async () => {
+                  await fetchAllVersions()
+                  await refreshPosts(currentOutput?.id || (content as Record<string, any>)?.content_output_id)
+                }}
               />
             )
           })()}
@@ -1442,7 +1461,10 @@ export function Step6GenerateContent({
                 wizardData={wizardData}
                 videoUrl={videoPolling.videoUrl || ''}
                 contentOutputId={currentOutput?.id || (content as Record<string, any>)?.content_output_id || ''}
-                onPosted={() => fetchAllVersions()}
+                onPosted={async () => {
+                  await fetchAllVersions()
+                  await refreshPosts(currentOutput?.id || (content as Record<string, any>)?.content_output_id)
+                }}
               />
             )
           })()}

@@ -90,12 +90,21 @@ export function SocialConnectModal({ open, onOpenChange, platform, platformId, i
           <div className="py-4 space-y-4">
             <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif] leading-relaxed">
               Connect your YouTube account to post generated videos directly from Media Workbench.
-              You&apos;ll be redirected to Google to authorize access.
+              You&apos;ll be redirected to Google to authorize access, and you can review or deny each permission there.
             </p>
             <div className="bg-muted/50 rounded-lg p-4">
-              <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">We only request permission to:</p>
+              <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                We request the following YouTube permissions:
+              </p>
               <ul className="mt-2 space-y-1 text-xs text-foreground font-['Montserrat',sans-serif]">
-                <li>• Upload videos to your YouTube channel</li>
+                <li>
+                  • <span className="font-semibold">Upload and publish videos</span> to your channel when you explicitly click
+                  &quot;Post to YouTube&quot; on a video generated in Media Workbench.
+                </li>
+                <li>
+                  • <span className="font-semibold">View basic details and status</span> (e.g. visibility and URL) of the videos
+                  that Media Workbench uploads, so we can show you accurate links and upload status in the dashboard.
+                </li>
               </ul>
             </div>
             {error && (

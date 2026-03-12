@@ -1,15 +1,10 @@
 import { createClient, createServiceClient } from "@/lib/supabase/server"
+import { parseSupabaseVideoUrl } from "@/lib/storage/parseSupabaseVideoUrl"
 import { NextRequest, NextResponse } from "next/server"
 
 function getErrorMessage(err: unknown): string {
   if (err instanceof Error) return err.message
   return String(err)
-}
-
-function extractSupabasePath(publicUrl: string): string {
-  const marker = "/object/public/videos/"
-  const idx = publicUrl.indexOf(marker)
-  return idx === -1 ? publicUrl : publicUrl.slice(idx + marker.length)
 }
 
 async function refreshTokenIfNeeded(token_data: any, user_id: string, serviceClient: any) {
@@ -113,9 +108,10 @@ export async function POST(req: NextRequest) {
     const access_token = await refreshTokenIfNeeded(token_data, user.id, serviceClient)
 
     // 4. Download video from Supabase into memory
+    const { bucket, path: objectPath } = parseSupabaseVideoUrl(video_url)
     const { data: videoData, error: videoError } = await serviceClient.storage
-      .from("videos")
-      .download(extractSupabasePath(video_url))
+      .from(bucket)
+      .download(objectPath)
 
     if (videoError) throw new Error(`Video download failed: ${videoError.message}`)
 

@@ -131,21 +131,22 @@ export function YouTubePostModal({
       try {
         const supabase = createClient()
         const { data } = await supabase
-          .from('content_outputs')
-          .select('youtube_upload_status, youtube_video_id, youtube_url')
-          .eq('id', contentOutputId)
-          .single()
+          .from('content_output_posts')
+          .select('status, url, error_message')
+          .eq('content_output_id', contentOutputId)
+          .eq('platform', 'youtube')
+          .maybeSingle()
 
-        if (data?.youtube_upload_status === 'completed' && data?.youtube_url) {
-          setYoutubeUrl(data.youtube_url)
+        if (data?.status === 'completed') {
+          if (data?.url) setYoutubeUrl(data.url)
           setModalState('success')
           onPosted?.()
           return
         }
 
-        if (data?.youtube_upload_status === 'failed') {
+        if (data?.status === 'failed') {
           setModalState('error')
-          setErrorMessage('YouTube upload failed. Please try again.')
+          setErrorMessage(data?.error_message || 'YouTube upload failed. Please try again.')
           return
         }
       } catch (err) {

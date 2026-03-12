@@ -122,20 +122,21 @@ export function TikTokPostModal({
       try {
         const supabase = createClient()
         const { data } = await supabase
-          .from('content_outputs')
-          .select('tiktok_upload_status, tiktok_video_id, tiktok_url')
-          .eq('id', contentOutputId)
-          .single()
+          .from('content_output_posts')
+          .select('status, error_message')
+          .eq('content_output_id', contentOutputId)
+          .eq('platform', 'tiktok')
+          .maybeSingle()
 
-        if (data?.tiktok_upload_status === 'completed') {
+        if (data?.status === 'completed') {
           setModalState('success')
           onPosted?.()
           return
         }
 
-        if (data?.tiktok_upload_status === 'failed') {
+        if (data?.status === 'failed') {
           setModalState('error')
-          setErrorMessage('TikTok upload failed. Please try again.')
+          setErrorMessage(data?.error_message || 'TikTok upload failed. Please try again.')
           return
         }
       } catch (err) {

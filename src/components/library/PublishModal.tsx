@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { downloadAsZip, downloadFile, downloadText } from '@/lib/downloads'
 import { useSocialConnections } from '@/hooks/use-social-connections'
+import { fetchContentOutputPosts, indexPostsByPlatform } from '@/lib/social/content-output-posts'
 import { toast } from 'sonner'
 import { Youtube, Facebook, Copy, Download, ExternalLink } from 'lucide-react'
 import { YouTubePostModal } from '@/components/wizard/YouTubePostModal'
@@ -29,8 +30,6 @@ interface PublishModalProps {
   contentOutputId: string
 }
 
-type UploadStatus = 'idle' | 'uploading' | 'completed' | 'failed' | string | null
-
 interface ContentOutputDetails {
   id: string
   content: any
@@ -42,12 +41,6 @@ interface ContentOutputDetails {
   audio_file: { file_url?: string; storage_path?: string; mime_type?: string } | null
   video_url: string | null
   video_status: 'processing' | 'completed' | 'failed' | null
-  youtube_upload_status: UploadStatus
-  youtube_url: string | null
-  tiktok_upload_status: UploadStatus
-  tiktok_url: string | null
-  facebook_upload_status: UploadStatus
-  facebook_url: string | null
 }
 
 function extractBestText(content: any): string {
@@ -82,6 +75,7 @@ export function PublishModal({
 }: PublishModalProps) {
   const { isConnected } = useSocialConnections()
   const [details, setDetails] = useState<ContentOutputDetails | null>(null)
+  const [postsByPlatform, setPostsByPlatform] = useState<Record<string, { status?: string; url?: string | null; error_message?: string | null }>>({})
   const [isLoading, setIsLoading] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
 
@@ -92,9 +86,9 @@ export function PublishModal({
   const isVideoFormat = (format || '').toLowerCase() === 'video'
 
   const videoReady = isVideoFormat && details?.video_status === 'completed' && !!details.video_url
-  const youtubePosted = details?.youtube_upload_status === 'completed'
-  const tiktokPosted = details?.tiktok_upload_status === 'completed'
-  const facebookPosted = details?.facebook_upload_status === 'completed'
+  const youtubePosted = postsByPlatform.youtube?.status === 'completed'
+  const tiktokPosted = postsByPlatform.tiktok?.status === 'completed'
+  const facebookPosted = postsByPlatform.facebook?.status === 'completed'
 
   const bestText = useMemo(() => extractBestText(details?.content), [details?.content])
 
@@ -112,6 +106,9 @@ export function PublishModal({
 
       if (error) throw error
       setDetails(data as ContentOutputDetails)
+
+      const posts = await fetchContentOutputPosts(contentOutputId)
+      setPostsByPlatform(indexPostsByPlatform(posts))
     } catch (err) {
       console.error('[PublishModal] Failed to load content output:', err)
       setLoadError('Failed to load output. Please try again.')
@@ -359,4 +356,3 @@ export function PublishModal({
     </Dialog>
   )
 }
-

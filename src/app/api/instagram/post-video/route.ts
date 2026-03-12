@@ -1,15 +1,10 @@
 import { createClient, createServiceClient } from "@/lib/supabase/server";
+import { parseSupabaseVideoUrl } from "@/lib/storage/parseSupabaseVideoUrl";
 import { NextRequest, NextResponse } from "next/server";
 
 function getErrorMessage(err: unknown): string {
   if (err instanceof Error) return err.message
   return String(err)
-}
-
-function extractSupabasePath(publicUrl: string): string {
-  const marker = "/object/public/videos/";
-  const idx = publicUrl.indexOf(marker);
-  return idx === -1 ? publicUrl : publicUrl.slice(idx + marker.length);
 }
 
 async function pollUntilReady(
@@ -100,9 +95,9 @@ export async function POST(req: NextRequest) {
     const access_token: string = page.page_access_token;
 
     // 4. Generate signed URL for the video (Instagram needs a public URL)
-    const videoStoragePath = extractSupabasePath(video_url);
+    const { bucket, path: videoStoragePath } = parseSupabaseVideoUrl(video_url);
     const { data: signedUrlData } = await serviceClient.storage
-      .from("videos")
+      .from(bucket)
       .createSignedUrl(videoStoragePath, 3600);
 
     if (!signedUrlData?.signedUrl) throw new Error("Failed to generate signed URL for video");
