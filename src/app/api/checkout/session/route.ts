@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import Stripe from 'stripe'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { PRICING_TIERS } from '@/lib/credits/constants'
 import { getStripe, getStripePriceId } from '@/lib/stripe'
@@ -58,6 +59,7 @@ export async function POST(req: Request) {
     // Create Stripe Checkout Session
     const stripe = getStripe()
     const siteUrl = getSiteUrl()
+    console.log('[Checkout] Creating session:', { tierName, stripePriceId, siteUrl, userId: user.id })
 
     const session = await stripe.checkout.sessions.create({
       mode: 'payment',
@@ -75,7 +77,20 @@ export async function POST(req: Request) {
 
     return NextResponse.json({ url: session.url })
   } catch (error) {
-    console.error('[Checkout] Error creating session:', error)
+    // Log detailed error for debugging
+    if (error instanceof Stripe.errors.StripeError) {
+      console.error('[Checkout] Stripe error:', {
+        type: error.type,
+        code: error.code,
+        message: error.message,
+        statusCode: error.statusCode,
+      })
+      return NextResponse.json(
+        { error: `Stripe error: ${error.message}` },
+        { status: error.statusCode ?? 500 }
+      )
+    }
+    console.error('[Checkout] Unexpected error:', error instanceof Error ? error.message : error)
     return NextResponse.json(
       { error: 'Failed to create checkout session' },
       { status: 500 }
