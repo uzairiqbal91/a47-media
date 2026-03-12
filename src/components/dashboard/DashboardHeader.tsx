@@ -12,7 +12,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
-import { Sheet, SheetContent, SheetTrigger } from '@/components/ui/sheet'
+import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { Settings, User, LogOut, Zap, Eye, Menu } from 'lucide-react'
 import { NotificationBell } from '@/components/notifications/NotificationBell'
 import { NavSheetContent } from '@/components/dashboard/NavSheetContent'
@@ -136,6 +136,7 @@ export function DashboardHeader({ user, creditBalance, lensCount }: DashboardHea
                   side="left"
                   className="w-[280px] bg-secondary border-none p-0"
                 >
+                  <SheetTitle className="sr-only">Navigation</SheetTitle>
                   <NavSheetContent onClose={() => setMobileOpen(false)} />
                 </SheetContent>
               </Sheet>
