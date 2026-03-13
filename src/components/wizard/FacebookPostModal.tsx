@@ -73,6 +73,7 @@ export function FacebookPostModal({
   summary,
   category,
   onPosted,
+  postType = 'video',
 }: FacebookPostModalProps) {
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
@@ -120,11 +121,13 @@ export function FacebookPostModal({
     if (postType === 'single_photo' || postType === 'multi_photo') {
       const supabase = createClient()
       setModalState('loading_images')
-      supabase
-        .from('content_outputs')
-        .select('infographic_image, generated_image_urls')
-        .eq('id', contentOutputId)
-        .single()
+      Promise.resolve(
+        supabase
+          .from('content_outputs')
+          .select('infographic_image, generated_image_urls')
+          .eq('id', contentOutputId)
+          .single()
+      )
         .then(({ data }) => {
           const urls: string[] = []
           if (data?.infographic_image?.image_url) {

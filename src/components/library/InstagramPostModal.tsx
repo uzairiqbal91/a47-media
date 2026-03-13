@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -22,7 +22,7 @@ interface InstagramPostModalProps {
   postType?: 'reel' | 'single_image' | 'carousel'
 }
 
-type ModalState = 'idle' | 'loading_accounts' | 'loading_images' | 'posting' | 'success' | 'error'
+type ModalState = 'idle' | 'posting' | 'success' | 'error'
 
 export function InstagramPostModal({
   open,
@@ -40,18 +40,28 @@ export function InstagramPostModal({
   const [permalink, setPermalink] = useState<string | null>(null)
   const [pollingCount, setPollingCount] = useState(0)
   const [imageUrls, setImageUrls] = useState<string[]>([])
+  const [loadingAccounts, setLoadingAccounts] = useState(false)
+  const [loadingImages, setLoadingImages] = useState(false)
+  const initializedRef = useRef(false)
 
+  // Data loading effect -- uses separate booleans to avoid race condition
   useEffect(() => {
-    if (!open) return
-    if (modalState !== 'idle' && modalState !== 'error') return
+    if (!open) {
+      initializedRef.current = false
+      return
+    }
+    if (initializedRef.current) return
+    initializedRef.current = true
 
     setCaption(defaultCaption || 'Produced with A47 Media Workbench')
     setErrorMessage('')
     setPermalink(null)
     setPollingCount(0)
     setImageUrls([])
-    setModalState('loading_accounts')
+    setModalState('idle')
 
+    // Load accounts
+    setLoadingAccounts(true)
     fetch('/api/instagram/accounts')
       .then(r => r.ok ? r.json() : { accounts: [] })
       .then(data => {
@@ -62,22 +72,24 @@ export function InstagramPostModal({
         } else {
           setSelectedAccountId('')
         }
-        setModalState('idle')
       })
       .catch(() => {
         setAccounts([])
         setSelectedAccountId('')
-        setModalState('idle')
       })
+      .finally(() => setLoadingAccounts(false))
 
+    // Load images for image-based post types
     if (postType === 'single_image' || postType === 'carousel') {
+      setLoadingImages(true)
       const supabase = createClient()
-      setModalState('loading_images')
-      supabase
-        .from('content_outputs')
-        .select('infographic_image, generated_image_urls')
-        .eq('id', contentOutputId)
-        .single()
+      Promise.resolve(
+        supabase
+          .from('content_outputs')
+          .select('infographic_image, generated_image_urls')
+          .eq('id', contentOutputId)
+          .single()
+      )
         .then(({ data }) => {
           const urls: string[] = []
           if (data?.infographic_image?.image_url) {
@@ -90,11 +102,9 @@ export function InstagramPostModal({
           }
           setImageUrls(Array.from(new Set(urls)))
         })
-        .finally(() => {
-          setModalState('idle')
-        })
+        .finally(() => setLoadingImages(false))
     }
-  }, [open, defaultCaption, modalState, postType, contentOutputId])
+  }, [open, defaultCaption, postType, contentOutputId])
 
   useEffect(() => {
     if (modalState !== 'posting' || !contentOutputId) return
@@ -123,6 +133,7 @@ export function InstagramPostModal({
         }
         if (data?.status === 'failed') {
           setModalState('error')
+          initializedRef.current = false
           setErrorMessage(data.error_message || 'Instagram publish failed. Please try again.')
           return
         }
@@ -148,6 +159,7 @@ export function InstagramPostModal({
     if (!selectedAccountId) {
       setErrorMessage('Please select an Instagram account.')
       setModalState('error')
+      initializedRef.current = false
       return
     }
 
@@ -179,18 +191,22 @@ export function InstagramPostModal({
       }
     } catch (err) {
       setModalState('error')
+      initializedRef.current = false
       setErrorMessage((err as Error).message)
     }
   }
 
   const handleClose = (nextOpen: boolean) => {
     if (modalState === 'posting') return
-    if (!nextOpen) setModalState('idle')
+    if (!nextOpen) {
+      setModalState('idle')
+      initializedRef.current = false
+    }
     onOpenChange(nextOpen)
   }
 
-  const disabled =
-    modalState === 'posting' || modalState === 'success' || modalState === 'loading_accounts' || modalState === 'loading_images'
+  const isLoading = loadingAccounts || loadingImages
+  const disabled = modalState === 'posting' || modalState === 'success' || isLoading
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
@@ -257,7 +273,7 @@ export function InstagramPostModal({
                 disabled={disabled || accounts.length === 0}
               >
                 <SelectTrigger>
-                  <SelectValue placeholder={modalState === 'loading_accounts' ? 'Loading...' : accounts.length ? 'Select account' : 'No accounts found'} />
+                  <SelectValue placeholder={loadingAccounts ? 'Loading...' : accounts.length ? 'Select account' : 'No accounts found'} />
                 </SelectTrigger>
                 <SelectContent>
                   {accounts.map(a => (
@@ -267,7 +283,7 @@ export function InstagramPostModal({
                   ))}
                 </SelectContent>
               </Select>
-              {accounts.length === 0 && modalState !== 'loading_accounts' && (
+              {accounts.length === 0 && !loadingAccounts && (
                 <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
                   No connected Instagram business accounts found.
                 </p>
@@ -282,12 +298,12 @@ export function InstagramPostModal({
                 <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
                   Images will be published as high-quality JPEGs for Instagram.
                 </p>
-                {modalState === 'loading_images' && (
+                {loadingImages && (
                   <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
                     Loading images from this output...
                   </p>
                 )}
-                {modalState !== 'loading_images' && imageUrls.length === 0 && (
+                {!loadingImages && imageUrls.length === 0 && (
                   <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
                     No images were found on this content output.
                   </p>
@@ -322,7 +338,7 @@ export function InstagramPostModal({
               <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={modalState === 'posting'}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={modalState === 'posting' || modalState === 'loading_accounts' || !selectedAccountId}>
+              <Button type="submit" disabled={modalState === 'posting' || loadingAccounts || !selectedAccountId}>
                 {modalState === 'posting' ? (
                   <>
                     <Loader2 className="w-4 h-4 mr-2 animate-spin" />
@@ -339,4 +355,3 @@ export function InstagramPostModal({
     </Dialog>
   )
 }
-

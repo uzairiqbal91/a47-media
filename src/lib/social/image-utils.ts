@@ -2,17 +2,56 @@ import sharp from 'sharp'
 import { createServiceClient } from '@/lib/supabase/server'
 import { parseSupabaseVideoUrl } from '@/lib/storage/parseSupabaseVideoUrl'
 
+/** Maximum image download size (20 MB). */
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024
+
+/**
+ * Hostnames allowed for server-side image downloads.
+ * Uses suffix matching so `*.supabase.co` is covered.
+ */
+const ALLOWED_IMAGE_HOSTS: string[] = [
+  'supabase.co',
+]
+
+function isAllowedImageHost(url: string): boolean {
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'https:') return false
+    const hostname = parsed.hostname
+    return ALLOWED_IMAGE_HOSTS.some(
+      (h) => hostname === h || hostname.endsWith('.' + h)
+    )
+  } catch {
+    return false
+  }
+}
+
 /**
  * Download an image from a URL and return it as a Buffer.
  * Used by social posting routes that need raw binary data (e.g. LinkedIn).
+ *
+ * Only allows HTTPS URLs from trusted hosts (Supabase storage) to prevent SSRF.
  */
 export async function downloadImageBuffer(imageUrl: string): Promise<Buffer> {
+  if (!isAllowedImageHost(imageUrl)) {
+    throw new Error('Image URL is not from an allowed host')
+  }
+
   const res = await fetch(imageUrl)
   if (!res.ok) {
     throw new Error(`Failed to download image: ${res.status} ${res.statusText}`)
   }
 
+  const contentLength = res.headers.get('content-length')
+  if (contentLength && parseInt(contentLength, 10) > MAX_IMAGE_BYTES) {
+    throw new Error('Image exceeds maximum allowed size')
+  }
+
   const arrayBuffer = await res.arrayBuffer()
+  if (arrayBuffer.byteLength > MAX_IMAGE_BYTES) {
+    throw new Error('Image exceeds maximum allowed size')
+  }
+
   return Buffer.from(arrayBuffer)
 }
 

@@ -1,4 +1,7 @@
 import { extractBestText } from './post-capabilities'
+import type { ContentOutputDetails } from '@/types/content-output'
+
+export type { ContentOutputDetails }
 
 export type SocialPlatform = 'youtube' | 'tiktok' | 'facebook' | 'x' | 'instagram' | 'linkedin'
 
@@ -15,15 +18,6 @@ export type PostType =
   | 'text'
   | 'single_image_li'
   | 'multi_image_li'
-
-export interface ContentOutputDetails {
-  video_url: string | null
-  video_status: 'processing' | 'completed' | 'failed' | null
-  infographic_image?: { image_url?: string } | null
-  generated_image_urls?: string[] | null
-  content?: unknown
-  carousel_copy?: { slides?: Array<{ content?: Record<string, unknown> }> } | null
-}
 
 export interface PostingRegistryEntry {
   platform: SocialPlatform
@@ -103,7 +97,7 @@ export const POSTING_REGISTRY: Record<string, PostingRegistryEntry[]> = {
   const hasCarouselImages = (o: ContentOutputDetails) =>
     Array.isArray(o.generated_image_urls) && o.generated_image_urls.length >= 2
 
-  const hasAnyText = (o: ContentOutputDetails) => extractBestText(o as any).trim().length > 0
+  const hasAnyText = (o: ContentOutputDetails) => extractBestText(o).trim().length > 0
 
   const carouselKeys = ['graphic::Carousel 5', 'graphic::Carousel 7', 'graphic::Carousel 10'] as const
   for (const key of carouselKeys) {

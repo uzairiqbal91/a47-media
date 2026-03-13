@@ -1,3 +1,7 @@
+-- post_type is an informational column only. The table's UNIQUE constraint
+-- remains on (content_output_id, platform) — one post per platform per content
+-- output is intentional. Re-posting to the same platform overwrites the previous
+-- record, which matches the UI's "Publish" → "Re-publish" flow.
 ALTER TABLE content_output_posts ADD COLUMN post_type TEXT;
 
 -- Backfill existing rows based on platform

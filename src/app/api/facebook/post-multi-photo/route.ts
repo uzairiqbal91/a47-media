@@ -3,6 +3,16 @@ import { after } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
 import { verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
 import { getSignedImageUrl } from "@/lib/social/image-utils"
+import {
+  getErrorMessage,
+  isPostAlreadyInProgress,
+  downloadTokenData,
+  markPostUploading,
+  markPostCompleted,
+  notifyPublisher,
+  handlePostFailure,
+  boundedParallel,
+} from "@/lib/social/post-helpers"
 
 const GRAPH_API = "https://graph.facebook.com/v22.0"
 
@@ -10,16 +20,11 @@ export const maxDuration = 300
 
 type TargetType = "personal" | "page"
 
-function getErrorMessage(err: unknown): string {
-  if (err instanceof Error) return err.message
-  return String(err)
-}
-
-async function getAccessToken(
+function getAccessToken(
   token_data: Record<string, unknown>,
   target_type: TargetType,
   page_id?: string
-): Promise<{ access_token: string; target_id: string }> {
+): { access_token: string; target_id: string } {
   if (target_type === "page") {
     const pages = token_data.pages as Array<Record<string, string>> | undefined
     const page = pages?.find((p) => p.page_id === page_id)
@@ -42,39 +47,23 @@ async function postMultiPhotoToFacebook(
 ): Promise<void> {
   const serviceClient = await createServiceClient()
 
-  await serviceClient
-    .from("content_output_posts")
-    .upsert(
-      {
-        publisher_id: userId,
-        content_output_id: contentOutputId,
-        platform: "facebook",
-        method: "api",
-        status: "uploading",
-        error_message: null,
-        post_type: "multi_photo",
-        payload: pageId
-          ? { target_type: targetType, page_id: pageId, message, image_urls: imageUrls }
-          : { target_type: targetType, message, image_urls: imageUrls },
-      },
-      { onConflict: "content_output_id,platform" }
-    )
+  await markPostUploading(serviceClient, {
+    publisherId: userId,
+    contentOutputId,
+    platform: "facebook",
+    postType: "multi_photo",
+    payload: pageId
+      ? { target_type: targetType, page_id: pageId, message, image_urls: imageUrls }
+      : { target_type: targetType, message, image_urls: imageUrls },
+  })
 
   try {
-    const { data: tokenData, error: tokenError } = await serviceClient.storage
-      .from("videos")
-      .download(`${userId}/facebook/token.json`)
+    const token_data = await downloadTokenData(serviceClient, userId, "facebook")
+    const { access_token, target_id } = getAccessToken(token_data, targetType, pageId)
 
-    if (tokenError) throw new Error(`Token download failed: ${tokenError.message}`)
-
-    const token_data = JSON.parse(await tokenData.text())
-    const { access_token, target_id } = await getAccessToken(token_data, targetType, pageId)
-
-    const mediaFbIds: string[] = []
-
-    for (const rawUrl of imageUrls) {
+    // Upload photos in parallel (bounded at 3 concurrent)
+    const uploadPhoto = async (rawUrl: string): Promise<string> => {
       const signedUrl = await getSignedImageUrl(rawUrl)
-
       const params = new URLSearchParams()
       params.append("url", signedUrl)
       params.append("published", "false")
@@ -84,17 +73,17 @@ async function postMultiPhotoToFacebook(
         method: "POST",
         body: params,
       })
-
       const json = await res.json()
       if (!res.ok) {
         throw new Error(json?.error?.message ?? "Failed to upload photo for multi-photo post")
       }
-
       if (!json.id) {
         throw new Error("Facebook photo upload response missing id")
       }
-      mediaFbIds.push(json.id as string)
+      return json.id as string
     }
+
+    const mediaFbIds = await boundedParallel(imageUrls, uploadPhoto, 3)
 
     const feedParams = new URLSearchParams()
     if (message) feedParams.append("message", message)
@@ -119,7 +108,8 @@ async function postMultiPhotoToFacebook(
     if (postId) {
       try {
         const permaRes = await fetch(
-          `${GRAPH_API}/${postId}?fields=permalink_url&access_token=${access_token}`
+          `${GRAPH_API}/${postId}?fields=permalink_url`,
+          { headers: { Authorization: `Bearer ${access_token}` } }
         )
         const permaData = await permaRes.json()
         if (permaRes.ok && permaData?.permalink_url) {
@@ -130,57 +120,29 @@ async function postMultiPhotoToFacebook(
       }
     }
 
-    await serviceClient
-      .from("content_output_posts")
-      .update({
-        status: "completed",
-        external_id: postId ?? null,
-        url: permalink,
-        error_message: null,
-        post_type: "multi_photo",
-      })
-      .eq("content_output_id", contentOutputId)
-      .eq("platform", "facebook")
+    await markPostCompleted(serviceClient, {
+      contentOutputId,
+      platform: "facebook",
+      externalId: postId ?? null,
+      url: permalink,
+      postType: "multi_photo",
+    })
 
-    await serviceClient.from("notifications").insert({
-      publisher_id: userId,
-      type: "system",
+    await notifyPublisher(serviceClient, {
+      publisherId: userId,
       title: "Facebook multi-photo posted",
       message: "Your photos have been posted to Facebook.",
-      preview_data: { facebook_post_id: postId, facebook_url: permalink },
-      is_read: false,
+      previewData: { facebook_post_id: postId, facebook_url: permalink },
     })
   } catch (err) {
-    const errorMessage = getErrorMessage(err)
-    console.error("[Facebook Multi-Photo] Failed:", errorMessage)
-
-    await serviceClient
-      .from("content_output_posts")
-      .update({ status: "failed", error_message: "Multi-photo upload failed. Please try again." })
-      .eq("content_output_id", contentOutputId)
-      .eq("platform", "facebook")
-
-    await serviceClient.from("notifications").insert({
-      publisher_id: userId,
-      type: "system",
-      title: "Facebook multi-photo failed",
-      message: `Multi-photo upload failed. ${errorMessage}`,
-      is_read: false,
+    await handlePostFailure(serviceClient, {
+      userId,
+      contentOutputId,
+      platform: "facebook",
+      error: err,
+      notificationTitle: "Facebook multi-photo failed",
+      notificationMessage: "Multi-photo upload failed.",
     })
-
-    const msg = errorMessage.toLowerCase()
-    if (
-      msg.includes("oauthexception") ||
-      msg.includes("token has expired") ||
-      msg.includes("session has expired") ||
-      msg.includes("invalid oauth")
-    ) {
-      await serviceClient
-        .from("social_connections")
-        .update({ connected: false, connected_at: null })
-        .eq("publisher_id", userId)
-        .eq("platform", "facebook")
-    }
   }
 }
 
@@ -237,8 +199,11 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    // Facebook supports up to 10 attached_media entries; cap list if needed.
     const limitedUrls = uniqueUrls.slice(0, 10)
+
+    if (await isPostAlreadyInProgress(serviceClient, String(content_output_id), "facebook")) {
+      return NextResponse.json({ error: "A Facebook post is already in progress for this content." }, { status: 409 })
+    }
 
     after(
       postMultiPhotoToFacebook(
@@ -259,4 +224,3 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "An unexpected error occurred" }, { status: 500 })
   }
 }
-

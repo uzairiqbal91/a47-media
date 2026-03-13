@@ -3,6 +3,15 @@ import { after } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
 import { verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
 import { getSignedImageUrl } from "@/lib/social/image-utils"
+import {
+  getErrorMessage,
+  isPostAlreadyInProgress,
+  downloadTokenData,
+  markPostUploading,
+  markPostCompleted,
+  notifyPublisher,
+  handlePostFailure,
+} from "@/lib/social/post-helpers"
 
 const GRAPH_API = "https://graph.facebook.com/v22.0"
 
@@ -10,16 +19,11 @@ export const maxDuration = 120
 
 type TargetType = "personal" | "page"
 
-function getErrorMessage(err: unknown): string {
-  if (err instanceof Error) return err.message
-  return String(err)
-}
-
-async function getAccessToken(
+function getAccessToken(
   token_data: Record<string, unknown>,
   target_type: TargetType,
   page_id?: string
-): Promise<{ access_token: string; target_id: string }> {
+): { access_token: string; target_id: string } {
   if (target_type === "page") {
     const pages = token_data.pages as Array<Record<string, string>> | undefined
     const page = pages?.find((p) => p.page_id === page_id)
@@ -42,33 +46,19 @@ async function postSinglePhotoToFacebook(
 ): Promise<void> {
   const serviceClient = await createServiceClient()
 
-  await serviceClient
-    .from("content_output_posts")
-    .upsert(
-      {
-        publisher_id: userId,
-        content_output_id: contentOutputId,
-        platform: "facebook",
-        method: "api",
-        status: "uploading",
-        error_message: null,
-        post_type: "single_photo",
-        payload: pageId
-          ? { target_type: targetType, page_id: pageId, caption, image_url: imageUrl }
-          : { target_type: targetType, caption, image_url: imageUrl },
-      },
-      { onConflict: "content_output_id,platform" }
-    )
+  await markPostUploading(serviceClient, {
+    publisherId: userId,
+    contentOutputId,
+    platform: "facebook",
+    postType: "single_photo",
+    payload: pageId
+      ? { target_type: targetType, page_id: pageId, caption, image_url: imageUrl }
+      : { target_type: targetType, caption, image_url: imageUrl },
+  })
 
   try {
-    const { data: tokenData, error: tokenError } = await serviceClient.storage
-      .from("videos")
-      .download(`${userId}/facebook/token.json`)
-
-    if (tokenError) throw new Error(`Token download failed: ${tokenError.message}`)
-
-    const token_data = JSON.parse(await tokenData.text())
-    const { access_token, target_id } = await getAccessToken(token_data, targetType, pageId)
+    const token_data = await downloadTokenData(serviceClient, userId, "facebook")
+    const { access_token, target_id } = getAccessToken(token_data, targetType, pageId)
 
     const signedUrl = await getSignedImageUrl(imageUrl)
 
@@ -92,7 +82,8 @@ async function postSinglePhotoToFacebook(
     if (photoId) {
       try {
         const permaRes = await fetch(
-          `${GRAPH_API}/${photoId}?fields=permalink_url&access_token=${access_token}`
+          `${GRAPH_API}/${photoId}?fields=permalink_url`,
+          { headers: { Authorization: `Bearer ${access_token}` } }
         )
         const permaData = await permaRes.json()
         if (permaRes.ok && permaData?.permalink_url) {
@@ -103,57 +94,29 @@ async function postSinglePhotoToFacebook(
       }
     }
 
-    await serviceClient
-      .from("content_output_posts")
-      .update({
-        status: "completed",
-        external_id: photoId ?? null,
-        url: permalink,
-        error_message: null,
-        post_type: "single_photo",
-      })
-      .eq("content_output_id", contentOutputId)
-      .eq("platform", "facebook")
+    await markPostCompleted(serviceClient, {
+      contentOutputId,
+      platform: "facebook",
+      externalId: photoId ?? null,
+      url: permalink,
+      postType: "single_photo",
+    })
 
-    await serviceClient.from("notifications").insert({
-      publisher_id: userId,
-      type: "system",
+    await notifyPublisher(serviceClient, {
+      publisherId: userId,
       title: "Facebook photo posted",
       message: "Your photo has been posted to Facebook.",
-      preview_data: { facebook_photo_id: photoId, facebook_url: permalink },
-      is_read: false,
+      previewData: { facebook_photo_id: photoId, facebook_url: permalink },
     })
   } catch (err) {
-    const errorMessage = getErrorMessage(err)
-    console.error("[Facebook Photo] Failed:", errorMessage)
-
-    await serviceClient
-      .from("content_output_posts")
-      .update({ status: "failed", error_message: "Photo upload failed. Please try again." })
-      .eq("content_output_id", contentOutputId)
-      .eq("platform", "facebook")
-
-    await serviceClient.from("notifications").insert({
-      publisher_id: userId,
-      type: "system",
-      title: "Facebook photo failed",
-      message: `Photo failed to upload to Facebook. ${errorMessage}`,
-      is_read: false,
+    await handlePostFailure(serviceClient, {
+      userId,
+      contentOutputId,
+      platform: "facebook",
+      error: err,
+      notificationTitle: "Facebook photo failed",
+      notificationMessage: "Photo failed to upload to Facebook.",
     })
-
-    const msg = errorMessage.toLowerCase()
-    if (
-      msg.includes("oauthexception") ||
-      msg.includes("token has expired") ||
-      msg.includes("session has expired") ||
-      msg.includes("invalid oauth")
-    ) {
-      await serviceClient
-        .from("social_connections")
-        .update({ connected: false, connected_at: null })
-        .eq("publisher_id", userId)
-        .eq("platform", "facebook")
-    }
   }
 }
 
@@ -218,6 +181,10 @@ export async function POST(req: NextRequest) {
       chosenImage = image_source
     }
 
+    if (await isPostAlreadyInProgress(serviceClient, String(content_output_id), "facebook")) {
+      return NextResponse.json({ error: "A Facebook post is already in progress for this content." }, { status: 409 })
+    }
+
     after(
       postSinglePhotoToFacebook(
         user.id,
@@ -237,4 +204,3 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "An unexpected error occurred" }, { status: 500 })
   }
 }
-
