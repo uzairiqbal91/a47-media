@@ -14,7 +14,7 @@ import { HARDCODED_HOST_VOICE, HARDCODED_GUEST_VOICE } from '@/lib/audio/synthes
 import { downloadFile, downloadText, downloadAsZip } from '@/lib/downloads'
 import type { AudioFileMetadata, HeroImageMetadata } from '@/types/database'
 import { ContentOutputView } from './right-panels/ContentOutputView'
-import { Check, Youtube, Facebook } from 'lucide-react'
+import { Check } from 'lucide-react'
 import type { WizardData, WizardContent } from '@/types/wizard'
 import { CAROUSEL_FORMATS, getRefinementPresets, type RefinementPreset } from '@/lib/wizard/format-config'
 import { toast } from 'sonner'
@@ -24,13 +24,6 @@ import { useVideoPolling } from './hooks/useVideoPolling'
 import { useAudioGeneration } from './hooks/useAudioGeneration'
 import { useHeroImagePolling } from './hooks/useHeroImagePolling'
 import { useSilentStoryboard } from './hooks/useSilentStoryboard'
-import { useYouTubeConnection } from './hooks/useYouTubeConnection'
-import { useTikTokConnection } from './hooks/useTikTokConnection'
-import { useFacebookConnection } from './hooks/useFacebookConnection'
-import { YouTubePostModal } from './YouTubePostModal'
-import { TikTokPostModal } from './TikTokPostModal'
-import { FacebookPostModal } from './FacebookPostModal'
-import { fetchContentOutputPosts, indexPostsByPlatform } from '@/lib/social/content-output-posts'
 
 /** Lightweight shape of a content_outputs row used for version switching */
 interface ContentOutputRow {
@@ -95,15 +88,6 @@ export function Step6GenerateContent({
   // Infographic aspect ratio state
   const [selectedAspectRatio, setSelectedAspectRatio] = useState('9:16')
 
-  // Social posting state (video only)
-  const youtubeConnection = useYouTubeConnection()
-  const [showYouTubeModal, setShowYouTubeModal] = useState(false)
-  const tiktokConnection = useTikTokConnection()
-  const [showTikTokModal, setShowTikTokModal] = useState(false)
-  const facebookConnection = useFacebookConnection()
-  const [showFacebookModal, setShowFacebookModal] = useState(false)
-  const [postsByPlatform, setPostsByPlatform] = useState<Record<string, { status?: string; url?: string | null }>>({})
-
   // Background generation tracking
   const addJob = useBackgroundJobs(state => state.addJob)
   const updateJob = useBackgroundJobs(state => state.updateJob)
@@ -129,15 +113,6 @@ export function Step6GenerateContent({
     }
   }, [wizardData.runId])
 
-  const refreshPosts = useCallback(async (contentOutputId: string | null | undefined) => {
-    if (!contentOutputId) return
-    try {
-      const posts = await fetchContentOutputPosts(contentOutputId)
-      setPostsByPlatform(indexPostsByPlatform(posts))
-    } catch (err) {
-      console.error('[Step6] Failed to load content_output_posts:', err)
-    }
-  }, [])
 
   const imagePolling = useImagePolling({
     runId: wizardData.runId,
@@ -288,13 +263,6 @@ export function Step6GenerateContent({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isGenerating, content, error, currentVersion, imagePolling.imagePollingState, imagePolling.generatedImageUrls, audioGen.audioFile, heroImagePolling.heroImage, videoPolling.videoPollingState, videoPolling.videoUrl, videoPolling.videoProgress, videoPolling.videoStage, videoPolling.videoPollingElapsed, onRightPanelUpdate, templateLimitsLookup, handleSlideUpdated])
-
-  // Load per-platform post status for the current output (video only)
-  useEffect(() => {
-    if (!isVideoFormat) return
-    const currentOutput = allVersions.find(v => v.is_current) || allVersions[allVersions.length - 1]
-    void refreshPosts(currentOutput?.id)
-  }, [isVideoFormat, allVersions, refreshPosts])
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const isMultiArticle = !!(wizardData.format?.spec_details as any)?.multi_article
@@ -1327,83 +1295,6 @@ export function Step6GenerateContent({
               )}
             </Button>
 
-            {/* Post to YouTube — visible only for video format when video is ready */}
-            {isVideoFormat && videoPolling.videoPollingState === 'ready' && videoPolling.videoUrl && (() => {
-              const isPosted = postsByPlatform.youtube?.status === 'completed'
-
-              return (
-                <Button
-                  variant="outline"
-                  size="default"
-                  onClick={() => setShowYouTubeModal(true)}
-                  disabled={!youtubeConnection.isConnected || isPosted}
-                  className="w-full"
-                  title={
-                    isPosted
-                      ? 'Already posted to YouTube'
-                      : !youtubeConnection.isConnected
-                        ? 'Connect YouTube in Settings > Integrations'
-                        : 'Post this video to YouTube'
-                  }
-                >
-                  <Youtube className="w-4 h-4" />
-                  {isPosted ? 'Posted to YouTube' : 'Post to YouTube'}
-                </Button>
-              )
-            })()}
-
-            {/* Post to TikTok — visible only for video format when video is ready */}
-            {isVideoFormat && videoPolling.videoPollingState === 'ready' && videoPolling.videoUrl && (() => {
-              const isPosted = postsByPlatform.tiktok?.status === 'completed'
-
-              return (
-                <Button
-                  variant="outline"
-                  size="default"
-                  onClick={() => setShowTikTokModal(true)}
-                  disabled={!tiktokConnection.isConnected || isPosted}
-                  className="w-full"
-                  title={
-                    isPosted
-                      ? 'Already posted to TikTok'
-                      : !tiktokConnection.isConnected
-                        ? 'Connect TikTok in Settings > Integrations'
-                        : 'Post this video to TikTok'
-                  }
-                >
-                  <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
-                    <path d="M19.59 6.69a4.83 4.83 0 01-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 01-2.88 2.5 2.89 2.89 0 01-2.88-2.88 2.89 2.89 0 012.88-2.88c.28 0 .54.04.79.1v-3.5a6.37 6.37 0 00-.79-.05A6.34 6.34 0 003.15 15.3a6.34 6.34 0 0010.86 4.46 6.3 6.3 0 001.86-4.49V8.74a8.18 8.18 0 004.72 1.5V6.79a4.84 4.84 0 01-1-.1z" />
-                  </svg>
-                  {isPosted ? 'Posted to TikTok' : 'Post to TikTok'}
-                </Button>
-              )
-            })()}
-
-            {/* Post to Facebook — visible only for video format when video is ready */}
-            {isVideoFormat && videoPolling.videoPollingState === 'ready' && videoPolling.videoUrl && (() => {
-              const isPosted = postsByPlatform.facebook?.status === 'completed'
-
-              return (
-                <Button
-                  variant="outline"
-                  size="default"
-                  onClick={() => setShowFacebookModal(true)}
-                  disabled={!facebookConnection.isConnected || isPosted}
-                  className="w-full"
-                  title={
-                    isPosted
-                      ? 'Already posted to Facebook'
-                      : !facebookConnection.isConnected
-                        ? 'Connect Facebook in Settings > Integrations'
-                        : 'Post this video to Facebook'
-                  }
-                >
-                  <Facebook className="w-4 h-4" />
-                  {isPosted ? 'Posted to Facebook' : 'Post to Facebook'}
-                </Button>
-              )
-            })()}
-
             <Button
               variant="outline"
               size="default"
@@ -1414,60 +1305,6 @@ export function Step6GenerateContent({
               Done
             </Button>
           </div>
-
-          {/* YouTube Post Modal */}
-          {isVideoFormat && (() => {
-            const currentOutput = allVersions.find(v => v.is_current)
-            return (
-              <YouTubePostModal
-                open={showYouTubeModal}
-                onOpenChange={setShowYouTubeModal}
-                wizardData={wizardData}
-                videoUrl={videoPolling.videoUrl || ''}
-                contentOutputId={currentOutput?.id || (content as Record<string, any>)?.content_output_id || ''}
-                onPosted={async () => {
-                  await fetchAllVersions()
-                  await refreshPosts(currentOutput?.id || (content as Record<string, any>)?.content_output_id)
-                }}
-              />
-            )
-          })()}
-
-          {/* TikTok Post Modal */}
-          {isVideoFormat && (() => {
-            const currentOutput = allVersions.find(v => v.is_current)
-            return (
-              <TikTokPostModal
-                open={showTikTokModal}
-                onOpenChange={setShowTikTokModal}
-                wizardData={wizardData}
-                videoUrl={videoPolling.videoUrl || ''}
-                contentOutputId={currentOutput?.id || (content as Record<string, any>)?.content_output_id || ''}
-                onPosted={async () => {
-                  await fetchAllVersions()
-                  await refreshPosts(currentOutput?.id || (content as Record<string, any>)?.content_output_id)
-                }}
-              />
-            )
-          })()}
-
-          {/* Facebook Post Modal */}
-          {isVideoFormat && (() => {
-            const currentOutput = allVersions.find(v => v.is_current)
-            return (
-              <FacebookPostModal
-                open={showFacebookModal}
-                onOpenChange={setShowFacebookModal}
-                wizardData={wizardData}
-                videoUrl={videoPolling.videoUrl || ''}
-                contentOutputId={currentOutput?.id || (content as Record<string, any>)?.content_output_id || ''}
-                onPosted={async () => {
-                  await fetchAllVersions()
-                  await refreshPosts(currentOutput?.id || (content as Record<string, any>)?.content_output_id)
-                }}
-              />
-            )
-          })()}
         </>
       )}
     </div>

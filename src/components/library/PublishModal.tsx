@@ -10,10 +10,13 @@ import { downloadAsZip, downloadFile, downloadText } from '@/lib/downloads'
 import { useSocialConnections } from '@/hooks/use-social-connections'
 import { fetchContentOutputPosts, indexPostsByPlatform } from '@/lib/social/content-output-posts'
 import { toast } from 'sonner'
-import { Youtube, Facebook, Copy, Download, ExternalLink } from 'lucide-react'
+import { Youtube, Facebook, Copy, Download, ExternalLink, Twitter, Instagram, Linkedin } from 'lucide-react'
 import { YouTubePostModal } from '@/components/wizard/YouTubePostModal'
 import { TikTokPostModal } from '@/components/wizard/TikTokPostModal'
 import { FacebookPostModal } from '@/components/wizard/FacebookPostModal'
+import { XPostModal } from '@/components/library/XPostModal'
+import { InstagramPostModal } from '@/components/library/InstagramPostModal'
+import { LinkedInPostModal } from '@/components/library/LinkedInPostModal'
 
 type FormatCategory = 'video' | 'audio' | 'text' | 'graphic' | string
 
@@ -82,6 +85,9 @@ export function PublishModal({
   const [showYouTubeModal, setShowYouTubeModal] = useState(false)
   const [showTikTokModal, setShowTikTokModal] = useState(false)
   const [showFacebookModal, setShowFacebookModal] = useState(false)
+  const [showXModal, setShowXModal] = useState(false)
+  const [showInstagramModal, setShowInstagramModal] = useState(false)
+  const [showLinkedInModal, setShowLinkedInModal] = useState(false)
 
   const isVideoFormat = (format || '').toLowerCase() === 'video'
 
@@ -89,6 +95,9 @@ export function PublishModal({
   const youtubePosted = postsByPlatform.youtube?.status === 'completed'
   const tiktokPosted = postsByPlatform.tiktok?.status === 'completed'
   const facebookPosted = postsByPlatform.facebook?.status === 'completed'
+  const xPosted = postsByPlatform.x?.status === 'completed'
+  const instagramPosted = postsByPlatform.instagram?.status === 'completed'
+  const linkedinPosted = postsByPlatform.linkedin?.status === 'completed'
 
   const bestText = useMemo(() => extractBestText(details?.content), [details?.content])
 
@@ -214,8 +223,10 @@ export function PublishModal({
               </h3>
               <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
                 {videoReady
-                  ? 'Post your generated video to connected platforms.'
-                  : 'Direct posting is currently supported for video outputs only.'}
+                  ? 'Post your generated video to connected platforms (YouTube, TikTok, Facebook, X, Instagram).'
+                  : bestText
+                    ? 'Video posting requires a video output. LinkedIn supports text-only posts.'
+                    : 'Direct posting requires either a video output (most platforms) or text (LinkedIn).'}
               </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -274,6 +285,63 @@ export function PublishModal({
                 >
                   <Facebook className="w-4 h-4 text-[#1877F2]" />
                   {facebookPosted ? 'Posted' : 'Facebook'}
+                </Button>
+
+                <Button
+                  variant="outline"
+                  className="justify-start gap-2"
+                  disabled={!videoReady || !isConnected('x') || !!xPosted}
+                  onClick={() => setShowXModal(true)}
+                  title={
+                    xPosted
+                      ? 'Already posted to X'
+                      : !videoReady
+                        ? 'Generate a video output to enable posting'
+                        : !isConnected('x')
+                          ? 'Connect X in Settings > Integrations'
+                          : 'Post to X'
+                  }
+                >
+                  <Twitter className="w-4 h-4" />
+                  {xPosted ? 'Posted' : 'X'}
+                </Button>
+
+                <Button
+                  variant="outline"
+                  className="justify-start gap-2"
+                  disabled={!videoReady || !isConnected('instagram') || !!instagramPosted}
+                  onClick={() => setShowInstagramModal(true)}
+                  title={
+                    instagramPosted
+                      ? 'Already published to Instagram'
+                      : !videoReady
+                        ? 'Generate a video output to enable publishing'
+                        : !isConnected('instagram')
+                          ? 'Connect Instagram in Settings > Integrations'
+                          : 'Publish to Instagram'
+                  }
+                >
+                  <Instagram className="w-4 h-4 text-[#E4405F]" />
+                  {instagramPosted ? 'Posted' : 'Instagram'}
+                </Button>
+
+                <Button
+                  variant="outline"
+                  className="justify-start gap-2"
+                  disabled={!bestText || !isConnected('linkedin') || !!linkedinPosted}
+                  onClick={() => setShowLinkedInModal(true)}
+                  title={
+                    linkedinPosted
+                      ? 'Already posted to LinkedIn'
+                      : !bestText
+                        ? 'No text available to post'
+                        : !isConnected('linkedin')
+                          ? 'Connect LinkedIn in Settings > Integrations'
+                          : 'Post to LinkedIn'
+                  }
+                >
+                  <Linkedin className="w-4 h-4 text-[#0A66C2]" />
+                  {linkedinPosted ? 'Posted' : 'LinkedIn'}
                 </Button>
               </div>
 
@@ -348,7 +416,32 @@ export function PublishModal({
                   category={articleCategory || undefined}
                   onPosted={refresh}
                 />
+                <XPostModal
+                  open={showXModal}
+                  onOpenChange={setShowXModal}
+                  contentOutputId={details.id}
+                  defaultText={articleTitle ? `${articleTitle}\n\nProduced with A47 Media Workbench` : undefined}
+                  onPosted={refresh}
+                />
+                <InstagramPostModal
+                  open={showInstagramModal}
+                  onOpenChange={setShowInstagramModal}
+                  contentOutputId={details.id}
+                  defaultCaption={articleTitle ? `${articleTitle}\n\nProduced with A47 Media Workbench` : undefined}
+                  onPosted={refresh}
+                />
               </>
+            )}
+
+            {/* LinkedIn (text-only) */}
+            {details && (
+              <LinkedInPostModal
+                open={showLinkedInModal}
+                onOpenChange={setShowLinkedInModal}
+                contentOutputId={details.id}
+                defaultText={bestText}
+                onPosted={refresh}
+              />
             )}
           </div>
         )}
