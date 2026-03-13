@@ -5,7 +5,8 @@ import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { ArrowLeft } from 'lucide-react'
 import { DragDropZone } from '@/components/figma/DragDropZone'
-import { convertTemplate } from '@/lib/figma/api'
+import { convertTemplate, convertSvgTemplate } from '@/lib/figma/api'
+import { parseSvgToTemplate } from '@/lib/figma/svg-parser'
 import type { ConvertResponse } from '@/lib/figma/api'
 import Link from 'next/link'
 
@@ -37,6 +38,39 @@ export default function UploadTemplatePage() {
     }
   }
 
+  const handleSvgSelect = async (file: File, svgString: string) => {
+    setIsConverting(true)
+    setError(null)
+    setResult(null)
+
+    try {
+      // Parse SVG client-side
+      const templateName = file.name.replace(/\.svg$/i, '')
+      const { template, images } = parseSvgToTemplate(svgString, templateName)
+
+      if (template.layers.length === 0) {
+        setError('No layers found in the SVG file. Make sure you exported a Figma frame with visible content.')
+        setIsConverting(false)
+        return
+      }
+
+      // Send parsed data to API
+      const response = await convertSvgTemplate(template, images)
+      setResult(response)
+
+      // Auto-redirect to first template if only one was created
+      if (response.templates_created === 1 && response.templates[0]) {
+        setTimeout(() => {
+          router.push(`/dashboard/templates/${response.templates[0].template_id}`)
+        }, 1500)
+      }
+    } catch (err: any) {
+      setError(err.message || 'Failed to convert SVG template')
+    } finally {
+      setIsConverting(false)
+    }
+  }
+
   return (
     <div className="p-8 max-w-2xl mx-auto">
       {/* Header */}
@@ -50,12 +84,16 @@ export default function UploadTemplatePage() {
         </Link>
         <h1 className="text-2xl font-display font-bold text-foreground mt-2">Upload Template</h1>
         <p className="text-muted-foreground mt-1">
-          Upload a JSON file exported from the Figma plugin.
+          Upload a JSON file from the Figma plugin, or an SVG exported from Figma.
         </p>
       </div>
 
       {/* Drop Zone */}
-      <DragDropZone onFileSelect={handleFileSelect} isLoading={isConverting} />
+      <DragDropZone
+        onFileSelect={handleFileSelect}
+        onSvgSelect={handleSvgSelect}
+        isLoading={isConverting}
+      />
 
       {/* Converting State */}
       {isConverting && (

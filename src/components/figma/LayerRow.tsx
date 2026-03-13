@@ -27,6 +27,9 @@ export function LayerRow({
 }: LayerRowProps) {
   const [isExpanded, setIsExpanded] = useState(false)
 
+  const isVisible = layer.visible !== false
+  const isLocked = layer.locked === true
+
   const getTypeColor = (type: LayerType) => {
     switch (type) {
       case 'text': return 'bg-primary'
@@ -51,13 +54,17 @@ export function LayerRow({
     }
   }
 
+  const inputClass = 'w-full px-3 py-2 border border rounded-xl text-foreground text-xs focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent'
+  const labelClass = 'block text-[10px] font-semibold text-muted-foreground'
+
   return (
     <div
       className={cn(
         'border rounded-xl transition-all duration-200',
         isSelected
           ? 'border-primary bg-primary/5'
-          : 'border bg-white hover:border'
+          : 'border bg-white hover:border',
+        !isVisible && 'opacity-50'
       )}
     >
       <div className="flex items-center gap-3 p-4">
@@ -84,6 +91,49 @@ export function LayerRow({
             </svg>
           </button>
         </div>
+
+        {/* Visibility toggle */}
+        <button
+          type="button"
+          onClick={(e) => { e.stopPropagation(); onUpdate({ visible: !isVisible }) }}
+          className={cn(
+            'shrink-0 p-1 rounded transition-colors',
+            isVisible ? 'text-foreground hover:text-muted-foreground' : 'text-muted-foreground/40 hover:text-muted-foreground'
+          )}
+          title={isVisible ? 'Hide layer' : 'Show layer'}
+        >
+          {isVisible ? (
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+              <path strokeLinecap="round" strokeLinejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+            </svg>
+          ) : (
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l3.59 3.59m0 0A9.953 9.953 0 0112 5c4.478 0 8.268 2.943 9.543 7a10.025 10.025 0 01-4.132 5.411m0 0L21 21" />
+            </svg>
+          )}
+        </button>
+
+        {/* Lock toggle */}
+        <button
+          type="button"
+          onClick={(e) => { e.stopPropagation(); onUpdate({ locked: !isLocked }) }}
+          className={cn(
+            'shrink-0 p-1 rounded transition-colors',
+            isLocked ? 'text-amber-500 hover:text-amber-600' : 'text-muted-foreground/40 hover:text-muted-foreground'
+          )}
+          title={isLocked ? 'Unlock layer' : 'Lock layer'}
+        >
+          {isLocked ? (
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+            </svg>
+          ) : (
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z" />
+            </svg>
+          )}
+        </button>
 
         <div
           onClick={(e) => {
@@ -221,46 +271,189 @@ export function LayerRow({
           {/* Text-specific fields */}
           {layer.type === 'text' && (
             <>
+              {/* Font Family, Weight, Size */}
               <div className="space-y-2">
                 <label className="block text-xs font-semibold text-muted-foreground">Font</label>
-                <div className="font-mono text-xs text-muted-foreground bg-muted/50 rounded-xl p-3 border border">
-                  {layer.fontFamily || 'Inter'}, {layer.fontWeight || 400}, {layer.fontSize || 16}px
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className={labelClass}>Family</label>
+                    <input
+                      value={layer.fontFamily || 'Inter'}
+                      onChange={(e) => onUpdate({ fontFamily: e.target.value })}
+                      placeholder="Inter"
+                      className={inputClass}
+                    />
+                  </div>
+                  <div>
+                    <label className={labelClass}>Weight</label>
+                    <select
+                      value={layer.fontWeight || 400}
+                      onChange={(e) => onUpdate({ fontWeight: parseInt(e.target.value) })}
+                      className={inputClass}
+                    >
+                      {[100, 200, 300, 400, 500, 600, 700, 800, 900].map(w => (
+                        <option key={w} value={w}>{w}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={labelClass}>Size</label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={layer.fontSize || 16}
+                      onChange={(e) => onUpdate({ fontSize: parseInt(e.target.value) || 16 })}
+                      className={inputClass}
+                    />
+                  </div>
                 </div>
               </div>
 
+              {/* Text Color */}
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold text-muted-foreground">Text Color</label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={layer.textColor || '#111827'}
+                    onChange={(e) => onUpdate({ textColor: e.target.value })}
+                    className="w-8 h-8 rounded border border cursor-pointer p-0"
+                  />
+                  <input
+                    value={layer.textColor || '#111827'}
+                    onChange={(e) => onUpdate({ textColor: e.target.value })}
+                    placeholder="#111827"
+                    className={cn(inputClass, 'flex-1 font-mono')}
+                  />
+                </div>
+              </div>
+
+              {/* Text Alignment */}
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold text-muted-foreground">Text Alignment</label>
+                <div className="flex gap-1">
+                  {(['left', 'center', 'right'] as const).map(align => (
+                    <button
+                      key={align}
+                      type="button"
+                      onClick={() => onUpdate({ textAlign: align })}
+                      className={cn(
+                        'flex-1 py-2 text-xs rounded-lg border transition-colors',
+                        (layer.textAlign || 'left') === align
+                          ? 'bg-primary/10 border-primary text-primary'
+                          : 'border bg-white text-muted-foreground hover:bg-muted'
+                      )}
+                    >
+                      {align.charAt(0).toUpperCase() + align.slice(1)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Line Height & Letter Spacing */}
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-2">
+                  <label className={labelClass}>Line Height</label>
+                  <input
+                    type="number"
+                    min={0.5}
+                    max={5}
+                    step={0.1}
+                    value={layer.lineHeight ?? 1.2}
+                    onChange={(e) => onUpdate({ lineHeight: parseFloat(e.target.value) || 1.2 })}
+                    className={inputClass}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <label className={labelClass}>Letter Spacing</label>
+                  <input
+                    type="number"
+                    step={0.1}
+                    value={layer.letterSpacing ?? 0}
+                    onChange={(e) => onUpdate({ letterSpacing: parseFloat(e.target.value) || 0 })}
+                    className={inputClass}
+                  />
+                </div>
+              </div>
+
+              {/* Word / char limits */}
               <div className="grid grid-cols-3 gap-3">
                 <div className="space-y-2">
-                  <label className="block text-[10px] font-semibold text-muted-foreground">Min Words</label>
+                  <label className={labelClass}>Min Words</label>
                   <input
                     type="number"
                     min={0}
                     value={layer.minWords || 0}
                     onChange={(e) => onUpdate({ minWords: parseInt(e.target.value) || 0 })}
-                    className="w-full px-3 py-2 border border rounded-xl text-foreground text-xs focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent"
+                    className={inputClass}
                   />
                 </div>
                 <div className="space-y-2">
-                  <label className="block text-[10px] font-semibold text-muted-foreground">Max Words</label>
+                  <label className={labelClass}>Max Words</label>
                   <input
                     type="number"
                     min={0}
                     value={layer.maxWords || 0}
                     onChange={(e) => onUpdate({ maxWords: parseInt(e.target.value) || 0 })}
-                    className="w-full px-3 py-2 border border rounded-xl text-foreground text-xs focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent"
+                    className={inputClass}
                   />
                 </div>
                 <div className="space-y-2">
-                  <label className="block text-[10px] font-semibold text-muted-foreground">Max Chars</label>
+                  <label className={labelClass}>Max Chars</label>
                   <input
                     type="number"
                     min={0}
                     value={layer.maxCharacters || 0}
                     onChange={(e) => onUpdate({ maxCharacters: parseInt(e.target.value) || 0 })}
-                    className="w-full px-3 py-2 border border rounded-xl text-foreground text-xs focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent"
+                    className={inputClass}
                   />
                 </div>
               </div>
             </>
+          )}
+
+          {/* Image layer fields */}
+          {layer.type === 'image' && (
+            <div className="space-y-2">
+              <label className="block text-xs font-semibold text-muted-foreground">Image URL</label>
+              <input
+                value={layer.assetUrl || ''}
+                onChange={(e) => onUpdate({ assetUrl: e.target.value })}
+                placeholder="https://example.com/image.png"
+                className={cn(inputClass, 'font-mono')}
+              />
+              {layer.assetUrl && (
+                <div className="mt-2 rounded-lg border border overflow-hidden bg-muted/30">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={layer.assetUrl}
+                    alt={layer.name}
+                    className="w-full max-h-32 object-contain"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Decorative layer fill color */}
+          {layer.type === 'decorative' && (
+            <div className="space-y-2">
+              <label className="block text-xs font-semibold text-muted-foreground">Fill Color</label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="color"
+                  value={layer.fillColor || '#9CA3AF'}
+                  onChange={(e) => onUpdate({ fillColor: e.target.value })}
+                  className="w-8 h-8 rounded border border cursor-pointer p-0"
+                />
+                <input
+                  value={layer.fillColor || ''}
+                  onChange={(e) => onUpdate({ fillColor: e.target.value })}
+                  placeholder="#9CA3AF"
+                  className={cn(inputClass, 'flex-1 font-mono')}
+                />
+              </div>
+            </div>
           )}
 
           {/* Position fields */}
@@ -306,10 +499,36 @@ export function LayerRow({
             </div>
           </div>
 
-          {/* Opacity display */}
-          <div className="flex items-center justify-between text-xs">
-            <span className="text-muted-foreground">Opacity</span>
-            <span className="text-foreground font-mono">{Math.round(layer.opacity * 100)}%</span>
+          {/* Rotation */}
+          <div className="space-y-2">
+            <label className="block text-xs font-semibold text-muted-foreground">Rotation</label>
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                value={layer.rotation || 0}
+                onChange={(e) => onUpdate({ rotation: parseFloat(e.target.value) || 0 })}
+                className={cn(inputClass, 'flex-1')}
+              />
+              <span className="text-xs text-muted-foreground shrink-0">deg</span>
+            </div>
+          </div>
+
+          {/* Opacity slider */}
+          <div className="space-y-2">
+            <label className="block text-xs font-semibold text-muted-foreground">Opacity</label>
+            <div className="flex items-center gap-3">
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={Math.round(layer.opacity * 100)}
+                onChange={(e) => onUpdate({ opacity: parseInt(e.target.value) / 100 })}
+                className="flex-1 h-2 accent-primary cursor-pointer"
+              />
+              <span className="text-xs text-foreground font-mono w-10 text-right">
+                {Math.round(layer.opacity * 100)}%
+              </span>
+            </div>
           </div>
         </div>
       )}

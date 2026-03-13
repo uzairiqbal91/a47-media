@@ -16,6 +16,7 @@ const nextConfig = {
     serverActions: {
       bodySizeLimit: '50mb',
     },
+    proxyClientMaxBodySize: '50mb',
   },
   async headers() {
     return [
@@ -31,9 +32,9 @@ const nextConfig = {
             value: [
               "default-src 'self'",
               "script-src 'self' 'unsafe-eval' 'unsafe-inline' https://va.vercel-scripts.com",
-              "style-src 'self' 'unsafe-inline'",
+              "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
               "img-src 'self' data: blob: https:",
-              "font-src 'self' data:",
+              "font-src 'self' data: https://fonts.gstatic.com",
               "media-src 'self' blob: https://*.supabase.co https://*.heygen.ai https://static.heygen.ai https://resource.heygen.ai https://resource2.heygen.ai",
               "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://openrouter.ai",
               "frame-ancestors 'none'",

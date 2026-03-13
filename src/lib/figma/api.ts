@@ -1,4 +1,4 @@
-import { FigmaCanvasTemplate, Layer } from './types'
+import { FigmaCanvasTemplate, DraftFigmaTemplate, Layer } from './types'
 
 // --- Backend response types ---
 
@@ -32,6 +32,10 @@ export interface BackendLayer {
   }
   asset_url?: string
   rotation?: number
+  visible?: boolean
+  locked?: boolean
+  letter_spacing?: number
+  fill_color?: string
 }
 
 export interface BackendInputField {
@@ -151,6 +155,9 @@ export function mapBackendToTemplate(backend: BackendTemplate): FigmaCanvasTempl
       assetUrl: bl.asset_url,
       rotation: bl.rotation,
       textContent: bl.type === 'text' ? (bl.name || layerKey) : undefined,
+      visible: bl.visible !== false,
+      locked: bl.locked === true,
+      fillColor: bl.fill_color,
     }
 
     if (bl.type === 'text') {
@@ -158,6 +165,9 @@ export function mapBackendToTemplate(backend: BackendTemplate): FigmaCanvasTempl
       layer.fontWeight = bl.font?.weight
       layer.fontSize = bl.font?.size
       layer.textColor = bl.color
+      layer.textAlign = bl.text_align as Layer['textAlign'] || undefined
+      layer.lineHeight = bl.font?.line_height
+      layer.letterSpacing = bl.letter_spacing
       console.log('[mapBackendToTemplate] Text layer:', layer.name, 'color:', bl.color, '→ textColor:', layer.textColor)
       const limits = layerGuideline || topLevelLimits
       if (limits) {
@@ -237,6 +247,9 @@ export function mapTemplateToBackend(template: FigmaCanvasTemplate): Partial<Bac
       input_name: layer.inputName || (layer.requiresInput ? layer.id : undefined),
       asset_url: layer.assetUrl,
       rotation: layer.rotation,
+      visible: layer.visible !== false ? undefined : false,
+      locked: layer.locked === true ? true : undefined,
+      fill_color: layer.fillColor,
     }
 
     if (layer.type === 'text') {
@@ -245,10 +258,17 @@ export function mapTemplateToBackend(template: FigmaCanvasTemplate): Partial<Bac
           family: layer.fontFamily || 'Inter',
           weight: layer.fontWeight || 400,
           size: layer.fontSize || 16,
+          line_height: layer.lineHeight,
         }
       }
       if (layer.textColor) {
         backendLayer.color = layer.textColor
+      }
+      if (layer.textAlign) {
+        backendLayer.text_align = layer.textAlign
+      }
+      if (layer.letterSpacing) {
+        backendLayer.letter_spacing = layer.letterSpacing
       }
       if (layer.minWords || layer.maxWords || layer.maxCharacters) {
         backendLayer.word_count_guideline = {
@@ -313,6 +333,18 @@ export async function convertTemplate(json: Record<string, unknown>): Promise<Co
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(json),
+  })
+  return handleResponse<ConvertResponse>(response)
+}
+
+export async function convertSvgTemplate(
+  template: DraftFigmaTemplate,
+  images: { layerId: string; dataUri: string }[],
+): Promise<ConvertResponse> {
+  const response = await fetch('/api/figma/convert-svg', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ template, images }),
   })
   return handleResponse<ConvertResponse>(response)
 }

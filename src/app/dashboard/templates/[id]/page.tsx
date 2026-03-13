@@ -180,6 +180,7 @@ export default function TemplateEditPage() {
           selectedLayerId={selectedLayerId}
           onSelectLayer={setSelectedLayerId}
           onUpdateLayer={handleUpdateLayer}
+          previewUrl={template.previewUrl}
           background={template.background}
         />
         <LayerList

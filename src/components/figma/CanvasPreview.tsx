@@ -10,6 +10,7 @@ interface CanvasPreviewProps {
   selectedLayerId: string | null
   onSelectLayer: (id: string) => void
   onUpdateLayer?: (id: string, updates: Partial<Layer>) => void
+  previewUrl?: string
   background?: {
     type: string
     color?: string
@@ -24,6 +25,7 @@ export function CanvasPreview({
   selectedLayerId,
   onSelectLayer,
   onUpdateLayer,
+  previewUrl,
   background,
 }: CanvasPreviewProps) {
   const normalizeFont = useCallback((name: string) => {
@@ -59,8 +61,8 @@ export function CanvasPreview({
     document.head.appendChild(link)
   }, [layers, normalizeFont])
 
-  const maxWidth = 800
-  const maxHeight = 600
+  const maxWidth = 500
+  const maxHeight = 700
   const scale = Math.min(maxWidth / width, maxHeight / height, 1)
   const scaledWidth = width * scale
   const scaledHeight = height * scale
@@ -95,6 +97,7 @@ export function CanvasPreview({
   // Drag handlers
   const handleMouseDown = useCallback((e: React.MouseEvent, layer: Layer) => {
     if (!onUpdateLayer) return
+    if (layer.locked) return
     e.preventDefault()
     e.stopPropagation()
 
@@ -152,10 +155,27 @@ export function CanvasPreview({
           ...bgStyle,
         }}
       >
-        {layers.map((layer) => {
+        {layers.map((layer, layerIndex) => {
+          if (layer.visible === false) return null
+
           const colors = getLayerColor(layer)
           const isSelected = layer.id === selectedLayerId
           const isBeingDragged = isDragging && dragLayerIdRef.current === layer.id
+          const isLocked = layer.locked === true
+          const isTextEdited = layer.type === 'text' && layer.textContent !== layer.name
+
+          // Background for layers without asset
+          const layerBg = !layer.assetUrl && layer.type === 'decorative' && layer.fillColor
+            ? layer.fillColor
+            : !layer.assetUrl && !isTextEdited
+              ? colors.fill
+              : 'transparent'
+
+          const cursor = isLocked
+            ? 'default'
+            : onUpdateLayer
+              ? (isBeingDragged ? 'grabbing' : 'grab')
+              : 'pointer'
 
           return (
             <div
@@ -164,68 +184,86 @@ export function CanvasPreview({
               onClick={() => {
                 if (!onUpdateLayer) onSelectLayer(layer.id)
               }}
-              className="absolute transition-all duration-150"
+              className="absolute"
               style={{
                 left: layer.x * scale,
                 top: layer.y * scale,
                 width: layer.width * scale,
                 height: layer.height * scale,
-                backgroundColor: layer.assetUrl ? 'transparent' : colors.fill,
-                border: isSelected ? `2px solid ${colors.stroke}` : layer.assetUrl ? 'none' : `2px solid ${colors.stroke}`,
-                borderRadius: 4,
+                backgroundColor: layerBg,
+                border: isSelected ? `2px solid ${colors.stroke}` : 'none',
+                borderRadius: isSelected ? 4 : 0,
                 opacity: layer.opacity,
                 boxShadow: isSelected ? `0 0 0 2px ${colors.stroke}` : 'none',
-                transform: (layer.rotation && !layer.assetUrl) ? `rotate(${layer.rotation}deg)` : undefined,
-                zIndex: 'auto',
-                cursor: onUpdateLayer ? (isBeingDragged ? 'grabbing' : 'grab') : 'pointer',
-                transition: isBeingDragged ? 'none' : 'box-shadow 0.15s, border 0.15s',
+                transform: layer.rotation ? `rotate(${layer.rotation}deg)` : undefined,
+                zIndex: isSelected ? 1000 : layerIndex + 1,
+                cursor,
+                transition: isBeingDragged ? 'none' : 'box-shadow 0.15s',
                 userSelect: 'none',
               }}
             >
-              {layer.type === 'text' ? (
-                layer.textContent ? (
-                  <div
-                    style={{
-                      position: 'absolute',
-                      inset: 0,
-                      display: 'flex',
-                      alignItems: 'center',
-                      padding: `${2 * scale}px ${4 * scale}px`,
-                      fontFamily: normalizeFont(layer.fontFamily || 'Inter'),
-                      fontWeight: layer.fontWeight || 400,
-                      fontSize: `${(layer.fontSize || 16) * scale}px`,
-                      lineHeight: 1.2,
-                      color: layer.textColor || '#111827',
-                      overflow: 'hidden',
-                      pointerEvents: 'none',
-                      wordBreak: 'break-word',
-                    }}
-                  >
-                    {layer.textContent}
-                  </div>
-                ) : null
-              ) : layer.assetUrl ? (
+              {/*
+                Show asset_url image (pre-rendered from VPS) for all layers.
+                For text layers: hide asset when text has been edited (show live text instead).
+              */}
+              {layer.assetUrl && !isTextEdited && (
+                // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={layer.assetUrl}
                   alt={layer.name}
                   draggable={false}
                   style={{
+                    position: 'absolute',
+                    inset: 0,
                     width: '100%',
                     height: '100%',
                     objectFit: 'fill',
                     pointerEvents: 'none',
                   }}
                 />
-              ) : null}
+              )}
+
+              {/* Live text: only when user has edited the text content */}
+              {layer.type === 'text' && layer.textContent && (isTextEdited || !layer.assetUrl) && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    display: 'flex',
+                    alignItems: layer.textAlign === 'center' ? 'center' : 'flex-start',
+                    justifyContent: layer.textAlign === 'center' ? 'center' : layer.textAlign === 'right' ? 'flex-end' : 'flex-start',
+                    padding: `${2 * scale}px ${4 * scale}px`,
+                    fontFamily: normalizeFont(layer.fontFamily || 'Inter'),
+                    fontWeight: layer.fontWeight || 400,
+                    fontSize: `${(layer.fontSize || 16) * scale}px`,
+                    lineHeight: layer.lineHeight
+                      ? (layer.lineHeight > 5 ? `${layer.lineHeight * scale}px` : layer.lineHeight)
+                      : 1.2,
+                    letterSpacing: layer.letterSpacing ? `${layer.letterSpacing * scale}px` : undefined,
+                    textAlign: layer.textAlign || 'left',
+                    color: layer.textColor || '#111827',
+                    overflow: 'hidden',
+                    pointerEvents: 'none',
+                    wordBreak: 'break-word',
+                  }}
+                >
+                  {layer.textContent}
+                </div>
+              )}
+
+              {/* Selection label */}
               {isSelected && (
                 <span
                   className="absolute -top-5 left-0 text-[10px] font-medium px-1.5 py-0.5 rounded whitespace-nowrap text-white"
                   style={{ backgroundColor: colors.stroke }}
                 >
-                  {layer.name}
+                  {layer.name?.slice(0, 20)}
+                  {isLocked && ' (locked)'}
                 </span>
               )}
-              {layer.requiresInput && (
+
+              {/* Input indicator */}
+              {layer.requiresInput && isSelected && (
                 <span
                   className="absolute -top-5 right-0 text-[10px] font-medium px-1.5 py-0.5 rounded whitespace-nowrap flex items-center gap-0.5 bg-primary text-white"
                 >

@@ -26,6 +26,18 @@ export interface Layer {
   rotation?: number
   // Value when filling
   value?: string
+  // Visibility toggle (default true)
+  visible?: boolean
+  // Lock to prevent accidental edits (default false)
+  locked?: boolean
+  // Text alignment
+  textAlign?: 'left' | 'center' | 'right'
+  // Line height multiplier
+  lineHeight?: number
+  // Letter spacing in pixels
+  letterSpacing?: number
+  // Fill color for decorative/shape layers
+  fillColor?: string
 }
 
 export interface FigmaCanvasTemplate {
