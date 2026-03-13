@@ -21,6 +21,7 @@ import { InstagramPostModal } from '@/components/library/InstagramPostModal'
 import { LinkedInPostModal } from '@/components/library/LinkedInPostModal'
 import { PlatformButton } from '@/components/library/PlatformButton'
 import type { SocialPlatform, PostType } from '@/lib/social/posting-registry'
+import { cleanupStalePosts } from '@/lib/social/cleanup-stale-posts'
 
 type FormatCategory = 'video' | 'audio' | 'text' | 'graphic' | string
 
@@ -80,10 +81,34 @@ export function PublishModal({
   const instagramPosted = postsByPlatform.instagram?.status === 'completed'
   const linkedinPosted = postsByPlatform.linkedin?.status === 'completed'
 
-  const registryEntries = useMemo(
-    () => (details ? getPostablePlatforms(format, specName ?? '', details) : []),
-    [details, format, specName]
-  )
+  const registryEntries = useMemo(() => {
+    if (!details) return []
+    const raw = getPostablePlatforms(format, specName ?? '', details)
+
+    // Limit to combinations supported by current modals/routes.
+    return raw.filter((entry) => {
+      switch (entry.platform) {
+        case 'youtube':
+          return entry.postType === 'video'
+        case 'tiktok':
+          return entry.postType === 'video'
+        case 'facebook':
+          return entry.postType === 'video'
+        case 'x':
+          return entry.postType === 'video_tweet' || entry.postType === 'text_thread' || entry.postType === 'image_tweet'
+        case 'instagram':
+          return entry.postType === 'reel' || entry.postType === 'single_image' || entry.postType === 'carousel'
+        case 'linkedin':
+          return (
+            entry.postType === 'text' ||
+            entry.postType === 'single_image_li' ||
+            entry.postType === 'multi_image_li'
+          )
+        default:
+          return false
+      }
+    })
+  }, [details, format, specName])
 
   const buttons = useMemo(
     () =>
@@ -128,8 +153,17 @@ export function PublishModal({
 
   useEffect(() => {
     if (!open) return
-    void refresh()
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+
+    const supabase = createClient()
+    void (async () => {
+      try {
+        await cleanupStalePosts(supabase)
+      } catch (err) {
+        console.error('[PublishModal] cleanupStalePosts failed:', err)
+      }
+      await refresh()
+    })()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, contentOutputId])
 
   const handleCopy = async () => {
