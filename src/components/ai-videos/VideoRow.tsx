@@ -229,7 +229,7 @@ export function VideoRow({ video, isExpanded, onToggleExpand, onDelete, onRetry 
   const thumbRef = useRef<HTMLVideoElement>(null)
 
   // Delegate in-progress and failed to sub-components
-  if (video.status === 'pending' || video.status === 'processing') {
+  if (video.status === 'pending' || video.status === 'processing' || video.status === 'downloading') {
     return <InProgressRow video={video} onDelete={onDelete} />
   }
   if (video.status === 'failed') {

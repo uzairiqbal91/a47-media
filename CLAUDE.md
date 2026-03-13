@@ -56,7 +56,9 @@ vercel ls                  # Check deployment status
 - **Stale job cleanup**: `cleanupStaleJobs()` auto-fails rows stuck in `pending`/`processing` for >30 min. Refunds credits per stale row. Runs before submission.
 - **Poll debounce**: 10s debounce on `[id]/route.ts` via `updated_at` timestamp — prevents multi-tab external API amplification.
 - **Credit billing**: Upfront `deduct_credits` RPC → refund on failure. Per-video cost via `calculateVideoCreditCost()`. 402 response for insufficient credits.
-- **Webhook (BytePlus callback)**: `/api/webhook/byteplus-video` receives instant status callbacks. Auth via `?token=BYTEPLUS_WEBHOOK_SECRET` query param. Handles succeeded (download+reupload), failed/expired. Idempotency guard prevents race with polling. Graceful degradation: if `BYTEPLUS_WEBHOOK_SECRET` not set, polling works as before (60s interval).
+- **Webhook (BytePlus callback)**: `/api/webhook/byteplus-video` receives instant status callbacks. Auth via `?token=BYTEPLUS_WEBHOOK_SECRET` query param. Handles succeeded (download+reupload), failed/expired. Graceful degradation: if `BYTEPLUS_WEBHOOK_SECRET` not set, polling works as before (60s interval).
+- **Idempotency guard**: Both webhook and polling use CAS transition `processing → downloading` to claim the row. Only one handler proceeds; the other bails. On transient failure, catch block resets to `processing` so the next poll can retry. The `downloading` status is treated as in-progress in the UI.
+- **Video status flow**: `pending → processing → downloading → completed` (or `failed`/`cancelled`). The `downloading` state means a handler (webhook or poll) has claimed the row and is actively downloading+uploading the video.
 - **Retry with backoff**: `submitSeedanceJob()` retries 3× on 429/5xx with exponential backoff (1s/2s/4s base + jitter). Client errors (400/401/403) fail immediately.
 - **Polling interval**: 60s (was 15s). Webhook handles fast path; polling is safety net only. 30 × 60s = 30-min timeout.
 - **DashScope Wan API**: Requires `X-DashScope-Async: enable` header. `input` has prompt/negative_prompt, `parameters` has size/duration.
@@ -183,7 +185,7 @@ All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `aud
 - `/src/lib/ai/ai-video-providers.ts` — Submit/poll functions for BytePlus ModelArk + DashScope, SSRF URL allowlist, retry with exponential backoff (3× on 429/5xx)
 - `/src/app/api/ai-videos/route.ts` — GET (list, `.limit(50)`) + POST (validate, credit billing via `deduct_credits` RPC, submit to provider with optional webhook callback URL)
 - `/src/app/api/ai-videos/[id]/route.ts` — GET (poll + download + reupload, `maxDuration=120`, 10s debounce) + DELETE (soft-cancel or hard-delete, refunds credits)
-- `/src/app/api/webhook/byteplus-video/route.ts` — BytePlus webhook receiver. Auth via `?token=` query param. Handles succeeded (SSRF check → idempotency guard → download → Supabase upload → DB update), failed/expired. Uses `createServiceClient()`.
+- `/src/app/api/webhook/byteplus-video/route.ts` — BytePlus webhook receiver. Auth via `?token=` query param. Handles succeeded (SSRF check → CAS `processing→downloading` → download → Supabase upload → DB update), failed/expired. Credit refund on all error paths. Try-catch resets to `processing` on transient failure. Uses `createServiceClient()`.
 - `/supabase/migrations/20260310_create_ai_video_generations.sql` — Table + RLS + indexes
 - `/supabase/migrations/20260310_ai_videos_storage_policies.sql` — Storage bucket policies (user-scoped upload/delete, public read)
 
