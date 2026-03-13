@@ -1,6 +1,6 @@
 ---
-status: pending
-priority: p2
+status: complete
+priority: p1
 issue_id: "225"
 tags: [code-review, ai-videos, security, webhook]
 dependencies: []

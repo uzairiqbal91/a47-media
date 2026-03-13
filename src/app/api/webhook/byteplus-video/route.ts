@@ -10,10 +10,16 @@
  * Keep in sync if that logic changes.
  */
 
+import { timingSafeEqual } from 'crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
+
+function safeCompare(a: string, b: string): boolean {
+  if (a.length !== b.length) return false
+  return timingSafeEqual(Buffer.from(a), Buffer.from(b))
+}
 
 // Allow up to 120s for video download + reupload (same as [id]/route.ts)
 export const maxDuration = 120
@@ -25,7 +31,7 @@ export async function POST(req: NextRequest) {
   // 1. Auth — verify secret token in query param
   const token = req.nextUrl.searchParams.get('token')
   const expectedSecret = process.env.BYTEPLUS_WEBHOOK_SECRET
-  if (!expectedSecret || token !== expectedSecret) {
+  if (!expectedSecret || !token || !safeCompare(token, expectedSecret)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
@@ -154,6 +160,17 @@ export async function POST(req: NextRequest) {
       }
 
       const videoBuffer = await videoResponse.arrayBuffer()
+
+      // Fallback size guard: Content-Length may be absent with chunked transfer encoding
+      if (videoBuffer.byteLength > 100 * 1024 * 1024) {
+        await serviceClient
+          .from('ai_video_generations')
+          .update({ status: 'failed', error_message: 'Video file too large (>100MB)' })
+          .eq('id', row.id)
+        await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, 'video too large')
+        return NextResponse.json({ received: true })
+      }
+
       const storagePath = `${row.publisher_id}/${row.id}.mp4`
 
       console.log('[byteplus-webhook] Downloaded, uploading to storage:', { rowId: row.id, bytes: videoBuffer.byteLength })

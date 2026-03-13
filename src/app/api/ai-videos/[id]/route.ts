@@ -137,6 +137,17 @@ export async function GET(
         }
 
         const videoBuffer = await videoResponse.arrayBuffer()
+
+        // Fallback size guard: Content-Length may be absent with chunked transfer encoding
+        if (videoBuffer.byteLength > 100 * 1024 * 1024) {
+          await serviceClient
+            .from('ai_video_generations')
+            .update({ status: 'failed', error_message: 'Video file too large (>100MB)' })
+            .eq('id', row.id)
+          await refundVideoCredits(serviceClient, row.id, user.id, row.credit_cost, 'video too large')
+          return NextResponse.json({ ...row, status: 'failed' })
+        }
+
         const storagePath = `${user.id}/${row.id}.mp4`
 
         const { error: uploadError } = await serviceClient.storage
@@ -222,7 +233,7 @@ export async function DELETE(
   if (error || !row) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
   // In-progress: soft-cancel to prevent orphaned completion handler + refund credits
-  if (['pending', 'processing'].includes(row.status)) {
+  if (['pending', 'processing', 'downloading'].includes(row.status)) {
     await serviceClient
       .from('ai_video_generations')
       .update({ status: 'cancelled' })
