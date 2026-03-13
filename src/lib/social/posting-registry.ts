@@ -83,6 +83,7 @@ export const POSTING_REGISTRY: Record<string, PostingRegistryEntry[]> = {
   'graphic::Infographic': [],
 
   // Text formats → X thread + LinkedIn text
+  'text': [], // fallback for any text spec (e.g. Tweet Thread 3, Tweet Thread 5) not listed below
   'text::Blog Post Long': [],
   'text::Blog Post Short': [],
   'text::LinkedIn Post': [],
@@ -169,6 +170,7 @@ export const POSTING_REGISTRY: Record<string, PostingRegistryEntry[]> = {
   }
 
   const textKeys = [
+    'text', // fallback for Tweet Thread N and any other text spec
     'text::Blog Post Long',
     'text::Blog Post Short',
     'text::LinkedIn Post',
