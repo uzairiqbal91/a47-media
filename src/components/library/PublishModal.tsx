@@ -9,15 +9,18 @@ import { Spinner } from '@/components/ui/spinner'
 import { downloadAsZip, downloadFile, downloadText } from '@/lib/downloads'
 import { useSocialConnections } from '@/hooks/use-social-connections'
 import { fetchContentOutputPosts, indexPostsByPlatform } from '@/lib/social/content-output-posts'
-import { extractBestText, getCapabilities, getPostablePlatforms } from '@/lib/social/post-capabilities'
+import { extractBestText } from '@/lib/social/post-capabilities'
+import { getPostablePlatforms } from '@/lib/social/posting-registry'
 import { toast } from 'sonner'
-import { Youtube, Facebook, Copy, Download, ExternalLink, Twitter, Instagram, Linkedin } from 'lucide-react'
+import { Copy, Download, ExternalLink } from 'lucide-react'
 import { YouTubePostModal } from '@/components/wizard/YouTubePostModal'
 import { TikTokPostModal } from '@/components/wizard/TikTokPostModal'
 import { FacebookPostModal } from '@/components/wizard/FacebookPostModal'
 import { XPostModal } from '@/components/library/XPostModal'
 import { InstagramPostModal } from '@/components/library/InstagramPostModal'
 import { LinkedInPostModal } from '@/components/library/LinkedInPostModal'
+import { PlatformButton } from '@/components/library/PlatformButton'
+import type { SocialPlatform, PostType } from '@/lib/social/posting-registry'
 
 type FormatCategory = 'video' | 'audio' | 'text' | 'graphic' | string
 
@@ -47,13 +50,7 @@ interface ContentOutputDetails {
   video_status: 'processing' | 'completed' | 'failed' | null
 }
 
-function TikTokIcon({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 24 24" fill="currentColor">
-      <path d="M19.59 6.69a4.83 4.83 0 01-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 01-2.88 2.5 2.89 2.89 0 01-2.88-2.88 2.89 2.89 0 012.88-2.88c.28 0 .54.04.79.1v-3.5a6.37 6.37 0 00-.79-.05A6.34 6.34 0 003.15 15.3a6.34 6.34 0 0010.86 4.46 6.3 6.3 0 001.86-4.49V8.74a8.18 8.18 0 004.72 1.5V6.79a4.84 4.84 0 01-1-.1z" />
-    </svg>
-  )
-}
+type ActiveModal = { platform: SocialPlatform; postType: PostType } | null
 
 export function PublishModal({
   open,
@@ -72,15 +69,8 @@ export function PublishModal({
   const [isLoading, setIsLoading] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
 
-  const [showYouTubeModal, setShowYouTubeModal] = useState(false)
-  const [showTikTokModal, setShowTikTokModal] = useState(false)
-  const [showFacebookModal, setShowFacebookModal] = useState(false)
-  const [showXModal, setShowXModal] = useState(false)
-  const [showInstagramModal, setShowInstagramModal] = useState(false)
-  const [showLinkedInModal, setShowLinkedInModal] = useState(false)
+  const [activeModal, setActiveModal] = useState<ActiveModal>(null)
 
-  const capabilities = useMemo(() => getCapabilities(details), [details])
-  const postablePlatforms = useMemo(() => getPostablePlatforms(capabilities), [capabilities])
   const bestText = useMemo(() => extractBestText(details), [details])
 
   const youtubePosted = postsByPlatform.youtube?.status === 'completed'
@@ -89,6 +79,25 @@ export function PublishModal({
   const xPosted = postsByPlatform.x?.status === 'completed'
   const instagramPosted = postsByPlatform.instagram?.status === 'completed'
   const linkedinPosted = postsByPlatform.linkedin?.status === 'completed'
+
+  const registryEntries = useMemo(
+    () => (details ? getPostablePlatforms(format, specName ?? '', details) : []),
+    [details, format, specName]
+  )
+
+  const buttons = useMemo(
+    () =>
+      registryEntries.filter((entry) => {
+        const platform = entry.platform
+        const hasPost = !!postsByPlatform[platform]
+        return isConnected(platform) || !hasPost
+      }),
+    [registryEntries, postsByPlatform, isConnected]
+  )
+
+  const handleOpenModal = (platform: SocialPlatform, postType: PostType) => {
+    setActiveModal({ platform, postType })
+  }
 
   const refresh = async (options?: { background?: boolean }) => {
     if (!contentOutputId) return
@@ -189,10 +198,15 @@ export function PublishModal({
         )}
 
         {!isLoading && loadError && (
-          <div className="py-4 space-y-3">
+              <div className="py-4 space-y-3">
             <p className="text-sm text-destructive">{loadError}</p>
             <div className="flex gap-2">
-              <Button variant="outline" onClick={refresh}>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  void refresh()
+                }}
+              >
                 Try again
               </Button>
               <Link href={`/dashboard/history/${runId}`} className="inline-flex">
@@ -213,124 +227,47 @@ export function PublishModal({
                 In-app posting
               </h3>
               <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
-                Post your output to connected platforms. Video platforms require a completed video; LinkedIn requires text.
+                Post your output to connected platforms. Available options depend on the format and generated content.
               </p>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <Button
-                  variant="outline"
-                  className="justify-start gap-2"
-                  disabled={!postablePlatforms.includes('youtube') || !isConnected('youtube') || !!youtubePosted}
-                  onClick={() => setShowYouTubeModal(true)}
-                  title={
-                    youtubePosted
-                      ? 'Already posted to YouTube'
-                      : !capabilities.hasVideo
-                        ? 'No video available'
-                        : !isConnected('youtube')
-                          ? 'Connect YouTube in Settings > Integrations'
-                          : 'Post to YouTube'
-                  }
-                >
-                  <Youtube className="w-4 h-4 text-[#FF0000]" />
-                  {youtubePosted ? 'Posted' : 'YouTube'}
-                </Button>
+              {buttons.length > 0 ? (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {buttons.map((entry) => {
+                    const platform = entry.platform
+                    const post = postsByPlatform[platform]
+                    const posted =
+                      platform === 'youtube'
+                        ? youtubePosted
+                        : platform === 'tiktok'
+                          ? tiktokPosted
+                          : platform === 'facebook'
+                            ? facebookPosted
+                            : platform === 'x'
+                              ? xPosted
+                              : platform === 'instagram'
+                                ? instagramPosted
+                                : platform === 'linkedin'
+                                  ? linkedinPosted
+                                  : !!post?.status && post.status === 'completed'
 
-                <Button
-                  variant="outline"
-                  className="justify-start gap-2"
-                  disabled={!postablePlatforms.includes('tiktok') || !isConnected('tiktok') || !!tiktokPosted}
-                  onClick={() => setShowTikTokModal(true)}
-                  title={
-                    tiktokPosted
-                      ? 'Already posted to TikTok'
-                      : !capabilities.hasVideo
-                        ? 'No video available'
-                        : !isConnected('tiktok')
-                          ? 'Connect TikTok in Settings > Integrations'
-                          : 'Post to TikTok'
-                  }
-                >
-                  <TikTokIcon className="w-4 h-4" />
-                  {tiktokPosted ? 'Posted' : 'TikTok'}
-                </Button>
-
-                <Button
-                  variant="outline"
-                  className="justify-start gap-2"
-                  disabled={!postablePlatforms.includes('facebook') || !isConnected('facebook') || !!facebookPosted}
-                  onClick={() => setShowFacebookModal(true)}
-                  title={
-                    facebookPosted
-                      ? 'Already posted to Facebook'
-                      : !capabilities.hasVideo
-                        ? 'No video available'
-                        : !isConnected('facebook')
-                          ? 'Connect Facebook in Settings > Integrations'
-                          : 'Post to Facebook'
-                  }
-                >
-                  <Facebook className="w-4 h-4 text-[#1877F2]" />
-                  {facebookPosted ? 'Posted' : 'Facebook'}
-                </Button>
-
-                <Button
-                  variant="outline"
-                  className="justify-start gap-2"
-                  disabled={!postablePlatforms.includes('x') || !isConnected('x') || !!xPosted}
-                  onClick={() => setShowXModal(true)}
-                  title={
-                    xPosted
-                      ? 'Already posted to X'
-                      : !capabilities.hasVideo
-                        ? 'No video available'
-                        : !isConnected('x')
-                          ? 'Connect X in Settings > Integrations'
-                          : 'Post to X'
-                  }
-                >
-                  <Twitter className="w-4 h-4" />
-                  {xPosted ? 'Posted' : 'X'}
-                </Button>
-
-                <Button
-                  variant="outline"
-                  className="justify-start gap-2"
-                  disabled={!postablePlatforms.includes('instagram') || !isConnected('instagram') || !!instagramPosted}
-                  onClick={() => setShowInstagramModal(true)}
-                  title={
-                    instagramPosted
-                      ? 'Already published to Instagram'
-                      : !capabilities.hasVideo
-                        ? 'No video available'
-                        : !isConnected('instagram')
-                          ? 'Connect Instagram in Settings > Integrations'
-                          : 'Publish to Instagram'
-                  }
-                >
-                  <Instagram className="w-4 h-4 text-[#E4405F]" />
-                  {instagramPosted ? 'Posted' : 'Instagram'}
-                </Button>
-
-                <Button
-                  variant="outline"
-                  className="justify-start gap-2"
-                  disabled={!postablePlatforms.includes('linkedin') || !isConnected('linkedin') || !!linkedinPosted}
-                  onClick={() => setShowLinkedInModal(true)}
-                  title={
-                    linkedinPosted
-                      ? 'Already posted to LinkedIn'
-                      : !capabilities.hasText
-                        ? 'No text available'
-                        : !isConnected('linkedin')
-                          ? 'Connect LinkedIn in Settings > Integrations'
-                          : 'Post to LinkedIn'
-                  }
-                >
-                  <Linkedin className="w-4 h-4 text-[#0A66C2]" />
-                  {linkedinPosted ? 'Posted' : 'LinkedIn'}
-                </Button>
-              </div>
+                    return (
+                      <PlatformButton
+                        key={platform}
+                        platform={platform}
+                        label={entry.label}
+                        connected={isConnected(platform)}
+                        posted={posted}
+                        postUrl={post?.url}
+                        onClick={() => handleOpenModal(entry.platform, entry.postType)}
+                      />
+                    )
+                  })}
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                  This format does not support direct posting. Use Copy & Export to share your content manually.
+                </p>
+              )}
 
               <div className="flex items-center gap-2">
                 <Link href="/dashboard/settings?tab=integrations" className="text-xs text-primary hover:text-primary/80 font-semibold font-['Montserrat',sans-serif]">
@@ -371,72 +308,101 @@ export function PublishModal({
             </section>
 
             {/* Posting modals */}
-            {capabilities.hasVideo && details.video_url && (
+            {details && activeModal && (
               <>
-                <YouTubePostModal
-                  open={showYouTubeModal}
-                  onOpenChange={setShowYouTubeModal}
-                  wizardData={undefined}
-                  videoUrl={details.video_url}
-                  contentOutputId={details.id}
-                  videoTitle={articleTitle || undefined}
-                  summary={articleSummary || undefined}
-                  category={articleCategory || undefined}
-                  onPosted={() => refresh({ background: true })}
-                />
-                <TikTokPostModal
-                  open={showTikTokModal}
-                  onOpenChange={setShowTikTokModal}
-                  videoUrl={details.video_url}
-                  contentOutputId={details.id}
-                  videoTitle={articleTitle || undefined}
-                  onPosted={() => refresh({ background: true })}
-                />
-                <FacebookPostModal
-                  open={showFacebookModal}
-                  onOpenChange={setShowFacebookModal}
-                  wizardData={undefined}
-                  videoUrl={details.video_url}
-                  contentOutputId={details.id}
-                  videoTitle={articleTitle || undefined}
-                  summary={articleSummary || undefined}
-                  category={articleCategory || undefined}
-                  onPosted={() => refresh({ background: true })}
-                />
-                <InstagramPostModal
-                  open={showInstagramModal}
-                  onOpenChange={setShowInstagramModal}
-                  contentOutputId={details.id}
-                  defaultCaption={articleTitle ? `${articleTitle}\n\nProduced with A47 Media Workbench` : undefined}
-                  onPosted={() => refresh({ background: true })}
-                />
+                {activeModal.platform === 'youtube' && details.video_url && (
+                  <YouTubePostModal
+                    open={true}
+                    onOpenChange={(open) => {
+                      if (!open) setActiveModal(null)
+                    }}
+                    wizardData={undefined}
+                    videoUrl={details.video_url}
+                    contentOutputId={details.id}
+                    videoTitle={articleTitle || undefined}
+                    summary={articleSummary || undefined}
+                    category={articleCategory || undefined}
+                    onPosted={() => refresh({ background: true })}
+                  />
+                )}
+
+                {activeModal.platform === 'tiktok' && details.video_url && (
+                  <TikTokPostModal
+                    open={true}
+                    onOpenChange={(open) => {
+                      if (!open) setActiveModal(null)
+                    }}
+                    videoUrl={details.video_url}
+                    contentOutputId={details.id}
+                    videoTitle={articleTitle || undefined}
+                    onPosted={() => refresh({ background: true })}
+                  />
+                )}
+
+                {activeModal.platform === 'facebook' && details.video_url && (
+                  <FacebookPostModal
+                    open={true}
+                    onOpenChange={(open) => {
+                      if (!open) setActiveModal(null)
+                    }}
+                    wizardData={undefined}
+                    videoUrl={details.video_url}
+                    contentOutputId={details.id}
+                    videoTitle={articleTitle || undefined}
+                    summary={articleSummary || undefined}
+                    category={articleCategory || undefined}
+                    onPosted={() => refresh({ background: true })}
+                  />
+                )}
+
+                {activeModal.platform === 'instagram' && (
+                  <InstagramPostModal
+                    open={true}
+                    onOpenChange={(open) => {
+                      if (!open) setActiveModal(null)
+                    }}
+                    contentOutputId={details.id}
+                    defaultCaption={
+                      articleTitle ? `${articleTitle}\n\nProduced with A47 Media Workbench` : undefined
+                    }
+                    postType={activeModal.postType === 'carousel' ? 'carousel' : activeModal.postType === 'single_image' ? 'single_image' : 'reel'}
+                    onPosted={() => refresh({ background: true })}
+                  />
+                )}
+
+                {activeModal.platform === 'x' && (
+                  <XPostModal
+                    open={true}
+                    onOpenChange={(open) => {
+                      if (!open) setActiveModal(null)
+                    }}
+                    contentOutputId={details.id}
+                    defaultText={
+                      articleTitle
+                        ? `${articleTitle}\n\nProduced with A47 Media Workbench`
+                        : bestText || undefined
+                    }
+                    onPosted={() => refresh({ background: true })}
+                  />
+                )}
+
+                {activeModal.platform === 'linkedin' && (
+                  <LinkedInPostModal
+                    open={true}
+                    onOpenChange={(open) => {
+                      if (!open) setActiveModal(null)
+                    }}
+                    contentOutputId={details.id}
+                    defaultText={bestText}
+                    postType={
+                      activeModal.postType === 'single_image_li' || activeModal.postType === 'multi_image_li'
+                        ? activeModal.postType
+                        : 'text'
+                    }
+                    onPosted={() => refresh({ background: true })}
+                  />
+                )}
               </>
-            )}
-
-            {/* X posting modal: available for both video + text-only outputs */}
-            {details && (
-              <XPostModal
-                open={showXModal}
-                onOpenChange={setShowXModal}
-                contentOutputId={details.id}
-                defaultText={
-                  articleTitle
-                    ? `${articleTitle}\n\nProduced with A47 Media Workbench`
-                    : bestText || undefined
-                }
-                onPosted={() => refresh({ background: true })}
-              />
-            )}
-
-            {/* LinkedIn (text-only) */}
-            {details && (
-              <LinkedInPostModal
-                open={showLinkedInModal}
-                onOpenChange={setShowLinkedInModal}
-                contentOutputId={details.id}
-                defaultText={bestText}
-                onPosted={() => refresh({ background: true })}
-              />
             )}
           </div>
         )}
