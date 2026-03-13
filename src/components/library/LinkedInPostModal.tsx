@@ -14,25 +14,62 @@ interface LinkedInPostModalProps {
   contentOutputId: string
   defaultText?: string
   onPosted?: () => void
+  postType?: 'text' | 'single_image_li' | 'multi_image_li'
 }
 
-type ModalState = 'idle' | 'posting' | 'success' | 'error'
+type ModalState = 'idle' | 'loading_images' | 'posting' | 'success' | 'error'
 
-export function LinkedInPostModal({ open, onOpenChange, contentOutputId, defaultText, onPosted }: LinkedInPostModalProps) {
+export function LinkedInPostModal({
+  open,
+  onOpenChange,
+  contentOutputId,
+  defaultText,
+  onPosted,
+  postType = 'text',
+}: LinkedInPostModalProps) {
   const [text, setText] = useState('')
   const [visibility, setVisibility] = useState<'PUBLIC' | 'CONNECTIONS'>('PUBLIC')
   const [modalState, setModalState] = useState<ModalState>('idle')
   const [errorMessage, setErrorMessage] = useState('')
   const [pollingCount, setPollingCount] = useState(0)
+  const [imageUrls, setImageUrls] = useState<string[]>([])
 
   useEffect(() => {
-    if (open && modalState === 'idle') {
-      setText(defaultText || '')
-      setVisibility('PUBLIC')
-      setErrorMessage('')
-      setPollingCount(0)
+    if (!open) return
+    if (modalState !== 'idle' && modalState !== 'error') return
+
+    setText(defaultText || '')
+    setVisibility('PUBLIC')
+    setErrorMessage('')
+    setPollingCount(0)
+    setImageUrls([])
+
+    // For image-based post types, pre-load candidate images for preview.
+    if (postType === 'single_image_li' || postType === 'multi_image_li') {
+      setModalState('loading_images')
+      const supabase = createClient()
+      supabase
+        .from('content_outputs')
+        .select('infographic_image, generated_image_urls')
+        .eq('id', contentOutputId)
+        .single()
+        .then(({ data }) => {
+          const urls: string[] = []
+          if (data?.infographic_image?.image_url) {
+            urls.push(data.infographic_image.image_url)
+          }
+          if (Array.isArray(data?.generated_image_urls)) {
+            for (const url of data.generated_image_urls) {
+              if (typeof url === 'string') urls.push(url)
+            }
+          }
+          setImageUrls(Array.from(new Set(urls)))
+        })
+        .finally(() => {
+          setModalState('idle')
+        })
     }
-  }, [open, defaultText, modalState])
+  }, [open, defaultText, modalState, postType, contentOutputId])
 
   useEffect(() => {
     if (modalState !== 'posting' || !contentOutputId) return
@@ -93,7 +130,14 @@ export function LinkedInPostModal({ open, onOpenChange, contentOutputId, default
     setPollingCount(0)
 
     try {
-      const res = await fetch('/api/linkedin/post-text', {
+      const endpoint =
+        postType === 'single_image_li'
+          ? '/api/linkedin/post-image'
+          : postType === 'multi_image_li'
+            ? '/api/linkedin/post-multi-image'
+            : '/api/linkedin/post-text'
+
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -119,7 +163,7 @@ export function LinkedInPostModal({ open, onOpenChange, contentOutputId, default
     onOpenChange(nextOpen)
   }
 
-  const disabled = modalState === 'posting' || modalState === 'success'
+  const disabled = modalState === 'posting' || modalState === 'success' || modalState === 'loading_images'
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
@@ -127,7 +171,11 @@ export function LinkedInPostModal({ open, onOpenChange, contentOutputId, default
         <DialogHeader>
           <DialogTitle className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold flex items-center gap-2">
             <Linkedin className="h-5 w-5 text-[#0A66C2]" />
-            Post to LinkedIn
+            {postType === 'single_image_li'
+              ? 'Post image to LinkedIn'
+              : postType === 'multi_image_li'
+                ? 'Post carousel to LinkedIn'
+                : 'Post to LinkedIn'}
           </DialogTitle>
         </DialogHeader>
 
@@ -173,6 +221,38 @@ export function LinkedInPostModal({ open, onOpenChange, contentOutputId, default
                 </SelectContent>
               </Select>
             </div>
+
+            {(postType === 'single_image_li' || postType === 'multi_image_li') && (
+              <div className="space-y-2">
+                <label className="text-sm font-semibold font-['Montserrat',sans-serif]">
+                  Images to include {imageUrls.length ? `(${imageUrls.length})` : ''}
+                </label>
+                {modalState === 'loading_images' && (
+                  <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                    Loading images from this output...
+                  </p>
+                )}
+                {modalState !== 'loading_images' && imageUrls.length === 0 && (
+                  <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                    No images were found on this content output.
+                  </p>
+                )}
+                {imageUrls.length > 0 && (
+                  <div className="grid grid-cols-3 gap-2">
+                    {imageUrls.map((url) => (
+                      <div key={url} className="relative w-full pb-[100%] overflow-hidden rounded-sm border bg-muted">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={url}
+                          alt=""
+                          className="absolute inset-0 h-full w-full object-cover"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="space-y-2">
               <label className="text-sm font-semibold font-['Montserrat',sans-serif]">

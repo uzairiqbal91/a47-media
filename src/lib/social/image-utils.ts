@@ -1,4 +1,6 @@
 import sharp from 'sharp'
+import { createServiceClient } from '@/lib/supabase/server'
+import { parseSupabaseVideoUrl } from '@/lib/storage/parseSupabaseVideoUrl'
 
 /**
  * Download an image from a URL and return it as a Buffer.
@@ -31,4 +33,32 @@ export async function ensureJpeg(imageUrl: string): Promise<Buffer> {
 
   return image.jpeg({ quality: 90 }).toBuffer()
 }
+
+/**
+ * Generate a short-lived signed URL for a Supabase-hosted image so that
+ * external platforms (Instagram, Facebook, etc.) can fetch it.
+ *
+ * - If the URL is not a Supabase Storage URL, returns it unchanged.
+ * - If signing fails for any reason, falls back to the original URL.
+ */
+export async function getSignedImageUrl(imageUrl: string): Promise<string> {
+  try {
+    if (!imageUrl.includes('/storage/v1/object/')) return imageUrl
+
+    const { bucket, path } = parseSupabaseVideoUrl(imageUrl)
+    const serviceClient = await createServiceClient()
+    const { data, error } = await serviceClient.storage
+      .from(bucket)
+      .createSignedUrl(path, 3600)
+
+    if (error || !data?.signedUrl) {
+      return imageUrl
+    }
+
+    return data.signedUrl
+  } catch {
+    return imageUrl
+  }
+}
+
 

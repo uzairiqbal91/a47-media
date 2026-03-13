@@ -19,9 +19,10 @@ interface InstagramPostModalProps {
   contentOutputId: string
   defaultCaption?: string
   onPosted?: () => void
+  postType?: 'reel' | 'single_image' | 'carousel'
 }
 
-type ModalState = 'idle' | 'loading_accounts' | 'posting' | 'success' | 'error'
+type ModalState = 'idle' | 'loading_accounts' | 'loading_images' | 'posting' | 'success' | 'error'
 
 export function InstagramPostModal({
   open,
@@ -29,6 +30,7 @@ export function InstagramPostModal({
   contentOutputId,
   defaultCaption,
   onPosted,
+  postType = 'reel',
 }: InstagramPostModalProps) {
   const [caption, setCaption] = useState('')
   const [accounts, setAccounts] = useState<InstagramAccount[]>([])
@@ -37,6 +39,7 @@ export function InstagramPostModal({
   const [errorMessage, setErrorMessage] = useState('')
   const [permalink, setPermalink] = useState<string | null>(null)
   const [pollingCount, setPollingCount] = useState(0)
+  const [imageUrls, setImageUrls] = useState<string[]>([])
 
   useEffect(() => {
     if (!open) return
@@ -46,6 +49,7 @@ export function InstagramPostModal({
     setErrorMessage('')
     setPermalink(null)
     setPollingCount(0)
+    setImageUrls([])
     setModalState('loading_accounts')
 
     fetch('/api/instagram/accounts')
@@ -65,7 +69,32 @@ export function InstagramPostModal({
         setSelectedAccountId('')
         setModalState('idle')
       })
-  }, [open, defaultCaption, modalState])
+
+    if (postType === 'single_image' || postType === 'carousel') {
+      const supabase = createClient()
+      setModalState('loading_images')
+      supabase
+        .from('content_outputs')
+        .select('infographic_image, generated_image_urls')
+        .eq('id', contentOutputId)
+        .single()
+        .then(({ data }) => {
+          const urls: string[] = []
+          if (data?.infographic_image?.image_url) {
+            urls.push(data.infographic_image.image_url)
+          }
+          if (Array.isArray(data?.generated_image_urls)) {
+            for (const url of data.generated_image_urls) {
+              if (typeof url === 'string') urls.push(url)
+            }
+          }
+          setImageUrls(Array.from(new Set(urls)))
+        })
+        .finally(() => {
+          setModalState('idle')
+        })
+    }
+  }, [open, defaultCaption, modalState, postType, contentOutputId])
 
   useEffect(() => {
     if (modalState !== 'posting' || !contentOutputId) return
@@ -127,7 +156,14 @@ export function InstagramPostModal({
     setPollingCount(0)
 
     try {
-      const res = await fetch('/api/instagram/post-video', {
+      let endpoint = '/api/instagram/post-video'
+      if (postType === 'single_image') {
+        endpoint = '/api/instagram/post-image'
+      } else if (postType === 'carousel') {
+        endpoint = '/api/instagram/post-carousel'
+      }
+
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -153,7 +189,8 @@ export function InstagramPostModal({
     onOpenChange(nextOpen)
   }
 
-  const disabled = modalState === 'posting' || modalState === 'success' || modalState === 'loading_accounts'
+  const disabled =
+    modalState === 'posting' || modalState === 'success' || modalState === 'loading_accounts' || modalState === 'loading_images'
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
@@ -161,7 +198,11 @@ export function InstagramPostModal({
         <DialogHeader>
           <DialogTitle className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold flex items-center gap-2">
             <Instagram className="h-5 w-5 text-[#E4405F]" />
-            Publish to Instagram
+            {postType === 'single_image'
+              ? 'Post image to Instagram'
+              : postType === 'carousel'
+                ? 'Post carousel to Instagram'
+                : 'Publish to Instagram'}
           </DialogTitle>
         </DialogHeader>
 
@@ -232,6 +273,37 @@ export function InstagramPostModal({
                 </p>
               )}
             </div>
+
+            {(postType === 'single_image' || postType === 'carousel') && (
+              <div className="space-y-2">
+                <label className="text-sm font-semibold font-['Montserrat',sans-serif]">
+                  Images to include {imageUrls.length ? `(${imageUrls.length})` : ''}
+                </label>
+                <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                  Images will be published as high-quality JPEGs for Instagram.
+                </p>
+                {modalState === 'loading_images' && (
+                  <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                    Loading images from this output...
+                  </p>
+                )}
+                {modalState !== 'loading_images' && imageUrls.length === 0 && (
+                  <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                    No images were found on this content output.
+                  </p>
+                )}
+                {imageUrls.length > 0 && (
+                  <div className="grid grid-cols-3 gap-2">
+                    {imageUrls.map(url => (
+                      <div key={url} className="relative w-full pb-[100%] overflow-hidden rounded-sm border bg-muted">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={url} alt="" className="absolute inset-0 h-full w-full object-cover" />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="space-y-2">
               <label className="text-sm font-semibold font-['Montserrat',sans-serif]">
