@@ -1,13 +1,20 @@
 import { NextRequest, NextResponse } from "next/server"
 import { after } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
+import { verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
+import {
+  getErrorMessage,
+  isPostAlreadyInProgress,
+  downloadTokenData,
+  markPostUploading,
+  markPostCompleted,
+  notifyPublisher,
+  handlePostFailure,
+} from "@/lib/social/post-helpers"
 
-function getErrorMessage(err: unknown): string {
-  if (err instanceof Error) return err.message
-  return String(err)
-}
+export const maxDuration = 300
 
-async function postToLinkedIn(
+async function postToLinkedInPostsApi(
   userId: string,
   contentOutputId: string,
   text: string,
@@ -15,32 +22,19 @@ async function postToLinkedIn(
 ) {
   const serviceClient = await createServiceClient()
 
-  // Mark uploading
-  await serviceClient
-    .from("content_output_posts")
-    .upsert(
-      {
-        publisher_id: userId,
-        content_output_id: contentOutputId,
-        platform: "linkedin",
-        method: "api",
-        status: "uploading",
-        error_message: null,
-        payload: { text, visibility },
-      },
-      { onConflict: "content_output_id,platform" }
-    )
+  await markPostUploading(serviceClient, {
+    publisherId: userId,
+    contentOutputId,
+    platform: "linkedin",
+    postType: "text",
+    payload: { text, visibility },
+  })
 
   try {
-    const { data: tokenData, error: tokenError } = await serviceClient.storage
-      .from("videos")
-      .download(`${userId}/linkedin/token.json`)
-
-    if (tokenError) throw new Error(`Token download failed: ${tokenError.message}`)
-    const token_data = JSON.parse(await tokenData.text())
-    const access_token: string | undefined = token_data.access_token
-    const member_urn: string | undefined = token_data.member_urn
-    const expires_at: number | undefined = token_data.expires_at
+    const token_data = await downloadTokenData(serviceClient, userId, "linkedin")
+    const access_token = token_data.access_token as string | undefined
+    const member_urn = token_data.member_urn as string | undefined
+    const expires_at = token_data.expires_at as number | undefined
 
     if (!access_token || !member_urn) throw new Error("LinkedIn connection is missing or invalid. Please reconnect.")
     const now = Math.floor(Date.now() / 1000)
@@ -50,76 +44,59 @@ async function postToLinkedIn(
 
     const body = {
       author: member_urn,
+      commentary: text,
+      visibility,
+      distribution: { feedDistribution: "MAIN_FEED" },
       lifecycleState: "PUBLISHED",
-      specificContent: {
-        "com.linkedin.ugc.ShareContent": {
-          shareCommentary: { text },
-          shareMediaCategory: "NONE",
-        },
-      },
-      visibility: {
-        "com.linkedin.ugc.MemberNetworkVisibility": visibility,
-      },
     }
 
-    const res = await fetch("https://api.linkedin.com/v2/ugcPosts", {
+    const res = await fetch("https://api.linkedin.com/rest/posts", {
       method: "POST",
       headers: {
         Authorization: `Bearer ${access_token}`,
         "Content-Type": "application/json",
+        "Linkedin-Version": "202602",
         "X-Restli-Protocol-Version": "2.0.0",
       },
       body: JSON.stringify(body),
     })
 
     const textBody = await res.text()
-    const externalId = res.headers.get("x-restli-id") || null
+    let externalId: string | null = null
+    try {
+      const json = textBody ? JSON.parse(textBody) : null
+      externalId = json?.id ?? null
+    } catch {
+      // Non-JSON body; keep externalId as null.
+    }
+
     if (!res.ok) {
       throw new Error(textBody || "LinkedIn post failed")
     }
 
-    await serviceClient
-      .from("content_output_posts")
-      .update({
-        status: "completed",
-        external_id: externalId,
-        url: null,
-        error_message: null,
-      })
-      .eq("content_output_id", contentOutputId)
-      .eq("platform", "linkedin")
+    await markPostCompleted(serviceClient, {
+      contentOutputId,
+      platform: "linkedin",
+      externalId,
+      url: null,
+      postType: "text",
+    })
 
-    await serviceClient.from("notifications").insert({
-      publisher_id: userId,
-      type: "system",
+    await notifyPublisher(serviceClient, {
+      publisherId: userId,
       title: "Posted to LinkedIn",
-      message: `Your post has been published to LinkedIn.`,
-      preview_data: externalId ? { linkedin_post_id: externalId } : null,
-      is_read: false,
+      message: "Your post has been published to LinkedIn.",
+      previewData: externalId ? { linkedin_post_id: externalId } : null,
     })
   } catch (err) {
-    const message = getErrorMessage(err)
-    await serviceClient
-      .from("content_output_posts")
-      .update({ status: "failed", error_message: message })
-      .eq("content_output_id", contentOutputId)
-      .eq("platform", "linkedin")
-
-    await serviceClient.from("notifications").insert({
-      publisher_id: userId,
-      type: "system",
-      title: "LinkedIn post failed",
-      message: `Failed to post to LinkedIn. ${message}`,
-      is_read: false,
+    await handlePostFailure(serviceClient, {
+      userId,
+      contentOutputId,
+      platform: "linkedin",
+      error: err,
+      notificationTitle: "LinkedIn post failed",
+      notificationMessage: "Failed to post to LinkedIn.",
     })
-
-    if (message.toLowerCase().includes("expired") || message.toLowerCase().includes("reconnect")) {
-      await serviceClient
-        .from("social_connections")
-        .update({ connected: false, connected_at: null })
-        .eq("publisher_id", userId)
-        .eq("platform", "linkedin")
-    }
   }
 }
 
@@ -135,30 +112,24 @@ export async function POST(req: NextRequest) {
     }
 
     const serviceClient = await createServiceClient()
+    const owned = await verifyContentOutputOwnership(serviceClient, String(content_output_id), user.id)
+    if (!owned) return NextResponse.json({ error: "Content output not found" }, { status: 404 })
 
-    const { data: output } = await serviceClient
-      .from("content_outputs")
-      .select("run_id")
-      .eq("id", content_output_id)
-      .single()
-
-    if (!output?.run_id) return NextResponse.json({ error: "Content output not found" }, { status: 404 })
-
-    const { data: run } = await serviceClient
-      .from("runs")
-      .select("publisher_id")
-      .eq("id", output.run_id)
-      .single()
-
-    if (!run || run.publisher_id !== user.id) {
-      return NextResponse.json({ error: "Content output not found" }, { status: 404 })
+    if (await isPostAlreadyInProgress(serviceClient, String(content_output_id), "linkedin")) {
+      return NextResponse.json({ error: "A LinkedIn post is already in progress for this content." }, { status: 409 })
     }
 
-    after(postToLinkedIn(user.id, content_output_id, String(text), visibility === "CONNECTIONS" ? "CONNECTIONS" : "PUBLIC"))
+    after(
+      postToLinkedInPostsApi(
+        user.id,
+        String(content_output_id),
+        String(text),
+        visibility === "CONNECTIONS" ? "CONNECTIONS" : "PUBLIC"
+      )
+    )
     return NextResponse.json({ message: "LinkedIn post started." })
   } catch (err) {
     console.error("[LinkedIn Post] Error:", err)
     return NextResponse.json({ error: "An unexpected error occurred" }, { status: 500 })
   }
 }
-

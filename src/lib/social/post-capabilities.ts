@@ -21,15 +21,13 @@ export const PLATFORM_CONTENT_MATRIX: Record<PostContentKind, string[]> = {
   carousel: ['instagram', 'facebook', 'linkedin'],
 }
 
-/** Minimal shape accepted by getCapabilities and extractBestText (content_output fields). */
-export interface ContentOutputDetailsLike {
-  content?: unknown
-  carousel_copy?: { slides?: Array<{ content?: Record<string, unknown> }> } | null
-  video_status?: 'processing' | 'completed' | 'failed' | null
-  video_url?: string | null
-  infographic_image?: { image_url?: string } | null
-  generated_image_urls?: string[] | null
-}
+import type { ContentOutputDetails } from '@/types/content-output'
+
+/** @deprecated Use ContentOutputDetails from @/types/content-output instead. */
+export type ContentOutputDetailsLike = Pick<
+  ContentOutputDetails,
+  'content' | 'carousel_copy' | 'video_status' | 'video_url' | 'infographic_image' | 'generated_image_urls'
+>
 
 /**
  * Extract best available text from content_output (content body/sections or carousel slide text).

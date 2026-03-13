@@ -6,6 +6,8 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { CheckCircle, AlertCircle, Loader2, ExternalLink, Twitter } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
+import type { TweetThreadOutput } from '@/types/text-content'
+import { isTweetThreadOutput } from '@/types/text-content'
 
 interface XPostModalProps {
   open: boolean
@@ -17,7 +19,8 @@ interface XPostModalProps {
 
 type ModalState = 'idle' | 'posting' | 'success' | 'error'
 
-const TWEET_MAX = 280
+// Allow longer text so we can split into a thread of 280-char tweets server-side.
+const TWEET_MAX = 4000
 
 export function XPostModal({ open, onOpenChange, contentOutputId, defaultText, onPosted }: XPostModalProps) {
   const [text, setText] = useState('')
@@ -27,13 +30,68 @@ export function XPostModal({ open, onOpenChange, contentOutputId, defaultText, o
   const [pollingCount, setPollingCount] = useState(0)
 
   useEffect(() => {
-    if (open && modalState === 'idle') {
-      setText((defaultText || 'Produced with A47 Media Workbench').slice(0, TWEET_MAX))
-      setErrorMessage('')
-      setTweetUrl(null)
-      setPollingCount(0)
+    if (!open || modalState !== 'idle') return
+
+    let cancelled = false
+
+    const hydrateDefaultText = async () => {
+      try {
+        const supabase = createClient()
+        const { data, error } = await supabase
+          .from('content_outputs')
+          .select('content')
+          .eq('id', contentOutputId)
+          .single()
+
+        if (error || !data?.content) {
+          if (!cancelled) {
+            setText('Produced with A47 Media Workbench')
+            setErrorMessage('')
+            setTweetUrl(null)
+            setPollingCount(0)
+          }
+          return
+        }
+
+        const content = data.content as unknown
+        if (isTweetThreadOutput(content)) {
+          const thread = content as TweetThreadOutput
+          const lines = Array.from(thread.content.tweets)
+            .sort((a, b) => a.position - b.position)
+            .map((t) => t.text?.trim() || '')
+            .filter((t) => t.length > 0)
+
+          const threadText = lines.join('\n\n')
+          if (!cancelled) {
+            setText(threadText.slice(0, TWEET_MAX))
+            setErrorMessage('')
+            setTweetUrl(null)
+            setPollingCount(0)
+          }
+        } else if (!cancelled) {
+          const fallback = defaultText || 'Produced with A47 Media Workbench'
+          setText(fallback.slice(0, TWEET_MAX))
+          setErrorMessage('')
+          setTweetUrl(null)
+          setPollingCount(0)
+        }
+      } catch {
+        if (!cancelled) {
+          const fallback = defaultText || 'Produced with A47 Media Workbench'
+          setText(fallback.slice(0, TWEET_MAX))
+          setErrorMessage('')
+          setTweetUrl(null)
+          setPollingCount(0)
+        }
+      }
     }
-  }, [open, defaultText, modalState])
+
+    void hydrateDefaultText()
+
+    return () => {
+      cancelled = true
+    }
+  }, [open, modalState, contentOutputId, defaultText])
 
   useEffect(() => {
     if (modalState !== 'posting' || !contentOutputId) return
@@ -89,11 +147,12 @@ export function XPostModal({ open, onOpenChange, contentOutputId, defaultText, o
     setPollingCount(0)
 
     try {
-      const res = await fetch('/api/x/post-video', {
+      const res = await fetch('/api/x/post', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           content_output_id: contentOutputId,
+          // Send full text (up to TWEET_MAX); backend will split into a thread of 280-char tweets.
           tweet_text: text.slice(0, TWEET_MAX),
         }),
       })

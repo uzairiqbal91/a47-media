@@ -60,6 +60,7 @@ Frontend polling:
 
 - Library `PublishModal` reads `content_output_posts` by `content_output_id` and maps by `platform`.
 - Buttons show `Posted` when `status === 'completed'` and can optionally link to `url`.
+- **Success UI**: When a post modal (YouTube, TikTok, Facebook, X, Instagram, LinkedIn) detects completion via polling, it calls `onPosted()`. In `PublishModal`, `onPosted` must call `refresh({ background: true })` so the parent refreshes post state **without** setting `isLoading(true)`. Otherwise the main content (and the open modal) would unmount and the user would see the form again instead of the success screen.
 
 Client helper:
 

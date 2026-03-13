@@ -1,0 +1,225 @@
+import { NextRequest, NextResponse } from "next/server"
+import { after } from "next/server"
+import { createClient, createServiceClient } from "@/lib/supabase/server"
+import { verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
+import { downloadImageBuffer } from "@/lib/social/image-utils"
+import {
+  getErrorMessage,
+  isPostAlreadyInProgress,
+  downloadTokenData,
+  markPostUploading,
+  markPostCompleted,
+  notifyPublisher,
+  handlePostFailure,
+} from "@/lib/social/post-helpers"
+
+export const maxDuration = 300
+
+type Visibility = "PUBLIC" | "CONNECTIONS"
+
+function guessImageMime(url: string): string {
+  const lower = url.toLowerCase()
+  if (lower.endsWith(".png")) return "image/png"
+  if (lower.endsWith(".webp")) return "image/webp"
+  if (lower.endsWith(".gif")) return "image/gif"
+  return "image/jpeg"
+}
+
+async function uploadSingleImageToLinkedIn(
+  accessToken: string,
+  memberUrn: string,
+  imageUrl: string
+): Promise<string> {
+  const initRes = await fetch("https://api.linkedin.com/rest/images?action=initializeUpload", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+      "Linkedin-Version": "202602",
+      "X-Restli-Protocol-Version": "2.0.0",
+    },
+    body: JSON.stringify({
+      owner: memberUrn,
+    }),
+  })
+
+  const initText = await initRes.text()
+  if (!initRes.ok) {
+    throw new Error(initText || "LinkedIn image initializeUpload failed")
+  }
+
+  let uploadUrl: string | undefined
+  let imageUrn: string | undefined
+  try {
+    const json = initText ? JSON.parse(initText) : null
+    uploadUrl = json?.value?.uploadUrl
+    imageUrn = json?.value?.image
+  } catch {
+    // fall through
+  }
+
+  if (!uploadUrl || !imageUrn) {
+    throw new Error("LinkedIn image initializeUpload response missing uploadUrl or image URN")
+  }
+
+  const buffer = await downloadImageBuffer(imageUrl)
+  const mime = guessImageMime(imageUrl)
+
+  const uploadRes = await fetch(uploadUrl, {
+    method: "PUT",
+    headers: {
+      "Content-Type": mime,
+    },
+    body: new Uint8Array(buffer),
+  })
+
+  if (!uploadRes.ok) {
+    const body = await uploadRes.text()
+    throw new Error(body || "LinkedIn image upload failed")
+  }
+
+  return imageUrn
+}
+
+async function postSingleImageToLinkedIn(
+  userId: string,
+  contentOutputId: string,
+  text: string,
+  visibility: Visibility,
+  imageUrl: string
+) {
+  const serviceClient = await createServiceClient()
+
+  await markPostUploading(serviceClient, {
+    publisherId: userId,
+    contentOutputId,
+    platform: "linkedin",
+    postType: "single_image_li",
+    payload: { text, visibility, kind: "single_image" },
+  })
+
+  try {
+    const token_data = await downloadTokenData(serviceClient, userId, "linkedin")
+    const access_token = token_data.access_token as string | undefined
+    const member_urn = token_data.member_urn as string | undefined
+    const expires_at = token_data.expires_at as number | undefined
+
+    if (!access_token || !member_urn) throw new Error("LinkedIn connection is missing or invalid. Please reconnect.")
+    const now = Math.floor(Date.now() / 1000)
+    if (expires_at && expires_at <= now + 60) {
+      throw new Error("LinkedIn connection expired. Please reconnect in Settings.")
+    }
+
+    const imageUrn = await uploadSingleImageToLinkedIn(access_token, member_urn, imageUrl)
+
+    const body = {
+      author: member_urn,
+      commentary: text,
+      visibility,
+      distribution: { feedDistribution: "MAIN_FEED" },
+      content: {
+        media: {
+          id: imageUrn,
+        },
+      },
+      lifecycleState: "PUBLISHED",
+    }
+
+    const res = await fetch("https://api.linkedin.com/rest/posts", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${access_token}`,
+        "Content-Type": "application/json",
+        "Linkedin-Version": "202602",
+        "X-Restli-Protocol-Version": "2.0.0",
+      },
+      body: JSON.stringify(body),
+    })
+
+    const textBody = await res.text()
+    let externalId: string | null = null
+    try {
+      const json = textBody ? JSON.parse(textBody) : null
+      externalId = json?.id ?? null
+    } catch {
+      // Non-JSON body; keep externalId as null.
+    }
+
+    if (!res.ok) {
+      throw new Error(textBody || "LinkedIn image post failed")
+    }
+
+    await markPostCompleted(serviceClient, {
+      contentOutputId,
+      platform: "linkedin",
+      externalId,
+      url: null,
+      postType: "single_image_li",
+    })
+
+    await notifyPublisher(serviceClient, {
+      publisherId: userId,
+      title: "Posted image to LinkedIn",
+      message: "Your image post has been published to LinkedIn.",
+      previewData: externalId ? { linkedin_post_id: externalId } : null,
+    })
+  } catch (err) {
+    await handlePostFailure(serviceClient, {
+      userId,
+      contentOutputId,
+      platform: "linkedin",
+      error: err,
+      notificationTitle: "LinkedIn image post failed",
+      notificationMessage: "Failed to post image to LinkedIn.",
+    })
+  }
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const supabase = await createClient()
+    const { data: { user } } = await supabase.auth.getUser()
+    if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+
+    const { content_output_id, text, visibility } = await req.json()
+    if (!content_output_id) {
+      return NextResponse.json({ error: "content_output_id is required" }, { status: 400 })
+    }
+
+    const serviceClient = await createServiceClient()
+    const owned = await verifyContentOutputOwnership(serviceClient, String(content_output_id), user.id)
+    if (!owned) return NextResponse.json({ error: "Content output not found" }, { status: 404 })
+
+    // Select image from owned data (no re-query needed in background function)
+    const urls: string[] = []
+    if (owned.infographic_image?.image_url) urls.push(owned.infographic_image.image_url)
+    if (Array.isArray(owned.generated_image_urls)) {
+      for (const url of owned.generated_image_urls) {
+        if (typeof url === "string") urls.push(url)
+      }
+    }
+    const chosenImage = Array.from(new Set(urls))[0]
+    if (!chosenImage) {
+      return NextResponse.json({ error: "No images found on this content output" }, { status: 400 })
+    }
+
+    if (await isPostAlreadyInProgress(serviceClient, String(content_output_id), "linkedin")) {
+      return NextResponse.json({ error: "A LinkedIn post is already in progress for this content." }, { status: 409 })
+    }
+
+    after(
+      postSingleImageToLinkedIn(
+        user.id,
+        String(content_output_id),
+        typeof text === "string" ? text : "",
+        visibility === "CONNECTIONS" ? "CONNECTIONS" : "PUBLIC",
+        chosenImage
+      )
+    )
+
+    return NextResponse.json({ message: "LinkedIn single-image post started." })
+  } catch (err) {
+    console.error("[LinkedIn Post Image] Error:", err)
+    return NextResponse.json({ error: "An unexpected error occurred" }, { status: 500 })
+  }
+}

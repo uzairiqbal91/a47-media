@@ -34,7 +34,7 @@ export async function POST(req: NextRequest) {
     });
 
     const tokenRes = await fetch(
-      `https://graph.facebook.com/v19.0/oauth/access_token?${tokenParams.toString()}`
+      `https://graph.facebook.com/v22.0/oauth/access_token?${tokenParams.toString()}`
     );
     const tokenData = await tokenRes.json();
 
@@ -51,7 +51,7 @@ export async function POST(req: NextRequest) {
     });
 
     const longLivedRes = await fetch(
-      `https://graph.facebook.com/v19.0/oauth/access_token?${longLivedParams.toString()}`
+      `https://graph.facebook.com/v22.0/oauth/access_token?${longLivedParams.toString()}`
     );
     const longLivedData = await longLivedRes.json();
 
@@ -63,7 +63,7 @@ export async function POST(req: NextRequest) {
 
     // 5. Get Facebook pages
     const pagesRes = await fetch(
-      `https://graph.facebook.com/v19.0/me/accounts?access_token=${long_lived_token}`
+      `https://graph.facebook.com/v22.0/me/accounts?access_token=${long_lived_token}`
     );
     const pagesData = await pagesRes.json();
 
@@ -75,7 +75,7 @@ export async function POST(req: NextRequest) {
     const pages = await Promise.all(
       (pagesData.data ?? []).map(async (page: any) => {
         const igRes = await fetch(
-          `https://graph.facebook.com/v19.0/${page.id}?fields=instagram_business_account&access_token=${page.access_token}`
+          `https://graph.facebook.com/v22.0/${page.id}?fields=instagram_business_account&access_token=${page.access_token}`
         );
         const igData = await igRes.json();
 
