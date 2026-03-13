@@ -403,13 +403,6 @@ export function PublishModal({
                   category={articleCategory || undefined}
                   onPosted={() => refresh({ background: true })}
                 />
-                <XPostModal
-                  open={showXModal}
-                  onOpenChange={setShowXModal}
-                  contentOutputId={details.id}
-                  defaultText={articleTitle ? `${articleTitle}\n\nProduced with A47 Media Workbench` : undefined}
-                  onPosted={() => refresh({ background: true })}
-                />
                 <InstagramPostModal
                   open={showInstagramModal}
                   onOpenChange={setShowInstagramModal}
@@ -418,6 +411,21 @@ export function PublishModal({
                   onPosted={() => refresh({ background: true })}
                 />
               </>
+            )}
+
+            {/* X posting modal: available for both video + text-only outputs */}
+            {details && (
+              <XPostModal
+                open={showXModal}
+                onOpenChange={setShowXModal}
+                contentOutputId={details.id}
+                defaultText={
+                  articleTitle
+                    ? `${articleTitle}\n\nProduced with A47 Media Workbench`
+                    : bestText || undefined
+                }
+                onPosted={() => refresh({ background: true })}
+              />
             )}
 
             {/* LinkedIn (text-only) */}

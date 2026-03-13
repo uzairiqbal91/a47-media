@@ -1,11 +1,41 @@
 import { createClient, createServiceClient } from "@/lib/supabase/server"
 import { parseSupabaseVideoUrl } from "@/lib/storage/parseSupabaseVideoUrl"
+import { isTweetThreadOutput, TweetThreadOutput } from "@/types/text-content"
 import { NextRequest, NextResponse } from "next/server"
 import { after } from "next/server"
 
 function getErrorMessage(err: unknown): string {
   if (err instanceof Error) return err.message
   return String(err)
+}
+
+/**
+ * Safely parse an X API JSON response. If the body is not valid JSON (or empty),
+ * fall back to plain text and include status code + raw body in the error.
+ */
+async function parseXJsonResponse(res: Response, context: string): Promise<any> {
+  const text = await res.text()
+
+  let data: any = null
+  if (text) {
+    try {
+      data = JSON.parse(text)
+    } catch {
+      // Non-JSON body; leave data as null and use text below.
+    }
+  }
+
+  if (!res.ok) {
+    const detail =
+      data?.error_description ||
+      data?.error ||
+      data?.detail ||
+      text ||
+      `X API request failed (${context}) with status ${res.status}`
+    throw new Error(detail)
+  }
+
+  return data ?? {}
 }
 
 async function refreshTokenIfNeeded(token_data: any, user_id: string, serviceClient: any) {
@@ -32,8 +62,7 @@ async function refreshTokenIfNeeded(token_data: any, user_id: string, serviceCli
     }).toString(),
   })
 
-  const refreshData = await refreshRes.json()
-  if (!refreshRes.ok) throw new Error(refreshData?.error_description ?? "Failed to refresh token")
+  const refreshData = await parseXJsonResponse(refreshRes, "refresh_token")
 
   // Save updated token back to Supabase
   const updated_token_data = {
@@ -73,7 +102,7 @@ export async function POST(req: NextRequest) {
     // 2. Ownership check: verify content_output belongs to this user via runs table
     const { data: output } = await serviceClient
       .from("content_outputs")
-      .select("video_url, run_id")
+      .select("video_url, run_id, infographic_image, generated_image_urls")
       .eq("id", content_output_id)
       .single()
 
@@ -91,12 +120,22 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Video not found" }, { status: 404 })
     }
 
-    const video_url = output.video_url
-    if (!video_url) {
-      return NextResponse.json({ error: "Video not found" }, { status: 404 })
+    const video_url = output.video_url ?? null
+
+    // Collect up to 4 image URLs from the content output (infographic + generated images).
+    const imageUrls: string[] = []
+    const infographicUrl = (output as any)?.infographic_image?.image_url as string | undefined
+    if (infographicUrl) imageUrls.push(infographicUrl)
+    const generated = (output as any)?.generated_image_urls as string[] | null | undefined
+    if (Array.isArray(generated)) {
+      for (const url of generated) {
+        if (typeof url === "string") imageUrls.push(url)
+      }
     }
 
-    after(postToX(user.id, content_output_id, tweet_text ?? "", video_url))
+    const uniqueImageUrls = Array.from(new Set(imageUrls)).slice(0, 4)
+
+    after(postToX(user.id, content_output_id, tweet_text ?? "", video_url, uniqueImageUrls))
 
     return NextResponse.json({ message: "X post started." })
   } catch (err) {
@@ -125,7 +164,8 @@ async function postToX(
   userId: string,
   contentOutputId: string,
   tweetText: string,
-  videoUrl: string
+  videoUrl: string | null,
+  imageUrls: string[]
 ): Promise<void> {
   const serviceClient = await createServiceClient()
 
@@ -144,6 +184,67 @@ async function postToX(
       { onConflict: "content_output_id,platform" }
     )
 
+  // Helper to split long text into 280-char segments (roughly per tweet), preferring to break on whitespace.
+  const splitIntoTweetSegments = (text: string, maxLen = 280): string[] => {
+    const cleaned = text.trim()
+    if (!cleaned) return []
+
+    // If the user already separated tweets with blank lines, respect that first.
+    const paragraphs = cleaned.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean)
+    const segments: string[] = []
+
+    const pushChunked = (chunk: string) => {
+      let remaining = chunk
+      while (remaining.length > maxLen) {
+        let sliceEnd = maxLen
+        const lastSpace = remaining.lastIndexOf(" ", maxLen)
+        if (lastSpace > maxLen * 0.6) {
+          sliceEnd = lastSpace
+        }
+        segments.push(remaining.slice(0, sliceEnd).trim())
+        remaining = remaining.slice(sliceEnd).trim()
+      }
+      if (remaining.length) segments.push(remaining)
+    }
+
+    if (paragraphs.length > 1) {
+      for (const p of paragraphs) pushChunked(p)
+    } else {
+      pushChunked(cleaned)
+    }
+
+    return segments
+  }
+
+  // Helper to upload a single image to X (returns media_id_string). Used for text-only tweets.
+  const uploadImageToX = async (access_token: string, imageUrl: string): Promise<string> => {
+    const { bucket, path } = parseSupabaseVideoUrl(imageUrl)
+    const { data, error } = await serviceClient.storage.from(bucket).download(path)
+    if (error) throw new Error(`Image download failed: ${error.message}`)
+
+    const buffer = Buffer.from(await (data as Blob).arrayBuffer())
+    const lowerPath = path.toLowerCase()
+    let mime = "image/jpeg"
+    if (lowerPath.endsWith(".png")) mime = "image/png"
+    else if (lowerPath.endsWith(".webp")) mime = "image/webp"
+
+    const formData = new FormData()
+    formData.append("media", new Blob([buffer], { type: mime }), "image")
+
+    const res = await fetch("https://upload.twitter.com/1.1/media/upload.json", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${access_token}`,
+      },
+      body: formData,
+    })
+
+    const json = await parseXJsonResponse(res, "image_upload")
+    const mediaId: string | undefined = json.media_id_string
+    if (!mediaId) throw new Error("Missing media_id_string from X image upload response")
+    return mediaId
+  }
+
   try {
     const { data: tokenData, error: tokenError } = await serviceClient.storage
       .from("videos")
@@ -153,104 +254,177 @@ async function postToX(
     const token_data = JSON.parse(await tokenData.text())
     const access_token = await refreshTokenIfNeeded(token_data, userId, serviceClient)
 
-    const { bucket, path: objectPath } = parseSupabaseVideoUrl(videoUrl)
-    const { data: videoData, error: videoError } = await serviceClient.storage
-      .from(bucket)
-      .download(objectPath)
+    // Prefer structured Tweet Thread content from the content_output row when available.
+    let structuredSegments: string[] | null = null
+    try {
+      const { data: outputRow } = await serviceClient
+        .from("content_outputs")
+        .select("content")
+        .eq("id", contentOutputId)
+        .single()
 
-    if (videoError) throw new Error(`Video download failed: ${videoError.message}`)
-
-    const videoBuffer = Buffer.from(await videoData.arrayBuffer())
-    const file_size = videoBuffer.length
-
-    const initRes = await fetch("https://upload.twitter.com/1.1/media/upload.json", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${access_token}`,
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body: new URLSearchParams({
-        command: "INIT",
-        total_bytes: String(file_size),
-        media_type: "video/mp4",
-        media_category: "tweet_video",
-      }).toString(),
-    })
-
-    const initData = await initRes.json()
-    if (!initRes.ok) throw new Error(initData?.error ?? "Failed to initialize media upload")
-
-    const media_id: string = initData.media_id_string
-
-    const appendFormData = new FormData()
-    appendFormData.append("command", "APPEND")
-    appendFormData.append("media_id", media_id)
-    appendFormData.append("segment_index", "0")
-    appendFormData.append(
-      "media",
-      new Blob([videoBuffer], { type: "video/mp4" }),
-      "video.mp4"
-    )
-
-    const appendRes = await fetch("https://upload.twitter.com/1.1/media/upload.json", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${access_token}` },
-      body: appendFormData,
-    })
-
-    if (!appendRes.ok) {
-      const appendData = await appendRes.json()
-      throw new Error(appendData?.error ?? "Failed to upload video chunk")
+      if (outputRow?.content && isTweetThreadOutput(outputRow.content)) {
+        const thread = outputRow.content as TweetThreadOutput
+        structuredSegments = Array.from(thread.content.tweets)
+          .sort((a, b) => a.position - b.position)
+          .map((t) => t.text?.trim() || "")
+          .filter((t) => t.length > 0)
+      }
+    } catch (err) {
+      console.warn("[X Post] Failed to load structured tweet thread content, falling back to text split:", getErrorMessage(err))
     }
 
-    const finalizeRes = await fetch("https://upload.twitter.com/1.1/media/upload.json", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${access_token}`,
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body: new URLSearchParams({
-        command: "FINALIZE",
-        media_id,
-      }).toString(),
-    })
+    let firstTweetId: string | null = null
+    let allTweetIds: string[] = []
+    const imageMediaIds: string[] = []
 
-    const finalizeData = await finalizeRes.json()
-    if (!finalizeRes.ok) throw new Error(finalizeData?.error ?? "Failed to finalize media upload")
-
-    if (finalizeData.processing_info) {
-      let processingInfo = finalizeData.processing_info
-      while (processingInfo.state === "pending" || processingInfo.state === "in_progress") {
-        const waitSeconds = processingInfo.check_after_secs ?? 5
-        await new Promise((resolve) => setTimeout(resolve, waitSeconds * 1000))
-
-        const statusRes = await fetch(
-          `https://upload.twitter.com/1.1/media/upload.json?command=STATUS&media_id=${media_id}`,
-          { headers: { Authorization: `Bearer ${access_token}` } }
-        )
-        const statusData = await statusRes.json()
-        processingInfo = statusData.processing_info
-
-        if (processingInfo?.state === "failed") throw new Error("Video processing failed on X")
+    // Only attach images for text-only posts. X generally does not allow combining video + additional photos.
+    if (!videoUrl && imageUrls.length > 0) {
+      for (const url of imageUrls) {
+        try {
+          const mediaId = await uploadImageToX(access_token, url)
+          imageMediaIds.push(mediaId)
+        } catch (err) {
+          console.error("[X Post] Image upload failed, continuing without this image:", getErrorMessage(err))
+        }
       }
     }
 
-    const tweetRes = await fetch("https://api.twitter.com/2/tweets", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${access_token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        text: tweetText,
-        media: { media_ids: [media_id] },
-      }),
-    })
+    if (videoUrl) {
+      // Existing behavior: upload video and post a single tweet with attached media.
+      const { bucket, path: objectPath } = parseSupabaseVideoUrl(videoUrl)
+      const { data: videoData, error: videoError } = await serviceClient.storage
+        .from(bucket)
+        .download(objectPath)
 
-    const tweetData = await tweetRes.json()
-    if (!tweetRes.ok) throw new Error(tweetData?.detail ?? "Failed to post tweet")
+      if (videoError) throw new Error(`Video download failed: ${videoError.message}`)
 
-    const tweetId = tweetData.data?.id
+      const videoBuffer = Buffer.from(await videoData.arrayBuffer())
+      const file_size = videoBuffer.length
+
+      const initRes = await fetch("https://upload.twitter.com/1.1/media/upload.json", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${access_token}`,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({
+          command: "INIT",
+          total_bytes: String(file_size),
+          media_type: "video/mp4",
+          media_category: "tweet_video",
+        }).toString(),
+      })
+
+      const initData = await parseXJsonResponse(initRes, "video_init")
+
+      const media_id: string = initData.media_id_string
+
+      const appendFormData = new FormData()
+      appendFormData.append("command", "APPEND")
+      appendFormData.append("media_id", media_id)
+      appendFormData.append("segment_index", "0")
+      appendFormData.append(
+        "media",
+        new Blob([videoBuffer], { type: "video/mp4" }),
+        "video.mp4"
+      )
+
+      const appendRes = await fetch("https://upload.twitter.com/1.1/media/upload.json", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${access_token}` },
+        body: appendFormData,
+      })
+
+      if (!appendRes.ok) {
+        await parseXJsonResponse(appendRes, "video_append")
+      }
+
+      const finalizeRes = await fetch("https://upload.twitter.com/1.1/media/upload.json", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${access_token}`,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({
+          command: "FINALIZE",
+          media_id,
+        }).toString(),
+      })
+
+      const finalizeData = await parseXJsonResponse(finalizeRes, "video_finalize")
+
+      if (finalizeData.processing_info) {
+        let processingInfo = finalizeData.processing_info
+        while (processingInfo.state === "pending" || processingInfo.state === "in_progress") {
+          const waitSeconds = processingInfo.check_after_secs ?? 5
+          await new Promise((resolve) => setTimeout(resolve, waitSeconds * 1000))
+
+          const statusRes = await fetch(
+            `https://upload.twitter.com/1.1/media/upload.json?command=STATUS&media_id=${media_id}`,
+            { headers: { Authorization: `Bearer ${access_token}` } }
+          )
+          const statusData = await parseXJsonResponse(statusRes, "video_status")
+          processingInfo = statusData.processing_info
+
+          if (processingInfo?.state === "failed") throw new Error("Video processing failed on X")
+        }
+      }
+
+      const tweetRes = await fetch("https://api.twitter.com/2/tweets", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${access_token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          text: tweetText,
+          media: { media_ids: [media_id] },
+        }),
+      })
+
+      const tweetData = await parseXJsonResponse(tweetRes, "tweet_with_video")
+
+      const tweetId = tweetData.data?.id
+      if (!tweetId) throw new Error("Missing tweet id from X response")
+      firstTweetId = tweetId
+      allTweetIds = [tweetId]
+    } else {
+      // New behavior: text-only post (thread support).
+      // Prefer structured Tweet Thread segments when available; otherwise fall back to 280-char splitting.
+      const segments = structuredSegments && structuredSegments.length > 0
+        ? structuredSegments
+        : splitIntoTweetSegments(tweetText)
+      if (!segments.length) throw new Error("Tweet text is empty")
+
+      let previousId: string | null = null
+      for (const segment of segments) {
+        const body: Record<string, any> = { text: segment }
+        if (previousId) {
+          body.reply = { in_reply_to_tweet_id: previousId }
+        } else if (imageMediaIds.length > 0) {
+          body.media = { media_ids: imageMediaIds }
+        }
+
+        const res = await fetch("https://api.twitter.com/2/tweets", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${access_token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(body),
+        })
+
+        const data = await parseXJsonResponse(res, "tweet_thread_segment")
+        const id = data.data?.id
+        if (!id) throw new Error("Missing tweet id from X response")
+        if (!firstTweetId) firstTweetId = id
+        previousId = id
+        allTweetIds.push(id)
+      }
+    }
+
+    const tweetId = firstTweetId
     const tweetUrl = tweetId ? `https://x.com/i/status/${tweetId}` : null
 
     await serviceClient
@@ -260,6 +434,11 @@ async function postToX(
         external_id: tweetId,
         url: tweetUrl,
         error_message: null,
+        payload: {
+          tweet_text: tweetText,
+          tweet_ids: allTweetIds,
+          has_video: Boolean(videoUrl),
+        },
       })
       .eq("content_output_id", contentOutputId)
       .eq("platform", "x")
