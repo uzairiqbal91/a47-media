@@ -8,6 +8,8 @@ origin: docs/brainstorms/2026-02-26-youtube-direct-posting-brainstorm.md
 
 # feat: YouTube Direct Video Posting
 
+> **Update (2026-03-12):** Social posting UI is now **Library-only** and posting state is tracked in `content_output_posts` (legacy `content_outputs.youtube_*` columns were dropped). This plan remains as historical context.
+
 ## Overview
 
 Add a "Post to YouTube" feature that lets users publish generated videos directly to their YouTube channel from Step 7 of the content wizard. Users connect their YouTube account via Settings > Integrations (OAuth), then post with pre-filled metadata (title, description, tags, privacy) derived from the article/storyboard context.

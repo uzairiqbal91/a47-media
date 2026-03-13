@@ -596,7 +596,11 @@ export default async function HistoryDetailPage({ params }: PageProps) {
           <FinalContentVersionedDisplay
             versions={contentVersions}
             formatSpecName={format?.spec_name || ''}
+            formatCategory={format?.format || undefined}
             runId={runId}
+            articleTitle={article?.title || null}
+            articleSummary={article?.summary || null}
+            articleCategory={article?.category || null}
             clonedVoiceNameMap={clonedVoiceNameMap}
           />
         </div>

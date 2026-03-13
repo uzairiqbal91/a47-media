@@ -1,5 +1,7 @@
 # TikTok Direct Posting Integration
 
+> **Update (2026-03-12):** Posting state is now normalized in `content_output_posts` and the UI entry point is the Library “Publish” modal (not the wizard). This brainstorm remains as historical context.
+
 **Date**: 2026-02-26
 **Status**: Brainstorm Complete
 **Author**: Andre + Claude

@@ -5,6 +5,7 @@ AI-powered content automation platform. News articles into multi-format content 
 **Stack**: Next.js 14 + React 19 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
 
 > **Detailed docs**: [Architecture & File Paths](docs/ARCHITECTURE.md) | [Video Pipeline](docs/VIDEO-PIPELINE.md) | [Carousel Rendering](docs/CAROUSEL.md) | [History](docs/HISTORY.md)
+> | [Social Posting](docs/SOCIAL-POSTING.md)
 
 ## Quick Start
 
@@ -26,6 +27,8 @@ vercel ls                  # Check deployment status
 - **Privacy filters**: `.or('source_type.eq.editorial,publisher_id.eq.${user.id}')` for article queries.
 - **RLS bypass**: `createServiceClient()` from `/src/lib/supabase/server.ts`.
 - **Soft-delete (lenses)**: Always add `.is('archived_at', null)` to lens queries.
+- **Social posting status**: DO NOT read/write `content_outputs.{youtube,tiktok,facebook}_*` columns (dropped on 2026-03-12). Use `content_output_posts` (`UNIQUE(content_output_id, platform)`) as the source of truth for `{ status, external_id, url, error_message, payload }`.
+- **LinkedIn OAuth env**: Requires `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET`, `LINKEDIN_REDIRECT_URI` (points to `/dashboard/settings/linkedin-callback`).
 
 ### TypeScript
 - Use `Array.from(new Set())` instead of `[...new Set()]`.

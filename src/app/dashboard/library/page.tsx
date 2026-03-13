@@ -113,7 +113,7 @@ export default function LibraryPage() {
   const [selectedFormat, setSelectedFormat] = useState<string | null>(null)
   const [selectedLens, setSelectedLens] = useState<string | null>(null)
 
-  // Publish modal state
+  // Publish modal state (Library quick action)
   const [publishOpen, setPublishOpen] = useState(false)
   const [publishContext, setPublishContext] = useState<null | {
     runId: string

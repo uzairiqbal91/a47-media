@@ -27,6 +27,8 @@ root_cause: Facebook OAuth and video upload routes were implemented without foll
 
 # Facebook API Routes — Security Hardening & Full UI Integration
 
+> **Update (2026-03-12):** Posting status/URLs are now stored in `content_output_posts` (not per-platform columns on `content_outputs`). This document describes the original rollout and security patterns; treat the DB column references as legacy.
+
 ## Problem
 
 PR #65 introduced 3 Facebook API routes (`route.ts`, `access-token/route.ts`, `post-video/route.ts`) with critical security gaps and incomplete infrastructure. Routes accepted `user_id` from the request body without session validation, lacked CSRF protection for the OAuth flow, used the raw Supabase client instead of the project's `createServiceClient()`, and had no mechanism for async upload handling. The implementation was missing the entire UI layer (callback page, post modal, connection hook, Settings wiring) and had no database columns for tracking upload status — all of which the YouTube and TikTok integrations already had.
