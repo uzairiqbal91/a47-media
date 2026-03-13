@@ -9,6 +9,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { downloadAsZip, downloadFile, downloadText } from '@/lib/downloads'
 import { useSocialConnections } from '@/hooks/use-social-connections'
 import { fetchContentOutputPosts, indexPostsByPlatform } from '@/lib/social/content-output-posts'
+import { extractBestText, getCapabilities, getPostablePlatforms } from '@/lib/social/post-capabilities'
 import { toast } from 'sonner'
 import { Youtube, Facebook, Copy, Download, ExternalLink, Twitter, Instagram, Linkedin } from 'lucide-react'
 import { YouTubePostModal } from '@/components/wizard/YouTubePostModal'
@@ -46,17 +47,6 @@ interface ContentOutputDetails {
   video_status: 'processing' | 'completed' | 'failed' | null
 }
 
-function extractBestText(content: any): string {
-  if (!content) return ''
-  if (typeof content === 'string') return content
-  if (typeof content?.body === 'string') return content.body
-  if (typeof content?.text === 'string') return content.text
-  if (Array.isArray(content?.sections)) {
-    return content.sections.map((s: any) => [s.heading, s.body].filter(Boolean).join('\n')).filter(Boolean).join('\n\n')
-  }
-  return JSON.stringify(content, null, 2)
-}
-
 function TikTokIcon({ className }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 24 24" fill="currentColor">
@@ -89,17 +79,16 @@ export function PublishModal({
   const [showInstagramModal, setShowInstagramModal] = useState(false)
   const [showLinkedInModal, setShowLinkedInModal] = useState(false)
 
-  const isVideoFormat = (format || '').toLowerCase() === 'video'
+  const capabilities = useMemo(() => getCapabilities(details), [details])
+  const postablePlatforms = useMemo(() => getPostablePlatforms(capabilities), [capabilities])
+  const bestText = useMemo(() => extractBestText(details), [details])
 
-  const videoReady = isVideoFormat && details?.video_status === 'completed' && !!details.video_url
   const youtubePosted = postsByPlatform.youtube?.status === 'completed'
   const tiktokPosted = postsByPlatform.tiktok?.status === 'completed'
   const facebookPosted = postsByPlatform.facebook?.status === 'completed'
   const xPosted = postsByPlatform.x?.status === 'completed'
   const instagramPosted = postsByPlatform.instagram?.status === 'completed'
   const linkedinPosted = postsByPlatform.linkedin?.status === 'completed'
-
-  const bestText = useMemo(() => extractBestText(details?.content), [details?.content])
 
   const refresh = async () => {
     if (!contentOutputId) return
@@ -222,24 +211,20 @@ export function PublishModal({
                 In-app posting
               </h3>
               <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
-                {videoReady
-                  ? 'Post your generated video to connected platforms (YouTube, TikTok, Facebook, X, Instagram).'
-                  : bestText
-                    ? 'Video posting requires a video output. LinkedIn supports text-only posts.'
-                    : 'Direct posting requires either a video output (most platforms) or text (LinkedIn).'}
+                Post your output to connected platforms. Video platforms require a completed video; LinkedIn requires text.
               </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <Button
                   variant="outline"
                   className="justify-start gap-2"
-                  disabled={!videoReady || !isConnected('youtube') || !!youtubePosted}
+                  disabled={!postablePlatforms.includes('youtube') || !isConnected('youtube') || !!youtubePosted}
                   onClick={() => setShowYouTubeModal(true)}
                   title={
                     youtubePosted
                       ? 'Already posted to YouTube'
-                      : !videoReady
-                        ? 'Generate a video output to enable posting'
+                      : !capabilities.hasVideo
+                        ? 'No video available'
                         : !isConnected('youtube')
                           ? 'Connect YouTube in Settings > Integrations'
                           : 'Post to YouTube'
@@ -252,13 +237,13 @@ export function PublishModal({
                 <Button
                   variant="outline"
                   className="justify-start gap-2"
-                  disabled={!videoReady || !isConnected('tiktok') || !!tiktokPosted}
+                  disabled={!postablePlatforms.includes('tiktok') || !isConnected('tiktok') || !!tiktokPosted}
                   onClick={() => setShowTikTokModal(true)}
                   title={
                     tiktokPosted
                       ? 'Already posted to TikTok'
-                      : !videoReady
-                        ? 'Generate a video output to enable posting'
+                      : !capabilities.hasVideo
+                        ? 'No video available'
                         : !isConnected('tiktok')
                           ? 'Connect TikTok in Settings > Integrations'
                           : 'Post to TikTok'
@@ -271,13 +256,13 @@ export function PublishModal({
                 <Button
                   variant="outline"
                   className="justify-start gap-2"
-                  disabled={!videoReady || !isConnected('facebook') || !!facebookPosted}
+                  disabled={!postablePlatforms.includes('facebook') || !isConnected('facebook') || !!facebookPosted}
                   onClick={() => setShowFacebookModal(true)}
                   title={
                     facebookPosted
                       ? 'Already posted to Facebook'
-                      : !videoReady
-                        ? 'Generate a video output to enable posting'
+                      : !capabilities.hasVideo
+                        ? 'No video available'
                         : !isConnected('facebook')
                           ? 'Connect Facebook in Settings > Integrations'
                           : 'Post to Facebook'
@@ -290,13 +275,13 @@ export function PublishModal({
                 <Button
                   variant="outline"
                   className="justify-start gap-2"
-                  disabled={!videoReady || !isConnected('x') || !!xPosted}
+                  disabled={!postablePlatforms.includes('x') || !isConnected('x') || !!xPosted}
                   onClick={() => setShowXModal(true)}
                   title={
                     xPosted
                       ? 'Already posted to X'
-                      : !videoReady
-                        ? 'Generate a video output to enable posting'
+                      : !capabilities.hasVideo
+                        ? 'No video available'
                         : !isConnected('x')
                           ? 'Connect X in Settings > Integrations'
                           : 'Post to X'
@@ -309,13 +294,13 @@ export function PublishModal({
                 <Button
                   variant="outline"
                   className="justify-start gap-2"
-                  disabled={!videoReady || !isConnected('instagram') || !!instagramPosted}
+                  disabled={!postablePlatforms.includes('instagram') || !isConnected('instagram') || !!instagramPosted}
                   onClick={() => setShowInstagramModal(true)}
                   title={
                     instagramPosted
                       ? 'Already published to Instagram'
-                      : !videoReady
-                        ? 'Generate a video output to enable publishing'
+                      : !capabilities.hasVideo
+                        ? 'No video available'
                         : !isConnected('instagram')
                           ? 'Connect Instagram in Settings > Integrations'
                           : 'Publish to Instagram'
@@ -328,13 +313,13 @@ export function PublishModal({
                 <Button
                   variant="outline"
                   className="justify-start gap-2"
-                  disabled={!bestText || !isConnected('linkedin') || !!linkedinPosted}
+                  disabled={!postablePlatforms.includes('linkedin') || !isConnected('linkedin') || !!linkedinPosted}
                   onClick={() => setShowLinkedInModal(true)}
                   title={
                     linkedinPosted
                       ? 'Already posted to LinkedIn'
-                      : !bestText
-                        ? 'No text available to post'
+                      : !capabilities.hasText
+                        ? 'No text available'
                         : !isConnected('linkedin')
                           ? 'Connect LinkedIn in Settings > Integrations'
                           : 'Post to LinkedIn'
@@ -384,7 +369,7 @@ export function PublishModal({
             </section>
 
             {/* Posting modals */}
-            {videoReady && details.video_url && (
+            {capabilities.hasVideo && details.video_url && (
               <>
                 <YouTubePostModal
                   open={showYouTubeModal}
