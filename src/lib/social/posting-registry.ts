@@ -1,0 +1,253 @@
+import { extractBestText } from './post-capabilities'
+
+export type SocialPlatform = 'youtube' | 'tiktok' | 'facebook' | 'x' | 'instagram' | 'linkedin'
+
+export type PostType =
+  | 'video'
+  | 'reel'
+  | 'video_tweet'
+  | 'text_thread'
+  | 'image_tweet'
+  | 'single_photo'
+  | 'multi_photo'
+  | 'single_image'
+  | 'carousel'
+  | 'text'
+  | 'single_image_li'
+  | 'multi_image_li'
+
+export interface ContentOutputDetails {
+  video_url: string | null
+  video_status: 'processing' | 'completed' | 'failed' | null
+  infographic_image?: { image_url?: string } | null
+  generated_image_urls?: string[] | null
+  content?: unknown
+  carousel_copy?: { slides?: Array<{ content?: Record<string, unknown> }> } | null
+}
+
+export interface PostingRegistryEntry {
+  platform: SocialPlatform
+  postType: PostType
+  label: string
+  icon?: string
+  validator: (output: ContentOutputDetails) => boolean
+}
+
+export const POSTING_REGISTRY: Record<string, PostingRegistryEntry[]> = {
+  // Video formats (any spec)
+  video: [
+    {
+      platform: 'youtube',
+      postType: 'video',
+      label: 'Upload to YouTube',
+      validator: (o) => o.video_status === 'completed' && !!o.video_url,
+    },
+    {
+      platform: 'tiktok',
+      postType: 'video',
+      label: 'Post to TikTok',
+      validator: (o) => o.video_status === 'completed' && !!o.video_url,
+    },
+    {
+      platform: 'facebook',
+      postType: 'video',
+      label: 'Post video to Facebook',
+      validator: (o) => o.video_status === 'completed' && !!o.video_url,
+    },
+    {
+      platform: 'x',
+      postType: 'video_tweet',
+      label: 'Post video to X',
+      validator: (o) => o.video_status === 'completed' && !!o.video_url,
+    },
+    {
+      platform: 'instagram',
+      postType: 'reel',
+      label: 'Publish as Reel',
+      validator: (o) => o.video_status === 'completed' && !!o.video_url,
+    },
+  ],
+
+  // Graphic: Carousel 5/7/10 → multi-image style posting
+  'graphic::Carousel 5': [],
+  'graphic::Carousel 7': [],
+  'graphic::Carousel 10': [],
+
+  // Graphic: Quote Card (single image)
+  'graphic::Quote Card': [],
+
+  // Graphic: Single-page carousel (treated as single image)
+  'graphic::Single-page carousel': [],
+
+  // Graphic: Infographic (single image)
+  'graphic::Infographic': [],
+
+  // Text formats → X thread + LinkedIn text
+  'text::Blog Post Long': [],
+  'text::Blog Post Short': [],
+  'text::LinkedIn Post': [],
+  'text::Newsletter': [],
+}
+
+/**
+ * Populate registry entries that share common validator logic.
+ * This keeps POSTING_REGISTRY definition compact while still using
+ * format/spec-specific keys.
+ */
+;(function hydrateGraphicAndTextEntries() {
+  const hasSingleImage = (o: ContentOutputDetails) =>
+    !!(o.infographic_image?.image_url) ||
+    (Array.isArray(o.generated_image_urls) && o.generated_image_urls.length === 1)
+
+  const hasCarouselImages = (o: ContentOutputDetails) =>
+    Array.isArray(o.generated_image_urls) && o.generated_image_urls.length >= 2
+
+  const hasAnyText = (o: ContentOutputDetails) => extractBestText(o as any).trim().length > 0
+
+  const carouselKeys = ['graphic::Carousel 5', 'graphic::Carousel 7', 'graphic::Carousel 10'] as const
+  for (const key of carouselKeys) {
+    POSTING_REGISTRY[key] = [
+      {
+        platform: 'facebook',
+        postType: 'multi_photo',
+        label: 'Post carousel to Facebook',
+        validator: hasCarouselImages,
+      },
+      {
+        platform: 'x',
+        postType: 'image_tweet',
+        label: 'Post carousel to X',
+        validator: hasCarouselImages,
+      },
+      {
+        platform: 'instagram',
+        postType: 'carousel',
+        label: 'Publish as Instagram carousel',
+        validator: hasCarouselImages,
+      },
+      {
+        platform: 'linkedin',
+        postType: 'multi_image_li',
+        label: 'Post multi-image to LinkedIn',
+        validator: hasCarouselImages,
+      },
+    ]
+  }
+
+  const singleImageKeys = [
+    'graphic::Quote Card',
+    'graphic::Single-page carousel',
+    'graphic::Infographic',
+  ] as const
+  for (const key of singleImageKeys) {
+    POSTING_REGISTRY[key] = [
+      {
+        platform: 'facebook',
+        postType: 'single_photo',
+        label: 'Post image to Facebook',
+        validator: hasSingleImage,
+      },
+      {
+        platform: 'x',
+        postType: 'image_tweet',
+        label: 'Post image to X',
+        validator: hasSingleImage,
+      },
+      {
+        platform: 'instagram',
+        postType: 'single_image',
+        label: 'Publish image to Instagram',
+        validator: hasSingleImage,
+      },
+      {
+        platform: 'linkedin',
+        postType: 'single_image_li',
+        label: 'Post image to LinkedIn',
+        validator: hasSingleImage,
+      },
+    ]
+  }
+
+  const textKeys = [
+    'text::Blog Post Long',
+    'text::Blog Post Short',
+    'text::LinkedIn Post',
+    'text::Newsletter',
+  ] as const
+  for (const key of textKeys) {
+    POSTING_REGISTRY[key] = [
+      {
+        platform: 'x',
+        postType: 'text_thread',
+        label: 'Post thread to X',
+        validator: hasAnyText,
+      },
+      {
+        platform: 'linkedin',
+        postType: 'text',
+        label: 'Post text to LinkedIn',
+        validator: hasAnyText,
+      },
+    ]
+  }
+})()
+
+const POST_TYPE_PRIORITY: Record<PostType, number> = {
+  video: 100,
+  reel: 95,
+  video_tweet: 90,
+  image_tweet: 80,
+  multi_photo: 70,
+  carousel: 70,
+  single_photo: 60,
+  single_image: 60,
+  multi_image_li: 70,
+  single_image_li: 60,
+  text_thread: 50,
+  text: 40,
+}
+
+export function getRegistryEntries(format: string, specName: string): PostingRegistryEntry[] {
+  const keySpecific = `${format.toLowerCase()}::${specName}`
+  const keyFormat = format.toLowerCase()
+
+  return POSTING_REGISTRY[keySpecific] ?? POSTING_REGISTRY[keyFormat] ?? []
+}
+
+export function getPostablePlatforms(
+  format: string,
+  specName: string,
+  output: ContentOutputDetails
+): Array<{ platform: SocialPlatform; postType: PostType; label: string }> {
+  const entries = getRegistryEntries(format, specName)
+  if (!entries.length) return []
+
+  const byPlatform = new Map<
+    SocialPlatform,
+    { platform: SocialPlatform; postType: PostType; label: string; score: number }
+  >()
+
+  for (const entry of entries) {
+    let isValid = false
+    try {
+      isValid = entry.validator(output)
+    } catch {
+      isValid = false
+    }
+    if (!isValid) continue
+
+    const score = POST_TYPE_PRIORITY[entry.postType] ?? 0
+    const existing = byPlatform.get(entry.platform)
+    if (!existing || score > existing.score) {
+      byPlatform.set(entry.platform, {
+        platform: entry.platform,
+        postType: entry.postType,
+        label: entry.label,
+        score,
+      })
+    }
+  }
+
+  return Array.from(byPlatform.values()).map(({ score: _score, ...rest }) => rest)
+}
+
