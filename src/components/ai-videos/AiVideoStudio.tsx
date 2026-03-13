@@ -99,7 +99,7 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
 
   // Resume polling for any in-progress videos on mount (handles page refresh)
   useEffect(() => {
-    const inProgress = initialVideos.filter(v => ['pending', 'processing'].includes(v.status))
+    const inProgress = initialVideos.filter(v => ['pending', 'processing', 'downloading'].includes(v.status))
     inProgress.forEach(v => {
       if (!abortMapRef.current.has(v.id)) {
         pollJob(v.id)

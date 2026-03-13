@@ -112,7 +112,7 @@ export interface AiVideoGeneration {
   negative_prompt?: string | null
   model: ModelId
   options: Record<string, unknown>
-  status: 'pending' | 'processing' | 'completed' | 'failed' | 'cancelled'
+  status: 'pending' | 'processing' | 'downloading' | 'completed' | 'failed' | 'cancelled'
   external_task_id?: string | null
   storage_path?: string | null
   video_url?: string | null

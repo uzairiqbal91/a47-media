@@ -38,6 +38,11 @@ export async function GET(
     return NextResponse.json(row)
   }
 
+  // If webhook is currently downloading, don't interfere — return current state
+  if (row.status === 'downloading') {
+    return NextResponse.json(row)
+  }
+
   // If processing, poll the external API for status updates
   // Debounce: skip if last poll was <10s ago (prevents multi-tab API amplification)
   const lastUpdated = new Date(row.updated_at).getTime()
@@ -79,19 +84,18 @@ export async function GET(
           return NextResponse.json({ ...row, status: 'failed' })
         }
 
-        // Idempotency guard: CAS transition processing → completing.
-        // Only one handler (webhook or poll) can claim the row; the loser's
-        // WHERE clause won't match and .maybeSingle() returns null.
+        // Idempotency guard: CAS transition processing → downloading.
+        // If webhook already set status to 'downloading', this returns null and we bail.
         const { data: claimed } = await serviceClient
           .from('ai_video_generations')
-          .update({ status: 'completing' })
+          .update({ status: 'downloading' })
           .eq('id', row.id)
           .eq('status', 'processing')
           .select('id')
           .maybeSingle()
 
         if (!claimed) {
-          // Another request is handling completion — return current state
+          // Another request (webhook or concurrent poll) is handling completion
           return NextResponse.json(row)
         }
 
@@ -133,6 +137,17 @@ export async function GET(
         }
 
         const videoBuffer = await videoResponse.arrayBuffer()
+
+        // Fallback size guard: Content-Length may be absent with chunked transfer encoding
+        if (videoBuffer.byteLength > 100 * 1024 * 1024) {
+          await serviceClient
+            .from('ai_video_generations')
+            .update({ status: 'failed', error_message: 'Video file too large (>100MB)' })
+            .eq('id', row.id)
+          await refundVideoCredits(serviceClient, row.id, user.id, row.credit_cost, 'video too large')
+          return NextResponse.json({ ...row, status: 'failed' })
+        }
+
         const storagePath = `${user.id}/${row.id}.mp4`
 
         const { error: uploadError } = await serviceClient.storage
@@ -180,8 +195,14 @@ export async function GET(
       // Still pending or processing — return current DB state
       return NextResponse.json(row)
     } catch (err) {
-      // Transient network error — don't mark failed. Client will retry.
+      // Transient network error — reset to processing so next poll can retry.
       console.error('[ai-videos] Poll error for job', row.id, err instanceof Error ? err.message : err)
+      // If we claimed the row (set to 'downloading'), reset it so it can be retried
+      await serviceClient
+        .from('ai_video_generations')
+        .update({ status: 'processing' })
+        .eq('id', row.id)
+        .eq('status', 'downloading')
       return NextResponse.json(row)
     }
   }
@@ -212,7 +233,7 @@ export async function DELETE(
   if (error || !row) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
   // In-progress: soft-cancel to prevent orphaned completion handler + refund credits
-  if (['pending', 'processing'].includes(row.status)) {
+  if (['pending', 'processing', 'downloading'].includes(row.status)) {
     await serviceClient
       .from('ai_video_generations')
       .update({ status: 'cancelled' })
