@@ -41,15 +41,14 @@ export default function TermsOfService() {
             <h1 className="text-4xl md:text-5xl font-bold leading-tight mb-4">
               Terms of Service
             </h1>
-            <p className="text-gray-500 text-sm">Last updated: 09 July, 2025</p>
+            <p className="text-gray-500 text-sm">Last updated: March 13, 2026</p>
           </div>
 
           {/* Intro */}
           <div className="space-y-4 text-gray-700 leading-relaxed mb-10">
             <p>
-              We are <strong>Veracious Limited</strong> (&ldquo;Company,&rdquo; &ldquo;we,&rdquo;
-              &ldquo;us,&rdquo; &ldquo;our&rdquo;), a company registered in West Yorkshire, United
-              Kingdom at 7 Dickinson Court, WF1 3PU.
+              We are <strong>A47</strong> (&ldquo;Company,&rdquo; &ldquo;we,&rdquo; &ldquo;us,&rdquo;
+              &ldquo;our&rdquo;), a company based in Dubai, United Arab Emirates.
             </p>
             <p>
               We operate the website{' '}
@@ -62,17 +61,20 @@ export default function TermsOfService() {
             </p>
             <p>
               You can contact us by email at{' '}
-              <a href="mailto:ali@veracious.ai" className="text-[#FF3C51] hover:underline">
-                ali@veracious.ai
+              <a href="mailto:andre@a47.ae" className="text-[#FF3C51] hover:underline">
+                andre@a47.ae
               </a>{' '}
-              or by mail to 7 Dickinson Court, Wakefield, WF1 3PU, West Yorkshire, United Kingdom.
+              or{' '}
+              <a href="mailto:ali@a47.ae" className="text-[#FF3C51] hover:underline">
+                ali@a47.ae
+              </a>{' '}
+              or by mail to A47, Dubai, United Arab Emirates.
             </p>
             <p>
               These Legal Terms constitute a legally binding agreement made between you, whether
-              personally or on behalf of an entity (&ldquo;you&rdquo;), and Veracious Limited,
-              concerning your access to and use of the Services. You agree that by accessing the
-              Services, you have read, understood, and agreed to be bound by all of these Legal
-              Terms.{' '}
+              personally or on behalf of an entity (&ldquo;you&rdquo;), and A47, concerning your
+              access to and use of the Services. You agree that by accessing the Services, you have
+              read, understood, and agreed to be bound by all of these Legal Terms.{' '}
               <strong>
                 IF YOU DO NOT AGREE WITH ALL OF THESE LEGAL TERMS, THEN YOU ARE EXPRESSLY
                 PROHIBITED FROM USING THE SERVICES AND YOU MUST DISCONTINUE USE IMMEDIATELY.
@@ -113,9 +115,9 @@ export default function TermsOfService() {
                 The Services are not tailored to comply with industry-specific regulations (HIPAA,
                 FISMA, etc.), so if your interactions would be subjected to such laws, you may not
                 use the Services. You may not use the Services in a way that would violate the
-                Gramm-Leach-Bliley Act (GLBA). A47 AI has the right to add or remove features at
-                any time to improve the user experience. Users have the right to unsubscribe or
-                stop using the service.
+                Gramm-Leach-Bliley Act (GLBA). A47 has the right to add or remove features at any
+                time to improve the user experience. Users have the right to unsubscribe or stop
+                using the service.
               </p>
             </section>
 
@@ -148,8 +150,12 @@ export default function TermsOfService() {
                 displayed, encoded, translated, transmitted, distributed, sold, licensed, or
                 otherwise exploited for any commercial purpose whatsoever, without our express
                 prior written permission. Please address such requests to:{' '}
-                <a href="mailto:ali@veracious.ai" className="text-[#FF3C51] hover:underline">
-                  ali@veracious.ai
+                <a href="mailto:andre@a47.ae" className="text-[#FF3C51] hover:underline">
+                  andre@a47.ae
+                </a>{' '}
+                or{' '}
+                <a href="mailto:ali@a47.ae" className="text-[#FF3C51] hover:underline">
+                  ali@a47.ae
                 </a>
                 . Any breach of these Intellectual Property Rights will constitute a material
                 breach of our Legal Terms and your right to use our Services will terminate
@@ -229,8 +235,12 @@ export default function TermsOfService() {
                 support channels. You can cancel your subscription at any time by logging into your
                 account. Your cancellation will take effect at the end of the current paid term.
                 If you have any questions, please email us at{' '}
-                <a href="mailto:ali@veracious.ai" className="text-[#FF3C51] hover:underline">
-                  ali@veracious.ai
+                <a href="mailto:andre@a47.ae" className="text-[#FF3C51] hover:underline">
+                  andre@a47.ae
+                </a>{' '}
+                or{' '}
+                <a href="mailto:ali@a47.ae" className="text-[#FF3C51] hover:underline">
+                  ali@a47.ae
                 </a>
                 .
               </p>
@@ -396,9 +406,9 @@ export default function TermsOfService() {
               <h2 className="text-xl font-bold text-gray-900 mb-3">15. Governing Law</h2>
               <p>
                 These Legal Terms and your use of the Services are governed by and construed in
-                accordance with the laws of the United Kingdom applicable to agreements made and
-                to be entirely performed within the United Kingdom, without regard to its conflict
-                of law principles.
+                accordance with the laws of the United Arab Emirates applicable to agreements made
+                and to be entirely performed within the United Arab Emirates, without regard to its
+                conflict of law principles.
               </p>
             </section>
 
@@ -420,7 +430,7 @@ export default function TermsOfService() {
                 AND HAVE A JURY TRIAL. The arbitration shall be commenced and conducted under the
                 Commercial Arbitration Rules of the American Arbitration Association
                 (&ldquo;AAA&rdquo;). Except where otherwise required by the applicable AAA rules
-                or applicable law, the arbitration will take place in the United Kingdom.
+                or applicable law, the arbitration will take place in Dubai, United Arab Emirates.
               </p>
               <h3 className="font-semibold text-gray-800 mt-4 mb-2">Restrictions</h3>
               <p>
@@ -571,14 +581,20 @@ export default function TermsOfService() {
                 information regarding use of the Services, please contact us at:
               </p>
               <div className="mt-4 p-5 bg-white border border-gray-200 rounded-xl inline-block">
-                <p className="font-semibold text-gray-900">Veracious Limited</p>
-                <p className="text-gray-600 mt-1">7 Dickinson Court, Wakefield, WF1 3PU</p>
-                <p className="text-gray-600">West Yorkshire, United Kingdom</p>
+                <p className="font-semibold text-gray-900">A47</p>
+                <p className="text-gray-600 mt-1">Dubai</p>
+                <p className="text-gray-600">United Arab Emirates</p>
                 <a
-                  href="mailto:ali@veracious.ai"
+                  href="mailto:andre@a47.ae"
                   className="text-[#FF3C51] hover:underline mt-2 block"
                 >
-                  ali@veracious.ai
+                  andre@a47.ae
+                </a>
+                <a
+                  href="mailto:ali@a47.ae"
+                  className="text-[#FF3C51] hover:underline mt-1 block"
+                >
+                  ali@a47.ae
                 </a>
               </div>
             </section>

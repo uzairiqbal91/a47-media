@@ -14,6 +14,7 @@ export interface LibraryContentOutput {
 export interface LibraryArticle {
   news_id: string
   title: string
+  summary?: string | null
   category: string | null
   image_scrape_url: string | null
 }

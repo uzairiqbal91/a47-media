@@ -80,6 +80,22 @@ export async function POST(req: NextRequest) {
 
     if (uploadError) throw new Error(`Supabase upload failed: ${uploadError.message}`)
 
+    // Upsert social_connections
+    await serviceClient
+      .from("social_connections")
+      .upsert(
+        {
+          publisher_id: user.id,
+          platform: "x",
+          connected: true,
+          platform_user_id: token_data.user_id ?? null,
+          platform_username: token_data.username ?? null,
+          connected_at: new Date().toISOString(),
+          expires_at: token_data.expires_at ? new Date(token_data.expires_at * 1000).toISOString() : null,
+        },
+        { onConflict: "publisher_id,platform" }
+      )
+
     // 6. Clear cookies
     cookieStore.set("x_oauth_state", "", { maxAge: 0, path: "/" })
     cookieStore.set("x_code_verifier", "", { maxAge: 0, path: "/" })

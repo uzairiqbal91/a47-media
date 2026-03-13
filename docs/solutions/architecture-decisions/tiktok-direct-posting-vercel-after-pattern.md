@@ -28,6 +28,8 @@ related_docs:
 
 # TikTok Direct Posting with Vercel `after()` and Chunked FILE_UPLOAD
 
+> **Update (2026-03-12):** Posting status/URLs are now stored in `content_output_posts` (not per-platform columns on `content_outputs`). The `after()` pattern still applies; treat DB column references below as legacy.
+
 ## Problem
 
 After implementing YouTube direct posting, users still had to manually download videos and upload them to TikTok — the second most important distribution channel. While the YouTube integration established the `after()` + polling pattern, TikTok's Content Posting API v2 has fundamentally different requirements that couldn't be solved by copy-pasting YouTube code.

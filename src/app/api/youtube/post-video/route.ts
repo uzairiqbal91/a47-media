@@ -3,6 +3,7 @@ import { Readable } from "stream"
 import { NextRequest, NextResponse } from "next/server"
 import { after } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
+import { parseSupabaseVideoUrl } from "@/lib/storage/parseSupabaseVideoUrl"
 import { createOAuthClient } from "../route"
 
 export const maxDuration = 300 // 5 minutes — requires Vercel Pro
@@ -10,12 +11,6 @@ export const maxDuration = 300 // 5 minutes — requires Vercel Pro
 const VALID_PRIVACY = ["private", "unlisted", "public"] as const
 const MAX_TITLE_LENGTH = 100
 const MAX_DESCRIPTION_LENGTH = 5000
-
-function extractSupabasePath(publicUrl: string): string {
-  const marker = "/object/public/videos/"
-  const idx = publicUrl.indexOf(marker)
-  return idx === -1 ? publicUrl : publicUrl.slice(idx + marker.length)
-}
 
 function getErrorMessage(err: unknown): string {
   if (err instanceof Error) return err.message
@@ -65,9 +60,18 @@ async function uploadToYoutube(
 
   // Update status to uploading
   await serviceClient
-    .from("content_outputs")
-    .update({ youtube_upload_status: "uploading" })
-    .eq("id", contentOutputId)
+    .from("content_output_posts")
+    .upsert(
+      {
+        publisher_id: userId,
+        content_output_id: contentOutputId,
+        platform: "youtube",
+        method: "api",
+        status: "uploading",
+        error_message: null,
+      },
+      { onConflict: "content_output_id,platform" }
+    )
 
   try {
     console.log("[YouTube Upload] Step 1: Using pre-checked OAuth client...")
@@ -75,9 +79,10 @@ async function uploadToYoutube(
     console.log("[YouTube Upload] Step 2: Token loaded, setting credentials...")
 
     console.log("[YouTube Upload] Step 3: Downloading video from Supabase...")
+    const { bucket, path: objectPath } = parseSupabaseVideoUrl(videoUrl)
     const { data: videoData, error: videoError } = await serviceClient.storage
-      .from("videos")
-      .download(extractSupabasePath(videoUrl))
+      .from(bucket)
+      .download(objectPath)
 
     if (videoError) throw new Error(`Video download failed: ${videoError.message}`)
     console.log("[YouTube Upload] Step 4: Video downloaded, starting YouTube upload...")
@@ -102,13 +107,15 @@ async function uploadToYoutube(
     const youtubeUrl = `https://www.youtube.com/watch?v=${youtubeVideoId}`
 
     await serviceClient
-      .from("content_outputs")
+      .from("content_output_posts")
       .update({
-        youtube_upload_status: "completed",
-        youtube_video_id: youtubeVideoId,
-        youtube_url: youtubeUrl,
+        status: "completed",
+        external_id: youtubeVideoId,
+        url: youtubeUrl,
+        error_message: null,
       })
-      .eq("id", contentOutputId)
+      .eq("content_output_id", contentOutputId)
+      .eq("platform", "youtube")
 
     // Create success notification
     await serviceClient.from("notifications").insert({
@@ -135,9 +142,10 @@ async function uploadToYoutube(
           : "Upload failed. Please try again."
 
     await serviceClient
-      .from("content_outputs")
-      .update({ youtube_upload_status: "failed", youtube_upload_error: userFacingError })
-      .eq("id", contentOutputId)
+      .from("content_output_posts")
+      .update({ status: "failed", error_message: userFacingError })
+      .eq("content_output_id", contentOutputId)
+      .eq("platform", "youtube")
 
     // Create failure notification
     await serviceClient.from("notifications").insert({

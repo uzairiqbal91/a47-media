@@ -1,12 +1,14 @@
 # A47 Media Workbench - Technical Architecture
 
-**Last Updated: February 13, 2026**
+**Last Updated: March 13, 2026**
 
 ## Overview
 
 A47 Media Workbench is an AI-powered content automation platform that transforms verified news articles into publish-ready multi-format content (video, audio, text, graphic) while maintaining authentic brand voice through the "House Lens" system.
 
 **Core Philosophy**: Human-in-the-loop AI assistance where AI augments creativity, humans maintain control, and brand voice is sacred.
+
+See also: [Social Posting](SOCIAL-POSTING.md) (Library “Publish” modal + normalized posting state via `content_output_posts`).
 
 ---
 
@@ -185,6 +187,10 @@ erDiagram
 
     templates ||--o{ content_outputs : "structures (carousel)"
 
+    publishers ||--o{ social_connections : "connects"
+    content_outputs ||--o{ content_output_posts : "posts_to"
+    publishers ||--o{ content_output_posts : "publishes"
+
     publishers {
         uuid id PK
         uuid user_id FK
@@ -328,6 +334,34 @@ erDiagram
         text preview_url
         text storage_bucket "figma_templates"
         timestamptz created_at
+    }
+
+    social_connections {
+        uuid id PK
+        uuid publisher_id FK
+        text platform "youtube|tiktok|facebook|x|instagram|linkedin"
+        boolean connected
+        text platform_user_id
+        text platform_username
+        timestamptz connected_at
+        timestamptz expires_at
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    content_output_posts {
+        uuid id PK
+        uuid publisher_id FK
+        uuid content_output_id FK
+        text platform
+        text method
+        text status "queued|uploading|completed|failed"
+        text external_id
+        text url
+        text error_message
+        jsonb payload
+        timestamptz created_at
+        timestamptz updated_at
     }
 ```
 

@@ -42,7 +42,7 @@ export default function PrivacyPolicy() {
               Privacy Policy
             </h1>
             <p className="text-gray-500 text-sm">
-              Last updated: January 1, 2026
+              Last updated: March 13, 2026
             </p>
           </div>
 
@@ -124,10 +124,17 @@ export default function PrivacyPolicy() {
                 right to object to or restrict certain processing. To exercise these rights, please
                 contact us at{' '}
                 <a
-                  href="mailto:privacy@a47media.com"
+                  href="mailto:andre@a47.ae"
                   className="text-[#FF3C51] hover:underline"
                 >
-                  privacy@a47media.com
+                  andre@a47.ae
+                </a>{' '}
+                or{' '}
+                <a
+                  href="mailto:ali@a47.ae"
+                  className="text-[#FF3C51] hover:underline"
+                >
+                  ali@a47.ae
                 </a>
                 .
               </p>
@@ -158,12 +165,19 @@ export default function PrivacyPolicy() {
               <p>
                 If you have any questions about this Privacy Policy, please contact us at{' '}
                 <a
-                  href="mailto:privacy@a47media.com"
+                  href="mailto:andre@a47.ae"
                   className="text-[#FF3C51] hover:underline"
                 >
-                  privacy@a47media.com
+                  andre@a47.ae
                 </a>{' '}
-                or write to us at A47 Media Workbench, 123 Content Street, San Francisco, CA 94105.
+                or{' '}
+                <a
+                  href="mailto:ali@a47.ae"
+                  className="text-[#FF3C51] hover:underline"
+                >
+                  ali@a47.ae
+                </a>{' '}
+                or write to us at A47, Dubai, United Arab Emirates.
               </p>
             </section>
           </div>

@@ -145,6 +145,7 @@ export default function LibraryPage() {
             news!runs_news_id_fkey (
               news_id,
               title,
+              summary,
               category,
               image_scrape_url
             ),
@@ -505,7 +506,9 @@ export default function LibraryPage() {
                             day: 'numeric',
                           })}
                         </span>
-                        <ArrowRight className="w-3.5 h-3.5 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity" />
+                        <div className="flex items-center gap-2">
+                          <ArrowRight className="w-3.5 h-3.5 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity" />
+                        </div>
                       </div>
                     </Link>
                   )

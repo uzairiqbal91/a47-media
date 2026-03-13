@@ -13,9 +13,14 @@ import type { WizardData } from '@/types/wizard'
 interface YouTubePostModalProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  wizardData: WizardData
+  wizardData?: WizardData
   videoUrl: string
   contentOutputId: string
+  /** Fallbacks used when posting from Library (no wizardData). */
+  videoTitle?: string
+  summary?: string
+  category?: string
+  fallbackTags?: string[]
   onPosted?: () => void
 }
 
@@ -25,7 +30,8 @@ const YOUTUBE_TITLE_MAX = 100
 const YOUTUBE_DESCRIPTION_MAX = 5000
 const YOUTUBE_TAGS_MAX = 500
 
-function generateDefaultTitle(wizardData: WizardData): string {
+function generateDefaultTitle(wizardData?: WizardData): string {
+  if (!wizardData) return ''
   const articleTitle = wizardData.article?.title || ''
   const angleTitle = wizardData.angles?.[wizardData.selectedAngle ?? 0]?.angle_title
     || wizardData.angles?.[wizardData.selectedAngle ?? 0]?.title
@@ -38,13 +44,13 @@ function generateDefaultTitle(wizardData: WizardData): string {
   return articleTitle.slice(0, YOUTUBE_TITLE_MAX) || 'Untitled Video'
 }
 
-function generateDefaultDescription(wizardData: WizardData): string {
+function generateDefaultDescription(wizardData?: WizardData, summary?: string): string {
   const parts: string[] = []
 
-  const summary = wizardData.article?.summary || wizardData.article?.blurb || ''
-  if (summary) parts.push(summary)
+  const bestSummary = wizardData?.article?.summary || wizardData?.article?.blurb || summary || ''
+  if (bestSummary) parts.push(bestSummary)
 
-  const angle = wizardData.angles?.[wizardData.selectedAngle ?? 0]
+  const angle = wizardData?.angles?.[wizardData.selectedAngle ?? 0]
   if (angle?.one_sentence_thesis) parts.push(angle.one_sentence_thesis)
 
   parts.push('Produced with A47 Media Workbench')
@@ -52,20 +58,22 @@ function generateDefaultDescription(wizardData: WizardData): string {
   return parts.join('\n\n').slice(0, YOUTUBE_DESCRIPTION_MAX)
 }
 
-function generateDefaultTags(wizardData: WizardData): string {
-  const tags: string[] = []
+function generateDefaultTags(wizardData?: WizardData, category?: string, fallbackTags?: string[]): string {
+  const allTags: string[] = []
 
-  const angle = wizardData.angles?.[wizardData.selectedAngle ?? 0]
+  const angle = wizardData?.angles?.[wizardData.selectedAngle ?? 0]
   if (angle?.tags && Array.isArray(angle.tags)) {
-    tags.push(...angle.tags)
+    allTags.push(...angle.tags)
   }
 
-  const category = wizardData.article?.category
-  if (category) tags.push(category)
+  if (wizardData?.article?.category) allTags.push(wizardData.article.category)
+  else if (category) allTags.push(category)
 
-  tags.push('news', 'A47')
+  if (fallbackTags && Array.isArray(fallbackTags)) allTags.push(...fallbackTags)
 
-  const uniqueTags = Array.from(new Set(tags.map(t => t.trim()).filter(Boolean)))
+  allTags.push('news', 'A47')
+
+  const uniqueTags = Array.from(new Set(allTags.map(t => t.trim()).filter(Boolean)))
   const result = uniqueTags.join(', ')
   return result.length > YOUTUBE_TAGS_MAX ? result.slice(0, YOUTUBE_TAGS_MAX) : result
 }
@@ -76,6 +84,10 @@ export function YouTubePostModal({
   wizardData,
   videoUrl,
   contentOutputId,
+  videoTitle,
+  summary,
+  category,
+  fallbackTags,
   onPosted,
 }: YouTubePostModalProps) {
   const [title, setTitle] = useState('')
@@ -90,15 +102,16 @@ export function YouTubePostModal({
   // Pre-fill on open
   useEffect(() => {
     if (open && modalState === 'idle') {
-      setTitle(generateDefaultTitle(wizardData))
-      setDescription(generateDefaultDescription(wizardData))
-      setTags(generateDefaultTags(wizardData))
+      const fallbackTitle = (videoTitle || 'Untitled Video').slice(0, YOUTUBE_TITLE_MAX)
+      setTitle(generateDefaultTitle(wizardData) || fallbackTitle)
+      setDescription(generateDefaultDescription(wizardData, summary))
+      setTags(generateDefaultTags(wizardData, category, fallbackTags))
       setPrivacy('unlisted')
       setErrorMessage('')
       setYoutubeUrl('')
       setPollingCount(0)
     }
-  }, [open, wizardData, modalState])
+  }, [open, wizardData, videoTitle, summary, category, fallbackTags, modalState])
 
   // Poll for upload completion after submitting
   useEffect(() => {
@@ -118,21 +131,22 @@ export function YouTubePostModal({
       try {
         const supabase = createClient()
         const { data } = await supabase
-          .from('content_outputs')
-          .select('youtube_upload_status, youtube_video_id, youtube_url')
-          .eq('id', contentOutputId)
-          .single()
+          .from('content_output_posts')
+          .select('status, url, error_message')
+          .eq('content_output_id', contentOutputId)
+          .eq('platform', 'youtube')
+          .maybeSingle()
 
-        if (data?.youtube_upload_status === 'completed' && data?.youtube_url) {
-          setYoutubeUrl(data.youtube_url)
+        if (data?.status === 'completed') {
+          if (data?.url) setYoutubeUrl(data.url)
           setModalState('success')
           onPosted?.()
           return
         }
 
-        if (data?.youtube_upload_status === 'failed') {
+        if (data?.status === 'failed') {
           setModalState('error')
-          setErrorMessage('YouTube upload failed. Please try again.')
+          setErrorMessage(data?.error_message || 'YouTube upload failed. Please try again.')
           return
         }
       } catch (err) {

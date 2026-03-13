@@ -4,13 +4,19 @@ import { useEffect, useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { FinalContentDisplay } from '@/components/history/FinalContentDisplay'
 import { CopyButton } from '@/components/ui/CopyButton'
+import { PublishModal } from '@/components/library/PublishModal'
 import { createClient } from '@/lib/supabase/client'
 import type { ContentOutput } from '@/types/database'
+import { Send } from 'lucide-react'
 
 interface FinalContentVersionedDisplayProps {
   versions: ContentOutput[]
   formatSpecName: string
+  formatCategory?: string
   runId: string
+  articleTitle?: string | null
+  articleSummary?: string | null
+  articleCategory?: string | null
   clonedVoiceNameMap?: Record<string, string>
 }
 
@@ -52,13 +58,18 @@ function getVoiceSummary(version: ContentOutput, clonedVoiceNameMap: Record<stri
 export function FinalContentVersionedDisplay({
   versions,
   formatSpecName,
+  formatCategory,
   runId,
+  articleTitle,
+  articleSummary,
+  articleCategory,
   clonedVoiceNameMap = {},
 }: FinalContentVersionedDisplayProps) {
   const router = useRouter()
   const [allVersions, setAllVersions] = useState<ContentOutput[]>(versions)
   const [isUpdatingCurrent, setIsUpdatingCurrent] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
+  const [publishOpen, setPublishOpen] = useState(false)
 
   useEffect(() => {
     setAllVersions(versions)
@@ -171,6 +182,16 @@ export function FinalContentVersionedDisplay({
             )}
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setPublishOpen(true)}
+              disabled={!formatCategory}
+              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs border bg-card text-foreground border hover:border-primary hover:text-primary disabled:opacity-50 disabled:cursor-not-allowed"
+              title={!formatCategory ? 'Missing format metadata' : 'Publish'}
+            >
+              <Send className="w-3.5 h-3.5" />
+              Publish
+            </button>
             {!selectedVersion.is_current && (
               <button
                 type="button"
@@ -186,6 +207,20 @@ export function FinalContentVersionedDisplay({
         </div>
         {actionError && (
           <p className="text-xs text-destructive">{actionError}</p>
+        )}
+
+        {!!formatCategory && (
+          <PublishModal
+            open={publishOpen}
+            onOpenChange={setPublishOpen}
+            runId={runId}
+            format={formatCategory}
+            specName={formatSpecName}
+            articleTitle={articleTitle ?? null}
+            articleSummary={articleSummary ?? null}
+            articleCategory={articleCategory ?? null}
+            contentOutputId={selectedVersion.id}
+          />
         )}
 
         {selectedVersion.video_url && selectedVersion.video_status === 'completed' && (

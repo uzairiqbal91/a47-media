@@ -107,6 +107,20 @@ export async function POST(req: NextRequest) {
 
     if (uploadError) throw new Error(`Supabase upload failed: ${uploadError.message}`);
 
+    // Upsert social connection
+    await serviceClient
+      .from("social_connections")
+      .upsert(
+        {
+          publisher_id: user.id,
+          platform: "instagram",
+          connected: true,
+          connected_at: new Date().toISOString(),
+          expires_at: token_data.expires_at ? new Date(token_data.expires_at * 1000).toISOString() : null,
+        },
+        { onConflict: "publisher_id,platform" }
+      )
+
     // 8. Clear the state cookie
     cookieStore.set("instagram_oauth_state", "", { maxAge: 0, path: "/" });
 

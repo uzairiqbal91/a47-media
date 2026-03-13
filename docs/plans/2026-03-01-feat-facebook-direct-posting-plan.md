@@ -8,6 +8,8 @@ origin: docs/brainstorms/2026-03-01-facebook-direct-posting-brainstorm.md
 
 # feat: Facebook Direct Posting Integration
 
+> **Update (2026-03-12):** Social posting UI is now **Library-only** and posting state is tracked in `content_output_posts` (legacy `content_outputs.facebook_*` columns were dropped). This plan remains as historical context.
+
 ## Overview
 
 Bring the existing Facebook API routes (PR #65) to full parity with YouTube and TikTok as a content posting channel. PR #65 added 3 bare API routes but they lack security hardening, UI integration, and the supporting infrastructure that the other two platforms have.

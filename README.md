@@ -145,6 +145,7 @@ See [CLAUDE.md](CLAUDE.md) for detailed setup and project-specific patterns.
 - Credit System - Per-generation credit tracking
 - Progressive Image Loading - n8n generates images with real-time progress
 - Version Control - Track and compare multiple content versions
+- In-app Publishing (Library) - Post video outputs to YouTube/TikTok/Facebook/X/Instagram and text-only posts to LinkedIn without leaving the app
 
 ---
 
@@ -154,6 +155,7 @@ See [CLAUDE.md](CLAUDE.md) for detailed setup and project-specific patterns.
 - `publishers`, `lenses`, `lens_versions` - User accounts & brand voice
 - `news` - Source articles (editorial + user-searched, uses `source_type`)
 - `runs`, `artifacts`, `content_outputs` - Content generation pipeline
+- `social_connections`, `content_output_posts` - Social integrations (connect state + per-output post status)
 - `templates`, `user_templates` - Carousel templates & Figma ownership
 - `video_types` - Video mode configs (presenter, voiceover, kinetic)
 - `brand_kits`, `automations`, `notifications`, `credits` - Supporting features

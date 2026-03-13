@@ -1,15 +1,11 @@
 import { createClient, createServiceClient } from "@/lib/supabase/server"
+import { parseSupabaseVideoUrl } from "@/lib/storage/parseSupabaseVideoUrl"
 import { NextRequest, NextResponse } from "next/server"
+import { after } from "next/server"
 
 function getErrorMessage(err: unknown): string {
   if (err instanceof Error) return err.message
   return String(err)
-}
-
-function extractSupabasePath(publicUrl: string): string {
-  const marker = "/object/public/videos/"
-  const idx = publicUrl.indexOf(marker)
-  return idx === -1 ? publicUrl : publicUrl.slice(idx + marker.length)
 }
 
 async function refreshTokenIfNeeded(token_data: any, user_id: string, serviceClient: any) {
@@ -100,52 +96,92 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Video not found" }, { status: 404 })
     }
 
-    // 3. Download token from Supabase
+    after(postToX(user.id, content_output_id, tweet_text ?? "", video_url))
+
+    return NextResponse.json({ message: "X post started." })
+  } catch (err) {
+    // Best-effort failure notification
+    try {
+      const supabase = await createClient()
+      const { data: { user: failUser } } = await supabase.auth.getUser()
+      if (failUser) {
+        const svc = await createServiceClient()
+        await svc.from("notifications").insert({
+          publisher_id: failUser.id,
+          type: "system",
+          title: "X post failed",
+          message: `Video failed to post to X. Please try again.`,
+          is_read: false,
+        })
+      }
+    } catch { /* best-effort */ }
+
+    console.error("[X Post] Error:", getErrorMessage(err))
+    return NextResponse.json({ error: "An unexpected error occurred" }, { status: 500 })
+  }
+}
+
+async function postToX(
+  userId: string,
+  contentOutputId: string,
+  tweetText: string,
+  videoUrl: string
+): Promise<void> {
+  const serviceClient = await createServiceClient()
+
+  await serviceClient
+    .from("content_output_posts")
+    .upsert(
+      {
+        publisher_id: userId,
+        content_output_id: contentOutputId,
+        platform: "x",
+        method: "api",
+        status: "uploading",
+        error_message: null,
+        payload: { tweet_text: tweetText },
+      },
+      { onConflict: "content_output_id,platform" }
+    )
+
+  try {
     const { data: tokenData, error: tokenError } = await serviceClient.storage
       .from("videos")
-      .download(`${user.id}/x/token.json`)
+      .download(`${userId}/x/token.json`)
 
     if (tokenError) throw new Error(`Token download failed: ${tokenError.message}`)
-
     const token_data = JSON.parse(await tokenData.text())
+    const access_token = await refreshTokenIfNeeded(token_data, userId, serviceClient)
 
-    // 3. Refresh token if needed
-    const access_token = await refreshTokenIfNeeded(token_data, user.id, serviceClient)
-
-    // 4. Download video from Supabase into memory
+    const { bucket, path: objectPath } = parseSupabaseVideoUrl(videoUrl)
     const { data: videoData, error: videoError } = await serviceClient.storage
-      .from("videos")
-      .download(extractSupabasePath(video_url))
+      .from(bucket)
+      .download(objectPath)
 
     if (videoError) throw new Error(`Video download failed: ${videoError.message}`)
 
     const videoBuffer = Buffer.from(await videoData.arrayBuffer())
     const file_size = videoBuffer.length
 
-    // 5. Initialize media upload (INIT)
-    const initRes = await fetch(
-      "https://upload.twitter.com/1.1/media/upload.json",
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${access_token}`,
-          "Content-Type": "application/x-www-form-urlencoded",
-        },
-        body: new URLSearchParams({
-          command: "INIT",
-          total_bytes: String(file_size),
-          media_type: "video/mp4",
-          media_category: "tweet_video",
-        }).toString(),
-      }
-    )
+    const initRes = await fetch("https://upload.twitter.com/1.1/media/upload.json", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${access_token}`,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams({
+        command: "INIT",
+        total_bytes: String(file_size),
+        media_type: "video/mp4",
+        media_category: "tweet_video",
+      }).toString(),
+    })
 
     const initData = await initRes.json()
     if (!initRes.ok) throw new Error(initData?.error ?? "Failed to initialize media upload")
 
     const media_id: string = initData.media_id_string
 
-    // 6. Upload video chunk (APPEND)
     const appendFormData = new FormData()
     appendFormData.append("command", "APPEND")
     appendFormData.append("media_id", media_id)
@@ -167,7 +203,6 @@ export async function POST(req: NextRequest) {
       throw new Error(appendData?.error ?? "Failed to upload video chunk")
     }
 
-    // 7. Finalize upload (FINALIZE)
     const finalizeRes = await fetch("https://upload.twitter.com/1.1/media/upload.json", {
       method: "POST",
       headers: {
@@ -183,7 +218,6 @@ export async function POST(req: NextRequest) {
     const finalizeData = await finalizeRes.json()
     if (!finalizeRes.ok) throw new Error(finalizeData?.error ?? "Failed to finalize media upload")
 
-    // 8. Poll until video is processed
     if (finalizeData.processing_info) {
       let processingInfo = finalizeData.processing_info
       while (processingInfo.state === "pending" || processingInfo.state === "in_progress") {
@@ -197,13 +231,10 @@ export async function POST(req: NextRequest) {
         const statusData = await statusRes.json()
         processingInfo = statusData.processing_info
 
-        if (processingInfo?.state === "failed") {
-          throw new Error("Video processing failed on X")
-        }
+        if (processingInfo?.state === "failed") throw new Error("Video processing failed on X")
       }
     }
 
-    // 9. Post tweet with video
     const tweetRes = await fetch("https://api.twitter.com/2/tweets", {
       method: "POST",
       headers: {
@@ -211,7 +242,7 @@ export async function POST(req: NextRequest) {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        text: tweet_text ?? "",
+        text: tweetText,
         media: { media_ids: [media_id] },
       }),
     })
@@ -219,39 +250,51 @@ export async function POST(req: NextRequest) {
     const tweetData = await tweetRes.json()
     if (!tweetRes.ok) throw new Error(tweetData?.detail ?? "Failed to post tweet")
 
-    // Create success notification
     const tweetId = tweetData.data?.id
+    const tweetUrl = tweetId ? `https://x.com/i/status/${tweetId}` : null
+
+    await serviceClient
+      .from("content_output_posts")
+      .update({
+        status: "completed",
+        external_id: tweetId,
+        url: tweetUrl,
+        error_message: null,
+      })
+      .eq("content_output_id", contentOutputId)
+      .eq("platform", "x")
+
     await serviceClient.from("notifications").insert({
-      publisher_id: user.id,
+      publisher_id: userId,
       type: "system",
       title: "Posted to X",
       message: `Your video has been posted to X.`,
-      preview_data: { tweet_id: tweetId, tweet_url: tweetId ? `https://x.com/i/status/${tweetId}` : null },
+      preview_data: { tweet_id: tweetId, tweet_url: tweetUrl },
+      is_read: false,
+    })
+  } catch (err) {
+    const errorMessage = getErrorMessage(err)
+    await serviceClient
+      .from("content_output_posts")
+      .update({ status: "failed", error_message: errorMessage })
+      .eq("content_output_id", contentOutputId)
+      .eq("platform", "x")
+
+    await serviceClient.from("notifications").insert({
+      publisher_id: userId,
+      type: "system",
+      title: "X post failed",
+      message: `Video failed to post to X. ${errorMessage}`,
       is_read: false,
     })
 
-    return NextResponse.json({
-      message: "Video posted successfully!",
-      tweet_id: tweetId,
-    })
-  } catch (err) {
-    // Best-effort failure notification
-    try {
-      const supabase = await createClient()
-      const { data: { user: failUser } } = await supabase.auth.getUser()
-      if (failUser) {
-        const svc = await createServiceClient()
-        await svc.from("notifications").insert({
-          publisher_id: failUser.id,
-          type: "system",
-          title: "X post failed",
-          message: `Video failed to post to X. Please try again.`,
-          is_read: false,
-        })
-      }
-    } catch { /* best-effort */ }
-
-    console.error("[X Post] Error:", getErrorMessage(err))
-    return NextResponse.json({ error: "An unexpected error occurred" }, { status: 500 })
+    const msg = errorMessage.toLowerCase()
+    if (msg.includes("unauthorized") || msg.includes("expired") || msg.includes("invalid") || msg.includes("token")) {
+      await serviceClient
+        .from("social_connections")
+        .update({ connected: false, connected_at: null })
+        .eq("publisher_id", userId)
+        .eq("platform", "x")
+    }
   }
 }
