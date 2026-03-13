@@ -55,6 +55,8 @@ Internet → Route 53 (DNS) → CloudFront (CDN)
   - API requests forwarded to ALB
   - Media assets served from S3 with content-type-based cache policies
 - **ALB** routes to Fargate with health checks and HTTPS termination
+  - **Idle timeout must be set to 300 seconds** (default 60s) — content generation and storyboard API routes make long-running AI calls (30-120s). The default 60s ALB timeout would kill these requests. This replaces Vercel's `maxDuration` export pattern.
+  - **Stripe webhook note:** ALB must preserve raw request body for `/api/webhook/stripe` — Stripe HMAC signature verification requires the unmodified body. ALB does not modify request bodies by default, so this works out of the box, but must be verified during testing.
 - **Auto-scaling** on Fargate: min 1, max 10 tasks, based on CPU/memory
 
 **Estimated cost:** ~$30-50/mo
@@ -123,7 +125,8 @@ EC2 Auto Scaling Group ("a47-media-workers")
 
 ### Pre-baked AMI
 
-- Node.js 24, FFmpeg (with codecs), Chromium, Remotion bundle (pre-cached)
+- Node.js 24, FFmpeg (with codecs), Chromium, worker application code
+- Remotion webpack bundle is built at first job execution and cached on disk (existing `bundle-cache.ts` mechanism) — saves 15-30s on subsequent renders. The AMI does NOT pre-bake the bundle because it depends on application code which changes per deploy
 - Instances ready in ~60 seconds (no install-on-boot)
 
 ### SQS Queues
@@ -131,7 +134,7 @@ EC2 Auto Scaling Group ("a47-media-workers")
 | Queue | Purpose | Visibility Timeout | DLQ Retries |
 |-------|---------|-------------------|-------------|
 | `a47-video-jobs` | Video generation | 30 minutes | 2 |
-| `a47-image-jobs` | Carousel/infographic image gen (external GPU) | 10 minutes | 3 |
+| `a47-image-jobs` | Carousel/infographic image gen (external GPU) | 15 minutes | 3 |
 | `a47-audio-jobs` | TTS synthesis | 5 minutes | 3 |
 
 All queues have dead letter queues for failed jobs.
@@ -152,7 +155,9 @@ All queues have dead letter queues for failed jobs.
 
 ## 5. Database & Auth
 
-### Aurora Serverless v2 (PostgreSQL 15)
+### Aurora Serverless v2 (PostgreSQL 15+)
+
+**Version note:** The Aurora PostgreSQL version must match or exceed Supabase's current version to avoid migration issues. Check Supabase's PostgreSQL version before provisioning (`SELECT version();`). Aurora supports PostgreSQL 13-16.
 
 ```
 Cluster: "a47-production"
@@ -169,11 +174,14 @@ Logical separation within a shared database (not separate databases):
 
 | Schema | Tables |
 |--------|--------|
-| `public` | publishers, news, runs, artifacts, lenses, lens_versions |
-| `content` | content_outputs, carousel_copy, carousel_structure |
-| `media` | video_types, presenters, tts_voices, ai_video_generations |
+| `public` | publishers, news, runs, artifacts, lenses, lens_versions, saved_articles, format_specs |
+| `content` | content_outputs, content_output_posts, carousel_copy, carousel_structure, templates, user_templates |
+| `media` | video_types, presenters, tts_voices, cloned_voices, ai_video_generations, podcast_episodes, podcast_episode_articles, social_uploads |
 | `automation` | automations, notifications, scheduled jobs |
-| `billing` | credits, stripe events |
+| `brand` | brand_kits, brand_documents (with pgvector embeddings — see note below) |
+| `billing` | credits, stripe_events |
+
+**pgvector note:** The codebase uses Supabase's `pgvector` extension for RAG/vector search on brand documents (`/src/lib/rag/vector-store.ts`). Aurora PostgreSQL supports `pgvector` — it must be explicitly enabled on the cluster via `shared_preload_libraries`. Vector indexes and embedding columns will migrate via `pg_dump`/`pg_restore` without modification.
 
 #### Connection Management
 
@@ -219,11 +227,30 @@ User Pool: "a47-users"
 
 | Bucket | Access | Contents |
 |--------|--------|----------|
-| `a47-media-assets` | Public via CloudFront | `/images/carousel/`, `/images/infographic/`, `/images/uploads/`, `/videos/`, `/audio/`, `/avatars/` |
+| `a47-media-assets` | Public via CloudFront | `/images/carousel/`, `/images/infographic/`, `/images/uploads/`, `/images/hero/`, `/videos/pipeline/`, `/videos/ai/`, `/audio/`, `/avatars/profile/`, `/avatars/brand/` |
 | `a47-templates` | Private (signed URLs) | `/figma/{userId}/{templateId}/` |
-| `a47-internal` | Private (no public) | `/worker-logs/`, `/backups/` |
+| `a47-internal` | Private (no public) | `/worker-logs/`, `/backups/`, `/brand-documents/` |
 
 Consolidated from 10+ Supabase buckets to 3 with prefix-based organization.
+
+#### Supabase Bucket → S3 Prefix Mapping
+
+| Supabase Bucket | S3 Bucket | S3 Prefix |
+|----------------|-----------|-----------|
+| `ai-generated-images` | `a47-media-assets` | `/images/carousel/` and `/images/infographic/` |
+| `ai-generated-images/uploads/` | `a47-media-assets` | `/images/uploads/{userId}/` |
+| `image_automation` | `a47-media-assets` | `/images/carousel/{runId}/` |
+| `hero-images` | `a47-media-assets` | `/images/hero/` |
+| `videos` | `a47-media-assets` | `/videos/pipeline/` |
+| `ai_videos` | `a47-media-assets` | `/videos/ai/{userId}/` |
+| `audio-files` | `a47-media-assets` | `/audio/{userId}/` |
+| `profile-avatars` | `a47-media-assets` | `/avatars/profile/{userId}/` |
+| `avatars` (brand kit) | `a47-media-assets` | `/avatars/brand/{userId}/` |
+| `figma_templates` | `a47-templates` | `/figma/{userId}/{templateId}/` |
+| `video_logs` | `a47-internal` | `/worker-logs/` |
+| `brand-documents` | `a47-internal` | `/brand-documents/{userId}/` |
+
+During migration, all stored Supabase URLs in Aurora (carousel_copy, content_outputs, etc.) must be batch-updated to the new S3/CloudFront URLs.
 
 ### Lifecycle Rules
 
@@ -268,8 +295,8 @@ Consolidated from 10+ Supabase buckets to 3 with prefix-based organization.
 |-------|----------|
 | `content.generation.requested` | SQS → content pipeline |
 | `video.generation.requested` | SQS → video worker |
-| `image.generation.requested` | SQS → Lambda → external GPU API |
-| `audio.generation.requested` | SQS → Lambda → DashScope/ElevenLabs |
+| `image.generation.requested` | SQS → EC2 worker → external GPU API |
+| `audio.generation.requested` | SQS → Lambda → DashScope/ElevenLabs (< 5 min) |
 | `content.generation.completed` | Lambda → update status, notify |
 | `video.generation.completed` | Lambda → update status, upload S3 |
 | `social.post.requested` | SQS → post to platforms |
@@ -311,11 +338,11 @@ Consolidated from 10+ Supabase buckets to 3 with prefix-based organization.
 1. Content generation produces `carousel_copy`
 2. Publishes `image.generation.requested` per slide to EventBridge
 3. EventBridge → SQS `a47-image-jobs`
-4. Lambda calls external GPU API (Alibaba PAI-EAS / RunPod) with ComfyUI payload
-5. Polls external API for completion
+4. EC2 worker picks up job, calls external GPU API (Alibaba PAI-EAS / RunPod) with ComfyUI payload
+5. Polls external API for completion (may take 5-15 min — too long for Lambda's 15-min limit with safety margin)
 6. Downloads result → uploads to S3
 7. Publishes `image.generation.completed`
-8. Lambda updates `carousel_copy` with S3 URLs
+8. Completion Lambda updates `carousel_copy` with S3 URLs
 9. Client polls for image progress (same UX as today)
 
 ### What This Eliminates
@@ -351,7 +378,7 @@ All steps must pass before merge is allowed.
 2. Push to ECR (tagged: git SHA + `latest`)
 3. Update ECS task definition with new image
 4. Deploy ECS service (rolling update — new task starts, health check, old task drains)
-5. Build worker AMI via Packer (only if `worker/` changed)
+5. Build worker AMI via Packer (only if `worker/` changed — detected via `paths` filter in GitHub Actions workflow or `git diff --name-only` check)
 6. Update ASG launch template
 7. Post deploy notification (optional)
 
@@ -553,11 +580,18 @@ Current multi-provider cost: ~$80/mo. The increase buys: durable job queues, aut
 
 ### Phase 4 — Data Migration & Cutover
 
-- Migrate Supabase PostgreSQL data to Aurora
-- Migrate Supabase Auth users to Cognito
-- Migrate Supabase Storage files to S3
+- Migrate Supabase PostgreSQL data to Aurora (including pgvector indexes)
+- Migrate Supabase Auth users to Cognito (password hashes cannot be migrated — users will need password reset on first login, or use a custom migration Lambda that validates against old hashes during a transition period)
+- Migrate Supabase Storage files to S3 (batch script: iterate buckets → download → upload with new key structure per mapping in Section 6)
+- Batch-update all stored Supabase URLs in Aurora to new S3/CloudFront URLs
+- **Update social OAuth callback URLs** — Instagram, LinkedIn, X/Twitter, YouTube, Meta callback URIs must be updated in each platform's developer console to point to the new domain/infrastructure before cutover
 - Update DNS (Route 53) to point to new infrastructure
 - Monitor for 48 hours, then decommission old providers
+
+### Infrastructure Cost Optimization
+
+- **VPC Endpoints for S3 and ECR** (Gateway endpoints, free) — worker instances upload large video files (8-100MB) to S3. Without a VPC endpoint, this traffic goes through the NAT Gateway at $0.045/GB. With a VPC endpoint, S3 traffic is free. Same for ECR image pulls.
+- **VPC Endpoint for Secrets Manager** (Interface endpoint, ~$7/mo) — optional, only if secrets access volume is high
 
 ---
 
@@ -571,9 +605,18 @@ These specialized providers remain external:
 | DashScope (Alibaba) | TTS, T2I | Specialized models (Qwen3-TTS, Wan 2.6) |
 | BytePlus | OmniHuman, Seedance | Proprietary video models |
 | ElevenLabs | TTS (optional) | Specialized voice synthesis |
-| Alibaba/RunPod | ComfyUI GPU | Serverless GPU compute |
+| Alibaba/RunPod | ComfyUI GPU | Serverless GPU compute (replaces Figma VPS ComfyUI) |
+| HeyGen | Video generation (scripts, avatars) | Proprietary API for video with avatars |
 | Stripe | Billing | Industry standard, no reason to change |
-| YouTube/Meta/TikTok | Social APIs | Platform-specific, no alternative |
+| YouTube/Meta/TikTok/Instagram/LinkedIn/X | Social APIs | Platform-specific, no alternative |
+
+#### Services Absorbed Into AWS
+
+| Current Service | Current Host | Absorbed Into |
+|----------------|-------------|---------------|
+| Figma template rendering | Hostinger VPS (`72.62.254.27:8200`) | EC2 worker tier (same instances handle template conversion + video) |
+| YouTube proxy (yt-dlp) | GCP Compute (`136.113.202.246:3200`) | EC2 worker tier (yt-dlp installed in AMI, proxy logic folded into worker) |
+| n8n image generation | Hostinger (`n8n.srv1078519.hstgr.cloud`) | Eliminated — replaced by SQS + EC2 worker calling external GPU API |
 
 ---
 
