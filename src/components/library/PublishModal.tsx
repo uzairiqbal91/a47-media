@@ -90,10 +90,12 @@ export function PublishModal({
   const instagramPosted = postsByPlatform.instagram?.status === 'completed'
   const linkedinPosted = postsByPlatform.linkedin?.status === 'completed'
 
-  const refresh = async () => {
+  const refresh = async (options?: { background?: boolean }) => {
     if (!contentOutputId) return
-    setIsLoading(true)
-    setLoadError(null)
+    if (!options?.background) {
+      setIsLoading(true)
+      setLoadError(null)
+    }
     try {
       const supabase = createClient()
       const { data, error } = await supabase
@@ -380,7 +382,7 @@ export function PublishModal({
                   videoTitle={articleTitle || undefined}
                   summary={articleSummary || undefined}
                   category={articleCategory || undefined}
-                  onPosted={refresh}
+                  onPosted={() => refresh({ background: true })}
                 />
                 <TikTokPostModal
                   open={showTikTokModal}
@@ -388,7 +390,7 @@ export function PublishModal({
                   videoUrl={details.video_url}
                   contentOutputId={details.id}
                   videoTitle={articleTitle || undefined}
-                  onPosted={refresh}
+                  onPosted={() => refresh({ background: true })}
                 />
                 <FacebookPostModal
                   open={showFacebookModal}
@@ -399,21 +401,21 @@ export function PublishModal({
                   videoTitle={articleTitle || undefined}
                   summary={articleSummary || undefined}
                   category={articleCategory || undefined}
-                  onPosted={refresh}
+                  onPosted={() => refresh({ background: true })}
                 />
                 <XPostModal
                   open={showXModal}
                   onOpenChange={setShowXModal}
                   contentOutputId={details.id}
                   defaultText={articleTitle ? `${articleTitle}\n\nProduced with A47 Media Workbench` : undefined}
-                  onPosted={refresh}
+                  onPosted={() => refresh({ background: true })}
                 />
                 <InstagramPostModal
                   open={showInstagramModal}
                   onOpenChange={setShowInstagramModal}
                   contentOutputId={details.id}
                   defaultCaption={articleTitle ? `${articleTitle}\n\nProduced with A47 Media Workbench` : undefined}
-                  onPosted={refresh}
+                  onPosted={() => refresh({ background: true })}
                 />
               </>
             )}
@@ -425,7 +427,7 @@ export function PublishModal({
                 onOpenChange={setShowLinkedInModal}
                 contentOutputId={details.id}
                 defaultText={bestText}
-                onPosted={refresh}
+                onPosted={() => refresh({ background: true })}
               />
             )}
           </div>

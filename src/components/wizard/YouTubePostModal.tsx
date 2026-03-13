@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -97,7 +97,7 @@ export function YouTubePostModal({
   const [modalState, setModalState] = useState<ModalState>('idle')
   const [errorMessage, setErrorMessage] = useState('')
   const [youtubeUrl, setYoutubeUrl] = useState('')
-  const [pollingCount, setPollingCount] = useState(0)
+  const pollingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // Pre-fill on open
   useEffect(() => {
@@ -109,24 +109,26 @@ export function YouTubePostModal({
       setPrivacy('unlisted')
       setErrorMessage('')
       setYoutubeUrl('')
-      setPollingCount(0)
     }
   }, [open, wizardData, videoTitle, summary, category, fallbackTags, modalState])
 
-  // Poll for upload completion after submitting
+  // Poll for upload completion: single effect, ref-based loop so we don't cancel/duplicate timers
   useEffect(() => {
     if (modalState !== 'uploading' || !contentOutputId) return
 
     let cancelled = false
+    let pollCount = 0
+    const maxPolls = 24 // ~2 min at 5s interval
+
     const poll = async () => {
-      if (cancelled || pollingCount >= 24) { // 24 * 5s = 2 min max
-        if (!cancelled && pollingCount >= 24) {
-          // Timeout — upload may still be processing
-          setModalState('success')
-          setYoutubeUrl('')
-        }
+      if (cancelled) return
+      if (pollCount >= maxPolls) {
+        setModalState('success')
+        setYoutubeUrl('')
+        onPosted?.()
         return
       }
+      pollCount += 1
 
       try {
         const supabase = createClient()
@@ -136,6 +138,8 @@ export function YouTubePostModal({
           .eq('content_output_id', contentOutputId)
           .eq('platform', 'youtube')
           .maybeSingle()
+
+        if (cancelled) return
 
         if (data?.status === 'completed') {
           if (data?.url) setYoutubeUrl(data.url)
@@ -154,17 +158,21 @@ export function YouTubePostModal({
       }
 
       if (!cancelled) {
-        setPollingCount(prev => prev + 1)
-        setTimeout(poll, 5000)
+        pollingTimerRef.current = setTimeout(poll, 5000)
       }
     }
 
-    const timeout = setTimeout(poll, 3000) // First poll after 3s
+    // First poll after 2s to give server time to create the row
+    pollingTimerRef.current = setTimeout(poll, 2000)
+
     return () => {
       cancelled = true
-      clearTimeout(timeout)
+      if (pollingTimerRef.current) {
+        clearTimeout(pollingTimerRef.current)
+        pollingTimerRef.current = null
+      }
     }
-  }, [modalState, contentOutputId, pollingCount, onPosted])
+  }, [modalState, contentOutputId, onPosted])
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -176,7 +184,6 @@ export function YouTubePostModal({
 
     setModalState('uploading')
     setErrorMessage('')
-    setPollingCount(0)
 
     try {
       const tagsArray = tags
@@ -211,10 +218,9 @@ export function YouTubePostModal({
   const handleClose = (open: boolean) => {
     if (modalState === 'uploading') return // Don't close while uploading
     if (!open) {
-      // Reset state when closing
-      if (modalState !== 'success') {
-        setModalState('idle')
-      }
+      setModalState('idle')
+      setErrorMessage('')
+      setYoutubeUrl('')
     }
     onOpenChange(open)
   }
