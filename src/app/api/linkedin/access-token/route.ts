@@ -18,36 +18,33 @@ export async function POST(req: NextRequest) {
 
     const cookieStore = await cookies()
     const savedState = cookieStore.get("linkedin_oauth_state")?.value
-    const codeVerifier = cookieStore.get("linkedin_code_verifier")?.value
     const { code, state } = await req.json()
 
     if (!savedState || savedState !== state) {
       return NextResponse.json({ error: "Invalid state parameter" }, { status: 403 })
     }
-    if (!codeVerifier) {
-      return NextResponse.json({ error: "Missing code verifier" }, { status: 403 })
-    }
     if (!code) {
       return NextResponse.json({ error: "code is required" }, { status: 400 })
     }
 
-    const clientId = process.env.LINKEDIN_CLIENT_ID
-    const redirectUri = process.env.LINKEDIN_REDIRECT_URI
-    if (!clientId || !redirectUri) {
+    const clientId = process.env.LINKEDIN_CLIENT_ID?.trim()
+    const clientSecret = process.env.LINKEDIN_CLIENT_SECRET?.trim()
+    const redirectUri = process.env.LINKEDIN_REDIRECT_URI?.trim()
+    if (!clientId || !clientSecret || !redirectUri) {
       return NextResponse.json({ error: "LinkedIn OAuth is not configured" }, { status: 500 })
     }
 
-    // PKCE flow: LinkedIn authenticates with client_id + code_verifier only. Sending client_secret
-    // causes "Client authentication failed". See LinkedIn authorization-code-flow-native docs.
+    // Standard token exchange per Microsoft docs: POST body only, no PKCE.
+    // https://learn.microsoft.com/en-us/linkedin/shared/authentication/authorization-code-flow
     const tokenRes = await fetch("https://www.linkedin.com/oauth/v2/accessToken", {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
         grant_type: "authorization_code",
         code,
-        redirect_uri: redirectUri,
         client_id: clientId,
-        code_verifier: codeVerifier,
+        client_secret: clientSecret,
+        redirect_uri: redirectUri,
       }).toString(),
     })
 
@@ -60,18 +57,20 @@ export async function POST(req: NextRequest) {
     const expires_in: number = tokenData.expires_in ?? 3600
     const expires_at = Math.floor(Date.now() / 1000) + expires_in
 
-    // Fetch member profile (id)
-    const meRes = await fetch("https://api.linkedin.com/v2/me", {
+    // OpenID Connect: use /v2/userinfo for member id and name (Sign In with LinkedIn v2).
+    // https://learn.microsoft.com/en-us/linkedin/consumer/integrations/self-serve/sign-in-with-linkedin-v2
+    const userinfoRes = await fetch("https://api.linkedin.com/v2/userinfo", {
       headers: { Authorization: `Bearer ${access_token}` },
     })
-    const meData = await meRes.json()
-    if (!meRes.ok) {
-      throw new Error(meData?.message ?? "Failed to fetch LinkedIn profile")
+    const userinfo = await userinfoRes.json()
+    if (!userinfoRes.ok) {
+      throw new Error(userinfo?.message ?? "Failed to fetch LinkedIn profile")
     }
 
-    const memberId: string | undefined = meData.id
+    const memberId: string | undefined = userinfo.sub
     const memberUrn = memberId ? `urn:li:person:${memberId}` : null
-    const displayName = [meData.localizedFirstName, meData.localizedLastName].filter(Boolean).join(" ").trim()
+    const displayName =
+      (userinfo.name ?? [userinfo.given_name, userinfo.family_name].filter(Boolean).join(" ").trim()) || null
 
     const token_data = {
       access_token,
@@ -105,7 +104,6 @@ export async function POST(req: NextRequest) {
       )
 
     cookieStore.set("linkedin_oauth_state", "", { maxAge: 0, path: "/" })
-    cookieStore.set("linkedin_code_verifier", "", { maxAge: 0, path: "/" })
 
     return NextResponse.json({ message: "LinkedIn connected successfully!" })
   } catch (err) {
