@@ -12,7 +12,7 @@ import { fetchContentOutputPosts, indexPostsByPlatform } from '@/lib/social/cont
 import { extractBestText } from '@/lib/social/post-capabilities'
 import { getPostablePlatforms } from '@/lib/social/posting-registry'
 import { toast } from 'sonner'
-import { Copy, Download, ExternalLink } from 'lucide-react'
+import { Copy, Download } from 'lucide-react'
 import { YouTubePostModal } from '@/components/wizard/YouTubePostModal'
 import { TikTokPostModal } from '@/components/wizard/TikTokPostModal'
 import { FacebookPostModal } from '@/components/wizard/FacebookPostModal'
@@ -243,12 +243,6 @@ export function PublishModal({
               >
                 Try again
               </Button>
-              <Link href={`/dashboard/history/${runId}`} className="inline-flex">
-                <Button variant="outline">
-                  <ExternalLink className="w-4 h-4" />
-                  Open details
-                </Button>
-              </Link>
             </div>
           </div>
         )}
@@ -306,10 +300,6 @@ export function PublishModal({
               <div className="flex items-center gap-2">
                 <Link href="/dashboard/settings?tab=integrations" className="text-xs text-primary hover:text-primary/80 font-semibold font-['Montserrat',sans-serif]">
                   Manage integrations
-                </Link>
-                <span className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">•</span>
-                <Link href={`/dashboard/history/${runId}`} className="text-xs text-primary hover:text-primary/80 font-semibold font-['Montserrat',sans-serif]">
-                  Open details
                 </Link>
               </div>
             </section>
