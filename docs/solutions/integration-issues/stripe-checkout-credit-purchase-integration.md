@@ -1,0 +1,83 @@
+---
+title: "Stripe Checkout Credit Purchase Integration"
+category: integration-issues
+date: 2026-03-12
+tags: [stripe, payments, credits, checkout, webhook, env-vars, vercel]
+modules: [billing, credits, settings]
+severity: high
+---
+
+# Stripe Checkout Credit Purchase Integration
+
+## Problem
+
+Users could not purchase credits — the BillingTab showed "Coming Soon" disabled buttons. The full credit system (deduction, refund, transaction history, 5 pricing tiers) was built but had no payment integration.
+
+## Solution
+
+Implemented Stripe Checkout (hosted redirect) with webhook-based fulfillment:
+
+### Architecture
+1. **`src/lib/stripe.ts`** — Stripe client singleton + server-only price ID mapping (separate from `PRICING_TIERS` which is imported by client components)
+2. **`POST /api/checkout/session`** — Creates Stripe Checkout session with auth, tier validation, ceiling check
+3. **`POST /api/webhook/stripe`** — Handles `checkout.session.completed` with signature verification, calls `add_credits()` RPC
+4. **`add_credits()` Postgres function** — Atomic credit grant with idempotency via unique partial index on `stripe_payment_id`
+
+### Key Code Pattern — Webhook Handler (Raw Body)
+```typescript
+// CRITICAL: Use req.text(), NOT req.json() — breaks Stripe signature verification
+const body = await req.text()
+const signature = req.headers.get('stripe-signature')
+const event = stripe.webhooks.constructEvent(body, signature, webhookSecret)
+```
+
+### Key Code Pattern — Server-Only Price Mapping
+```typescript
+// src/lib/stripe.ts — PRICING_TIERS is imported by client components,
+// so process.env for server-only secrets would be undefined in browser
+const STRIPE_PRICE_MAP: Record<string, string> = {
+  Starter: process.env.STRIPE_PRICE_STARTER || '',
+  // ...
+}
+export function getStripePriceId(tierName: string): string | undefined {
+  return STRIPE_PRICE_MAP[tierName] || undefined
+}
+```
+
+## Issues Encountered During Deployment
+
+### 1. Vercel Env Vars — Trailing Newline Characters
+**Symptom:** `Stripe error: No such price: 'price_xxx\n'` — 400 from Stripe API.
+**Root cause:** Using `echo "value" | vercel env add` appends a newline character to the value.
+**Fix:** Use `printf "value" | vercel env add` instead (no trailing newline).
+
+### 2. Stripe Redirect to Wrong Domain
+**Symptom:** After payment, user redirected to `a47-newsroom-platform-andre-xxx.vercel.app/auth/login` instead of `www.a47media.com/dashboard/settings?tab=billing`.
+**Root cause:** `getSiteUrl()` fell back to `VERCEL_URL` (deployment-specific URL). Auth cookies are set for the custom domain, so the Vercel URL treated the user as unauthenticated.
+**Fix:** Set `NEXT_PUBLIC_SITE_URL=https://www.a47media.com` as a Vercel env var.
+
+### 3. Rotated API Key Not Taking Effect
+**Symptom:** 500 error on production after rotating Stripe secret key.
+**Root cause:** Vercel bakes env vars into the deployment at build time. Updating an env var after deployment requires a **redeploy** for the new value to take effect.
+**Fix:** Always run `vercel --prod` after changing env vars.
+
+### 4. Credits Not Added on Localhost
+**Symptom:** Payment succeeds, card charged, but credits not added when testing locally.
+**Root cause:** Expected behavior — Stripe webhook sends to the production URL, not localhost. Use `stripe listen --forward-to localhost:3000/api/webhook/stripe` for local webhook testing.
+
+## Prevention
+
+- **Always use `printf` (not `echo`) when piping values to `vercel env add`** to avoid trailing newlines.
+- **Always set `NEXT_PUBLIC_SITE_URL`** to the custom domain for any redirect-based flow (OAuth, Stripe, etc.).
+- **Always redeploy after changing Vercel env vars** — they're baked at build time.
+- **Credit amounts must be derived server-side** from `PRICING_TIERS`, never from the client request body (prevents manipulation).
+- **Webhook idempotency** via unique partial index on `stripe_payment_id` + `EXCEPTION WHEN unique_violation` handler in `add_credits()`.
+
+## Related Files
+
+- `src/lib/stripe.ts` — Stripe client + price mapping
+- `src/app/api/checkout/session/route.ts` — Checkout session creation
+- `src/app/api/webhook/stripe/route.ts` — Webhook handler
+- `supabase/migrations/20260312_add_credits_purchase_function.sql` — `add_credits()` function
+- `src/components/settings/BillingTab.tsx` — Buy Credits UI
+- `src/lib/credits/constants.ts` — PRICING_TIERS (shared client/server)

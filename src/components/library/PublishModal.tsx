@@ -21,6 +21,7 @@ import { InstagramPostModal } from '@/components/library/InstagramPostModal'
 import { LinkedInPostModal } from '@/components/library/LinkedInPostModal'
 import { PlatformButton } from '@/components/library/PlatformButton'
 import type { SocialPlatform, PostType } from '@/lib/social/posting-registry'
+import type { ContentOutputDetails } from '@/types/content-output'
 import { cleanupStalePosts } from '@/lib/social/cleanup-stale-posts'
 
 type FormatCategory = 'video' | 'audio' | 'text' | 'graphic' | string
@@ -36,19 +37,6 @@ interface PublishModalProps {
   articleCategory?: string | null
   /** The current content_output id for this run (used for posting + fetch details). */
   contentOutputId: string
-}
-
-interface ContentOutputDetails {
-  id: string
-  content: any
-  carousel_structure: any | null
-  carousel_copy: any | null
-  generated_image_urls: string[] | null
-  infographic_image: { image_url: string } | null
-  hero_image: { status?: string; image_url?: string } | null
-  audio_file: { file_url?: string; storage_path?: string; mime_type?: string } | null
-  video_url: string | null
-  video_status: 'processing' | 'completed' | 'failed' | null
 }
 
 type ActiveModal = { platform: SocialPlatform; postType: PostType } | null

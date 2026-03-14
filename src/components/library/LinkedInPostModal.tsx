@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -17,7 +17,7 @@ interface LinkedInPostModalProps {
   postType?: 'text' | 'single_image_li' | 'multi_image_li'
 }
 
-type ModalState = 'idle' | 'loading_images' | 'posting' | 'success' | 'error'
+type ModalState = 'idle' | 'posting' | 'success' | 'error'
 
 export function LinkedInPostModal({
   open,
@@ -33,26 +33,36 @@ export function LinkedInPostModal({
   const [errorMessage, setErrorMessage] = useState('')
   const [pollingCount, setPollingCount] = useState(0)
   const [imageUrls, setImageUrls] = useState<string[]>([])
+  const [loadingImages, setLoadingImages] = useState(false)
+  const initializedRef = useRef(false)
 
+  // Data loading effect -- uses initializedRef to prevent re-fire on state changes
   useEffect(() => {
-    if (!open) return
-    if (modalState !== 'idle' && modalState !== 'error') return
+    if (!open) {
+      initializedRef.current = false
+      return
+    }
+    if (initializedRef.current) return
+    initializedRef.current = true
 
     setText(defaultText || '')
     setVisibility('PUBLIC')
     setErrorMessage('')
     setPollingCount(0)
     setImageUrls([])
+    setModalState('idle')
 
     // For image-based post types, pre-load candidate images for preview.
     if (postType === 'single_image_li' || postType === 'multi_image_li') {
-      setModalState('loading_images')
+      setLoadingImages(true)
       const supabase = createClient()
-      supabase
-        .from('content_outputs')
-        .select('infographic_image, generated_image_urls')
-        .eq('id', contentOutputId)
-        .single()
+      Promise.resolve(
+        supabase
+          .from('content_outputs')
+          .select('infographic_image, generated_image_urls')
+          .eq('id', contentOutputId)
+          .single()
+      )
         .then(({ data }) => {
           const urls: string[] = []
           if (data?.infographic_image?.image_url) {
@@ -65,11 +75,9 @@ export function LinkedInPostModal({
           }
           setImageUrls(Array.from(new Set(urls)))
         })
-        .finally(() => {
-          setModalState('idle')
-        })
+        .finally(() => setLoadingImages(false))
     }
-  }, [open, defaultText, modalState, postType, contentOutputId])
+  }, [open, defaultText, postType, contentOutputId])
 
   useEffect(() => {
     if (modalState !== 'posting' || !contentOutputId) return
@@ -97,6 +105,7 @@ export function LinkedInPostModal({
         }
         if (data?.status === 'failed') {
           setModalState('error')
+          initializedRef.current = false
           setErrorMessage(data.error_message || 'LinkedIn post failed. Please try again.')
           return
         }
@@ -121,6 +130,7 @@ export function LinkedInPostModal({
     e.preventDefault()
     if (!text.trim()) {
       setModalState('error')
+      initializedRef.current = false
       setErrorMessage('Post text is required.')
       return
     }
@@ -153,17 +163,21 @@ export function LinkedInPostModal({
       }
     } catch (err) {
       setModalState('error')
+      initializedRef.current = false
       setErrorMessage((err as Error).message)
     }
   }
 
   const handleClose = (nextOpen: boolean) => {
     if (modalState === 'posting') return
-    if (!nextOpen) setModalState('idle')
+    if (!nextOpen) {
+      setModalState('idle')
+      initializedRef.current = false
+    }
     onOpenChange(nextOpen)
   }
 
-  const disabled = modalState === 'posting' || modalState === 'success' || modalState === 'loading_images'
+  const disabled = modalState === 'posting' || modalState === 'success' || loadingImages
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
@@ -211,7 +225,7 @@ export function LinkedInPostModal({
               <label className="text-sm font-semibold font-['Montserrat',sans-serif]">
                 Visibility
               </label>
-              <Select value={visibility} onValueChange={(v) => setVisibility(v as any)} disabled={disabled}>
+              <Select value={visibility} onValueChange={(v) => setVisibility(v as 'PUBLIC' | 'CONNECTIONS')} disabled={disabled}>
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
@@ -227,12 +241,12 @@ export function LinkedInPostModal({
                 <label className="text-sm font-semibold font-['Montserrat',sans-serif]">
                   Images to include {imageUrls.length ? `(${imageUrls.length})` : ''}
                 </label>
-                {modalState === 'loading_images' && (
+                {loadingImages && (
                   <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
                     Loading images from this output...
                   </p>
                 )}
-                {modalState !== 'loading_images' && imageUrls.length === 0 && (
+                {!loadingImages && imageUrls.length === 0 && (
                   <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
                     No images were found on this content output.
                   </p>
@@ -288,4 +302,3 @@ export function LinkedInPostModal({
     </Dialog>
   )
 }
-

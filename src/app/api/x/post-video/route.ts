@@ -1,23 +1,30 @@
+import type { SupabaseClient } from "@supabase/supabase-js"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
 import { OAUTH_TOKENS_BUCKET } from "@/lib/social/oauth-tokens-storage"
 import { parseSupabaseVideoUrl } from "@/lib/storage/parseSupabaseVideoUrl"
+import { verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
 import { isTweetThreadOutput, TweetThreadOutput } from "@/types/text-content"
 import { NextRequest, NextResponse } from "next/server"
 import { after } from "next/server"
+import {
+  getErrorMessage,
+  isPostAlreadyInProgress,
+  markPostUploading,
+  markPostCompleted,
+  notifyPublisher,
+  handlePostFailure,
+} from "@/lib/social/post-helpers"
 
-function getErrorMessage(err: unknown): string {
-  if (err instanceof Error) return err.message
-  return String(err)
-}
+export const maxDuration = 300
 
 /**
  * Safely parse an X API JSON response. If the body is not valid JSON (or empty),
  * fall back to plain text and include status code + raw body in the error.
  */
-async function parseXJsonResponse(res: Response, context: string): Promise<any> {
+async function parseXJsonResponse(res: Response, context: string): Promise<Record<string, unknown>> {
   const text = await res.text()
 
-  let data: any = null
+  let data: Record<string, unknown> | null = null
   if (text) {
     try {
       data = JSON.parse(text)
@@ -28,9 +35,9 @@ async function parseXJsonResponse(res: Response, context: string): Promise<any> 
 
   if (!res.ok) {
     const detail =
-      data?.error_description ||
-      data?.error ||
-      data?.detail ||
+      String(data?.error_description ?? "") ||
+      String(data?.error ?? "") ||
+      String(data?.detail ?? "") ||
       text ||
       `X API request failed (${context}) with status ${res.status}`
     throw new Error(detail)
@@ -39,12 +46,14 @@ async function parseXJsonResponse(res: Response, context: string): Promise<any> 
   return data ?? {}
 }
 
-async function refreshTokenIfNeeded(token_data: any, user_id: string, serviceClient: any) {
+async function refreshTokenIfNeeded(token_data: Record<string, unknown>, user_id: string, serviceClient: SupabaseClient) {
   const now = Math.floor(Date.now() / 1000)
 
+  const expiresAt = Number(token_data.expires_at ?? 0)
+
   // Refresh if token expires in less than 5 minutes
-  if (token_data.expires_at - now > 300) {
-    return token_data.access_token
+  if (expiresAt - now > 300) {
+    return String(token_data.access_token)
   }
 
   const credentials = Buffer.from(
@@ -59,7 +68,7 @@ async function refreshTokenIfNeeded(token_data: any, user_id: string, serviceCli
     },
     body: new URLSearchParams({
       grant_type: "refresh_token",
-      refresh_token: token_data.refresh_token,
+      refresh_token: String(token_data.refresh_token),
     }).toString(),
   })
 
@@ -70,7 +79,7 @@ async function refreshTokenIfNeeded(token_data: any, user_id: string, serviceCli
     ...token_data,
     access_token: refreshData.access_token,
     refresh_token: refreshData.refresh_token ?? token_data.refresh_token,
-    expires_at: Math.floor(Date.now() / 1000) + (refreshData.expires_in ?? 7200),
+    expires_at: Math.floor(Date.now() / 1000) + (Number(refreshData.expires_in) || 7200),
   }
 
   await serviceClient.storage
@@ -80,7 +89,7 @@ async function refreshTokenIfNeeded(token_data: any, user_id: string, serviceCli
       upsert: true,
     })
 
-  return refreshData.access_token
+  return String(refreshData.access_token)
 }
 
 export async function POST(req: NextRequest) {
@@ -100,41 +109,33 @@ export async function POST(req: NextRequest) {
 
     const serviceClient = await createServiceClient()
 
-    // 2. Ownership check: verify content_output belongs to this user via runs table
-    const { data: output } = await serviceClient
-      .from("content_outputs")
-      .select("video_url, run_id, infographic_image, generated_image_urls")
-      .eq("id", content_output_id)
-      .single()
+    // 2. Ownership check via shared IDOR guard
+    const owned = await verifyContentOutputOwnership(
+      serviceClient,
+      String(content_output_id),
+      user.id
+    )
 
-    if (!output?.run_id) {
-      return NextResponse.json({ error: "Video not found" }, { status: 404 })
+    if (!owned) {
+      return NextResponse.json({ error: "Content output not found" }, { status: 404 })
     }
 
-    const { data: run } = await serviceClient
-      .from("runs")
-      .select("publisher_id")
-      .eq("id", output.run_id)
-      .single()
-
-    if (!run || run.publisher_id !== user.id) {
-      return NextResponse.json({ error: "Video not found" }, { status: 404 })
-    }
-
-    const video_url = output.video_url ?? null
+    const video_url = owned.video_url ?? null
 
     // Collect up to 4 image URLs from the content output (infographic + generated images).
     const imageUrls: string[] = []
-    const infographicUrl = (output as any)?.infographic_image?.image_url as string | undefined
-    if (infographicUrl) imageUrls.push(infographicUrl)
-    const generated = (output as any)?.generated_image_urls as string[] | null | undefined
-    if (Array.isArray(generated)) {
-      for (const url of generated) {
+    if (owned.infographic_image?.image_url) imageUrls.push(owned.infographic_image.image_url)
+    if (Array.isArray(owned.generated_image_urls)) {
+      for (const url of owned.generated_image_urls) {
         if (typeof url === "string") imageUrls.push(url)
       }
     }
 
     const uniqueImageUrls = Array.from(new Set(imageUrls)).slice(0, 4)
+
+    if (await isPostAlreadyInProgress(serviceClient, String(content_output_id), "x")) {
+      return NextResponse.json({ error: "A post to X is already in progress for this content." }, { status: 409 })
+    }
 
     after(postToX(user.id, content_output_id, tweet_text ?? "", video_url, uniqueImageUrls))
 
@@ -170,20 +171,12 @@ async function postToX(
 ): Promise<void> {
   const serviceClient = await createServiceClient()
 
-  await serviceClient
-    .from("content_output_posts")
-    .upsert(
-      {
-        publisher_id: userId,
-        content_output_id: contentOutputId,
-        platform: "x",
-        method: "api",
-        status: "uploading",
-        error_message: null,
-        payload: { tweet_text: tweetText },
-      },
-      { onConflict: "content_output_id,platform" }
-    )
+  await markPostUploading(serviceClient, {
+    publisherId: userId,
+    contentOutputId,
+    platform: "x",
+    payload: { tweet_text: tweetText },
+  })
 
   // Helper to split long text into 280-char segments (roughly per tweet), preferring to break on whitespace.
   const splitIntoTweetSegments = (text: string, maxLen = 280): string[] => {
@@ -242,7 +235,7 @@ async function postToX(
     })
 
     const json = await parseXJsonResponse(res, "image_upload")
-    const mediaId: string | undefined = json.data?.id
+    const mediaId: string | undefined = (json.data as Record<string, unknown> | undefined)?.id as string | undefined
     if (!mediaId) throw new Error("Missing media id from X image upload response")
     return mediaId
   }
@@ -319,7 +312,7 @@ async function postToX(
 
       const initData = await parseXJsonResponse(initRes, "video_init")
 
-      const media_id: string = initData.data?.id
+      const media_id: string = (initData.data as Record<string, unknown> | undefined)?.id as string
       if (!media_id) throw new Error("Missing media id from X video init response")
 
       // Upload in 1MB chunks to avoid 413 on the v2 append endpoint
@@ -359,10 +352,10 @@ async function postToX(
 
       const finalizeData = await parseXJsonResponse(finalizeRes, "video_finalize")
 
-      if (finalizeData.data?.processing_info) {
-        let processingInfo = finalizeData.data.processing_info
+      if ((finalizeData.data as Record<string, unknown> | undefined)?.processing_info) {
+        let processingInfo = (finalizeData.data as Record<string, unknown>).processing_info as Record<string, unknown>
         while (processingInfo.state === "pending" || processingInfo.state === "in_progress") {
-          const waitSeconds = processingInfo.check_after_secs ?? 5
+          const waitSeconds = (processingInfo.check_after_secs as number) ?? 5
           await new Promise((resolve) => setTimeout(resolve, waitSeconds * 1000))
 
           const statusRes = await fetch(
@@ -370,7 +363,8 @@ async function postToX(
             { headers: { Authorization: `Bearer ${access_token}` } }
           )
           const statusData = await parseXJsonResponse(statusRes, "video_status")
-          processingInfo = statusData.data?.processing_info
+          const next = (statusData.data as Record<string, unknown> | undefined)?.processing_info
+          if (next) processingInfo = next as Record<string, unknown>
 
           if (processingInfo?.state === "failed") throw new Error("Video processing failed on X")
         }
@@ -390,7 +384,7 @@ async function postToX(
 
       const tweetData = await parseXJsonResponse(tweetRes, "tweet_with_video")
 
-      const tweetId = tweetData.data?.id
+      const tweetId = (tweetData.data as Record<string, unknown> | undefined)?.id as string | undefined
       if (!tweetId) throw new Error("Missing tweet id from X response")
       firstTweetId = tweetId
       allTweetIds = [tweetId]
@@ -421,7 +415,7 @@ async function postToX(
         })
 
         const data = await parseXJsonResponse(res, "tweet_thread_segment")
-        const id = data.data?.id
+        const id = (data.data as Record<string, unknown> | undefined)?.id as string | undefined
         if (!id) throw new Error("Missing tweet id from X response")
         if (!firstTweetId) firstTweetId = id
         previousId = id
@@ -432,53 +426,32 @@ async function postToX(
     const tweetId = firstTweetId
     const tweetUrl = tweetId ? `https://x.com/i/status/${tweetId}` : null
 
-    await serviceClient
-      .from("content_output_posts")
-      .update({
-        status: "completed",
-        external_id: tweetId,
-        url: tweetUrl,
-        error_message: null,
-        payload: {
-          tweet_text: tweetText,
-          tweet_ids: allTweetIds,
-          has_video: Boolean(videoUrl),
-        },
-      })
-      .eq("content_output_id", contentOutputId)
-      .eq("platform", "x")
+    await markPostCompleted(serviceClient, {
+      contentOutputId,
+      platform: "x",
+      externalId: tweetId,
+      url: tweetUrl,
+      payload: {
+        tweet_text: tweetText,
+        tweet_ids: allTweetIds,
+        has_video: Boolean(videoUrl),
+      },
+    })
 
-    await serviceClient.from("notifications").insert({
-      publisher_id: userId,
-      type: "system",
+    await notifyPublisher(serviceClient, {
+      publisherId: userId,
       title: "Posted to X",
-      message: `Your video has been posted to X.`,
-      preview_data: { tweet_id: tweetId, tweet_url: tweetUrl },
-      is_read: false,
+      message: "Your video has been posted to X.",
+      previewData: { tweet_id: tweetId, tweet_url: tweetUrl },
     })
   } catch (err) {
-    const errorMessage = getErrorMessage(err)
-    await serviceClient
-      .from("content_output_posts")
-      .update({ status: "failed", error_message: errorMessage })
-      .eq("content_output_id", contentOutputId)
-      .eq("platform", "x")
-
-    await serviceClient.from("notifications").insert({
-      publisher_id: userId,
-      type: "system",
-      title: "X post failed",
-      message: `Video failed to post to X. ${errorMessage}`,
-      is_read: false,
+    await handlePostFailure(serviceClient, {
+      userId,
+      contentOutputId,
+      platform: "x",
+      error: err,
+      notificationTitle: "X post failed",
+      notificationMessage: "Video failed to post to X.",
     })
-
-    const msg = errorMessage.toLowerCase()
-    if (msg.includes("unauthorized") || msg.includes("expired") || msg.includes("invalid") || msg.includes("token")) {
-      await serviceClient
-        .from("social_connections")
-        .update({ connected: false, connected_at: null })
-        .eq("publisher_id", userId)
-        .eq("platform", "x")
-    }
   }
 }

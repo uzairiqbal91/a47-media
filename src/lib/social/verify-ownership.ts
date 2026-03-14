@@ -1,15 +1,7 @@
 import { SupabaseClient } from '@supabase/supabase-js'
+import type { ContentOutputDetails } from '@/types/content-output'
 
-export interface ContentOutputDetails {
-  id: string
-  run_id: string | null
-  video_url?: string | null
-  content?: unknown
-  carousel_copy?: unknown | null
-  infographic_image?: { image_url?: string } | null
-  generated_image_urls?: string[] | null
-  audio_file?: { file_url?: string; storage_path?: string; mime_type?: string } | null
-}
+export type { ContentOutputDetails }
 
 /**
  * Shared IDOR guard for social posting routes.
@@ -49,7 +41,7 @@ export async function verifyContentOutputOwnership(
 
   // Strip joined run metadata before returning to callers.
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const { runs, ...rest } = data as any
-  return rest as ContentOutputDetails
+  const { runs, ...rest } = data as Record<string, unknown> & { runs: unknown }
+  return rest as unknown as ContentOutputDetails
 }
 

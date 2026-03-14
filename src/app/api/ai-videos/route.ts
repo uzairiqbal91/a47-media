@@ -33,18 +33,18 @@ async function cleanupStaleJobs(
     .from('ai_video_generations')
     .select('id, credit_cost')
     .eq('publisher_id', userId)
-    .in('status', ['pending', 'processing'])
+    .in('status', ['pending', 'processing', 'downloading'])
     .lt('created_at', thirtyMinAgo)
 
   if (!staleRows || staleRows.length === 0) return
 
-  // Status guard: only update rows still in pending/processing to prevent overwriting
-  // concurrently-completed videos
+  // Status guard: only update rows still in pending/processing/downloading to prevent
+  // overwriting concurrently-completed videos
   await serviceClient
     .from('ai_video_generations')
     .update({ status: 'failed', error_message: 'Generation timed out' })
     .eq('publisher_id', userId)
-    .in('status', ['pending', 'processing'])
+    .in('status', ['pending', 'processing', 'downloading'])
     .in('id', staleRows.map(r => r.id))
 
   // Re-fetch only rows that were actually transitioned to failed by us (TOCTOU guard:
@@ -185,6 +185,16 @@ export async function POST(req: NextRequest) {
     watermark: false,
     firstFrameUrl,
     lastFrameUrl,
+  }
+
+  // Webhook callback URL — only if secret is configured (graceful degradation)
+  const webhookSecret = process.env.BYTEPLUS_WEBHOOK_SECRET
+  if (webhookSecret) {
+    const siteUrl = process.env.NEXT_PUBLIC_SITE_URL
+      || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '')
+    if (siteUrl) {
+      seedanceOpts.callbackUrl = `${siteUrl}/api/webhook/byteplus-video?token=${webhookSecret}`
+    }
   }
 
   // Strip quantity from DB options — batch-level concern, not per-video (#201)

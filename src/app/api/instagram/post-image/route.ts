@@ -4,13 +4,16 @@ import { createClient, createServiceClient } from "@/lib/supabase/server"
 import { OAUTH_TOKENS_BUCKET } from "@/lib/social/oauth-tokens-storage"
 import { verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
 import { getSignedImageUrl } from "@/lib/social/image-utils"
+import {
+  getErrorMessage,
+  isPostAlreadyInProgress,
+  markPostUploading,
+  markPostCompleted,
+  notifyPublisher,
+  handlePostFailure,
+} from "@/lib/social/post-helpers"
 
 export const maxDuration = 120
-
-function getErrorMessage(err: unknown): string {
-  if (err instanceof Error) return err.message
-  return String(err)
-}
 
 async function uploadInstagramImage(
   userId: string,
@@ -21,31 +24,22 @@ async function uploadInstagramImage(
 ): Promise<void> {
   const serviceClient = await createServiceClient()
 
-  await serviceClient
-    .from("content_output_posts")
-    .upsert(
-      {
-        publisher_id: userId,
-        content_output_id: contentOutputId,
-        platform: "instagram",
-        method: "api",
-        status: "uploading",
-        error_message: null,
-        post_type: "single_image",
-        payload: { caption, instagram_account_id: instagramAccountId, image_url: imageUrl },
-      },
-      { onConflict: "content_output_id,platform" }
-    )
+  await markPostUploading(serviceClient, {
+    publisherId: userId,
+    contentOutputId,
+    platform: "instagram",
+    postType: "single_image",
+    payload: { caption, instagram_account_id: instagramAccountId, image_url: imageUrl },
+  })
 
   try {
     const { data: tokenData, error: tokenError } = await serviceClient.storage
       .from(OAUTH_TOKENS_BUCKET)
       .download(`${userId}/instagram/token.json`)
-
     if (tokenError) throw new Error(`Token download failed: ${tokenError.message}`)
     const token_data = JSON.parse(await tokenData.text())
 
-    const page = token_data.pages?.find(
+    const page = (token_data.pages as any[])?.find(
       (p: any) => p.instagram_account_id === instagramAccountId
     )
     if (!page) throw new Error(`Instagram account ${instagramAccountId} not found in token data`)
@@ -54,7 +48,7 @@ async function uploadInstagramImage(
     const signedImageUrl = await getSignedImageUrl(imageUrl)
 
     const containerRes = await fetch(
-      `https://graph.facebook.com/v19.0/${instagramAccountId}/media`,
+      `https://graph.facebook.com/v22.0/${instagramAccountId}/media`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -74,7 +68,7 @@ async function uploadInstagramImage(
     const container_id: string = containerData.id
 
     const publishRes = await fetch(
-      `https://graph.facebook.com/v19.0/${instagramAccountId}/media_publish`,
+      `https://graph.facebook.com/v22.0/${instagramAccountId}/media_publish`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -94,7 +88,8 @@ async function uploadInstagramImage(
     let permalink: string | null = null
     try {
       const permaRes = await fetch(
-        `https://graph.facebook.com/v19.0/${mediaId}?fields=permalink&access_token=${access_token}`
+        `https://graph.facebook.com/v22.0/${mediaId}?fields=permalink`,
+        { headers: { Authorization: `Bearer ${access_token}` } }
       )
       const permaData = await permaRes.json()
       if (permaRes.ok && permaData?.permalink) permalink = permaData.permalink
@@ -102,52 +97,29 @@ async function uploadInstagramImage(
       // best-effort
     }
 
-    await serviceClient
-      .from("content_output_posts")
-      .update({
-        status: "completed",
-        external_id: mediaId,
-        url: permalink,
-        error_message: null,
-        post_type: "single_image",
-      })
-      .eq("content_output_id", contentOutputId)
-      .eq("platform", "instagram")
+    await markPostCompleted(serviceClient, {
+      contentOutputId,
+      platform: "instagram",
+      externalId: mediaId,
+      url: permalink,
+      postType: "single_image",
+    })
 
-    await serviceClient.from("notifications").insert({
-      publisher_id: userId,
-      type: "system",
+    await notifyPublisher(serviceClient, {
+      publisherId: userId,
       title: "Instagram image published",
-      message: `Your image has been published to Instagram.`,
-      preview_data: { instagram_media_id: mediaId, instagram_url: permalink },
-      is_read: false,
+      message: "Your image has been published to Instagram.",
+      previewData: { instagram_media_id: mediaId, instagram_url: permalink },
     })
   } catch (err) {
-    const errorMessage = getErrorMessage(err)
-    console.error("[Instagram Image Upload] Error:", errorMessage)
-
-    await serviceClient
-      .from("content_output_posts")
-      .update({ status: "failed", error_message: errorMessage })
-      .eq("content_output_id", contentOutputId)
-      .eq("platform", "instagram")
-
-    await serviceClient.from("notifications").insert({
-      publisher_id: userId,
-      type: "system",
-      title: "Instagram upload failed",
-      message: `Image failed to publish. ${errorMessage}`,
-      is_read: false,
+    await handlePostFailure(serviceClient, {
+      userId,
+      contentOutputId,
+      platform: "instagram",
+      error: err,
+      notificationTitle: "Instagram upload failed",
+      notificationMessage: "Image failed to publish.",
     })
-
-    const msg = errorMessage.toLowerCase()
-    if (msg.includes("token") || msg.includes("oauth") || msg.includes("expired")) {
-      await serviceClient
-        .from("social_connections")
-        .update({ connected: false, connected_at: null })
-        .eq("publisher_id", userId)
-        .eq("platform", "instagram")
-    }
   }
 }
 
@@ -205,6 +177,10 @@ export async function POST(req: NextRequest) {
       chosenImage = image_source
     }
 
+    if (await isPostAlreadyInProgress(serviceClient, String(content_output_id), "instagram")) {
+      return NextResponse.json({ error: "An Instagram post is already in progress for this content." }, { status: 409 })
+    }
+
     after(
       uploadInstagramImage(
         user.id,
@@ -242,4 +218,3 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "An unexpected error occurred" }, { status: 500 })
   }
 }
-

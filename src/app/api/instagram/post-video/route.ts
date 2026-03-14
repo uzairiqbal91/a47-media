@@ -1,13 +1,19 @@
 import { createClient, createServiceClient } from "@/lib/supabase/server"
 import { OAUTH_TOKENS_BUCKET } from "@/lib/social/oauth-tokens-storage"
 import { parseSupabaseVideoUrl } from "@/lib/storage/parseSupabaseVideoUrl"
+import { verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
 import { NextRequest, NextResponse } from "next/server"
 import { after } from "next/server"
+import {
+  getErrorMessage,
+  isPostAlreadyInProgress,
+  markPostUploading,
+  markPostCompleted,
+  notifyPublisher,
+  handlePostFailure,
+} from "@/lib/social/post-helpers"
 
-function getErrorMessage(err: unknown): string {
-  if (err instanceof Error) return err.message
-  return String(err)
-}
+export const maxDuration = 300
 
 async function pollUntilReady(
   container_id: string,
@@ -17,7 +23,8 @@ async function pollUntilReady(
 ): Promise<void> {
   for (let i = 0; i < maxRetries; i++) {
     const res = await fetch(
-      `https://graph.facebook.com/v19.0/${container_id}?fields=status_code&access_token=${access_token}`
+      `https://graph.facebook.com/v22.0/${container_id}?fields=status_code`,
+      { headers: { Authorization: `Bearer ${access_token}` } }
     );
     const data = await res.json();
 
@@ -38,30 +45,21 @@ async function uploadToInstagram(
 ): Promise<void> {
   const serviceClient = await createServiceClient()
 
-  await serviceClient
-    .from("content_output_posts")
-    .upsert(
-      {
-        publisher_id: userId,
-        content_output_id: contentOutputId,
-        platform: "instagram",
-        method: "api",
-        status: "uploading",
-        error_message: null,
-        payload: { caption, instagram_account_id: instagramAccountId },
-      },
-      { onConflict: "content_output_id,platform" }
-    )
+  await markPostUploading(serviceClient, {
+    publisherId: userId,
+    contentOutputId,
+    platform: "instagram",
+    payload: { caption, instagram_account_id: instagramAccountId },
+  })
 
   try {
     const { data: tokenData, error: tokenError } = await serviceClient.storage
       .from(OAUTH_TOKENS_BUCKET)
       .download(`${userId}/instagram/token.json`)
-
     if (tokenError) throw new Error(`Token download failed: ${tokenError.message}`)
     const token_data = JSON.parse(await tokenData.text())
 
-    const page = token_data.pages?.find(
+    const page = (token_data.pages as any[])?.find(
       (p: any) => p.instagram_account_id === instagramAccountId
     )
     if (!page) throw new Error(`Instagram account ${instagramAccountId} not found in token data`)
@@ -75,7 +73,7 @@ async function uploadToInstagram(
     if (!signedUrlData?.signedUrl) throw new Error("Failed to generate signed URL for video")
 
     const containerRes = await fetch(
-      `https://graph.facebook.com/v19.0/${instagramAccountId}/media`,
+      `https://graph.facebook.com/v22.0/${instagramAccountId}/media`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -98,7 +96,7 @@ async function uploadToInstagram(
     await pollUntilReady(container_id, access_token)
 
     const publishRes = await fetch(
-      `https://graph.facebook.com/v19.0/${instagramAccountId}/media_publish`,
+      `https://graph.facebook.com/v22.0/${instagramAccountId}/media_publish`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -118,7 +116,8 @@ async function uploadToInstagram(
     let permalink: string | null = null
     try {
       const permaRes = await fetch(
-        `https://graph.facebook.com/v19.0/${mediaId}?fields=permalink&access_token=${access_token}`
+        `https://graph.facebook.com/v22.0/${mediaId}?fields=permalink`,
+        { headers: { Authorization: `Bearer ${access_token}` } }
       )
       const permaData = await permaRes.json()
       if (permaRes.ok && permaData?.permalink) permalink = permaData.permalink
@@ -126,57 +125,33 @@ async function uploadToInstagram(
       // best-effort
     }
 
-    await serviceClient
-      .from("content_output_posts")
-      .update({
-        status: "completed",
-        external_id: mediaId,
-        url: permalink,
-        error_message: null,
-      })
-      .eq("content_output_id", contentOutputId)
-      .eq("platform", "instagram")
+    await markPostCompleted(serviceClient, {
+      contentOutputId,
+      platform: "instagram",
+      externalId: mediaId,
+      url: permalink,
+    })
 
-    await serviceClient.from("notifications").insert({
-      publisher_id: userId,
-      type: "system",
+    await notifyPublisher(serviceClient, {
+      publisherId: userId,
       title: "Instagram Reel published",
-      message: `Your Reel has been published to Instagram.`,
-      preview_data: { instagram_media_id: mediaId, instagram_url: permalink },
-      is_read: false,
+      message: "Your Reel has been published to Instagram.",
+      previewData: { instagram_media_id: mediaId, instagram_url: permalink },
     })
   } catch (err) {
-    const errorMessage = getErrorMessage(err)
-    console.error("[Instagram Upload] Error:", errorMessage)
-
-    await serviceClient
-      .from("content_output_posts")
-      .update({ status: "failed", error_message: errorMessage })
-      .eq("content_output_id", contentOutputId)
-      .eq("platform", "instagram")
-
-    await serviceClient.from("notifications").insert({
-      publisher_id: userId,
-      type: "system",
-      title: "Instagram upload failed",
-      message: `Reel failed to publish. ${errorMessage}`,
-      is_read: false,
+    await handlePostFailure(serviceClient, {
+      userId,
+      contentOutputId,
+      platform: "instagram",
+      error: err,
+      notificationTitle: "Instagram upload failed",
+      notificationMessage: "Reel failed to publish.",
     })
-
-    const msg = errorMessage.toLowerCase()
-    if (msg.includes("token") || msg.includes("oauth") || msg.includes("expired")) {
-      await serviceClient
-        .from("social_connections")
-        .update({ connected: false, connected_at: null })
-        .eq("publisher_id", userId)
-        .eq("platform", "instagram")
-    }
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
-    // 1. Authenticate user from session
     const supabase = await createClient();
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) {
@@ -193,31 +168,23 @@ export async function POST(req: NextRequest) {
     }
 
     const serviceClient = await createServiceClient();
+    const owned = await verifyContentOutputOwnership(
+      serviceClient,
+      String(content_output_id),
+      user.id
+    )
 
-    // Ownership check: verify content_output belongs to this user via runs table
-    const { data: output } = await serviceClient
-      .from("content_outputs")
-      .select("video_url, run_id")
-      .eq("id", content_output_id)
-      .single();
-
-    if (!output?.run_id) {
-      return NextResponse.json({ error: "Video not found" }, { status: 404 });
+    if (!owned) {
+      return NextResponse.json({ error: "Content output not found" }, { status: 404 })
     }
 
-    const { data: run } = await serviceClient
-      .from("runs")
-      .select("publisher_id")
-      .eq("id", output.run_id)
-      .single();
-
-    if (!run || run.publisher_id !== user.id) {
-      return NextResponse.json({ error: "Video not found" }, { status: 404 });
-    }
-
-    const video_url = output.video_url;
+    const video_url = owned.video_url
     if (!video_url) {
       return NextResponse.json({ error: "Video not found" }, { status: 404 });
+    }
+
+    if (await isPostAlreadyInProgress(serviceClient, String(content_output_id), "instagram")) {
+      return NextResponse.json({ error: "An Instagram post is already in progress for this content." }, { status: 409 })
     }
 
     after(uploadToInstagram(user.id, content_output_id, caption ?? "", instagram_account_id, video_url))
@@ -226,7 +193,6 @@ export async function POST(req: NextRequest) {
       message: "Instagram publish started!",
     })
   } catch (err) {
-    // Best-effort failure notification
     try {
       const supabase = await createClient();
       const { data: { user: failUser } } = await supabase.auth.getUser();
