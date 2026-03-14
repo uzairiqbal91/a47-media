@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
-import { OAUTH_TOKENS_BUCKET } from "@/lib/social/oauth-tokens-storage"
+import { OAUTH_TOKENS_BUCKET, downloadTokenData } from "@/lib/social/oauth-tokens-storage"
 import { parseSupabaseVideoUrl } from "@/lib/storage/parseSupabaseVideoUrl"
 import { verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
 import { isTweetThreadOutput, TweetThreadOutput } from "@/types/text-content"
@@ -122,6 +122,12 @@ export async function POST(req: NextRequest) {
     }
 
     const video_url = owned.video_url ?? null
+    const video_status = owned.video_status ?? null
+
+    // Reject incomplete/failed videos
+    if (video_url && video_status !== "completed") {
+      return NextResponse.json({ error: "Video is not ready for posting" }, { status: 400 })
+    }
 
     // Collect up to 4 image URLs from the content output (infographic + generated images).
     const imageUrls: string[] = []
@@ -242,12 +248,7 @@ async function postToX(
   }
 
   try {
-    const { data: tokenData, error: tokenError } = await serviceClient.storage
-      .from(OAUTH_TOKENS_BUCKET)
-      .download(`${userId}/x/token.json`)
-
-    if (tokenError) throw new Error(`Token download failed: ${tokenError.message}`)
-    const token_data = JSON.parse(await tokenData.text())
+    const token_data = await downloadTokenData(serviceClient, userId, "x")
     const access_token = await refreshTokenIfNeeded(token_data, userId, serviceClient)
 
     // Prefer structured Tweet Thread content from the content_output row when available.
@@ -304,6 +305,12 @@ async function postToX(
 
       const videoBlob = videoData as Blob
       const file_size = videoBlob.size
+
+      // Guard against oversized videos exhausting serverless function memory
+      const MAX_VIDEO_SIZE = 150 * 1024 * 1024 // 150 MB
+      if (file_size > MAX_VIDEO_SIZE) {
+        throw new Error("Video exceeds maximum upload size for X (150MB)")
+      }
 
       const initRes = await fetch("https://api.x.com/2/media/upload/initialize", {
         method: "POST",
@@ -420,7 +427,7 @@ async function postToX(
 
       let previousId: string | null = null
       for (const segment of segments) {
-        const body: Record<string, any> = { text: segment }
+        const body: { text: string; reply?: { in_reply_to_tweet_id: string }; media?: { media_ids: string[] } } = { text: segment }
         if (previousId) {
           body.reply = { in_reply_to_tweet_id: previousId }
         } else if (imageMediaIds.length > 0) {

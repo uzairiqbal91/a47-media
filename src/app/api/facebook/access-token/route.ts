@@ -141,6 +141,6 @@ export async function POST(req: NextRequest) {
     })
   } catch (err) {
     console.error("[Facebook OAuth] Token exchange error:", err)
-    return NextResponse.json({ error: `Authentication failed: ${(err as Error).message}` }, { status: 400 })
+    return NextResponse.json({ error: "Authentication failed. Please try again." }, { status: 400 })
   }
 }

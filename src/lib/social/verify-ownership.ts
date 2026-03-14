@@ -23,6 +23,7 @@ export async function verifyContentOutputOwnership(
         id,
         run_id,
         video_url,
+        video_status,
         content,
         carousel_copy,
         infographic_image,

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
-import { OAUTH_TOKENS_BUCKET } from "@/lib/social/oauth-tokens-storage"
+import { OAUTH_TOKENS_BUCKET, downloadTokenData } from "@/lib/social/oauth-tokens-storage"
 
 export async function DELETE() {
   try {
@@ -14,18 +14,12 @@ export async function DELETE() {
 
     // Best-effort token revocation with Facebook
     try {
-      const { data: tokenData } = await serviceClient.storage
-        .from(OAUTH_TOKENS_BUCKET)
-        .download(`${user.id}/facebook/token.json`)
-
-      if (tokenData) {
-        const tokens = JSON.parse(await tokenData.text())
-        if (tokens.user_access_token && tokens.user_id) {
-          await fetch(
-            `https://graph.facebook.com/v22.0/${tokens.user_id}/permissions?access_token=${tokens.user_access_token}`,
-            { method: "DELETE" }
-          )
-        }
+      const tokens = await downloadTokenData(serviceClient, user.id, "facebook")
+      if (tokens.user_access_token && tokens.user_id) {
+        await fetch(
+          `https://graph.facebook.com/v22.0/${tokens.user_id}/permissions?access_token=${tokens.user_access_token}`,
+          { method: "DELETE" }
+        )
       }
     } catch {
       // Best effort — don't fail disconnect if revocation fails

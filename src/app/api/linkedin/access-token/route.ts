@@ -18,10 +18,14 @@ export async function POST(req: NextRequest) {
 
     const cookieStore = await cookies()
     const savedState = cookieStore.get("linkedin_oauth_state")?.value
+    const codeVerifier = cookieStore.get("linkedin_code_verifier")?.value
     const { code, state } = await req.json()
 
     if (!savedState || savedState !== state) {
       return NextResponse.json({ error: "Invalid state parameter" }, { status: 403 })
+    }
+    if (!codeVerifier) {
+      return NextResponse.json({ error: "Missing code verifier" }, { status: 403 })
     }
     if (!code) {
       return NextResponse.json({ error: "code is required" }, { status: 400 })
@@ -34,7 +38,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "LinkedIn OAuth is not configured" }, { status: 500 })
     }
 
-    // Standard token exchange per Microsoft docs: POST body only, no PKCE.
+    // Token exchange with both client_secret and PKCE code_verifier (defense-in-depth).
     // https://learn.microsoft.com/en-us/linkedin/shared/authentication/authorization-code-flow
     const tokenRes = await fetch("https://www.linkedin.com/oauth/v2/accessToken", {
       method: "POST",
@@ -45,6 +49,7 @@ export async function POST(req: NextRequest) {
         client_id: clientId,
         client_secret: clientSecret,
         redirect_uri: redirectUri,
+        code_verifier: codeVerifier,
       }).toString(),
     })
 
@@ -105,6 +110,7 @@ export async function POST(req: NextRequest) {
       )
 
     cookieStore.set("linkedin_oauth_state", "", { maxAge: 0, path: "/" })
+    cookieStore.set("linkedin_code_verifier", "", { maxAge: 0, path: "/" })
 
     return NextResponse.json({ message: "LinkedIn connected successfully!" })
   } catch (err) {

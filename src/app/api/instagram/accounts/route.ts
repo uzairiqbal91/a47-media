@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
-import { OAUTH_TOKENS_BUCKET } from "@/lib/social/oauth-tokens-storage"
+import { downloadTokenData } from "@/lib/social/oauth-tokens-storage"
 
 export async function GET() {
   try {
@@ -11,15 +11,13 @@ export async function GET() {
     }
 
     const serviceClient = await createServiceClient()
-    const { data: tokenData, error: tokenError } = await serviceClient.storage
-      .from(OAUTH_TOKENS_BUCKET)
-      .download(`${user.id}/instagram/token.json`)
 
-    if (tokenError) {
+    let token_data: Record<string, unknown>
+    try {
+      token_data = await downloadTokenData(serviceClient, user.id, "instagram")
+    } catch {
       return NextResponse.json({ accounts: [] })
     }
-
-    const token_data = JSON.parse(await tokenData.text())
     const pages = Array.isArray(token_data.pages) ? token_data.pages : []
 
     const accounts = pages

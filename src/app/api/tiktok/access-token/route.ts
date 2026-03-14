@@ -57,7 +57,7 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    const expiresAt = Date.now() + (tokenData.expires_in || 86400) * 1000
+    const expiresAt = Math.floor(Date.now() / 1000) + (tokenData.expires_in || 86400)
     const tokensToStore = {
       access_token: tokenData.access_token,
       refresh_token: tokenData.refresh_token,
@@ -99,6 +99,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ message: "TikTok connected successfully!" })
   } catch (err) {
     console.error("[TikTok OAuth] Token exchange error:", err)
-    return NextResponse.json({ error: `Authentication failed: ${(err as Error).message}` }, { status: 400 })
+    return NextResponse.json({ error: "Authentication failed. Please try again." }, { status: 400 })
   }
 }

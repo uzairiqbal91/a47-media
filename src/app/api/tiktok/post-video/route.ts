@@ -4,7 +4,7 @@ import { v4 as uuidv4 } from "uuid"
 import { NextRequest, NextResponse } from "next/server"
 import { after } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
-import { OAUTH_TOKENS_BUCKET } from "@/lib/social/oauth-tokens-storage"
+import { OAUTH_TOKENS_BUCKET, downloadTokenData } from "@/lib/social/oauth-tokens-storage"
 import { parseSupabaseVideoUrl } from "@/lib/storage/parseSupabaseVideoUrl"
 
 const TIKTOK_API_BASE = "https://open.tiktokapis.com/v2"
@@ -22,17 +22,12 @@ async function getValidAccessToken(
   userId: string,
   serviceClient: Awaited<ReturnType<typeof createServiceClient>>
 ): Promise<string> {
-  const { data: tokenData, error: tokenError } = await serviceClient.storage
-    .from(OAUTH_TOKENS_BUCKET)
-    .download(`${userId}/tiktok/token.json`)
-
-  if (tokenError) throw new Error(`Token download failed: ${tokenError.message}`)
-
-  const tokens = JSON.parse(await tokenData.text())
+  const tokens = await downloadTokenData(serviceClient, userId, "tiktok")
 
   // Check if access_token is expired (with 5 min buffer)
   const bufferMs = 5 * 60 * 1000
-  if (tokens.expires_at && Date.now() > tokens.expires_at - bufferMs) {
+  const expiresAt = tokens.expires_at as number | undefined
+  if (expiresAt && Date.now() > expiresAt - bufferMs) {
     // Refresh the token
     const refreshRes = await fetch(`${TIKTOK_API_BASE}/oauth/token/`, {
       method: "POST",
@@ -41,7 +36,7 @@ async function getValidAccessToken(
         client_key: process.env.TIKTOK_CLIENT_KEY!,
         client_secret: process.env.TIKTOK_CLIENT_SECRET!,
         grant_type: "refresh_token",
-        refresh_token: tokens.refresh_token,
+        refresh_token: String(tokens.refresh_token),
       }),
     })
 
@@ -72,7 +67,7 @@ async function getValidAccessToken(
     return updatedTokens.access_token
   }
 
-  return tokens.access_token
+  return String(tokens.access_token)
 }
 
 async function uploadToTikTok(

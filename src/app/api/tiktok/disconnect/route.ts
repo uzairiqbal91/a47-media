@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
-import { OAUTH_TOKENS_BUCKET } from "@/lib/social/oauth-tokens-storage"
+import { OAUTH_TOKENS_BUCKET, downloadTokenData } from "@/lib/social/oauth-tokens-storage"
 
 export async function DELETE() {
   try {
@@ -14,23 +14,17 @@ export async function DELETE() {
 
     // Best-effort token revocation with TikTok
     try {
-      const { data: tokenData } = await serviceClient.storage
-        .from(OAUTH_TOKENS_BUCKET)
-        .download(`${user.id}/tiktok/token.json`)
-
-      if (tokenData) {
-        const tokens = JSON.parse(await tokenData.text())
-        if (tokens.access_token) {
-          await fetch("https://open.tiktokapis.com/v2/oauth/revoke/", {
-            method: "POST",
-            headers: { "Content-Type": "application/x-www-form-urlencoded" },
-            body: new URLSearchParams({
-              client_key: process.env.TIKTOK_CLIENT_KEY!,
-              client_secret: process.env.TIKTOK_CLIENT_SECRET!,
-              token: tokens.access_token,
-            }),
-          })
-        }
+      const tokens = await downloadTokenData(serviceClient, user.id, "tiktok")
+      if (tokens.access_token) {
+        await fetch("https://open.tiktokapis.com/v2/oauth/revoke/", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({
+            client_key: process.env.TIKTOK_CLIENT_KEY!,
+            client_secret: process.env.TIKTOK_CLIENT_SECRET!,
+            token: String(tokens.access_token),
+          }),
+        })
       }
     } catch {
       // Best effort — don't fail disconnect if revocation fails

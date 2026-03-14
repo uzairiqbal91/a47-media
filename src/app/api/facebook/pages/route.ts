@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
-import { OAUTH_TOKENS_BUCKET } from "@/lib/social/oauth-tokens-storage"
+import { downloadTokenData } from "@/lib/social/oauth-tokens-storage"
 
 export async function GET() {
   try {
@@ -12,17 +12,14 @@ export async function GET() {
 
     const serviceClient = await createServiceClient()
 
-    const { data: tokenData, error: tokenError } = await serviceClient.storage
-      .from(OAUTH_TOKENS_BUCKET)
-      .download(`${user.id}/facebook/token.json`)
-
-    if (tokenError || !tokenData) {
+    let token_data: Record<string, unknown>
+    try {
+      token_data = await downloadTokenData(serviceClient, user.id, "facebook")
+    } catch {
       // Token not found — user needs to reconnect
       return NextResponse.json({ pages: [] })
     }
-
-    const token_data = JSON.parse(await tokenData.text())
-    const pages = (token_data.pages ?? []).map((p: Record<string, string>) => ({
+    const pages = ((token_data.pages ?? []) as Record<string, string>[]).map((p) => ({
       page_id: p.page_id,
       page_name: p.page_name,
       category: p.category,
