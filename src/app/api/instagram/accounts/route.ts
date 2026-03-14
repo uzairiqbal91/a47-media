@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
+import { OAUTH_TOKENS_BUCKET } from "@/lib/social/oauth-tokens-storage"
 
 export async function GET() {
   try {
@@ -11,7 +12,7 @@ export async function GET() {
 
     const serviceClient = await createServiceClient()
     const { data: tokenData, error: tokenError } = await serviceClient.storage
-      .from("videos")
+      .from(OAUTH_TOKENS_BUCKET)
       .download(`${user.id}/instagram/token.json`)
 
     if (tokenError) {

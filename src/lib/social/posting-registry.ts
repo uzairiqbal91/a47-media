@@ -94,6 +94,11 @@ export const POSTING_REGISTRY: Record<string, PostingRegistryEntry[]> = {
     !!(o.infographic_image?.image_url) ||
     (Array.isArray(o.generated_image_urls) && o.generated_image_urls.length === 1)
 
+  /** True when output has one image (incl. hero_image for text formats like LinkedIn Post). */
+  const hasSingleImageIncludingHero = (o: ContentOutputDetails) =>
+    hasSingleImage(o) ||
+    (o.hero_image?.status === 'completed' && !!o.hero_image?.image_url)
+
   const hasCarouselImages = (o: ContentOutputDetails) =>
     Array.isArray(o.generated_image_urls) && o.generated_image_urls.length >= 2
 
@@ -157,35 +162,55 @@ export const POSTING_REGISTRY: Record<string, PostingRegistryEntry[]> = {
       {
         platform: 'linkedin',
         postType: 'single_image_li',
-        label: 'Post image to LinkedIn',
+        label: 'Post to LinkedIn',
         validator: hasSingleImage,
       },
     ]
   }
 
-  const textKeys = [
-    'text', // fallback for Tweet Thread N and any other text spec
-    'text::Blog Post Long',
-    'text::Blog Post Short',
-    'text::LinkedIn Post',
-    'text::Newsletter',
-  ] as const
-  for (const key of textKeys) {
-    POSTING_REGISTRY[key] = [
-      {
-        platform: 'x',
-        postType: 'text_thread',
-        label: 'Post thread to X',
-        validator: hasAnyText,
-      },
-      {
-        platform: 'linkedin',
-        postType: 'text',
-        label: 'Post text to LinkedIn',
-        validator: hasAnyText,
-      },
-    ]
-  }
+  // Tweet threads only: X thread + LinkedIn (fallback 'text' covers e.g. Tweet Thread 3, Tweet Thread 5)
+  const tweetThreadKey = 'text' as const
+  POSTING_REGISTRY[tweetThreadKey] = [
+    {
+      platform: 'x',
+      postType: 'text_thread',
+      label: 'Post thread to X',
+      validator: hasAnyText,
+    },
+    {
+      platform: 'linkedin',
+      postType: 'text',
+      label: 'Post text to LinkedIn',
+      validator: hasAnyText,
+    },
+    {
+      platform: 'linkedin',
+      postType: 'single_image_li',
+      label: 'Post to LinkedIn',
+      validator: hasSingleImageIncludingHero,
+    },
+  ]
+
+  // Other text formats: no in-app posting (Blog Post Long/Short, Newsletter, etc.)
+  POSTING_REGISTRY['text::Blog Post Long'] = []
+  POSTING_REGISTRY['text::Blog Post Short'] = []
+  POSTING_REGISTRY['text::Newsletter'] = []
+
+  // LinkedIn Post: only LinkedIn options (no X/Twitter)
+  POSTING_REGISTRY['text::LinkedIn Post'] = [
+    {
+      platform: 'linkedin',
+      postType: 'text',
+      label: 'Post text to LinkedIn',
+      validator: hasAnyText,
+    },
+    {
+      platform: 'linkedin',
+      postType: 'single_image_li',
+      label: 'Post to LinkedIn',
+      validator: hasSingleImageIncludingHero,
+    },
+  ]
 })()
 
 const POST_TYPE_PRIORITY: Record<PostType, number> = {

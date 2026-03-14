@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { after } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
+import { OAUTH_TOKENS_BUCKET } from "@/lib/social/oauth-tokens-storage"
 import { parseSupabaseVideoUrl } from "@/lib/storage/parseSupabaseVideoUrl"
 
 const GRAPH_API = "https://graph.facebook.com/v22.0"
@@ -57,7 +58,7 @@ async function uploadToFacebook(
   try {
     // Download stored OAuth tokens
     const { data: tokenData, error: tokenError } = await serviceClient.storage
-      .from("videos")
+      .from(OAUTH_TOKENS_BUCKET)
       .download(`${userId}/facebook/token.json`)
 
     if (tokenError) throw new Error(`Token download failed: ${tokenError.message}`)

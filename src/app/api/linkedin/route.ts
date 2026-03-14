@@ -1,15 +1,7 @@
 import { NextResponse } from "next/server"
 import { createClient } from "@/lib/supabase/server"
 import { cookies } from "next/headers"
-import { createHash, randomBytes } from "crypto"
-
-function base64url(input: Buffer) {
-  return input
-    .toString("base64")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/g, "")
-}
+import { randomBytes } from "crypto"
 
 export async function GET() {
   try {
@@ -19,16 +11,13 @@ export async function GET() {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
     }
 
-    const clientId = process.env.LINKEDIN_CLIENT_ID
-    const redirectUri = process.env.LINKEDIN_REDIRECT_URI
+    const clientId = process.env.LINKEDIN_CLIENT_ID?.trim()
+    const redirectUri = process.env.LINKEDIN_REDIRECT_URI?.trim()
     if (!clientId || !redirectUri) {
       return NextResponse.json({ error: "LinkedIn OAuth is not configured" }, { status: 500 })
     }
 
     const state = randomBytes(32).toString("hex")
-    const codeVerifier = base64url(randomBytes(32))
-    const codeChallenge = base64url(createHash("sha256").update(codeVerifier).digest())
-
     const cookieStore = await cookies()
     cookieStore.set("linkedin_oauth_state", state, {
       httpOnly: true,
@@ -37,23 +26,16 @@ export async function GET() {
       maxAge: 600,
       path: "/",
     })
-    cookieStore.set("linkedin_code_verifier", codeVerifier, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      maxAge: 600,
-      path: "/",
-    })
 
+    // Standard authorization code flow per Microsoft docs (no PKCE).
+    // openid + profile + email: Sign In with LinkedIn OpenID Connect (member id via /v2/userinfo).
+    // w_member_social: posting permission.
     const params = new URLSearchParams({
       response_type: "code",
       client_id: clientId,
       redirect_uri: redirectUri,
       state,
-      // Migrate to OpenID Connect-compatible scopes per LinkedIn Posts API requirements
       scope: "openid profile email w_member_social",
-      code_challenge: codeChallenge,
-      code_challenge_method: "S256",
     })
 
     const auth_url = `https://www.linkedin.com/oauth/v2/authorization?${params.toString()}`

@@ -35,13 +35,13 @@ Migration reference:
 
 ## Token Storage (Supabase Storage)
 
-We store OAuth tokens in Storage (server-side) and store **connection state** in `social_connections`.
+We store OAuth tokens in the **`oauth_tokens`** bucket (server-side) and store **connection state** in `social_connections`. The bucket is private; only the service role can read/write.
 
-Typical path pattern:
+Path pattern:
 
-- `videos/{publisherId}/{platform}/token.json`
+- `oauth_tokens/{publisherId}/{platform}/token.json`
 
-This keeps tokens out of the DB while still allowing the UI to show connected status from `social_connections`.
+Code uses `OAUTH_TOKENS_BUCKET` from `@/lib/social/oauth-tokens-storage`. This keeps tokens out of the DB and separate from the `videos` bucket (media).
 
 ## Posting Lifecycle (API + `after()`)
 
@@ -80,6 +80,21 @@ Availability is determined by the content_output’s capabilities (see above). I
 
 - **Video** (when output has completed video): YouTube, TikTok, Facebook, X, Instagram — video upload / Reels / tweet with media.
 - **Text** (when output has extractable text): LinkedIn — text-only post (v1); X supports text-only tweets (matrix includes `x` for text; video posting is the current implementation).
+
+## Platform API costs
+
+We use six external platform APIs. Only **X (Twitter)** incurs direct API cost; the others are free at the API level with rate limits.
+
+| Platform   | Direct API cost? | Notes |
+|-----------|------------------|--------|
+| **X (Twitter)** | **Yes** | Free tier ~500 posts/month, ~50–100 reads; then Basic ~$200/mo or pay-per-use (~$0.01/post, ~$0.005/read). |
+| **YouTube**     | No | Free quota (10k units/day); more quota via compliance audit, not standard paid. |
+| **Facebook**   | No | Graph API free; rate limits only (e.g. 200 calls/hour). |
+| **Instagram**  | No | Same as Facebook (Meta Graph API); app review required. |
+| **TikTok**     | No | Official API free with rate limits (~600 req/min); higher limits via support. |
+| **LinkedIn**   | No | Posting (UGC/Posts API) free within limits (e.g. 150 req/member/day). Paid tiers apply to profile/data APIs, not posting. |
+
+**Bottom line:** Budget for X API (Basic or pay-per-use) if posting to X at scale. YouTube, Facebook, Instagram, TikTok, and LinkedIn posting do not charge per request; stay within each platform’s rate limits and app-review requirements.
 
 ## Key UI Entry Points
 

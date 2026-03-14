@@ -39,16 +39,45 @@ export function extractBestText(details: ContentOutputDetailsLike | null | undef
   const content = details.content
   if (content) {
     if (typeof content === 'string') return content
-    if (typeof (content as any)?.body === 'string') return (content as any).body
-    if (typeof (content as any)?.text === 'string') return (content as any).text
-    const sections = (content as any)?.sections
+
+    // AI outputs wrap actual content inside { generation_meta, content: { ... }, quality_checks }.
+    // Unwrap the nested content object if present.
+    const inner = typeof (content as any)?.content === 'object' && (content as any).content !== null
+      ? (content as any).content
+      : content as any
+
+    // LinkedIn Post: full_text is the complete post
+    if (typeof inner?.full_text === 'string') return inner.full_text
+
+    // Direct body/text field
+    if (typeof inner?.body === 'string') return inner.body
+    if (typeof inner?.text === 'string') return inner.text
+
+    const extracted: string[] = []
+
+    // Include title if present
+    if (typeof inner?.title === 'string') extracted.push(inner.title)
+
+    // Include introduction if present (Blog Post format)
+    if (typeof inner?.introduction === 'string') extracted.push(inner.introduction)
+
+    // Extract from sections array — try multiple common field names
+    const sections = inner?.sections
     if (Array.isArray(sections)) {
-      const parts = sections
-        .map((s: any) => [s?.heading, s?.body].filter(Boolean).join('\n'))
-        .filter(Boolean)
-      if (parts.length) return parts.join('\n\n')
+      for (const s of sections) {
+        const heading = s?.heading || s?.title || s?.header
+        const body = s?.body || s?.text || s?.content
+        const part = [heading, typeof body === 'string' ? body : null].filter(Boolean).join('\n')
+        if (part) extracted.push(part)
+      }
     }
-    return JSON.stringify(content, null, 2)
+
+    // Include conclusion if present (Blog Post format)
+    if (typeof inner?.conclusion === 'string') extracted.push(inner.conclusion)
+
+    if (extracted.length) return extracted.join('\n\n')
+
+    // Never fall back to JSON.stringify — raw JSON is not valid post text
   }
 
   const slides = details.carousel_copy?.slides

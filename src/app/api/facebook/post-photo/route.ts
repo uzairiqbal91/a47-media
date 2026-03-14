@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from "next/server"
 import { after } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
+import { OAUTH_TOKENS_BUCKET } from "@/lib/social/oauth-tokens-storage"
 import { verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
 import { getSignedImageUrl } from "@/lib/social/image-utils"
 import {
   getErrorMessage,
   isPostAlreadyInProgress,
-  downloadTokenData,
   markPostUploading,
   markPostCompleted,
   notifyPublisher,
@@ -57,7 +57,11 @@ async function postSinglePhotoToFacebook(
   })
 
   try {
-    const token_data = await downloadTokenData(serviceClient, userId, "facebook")
+    const { data: tokenData, error: tokenError } = await serviceClient.storage
+      .from(OAUTH_TOKENS_BUCKET)
+      .download(`${userId}/facebook/token.json`)
+    if (tokenError) throw new Error(`Token download failed: ${tokenError.message}`)
+    const token_data = JSON.parse(await tokenData.text())
     const { access_token, target_id } = getAccessToken(token_data, targetType, pageId)
 
     const signedUrl = await getSignedImageUrl(imageUrl)

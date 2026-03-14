@@ -15,6 +15,8 @@ interface LinkedInPostModalProps {
   defaultText?: string
   onPosted?: () => void
   postType?: 'text' | 'single_image_li' | 'multi_image_li'
+  /** Modal title (e.g. from posting registry). Falls back to default titles when not provided. */
+  title?: string
 }
 
 type ModalState = 'idle' | 'posting' | 'success' | 'error'
@@ -26,6 +28,7 @@ export function LinkedInPostModal({
   defaultText,
   onPosted,
   postType = 'text',
+  title: titleProp,
 }: LinkedInPostModalProps) {
   const [text, setText] = useState('')
   const [visibility, setVisibility] = useState<'PUBLIC' | 'CONNECTIONS'>('PUBLIC')
@@ -185,11 +188,7 @@ export function LinkedInPostModal({
         <DialogHeader>
           <DialogTitle className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold flex items-center gap-2">
             <Linkedin className="h-5 w-5 text-[#0A66C2]" />
-            {postType === 'single_image_li'
-              ? 'Post image to LinkedIn'
-              : postType === 'multi_image_li'
-                ? 'Post carousel to LinkedIn'
-                : 'Post to LinkedIn'}
+            {titleProp ?? (postType === 'multi_image_li' ? 'Post carousel to LinkedIn' : 'Post to LinkedIn')}
           </DialogTitle>
         </DialogHeader>
 

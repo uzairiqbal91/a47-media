@@ -12,7 +12,7 @@ import { fetchContentOutputPosts, indexPostsByPlatform } from '@/lib/social/cont
 import { extractBestText } from '@/lib/social/post-capabilities'
 import { getPostablePlatforms } from '@/lib/social/posting-registry'
 import { toast } from 'sonner'
-import { Copy, Download, ExternalLink } from 'lucide-react'
+import { Copy, Download } from 'lucide-react'
 import { YouTubePostModal } from '@/components/wizard/YouTubePostModal'
 import { TikTokPostModal } from '@/components/wizard/TikTokPostModal'
 import { FacebookPostModal } from '@/components/wizard/FacebookPostModal'
@@ -231,12 +231,6 @@ export function PublishModal({
               >
                 Try again
               </Button>
-              <Link href={`/dashboard/history/${runId}`} className="inline-flex">
-                <Button variant="outline">
-                  <ExternalLink className="w-4 h-4" />
-                  Open details
-                </Button>
-              </Link>
             </div>
           </div>
         )}
@@ -252,13 +246,13 @@ export function PublishModal({
                 Post your output to connected platforms. Available options depend on the format and generated content.
               </p>
 
-              {buttons.length > 0 ? (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  {buttons.map((entry) => {
-                    const platform = entry.platform
-                    const post = postsByPlatform[platform]
-                    const posted =
-                      platform === 'youtube'
+                {buttons.length > 0 ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {buttons.map((entry) => {
+                      const platform = entry.platform
+                      const post = postsByPlatform[platform]
+                      const posted =
+                        platform === 'youtube'
                         ? youtubePosted
                         : platform === 'tiktok'
                           ? tiktokPosted
@@ -294,10 +288,6 @@ export function PublishModal({
               <div className="flex items-center gap-2">
                 <Link href="/dashboard/settings?tab=integrations" className="text-xs text-primary hover:text-primary/80 font-semibold font-['Montserrat',sans-serif]">
                   Manage integrations
-                </Link>
-                <span className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">•</span>
-                <Link href={`/dashboard/history/${runId}`} className="text-xs text-primary hover:text-primary/80 font-semibold font-['Montserrat',sans-serif]">
-                  Open details
                 </Link>
               </div>
             </section>
@@ -420,6 +410,11 @@ export function PublishModal({
                       activeModal.postType === 'single_image_li' || activeModal.postType === 'multi_image_li'
                         ? activeModal.postType
                         : 'text'
+                    }
+                    title={
+                      registryEntries.find(
+                        (e) => e.platform === activeModal.platform && e.postType === activeModal.postType
+                      )?.label
                     }
                     onPosted={() => refresh({ background: true })}
                   />

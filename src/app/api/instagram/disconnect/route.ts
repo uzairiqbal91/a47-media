@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
+import { OAUTH_TOKENS_BUCKET } from "@/lib/social/oauth-tokens-storage"
 
 export async function DELETE() {
   try {
@@ -14,7 +15,7 @@ export async function DELETE() {
     // Best-effort token revocation with Meta
     try {
       const { data: tokenData } = await serviceClient.storage
-        .from("videos")
+        .from(OAUTH_TOKENS_BUCKET)
         .download(`${user.id}/instagram/token.json`)
 
       if (tokenData) {
@@ -32,7 +33,7 @@ export async function DELETE() {
 
     // Delete stored OAuth tokens
     const { error: deleteError } = await serviceClient.storage
-      .from("videos")
+      .from(OAUTH_TOKENS_BUCKET)
       .remove([`${user.id}/instagram/token.json`])
 
     if (deleteError) {

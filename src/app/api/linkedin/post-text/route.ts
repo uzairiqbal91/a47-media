@@ -1,16 +1,17 @@
 import { NextRequest, NextResponse } from "next/server"
 import { after } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
+import { OAUTH_TOKENS_BUCKET } from "@/lib/social/oauth-tokens-storage"
 import { verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
 import {
   getErrorMessage,
   isPostAlreadyInProgress,
-  downloadTokenData,
   markPostUploading,
   markPostCompleted,
   notifyPublisher,
   handlePostFailure,
 } from "@/lib/social/post-helpers"
+import { truncateCommentaryForLinkedIn } from "@/lib/social/linkedin-commentary-limit"
 
 export const maxDuration = 300
 
@@ -31,10 +32,14 @@ async function postToLinkedInPostsApi(
   })
 
   try {
-    const token_data = await downloadTokenData(serviceClient, userId, "linkedin")
-    const access_token = token_data.access_token as string | undefined
-    const member_urn = token_data.member_urn as string | undefined
-    const expires_at = token_data.expires_at as number | undefined
+    const { data: tokenData, error: tokenError } = await serviceClient.storage
+      .from(OAUTH_TOKENS_BUCKET)
+      .download(`${userId}/linkedin/token.json`)
+    if (tokenError) throw new Error(`Token download failed: ${tokenError.message}`)
+    const token_data = JSON.parse(await tokenData.text())
+    const access_token: string | undefined = token_data.access_token
+    const member_urn: string | undefined = token_data.member_urn
+    const expires_at: number | undefined = token_data.expires_at
 
     if (!access_token || !member_urn) throw new Error("LinkedIn connection is missing or invalid. Please reconnect.")
     const now = Math.floor(Date.now() / 1000)
@@ -44,10 +49,15 @@ async function postToLinkedInPostsApi(
 
     const body = {
       author: member_urn,
-      commentary: text,
+      commentary: truncateCommentaryForLinkedIn(text),
       visibility,
-      distribution: { feedDistribution: "MAIN_FEED" },
+      distribution: {
+        feedDistribution: "MAIN_FEED",
+        targetEntities: [],
+        thirdPartyDistributionChannels: [],
+      },
       lifecycleState: "PUBLISHED",
+      isReshareDisabledByAuthor: false,
     }
 
     const res = await fetch("https://api.linkedin.com/rest/posts", {
