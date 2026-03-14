@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { after } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
+import { OAUTH_TOKENS_BUCKET } from "@/lib/social/oauth-tokens-storage"
 import { verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
 import { getSignedImageUrl } from "@/lib/social/image-utils"
 
@@ -62,7 +63,7 @@ async function postMultiPhotoToFacebook(
 
   try {
     const { data: tokenData, error: tokenError } = await serviceClient.storage
-      .from("videos")
+      .from(OAUTH_TOKENS_BUCKET)
       .download(`${userId}/facebook/token.json`)
 
     if (tokenError) throw new Error(`Token download failed: ${tokenError.message}`)

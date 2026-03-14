@@ -35,13 +35,13 @@ Migration reference:
 
 ## Token Storage (Supabase Storage)
 
-We store OAuth tokens in Storage (server-side) and store **connection state** in `social_connections`.
+We store OAuth tokens in the **`oauth_tokens`** bucket (server-side) and store **connection state** in `social_connections`. The bucket is private; only the service role can read/write.
 
-Typical path pattern:
+Path pattern:
 
-- `videos/{publisherId}/{platform}/token.json`
+- `oauth_tokens/{publisherId}/{platform}/token.json`
 
-This keeps tokens out of the DB while still allowing the UI to show connected status from `social_connections`.
+Code uses `OAUTH_TOKENS_BUCKET` from `@/lib/social/oauth-tokens-storage`. This keeps tokens out of the DB and separate from the `videos` bucket (media).
 
 ## Posting Lifecycle (API + `after()`)
 

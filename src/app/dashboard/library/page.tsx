@@ -455,7 +455,7 @@ export default function LibraryPage() {
                         <div className="absolute top-2 left-2">
                           <Badge
                             variant="secondary"
-                            className="bg-card/90 backdrop-blur-sm text-[10px]"
+                            className="bg-black/70 hover:bg-black/75 text-white border-white/20 shadow-sm backdrop-blur-sm text-[10px] rounded-[16px]"
                           >
                             {format?.spec_name ?? 'Unknown'}
                           </Badge>

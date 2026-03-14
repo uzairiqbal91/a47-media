@@ -1,4 +1,5 @@
 import { createClient, createServiceClient } from "@/lib/supabase/server"
+import { OAUTH_TOKENS_BUCKET } from "@/lib/social/oauth-tokens-storage"
 import { parseSupabaseVideoUrl } from "@/lib/storage/parseSupabaseVideoUrl"
 import { NextRequest, NextResponse } from "next/server"
 import { after } from "next/server"
@@ -54,7 +55,7 @@ async function uploadToInstagram(
 
   try {
     const { data: tokenData, error: tokenError } = await serviceClient.storage
-      .from("videos")
+      .from(OAUTH_TOKENS_BUCKET)
       .download(`${userId}/instagram/token.json`)
 
     if (tokenError) throw new Error(`Token download failed: ${tokenError.message}`)

@@ -72,7 +72,7 @@ export function PlatformButton({ platform, label, connected, posted, postUrl, on
     <Button
       type="button"
       variant="outline"
-      className="justify-start gap-2"
+      className="w-full justify-start gap-2 items-start whitespace-normal h-auto py-2 text-left"
       disabled={disabled}
       title={title}
       onClick={() => {
@@ -80,11 +80,12 @@ export function PlatformButton({ platform, label, connected, posted, postUrl, on
       }}
     >
       {getPlatformIcon(platform)}
-      <span>{posted ? 'Posted' : label}</span>
+      <span className="min-w-0 flex-1 whitespace-normal break-words leading-snug">
+        {posted ? 'Posted' : label}
+      </span>
       {posted && postUrl && (
         <span className="ml-auto text-[10px] uppercase tracking-wide text-muted-foreground">View</span>
       )}
     </Button>
   )
 }
-

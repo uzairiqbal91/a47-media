@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
+import { OAUTH_TOKENS_BUCKET } from "@/lib/social/oauth-tokens-storage"
 import { createOAuthClient } from "../route"
 import { cookies } from "next/headers"
 
@@ -35,7 +36,7 @@ export async function POST(req: NextRequest) {
     const tokenBuffer = Buffer.from(JSON.stringify(tokens), "utf8")
 
     const { error: uploadError } = await serviceClient.storage
-      .from("videos")
+      .from(OAUTH_TOKENS_BUCKET)
       .upload(`${user.id}/youtube/token.json`, tokenBuffer, {
         contentType: "application/json",
         upsert: true,

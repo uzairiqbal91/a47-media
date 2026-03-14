@@ -264,13 +264,13 @@ export function PublishModal({
                 Post your output to connected platforms. Available options depend on the format and generated content.
               </p>
 
-              {buttons.length > 0 ? (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  {buttons.map((entry) => {
-                    const platform = entry.platform
-                    const post = postsByPlatform[platform]
-                    const posted =
-                      platform === 'youtube'
+                {buttons.length > 0 ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {buttons.map((entry) => {
+                      const platform = entry.platform
+                      const post = postsByPlatform[platform]
+                      const posted =
+                        platform === 'youtube'
                         ? youtubePosted
                         : platform === 'tiktok'
                           ? tiktokPosted

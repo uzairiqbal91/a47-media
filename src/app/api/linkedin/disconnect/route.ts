@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
+import { OAUTH_TOKENS_BUCKET } from "@/lib/social/oauth-tokens-storage"
 
 export async function DELETE() {
   try {
@@ -14,7 +15,7 @@ export async function DELETE() {
     // Best-effort: delete stored token
     try {
       await serviceClient.storage
-        .from("videos")
+        .from(OAUTH_TOKENS_BUCKET)
         .remove([`${user.id}/linkedin/token.json`])
     } catch {
       // best-effort

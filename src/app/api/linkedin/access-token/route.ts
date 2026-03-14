@@ -1,4 +1,5 @@
 import { createClient, createServiceClient } from "@/lib/supabase/server"
+import { OAUTH_TOKENS_BUCKET } from "@/lib/social/oauth-tokens-storage"
 import { NextRequest, NextResponse } from "next/server"
 import { cookies } from "next/headers"
 
@@ -82,7 +83,7 @@ export async function POST(req: NextRequest) {
 
     const serviceClient = await createServiceClient()
     await serviceClient.storage
-      .from("videos")
+      .from(OAUTH_TOKENS_BUCKET)
       .upload(`${user.id}/linkedin/token.json`, Buffer.from(JSON.stringify(token_data, null, 2), "utf8"), {
         contentType: "application/json",
         upsert: true,

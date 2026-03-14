@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { after } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
 import { parseSupabaseVideoUrl } from "@/lib/storage/parseSupabaseVideoUrl"
+import { OAUTH_TOKENS_BUCKET } from "@/lib/social/oauth-tokens-storage"
 import { createOAuthClient } from "../route"
 
 export const maxDuration = 300 // 5 minutes — requires Vercel Pro
@@ -23,7 +24,7 @@ async function getAuthenticatedYoutubeClient(
   userId: string
 ) {
   const { data: tokenData, error: tokenError } = await serviceClient.storage
-    .from("videos")
+    .from(OAUTH_TOKENS_BUCKET)
     .download(`${userId}/youtube/token.json`)
 
   if (tokenError) throw new Error(`Token download failed: ${tokenError.message}`)
@@ -36,7 +37,7 @@ async function getAuthenticatedYoutubeClient(
   oauth2Client.on("tokens", async (newTokens) => {
     const merged = { ...tokens, ...newTokens }
     await serviceClient.storage
-      .from("videos")
+      .from(OAUTH_TOKENS_BUCKET)
       .upload(`${userId}/youtube/token.json`, Buffer.from(JSON.stringify(merged), "utf8"), {
         contentType: "application/json",
         upsert: true,

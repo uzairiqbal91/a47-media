@@ -1,4 +1,5 @@
 import { createClient, createServiceClient } from "@/lib/supabase/server"
+import { OAUTH_TOKENS_BUCKET } from "@/lib/social/oauth-tokens-storage"
 import { parseSupabaseVideoUrl } from "@/lib/storage/parseSupabaseVideoUrl"
 import { isTweetThreadOutput, TweetThreadOutput } from "@/types/text-content"
 import { NextRequest, NextResponse } from "next/server"
@@ -73,7 +74,7 @@ async function refreshTokenIfNeeded(token_data: any, user_id: string, serviceCli
   }
 
   await serviceClient.storage
-    .from("videos")
+    .from(OAUTH_TOKENS_BUCKET)
     .upload(`${user_id}/x/token.json`, Buffer.from(JSON.stringify(updated_token_data, null, 2), "utf8"), {
       contentType: "application/json",
       upsert: true,
@@ -247,7 +248,7 @@ async function postToX(
 
   try {
     const { data: tokenData, error: tokenError } = await serviceClient.storage
-      .from("videos")
+      .from(OAUTH_TOKENS_BUCKET)
       .download(`${userId}/x/token.json`)
 
     if (tokenError) throw new Error(`Token download failed: ${tokenError.message}`)
