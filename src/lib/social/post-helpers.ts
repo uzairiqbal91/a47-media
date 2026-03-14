@@ -26,22 +26,6 @@ export function sanitizeErrorForUser(rawError: string): string {
   return sanitized.length > 200 ? sanitized.slice(0, 200) + "..." : sanitized
 }
 
-/**
- * Download the platform-specific OAuth token JSON from Supabase storage.
- * Stored at `{userId}/{platform}/token.json` in the `videos` bucket.
- */
-export async function downloadTokenData(
-  serviceClient: SupabaseClient,
-  userId: string,
-  platform: SocialPlatform
-): Promise<Record<string, unknown>> {
-  const { data, error } = await serviceClient.storage
-    .from("videos")
-    .download(`${userId}/${platform}/token.json`)
-
-  if (error) throw new Error(`Token download failed: ${error.message}`)
-  return JSON.parse(await data.text())
-}
 
 /**
  * Check if a post is already in-progress for this content output + platform.

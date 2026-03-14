@@ -54,6 +54,6 @@ export async function DELETE() {
     return NextResponse.json({ message: "Facebook disconnected successfully" })
   } catch (err) {
     console.error("[Facebook Disconnect] Error:", err)
-    return NextResponse.json({ error: (err as Error).message }, { status: 500 })
+    return NextResponse.json({ error: "An unexpected error occurred" }, { status: 500 })
   }
 }

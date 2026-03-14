@@ -41,7 +41,7 @@ export async function GET() {
     const auth_url = `https://www.linkedin.com/oauth/v2/authorization?${params.toString()}`
     return NextResponse.json({ auth_url })
   } catch (err) {
-    return NextResponse.json({ error: (err as Error).message }, { status: 500 })
+    return NextResponse.json({ error: "An unexpected error occurred" }, { status: 500 })
   }
 }
 
