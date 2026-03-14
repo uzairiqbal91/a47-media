@@ -55,11 +55,13 @@ export function useBackgroundJobPoller() {
         const foundRunIds = new Set(data?.map(r => r.run_id) || [])
 
         data?.forEach(row => {
+          const toastId = `gen-${row.run_id}`
           if (row.status === 'final' || row.status === 'completed') {
             const job = activeJobs.find(j => j.runId === row.run_id)
             updateJob(row.run_id, { status: 'completed' })
+            toast.dismiss(toastId)
             toast.success(`Your ${job?.formatName || 'content'} is ready!`, {
-              id: `gen-${row.run_id}`,
+              id: toastId,
               action: {
                 label: 'View Result',
                 onClick: () => router.push(`/dashboard/history/${row.run_id}`),
@@ -69,8 +71,9 @@ export function useBackgroundJobPoller() {
           } else if (row.status === 'failed') {
             const job = activeJobs.find(j => j.runId === row.run_id)
             updateJob(row.run_id, { status: 'failed' })
+            toast.dismiss(toastId)
             toast.error(`${job?.formatName || 'Content'} generation failed`, {
-              id: `gen-${row.run_id}`,
+              id: toastId,
               action: {
                 label: 'View Details',
                 onClick: () => router.push(`/dashboard/create?run=${row.run_id}`),

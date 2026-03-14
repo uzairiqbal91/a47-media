@@ -13,6 +13,7 @@ import {
   handlePostFailure,
   boundedParallel,
 } from "@/lib/social/post-helpers"
+import { truncateCommentaryForLinkedIn } from "@/lib/social/linkedin-commentary-limit"
 
 export const maxDuration = 300
 
@@ -40,7 +41,9 @@ async function uploadImageToLinkedIn(
       "X-Restli-Protocol-Version": "2.0.0",
     },
     body: JSON.stringify({
-      owner: memberUrn,
+      initializeUploadRequest: {
+        owner: memberUrn,
+      },
     }),
   })
 
@@ -124,15 +127,20 @@ async function postMultiImageToLinkedIn(
 
     const body = {
       author: member_urn,
-      commentary: text,
+      commentary: truncateCommentaryForLinkedIn(text),
       visibility,
-      distribution: { feedDistribution: "MAIN_FEED" },
+      distribution: {
+        feedDistribution: "MAIN_FEED",
+        targetEntities: [],
+        thirdPartyDistributionChannels: [],
+      },
       content: {
         multiImage: {
           images: imageUrns.map((id) => ({ id })),
         },
       },
       lifecycleState: "PUBLISHED",
+      isReshareDisabledByAuthor: false,
     }
 
     const res = await fetch("https://api.linkedin.com/rest/posts", {

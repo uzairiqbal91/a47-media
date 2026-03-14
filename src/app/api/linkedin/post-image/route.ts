@@ -12,6 +12,7 @@ import {
   notifyPublisher,
   handlePostFailure,
 } from "@/lib/social/post-helpers"
+import { truncateCommentaryForLinkedIn } from "@/lib/social/linkedin-commentary-limit"
 
 export const maxDuration = 300
 
@@ -39,7 +40,9 @@ async function uploadSingleImageToLinkedIn(
       "X-Restli-Protocol-Version": "2.0.0",
     },
     body: JSON.stringify({
-      owner: memberUrn,
+      initializeUploadRequest: {
+        owner: memberUrn,
+      },
     }),
   })
 
@@ -118,15 +121,20 @@ async function postSingleImageToLinkedIn(
 
     const body = {
       author: member_urn,
-      commentary: text,
+      commentary: truncateCommentaryForLinkedIn(text),
       visibility,
-      distribution: { feedDistribution: "MAIN_FEED" },
+      distribution: {
+        feedDistribution: "MAIN_FEED",
+        targetEntities: [],
+        thirdPartyDistributionChannels: [],
+      },
       content: {
         media: {
           id: imageUrn,
         },
       },
       lifecycleState: "PUBLISHED",
+      isReshareDisabledByAuthor: false,
     }
 
     const res = await fetch("https://api.linkedin.com/rest/posts", {
@@ -194,9 +202,15 @@ export async function POST(req: NextRequest) {
     const owned = await verifyContentOutputOwnership(serviceClient, String(content_output_id), user.id)
     if (!owned) return NextResponse.json({ error: "Content output not found" }, { status: 404 })
 
-    // Select image from owned data (no re-query needed in background function)
+    // Select image from owned data (infographic, hero_image for text formats, or first generated)
     const urls: string[] = []
     if (owned.infographic_image?.image_url) urls.push(owned.infographic_image.image_url)
+    if (
+      owned.hero_image?.status === "completed" &&
+      typeof owned.hero_image?.image_url === "string"
+    ) {
+      urls.push(owned.hero_image.image_url)
+    }
     if (Array.isArray(owned.generated_image_urls)) {
       for (const url of owned.generated_image_urls) {
         if (typeof url === "string") urls.push(url)

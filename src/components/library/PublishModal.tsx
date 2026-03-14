@@ -411,6 +411,11 @@ export function PublishModal({
                         ? activeModal.postType
                         : 'text'
                     }
+                    title={
+                      registryEntries.find(
+                        (e) => e.platform === activeModal.platform && e.postType === activeModal.postType
+                      )?.label
+                    }
                     onPosted={() => refresh({ background: true })}
                   />
                 )}

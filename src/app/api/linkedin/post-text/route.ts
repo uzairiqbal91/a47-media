@@ -11,6 +11,7 @@ import {
   notifyPublisher,
   handlePostFailure,
 } from "@/lib/social/post-helpers"
+import { truncateCommentaryForLinkedIn } from "@/lib/social/linkedin-commentary-limit"
 
 export const maxDuration = 300
 
@@ -48,10 +49,15 @@ async function postToLinkedInPostsApi(
 
     const body = {
       author: member_urn,
-      commentary: text,
+      commentary: truncateCommentaryForLinkedIn(text),
       visibility,
-      distribution: { feedDistribution: "MAIN_FEED" },
+      distribution: {
+        feedDistribution: "MAIN_FEED",
+        targetEntities: [],
+        thirdPartyDistributionChannels: [],
+      },
       lifecycleState: "PUBLISHED",
+      isReshareDisabledByAuthor: false,
     }
 
     const res = await fetch("https://api.linkedin.com/rest/posts", {

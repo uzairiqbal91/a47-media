@@ -27,6 +27,7 @@ export async function verifyContentOutputOwnership(
         carousel_copy,
         infographic_image,
         generated_image_urls,
+        hero_image,
         audio_file,
         runs!inner(publisher_id)
       `
