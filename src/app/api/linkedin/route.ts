@@ -50,7 +50,7 @@ export async function GET() {
       client_id: clientId,
       redirect_uri: redirectUri,
       state,
-      // Migrate to OpenID Connect-compatible scopes per LinkedIn Posts API requirements
+      // openid + profile + email required to get member id (e.g. /v2/userinfo). w_member_social for posting.
       scope: "openid profile email w_member_social",
       code_challenge: codeChallenge,
       code_challenge_method: "S256",

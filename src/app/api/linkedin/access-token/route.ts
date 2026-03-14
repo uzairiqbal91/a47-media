@@ -32,12 +32,13 @@ export async function POST(req: NextRequest) {
     }
 
     const clientId = process.env.LINKEDIN_CLIENT_ID
-    const clientSecret = process.env.LINKEDIN_CLIENT_SECRET
     const redirectUri = process.env.LINKEDIN_REDIRECT_URI
-    if (!clientId || !clientSecret || !redirectUri) {
+    if (!clientId || !redirectUri) {
       return NextResponse.json({ error: "LinkedIn OAuth is not configured" }, { status: 500 })
     }
 
+    // PKCE flow: LinkedIn authenticates with client_id + code_verifier only. Sending client_secret
+    // causes "Client authentication failed". See LinkedIn authorization-code-flow-native docs.
     const tokenRes = await fetch("https://www.linkedin.com/oauth/v2/accessToken", {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -46,7 +47,6 @@ export async function POST(req: NextRequest) {
         code,
         redirect_uri: redirectUri,
         client_id: clientId,
-        client_secret: clientSecret,
         code_verifier: codeVerifier,
       }).toString(),
     })
