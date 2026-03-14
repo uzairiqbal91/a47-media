@@ -13,6 +13,7 @@ import {
   markPostCompleted,
   notifyPublisher,
   handlePostFailure,
+  boundedParallel,
 } from "@/lib/social/post-helpers"
 
 export const maxDuration = 300
@@ -275,13 +276,20 @@ async function postToX(
 
     // Only attach images for text-only posts. X generally does not allow combining video + additional photos.
     if (!videoUrl && imageUrls.length > 0) {
-      for (const url of imageUrls) {
-        try {
-          const mediaId = await uploadImageToX(access_token, url)
-          imageMediaIds.push(mediaId)
-        } catch (err) {
-          console.error("[X Post] Image upload failed, continuing without this image:", getErrorMessage(err))
-        }
+      const results = await boundedParallel(
+        imageUrls,
+        async (url) => {
+          try {
+            return await uploadImageToX(access_token, url)
+          } catch (err) {
+            console.error("[X Post] Image upload failed, continuing without this image:", getErrorMessage(err))
+            return null
+          }
+        },
+        3
+      )
+      for (const id of results) {
+        if (id) imageMediaIds.push(id)
       }
     }
 
@@ -294,8 +302,8 @@ async function postToX(
 
       if (videoError) throw new Error(`Video download failed: ${videoError.message}`)
 
-      const videoBuffer = Buffer.from(await videoData.arrayBuffer())
-      const file_size = videoBuffer.length
+      const videoBlob = videoData as Blob
+      const file_size = videoBlob.size
 
       const initRes = await fetch("https://api.x.com/2/media/upload/initialize", {
         method: "POST",
@@ -322,7 +330,7 @@ async function postToX(
       for (let i = 0; i < totalChunks; i++) {
         const start = i * CHUNK_SIZE
         const end = Math.min(start + CHUNK_SIZE, file_size)
-        const chunk = videoBuffer.subarray(start, end)
+        const chunk = Buffer.from(await videoBlob.slice(start, end).arrayBuffer())
 
         const appendFormData = new FormData()
         appendFormData.append("segment_index", String(i))
@@ -354,7 +362,16 @@ async function postToX(
 
       if ((finalizeData.data as Record<string, unknown> | undefined)?.processing_info) {
         let processingInfo = (finalizeData.data as Record<string, unknown>).processing_info as Record<string, unknown>
+        const MAX_POLL_ITERATIONS = 30
+        const MAX_POLL_MS = 240_000 // 4 min — leave 1 min for tweet creation
+        const pollStart = Date.now()
+        let pollIterations = 0
+
         while (processingInfo.state === "pending" || processingInfo.state === "in_progress") {
+          if (++pollIterations > MAX_POLL_ITERATIONS || Date.now() - pollStart > MAX_POLL_MS) {
+            throw new Error("Video processing timed out on X after polling limit reached")
+          }
+
           const waitSeconds = (processingInfo.check_after_secs as number) ?? 5
           await new Promise((resolve) => setTimeout(resolve, waitSeconds * 1000))
 
@@ -367,6 +384,11 @@ async function postToX(
           if (next) processingInfo = next as Record<string, unknown>
 
           if (processingInfo?.state === "failed") throw new Error("Video processing failed on X")
+        }
+
+        // Validate terminal state before proceeding
+        if (processingInfo.state !== "succeeded") {
+          throw new Error(`Video processing ended with unexpected state: ${processingInfo.state}`)
         }
       }
 
@@ -438,10 +460,11 @@ async function postToX(
       },
     })
 
+    const contentLabel = videoUrl ? "video" : imageMediaIds.length > 0 ? "image" : "post"
     await notifyPublisher(serviceClient, {
       publisherId: userId,
       title: "Posted to X",
-      message: "Your video has been posted to X.",
+      message: `Your ${contentLabel} has been posted to X.`,
       previewData: { tweet_id: tweetId, tweet_url: tweetUrl },
     })
   } catch (err) {
@@ -451,7 +474,7 @@ async function postToX(
       platform: "x",
       error: err,
       notificationTitle: "X post failed",
-      notificationMessage: "Video failed to post to X.",
+      notificationMessage: "Failed to post to X.",
     })
   }
 }

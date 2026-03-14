@@ -22,6 +22,12 @@ export const PLATFORM_CONTENT_MATRIX: Record<PostContentKind, string[]> = {
 }
 
 import type { ContentOutputDetails } from '@/types/content-output'
+import {
+  isBlogPostOutput,
+  isLinkedInPostOutput,
+  isNewsletterOutput,
+  isTweetThreadOutput,
+} from '@/types/text-content'
 
 /** @deprecated Use ContentOutputDetails from @/types/content-output instead. */
 export type ContentOutputDetailsLike = Pick<
@@ -40,42 +46,46 @@ export function extractBestText(details: ContentOutputDetailsLike | null | undef
   if (content) {
     if (typeof content === 'string') return content
 
-    // AI outputs wrap actual content inside { generation_meta, content: { ... }, quality_checks }.
-    // Unwrap the nested content object if present.
-    const inner = typeof (content as any)?.content === 'object' && (content as any).content !== null
-      ? (content as any).content
-      : content as any
-
-    // LinkedIn Post: full_text is the complete post
-    if (typeof inner?.full_text === 'string') return inner.full_text
-
-    // Direct body/text field
-    if (typeof inner?.body === 'string') return inner.body
-    if (typeof inner?.text === 'string') return inner.text
-
-    const extracted: string[] = []
-
-    // Include title if present
-    if (typeof inner?.title === 'string') extracted.push(inner.title)
-
-    // Include introduction if present (Blog Post format)
-    if (typeof inner?.introduction === 'string') extracted.push(inner.introduction)
-
-    // Extract from sections array — try multiple common field names
-    const sections = inner?.sections
-    if (Array.isArray(sections)) {
-      for (const s of sections) {
-        const heading = s?.heading || s?.title || s?.header
-        const body = s?.body || s?.text || s?.content
-        const part = [heading, typeof body === 'string' ? body : null].filter(Boolean).join('\n')
-        if (part) extracted.push(part)
-      }
+    // Use type guards to safely extract text from known AI output formats.
+    // Each format wraps content inside { generation_meta, content: { ... }, quality_checks }.
+    if (isLinkedInPostOutput(content)) {
+      return content.content.full_text
     }
 
-    // Include conclusion if present (Blog Post format)
-    if (typeof inner?.conclusion === 'string') extracted.push(inner.conclusion)
+    if (isBlogPostOutput(content)) {
+      return [
+        content.content.title,
+        content.content.introduction,
+        ...content.content.sections.map((s) => `${s.heading}\n${s.body}`),
+        content.content.conclusion,
+      ].join('\n\n')
+    }
 
-    if (extracted.length) return extracted.join('\n\n')
+    if (isNewsletterOutput(content)) {
+      return [
+        content.content.greeting,
+        content.content.introduction,
+        ...content.content.sections.map((s) => `${s.heading}\n${s.body}`),
+        content.content.sign_off,
+      ].join('\n\n')
+    }
+
+    if (isTweetThreadOutput(content)) {
+      return Array.from(content.content.tweets)
+        .sort((a, b) => a.position - b.position)
+        .map((t) => t.text)
+        .join('\n\n')
+    }
+
+    // Fallback for unrecognised structured content — duck-type common fields
+    const inner = typeof (content as Record<string, unknown>)?.content === 'object'
+      && (content as Record<string, unknown>).content !== null
+      ? (content as Record<string, unknown>).content as Record<string, unknown>
+      : content as Record<string, unknown>
+
+    if (typeof inner?.full_text === 'string') return inner.full_text
+    if (typeof inner?.body === 'string') return inner.body as string
+    if (typeof inner?.text === 'string') return inner.text as string
 
     // Never fall back to JSON.stringify — raw JSON is not valid post text
   }

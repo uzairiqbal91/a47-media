@@ -103,6 +103,6 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ message: "Authentication successful! Token saved." })
   } catch (err) {
-    return NextResponse.json({ error: (err as Error).message }, { status: 500 })
+    return NextResponse.json({ error: "An unexpected error occurred" }, { status: 500 })
   }
 }

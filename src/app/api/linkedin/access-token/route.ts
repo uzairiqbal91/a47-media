@@ -81,12 +81,13 @@ export async function POST(req: NextRequest) {
     }
 
     const serviceClient = await createServiceClient()
-    await serviceClient.storage
+    const { error: uploadError } = await serviceClient.storage
       .from(OAUTH_TOKENS_BUCKET)
       .upload(`${user.id}/linkedin/token.json`, Buffer.from(JSON.stringify(token_data, null, 2), "utf8"), {
         contentType: "application/json",
         upsert: true,
       })
+    if (uploadError) throw new Error(`Token storage failed: ${uploadError.message}`)
 
     await serviceClient
       .from("social_connections")
@@ -108,7 +109,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ message: "LinkedIn connected successfully!" })
   } catch (err) {
     console.error("[LinkedIn OAuth] Error:", err)
-    return NextResponse.json({ error: `Authentication failed: ${getErrorMessage(err)}` }, { status: 400 })
+    return NextResponse.json({ error: "Authentication failed. Please try again." }, { status: 400 })
   }
 }
 
