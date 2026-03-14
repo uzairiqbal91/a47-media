@@ -231,8 +231,9 @@ async function postToX(
 
     const formData = new FormData()
     formData.append("media", new Blob([buffer], { type: mime }), "image")
+    formData.append("media_category", "tweet_image")
 
-    const res = await fetch("https://upload.twitter.com/1.1/media/upload.json", {
+    const res = await fetch("https://api.x.com/2/media/upload", {
       method: "POST",
       headers: {
         Authorization: `Bearer ${access_token}`,
@@ -241,8 +242,8 @@ async function postToX(
     })
 
     const json = await parseXJsonResponse(res, "image_upload")
-    const mediaId: string | undefined = json.media_id_string
-    if (!mediaId) throw new Error("Missing media_id_string from X image upload response")
+    const mediaId: string | undefined = json.data?.id
+    if (!mediaId) throw new Error("Missing media id from X image upload response")
     return mediaId
   }
 
@@ -303,70 +304,73 @@ async function postToX(
       const videoBuffer = Buffer.from(await videoData.arrayBuffer())
       const file_size = videoBuffer.length
 
-      const initRes = await fetch("https://upload.twitter.com/1.1/media/upload.json", {
+      const initRes = await fetch("https://api.x.com/2/media/upload/initialize", {
         method: "POST",
         headers: {
           Authorization: `Bearer ${access_token}`,
-          "Content-Type": "application/x-www-form-urlencoded",
+          "Content-Type": "application/json",
         },
-        body: new URLSearchParams({
-          command: "INIT",
-          total_bytes: String(file_size),
+        body: JSON.stringify({
+          total_bytes: file_size,
           media_type: "video/mp4",
           media_category: "tweet_video",
-        }).toString(),
+        }),
       })
 
       const initData = await parseXJsonResponse(initRes, "video_init")
 
-      const media_id: string = initData.media_id_string
+      const media_id: string = initData.data?.id
+      if (!media_id) throw new Error("Missing media id from X video init response")
 
-      const appendFormData = new FormData()
-      appendFormData.append("command", "APPEND")
-      appendFormData.append("media_id", media_id)
-      appendFormData.append("segment_index", "0")
-      appendFormData.append(
-        "media",
-        new Blob([videoBuffer], { type: "video/mp4" }),
-        "video.mp4"
-      )
+      // Upload in 1MB chunks to avoid 413 on the v2 append endpoint
+      const CHUNK_SIZE = 1 * 1024 * 1024 // 1 MB
+      const totalChunks = Math.ceil(file_size / CHUNK_SIZE)
 
-      const appendRes = await fetch("https://upload.twitter.com/1.1/media/upload.json", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${access_token}` },
-        body: appendFormData,
-      })
+      for (let i = 0; i < totalChunks; i++) {
+        const start = i * CHUNK_SIZE
+        const end = Math.min(start + CHUNK_SIZE, file_size)
+        const chunk = videoBuffer.subarray(start, end)
 
-      if (!appendRes.ok) {
-        await parseXJsonResponse(appendRes, "video_append")
+        const appendFormData = new FormData()
+        appendFormData.append("segment_index", String(i))
+        appendFormData.append(
+          "media",
+          new Blob([chunk], { type: "video/mp4" }),
+          "video.mp4"
+        )
+
+        const appendRes = await fetch(`https://api.x.com/2/media/upload/${media_id}/append`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${access_token}` },
+          body: appendFormData,
+        })
+
+        if (!appendRes.ok) {
+          await parseXJsonResponse(appendRes, "video_append")
+        }
       }
 
-      const finalizeRes = await fetch("https://upload.twitter.com/1.1/media/upload.json", {
+      const finalizeRes = await fetch(`https://api.x.com/2/media/upload/${media_id}/finalize`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${access_token}`,
-          "Content-Type": "application/x-www-form-urlencoded",
         },
-        body: new URLSearchParams({
-          command: "FINALIZE",
-          media_id,
-        }).toString(),
       })
 
       const finalizeData = await parseXJsonResponse(finalizeRes, "video_finalize")
 
-      if (finalizeData.processing_info) {
-        let processingInfo = finalizeData.processing_info
+      if (finalizeData.data?.processing_info) {
+        let processingInfo = finalizeData.data.processing_info
         while (processingInfo.state === "pending" || processingInfo.state === "in_progress") {
           const waitSeconds = processingInfo.check_after_secs ?? 5
           await new Promise((resolve) => setTimeout(resolve, waitSeconds * 1000))
 
           const statusRes = await fetch(
-            `https://upload.twitter.com/1.1/media/upload.json?command=STATUS&media_id=${media_id}`,
+            `https://api.x.com/2/media/upload?media_id=${media_id}`,
             { headers: { Authorization: `Bearer ${access_token}` } }
           )
           const statusData = await parseXJsonResponse(statusRes, "video_status")
-          processingInfo = statusData.processing_info
+          processingInfo = statusData.data?.processing_info
 
           if (processingInfo?.state === "failed") throw new Error("Video processing failed on X")
         }
