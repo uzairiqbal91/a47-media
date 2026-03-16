@@ -24,7 +24,7 @@ export async function POST(request: NextRequest) {
     // Pre-process: flatten nested frames (e.g. text inside colored frames)
     // so VPS gets absolute coordinates. Composite layers (Isolation_Mode, logos)
     // are kept intact — VPS already handles them correctly with transparent PNGs.
-    const { pluginJson, fillColorMap } = flattenPluginJson(rawPluginJson)
+    const { pluginJson, fillColorMap, borderRadiusMap } = flattenPluginJson(rawPluginJson)
 
     // Build storage config for A47 bucket
     const storageConfig = {
@@ -53,52 +53,6 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(data, { status: backendRes.status })
     }
 
-    // Post-process: inject fill_color for layers that inherited a parent frame's fill
-    if (Object.keys(fillColorMap).length > 0 && data.templates) {
-      for (const tpl of data.templates) {
-        const tplId = tpl.template_id
-        try {
-          const getRes = await fetch(
-            `${FIGMA_API_URL}/api/a47/templates/${encodeURIComponent(tplId)}`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ storage_config: storageConfig }),
-            }
-          )
-          if (getRes.ok) {
-            const fullTemplate = await getRes.json()
-            let patched = false
-            if (fullTemplate?.template_data?.layers) {
-              for (const [layerId, fillColor] of Object.entries(fillColorMap)) {
-                if (fullTemplate.template_data.layers[layerId]) {
-                  fullTemplate.template_data.layers[layerId].fill_color = fillColor
-                  patched = true
-                  console.log(`[Figma Convert] Injected fill_color=${fillColor} for layer ${layerId}`)
-                }
-              }
-            }
-            if (patched) {
-              await fetch(
-                `${FIGMA_API_URL}/api/a47/templates/${encodeURIComponent(tplId)}`,
-                {
-                  method: 'PUT',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    storage_config: storageConfig,
-                    updates: fullTemplate,
-                  }),
-                }
-              )
-              console.log(`[Figma Convert] Persisted fill_color patch for template ${tplId}`)
-            }
-          }
-        } catch (patchErr) {
-          console.error('[Figma Convert] Failed to patch fill_color:', patchErr)
-        }
-      }
-    }
-
     // Insert ownership records for each created template (with A47 bucket marker)
     if (data.templates && Array.isArray(data.templates)) {
       for (const tpl of data.templates) {
@@ -118,7 +72,14 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    return NextResponse.json(data, { status: backendRes.status })
+    // Include fill/radius maps so frontend can apply them (VPS doesn't store these)
+    const responseData = {
+      ...data,
+      _fillColorMap: Object.keys(fillColorMap).length > 0 ? fillColorMap : undefined,
+      _borderRadiusMap: Object.keys(borderRadiusMap).length > 0 ? borderRadiusMap : undefined,
+    }
+
+    return NextResponse.json(responseData, { status: backendRes.status })
   } catch (error) {
     console.error('[Figma Convert] Error:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

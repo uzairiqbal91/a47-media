@@ -18,6 +18,9 @@ import {
   loadTemplateOverrides,
   mergeTemplateWithOverrides,
   clearTemplateOverrides,
+  loadFlattenMetadata,
+  clearFlattenMetadata,
+  applyFlattenMetadata,
 } from '@/lib/figma/template-storage'
 import type { FigmaCanvasTemplate, Layer } from '@/lib/figma/types'
 import Link from 'next/link'
@@ -35,6 +38,11 @@ export default function TemplateEditPage() {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
 
   useEffect(() => {
+    // Reset all state immediately when template ID changes — prevents stale data
+    setTemplate(null)
+    setSelectedLayerId(null)
+    setError(null)
+    setIsLoading(true)
     loadTemplate()
   }, [id])
 
@@ -42,7 +50,16 @@ export default function TemplateEditPage() {
     setIsLoading(true)
     setError(null)
     try {
-      const data = await getTemplate(id)
+      let data = await getTemplate(id)
+
+      // Apply flatten metadata (fill colors, border radii from nested Figma frames)
+      const flattenMeta = loadFlattenMetadata(id)
+      if (flattenMeta) {
+        data = applyFlattenMetadata(data, flattenMeta)
+        clearFlattenMetadata(id)
+        // Auto-save the applied metadata so it persists after reload
+        saveTemplateOverrides(id, { layers: data.layers, name: data.name })
+      }
 
       // Check for localStorage overrides
       const overrides = loadTemplateOverrides(id)

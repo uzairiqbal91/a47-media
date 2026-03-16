@@ -97,6 +97,8 @@ export interface ConvertResponse {
   templates_created: number
   templates: BackendTemplateListItem[]
   warnings: string[]
+  _fillColorMap?: Record<string, string>
+  _borderRadiusMap?: Record<string, number>
 }
 
 export interface RenderResponse {
@@ -132,6 +134,9 @@ export function mapBackendToTemplate(backend: BackendTemplate): FigmaCanvasTempl
 
   const inputFieldNames = new Set(backend.input_fields.map(f => f.name))
 
+  // Cache-bust asset URLs so browser doesn't serve stale images from a previous template import
+  const cacheBuster = `v=${Date.now()}`
+
   for (const layerKey of layerOrder) {
     const bl = backend.template_data.layers[layerKey]
     if (!bl) continue
@@ -142,6 +147,11 @@ export function mapBackendToTemplate(backend: BackendTemplate): FigmaCanvasTempl
 
     const layerGuideline = bl.word_count_guideline
     const topLevelLimits = backend.word_limits?.[layerKey] || backend.word_limits?.[bl.input_name || '']
+
+    // Append cache-buster to asset URLs to prevent browser from showing old images
+    const assetUrl = bl.asset_url
+      ? `${bl.asset_url}${bl.asset_url.includes('?') ? '&' : '?'}${cacheBuster}`
+      : undefined
 
     const layer: Layer = {
       id: layerKey,
@@ -154,7 +164,7 @@ export function mapBackendToTemplate(backend: BackendTemplate): FigmaCanvasTempl
       opacity: 1,
       requiresInput: !!isInput,
       inputName: bl.input_name || (isInput ? layerKey : undefined),
-      assetUrl: bl.asset_url,
+      assetUrl,
       rotation: bl.rotation,
       textContent: bl.type === 'text' ? (bl.name || layerKey) : undefined,
       visible: bl.visible !== false,
@@ -183,12 +193,16 @@ export function mapBackendToTemplate(backend: BackendTemplate): FigmaCanvasTempl
     layers.push(layer)
   }
 
+  const previewUrl = backend.template_data.preview_url
+    ? `${backend.template_data.preview_url}${backend.template_data.preview_url.includes('?') ? '&' : '?'}${cacheBuster}`
+    : undefined
+
   return {
     id: backend.template_id,
     name: backend.name,
     width: backend.template_data.frame.width,
     height: backend.template_data.frame.height,
-    previewUrl: backend.template_data.preview_url,
+    previewUrl,
     background: backend.template_data.frame.background,
     layers,
     createdAt: new Date().toISOString(),
@@ -248,7 +262,7 @@ export function mapTemplateToBackend(template: FigmaCanvasTemplate): Partial<Bac
       dimensions: { width: layer.width, height: layer.height },
       input_required: layer.requiresInput,
       input_name: layer.inputName || (layer.requiresInput ? layer.id : undefined),
-      asset_url: layer.assetUrl,
+      asset_url: layer.assetUrl?.replace(/[?&]v=\d+$/, ''),
       rotation: layer.rotation,
       visible: layer.visible !== false ? undefined : false,
       locked: layer.locked === true ? true : undefined,

@@ -7,6 +7,7 @@ import { ArrowLeft } from 'lucide-react'
 import { DragDropZone } from '@/components/figma/DragDropZone'
 import { convertTemplate, convertSvgTemplate } from '@/lib/figma/api'
 import { parseSvgToTemplate } from '@/lib/figma/svg-parser'
+import { saveFlattenMetadata } from '@/lib/figma/template-storage'
 import type { ConvertResponse } from '@/lib/figma/api'
 import Link from 'next/link'
 
@@ -24,6 +25,16 @@ export default function UploadTemplatePage() {
     try {
       const response = await convertTemplate(content)
       setResult(response)
+
+      // Store flatten metadata (fill colors, border radii) for each template
+      if (response._fillColorMap || response._borderRadiusMap) {
+        for (const tpl of response.templates) {
+          saveFlattenMetadata(tpl.template_id, {
+            fillColorMap: response._fillColorMap,
+            borderRadiusMap: response._borderRadiusMap,
+          })
+        }
+      }
 
       // Auto-redirect to first template if only one was created
       if (response.templates_created === 1 && response.templates[0]) {

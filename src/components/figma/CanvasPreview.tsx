@@ -8,7 +8,7 @@ interface CanvasPreviewProps {
   height: number
   layers: Layer[]
   selectedLayerId: string | null
-  onSelectLayer: (id: string) => void
+  onSelectLayer: (id: string | null) => void
   onUpdateLayer?: (id: string, updates: Partial<Layer>) => void
   previewUrl?: string
   background?: {
@@ -145,10 +145,22 @@ export function CanvasPreview({
     }
   }, [isDragging, scale, onUpdateLayer])
 
+  // Escape key deselects the current layer
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && selectedLayerId) {
+        onSelectLayer(null)
+      }
+    }
+    document.addEventListener('keydown', handleKeyDown)
+    return () => document.removeEventListener('keydown', handleKeyDown)
+  }, [selectedLayerId, onSelectLayer])
+
   return (
     <div className="flex-1 flex items-center justify-center p-6 bg-muted rounded-xl border border">
       <div
         className="relative overflow-hidden rounded-lg border border transition-all duration-300"
+        onClick={() => onSelectLayer(null)}
         style={{
           width: scaledWidth,
           height: scaledHeight,
@@ -164,11 +176,14 @@ export function CanvasPreview({
           const isLocked = layer.locked === true
           const isTextEdited = layer.type === 'text' && layer.textContent !== layer.name
 
-          // Decorative/image layers that cover large areas should not block clicks
-          // on layers above them. Only let them capture events when selected.
-          const isNonInteractive = !isSelected && layer.type !== 'text' && !layer.requiresInput
+          // Large decorative/image layers (>50% of canvas area) pass through clicks
+          // so they don't block text layers. Small decorative layers (lines, shapes)
+          // remain interactive for click-to-select and drag.
+          const layerArea = layer.width * layer.height
+          const canvasArea = width * height
+          const isLargeBackground = layer.type !== 'text' && !layer.requiresInput && layerArea > canvasArea * 0.5
 
-          const cursor = isLocked || isNonInteractive
+          const cursor = isLocked
             ? 'default'
             : onUpdateLayer
               ? (isBeingDragged ? 'grabbing' : 'grab')
@@ -178,7 +193,8 @@ export function CanvasPreview({
             <div
               key={layer.id}
               onMouseDown={(e) => handleMouseDown(e, layer)}
-              onClick={() => {
+              onClick={(e) => {
+                e.stopPropagation()
                 if (!onUpdateLayer) onSelectLayer(layer.id)
               }}
               className="absolute"
@@ -192,12 +208,12 @@ export function CanvasPreview({
                 opacity: layer.opacity,
                 boxShadow: isSelected ? `0 0 0 2px ${colors.stroke}` : 'none',
                 transform: layer.rotation ? `rotate(${layer.rotation}deg)` : undefined,
-                zIndex: isSelected ? 1000 : layerIndex + 1,
+                zIndex: isSelected && !isLargeBackground ? 1000 : layerIndex + 1,
                 cursor,
                 transition: isBeingDragged ? 'none' : 'box-shadow 0.15s',
                 userSelect: 'none',
-                // Non-interactive layers pass clicks through to layers below
-                pointerEvents: isNonInteractive ? 'none' : 'auto',
+                // Large background layers pass clicks through to layers below
+                pointerEvents: isLargeBackground ? 'none' : 'auto',
                 // Fill color for decorative/shape layers (e.g. red banner background)
                 backgroundColor: layer.fillColor || 'transparent',
               }}

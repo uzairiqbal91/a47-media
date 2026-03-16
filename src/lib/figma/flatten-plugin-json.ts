@@ -89,10 +89,12 @@ function flattenChildren(
             y: absY,
             width: child.width,
             height: child.height,
-            // Carry the fill color so it renders as background
+            // Carry the fill color so it renders as background (both formats for VPS + internal)
+            fill_color: fillHex,
             _fillColor: fillHex,
             // Carry corner radius from parent frame
             cornerRadius: child.cornerRadius,
+            border_radius: child.cornerRadius || undefined,
             // Keep the frame's preview since it shows text + background together
             layerPreview: child.layerPreview,
             exportedImage: child.exportedImage,
@@ -112,11 +114,13 @@ function flattenChildren(
             opacity: child.opacity ?? 1,
             rotation: child.rotation ?? 0,
             cornerRadius: child.cornerRadius,
+            border_radius: child.cornerRadius || undefined,
             strokes: child.strokes,
             strokeWeight: child.strokeWeight,
             layerPreview: child.layerPreview,
             exportedImage: child.exportedImage,
             _flattenedFrame: true,
+            fill_color: fillHex,
             _fillColor: fillHex,
           })
           const flatChildren = flattenChildren(child.children, absX, absY)
@@ -172,7 +176,7 @@ function flattenChildren(
         y: absY,
       }
       // Extract fill color for solid-fill shapes (rectangles, vectors)
-      if (child.type !== 'TEXT' && child.fills?.length > 0) {
+      if (child.type !== 'TEXT' && child.fills && child.fills.length > 0) {
         const solidFill = child.fills.find((f: any) => f.type === 'SOLID' && f.color)
         if (solidFill) {
           updated._fillColor = rgbaToHex(solidFill.color)
@@ -189,17 +193,20 @@ export interface FlattenResult {
   pluginJson: PluginJson
   /** Map of layer ID → background fill color (hex) for merged text+frame layers */
   fillColorMap: Record<string, string>
+  /** Map of layer ID → border radius (px) for flattened frames with corner radius */
+  borderRadiusMap: Record<string, number>
 }
 
 /**
  * Flatten nested frames in Figma plugin JSON so all children have
  * absolute coordinates relative to the top-level frame.
- * Also returns a fillColorMap for layers that inherited a parent frame's fill.
+ * Also returns fillColorMap and borderRadiusMap for post-processing.
  */
 export function flattenPluginJson(pluginJson: PluginJson): FlattenResult {
   const fillColorMap: Record<string, string> = {}
+  const borderRadiusMap: Record<string, number> = {}
 
-  if (!pluginJson?.pages) return { pluginJson, fillColorMap }
+  if (!pluginJson?.pages) return { pluginJson, fillColorMap, borderRadiusMap }
 
   const result: PluginJson = {
     ...pluginJson,
@@ -212,10 +219,13 @@ export function flattenPluginJson(pluginJson: PluginJson): FlattenResult {
         )
         for (const child of flatChildren) {
           console.log(
-            `  [flatten] "${child.name}" type=${child.type} pos=(${child.x}, ${child.y}) size=${child.width}x${child.height}${child._fillColor ? ` fillColor=${child._fillColor}` : ''}`
+            `  [flatten] "${child.name}" type=${child.type} pos=(${child.x}, ${child.y}) size=${child.width}x${child.height}${child._fillColor ? ` fillColor=${child._fillColor}` : ''}${child.cornerRadius ? ` cornerRadius=${child.cornerRadius}` : ''}`
           )
           if (child._fillColor) {
             fillColorMap[child.id] = child._fillColor
+          }
+          if (child.cornerRadius) {
+            borderRadiusMap[child.id] = child.cornerRadius
           }
         }
         return {
@@ -226,5 +236,5 @@ export function flattenPluginJson(pluginJson: PluginJson): FlattenResult {
     })),
   }
 
-  return { pluginJson: result, fillColorMap }
+  return { pluginJson: result, fillColorMap, borderRadiusMap }
 }
