@@ -73,6 +73,7 @@ export interface SeedanceFormOptions {
   generateAudio: boolean
   firstFrameUrl?: string
   lastFrameUrl?: string
+  referenceImageUrl?: string
 }
 
 /** Credit cost multipliers — keyed by resolution for exhaustive checking */

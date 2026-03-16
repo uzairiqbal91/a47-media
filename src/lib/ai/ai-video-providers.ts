@@ -39,9 +39,10 @@ export interface SeedanceOptions {
   resolution: string      // '720p' | '1080p'
   generate_audio: boolean
   watermark: boolean
-  firstFrameUrl?: string  // optional — triggers I2V mode
-  lastFrameUrl?: string   // optional — can combine with firstFrameUrl
-  callbackUrl?: string    // optional — BytePlus sends status callbacks to this URL
+  firstFrameUrl?: string      // optional — triggers I2V mode
+  lastFrameUrl?: string       // optional — can combine with firstFrameUrl
+  referenceImageUrl?: string  // optional — influences style/subject without constraining frames
+  callbackUrl?: string        // optional — BytePlus sends status callbacks to this URL
 }
 // Note: quantity is deliberately excluded — it controls how many times route.ts
 // calls submitSeedanceJob(), not anything the provider needs to know.
@@ -71,6 +72,10 @@ export async function submitSeedanceJob(
   // Build content array — images before text (BytePlus convention)
   const content: { type: string; text?: string; image_url?: { url: string }; role?: string }[] = []
 
+  // Reference image — no role field (influences style/subject without constraining frames)
+  if (options.referenceImageUrl) {
+    content.push({ type: 'image_url', image_url: { url: options.referenceImageUrl } })
+  }
   if (options.firstFrameUrl) {
     content.push({ type: 'image_url', image_url: { url: options.firstFrameUrl }, role: 'first_frame' })
   }

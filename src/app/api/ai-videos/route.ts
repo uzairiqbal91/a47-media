@@ -136,12 +136,18 @@ export async function POST(req: NextRequest) {
 
   const negativePromptStr = (typeof negativePrompt === 'string' ? negativePrompt : undefined)
 
-  // Validate frame URLs point to user's own Supabase uploads (#188)
+  // Validate frame/reference URLs point to user's own Supabase uploads (#188)
   const firstFrameUrl = (typeof safeOptions.firstFrameUrl === 'string' && safeOptions.firstFrameUrl) || undefined
   const lastFrameUrl = (typeof safeOptions.lastFrameUrl === 'string' && safeOptions.lastFrameUrl) || undefined
+  const referenceImageUrl = (typeof safeOptions.referenceImageUrl === 'string' && safeOptions.referenceImageUrl) || undefined
 
-  if (!isValidFrameUrl(firstFrameUrl, user.id) || !isValidFrameUrl(lastFrameUrl, user.id)) {
-    return NextResponse.json({ error: 'Frame URLs must be uploaded via the frame upload endpoint' }, { status: 400 })
+  if (!isValidFrameUrl(firstFrameUrl, user.id) || !isValidFrameUrl(lastFrameUrl, user.id) || !isValidFrameUrl(referenceImageUrl, user.id)) {
+    return NextResponse.json({ error: 'Image URLs must be uploaded through the upload endpoint' }, { status: 400 })
+  }
+
+  // last_frame requires first_frame — reject early with a clear message
+  if (lastFrameUrl && !firstFrameUrl) {
+    return NextResponse.json({ error: 'Last frame requires a first frame' }, { status: 400 })
   }
 
   const serviceClient = await createServiceClient()
@@ -246,6 +252,7 @@ export async function POST(req: NextRequest) {
     watermark: false,
     firstFrameUrl,
     lastFrameUrl,
+    referenceImageUrl,
   }
 
   // Webhook callback URL — only if secret is configured (graceful degradation)

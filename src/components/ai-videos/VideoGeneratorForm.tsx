@@ -135,8 +135,10 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }, ref) {
 
   const [firstFrameUrl, setFirstFrameUrl] = useState<string | null>(null)
   const [lastFrameUrl, setLastFrameUrl] = useState<string | null>(null)
+  const [referenceImageUrl, setReferenceImageUrl] = useState<string | null>(null)
   const [isUploadingFirst, setIsUploadingFirst] = useState(false)
   const [isUploadingLast, setIsUploadingLast] = useState(false)
+  const [isUploadingRef, setIsUploadingRef] = useState(false)
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
@@ -156,9 +158,10 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }, ref) {
       if (prefillData.prompt !== undefined) setPrompt(prefillData.prompt)
       if (prefillData.negativePrompt !== undefined) setNegativePrompt(prefillData.negativePrompt ?? '')
       if (prefillData.options) setOptions(prefillData.options)
-      if (prefillData.negativePrompt) setShowAdvanced(true)
+      if (prefillData.negativePrompt || prefillData.options?.referenceImageUrl) setShowAdvanced(true)
       if (prefillData.options?.firstFrameUrl) setFirstFrameUrl(prefillData.options.firstFrameUrl as string)
       if (prefillData.options?.lastFrameUrl) setLastFrameUrl(prefillData.options.lastFrameUrl as string)
+      if (prefillData.options?.referenceImageUrl) setReferenceImageUrl(prefillData.options.referenceImageUrl as string)
     }
   }, [prefillData])
 
@@ -166,8 +169,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }, ref) {
     setOptions(prev => ({ ...prev, [key]: value }))
   }
 
-  async function handleFrameUpload(slot: 'first' | 'last', file: File) {
-    const setUploading = slot === 'first' ? setIsUploadingFirst : setIsUploadingLast
+  async function handleFrameUpload(slot: 'first' | 'last' | 'reference', file: File) {
+    const setUploading = slot === 'first' ? setIsUploadingFirst : slot === 'last' ? setIsUploadingLast : setIsUploadingRef
     setUploading(true)
     try {
       const formData = new FormData()
@@ -175,12 +178,13 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }, ref) {
       const res = await fetch('/api/ai-videos/upload-frame', { method: 'POST', body: formData })
       if (!res.ok) {
         const { error } = await res.json().catch(() => ({ error: 'Upload failed' }))
-        toast.error(error ?? 'Failed to upload frame image')
+        toast.error(error ?? 'Failed to upload image')
         return
       }
       const { url } = await res.json()
       if (slot === 'first') setFirstFrameUrl(url)
-      else setLastFrameUrl(url)
+      else if (slot === 'last') setLastFrameUrl(url)
+      else setReferenceImageUrl(url)
     } finally {
       setUploading(false)
     }
@@ -189,7 +193,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }, ref) {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     if (isSubmitting || promptLength === 0 || promptLength > maxPromptChars) return
-    if (isUploadingFirst || isUploadingLast) return
+    if (isUploadingFirst || isUploadingLast || isUploadingRef) return
 
     await onSubmit({
       prompt,
@@ -199,6 +203,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }, ref) {
         ...options,
         firstFrameUrl: firstFrameUrl ?? undefined,
         lastFrameUrl: lastFrameUrl ?? undefined,
+        referenceImageUrl: referenceImageUrl ?? undefined,
       },
     })
 
@@ -209,6 +214,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }, ref) {
     setShowSettings(false)
     setFirstFrameUrl(null)
     setLastFrameUrl(null)
+    setReferenceImageUrl(null)
   }
 
   const durationSec = Number(options.duration ?? 5)
@@ -250,8 +256,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }, ref) {
           />
           <div className="flex-1 min-w-0">
             <p className="text-xs text-muted-foreground leading-snug">
-              Upload a first and/or last frame to guide the motion.
-              Leave empty for text-to-video.
+              Upload frames to guide start and end motion.
             </p>
           </div>
         </div>
@@ -367,7 +372,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }, ref) {
                 promptLength > maxPromptChars ||
                 negativePrompt.length > maxNegativeChars ||
                 isUploadingFirst ||
-                isUploadingLast
+                isUploadingLast ||
+                isUploadingRef
               }
               size="sm"
               className="px-4 gap-1.5"
@@ -544,6 +550,21 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }, ref) {
               )}
               maxLength={maxNegativeChars + 100}
             />
+
+            {/* Reference image */}
+            <div className="mt-4 flex items-start gap-3">
+              <FrameUploadSlot
+                label="Reference"
+                url={referenceImageUrl}
+                isUploading={isUploadingRef}
+                onUpload={(file) => handleFrameUpload('reference', file)}
+                onClear={() => setReferenceImageUrl(null)}
+              />
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-medium text-foreground">Reference image <span className="text-xs text-muted-foreground font-normal">(optional)</span></p>
+                <p className="text-xs text-muted-foreground leading-snug mt-0.5">Influences visual style and subject without constraining frames.</p>
+              </div>
+            </div>
           </div>
         )}
       </div>

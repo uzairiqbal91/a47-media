@@ -229,7 +229,7 @@ export async function DELETE(
   if (row.options && typeof row.options === 'object') {
     const opts = row.options as Record<string, unknown>
     const framePaths: string[] = []
-    for (const key of ['firstFrameUrl', 'lastFrameUrl'] as const) {
+    for (const key of ['firstFrameUrl', 'lastFrameUrl', 'referenceImageUrl'] as const) {
       const url = opts[key]
       if (typeof url === 'string' && url.includes('/ai_videos/')) {
         const storagePath = url.split('/ai_videos/')[1]
