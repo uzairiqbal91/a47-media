@@ -36,6 +36,7 @@ export interface BackendLayer {
   locked?: boolean
   letter_spacing?: number
   fill_color?: string
+  border_radius?: number
 }
 
 export interface BackendInputField {
@@ -63,7 +64,8 @@ export interface BackendTemplate {
       height: number
       background?: {
         type: string
-        color: string
+        color?: string
+        stops?: { position: number; color: string }[]
       }
     }
     layers: Record<string, BackendLayer>
@@ -158,6 +160,7 @@ export function mapBackendToTemplate(backend: BackendTemplate): FigmaCanvasTempl
       visible: bl.visible !== false,
       locked: bl.locked === true,
       fillColor: bl.fill_color,
+      borderRadius: bl.border_radius,
     }
 
     if (bl.type === 'text') {
@@ -250,6 +253,7 @@ export function mapTemplateToBackend(template: FigmaCanvasTemplate): Partial<Bac
       visible: layer.visible !== false ? undefined : false,
       locked: layer.locked === true ? true : undefined,
       fill_color: layer.fillColor,
+      border_radius: layer.borderRadius,
     }
 
     if (layer.type === 'text') {

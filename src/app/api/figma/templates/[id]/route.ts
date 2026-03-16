@@ -76,15 +76,25 @@ export async function GET(
 
     const data = await backendRes.json()
 
-    // Debug: Log a sample text layer to check if color is present
+    // Debug: Log ALL layers from VPS to diagnose position/structure issues
     if (data?.template_data?.layers) {
       const layers = data.template_data.layers
-      const textLayer = Object.values(layers).find((l: any) => l.type === 'text') as any
-      if (textLayer) {
-        console.log('[Figma Template GET] Sample text layer:', {
-          name: textLayer.name,
-          color: textLayer.color,
-          font: textLayer.font,
+      const layerOrder = data.template_data.layer_order || Object.keys(layers)
+      console.log('[Figma Template GET] layer_order:', layerOrder)
+      for (const key of layerOrder) {
+        const l = layers[key] as any
+        if (!l) continue
+        console.log(`[Figma Template GET] Layer "${l.name}" (${key}):`, {
+          type: l.type,
+          pos: l.position,
+          dims: l.dimensions,
+          color: l.color,
+          fill_color: l.fill_color,
+          font: l.font,
+          asset_url: l.asset_url ? `${l.asset_url.substring(0, 80)}...` : undefined,
+          input_required: l.input_required,
+          visible: l.visible,
+          locked: l.locked,
         })
       }
     }

@@ -25,7 +25,6 @@ export function CanvasPreview({
   selectedLayerId,
   onSelectLayer,
   onUpdateLayer,
-  previewUrl,
   background,
 }: CanvasPreviewProps) {
   const normalizeFont = useCallback((name: string) => {
@@ -76,11 +75,12 @@ export function CanvasPreview({
   const getLayerColor = (layer: Layer) => {
     switch (layer.type) {
       case 'text':
-        return { fill: 'rgba(0, 115, 103, 0.12)', stroke: '#007367' }
+        return { stroke: '#007367' }
       case 'image':
-        return { fill: 'rgba(34, 197, 94, 0.12)', stroke: '#16a34a' }
+        return { stroke: '#16a34a' }
       case 'decorative':
-        return { fill: 'rgba(107, 114, 128, 0.1)', stroke: '#9CA3AF' }
+      default:
+        return { stroke: '#9CA3AF' }
     }
   }
 
@@ -164,14 +164,11 @@ export function CanvasPreview({
           const isLocked = layer.locked === true
           const isTextEdited = layer.type === 'text' && layer.textContent !== layer.name
 
-          // Background for layers without asset
-          const layerBg = !layer.assetUrl && layer.type === 'decorative' && layer.fillColor
-            ? layer.fillColor
-            : !layer.assetUrl && !isTextEdited
-              ? colors.fill
-              : 'transparent'
+          // Decorative/image layers that cover large areas should not block clicks
+          // on layers above them. Only let them capture events when selected.
+          const isNonInteractive = !isSelected && layer.type !== 'text' && !layer.requiresInput
 
-          const cursor = isLocked
+          const cursor = isLocked || isNonInteractive
             ? 'default'
             : onUpdateLayer
               ? (isBeingDragged ? 'grabbing' : 'grab')
@@ -190,9 +187,8 @@ export function CanvasPreview({
                 top: layer.y * scale,
                 width: layer.width * scale,
                 height: layer.height * scale,
-                backgroundColor: layerBg,
                 border: isSelected ? `2px solid ${colors.stroke}` : 'none',
-                borderRadius: isSelected ? 4 : 0,
+                borderRadius: layer.borderRadius ? layer.borderRadius * scale : (isSelected ? 4 : 0),
                 opacity: layer.opacity,
                 boxShadow: isSelected ? `0 0 0 2px ${colors.stroke}` : 'none',
                 transform: layer.rotation ? `rotate(${layer.rotation}deg)` : undefined,
@@ -200,13 +196,14 @@ export function CanvasPreview({
                 cursor,
                 transition: isBeingDragged ? 'none' : 'box-shadow 0.15s',
                 userSelect: 'none',
+                // Non-interactive layers pass clicks through to layers below
+                pointerEvents: isNonInteractive ? 'none' : 'auto',
+                // Fill color for decorative/shape layers (e.g. red banner background)
+                backgroundColor: layer.fillColor || 'transparent',
               }}
             >
-              {/*
-                Show asset_url image (pre-rendered from VPS) for all layers.
-                For text layers: hide asset when text has been edited (show live text instead).
-              */}
-              {layer.assetUrl && !isTextEdited && (
+              {/* Asset image for non-text layers only (images, decorative logos, etc.) */}
+              {layer.assetUrl && layer.type !== 'text' && (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={layer.assetUrl}
@@ -223,8 +220,8 @@ export function CanvasPreview({
                 />
               )}
 
-              {/* Live text: only when user has edited the text content */}
-              {layer.type === 'text' && layer.textContent && (isTextEdited || !layer.assetUrl) && (
+              {/* Live editable text — always rendered for text layers */}
+              {layer.type === 'text' && layer.textContent && (
                 <div
                   style={{
                     position: 'absolute',
@@ -232,7 +229,6 @@ export function CanvasPreview({
                     display: 'flex',
                     alignItems: layer.textAlign === 'center' ? 'center' : 'flex-start',
                     justifyContent: layer.textAlign === 'center' ? 'center' : layer.textAlign === 'right' ? 'flex-end' : 'flex-start',
-                    padding: `${2 * scale}px ${4 * scale}px`,
                     fontFamily: normalizeFont(layer.fontFamily || 'Inter'),
                     fontWeight: layer.fontWeight || 400,
                     fontSize: `${(layer.fontSize || 16) * scale}px`,
@@ -242,9 +238,10 @@ export function CanvasPreview({
                     letterSpacing: layer.letterSpacing ? `${layer.letterSpacing * scale}px` : undefined,
                     textAlign: layer.textAlign || 'left',
                     color: layer.textColor || '#111827',
-                    overflow: 'hidden',
+                    overflow: 'visible',
                     pointerEvents: 'none',
                     wordBreak: 'break-word',
+                    whiteSpace: 'pre-wrap',
                   }}
                 >
                   {layer.textContent}
@@ -262,7 +259,7 @@ export function CanvasPreview({
                 </span>
               )}
 
-              {/* Input indicator */}
+              {/* Input indicator — only when selected */}
               {layer.requiresInput && isSelected && (
                 <span
                   className="absolute -top-5 right-0 text-[10px] font-medium px-1.5 py-0.5 rounded whitespace-nowrap flex items-center gap-0.5 bg-primary text-white"

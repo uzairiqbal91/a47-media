@@ -3,7 +3,7 @@ import { FigmaCanvasTemplate, Layer, LayerType } from './types'
 const STORAGE_PREFIX = 'figma_template_'
 const MIGRATION_KEY = 'figma_storage_v2'
 
-const CURRENT_VERSION = 3 // Bumped to clear caches missing textColor
+const CURRENT_VERSION = 4 // Bumped to clear stale overrides with wrong textContent
 
 export interface TemplateOverrides {
   version?: number

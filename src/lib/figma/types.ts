@@ -38,6 +38,8 @@ export interface Layer {
   letterSpacing?: number
   // Fill color for decorative/shape layers
   fillColor?: string
+  // Corner radius in pixels
+  borderRadius?: number
 }
 
 export interface FigmaCanvasTemplate {

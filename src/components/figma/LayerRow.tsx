@@ -328,6 +328,50 @@ export function LayerRow({
                 </div>
               </div>
 
+              {/* Background Color */}
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold text-muted-foreground">Background Color</label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={layer.fillColor || '#ffffff'}
+                    onChange={(e) => onUpdate({ fillColor: e.target.value })}
+                    className="w-8 h-8 rounded border border cursor-pointer p-0"
+                  />
+                  <input
+                    value={layer.fillColor || ''}
+                    onChange={(e) => onUpdate({ fillColor: e.target.value || undefined })}
+                    placeholder="None"
+                    className={cn(inputClass, 'flex-1 font-mono')}
+                  />
+                  {layer.fillColor && (
+                    <button
+                      type="button"
+                      onClick={() => onUpdate({ fillColor: undefined })}
+                      className="text-xs text-muted-foreground hover:text-destructive px-2 py-1"
+                      title="Remove background"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Corner Radius */}
+              <div className="space-y-2">
+                <label className={labelClass}>Corner Radius</label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={0}
+                    value={layer.borderRadius || 0}
+                    onChange={(e) => onUpdate({ borderRadius: parseInt(e.target.value) || 0 })}
+                    className={cn(inputClass, 'flex-1')}
+                  />
+                  <span className="text-xs text-muted-foreground shrink-0">px</span>
+                </div>
+              </div>
+
               {/* Text Alignment */}
               <div className="space-y-2">
                 <label className="block text-xs font-semibold text-muted-foreground">Text Alignment</label>
@@ -435,23 +479,16 @@ export function LayerRow({
             </div>
           )}
 
-          {/* Decorative layer fill color */}
-          {layer.type === 'decorative' && (
+          {/* Decorative layer info */}
+          {layer.type === 'decorative' && layer.fillColor && (
             <div className="space-y-2">
               <label className="block text-xs font-semibold text-muted-foreground">Fill Color</label>
               <div className="flex items-center gap-2">
-                <input
-                  type="color"
-                  value={layer.fillColor || '#9CA3AF'}
-                  onChange={(e) => onUpdate({ fillColor: e.target.value })}
-                  className="w-8 h-8 rounded border border cursor-pointer p-0"
+                <div
+                  className="w-8 h-8 rounded border border"
+                  style={{ backgroundColor: layer.fillColor }}
                 />
-                <input
-                  value={layer.fillColor || ''}
-                  onChange={(e) => onUpdate({ fillColor: e.target.value })}
-                  placeholder="#9CA3AF"
-                  className={cn(inputClass, 'flex-1 font-mono')}
-                />
+                <span className={cn('text-xs font-mono text-muted-foreground')}>{layer.fillColor}</span>
               </div>
             </div>
           )}
