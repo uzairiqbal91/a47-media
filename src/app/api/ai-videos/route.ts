@@ -196,6 +196,15 @@ export async function POST(req: NextRequest) {
     )
   }
 
+  // Global concurrent limit — queue if at capacity instead of rejecting
+  const maxGlobalConcurrent = Number(process.env.MAX_GLOBAL_CONCURRENT_JOBS ?? 10)
+  const { count: globalActiveCount } = await serviceClient
+    .from('ai_video_generations')
+    .select('*', { count: 'exact', head: true })
+    .in('status', ['processing', 'downloading'])
+
+  const shouldQueue = globalActiveCount !== null && globalActiveCount >= maxGlobalConcurrent
+
   // Validate and clamp duration/resolution for cost calculation
   const resolution: SeedanceResolution = isSeedanceResolution(safeOptions.resolution)
     ? safeOptions.resolution
@@ -286,7 +295,15 @@ export async function POST(req: NextRequest) {
   }
   const rowIds = insertedRows.map(r => r.id)
 
-  // Phase 2: Submit to provider in parallel, update each row to processing or failed
+  // Phase 2: Submit to provider or queue for later
+  if (shouldQueue) {
+    // At global capacity — rows stay as 'pending' with no external_task_id.
+    // drainPendingJobs() will submit them when slots open (via webhook/poll/cron).
+    console.log(`[ai-videos] Global queue active (${globalActiveCount}/${maxGlobalConcurrent}), queuing ${rowIds.length} job(s)`)
+    return NextResponse.json({ ids: rowIds, status: 'pending' }, { status: 202 })
+  }
+
+  // Fast path — under global limit, submit immediately in parallel
   await Promise.allSettled(
     rowIds.map(async (rowId) => {
       try {

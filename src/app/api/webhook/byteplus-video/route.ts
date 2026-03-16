@@ -13,6 +13,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { downloadAndUploadVideo } from '@/lib/storage/upload-video'
+import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 
 function safeCompare(a: string, b: string): boolean {
   if (a.length !== b.length) return false
@@ -82,6 +83,8 @@ export async function POST(req: NextRequest) {
       .eq('id', row.id)
       .eq('status', 'processing')
     await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, `generation ${status}`)
+    // Slot opened — drain pending queue
+    await drainPendingJobs(serviceClient)
     return NextResponse.json({ received: true })
   }
 
@@ -146,6 +149,8 @@ export async function POST(req: NextRequest) {
         .eq('id', row.id)
 
       console.log('[byteplus-webhook] Video completed:', { rowId: row.id, publicUrl: dlResult.videoUrl })
+      // Slot opened — drain pending queue
+      await drainPendingJobs(serviceClient)
       return NextResponse.json({ received: true })
     } catch (err) {
       console.error('[byteplus-webhook] Unexpected error during download/upload:', {

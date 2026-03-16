@@ -67,6 +67,8 @@ vercel ls                  # Check deployment status
 - **Per-user concurrency limit**: Max 2 active jobs (`pending`/`processing`/`downloading`) per user. Configurable via `MAX_USER_CONCURRENT_JOBS` env var (default 2). Checks `activeCount + quantity > limit` to account for batch submissions. Fail-open on null (DB error). Returns 429 with descriptive message.
 - **Per-user hourly rate limit**: Max 50 videos/hr per user. Configurable via `MAX_USER_HOURLY_VIDEOS` env var (default 50). Counts video rows (not API calls), so quantity=4 counts as 4. Returns 429. Both limits run BEFORE credit deduction — no unnecessary refund path.
 - **429 toast handling**: `AiVideoStudio.tsx` has a 429-specific handler between the 402 handler and generic `!res.ok` fallback. Shows the API's error message as toast title with description: "Check your active videos in the panel on the right."
+- **Global queue system (Mar 16)**: Postgres-backed queue buffers submissions when BytePlus concurrent limit is hit. `drainPendingJobs()` in `src/lib/ai/drain-pending-jobs.ts` submits pending rows as slots open. Three drain triggers: completion (webhook/poll calls drain after terminal status), cron safety net (`/api/cron/ai-video-queue` every 60s), existing stale cleanup. CAS guard (`UPDATE WHERE status='pending'`) prevents double-submission. FIFO ordering (`ORDER BY created_at ASC`). `MAX_GLOBAL_CONCURRENT_JOBS` env var (default 10). Fast path: under limit → submit immediately (zero added latency). Queue path: at limit → rows stay `pending`, UI shows "Position N in queue".
+- **Queue position**: Polling GET returns `queue_position` when row is `pending` with no `external_task_id`. Position = COUNT of pending rows created at or before this row.
 - **DashScope Wan API**: Requires `X-DashScope-Async: enable` header. `input` has prompt/negative_prompt, `parameters` has size/duration.
 
 ### Git / Merge Safety
@@ -193,7 +195,9 @@ All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `aud
 - `/src/lib/ai/ai-video-providers.ts` — Submit/poll functions for BytePlus ModelArk + DashScope, SSRF URL allowlist, retry with exponential backoff (3× on 429/5xx)
 - `/src/app/api/ai-videos/route.ts` — GET (list, `.limit(50)`) + POST (validate, credit billing via `deduct_credits` RPC, submit to provider with optional webhook callback URL)
 - `/src/app/api/ai-videos/[id]/route.ts` — GET (poll + download + reupload, `maxDuration=120`, 10s debounce) + DELETE (soft-cancel or hard-delete, refunds credits)
-- `/src/app/api/webhook/byteplus-video/route.ts` — BytePlus webhook receiver. Auth via `?token=` query param. Handles succeeded (SSRF check → CAS `processing→downloading` → download → Supabase upload → DB update), failed/expired. Credit refund on all error paths. Try-catch resets to `processing` on transient failure. Uses `createServiceClient()`.
+- `/src/app/api/webhook/byteplus-video/route.ts` — BytePlus webhook receiver. Auth via `?token=` query param. Handles succeeded (SSRF check → CAS `processing→downloading` → download → Supabase upload → DB update), failed/expired. Credit refund on all error paths. Try-catch resets to `processing` on transient failure. Calls `drainPendingJobs()` after terminal statuses. Uses `createServiceClient()`.
+- `/src/lib/ai/drain-pending-jobs.ts` — Core queue drain function. Counts active jobs, fetches oldest pending rows, CAS claims each, submits to BytePlus. Handles 429 (revert to pending, stop), other errors (fail + refund). Returns `{ submitted, failed, skipped }`.
+- `/src/app/api/cron/ai-video-queue/route.ts` — Queue drain cron (60s via Vercel cron). Safety net for missed completion triggers. Auth: `Bearer ${CRON_SECRET}`.
 - `/supabase/migrations/20260310_create_ai_video_generations.sql` — Table + RLS + indexes
 - `/supabase/migrations/20260310_ai_videos_storage_policies.sql` — Storage bucket policies (user-scoped upload/delete, public read)
 
@@ -278,6 +282,7 @@ All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `aud
 | `BYTEPLUS_AK/SK` | OmniHuman 1.5 (VPS) |
 | `BYTEPLUS_MODELARK_API_KEY` | Seedance 1.5 T2V + Seedream T2I (read first, falls back to `BYTEPLUS_API_KEY`) |
 | `BYTEPLUS_WEBHOOK_SECRET` | BytePlus webhook auth token (optional — polling fallback if unset) |
+| `MAX_GLOBAL_CONCURRENT_JOBS` | Global BytePlus concurrent limit (default: 10). Queue buffers excess. |
 | `YOUTUBE_CLIENT_ID/SECRET/REDIRECT_URI` | YouTube OAuth |
 | `TIKTOK_CLIENT_KEY/SECRET/REDIRECT_URI` | TikTok OAuth |
 | `FACEBOOK_APP_ID/SECRET/REDIRECT_URI` | Facebook OAuth |
@@ -327,6 +332,7 @@ Verify complete workflow and edge cases:
 - Verify n8n image generation (download individual/all, different formats)
 
 **Recently Completed** (older entries in [docs/HISTORY.md](docs/HISTORY.md)):
+- AI Video global queue system: Postgres-backed queue for BytePlus concurrent limit. `drainPendingJobs()` with CAS guard, completion-triggered + cron (60s) drain, FIFO ordering, "Position N in queue" UI. `MAX_GLOBAL_CONCURRENT_JOBS` env var. Tested with limit=1. Branch: `feat/ai-video-queue-system`. Documented in `docs/solutions/integration-issues/byteplus-queue-buffer-concurrent-limit-management.md`. (Mar 16, 2026)
 - Figma upload 413 fix: Created Server Action (`src/lib/figma/actions.ts`) to bypass Vercel's 4.5MB API route body limit. `next.config.js` `bodySizeLimit: '50mb'` only applies to Server Actions, not API Route Handlers. (Mar 13, 2026)
 - Carousel `breaking_news_text` text duplication fix: Added `banner_frame` shape layer to template-layers.ts. Parent frame image has baked-in "BREAKING NEWS" text; `omit_text: true` skips ComfyUI overlay but baked text persists. The new shape covers it in live text mode. (Mar 13, 2026)
 - AI Video hackathon scaling (PR #109): BytePlus webhook for instant completion (`/api/webhook/byteplus-video`), retry with exponential backoff (3× on 429/5xx), credit billing integration (upfront deduct → refund on failure), polling reduced 15s→60s (webhook handles fast path). Split-panel layout: 380px form left + scrollable history list right (VideoHistoryList/VideoRow replacing VideoLibraryGrid/VideoCard/VideoPreview). New env var: `BYTEPLUS_WEBHOOK_SECRET`. (Mar 12, 2026)
