@@ -105,6 +105,11 @@ function InProgressRow({ video, onDelete }: { video: AiVideoGeneration; onDelete
           <span className="text-[10px] text-muted-foreground/70 bg-muted px-1.5 py-0.5 rounded-full">
             {MODEL_LABELS[video.model] ?? video.model}
           </span>
+          {video.queue_position != null && video.status === 'pending' && (
+            <span className="text-[10px] text-muted-foreground/60">
+              Position {video.queue_position} in queue
+            </span>
+          )}
           {elapsed && (
             <span className="text-[10px] text-muted-foreground/60 tabular-nums" aria-hidden="true">
               {elapsed}

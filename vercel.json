@@ -3,6 +3,10 @@
     {
       "path": "/api/cron/automation",
       "schedule": "* * * * *"
+    },
+    {
+      "path": "/api/cron/ai-video-queue",
+      "schedule": "* * * * *"
     }
   ]
 }

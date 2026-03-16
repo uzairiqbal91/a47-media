@@ -6,6 +6,7 @@ import {
 } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { downloadAndUploadVideo, deleteVideoFromStorage, type StorageProvider } from '@/lib/storage/upload-video'
+import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 
 function isStorageProvider(v: unknown): v is StorageProvider {
   return v === 'supabase' || v === 'tos'
@@ -38,6 +39,18 @@ export async function GET(
   // Terminal statuses — return immediately, no external API call needed
   if (['completed', 'failed', 'cancelled'].includes(row.status)) {
     return NextResponse.json(row)
+  }
+
+  // If queued (pending + no task ID), include queue position
+  if (row.status === 'pending' && !row.external_task_id) {
+    const { count: position } = await serviceClient
+      .from('ai_video_generations')
+      .select('*', { count: 'exact', head: true })
+      .eq('status', 'pending')
+      .is('external_task_id', null)
+      .lte('created_at', row.created_at)
+
+    return NextResponse.json({ ...row, queue_position: position ?? 0 })
   }
 
   // If webhook is currently downloading, don't interfere — return current state
@@ -131,6 +144,10 @@ export async function GET(
           .select()
           .single()
 
+        // Slot opened — drain pending queue (fire-and-forget; cron is safety net)
+        drainPendingJobs(serviceClient).catch(err =>
+          console.error('[ai-videos] Background drain failed:', err)
+        )
         return NextResponse.json(completedRow ?? { ...row, status: 'completed', video_url: dlResult.videoUrl })
       }
 
@@ -140,6 +157,10 @@ export async function GET(
           .update({ status: 'failed', error_message: 'Model generation failed' })
           .eq('id', row.id)
         await refundVideoCredits(serviceClient, row.id, user.id, row.credit_cost, 'model generation failed')
+        // Slot opened — drain pending queue (fire-and-forget; cron is safety net)
+        drainPendingJobs(serviceClient).catch(err =>
+          console.error('[ai-videos] Background drain failed:', err)
+        )
         return NextResponse.json({ ...row, status: 'failed' })
       }
 

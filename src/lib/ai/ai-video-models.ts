@@ -124,4 +124,5 @@ export interface AiVideoGeneration {
   created_at: string
   updated_at: string
   completed_at?: string | null
+  queue_position?: number | null
 }
