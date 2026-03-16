@@ -1,7 +1,7 @@
 ---
 title: "refactor: Environment variable cleanup and Vercel alignment"
 type: refactor
-status: active
+status: completed
 date: 2026-03-16
 origin: docs/brainstorms/2026-03-16-env-var-audit-brainstorm.md
 ---
@@ -176,8 +176,8 @@ After all changes:
 - [x] 6 social OAuth vars added to `.env.local`
 - [x] `vercel env ls` output matches expected state (51 → 50 vars: -8 removed, +7 added)
 - [x] `npm run build` passes locally with updated `.env.local`
-- [ ] Vercel production deployment succeeds after code push
-- [ ] AI video generation still works on prod (Seedance key reads correctly)
+- [x] Vercel production deployment succeeds after code push
+- [ ] AI video generation still works on prod (Seedance key reads correctly) — manual verification needed
 
 ## Sources
 
