@@ -1,0 +1,124 @@
+import { Readable } from 'stream'
+import { getTosClient, buildTosPublicUrl } from './tos-client'
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL
+if (!SUPABASE_URL) throw new Error('NEXT_PUBLIC_SUPABASE_URL is not configured')
+const SUPABASE_BUCKET = 'ai_videos'
+
+export type StorageProvider = 'supabase' | 'tos'
+
+export function getStorageProvider(): StorageProvider {
+  return process.env.VIDEO_STORAGE_PROVIDER === 'tos' ? 'tos' : 'supabase'
+}
+
+export interface UploadResult {
+  storagePath: string
+  videoUrl: string
+  storageProvider: StorageProvider
+}
+
+export async function uploadVideoToStorage(
+  videoBuffer: Buffer,
+  publisherId: string,
+  rowId: string,
+  serviceClient: SupabaseClient,
+): Promise<UploadResult> {
+  const provider = getStorageProvider()
+  const storagePath = `${publisherId}/${rowId}.mp4`
+
+  if (provider === 'tos') {
+    const tos = getTosClient()
+    await tos.putObject({
+      key: storagePath,
+      body: Readable.from(videoBuffer),
+      contentType: 'video/mp4',
+    })
+    return {
+      storagePath,
+      videoUrl: buildTosPublicUrl(storagePath),
+      storageProvider: 'tos',
+    }
+  }
+
+  // Supabase path (default)
+  const { error } = await serviceClient.storage
+    .from(SUPABASE_BUCKET)
+    .upload(storagePath, videoBuffer, {
+      contentType: 'video/mp4',
+      upsert: false,
+    })
+  if (error) throw error
+
+  return {
+    storagePath,
+    videoUrl: `${SUPABASE_URL}/storage/v1/object/public/${SUPABASE_BUCKET}/${storagePath}`,
+    storageProvider: 'supabase',
+  }
+}
+
+export async function deleteVideoFromStorage(
+  storagePath: string,
+  storageProvider: StorageProvider,
+  serviceClient: SupabaseClient,
+): Promise<void> {
+  if (storageProvider === 'tos') {
+    const tos = getTosClient()
+    await tos.deleteObject({ key: storagePath })
+  } else {
+    await serviceClient.storage.from(SUPABASE_BUCKET).remove([storagePath])
+  }
+}
+
+const MAX_VIDEO_SIZE = 100 * 1024 * 1024 // 100MB
+
+export interface DownloadAndUploadParams {
+  videoUrl: string
+  publisherId: string
+  rowId: string
+  serviceClient: SupabaseClient
+}
+
+export type DownloadAndUploadResult =
+  | { ok: true; storagePath: string; videoUrl: string; storageProvider: StorageProvider }
+  | { ok: false; reason: string }
+
+/**
+ * Shared download+validate+upload pipeline used by both the poll route and webhook.
+ * Validates content-type and size, then uploads to the active storage provider.
+ */
+export async function downloadAndUploadVideo(
+  params: DownloadAndUploadParams,
+): Promise<DownloadAndUploadResult> {
+  const { videoUrl, publisherId, rowId, serviceClient } = params
+
+  const videoResponse = await fetch(videoUrl, {
+    signal: AbortSignal.timeout(120_000),
+  })
+
+  if (!videoResponse.ok) {
+    return { ok: false, reason: `Failed to download video (HTTP ${videoResponse.status})` }
+  }
+
+  // Validate content-type before buffering
+  const contentType = videoResponse.headers.get('content-type') ?? ''
+  if (!contentType.startsWith('video/')) {
+    return { ok: false, reason: 'Provider returned non-video content' }
+  }
+
+  // Size guard: reject before buffering if Content-Length is available
+  const contentLength = Number(videoResponse.headers.get('content-length') ?? 0)
+  if (contentLength > MAX_VIDEO_SIZE) {
+    return { ok: false, reason: 'Video file too large (>100MB)' }
+  }
+
+  const videoBuffer = Buffer.from(await videoResponse.arrayBuffer())
+
+  // Fallback size guard: Content-Length may be absent with chunked transfer encoding
+  if (videoBuffer.byteLength > MAX_VIDEO_SIZE) {
+    return { ok: false, reason: 'Video file too large (>100MB)' }
+  }
+
+  const result = await uploadVideoToStorage(videoBuffer, publisherId, rowId, serviceClient)
+  return { ok: true, ...result }
+}

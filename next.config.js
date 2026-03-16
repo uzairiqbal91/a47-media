@@ -11,7 +11,7 @@ const nextConfig = {
     NEXT_PUBLIC_SUPABASE_URL: process.env.VITE_SUPABASE_URL,
     NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.VITE_SUPABASE_ANON_KEY,
   },
-  serverExternalPackages: ['jszip', 'mammoth'],
+  serverExternalPackages: ['jszip', 'mammoth', '@volcengine/tos-sdk'],
   experimental: {
     serverActions: {
       bodySizeLimit: '50mb',
@@ -34,8 +34,8 @@ const nextConfig = {
               "style-src 'self' 'unsafe-inline'",
               "img-src 'self' data: blob: https:",
               "font-src 'self' data:",
-              "media-src 'self' blob: https://*.supabase.co https://*.heygen.ai https://static.heygen.ai https://resource.heygen.ai https://resource2.heygen.ai",
-              "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://openrouter.ai",
+              "media-src 'self' blob: https://*.supabase.co https://*.volces.com https://*.bytepluses.com https://*.heygen.ai https://static.heygen.ai https://resource.heygen.ai https://resource2.heygen.ai",
+              "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.volces.com https://*.bytepluses.com https://openrouter.ai",
               "frame-ancestors 'none'",
             ].join('; '),
           },

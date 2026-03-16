@@ -64,6 +64,15 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
   breaking_news_text: [
     LOGO_LAYER,
     {
+      name: 'banner_frame',
+      type: 'shape',
+      defaultPosition: { x: 46, y: 463 },
+      defaultSize: { width: 385, height: 73 },
+      zIndex: 1,
+      editable: true,
+      fillColor: '#FF3C51',
+    },
+    {
       name: 'banner_text',
       type: 'text',
       defaultPosition: { x: 60, y: 475 },

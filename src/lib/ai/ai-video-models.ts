@@ -120,6 +120,7 @@ export interface AiVideoGeneration {
   error_message?: string | null
   credit_cost: number
   credits_refunded: boolean
+  storage_provider: 'supabase' | 'tos'
   created_at: string
   updated_at: string
   completed_at?: string | null

@@ -6,8 +6,16 @@ import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 
-// Allow up to 120s for multi-quantity sequential API submissions (up to 4 × 30s)
+// Allow up to 120s for multi-quantity parallel API submissions
 export const maxDuration = 120
+
+function parseIntEnv(name: string, fallback: number): number {
+  const raw = process.env[name]
+  if (!raw) return fallback
+  const n = parseInt(raw, 10)
+  if (Number.isNaN(n) || n < 0) return fallback
+  return n
+}
 
 // Must match RAISE EXCEPTION text in deduct_credits() — see 20260312_ai_video_credits.sql
 const INSUFFICIENT_CREDITS_ERROR = 'Insufficient credits'
@@ -144,6 +152,50 @@ export async function POST(req: NextRequest) {
   // Extract and clamp quantity (route-level concern — not passed to provider)
   const quantity = Math.min(Math.max(Number(safeOptions.quantity ?? 1), 1), 4)
 
+  // Per-user concurrency limit — reject if active + requested would exceed max
+  // Configurable via env var, default 2. Fail-closed if count query errors (null).
+  const maxConcurrent = parseIntEnv('MAX_USER_CONCURRENT_JOBS', 2)
+  const maxHourly = parseIntEnv('MAX_USER_HOURLY_VIDEOS', 50)
+  const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString()
+
+  const [{ count: activeCount }, { count: recentCount }] = await Promise.all([
+    serviceClient
+      .from('ai_video_generations')
+      .select('*', { count: 'exact', head: true })
+      .eq('publisher_id', user.id)
+      .in('status', ['pending', 'processing', 'downloading']),
+    serviceClient
+      .from('ai_video_generations')
+      .select('*', { count: 'exact', head: true })
+      .eq('publisher_id', user.id)
+      .gte('created_at', oneHourAgo),
+  ])
+
+  if (activeCount === null || recentCount === null) {
+    return NextResponse.json(
+      { error: 'Unable to verify rate limits. Please try again.' },
+      { status: 503 }
+    )
+  }
+
+  if (activeCount + quantity > maxConcurrent) {
+    return NextResponse.json(
+      {
+        error: activeCount >= maxConcurrent
+          ? `You already have ${activeCount} video${activeCount !== 1 ? 's' : ''} generating. Please wait for one to finish.`
+          : `You have ${activeCount} active and requested ${quantity}. Maximum ${maxConcurrent} concurrent videos allowed.`,
+      },
+      { status: 429 }
+    )
+  }
+
+  if (recentCount + quantity > maxHourly) {
+    return NextResponse.json(
+      { error: `You've hit the hourly limit (${maxHourly} videos). Please wait before generating more.` },
+      { status: 429 }
+    )
+  }
+
   // Validate and clamp duration/resolution for cost calculation
   const resolution: SeedanceResolution = isSeedanceResolution(safeOptions.resolution)
     ? safeOptions.resolution
@@ -234,24 +286,25 @@ export async function POST(req: NextRequest) {
   }
   const rowIds = insertedRows.map(r => r.id)
 
-  // Phase 2: Submit to provider, update each row to processing or failed
-  for (let i = 0; i < rowIds.length; i++) {
-    try {
-      const taskId = await submitSeedanceJob(prompt.trim(), seedanceOpts, negativePromptStr)
-      await serviceClient
-        .from('ai_video_generations')
-        .update({ status: 'processing', external_task_id: taskId })
-        .eq('id', rowIds[i])
-    } catch (err) {
-      console.error('[ai-videos] model submission error for row', rowIds[i], ':', err)
-      await serviceClient
-        .from('ai_video_generations')
-        .update({ status: 'failed', error_message: 'Failed to submit to model API' })
-        .eq('id', rowIds[i])
-      // Refund per-row on submission failure
-      await refundVideoCredits(serviceClient, rowIds[i], user.id, perVideoCost, 'submission failed')
-    }
-  }
+  // Phase 2: Submit to provider in parallel, update each row to processing or failed
+  await Promise.allSettled(
+    rowIds.map(async (rowId) => {
+      try {
+        const taskId = await submitSeedanceJob(prompt.trim(), seedanceOpts, negativePromptStr)
+        await serviceClient
+          .from('ai_video_generations')
+          .update({ status: 'processing', external_task_id: taskId })
+          .eq('id', rowId)
+      } catch (err) {
+        console.error('[ai-videos] model submission error for row', rowId, ':', err)
+        await serviceClient
+          .from('ai_video_generations')
+          .update({ status: 'failed', error_message: 'Failed to submit to model API' })
+          .eq('id', rowId)
+        await refundVideoCredits(serviceClient, rowId, user.id, perVideoCost, 'submission failed')
+      }
+    })
+  )
 
   return NextResponse.json({ ids: rowIds, status: 'processing' }, { status: 202 })
 }

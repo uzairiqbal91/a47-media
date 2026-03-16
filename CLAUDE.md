@@ -64,6 +64,9 @@ vercel ls                  # Check deployment status
 - **Video status flow**: `pending → processing → downloading → completed` (or `failed`/`cancelled`). The `downloading` state means a handler (webhook or poll) has claimed the row and is actively downloading+uploading the video.
 - **Retry with backoff**: `submitSeedanceJob()` retries 3× on 429/5xx with exponential backoff (1s/2s/4s base + jitter). Client errors (400/401/403) fail immediately.
 - **Polling interval**: 60s (was 15s). Webhook handles fast path; polling is safety net only. 30 × 60s = 30-min timeout.
+- **Per-user concurrency limit**: Max 2 active jobs (`pending`/`processing`/`downloading`) per user. Configurable via `MAX_USER_CONCURRENT_JOBS` env var (default 2). Checks `activeCount + quantity > limit` to account for batch submissions. Fail-open on null (DB error). Returns 429 with descriptive message.
+- **Per-user hourly rate limit**: Max 50 videos/hr per user. Configurable via `MAX_USER_HOURLY_VIDEOS` env var (default 50). Counts video rows (not API calls), so quantity=4 counts as 4. Returns 429. Both limits run BEFORE credit deduction — no unnecessary refund path.
+- **429 toast handling**: `AiVideoStudio.tsx` has a 429-specific handler between the 402 handler and generic `!res.ok` fallback. Shows the API's error message as toast title with description: "Check your active videos in the panel on the right."
 - **DashScope Wan API**: Requires `X-DashScope-Async: enable` header. `input` has prompt/negative_prompt, `parameters` has size/duration.
 
 ### Git / Merge Safety
@@ -72,7 +75,8 @@ vercel ls                  # Check deployment status
 - **Recovery**: `git show HEAD~1:<file>` to get pre-merge version, `git diff HEAD~1 HEAD -- <file>` to see what was removed.
 
 ### Figma
-- Body size limit: `50mb` in `next.config.js`.
+- Body size limit: `50mb` in `next.config.js` applies to **Server Actions only**, NOT API Route Handlers. Vercel's hard limit for API routes is 4.5MB.
+- **Large uploads (>4.5MB)**: Use the Server Action in `src/lib/figma/actions.ts` (`convertTemplateAction`) instead of the API route. The Server Action respects the 50mb `serverActions.bodySizeLimit` in next.config.js.
 - All routes check `user_templates.user_id = auth.uid()`.
 
 ---
@@ -131,7 +135,7 @@ All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `aud
 - `/src/components/wizard/SearchResultCard.tsx` — Expandable cards with executive summary
 
 ### Figma Integration
-- `/src/lib/figma/` — types, api, template-storage, content-mapper
+- `/src/lib/figma/` — types, api, template-storage, content-mapper, actions (Server Action for large uploads)
 - `/src/components/figma/` — UI components for template editing/rendering
 - `/src/app/api/figma/` — Proxy routes with ownership checks (to `http://72.62.254.27:8200`)
 
@@ -176,6 +180,7 @@ All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `aud
 - `/src/app/api/carousel/[runId]/save-overrides/route.ts` — Save carousel copy edits (text + layer overrides + image_url)
 - `/src/app/api/webhook/n8n-callback/route.ts` — n8n callback: persists `generated_image_urls` + injects `sourceImageUrls` into carousel_copy
 - `/src/lib/carousel/template-layers.ts` — Template layer definitions for Konva live text rendering (1080x1350 coordinate space). Supports `type: 'text' | 'image' | 'shape'` layers with `fillColor` for shape layers (e.g. banner bar) and `staticAssetUrl` for client-side image loading (e.g. logo).
+- **Text duplication fix**: `breaking_news_text` template had baked-in "BREAKING NEWS" text in parent frame image. `omit_text: true` skips ComfyUI text overlay but the baked text remains. Added `banner_frame` shape (`#FF3C51`) to cover the baked text in live text mode — same pattern used by `breaking_news_sad`/`breaking_news_neutral`/`breaking_news_shape`.
 
 ### AI Video Generator
 - `/src/app/dashboard/ai-videos/page.tsx` — SSR page with auth + initial video fetch (`.limit(50)`)
@@ -315,6 +320,8 @@ Verify complete workflow and edge cases:
 - Verify n8n image generation (download individual/all, different formats)
 
 **Recently Completed** (older entries in [docs/HISTORY.md](docs/HISTORY.md)):
+- Figma upload 413 fix: Created Server Action (`src/lib/figma/actions.ts`) to bypass Vercel's 4.5MB API route body limit. `next.config.js` `bodySizeLimit: '50mb'` only applies to Server Actions, not API Route Handlers. (Mar 13, 2026)
+- Carousel `breaking_news_text` text duplication fix: Added `banner_frame` shape layer to template-layers.ts. Parent frame image has baked-in "BREAKING NEWS" text; `omit_text: true` skips ComfyUI overlay but baked text persists. The new shape covers it in live text mode. (Mar 13, 2026)
 - AI Video hackathon scaling (PR #109): BytePlus webhook for instant completion (`/api/webhook/byteplus-video`), retry with exponential backoff (3× on 429/5xx), credit billing integration (upfront deduct → refund on failure), polling reduced 15s→60s (webhook handles fast path). Split-panel layout: 380px form left + scrollable history list right (VideoHistoryList/VideoRow replacing VideoLibraryGrid/VideoCard/VideoPreview). New env var: `BYTEPLUS_WEBHOOK_SECRET`. (Mar 12, 2026)
 - AI Video Generator page (`/dashboard/ai-videos`): Full-stack text-to-video generation with Seedance 1.5 (BytePlus) and Wan 2.6 (DashScope). Backend polls provider API → downloads to Supabase `ai_videos` bucket. P1/P2 code review fixes: `maxDuration=120`, storage RLS policies, stale job cleanup, pagination, buffer optimization, poll debounce. Documented in `docs/solutions/security-issues/video-generator-code-review-p1-p2-fixes.md`. (Mar 10, 2026)
 - Carousel "Current" image tab fix + upload size fix: n8n `/public/` URL fix, array serialization fix, upload compression threshold 4MB→3.5MB, `MAX_FILE_SIZE` raised to 10MB client / 4MB server. (Mar 8, 2026)

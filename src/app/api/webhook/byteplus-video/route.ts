@@ -3,11 +3,8 @@
  * BytePlus sends status updates (queued → running → succeeded/failed) to this endpoint.
  *
  * Auth: secret token embedded in callback_url query param (?token=...)
- * On succeeded: downloads video from BytePlus CDN → uploads to Supabase storage → updates DB.
+ * On succeeded: downloads video from BytePlus CDN → uploads to storage → updates DB.
  * Idempotency: CAS transition processing→downloading so only one handler can claim.
- *
- * NOTE: download+reupload logic mirrors src/app/api/ai-videos/[id]/route.ts lines 69-150.
- * Keep in sync if that logic changes.
  */
 
 import { timingSafeEqual } from 'crypto'
@@ -15,6 +12,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
+import { downloadAndUploadVideo } from '@/lib/storage/upload-video'
 
 function safeCompare(a: string, b: string): boolean {
   if (a.length !== b.length) return false
@@ -23,9 +21,6 @@ function safeCompare(a: string, b: string): boolean {
 
 // Allow up to 120s for video download + reupload (same as [id]/route.ts)
 export const maxDuration = 120
-
-const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!
-const BUCKET = 'ai_videos'
 
 export async function POST(req: NextRequest) {
   // 1. Auth — verify secret token in query param
@@ -121,91 +116,36 @@ export async function POST(req: NextRequest) {
     console.log('[byteplus-webhook] Claimed row, starting download:', { rowId: row.id, videoUrl: videoUrl.slice(0, 80) })
 
     try {
-      // Download from BytePlus CDN
-      const videoResponse = await fetch(videoUrl, {
-        signal: AbortSignal.timeout(120_000),
+      // Download, validate, and upload to storage (shared with poll handler)
+      const dlResult = await downloadAndUploadVideo({
+        videoUrl,
+        publisherId: row.publisher_id,
+        rowId: row.id,
+        serviceClient,
       })
 
-      if (!videoResponse.ok) {
-        console.error('[byteplus-webhook] Download failed:', { rowId: row.id, status: videoResponse.status })
+      if (!dlResult.ok) {
+        console.error('[byteplus-webhook] Download/upload failed:', { rowId: row.id, reason: dlResult.reason })
         await serviceClient
           .from('ai_video_generations')
-          .update({ status: 'failed', error_message: `Failed to download video (HTTP ${videoResponse.status})` })
+          .update({ status: 'failed', error_message: dlResult.reason })
           .eq('id', row.id)
-        await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, 'download failed')
+        await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, dlResult.reason)
         return NextResponse.json({ received: true })
       }
-
-      // Validate content-type
-      const contentType = videoResponse.headers.get('content-type') ?? ''
-      if (!contentType.startsWith('video/')) {
-        console.error('[byteplus-webhook] Non-video content:', { rowId: row.id, contentType })
-        await serviceClient
-          .from('ai_video_generations')
-          .update({ status: 'failed', error_message: 'Provider returned non-video content' })
-          .eq('id', row.id)
-        await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, 'non-video content')
-        return NextResponse.json({ received: true })
-      }
-
-      // Size guard: reject videos over 100MB to prevent OOM on serverless
-      const contentLength = Number(videoResponse.headers.get('content-length') ?? 0)
-      if (contentLength > 100 * 1024 * 1024) {
-        await serviceClient
-          .from('ai_video_generations')
-          .update({ status: 'failed', error_message: 'Video file too large (>100MB)' })
-          .eq('id', row.id)
-        await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, 'video too large')
-        return NextResponse.json({ received: true })
-      }
-
-      const videoBuffer = await videoResponse.arrayBuffer()
-
-      // Fallback size guard: Content-Length may be absent with chunked transfer encoding
-      if (videoBuffer.byteLength > 100 * 1024 * 1024) {
-        await serviceClient
-          .from('ai_video_generations')
-          .update({ status: 'failed', error_message: 'Video file too large (>100MB)' })
-          .eq('id', row.id)
-        await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, 'video too large')
-        return NextResponse.json({ received: true })
-      }
-
-      const storagePath = `${row.publisher_id}/${row.id}.mp4`
-
-      console.log('[byteplus-webhook] Downloaded, uploading to storage:', { rowId: row.id, bytes: videoBuffer.byteLength })
-
-      // Upload to Supabase storage
-      const { error: uploadError } = await serviceClient.storage
-        .from(BUCKET)
-        .upload(storagePath, videoBuffer, {
-          contentType: 'video/mp4',
-          upsert: false,
-        })
-
-      if (uploadError) {
-        console.error('[byteplus-webhook] Storage upload failed:', { rowId: row.id, error: uploadError.message })
-        await serviceClient
-          .from('ai_video_generations')
-          .update({ status: 'failed', error_message: 'Storage upload failed' })
-          .eq('id', row.id)
-        await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, 'storage upload failed')
-        return NextResponse.json({ received: true })
-      }
-
-      const publicUrl = `${SUPABASE_URL}/storage/v1/object/public/${BUCKET}/${storagePath}`
 
       await serviceClient
         .from('ai_video_generations')
         .update({
           status: 'completed',
-          storage_path: storagePath,
-          video_url: publicUrl,
+          storage_path: dlResult.storagePath,
+          video_url: dlResult.videoUrl,
+          storage_provider: dlResult.storageProvider,
           completed_at: new Date().toISOString(),
         })
         .eq('id', row.id)
 
-      console.log('[byteplus-webhook] Video completed:', { rowId: row.id, publicUrl })
+      console.log('[byteplus-webhook] Video completed:', { rowId: row.id, publicUrl: dlResult.videoUrl })
       return NextResponse.json({ received: true })
     } catch (err) {
       console.error('[byteplus-webhook] Unexpected error during download/upload:', {

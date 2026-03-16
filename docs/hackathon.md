@@ -1,0 +1,499 @@
+# Hackathon Day Reference — March 28, 2026
+
+**Participants:** ~600
+**Event window:** 4 hours
+**Peak load window:** 2-3pm
+
+---
+
+## BytePlus Account Details
+
+- **Model:** ByteDance-Seedance-1.5-pro (Model ID: `seedance-1-5-pro-251215`)
+- **Project:** default
+- **Created:** Feb 8, 2026
+- **Billing:** Postpaid by token consumption, hourly cycle
+
+### Current Rate Limits
+
+| Limit | Value |
+|---|---|
+| Online inference concurrent tasks | **10** |
+| RPM (requests per minute) | **600** |
+| Offline reasoning | 500,000,000 TPD |
+| Endpoint rate limit | Unset |
+
+### Pricing
+
+| Type | Online | Offline |
+|---|---|---|
+| Video with audio | $0.0024 / K tokens | $0.0012 / K tokens |
+| Video without audio | $0.0012 / K tokens | $0.0006 / K tokens |
+
+---
+
+## Credit Allocation
+
+- **Total credit pool:** $20,000 (to Ken's single API account)
+- **Per participant:** 240 credits
+- **Total credits:** 600 users x 240 = **144,000 credits**
+
+### BytePlus Actual Cost (confirmed by Andre, Mar 12)
+
+| Resolution | BytePlus Cost | Our Internal Credit |
+|---|---|---|
+| 720p | **1 RMB/sec** | 1 credit/sec |
+| 1080p | **2 RMB/sec** | 2 credits/sec |
+
+**1 credit = 1 RMB.** Our internal credit system maps 1:1 to BytePlus's RMB pricing.
+
+At current exchange rate (~7.2 RMB = $1 USD):
+- 240 credits per user = **240 RMB = ~$33 USD** per user
+- 144,000 total credits = **144,000 RMB = ~$20,000 USD** (matches the $20K pool exactly)
+
+### Credit Cost Per Video
+
+| Resolution | Cost | 5s video | 10s video |
+|---|---|---|---|
+| 720p | 1 credit/sec (1 RMB/sec) | 5 credits | 10 credits |
+| 1080p | 2 credits/sec (2 RMB/sec) | 10 credits | 20 credits |
+
+### Videos Per User (240 credits)
+
+| Resolution | Duration | Credits | Videos per user |
+|---|---|---|---|
+| 720p, 5s | 5 credits | 5 | 48 videos |
+| 720p, 10s | 10 credits | 10 | 24 videos |
+| 720p, 12s (max) | 12 credits | 12 | 20 videos |
+| 1080p, 5s | 10 credits | 10 | 24 videos |
+| 1080p, 10s | 20 credits | 20 | 12 videos |
+| 1080p, 12s (max) | 24 credits | 24 | 10 videos |
+
+### Available User Settings
+
+From the UI (confirmed Mar 12):
+- **Aspect ratio:** 21:9, 16:9, 4:3, 1:1, 3:4, 9:16, Smart
+- **Duration:** 5s to **12s max** (slider)
+- **Resolution:** 480p, 720p, 1080p
+- **Videos per batch:** 1-4
+- **Watermark:** on/off
+- **First/Last frame:** optional image upload
+- **Sound:** toggle
+- **Negative prompt:** optional
+
+### OOM Risk Assessment (Updated)
+
+Worst-case single video: **1080p, 12s, with frame references = ~42 MB**.
+Vercel function memory: **1024 MB (1 GB)**.
+Each function instance handles one video → 42 MB is only 4% of available RAM.
+
+**Verdict: OOM is NOT a risk** for Seedance 1.5 file sizes. Only relevant if videos exceeded ~500 MB (e.g. 4K long-form), which they don't.
+
+---
+
+## Load Simulation
+
+### Assumptions
+
+- 600 participants, each generates 5-20 videos over 4 hours
+- Average video generation time: ~60s on BytePlus side
+- Peak: ~500 submissions in a 10-minute window (2-3pm)
+
+### Usage Scenarios
+
+| Scenario | Videos/user | Total videos | Avg credits used |
+|---|---|---|---|
+| Light | 5 | 3,000 | ~75 |
+| Moderate | 10 | 6,000 | ~150 |
+| Heavy (max out) | 20 | 12,000 | 240 |
+
+### Concurrent Task Simulation
+
+**Wait time formula:** `(submissions - concurrent_slots) / concurrent_slots x generation_time`
+
+#### 10 Concurrent Tasks (current)
+
+| Metric | Value |
+|---|---|
+| Throughput | ~10 videos/min |
+| Peak queue (500 submissions) | 490 waiting |
+| Wait time for last in queue | **~49 min** |
+| Total time to clear 6,000 videos | **~10 hours** (impossible in 4hr window) |
+| User experience | Unusable |
+
+#### 50 Concurrent Tasks
+
+| Metric | Value |
+|---|---|
+| Throughput | ~50 videos/min |
+| Peak queue (500 submissions) | 450 waiting |
+| Wait time for last in queue | **~9 min** |
+| Total time to clear 6,000 videos | **~2 hours** |
+| User experience | Acceptable — peak wait under 10 min |
+
+#### 100 Concurrent Tasks
+
+| Metric | Value |
+|---|---|
+| Throughput | ~100 videos/min |
+| Peak queue (500 submissions) | 400 waiting |
+| Wait time for last in queue | **~4 min** |
+| Total time to clear 6,000 videos | **~1 hour** |
+| User experience | Good — most users wait under 5 min |
+
+### Summary
+
+| Concurrent Tasks | Peak Wait | Meets <2 min SLA? | Verdict |
+|---|---|---|---|
+| 10 (current) | ~49 min | No | Unusable |
+| 50 | ~9 min | No | Tight |
+| 100 | ~4 min | Close | Minimum viable |
+| 150-200 | ~2 min | Yes | Ideal — ask BytePlus |
+
+**Recommendation:** Push for 100 minimum, request 150-200 if possible. Even at 100, peak wait exceeds 2 min SLA when accounting for moderate usage (6,000 total videos).
+
+**Caveat:** These assume BytePlus generation time stays ~60s under load. If P95 degrades to 120s, all wait times double. Stress test (Question 4 in byteplus-questions-reference.md) will validate this.
+
+---
+
+## Backend Risk Analysis
+
+### Critical Risks (Will Break at 600 Users)
+
+| # | Risk | Current State | Impact |
+|---|---|---|---|
+| 1 | BytePlus concurrent limit | **10 tasks** (requesting 100+) | 590 users rejected simultaneously |
+| 2 | ~~Single shared API key, no retry on 429~~ | ✅ **FIXED** — retry + exponential backoff with jitter (Mar 12) | 3 retries, 1s/2s/4s base delay, only on 429/5xx |
+| 3 | ~~Sequential submission loop + maxDuration=60~~ | ✅ **FIXED** — maxDuration raised to 120 (Mar 12) | Accommodates retries + backoff |
+| 4 | Video buffered in memory (8-42MB) | ✅ **ANALYZED: NOT a risk.** Vercel Pro = ~12 concurrent functions. At peak, 12 × 42MB = 504MB (well under 3GB). Completions staggered (60-120s gen time), ~15-30s extra delay at peak. | See `docs/brainstorms/2026-03-12-vercel-concurrency-bottleneck-brainstorm.md` |
+| 5 | No global concurrency cap | **CONDITIONAL** — only needed if BytePlus rejects (429) on limit exceed. Not needed if they queue. | Pending Ben/Dylan answer |
+| 6 | Supabase connection pool | New client per invocation | 500 errors across ALL routes |
+| 7 | ~~Polling load (15s interval)~~ | ✅ **RESOLVED** — Webhook handles fast path (~45s e2e), polling reduced to 60s safety net (Mar 13). ~90% reduction in API traffic. | See CAS idempotency fix below |
+
+### Abuse & Misuse Vectors
+
+| Vector | Current Protection | Gap |
+|---|---|---|
+| NSFW/illegal prompts | None | No content moderation — reputational risk + BytePlus TOS violation |
+| Storage abuse | No TTL, no quota | 120 GB/hr accumulation, costs grow forever |
+| Rate limit gaming | 50/hr per user | No per-user concurrency limit — 1 user can hold many concurrent slots. **Recommended: max 2 concurrent jobs per user.** |
+| Bot/scripted abuse | Auth only | No CAPTCHA, no IP throttling |
+| Frame upload spoofing | MIME check only | No magic-byte validation |
+| API key compromise | Server env var | Single key = full $20K access, no rotation plan |
+
+### What's Well-Built (Keep)
+
+- **CAS idempotency guard** (`processing → downloading`) — real Compare-And-Swap prevents webhook/polling race (PR #111, verified Mar 13)
+- SSRF allowlist with subdomain matching
+- Content-type validation before storage upload
+- Multi-layer ownership checks (RLS + application-level)
+- Stale job cleanup (30min auto-fail, prevents rate limit deadlock)
+- 10s poll debounce per job
+- AbortController cleanup on component unmount
+- Page refresh resilience for in-progress jobs
+- Quantity-aware rate limiting
+- DB CHECK constraints mirror app validation
+
+---
+
+## Supabase Current Usage (as of Mar 12, 2026)
+
+**Plan:** Pro Plan — not exceeded this billing cycle.
+
+| Metric | Used | Included | Usage | What It Means |
+|---|---|---|---|---|
+| **Egress** | 40.255 GB | 250 GB | 16% | Data downloaded by users (video playback, API responses, page loads). Every time someone watches a video or loads the site, egress is consumed. |
+| **Cached Egress** | 15.098 GB | 250 GB | 6% | Data served from Supabase's CDN cache instead of hitting the origin server. Faster and doesn't count against regular egress. |
+| **Storage Size** | 3.456 GB | 100 GB | 3% | Total disk used by database + file storage (ai_videos bucket, figma_templates, etc). |
+| **Monthly Active Users** | 29 | 100,000 | <1% | Unique users who authenticated via Supabase Auth this month. |
+| **Edge Function Invocations** | 9 | 2,000,000 | <1% | Supabase Edge Functions called (we barely use these — our logic runs on Vercel). |
+| **Monthly Active SSO Users** | 0 | 50 | 0% | Users logging in via enterprise SSO (SAML). We don't use this. |
+| **Monthly Active Third-Party Users** | 0 | 100,000 | 0% | Users from third-party auth providers. Not applicable. |
+| **Storage Image Transformations** | 0 | 100 | 0% | On-the-fly image resizing/optimization via Supabase. We don't use this. |
+| **Realtime Concurrent Peak Connections** | 0 | 500 | 0% | Peak simultaneous WebSocket connections for Supabase Realtime (live subscriptions). We use polling, not Realtime. |
+| **Realtime Messages** | 0 | 5,000,000 | 0% | Messages sent through Supabase Realtime channels. Not used. |
+| **Log Drain Events** | 0 | — | — | Events forwarded to external logging services (Datadog, etc). Not configured. |
+| **Micro Compute Hours** | 325 hrs | — | $4.37 | Smallest Edge Function compute tier. Billed per hour of execution time. |
+| **Small Compute Hours** | 135 hrs | — | $2.78 | Next tier up of Edge Function compute. |
+
+### What Matters for Hackathon
+
+The **three metrics that will spike** during the hackathon:
+
+1. **Storage Size** (3.4 / 100 GB) — Each video is ~12 MB avg (real data). At moderate usage (6,000 videos) = **72 GB** (within limit). At heavy usage (12,000 videos) = 144 GB (44 GB over, ~$0.92).
+2. **Egress** (40 / 250 GB) — Every video playback = full file download. Egress depends on how many times videos are viewed (see estimates below).
+3. **MAU** (29 / 100K) — 600 new users is still only 629. No concern.
+
+Everything else (Edge Functions, Realtime, SSO, Image Transforms) is at 0% and won't be affected.
+
+### Measured Video File Sizes (Seedance 1.5, real data — Mar 12, 2026)
+
+| Resolution | Duration | Source | File Size |
+|---|---|---|---|
+| 720p 16:9 | 5s | BytePlus CDN (fresh test) | **5.81 MB** |
+| 720p 9:16 | 5s | Supabase | **7.22 MB** |
+| unknown 16:9 | 10s | Supabase | **9.57 MB** |
+| unknown 16:9 | 10s | Supabase | **11.85 MB** |
+| unknown 16:9 | 10s | Supabase | **13.85 MB** |
+| 1080p 16:9 | 12s | Supabase | **21.09 MB** |
+| 1080p 16:9 | 12s | Supabase | **23.82 MB** |
+| 1080p 16:9 | 12s | Supabase | **24.43 MB** |
+| 1080p 16:9 | 12s (with frame refs) | Supabase | **33.30 MB** |
+| 1080p 16:9 | 12s (with frame refs) | Supabase | **41.63 MB** |
+
+**Summary of real sizes:**
+
+| Resolution | Duration | Measured Range | Avg per second |
+|---|---|---|---|
+| 720p | 5s | 5.8 - 7.2 MB | ~1.2 - 1.4 MB/s |
+| 720p (est) | 10s | 9.6 - 13.9 MB | ~1.0 - 1.4 MB/s |
+| 1080p | 12s (text only) | 21 - 24 MB | ~1.8 - 2.0 MB/s |
+| 1080p | 12s (with frames) | 33 - 42 MB | ~2.8 - 3.5 MB/s |
+
+**Average used for projections:** ~12 MB per video (assuming mostly 720p 5-10s at hackathon). Previous estimate of 20 MB was conservative — real files are ~40% smaller.
+
+### Storage Estimate by Video Count
+
+Using **12 MB average** (real data) instead of 20 MB estimate:
+
+| Total Videos | Storage Used | Within 100 GB Limit? | Overage |
+|---|---|---|---|
+| 1,000 | 12 GB | Yes | $0 |
+| 3,000 | 36 GB | Yes | $0 |
+| 5,000 | 60 GB | Yes | $0 |
+| 6,000 | 72 GB | Yes | $0 |
+| 8,000 | 96 GB | Yes (barely) | $0 |
+| 10,000 | 120 GB | No — 20 GB over | 20 × $0.021 = $0.42/mo |
+| 12,000 | 144 GB | No — 44 GB over | 44 × $0.021 = $0.92/mo |
+
+### Egress Estimate (Video Playback)
+
+Egress = every time a user watches or downloads a video. Current baseline: 40 GB already used this month. Remaining: **210 GB**.
+
+Using **12 MB average** per video (real data):
+
+| Scenario | Videos | Views per video | Egress from hackathon | Total egress (+ 40 GB baseline) | Over 250 GB limit? | Overage cost |
+|---|---|---|---|---|---|---|
+| Light, 1 view | 3,000 | 1 | 36 GB | 76 GB | No | $0 |
+| Light, 3 views | 3,000 | 3 | 108 GB | 148 GB | No | $0 |
+| Moderate, 1 view | 6,000 | 1 | 72 GB | 112 GB | No | $0 |
+| Moderate, 3 views | 6,000 | 3 | 216 GB | 256 GB | Yes — 6 GB over | 6 × $0.09 = **$0.54** |
+| Heavy, 1 view | 12,000 | 1 | 144 GB | 184 GB | No | $0 |
+| Heavy, 3 views | 12,000 | 3 | 432 GB | 472 GB | Yes — 222 GB over | 222 × $0.09 = **$19.98** |
+
+**Note:** "3 views" means each video is watched ~3 times (creator watches it, shows friend, downloads it). This is a realistic estimate for a hackathon where people demo their creations.
+
+### Supabase Overage Pricing (Pro Plan)
+
+| Metric | Overage Rate |
+|---|---|
+| Storage | $0.021/GB per month |
+| Egress (uncached) | $0.09/GB |
+| Cached Egress | $0.09/GB |
+
+### Combined Hackathon Cost Projection (Updated with Real Data)
+
+| Scenario | Videos | Views/video | Storage Overage | Egress Overage | **Total Extra Cost** |
+|---|---|---|---|---|---|
+| Light | 3,000 | 1 | $0 | $0 | **$0** |
+| Light | 3,000 | 3 | $0 | $0 | **$0** |
+| Moderate | 6,000 | 1 | $0 | $0 | **$0** |
+| **Moderate (likely)** | **6,000** | **3** | **$0** | **$0.54** | **~$1** |
+| Heavy | 12,000 | 1 | $0.92 | $0 | **~$1** |
+| Heavy | 12,000 | 3 | $0.92 | $19.98 | **~$21** |
+
+**Most likely scenario:** Moderate usage (6,000 videos, 3 views each) = **~$1 in overages**. Essentially free.
+
+**Even worst case** (12,000 videos, 3 views) = **~$21**. Negligible against the $20K BytePlus budget.
+
+**Important:** Must disable spend cap in Supabase Project Settings → Billing before March 28, otherwise hitting the limit will cause **500 errors** instead of billing overages.
+
+---
+
+## Video Storage Analysis
+
+### Current (Supabase)
+
+- **Bucket:** `ai_videos` (public read, user-scoped write/delete)
+- **Path:** `{publisher_id}/{video_id}.mp4`
+- **Upload:** Server-side — download from BytePlus CDN into memory → upload to Supabase
+- **Problems at scale:** Cross-region transfer (slow), no TTL, no quota. OOM is NOT a risk (see analysis above — 42MB max per function, well within 1GB limit).
+
+### TOS Migration Option (BytePlus)
+
+| Advantage | Detail |
+|---|---|
+| Same network | BytePlus video → TOS = fast, no cross-region |
+| S3-compatible | Minimal code changes |
+| CDN included | Built-in delivery |
+| Lifecycle rules | Auto-delete after N days |
+
+### Supabase vs TOS Comparison
+
+| Factor | Supabase (Stay) | BytePlus TOS (Migrate) |
+|---|---|---|
+| **Cost** | ~$6-23 for hackathon | Similar — ask Ben/Dylan for rates |
+| **Dev effort** | 0 hours (no changes) | ~4 hours |
+| **Video upload speed** | Slow — cross-region (BytePlus SG → Supabase) | Fast — same network |
+| **OOM risk** | No — 42MB max per function, 1GB available | No — same analysis applies |
+| **CDN** | Supabase CDN (included) | BytePlus CDN (included) |
+| **Lifecycle rules** | Manual cleanup only | Built-in auto-delete after N days |
+| **Tested in production?** | Yes | No — new integration |
+| **Risk level** | Low (no changes needed) | Medium (new code 2 weeks before event) |
+
+**Decision:** Stay on Supabase for hackathon. Cost is negligible (~$1-21). Dev time is better spent on remaining must-fix items (webhook endpoint, CDA 2.0 migration). Migrate to TOS post-hackathon.
+
+**Action required:** Disable Supabase spend cap before March 28.
+
+### Storage Projection (Updated with Real Data)
+
+| Scenario | Videos | Avg size | Total storage |
+|---|---|---|---|
+| Light (5/user) | 3,000 | 12 MB | 36 GB |
+| Moderate (10/user) | 6,000 | 12 MB | 72 GB |
+| Heavy (20/user) | 12,000 | 12 MB | 144 GB |
+
+---
+
+## Infrastructure Checklist
+
+### Confirmed
+- [x] Concurrent task limit: 10 (need increase)
+- [x] RPM: 600 (sufficient)
+- [x] $20K credit allocation
+- [x] TOS storage: S3-compatible, CDN available
+- [x] **Webhook/callback_url works with Seedance 1.5** (tested Mar 12, 2026)
+  - 3 callbacks: queued → running → succeeded (51s total)
+  - `succeeded` payload includes `content.video_url` (on `volces.com` — already in SSRF allowlist)
+  - Also includes: `usage.total_tokens`, `resolution`, `duration`, `seed`
+  - Callback source IP: `101.47.5.59` (Singapore)
+  - Still need to confirm for CDA 2.0
+- [x] **Full webhook pipeline verified end-to-end on production** (Mar 13, 2026)
+  - CAS idempotency fix (PR #111): `processing → downloading` transition with real Compare-And-Swap
+  - DB CHECK constraint updated to include `downloading` status
+  - Test video: 38s generation + 5s download/upload = ~45s total via webhook
+  - Duplicate callbacks correctly rejected by CAS guard ("Row already claimed")
+  - Try-catch recovery resets to `processing` on failure, polling picks up as safety net
+  - See: `docs/solutions/integration-issues/byteplus-webhook-polling-race-condition-cas-idempotency.md`
+  - See: `docs/solutions/database-issues/supabase-check-constraint-missing-cas-status.md`
+
+### Pending (Ben/Dylan Deep-Dive)
+- [ ] Concurrent task increase to 100+ approved
+- [ ] **CRITICAL: Does BytePlus queue or reject when concurrent limit is exceeded?**
+  - If **queue** (returns `submitted`, processes when slot opens) → we do NOT need a global cap
+  - If **reject** (returns 429) → we MUST implement a global concurrency cap on our side
+- [ ] CDA 2.0 model ID string + API docs
+- [ ] Webhook/callback_url confirmed for **CDA 2.0** (confirmed working on 1.5)
+- [x] **TOS bucket setup + credentials** ✅ (resolved Mar 15)
+  - Bucket `a47-ai-videos` in `ap-southeast-1` (Johor), public-read
+  - **CRITICAL**: BytePlus endpoint is `tos-ap-southeast-1.bytepluses.com` (NOT `volces.com`)
+  - Ken's `BYTEPLUS_AK`/`BYTEPLUS_SK` have `TOSFullAccess` IAM policy attached
+  - Separate `TOS_ACCESS_KEY`/`TOS_SECRET_KEY` env vars available (falls back to `BYTEPLUS_AK`/`BYTEPLUS_SK`)
+  - **For production**: Andre needs to add TOS env vars to Vercel deployment
+- [ ] Joint stress test scheduled (March 18-21)
+
+### Our Side — Must Fix (P1)
+- [x] Implement webhook endpoint (`/api/webhook/byteplus-video`) ✅ (implemented Mar 12)
+  - Auth via `?token=BYTEPLUS_WEBHOOK_SECRET` query param
+  - Handles succeeded (download+reupload), failed/expired (mark DB), queued/running (ack only)
+  - Idempotency guard prevents race with polling fallback
+  - New env var: `BYTEPLUS_WEBHOOK_SECRET` (generate with `openssl rand -hex 32`)
+- [x] CAS idempotency fix — webhook/polling race condition ✅ (PR #111, Mar 13)
+  - Real Compare-And-Swap: `processing → downloading` (replaces broken no-op guard)
+  - Try-catch recovery resets to `processing` on failure, polling retries as safety net
+  - DB CHECK constraint updated to include `downloading` status
+  - Duplicate BytePlus callbacks correctly rejected
+  - **Verified on production**: 38s generation + 5s download/upload = ~45s total
+- [x] Reduce client polling from 15s to 60s ✅ (implemented Mar 12)
+  - maxAttempts: 120 → 30 (keeps 30-min total timeout)
+- [x] Add callback_url to submitSeedanceJob() ✅ (implemented Mar 12)
+  - Only sent if `BYTEPLUS_WEBHOOK_SECRET` is set (graceful degradation)
+- [ ] Migrate model ID from `seedance-1-5` to CDA 2.0 string
+- [ ] Add global concurrency cap — **CONDITIONAL: only if BytePlus rejects (429) on limit exceed. Skip if they queue.**
+- [x] Add retry + exponential backoff on 429 in submitSeedanceJob() ✅ (implemented Mar 12)
+- [x] Raise POST route maxDuration from 60 to 120 ✅ (implemented Mar 12)
+- [x] Raise per-user rate limit from 10/hr to 50/hr ✅ (implemented Mar 12)
+  - Scoped per **Supabase user auth** (publisher_id), NOT per API key
+  - 50/hr is generous: even at shortest video (4s, 720p = 4 credits), burning 240 credits only takes 60 videos across the whole 4-hour event (~15/hr naturally)
+  - Prevents script abuse while never blocking legitimate hackathon usage
+  - BytePlus API key is shared across all 600 users — per-user rate limit doesn't protect against system-wide overload (that's the global cap's job, if needed)
+- [x] **Graceful 429 handling in UI** ✅ (implemented Mar 14) — 429-specific toast handler in `AiVideoStudio.tsx` shows API error message + description pointing to active videos panel. Distinct from 402 (insufficient credits).
+- [x] **Per-user concurrency limit (max 2 active processing jobs)** ✅ (implemented Mar 14) — DB count of `pending`/`processing`/`downloading` rows. Checks `activeCount + quantity > limit` (batch-aware). Returns 429. Configurable via `MAX_USER_CONCURRENT_JOBS` env var (default 2). Fail-open on null.
+  - Also added **per-user hourly rate limit** (50/hr) via `MAX_USER_HOURLY_VIDEOS` env var. Counts video rows, not API calls. Both run BEFORE credit deduction.
+- [ ] **Basic prompt blocklist** — 600 unknown participants with zero content moderation = reputational risk + BytePlus TOS violation. Keyword-based filter (NSFW, copyrighted brands, violence). Returns 400 before submission reaches BytePlus. Prevents $20K account suspension mid-event.
+
+### Our Side — Should Fix (P2)
+- [ ] **Add `/api/health` endpoint** — Quick check that Supabase + BytePlus are reachable. During a live 600-person event, "is it working?" needs a 1-second answer, not 5 minutes of debugging.
+- [x] **CSP headers** ✅ (implemented Mar 15) — Added `https://*.bytepluses.com` to `media-src` and `connect-src` in `next.config.js`. Also kept `https://*.volces.com` for BytePlus CDN video downloads.
+- [x] **BytePlus TOS video storage integration** ✅ (implemented + tested Mar 15)
+  - Feature flag: `VIDEO_STORAGE_PROVIDER=tos|supabase` (default `supabase`)
+  - Shared upload/delete function: `src/lib/storage/upload-video.ts`
+  - TOS client singleton: `src/lib/storage/tos-client.ts`
+  - DB column: `storage_provider TEXT DEFAULT 'supabase' CHECK (IN ('supabase','tos'))`
+  - Tested end-to-end: generate video → TOS upload → playback → correct URL in DB
+  - Old videos untouched (stay on Supabase, `storage_provider='supabase'`)
+  - Delete routes correctly by `storage_provider` column value
+  - Brainstorm: `docs/brainstorms/2026-03-14-tos-ai-video-storage-test-brainstorm.md`
+  - Plan: `docs/plans/2026-03-15-feat-byteplus-tos-video-storage-integration-plan.md`
+- [ ] **SSRF allowlist fix** — `hostname.endsWith('.volces.com')` could match `evil-volces.com`. Need proper subdomain check (split by dots, compare suffix segments).
+- [ ] **Image domain allowlist too open** — `next.config.js` has `hostname: '**'` (any domain). Should restrict to known CDNs (Supabase, BytePlus, Pexels, etc.)
+- [ ] **Storage lifecycle rules (30-day auto-delete)** — Without cleanup, 72GB of hackathon videos sits in Supabase forever. Config-only change in Supabase dashboard + UI note telling users videos expire.
+- [ ] **Disable Supabase spend cap** — If storage/egress hits Pro plan limit during event, Supabase returns 500 on ALL routes (entire platform down). Disabling allows billing overages (~$1-21 max). **Andre must do this before March 28.**
+- [ ] Parallelize submission loop (Promise.all instead of sequential for)
+- [ ] Load test with k6
+
+### Webhook Impact on Hackathon Load (Mar 13)
+
+**Before webhook (polling-only):**
+- Every active video polled GET `/api/ai-videos/[id]` every 15s (later 60s)
+- 600 users × ~40% with active videos = ~240 concurrent polls
+- Each poll hit Supabase + BytePlus API
+- Most polls wasted — video still processing
+
+**After webhook + CAS fix:**
+- BytePlus pushes `succeeded` → webhook downloads + uploads → done in ~5s
+- Polling is safety net only (60s cycle, catches edge cases where webhook fails)
+- Most videos complete via webhook before first poll fires
+- **~90% reduction in Supabase/BytePlus API traffic at peak**
+- Faster UX: video appears in ~45s vs waiting for next poll cycle
+
+| Metric | Polling-Only | Webhook + Polling Fallback |
+|---|---|---|
+| Requests/min at peak (240 active) | ~240/min (every 60s) | ~3 callbacks/video from BytePlus |
+| Time to completion after generation | Up to 60s (next poll) | ~5s (webhook immediate) |
+| Supabase read load | High (constant polling) | Low (webhook writes directly) |
+| BytePlus API calls | Every poll checks status | Zero (webhook pushes to us) |
+
+### Ecosystem Review Findings (Mar 12)
+
+**Security: STRONG overall**
+- All 3 API routes authenticated (getUser + publisher_id ownership check)
+- DB queries parameterized via Supabase SDK (zero SQL injection risk)
+- RLS on table + storage bucket correctly scoped per user
+- Polling endpoint isolated — users can't poll others' videos
+- Frame uploads validated (MIME whitelist, 4MB max, safe path generation)
+
+**Scalability: GOOD for 600 users**
+- 10s poll debounce prevents multi-tab amplification
+- Idempotency guard on completion transition (`.maybeSingle()`)
+- Stale job cleanup runs before rate limit check (prevents orphan deadlocks)
+- maxDuration=120 handles video download + retry backoff
+
+**Edge cases reviewed (all acceptable for hackathon):**
+- Frame upload path collision (timestamp-based, negligible risk)
+- Poll debounce could miss a 10s window (user waits one extra cycle, not critical)
+- No circuit breaker on BytePlus (if their API goes down, users get 502 — acceptable)
+- Public video URLs are deterministic but not discoverable without DB access
+
+---
+
+## Related Docs
+
+- **BytePlus questions:** `docs/brainstorms/byteplus-questions-reference.md`
+- **Webhook brainstorm:** `docs/brainstorms/2026-03-11-webhook-polling-migration-brainstorm.md`
+- **Scaling risks brainstorm:** `docs/brainstorms/2026-03-12-hackathon-scaling-risks-brainstorm.md`
+- **Global concurrency cap brainstorm:** `docs/brainstorms/2026-03-12-global-concurrency-cap-brainstorm.md`
+- **Vercel concurrency analysis:** `docs/brainstorms/2026-03-12-vercel-concurrency-bottleneck-brainstorm.md`
+- **Stress test brainstorm:** `docs/brainstorms/2026-03-13-hackathon-stress-test-brainstorm.md`
+- **CAS idempotency fix:** `docs/solutions/integration-issues/byteplus-webhook-polling-race-condition-cas-idempotency.md`
+- **CHECK constraint fix:** `docs/solutions/database-issues/supabase-check-constraint-missing-cas-status.md`
+- **Meeting notes:** `/bytedance_meeting.md`

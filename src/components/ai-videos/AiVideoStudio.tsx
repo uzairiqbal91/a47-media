@@ -133,6 +133,14 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
         return
       }
 
+      if (res.status === 429) {
+        const { error } = await res.json().catch(() => ({ error: 'Too many requests' }))
+        toast.error(error ?? 'Too many requests', {
+          description: 'Check your active videos in the panel on the right.',
+        })
+        return
+      }
+
       if (!res.ok) {
         const { error } = await res.json().catch(() => ({ error: 'Unknown error' }))
         toast.error(error ?? 'Failed to start generation')
@@ -157,6 +165,7 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
         updated_at: now,
         credit_cost: 0,
         credits_refunded: false,
+        storage_provider: 'supabase',
       }))
       setVideos(prev => [...optimisticVideos, ...prev])
       ids.forEach(id => pollJob(id))
