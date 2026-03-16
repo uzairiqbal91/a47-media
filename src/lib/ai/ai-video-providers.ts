@@ -65,8 +65,8 @@ export async function submitSeedanceJob(
   options: SeedanceOptions,
   negativePrompt?: string | null
 ): Promise<string> {
-  const apiKey = process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
-  if (!apiKey) throw new Error('ARK_API_KEY / BYTEPLUS_API_KEY not configured')
+  const apiKey = process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
+  if (!apiKey) throw new Error('BYTEPLUS_MODELARK_API_KEY / BYTEPLUS_API_KEY not configured')
 
   // Build content array — images before text (BytePlus convention)
   const content: { type: string; text?: string; image_url?: { url: string }; role?: string }[] = []
@@ -136,8 +136,8 @@ export async function pollSeedanceJob(taskId: string): Promise<{
   status: 'pending' | 'processing' | 'succeeded' | 'failed'
   videoUrl?: string
 }> {
-  const apiKey = process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
-  if (!apiKey) throw new Error('ARK_API_KEY / BYTEPLUS_API_KEY not configured')
+  const apiKey = process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
+  if (!apiKey) throw new Error('BYTEPLUS_MODELARK_API_KEY / BYTEPLUS_API_KEY not configured')
 
   const res = await fetch(`${ARK_BASE}/contents/generations/tasks/${encodeURIComponent(taskId)}`, {
     headers: { 'Authorization': `Bearer ${apiKey}` },

@@ -7,7 +7,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 
-const ARK_API_KEY = process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
+const ARK_API_KEY = process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
 const SEEDREAM_ENDPOINT = 'https://ark.ap-southeast.bytepluses.com/api/v3/images/generations'
 const SEEDREAM_MODEL = 'seedream-4-5-251128'
 const STORAGE_BUCKET = 'ai-generated-images'

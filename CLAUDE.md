@@ -276,8 +276,15 @@ All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `aud
 | `YT_PROXY_URL` | `http://136.113.202.246:3200` |
 | `YT_PROXY_SECRET` | Proxy auth |
 | `BYTEPLUS_AK/SK` | OmniHuman 1.5 (VPS) |
-| `BYTEPLUS_MODELARK_API_KEY` | Seedance 1.5 T2V (AI Videos page) |
+| `BYTEPLUS_MODELARK_API_KEY` | Seedance 1.5 T2V + Seedream T2I (read first, falls back to `BYTEPLUS_API_KEY`) |
 | `BYTEPLUS_WEBHOOK_SECRET` | BytePlus webhook auth token (optional — polling fallback if unset) |
+| `YOUTUBE_CLIENT_ID/SECRET/REDIRECT_URI` | YouTube OAuth |
+| `TIKTOK_CLIENT_KEY/SECRET/REDIRECT_URI` | TikTok OAuth |
+| `FACEBOOK_APP_ID/SECRET/REDIRECT_URI` | Facebook OAuth |
+| `INSTAGRAM_APP_ID/SECRET/REDIRECT_URI` | Instagram OAuth |
+| `LINKEDIN_CLIENT_ID/SECRET/REDIRECT_URI` | LinkedIn OAuth |
+| `X_CLIENT_ID/SECRET/REDIRECT_URI` | X/Twitter OAuth |
+| `META_APP_ID/SECRET` | Meta token debug (used alongside Facebook OAuth) |
 | `ENABLE_BUNDLE_CACHE` | Remotion bundle cache (default: true) (VPS) |
 | `SCENE_CONCURRENCY` | Parallel scene processing limit (default: 2) (VPS) |
 | `DASHSCOPE_CONCURRENCY` | DashScope API call limit (default: 4) (VPS) |
