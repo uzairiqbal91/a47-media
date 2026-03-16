@@ -23,7 +23,9 @@ export interface DrainResult {
 export async function drainPendingJobs(client: SupabaseClient): Promise<DrainResult> {
   const result: DrainResult = { submitted: 0, failed: 0, skipped: 0 }
 
-  const maxGlobal = Number(process.env.MAX_GLOBAL_CONCURRENT_JOBS ?? 10)
+  const raw = process.env.MAX_GLOBAL_CONCURRENT_JOBS
+  const parsed = raw ? parseInt(raw, 10) : 10
+  const maxGlobal = (Number.isNaN(parsed) || parsed < 0) ? 10 : parsed
 
   // 1. Count currently active jobs (processing + downloading)
   const { count: activeCount } = await client
@@ -47,6 +49,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
     .from('ai_video_generations')
     .select('id, publisher_id, prompt, negative_prompt, model, options, credit_cost')
     .eq('status', 'pending')
+    .eq('model', 'seedance-1-5')
     .is('external_task_id', null)
     .order('created_at', { ascending: true })
     .limit(availableSlots)
@@ -74,33 +77,10 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
       continue
     }
 
-    // Build SeedanceOptions from stored row data
-    const opts = (row.options && typeof row.options === 'object') ? row.options as Record<string, unknown> : {}
-    const seedanceOpts: SeedanceOptions = {
-      ratio: typeof opts.ratio === 'string' ? opts.ratio : '16:9',
-      duration: typeof opts.duration === 'number' ? opts.duration : 5,
-      resolution: typeof opts.resolution === 'string' ? opts.resolution : '720p',
-      generate_audio: typeof opts.generateAudio === 'boolean' ? opts.generateAudio : true,
-      watermark: false,
-    }
-
-    // Add frame URLs if present
-    if (typeof opts.firstFrameUrl === 'string' && opts.firstFrameUrl) {
-      seedanceOpts.firstFrameUrl = opts.firstFrameUrl
-    }
-    if (typeof opts.lastFrameUrl === 'string' && opts.lastFrameUrl) {
-      seedanceOpts.lastFrameUrl = opts.lastFrameUrl
-    }
-
-    // Webhook callback URL
-    const webhookSecret = process.env.BYTEPLUS_WEBHOOK_SECRET
-    if (webhookSecret) {
-      const siteUrl = process.env.NEXT_PUBLIC_SITE_URL
-        || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '')
-      if (siteUrl) {
-        seedanceOpts.callbackUrl = `${siteUrl}/api/webhook/byteplus-video?token=${webhookSecret}`
-      }
-    }
+    // Read pre-built SeedanceOptions stored by POST handler (#268 — single source of truth)
+    const seedanceOpts = (row.options && typeof row.options === 'object')
+      ? row.options as SeedanceOptions
+      : { ratio: '16:9', duration: 5, resolution: '720p', generate_audio: true, watermark: false } as SeedanceOptions
 
     try {
       const taskId = await submitSeedanceJob(

@@ -144,8 +144,10 @@ export async function GET(
           .select()
           .single()
 
-        // Slot opened — drain pending queue
-        await drainPendingJobs(serviceClient)
+        // Slot opened — drain pending queue (fire-and-forget; cron is safety net)
+        drainPendingJobs(serviceClient).catch(err =>
+          console.error('[ai-videos] Background drain failed:', err)
+        )
         return NextResponse.json(completedRow ?? { ...row, status: 'completed', video_url: dlResult.videoUrl })
       }
 
@@ -155,8 +157,10 @@ export async function GET(
           .update({ status: 'failed', error_message: 'Model generation failed' })
           .eq('id', row.id)
         await refundVideoCredits(serviceClient, row.id, user.id, row.credit_cost, 'model generation failed')
-        // Slot opened — drain pending queue
-        await drainPendingJobs(serviceClient)
+        // Slot opened — drain pending queue (fire-and-forget; cron is safety net)
+        drainPendingJobs(serviceClient).catch(err =>
+          console.error('[ai-videos] Background drain failed:', err)
+        )
         return NextResponse.json({ ...row, status: 'failed' })
       }
 

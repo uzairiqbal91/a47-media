@@ -158,7 +158,7 @@ export async function POST(req: NextRequest) {
   const maxHourly = parseIntEnv('MAX_USER_HOURLY_VIDEOS', 50)
   const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString()
 
-  const [{ count: activeCount }, { count: recentCount }] = await Promise.all([
+  const [{ count: activeCount }, { count: recentCount }, { count: globalActiveCount }] = await Promise.all([
     serviceClient
       .from('ai_video_generations')
       .select('*', { count: 'exact', head: true })
@@ -169,6 +169,10 @@ export async function POST(req: NextRequest) {
       .select('*', { count: 'exact', head: true })
       .eq('publisher_id', user.id)
       .gte('created_at', oneHourAgo),
+    serviceClient
+      .from('ai_video_generations')
+      .select('*', { count: 'exact', head: true })
+      .in('status', ['processing', 'downloading']),
   ])
 
   if (activeCount === null || recentCount === null) {
@@ -197,11 +201,7 @@ export async function POST(req: NextRequest) {
   }
 
   // Global concurrent limit — queue if at capacity instead of rejecting
-  const maxGlobalConcurrent = Number(process.env.MAX_GLOBAL_CONCURRENT_JOBS ?? 10)
-  const { count: globalActiveCount } = await serviceClient
-    .from('ai_video_generations')
-    .select('*', { count: 'exact', head: true })
-    .in('status', ['processing', 'downloading'])
+  const maxGlobalConcurrent = parseIntEnv('MAX_GLOBAL_CONCURRENT_JOBS', 10)
 
   const shouldQueue = globalActiveCount !== null && globalActiveCount >= maxGlobalConcurrent
 
@@ -258,8 +258,8 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // Strip quantity from DB options — batch-level concern, not per-video (#201)
-  const { quantity: _qty, ...dbOptions } = safeOptions
+  // Store the fully-built seedanceOpts in DB so drain-pending-jobs can read them
+  // directly without reconstructing. This prevents drift between the two code paths. (#268)
 
   // Insert-first, submit-second: every external API call has a corresponding DB row.
   // This prevents orphaned tasks on crash and makes rate limiting atomic. (#189)
@@ -270,7 +270,7 @@ export async function POST(req: NextRequest) {
     prompt: prompt.trim(),
     negative_prompt: negativePromptStr?.trim() || null,
     model,
-    options: dbOptions,
+    options: seedanceOpts,
     status: 'pending' as const,
     credit_cost: perVideoCost,
   }))
