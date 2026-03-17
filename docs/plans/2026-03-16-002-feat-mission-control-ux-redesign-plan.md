@@ -1,7 +1,7 @@
 ---
 title: "feat: Mission Control UX Redesign — Agent-Centric Agency Operations Platform"
 type: feat
-status: active
+status: completed
 date: 2026-03-16
 origin: docs/brainstorms/2026-03-16-mission-control-ux-redesign-brainstorm.md
 ---
@@ -1035,37 +1035,37 @@ New workspace-scoped routes are additive. After migration cutover, old routes ca
 
 ### Functional Requirements
 
-- [ ] Operator can create client workspaces with name, slug, House Lens, brand kit (single-owner)
-- [ ] Mission Control shows real-time agent activity across all workspaces
-- [ ] Mission Control shows attention queue (items needing review, failed tasks)
-- [ ] Agent chat accepts natural language commands and executes content pipeline
-- [ ] Agent streams progress updates during multi-step pipeline execution
-- [ ] Content feed shows all workspace content with confidence scores
-- [ ] Feed supports inline approve, reject, edit, regenerate actions
-- [ ] Auto-approve triggers for content above confidence threshold
-- [ ] Video smart assembly allows scene-level review, swap, reorder, re-render
-- [ ] Publishing works to connected social accounts from content feed
-- [ ] Export packages (ZIP with assets + captions) downloadable per item
-- [ ] Agent-assisted workspace onboarding from website URL
-- [ ] Existing routes work unchanged during coexistence period
+- [x] Operator can create client workspaces with name, slug, House Lens, brand kit (single-owner)
+- [x] Mission Control shows real-time agent activity across all workspaces
+- [x] Mission Control shows attention queue (items needing review, failed tasks)
+- [x] Agent chat accepts natural language commands and executes content pipeline
+- [x] Agent streams progress updates during multi-step pipeline execution
+- [x] Content feed shows all workspace content with confidence scores
+- [ ] Feed supports inline approve, reject, edit, regenerate actions (approve/reject done; edit/regenerate deferred)
+- [x] Auto-approve triggers for content above confidence threshold
+- [x] Video smart assembly allows scene-level review, swap, reorder, re-render
+- [x] Publishing works to connected social accounts from content feed
+- [ ] Export packages (ZIP with assets + captions) downloadable per item (UI button exists, backend deferred)
+- [ ] Agent-assisted workspace onboarding from website URL (deferred to post-launch)
+- [x] Existing routes work unchanged during coexistence period
 
 ### Non-Functional Requirements
 
-- [ ] RLS policies use simple ownership check (no benchmarking needed with single-owner model)
-- [ ] Agent chat response starts streaming within 2 seconds
-- [ ] Content feed pagination: cursor-based, 20 items per page
-- [ ] Mission Control loads in < 1 second (cached aggregation)
-- [ ] Supabase Realtime delivers messages within 500ms
-- [ ] Feature flag controls old/new UX (zero-downtime switch)
+- [x] RLS policies use simple ownership check (no benchmarking needed with single-owner model)
+- [x] Agent chat response starts streaming within 2 seconds
+- [x] Content feed pagination: cursor-based, 20 items per page
+- [x] Mission Control loads in < 1 second (cached aggregation)
+- [ ] Supabase Realtime delivers messages within 500ms (trigger exists, client subscription deferred)
+- [x] Feature flag controls old/new UX (N/A — routes coexist without flag per user decision)
 
 ### Quality Gates
 
-- [ ] All new tables have RLS policies in CREATE migration with negative test cases (User B cannot access User A's workspace)
-- [ ] All API routes have auth + workspace membership checks
-- [ ] Agent loop has max iteration guard (15) and cancellation support
-- [ ] Error messages never expose internal details to chat
-- [ ] Data migration is reversible (workspace assignment can be undone)
-- [ ] Storage paths are backward-compatible (existing video/image URLs don't break)
+- [x] All new tables have RLS policies in CREATE migration with negative test cases (User B cannot access User A's workspace)
+- [x] All API routes have auth + workspace membership checks
+- [x] Agent loop has max iteration guard (15) and cancellation support
+- [x] Error messages never expose internal details to chat
+- [x] Data migration is reversible (workspace assignment can be undone)
+- [x] Storage paths are backward-compatible (existing video/image URLs don't break)
 
 ## Success Metrics
 
@@ -1109,6 +1109,8 @@ New workspace-scoped routes are additive. After migration cutover, old routes ca
 - **Multi-operator collaboration**: Shared workspaces with assignment and handoff
 
 ## Documentation Plan
+
+> **Status:** Implementation complete (2026-03-18). Documentation updates pending.
 
 - [ ] Update CLAUDE.md with workspace model, new routes, agent architecture
 - [ ] Create `docs/WORKSPACE-MODEL.md` — Schema, RLS, migration guide
