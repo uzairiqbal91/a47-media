@@ -1,14 +1,19 @@
 'use client'
 
+import { useState } from 'react'
 import { useWorkspace } from '@/components/workspace/WorkspaceProvider'
+import { ContentFeed } from '@/components/workspace/ContentFeed'
+import { ContentFeedFilters } from '@/components/workspace/ContentFeedFilters'
 import { Bot, Send } from 'lucide-react'
 
 /**
  * Default workspace view: Chat + Feed split.
- * Phase 1A: Placeholder UI. Chat panel (Phase 3) and Content Feed (Phase 2) coming later.
+ * Chat panel is placeholder (Phase 3). Content Feed is live (Phase 2).
  */
 export default function WorkspaceChatFeedPage() {
-  const { workspace, stats } = useWorkspace()
+  const { workspace } = useWorkspace()
+  const [statusFilter, setStatusFilter] = useState('all')
+  const [formatFilter, setFormatFilter] = useState('all')
 
   return (
     <div className="flex h-full">
@@ -66,58 +71,15 @@ export default function WorkspaceChatFeedPage() {
           <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-sm font-semibold mr-auto">
             Content Feed
           </h3>
-          <select
-            className="px-3 py-1.5 border border-black/10 rounded text-[11px] font-['Montserrat',sans-serif] bg-white text-muted-foreground"
-            disabled
-          >
-            <option>All Formats</option>
-          </select>
-          <select
-            className="px-3 py-1.5 border border-black/10 rounded text-[11px] font-['Montserrat',sans-serif] bg-white text-muted-foreground"
-            disabled
-          >
-            <option>All Statuses</option>
-          </select>
+          <ContentFeedFilters
+            statusFilter={statusFilter}
+            formatFilter={formatFilter}
+            onStatusChange={setStatusFilter}
+            onFormatChange={setFormatFilter}
+          />
         </div>
 
-        {/* Feed placeholder */}
-        <div className="flex-1 flex items-center justify-center p-8">
-          <div className="text-center max-w-[300px]">
-            <div className="text-4xl mb-4">📋</div>
-            <h4 className="font-['Saira_Semi_Condensed',sans-serif] font-semibold text-base mb-2">
-              Content Feed
-            </h4>
-            <p className="text-xs text-muted-foreground leading-relaxed">
-              AI-generated content will appear here with confidence scores,
-              review actions, and publish controls.
-            </p>
-            {stats && (
-              <div className="mt-4 grid grid-cols-3 gap-2 text-center">
-                <div className="bg-white rounded-lg p-2 border border-black/10">
-                  <div className="text-lg font-bold font-['Saira_Semi_Condensed',sans-serif] text-amber-600">
-                    {stats.pending_review_count}
-                  </div>
-                  <div className="text-[10px] text-muted-foreground">Review</div>
-                </div>
-                <div className="bg-white rounded-lg p-2 border border-black/10">
-                  <div className="text-lg font-bold font-['Saira_Semi_Condensed',sans-serif] text-teal-600">
-                    {stats.approved_count}
-                  </div>
-                  <div className="text-[10px] text-muted-foreground">Approved</div>
-                </div>
-                <div className="bg-white rounded-lg p-2 border border-black/10">
-                  <div className="text-lg font-bold font-['Saira_Semi_Condensed',sans-serif] text-primary">
-                    {stats.published_count}
-                  </div>
-                  <div className="text-[10px] text-muted-foreground">Published</div>
-                </div>
-              </div>
-            )}
-            <p className="text-[11px] text-muted-foreground mt-3 italic">
-              Content feed coming in Phase 2
-            </p>
-          </div>
-        </div>
+        <ContentFeed statusFilter={statusFilter} formatFilter={formatFilter} />
       </div>
     </div>
   )

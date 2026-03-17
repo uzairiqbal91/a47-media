@@ -1,0 +1,162 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { createClient } from '@/lib/supabase/server'
+
+/**
+ * GET /api/content-feed
+ *
+ * Paginated, filtered content feed for a workspace.
+ *
+ * Query params:
+ *   workspace_id (required) — workspace to query
+ *   status — filter by review_status (draft, pending_review, approved, rejected, published)
+ *   format — filter by format spec name pattern
+ *   cursor — base64-encoded cursor for pagination (created_at|id)
+ *   limit — items per page (default 20, max 50)
+ */
+export async function GET(req: NextRequest) {
+  const supabase = await createClient()
+  const {
+    data: { user },
+  } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const { searchParams } = new URL(req.url)
+  const workspaceId = searchParams.get('workspace_id')
+  const status = searchParams.get('status')
+  const format = searchParams.get('format')
+  const cursor = searchParams.get('cursor')
+  const limit = Math.min(parseInt(searchParams.get('limit') || '20', 10) || 20, 50)
+
+  if (!workspaceId) {
+    return NextResponse.json({ error: 'workspace_id is required' }, { status: 400 })
+  }
+
+  // Verify workspace ownership (RLS handles this, but explicit check for clarity)
+  const { data: workspace } = await supabase
+    .from('client_workspaces')
+    .select('id')
+    .eq('id', workspaceId)
+    .single()
+
+  if (!workspace) {
+    return NextResponse.json({ error: 'Workspace not found' }, { status: 404 })
+  }
+
+  // Build query
+  let query = supabase
+    .from('content_outputs')
+    .select(`
+      id,
+      run_id,
+      content,
+      version_number,
+      is_current,
+      created_at,
+      status,
+      review_status,
+      confidence_score,
+      reviewed_by,
+      reviewed_at,
+      rejection_reason,
+      carousel_structure,
+      carousel_copy,
+      generated_image_urls,
+      audio_file,
+      video_url,
+      video_status,
+      hero_image,
+      runs!inner (
+        id,
+        format_spec_id,
+        news_id,
+        publisher_id,
+        format_specs (
+          name,
+          spec_name
+        ),
+        news (
+          title,
+          summary,
+          image_scrape_url
+        )
+      )
+    `)
+    .eq('client_workspace_id', workspaceId)
+    .eq('is_current', true)
+    .order('created_at', { ascending: false })
+
+  // Apply status filter
+  if (status && status !== 'all') {
+    query = query.eq('review_status', status)
+  }
+
+  // Apply cursor pagination (composite key: created_at DESC, id DESC)
+  if (cursor) {
+    try {
+      const decoded = Buffer.from(cursor, 'base64').toString('utf-8')
+      const [cursorTs, cursorId] = decoded.split('|')
+      if (cursorTs && cursorId) {
+        // Items older than cursor OR same timestamp but lower ID
+        query = query.or(`created_at.lt.${cursorTs},and(created_at.eq.${cursorTs},id.lt.${cursorId})`)
+      }
+    } catch {
+      // Invalid cursor — ignore and start from beginning
+    }
+  }
+
+  // Fetch one extra to determine hasMore
+  query = query.limit(limit + 1)
+
+  const { data: items, error } = await query
+
+  if (error) {
+    return NextResponse.json({ error: error.message }, { status: 500 })
+  }
+
+  const hasMore = (items?.length ?? 0) > limit
+  const feedItems = (items ?? []).slice(0, limit)
+
+  // Build next cursor from last item
+  let nextCursor: string | null = null
+  if (hasMore && feedItems.length > 0) {
+    const lastItem = feedItems[feedItems.length - 1]
+    nextCursor = Buffer.from(`${lastItem.created_at}|${lastItem.id}`).toString('base64')
+  }
+
+  // Format response
+  const formatted = feedItems.map((item) => {
+    const run = Array.isArray(item.runs) ? item.runs[0] : item.runs
+    const rawFormatSpec = run?.format_specs as any
+    const rawNews = run?.news as any
+    const formatSpec = Array.isArray(rawFormatSpec) ? rawFormatSpec[0] : rawFormatSpec
+    const news = Array.isArray(rawNews) ? rawNews[0] : rawNews
+
+    return {
+      id: item.id,
+      runId: item.run_id,
+      title: news?.title ?? 'Untitled',
+      summary: news?.summary ?? '',
+      imageUrl: news?.image_scrape_url ?? null,
+      format: formatSpec?.spec_name ?? 'unknown',
+      formatName: formatSpec?.name ?? 'Unknown Format',
+      reviewStatus: item.review_status ?? 'draft',
+      confidenceScore: item.confidence_score ?? null,
+      reviewedBy: item.reviewed_by,
+      reviewedAt: item.reviewed_at,
+      rejectionReason: item.rejection_reason,
+      createdAt: item.created_at,
+      hasCarousel: !!item.carousel_structure,
+      hasAudio: !!item.audio_file,
+      hasVideo: !!item.video_url,
+      hasImages: !!(item.generated_image_urls && Array.isArray(item.generated_image_urls) && item.generated_image_urls.length > 0),
+      heroImage: item.hero_image,
+      versionNumber: item.version_number,
+    }
+  })
+
+  return NextResponse.json({
+    items: formatted,
+    nextCursor,
+    hasMore,
+  })
+}
