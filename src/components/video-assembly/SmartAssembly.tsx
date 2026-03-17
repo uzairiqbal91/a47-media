@@ -15,7 +15,7 @@ import {
   Loader2,
 } from 'lucide-react'
 
-type AssemblyState = 'IDLE' | 'RENDERING' | 'SWAPPING'
+type AssemblyState = 'IDLE' | 'RENDERING'
 
 interface SmartAssemblyProps {
   contentOutputId: string
@@ -90,7 +90,9 @@ export function SmartAssembly({
       }
 
       toast.success('Re-render started. This may take a few minutes.')
-      // State stays RENDERING until user refreshes or polls
+      // Reset state after a timeout — polling for actual completion would be better
+      // but for V1 this prevents permanent UI lock
+      setTimeout(() => setState('IDLE'), 60_000)
     } catch {
       toast.error('Failed to start render')
       setState('IDLE')

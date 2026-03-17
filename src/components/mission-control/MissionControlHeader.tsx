@@ -43,7 +43,7 @@ export function MissionControlHeader({
     : 'U'
 
   return (
-    <header className="bg-white border-b border-black/10 px-8 h-16 flex items-center justify-between flex-shrink-0">
+    <header className="bg-card border-b border-black/10 px-8 h-16 flex items-center justify-between flex-shrink-0">
       <div>
         <h1 className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold text-foreground">
           {displayTitle}

@@ -60,14 +60,41 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
   }
 
   if (body.slug !== undefined) {
+    const { isValidSlug } = await import('@/lib/workspace/workspace-types')
+    if (!isValidSlug(body.slug)) {
+      return NextResponse.json({ error: 'Invalid slug format' }, { status: 400 })
+    }
     updates.slug = body.slug
   }
 
   if (body.lens_id !== undefined) {
+    if (body.lens_id !== null) {
+      const { data: lens } = await supabase
+        .from('lenses')
+        .select('id')
+        .eq('id', body.lens_id)
+        .eq('publisher_id', user.id)
+        .is('archived_at', null)
+        .single()
+      if (!lens) {
+        return NextResponse.json({ error: 'Lens not found or not owned by you' }, { status: 400 })
+      }
+    }
     updates.lens_id = body.lens_id
   }
 
   if (body.brand_kit_id !== undefined) {
+    if (body.brand_kit_id !== null) {
+      const { data: kit } = await supabase
+        .from('brand_kits')
+        .select('id')
+        .eq('id', body.brand_kit_id)
+        .eq('publisher_id', user.id)
+        .single()
+      if (!kit) {
+        return NextResponse.json({ error: 'Brand kit not found or not owned by you' }, { status: 400 })
+      }
+    }
     updates.brand_kit_id = body.brand_kit_id
   }
 

@@ -173,9 +173,9 @@ export async function migratePublisherToWorkspaces(
   const { data: coResult } = await client.rpc('assign_content_outputs_workspace', {
     p_publisher_id: publisherId,
   })
-  // Fallback: if RPC doesn't exist, do it row by row
+  // Fallback: if RPC doesn't exist, batch by workspace_id
   if (coResult === null) {
-    // Fetch runs that now have workspaces
+    // Group runs by workspace_id, then batch-update content_outputs per workspace
     const { data: migratedRuns } = await client
       .from('runs')
       .select('id, client_workspace_id')
@@ -183,11 +183,21 @@ export async function migratePublisherToWorkspaces(
       .not('client_workspace_id', 'is', null)
 
     if (migratedRuns) {
+      // Group run IDs by workspace
+      const runsByWorkspace = new Map<string, string[]>()
       for (const run of migratedRuns) {
+        const wsId = run.client_workspace_id as string
+        const ids = runsByWorkspace.get(wsId) || []
+        ids.push(run.id)
+        runsByWorkspace.set(wsId, ids)
+      }
+
+      // Batch update per workspace (1 query per workspace instead of 1 per run)
+      for (const [wsId, runIds] of runsByWorkspace) {
         const { data: _upd } = await client
           .from('content_outputs')
-          .update({ client_workspace_id: run.client_workspace_id })
-          .eq('run_id', run.id)
+          .update({ client_workspace_id: wsId })
+          .in('run_id', runIds)
           .is('client_workspace_id', null)
           .select('id')
 

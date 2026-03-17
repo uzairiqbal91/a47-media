@@ -83,13 +83,16 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<void> {
     writer.write({ type: 'status', message: 'Building workspace context...' })
     const systemPrompt = await buildAgentSystemPrompt(workspaceId, userId, serviceClient)
 
-    // Load recent conversation history (windowed to last 20 messages)
-    const { data: history } = await serviceClient
+    // Load most recent conversation history (windowed to last 20 messages)
+    // Fetch descending (newest first), then reverse for chronological order
+    const { data: historyDesc } = await serviceClient
       .from('agent_messages')
       .select('role, content, message_type, metadata')
       .eq('conversation_id', conversationId)
-      .order('created_at', { ascending: true })
+      .order('created_at', { ascending: false })
       .limit(MAX_CONVERSATION_MESSAGES)
+
+    const history = historyDesc ? [...historyDesc].reverse() : null
 
     // Build OpenRouter messages array
     const messages: OpenRouterMessage[] = [
@@ -122,9 +125,19 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<void> {
     // Agent loop
     let iterations = 0
     let taskCompleted = false
+    const MAX_MESSAGES_IN_CONTEXT = 40 // Cap in-loop message growth
 
     while (iterations < MAX_ITERATIONS && !taskCompleted) {
       iterations++
+
+      // Trim message array to prevent unbounded token growth
+      // Keep system prompt + first user message + last N messages
+      if (messages.length > MAX_MESSAGES_IN_CONTEXT) {
+        const systemMsg = messages[0]
+        const tail = messages.slice(-MAX_MESSAGES_IN_CONTEXT + 1)
+        messages.length = 0
+        messages.push(systemMsg, ...tail)
+      }
 
       // Check cancellation
       if (signal?.aborted) {

@@ -1,11 +1,12 @@
-import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { createClient } from '@/lib/supabase/server'
 import { redirect, notFound } from 'next/navigation'
 import { Toaster } from 'sonner'
 import { WorkspaceSidebar } from '@/components/workspace/WorkspaceSidebar'
 import { MissionControlHeader } from '@/components/mission-control/MissionControlHeader'
 import { WorkspaceProvider } from '@/components/workspace/WorkspaceProvider'
 import { WorkspaceTabs } from '@/components/workspace/WorkspaceTabs'
-import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
+import { ChatPanelWrapper } from '@/components/workspace/ChatPanelWrapper'
+import { getCreditsWithAutoInit } from '@/lib/workspace/init-credits'
 
 export default async function WorkspaceLayout({
   children,
@@ -47,35 +48,14 @@ export default async function WorkspaceLayout({
       .select('id, name, slug')
       .is('archived_at', null)
       .order('created_at', { ascending: false }),
-    supabase
-      .from('credits')
-      .select('balance')
-      .eq('publisher_id', user.id)
-      .single(),
+    getCreditsWithAutoInit(user.id, supabase),
   ])
 
   if (workspaceResult.error || !workspaceResult.data) {
     notFound()
   }
 
-  // Auto-initialize credits
-  let creditBalance = creditsResult.data?.balance ?? null
-  if (creditsResult.error?.code === 'PGRST116') {
-    try {
-      const serviceClient = await createServiceClient()
-      const { data: newCredits } = await serviceClient
-        .from('credits')
-        .upsert(
-          { publisher_id: user.id, balance: DEFAULT_CREDIT_BALANCE },
-          { onConflict: 'publisher_id', ignoreDuplicates: true }
-        )
-        .select('balance')
-        .single()
-      if (newCredits) creditBalance = newCredits.balance
-    } catch {
-      // Silently fail
-    }
-  }
+  const creditBalance = creditsResult
 
   const workspace = workspaceResult.data
   const sidebarWorkspaces = (workspacesResult.data ?? []).map((ws) => ({
@@ -103,9 +83,13 @@ export default async function WorkspaceLayout({
         <WorkspaceTabs workspaceId={workspaceId} />
 
         <WorkspaceProvider workspace={workspace} stats={stats}>
-          <main className="flex-1 overflow-hidden">
-            {children}
-          </main>
+          <div className="flex-1 flex overflow-hidden">
+            {/* ChatPanel persists across tab navigation (hidden via CSS when not on chat tab) */}
+            <ChatPanelWrapper workspaceId={workspaceId} />
+            <main className="flex-1 overflow-hidden">
+              {children}
+            </main>
+          </div>
         </WorkspaceProvider>
       </div>
 

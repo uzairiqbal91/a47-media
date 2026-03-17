@@ -3,8 +3,7 @@ import { redirect } from 'next/navigation'
 import { Toaster } from 'sonner'
 import { WorkspaceSidebar } from '@/components/workspace/WorkspaceSidebar'
 import { MissionControlHeader } from '@/components/mission-control/MissionControlHeader'
-import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
-import { createServiceClient } from '@/lib/supabase/server'
+import { getCreditsWithAutoInit } from '@/lib/workspace/init-credits'
 
 export default async function MissionControlLayout({
   children,
@@ -21,37 +20,14 @@ export default async function MissionControlLayout({
   }
 
   // Fetch workspaces + credits in parallel
-  const [workspacesResult, creditsResult] = await Promise.all([
+  const [workspacesResult, creditBalance] = await Promise.all([
     supabase
       .from('client_workspaces')
       .select('id, name, slug')
       .is('archived_at', null)
       .order('created_at', { ascending: false }),
-    supabase
-      .from('credits')
-      .select('balance')
-      .eq('publisher_id', user.id)
-      .single(),
+    getCreditsWithAutoInit(user.id, supabase),
   ])
-
-  // Auto-initialize credits (same pattern as dashboard layout)
-  let creditBalance = creditsResult.data?.balance ?? null
-  if (creditsResult.error?.code === 'PGRST116') {
-    try {
-      const serviceClient = await createServiceClient()
-      const { data: newCredits } = await serviceClient
-        .from('credits')
-        .upsert(
-          { publisher_id: user.id, balance: DEFAULT_CREDIT_BALANCE },
-          { onConflict: 'publisher_id', ignoreDuplicates: true }
-        )
-        .select('balance')
-        .single()
-      if (newCredits) creditBalance = newCredits.balance
-    } catch {
-      // Silently fail
-    }
-  }
 
   const workspaces = (workspacesResult.data ?? []).map((ws) => ({
     ...ws,

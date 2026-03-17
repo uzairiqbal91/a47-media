@@ -30,7 +30,7 @@ export function ChatPanel() {
 
     // Add user message to local state
     const userMsg: ChatMessageData = {
-      id: `user-${Date.now()}`,
+      id: `user-${crypto.randomUUID()}`,
       role: 'user',
       messageType: 'text',
       content: text,
@@ -57,7 +57,7 @@ export function ChatPanel() {
         setMessages((prev) => [
           ...prev,
           {
-            id: `err-${Date.now()}`,
+            id: `err-${crypto.randomUUID()}`,
             role: 'system',
             messageType: 'error',
             content: err.error || 'Failed to connect to agent',
@@ -76,7 +76,8 @@ export function ChatPanel() {
       const decoder = new TextDecoder()
       let buffer = ''
       let currentAgentText = ''
-      let currentAgentMsgId = `agent-${Date.now()}`
+      let currentAgentMsgId = `agent-${crypto.randomUUID()}`
+      let textDeltaPending = false
 
       while (true) {
         const { done, value } = await reader.read()
@@ -101,25 +102,32 @@ export function ChatPanel() {
           switch (event.type) {
             case 'text_delta':
               currentAgentText += event.content
-              setMessages((prev) => {
-                const existing = prev.find((m) => m.id === currentAgentMsgId)
-                if (existing) {
-                  return prev.map((m) =>
-                    m.id === currentAgentMsgId
-                      ? { ...m, content: currentAgentText }
-                      : m
-                  )
-                }
-                return [
-                  ...prev,
-                  {
-                    id: currentAgentMsgId,
-                    role: 'agent',
-                    messageType: 'text',
-                    content: currentAgentText,
-                  },
-                ]
-              })
+              // RAF-batch text delta updates to avoid per-chunk re-renders
+              if (!textDeltaPending) {
+                textDeltaPending = true
+                requestAnimationFrame(() => {
+                  textDeltaPending = false
+                  const textSnapshot = currentAgentText
+                  const msgId = currentAgentMsgId
+                  setMessages((prev) => {
+                    const idx = prev.findIndex((m) => m.id === msgId)
+                    if (idx >= 0) {
+                      const updated = [...prev]
+                      updated[idx] = { ...updated[idx], content: textSnapshot }
+                      return updated
+                    }
+                    return [
+                      ...prev,
+                      {
+                        id: msgId,
+                        role: 'agent' as const,
+                        messageType: 'text' as const,
+                        content: textSnapshot,
+                      },
+                    ]
+                  })
+                })
+              }
               break
 
             case 'status': {
@@ -137,7 +145,7 @@ export function ChatPanel() {
               setMessages((prev) => [
                 ...prev,
                 {
-                  id: `status-${Date.now()}-${Math.random()}`,
+                  id: `status-${crypto.randomUUID()}`,
                   role: 'system',
                   messageType: 'status',
                   content: event.message,
@@ -177,7 +185,7 @@ export function ChatPanel() {
               setMessages((prev) => [
                 ...prev,
                 {
-                  id: `err-${Date.now()}`,
+                  id: `err-${crypto.randomUUID()}`,
                   role: 'system',
                   messageType: 'error',
                   content: event.message,
@@ -198,7 +206,7 @@ export function ChatPanel() {
         setMessages((prev) => [
           ...prev,
           {
-            id: `err-${Date.now()}`,
+            id: `err-${crypto.randomUUID()}`,
             role: 'system',
             messageType: 'error',
             content: 'Connection to agent lost. Please try again.',
@@ -223,7 +231,7 @@ export function ChatPanel() {
   }
 
   return (
-    <div className="w-[38%] bg-white border-r border-black/10 flex flex-col">
+    <div className="w-[38%] bg-card border-r border-black/10 flex flex-col">
       {/* Header */}
       <div className="px-5 py-4 border-b border-black/10 flex items-center justify-between flex-shrink-0">
         <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-sm font-semibold flex items-center gap-2">

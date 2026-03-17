@@ -127,7 +127,9 @@ async function executeSearchArticles(
   client: SupabaseClient
 ): Promise<ToolExecutionResult> {
   const keywords = String(args.keywords || '')
-  const recencyDays = Number(args.recency_days) || 7
+    .replace(/%/g, '\\%')
+    .replace(/_/g, '\\_')
+  const recencyDays = Math.min(Math.max(Number(args.recency_days) || 7, 1), 90)
 
   const since = new Date(Date.now() - recencyDays * 24 * 60 * 60 * 1000).toISOString()
 
@@ -166,9 +168,15 @@ async function executeGenerateFullPipeline(
   serviceClient: SupabaseClient
 ): Promise<ToolExecutionResult> {
   const articleId = String(args.article_id)
-  const format = String(args.format)
+  const format = String(args.format).toLowerCase()
 
-  // Look up format_spec_id from format name
+  // Validate format against known enum (don't trust LLM adherence to schema)
+  const VALID_FORMATS = ['carousel', 'video', 'text', 'audio', 'infographic'] as const
+  if (!VALID_FORMATS.includes(format as typeof VALID_FORMATS[number])) {
+    return { success: false, error: `Invalid format "${format}". Must be one of: ${VALID_FORMATS.join(', ')}` }
+  }
+
+  // Look up format_spec_id from validated format name
   const { data: formatSpec } = await serviceClient
     .from('format_specs')
     .select('id, name')
@@ -177,7 +185,7 @@ async function executeGenerateFullPipeline(
     .single()
 
   if (!formatSpec) {
-    return { success: false, error: `Format "${format}" not found` }
+    return { success: false, error: `Format "${format}" not found in database` }
   }
 
   // Get workspace lens
@@ -261,11 +269,6 @@ async function executeGetWorkspaceStatus(
     .single()
 
   // Get recent content
-  const { data: recent } = await scoped.scopedFrom('content_outputs')
-    .select('id, review_status, created_at')
-
-  // We need to limit and sort — the scoped helper doesn't chain ordering
-  // So query directly
   const { data: recentContent } = await scoped.client
     .from('content_outputs')
     .select('id, review_status, created_at, runs(format_specs(spec_name))')

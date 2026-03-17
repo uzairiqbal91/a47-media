@@ -56,7 +56,7 @@ export function ChatMessage({ message }: ChatMessageProps) {
   // Agent text message
   return (
     <div className="flex justify-start">
-      <div className="max-w-[85%] px-4 py-3 bg-white border border-black/10 rounded-2xl rounded-bl-sm text-[13px] leading-relaxed whitespace-pre-wrap">
+      <div className="max-w-[85%] px-4 py-3 bg-card border border-black/10 rounded-2xl rounded-bl-sm text-[13px] leading-relaxed whitespace-pre-wrap">
         {message.content}
       </div>
     </div>
@@ -79,7 +79,7 @@ function StatusMessage({ content }: { content: string }) {
 
   return (
     <div className="flex justify-start">
-      <div className="max-w-[85%] px-3.5 py-2.5 bg-white border border-black/10 rounded-xl text-xs text-muted-foreground">
+      <div className="max-w-[85%] px-3.5 py-2.5 bg-card border border-black/10 rounded-xl text-xs text-muted-foreground">
         <div className="flex items-center gap-2">
           <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
           <span>{content}</span>

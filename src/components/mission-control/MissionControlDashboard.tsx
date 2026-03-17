@@ -147,7 +147,7 @@ export function MissionControlDashboard({
 
       <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
         {/* Needs Attention */}
-        <div className="lg:col-span-3 bg-white rounded-2xl border border-black/10 shadow-sm">
+        <div className="lg:col-span-3 bg-card rounded-2xl border border-black/10 shadow-sm">
           <div className="px-5 py-4 border-b border-black/10 flex items-center justify-between">
             <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-sm font-semibold flex items-center gap-2">
               <AlertTriangle className="h-4 w-4 text-amber-500" />
@@ -200,7 +200,7 @@ export function MissionControlDashboard({
         </div>
 
         {/* Agent Activity */}
-        <div className="lg:col-span-2 bg-white rounded-2xl border border-black/10 shadow-sm">
+        <div className="lg:col-span-2 bg-card rounded-2xl border border-black/10 shadow-sm">
           <div className="px-5 py-4 border-b border-black/10 flex items-center justify-between">
             <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-sm font-semibold flex items-center gap-2">
               <Bot className="h-4 w-4" />
@@ -256,7 +256,7 @@ export function MissionControlDashboard({
                 <Link
                   key={ws.id}
                   href={`/w/${ws.id}`}
-                  className="bg-white rounded-2xl border border-black/10 shadow-sm p-5 hover:shadow-md transition-shadow group"
+                  className="bg-card rounded-2xl border border-black/10 shadow-sm p-5 hover:shadow-md transition-shadow group"
                 >
                   <div className="flex items-center gap-3 mb-4">
                     <div
@@ -334,7 +334,7 @@ function StatCard({
   return (
     <div
       className={cn(
-        'bg-white rounded-2xl border border-black/10 shadow-sm p-5',
+        'bg-card rounded-2xl border border-black/10 shadow-sm p-5',
         accent && 'ring-1 ring-amber-200'
       )}
     >

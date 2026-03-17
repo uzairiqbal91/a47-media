@@ -102,7 +102,7 @@ export function ContentFeedItem({
   return (
     <div
       className={cn(
-        'bg-white rounded-2xl border border-black/10 p-4 flex gap-4 items-start transition-all',
+        'bg-card rounded-2xl border border-black/10 p-4 flex gap-4 items-start transition-all',
         borderStyle
       )}
     >

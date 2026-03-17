@@ -10,6 +10,12 @@ import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { fetchBrandContext } from '@/lib/rag/brand-context'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
 
+/** Supabase relations may return arrays or single objects — normalize to single. */
+function firstOrSelf<T>(val: T | T[] | null | undefined): T | null {
+  if (val == null) return null
+  return Array.isArray(val) ? val[0] ?? null : val
+}
+
 export async function buildAgentSystemPrompt(
   workspaceId: string,
   userId: string,
@@ -59,29 +65,26 @@ You are a content production assistant for the client "${workspace.name}". You h
 - Call complete_task when you've finished all requested work`)
 
   // 2. House Lens (brand voice)
-  const lensData = workspace.lenses as any
-  if (lensData) {
-    const lens = Array.isArray(lensData) ? lensData[0] : lensData
-    if (lens?.lens_versions) {
-      const version = Array.isArray(lens.lens_versions) ? lens.lens_versions[0] : lens.lens_versions
-      if (version?.json_payload) {
-        const lensMarkdown = lensDataToMarkdown(version.json_payload)
-        sections.push(`## House Lens: ${lens.name}
+  const lens = firstOrSelf(workspace.lenses)
+  if (lens) {
+    const versions = (lens as Record<string, unknown>).lens_versions
+    const version = firstOrSelf(versions as Array<Record<string, unknown>> | Record<string, unknown>)
+    if (version && (version as Record<string, unknown>).json_payload) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const lensMarkdown = lensDataToMarkdown((version as Record<string, unknown>).json_payload as any)
+      sections.push(`## House Lens: ${(lens as Record<string, unknown>).name}
 
 ${lensMarkdown}`)
-      }
     }
   }
 
   // 3. Brand kit
-  const brandKit = workspace.brand_kits as any
-  if (brandKit) {
-    const kit = Array.isArray(brandKit) ? brandKit[0] : brandKit
-    if (kit) {
-      sections.push(`## Brand Kit: ${kit.name}
-- Primary Color: ${kit.primary_color || 'Not set'}
-- Secondary Color: ${kit.secondary_color || 'Not set'}`)
-    }
+  const kit = firstOrSelf(workspace.brand_kits)
+  if (kit) {
+    const k = kit as Record<string, unknown>
+    sections.push(`## Brand Kit: ${k.name}
+- Primary Color: ${k.primary_color || 'Not set'}
+- Secondary Color: ${k.secondary_color || 'Not set'}`)
   }
 
   // 4. Brand documents (RAG context)

@@ -41,11 +41,22 @@ export async function POST(
     })
   }
 
-  // Verify workspace ownership
+  // P2 fix: message length limit (prevents token cost abuse + DB bloat)
+  if (message.trim().length > 10000) {
+    return new Response(JSON.stringify({ error: 'Message too long (max 10,000 characters)' }), {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }
+
+  // Verify workspace ownership (explicit created_by check — don't rely solely on RLS
+  // since subsequent operations use service client which bypasses RLS)
   const { data: workspace } = await supabase
     .from('client_workspaces')
     .select('id')
     .eq('id', workspaceId)
+    .eq('created_by', user.id)
+    .is('archived_at', null)
     .single()
 
   if (!workspace) {
@@ -56,6 +67,23 @@ export async function POST(
   }
 
   const serviceClient = await createServiceClient()
+
+  // P2 fix: per-workspace concurrent task limit (prevents cost amplification)
+  const MAX_CONCURRENT_TASKS = 3
+  const { count: activeTasks } = await serviceClient
+    .from('agent_tasks')
+    .select('*', { count: 'exact', head: true })
+    .eq('workspace_id', workspaceId)
+    .in('status', ['pending', 'processing', 'executing'])
+
+  if (activeTasks && activeTasks >= MAX_CONCURRENT_TASKS) {
+    return new Response(JSON.stringify({
+      error: `Too many active tasks (max ${MAX_CONCURRENT_TASKS}). Wait for current tasks to complete.`,
+    }), {
+      status: 429,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }
 
   // Get or create conversation
   let conversationId: string

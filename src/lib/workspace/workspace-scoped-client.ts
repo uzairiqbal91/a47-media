@@ -1,12 +1,13 @@
 import { createServiceClient } from '@/lib/supabase/server'
 
 /**
- * Creates a workspace-scoped service client that verifies ownership
- * and provides helpers that auto-append workspace filters.
+ * Creates a workspace-scoped service client that verifies ownership.
  *
- * TRIAGE #288: Tool executors never get raw service client.
- * This wrapper verifies the user owns the workspace before
- * returning scoped query helpers.
+ * TRIAGE #288: Tool executors never get raw service client without
+ * first verifying the user owns the workspace.
+ *
+ * Returns the verified workspace, the client, and the workspaceId.
+ * Callers add `.eq('client_workspace_id', workspaceId)` to their queries.
  */
 export async function createWorkspaceScopedClient(
   workspaceId: string,
@@ -30,46 +31,9 @@ export async function createWorkspaceScopedClient(
   return {
     /** The verified workspace record */
     workspace,
-
-    /** The underlying Supabase client (use scoped helpers instead when possible) */
+    /** The Supabase service client (RLS bypassed — ownership already verified) */
     client,
-
-    /** workspaceId for manual queries */
+    /** The verified workspaceId for query filters */
     workspaceId,
-
-    /**
-     * Query a workspace-scoped table with the workspace filter auto-appended.
-     * Usage: scopedFrom('runs').select('*') — automatically adds .eq('client_workspace_id', workspaceId)
-     */
-    scopedFrom(table: string) {
-      return {
-        select(columns = '*') {
-          return client
-            .from(table)
-            .select(columns)
-            .eq('client_workspace_id', workspaceId)
-        },
-        insert(data: Record<string, unknown> | Array<Record<string, unknown>>) {
-          const rows = Array.isArray(data) ? data : [data]
-          const scoped = rows.map((row) => ({
-            ...row,
-            client_workspace_id: workspaceId,
-          }))
-          return client.from(table).insert(scoped)
-        },
-        update(data: Record<string, unknown>) {
-          return client
-            .from(table)
-            .update(data)
-            .eq('client_workspace_id', workspaceId)
-        },
-        delete() {
-          return client
-            .from(table)
-            .delete()
-            .eq('client_workspace_id', workspaceId)
-        },
-      }
-    },
   }
 }
