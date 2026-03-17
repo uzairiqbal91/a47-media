@@ -40,6 +40,7 @@ const PAGE_TITLES: Record<string, string> = {
   '/dashboard/history': 'Content Detail',
   '/dashboard/ai-videos': 'AI Videos',
   '/dashboard/help': 'Help & Docs',
+  '/dashboard/ai-images': 'AI Images',
 }
 
 function getPageTitle(pathname: string | null): string {

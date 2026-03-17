@@ -15,7 +15,7 @@ npm run build              # Production build
 vercel ls                  # Check deployment status
 ```
 
-**Key URLs**: `/dashboard`, `/dashboard/create`, `/dashboard/templates` (`?tab=brand-kit`), `/dashboard/library`, `/dashboard/ai-videos`, `/dashboard/help`
+**Key URLs**: `/dashboard`, `/dashboard/create`, `/dashboard/templates` (`?tab=brand-kit`), `/dashboard/library`, `/dashboard/ai-videos`, `/dashboard/ai-images`, `/dashboard/help`
 
 ---
 
@@ -99,6 +99,7 @@ vercel ls                  # Check deployment status
 | TTS (ElevenLabs) | eleven_multilingual_v2 |
 | I2V | BytePlus OmniHuman 1.5 |
 | T2V (Seedance) | BytePlus Seedance 1.5 via ModelArk (AI Videos page) |
+| T2I (Seedream) | BytePlus Seedream 5.0 Lite (`seedream-5-0-260128`) via ModelArk (AI Images page) |
 
 ### Prompt Files
 All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `audio-prompts.ts`, `infographic-prompts.ts`, `lens-prompts.ts`, `search-prompts.ts`, `video-storyboard-prompt.ts`, `help-prompts.ts`, `article-prompts.ts`
@@ -202,6 +203,25 @@ All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `aud
 - `/supabase/migrations/20260310_create_ai_video_generations.sql` — Table + RLS + indexes
 - `/supabase/migrations/20260310_ai_videos_storage_policies.sql` — Storage bucket policies (user-scoped upload/delete, public read)
 
+### AI Image Studio
+- `/src/app/dashboard/ai-images/page.tsx` — SSR page with auth + initial image fetch (`.limit(50)`)
+- `/src/components/ai-images/AiImageStudio.tsx` — Gallery-first layout orchestrator. Optimistic placeholders (shimmer), refreshes full list after generation. Handlers: generate, delete, retry (re-fills prompt), useAsReference.
+- `/src/components/ai-images/ImagePromptBar.tsx` — Sticky prompt bar with `forwardRef` + `setPrompt()` handle. Auto-growing textarea, size/batch dropdowns, generate button with remaining badge. Collapsible advanced options (negative prompt, watermark). Reference image upload via file input.
+- `/src/components/ai-images/ImageGrid.tsx` — CSS masonry grid (`columns-2 sm:columns-3 lg:columns-4`). Empty state + `break-inside-avoid` items.
+- `/src/components/ai-images/ImageCard.tsx` — 3 states: processing (shimmer), failed (red tint + retry), completed (image + hover overlay with download/retry/delete).
+- `/src/components/ai-images/ImageLightbox.tsx` — Full-screen viewer with keyboard nav (Esc, arrows). Action bar: download, copy URL, use as reference, retry, delete (confirm timer).
+- `/src/lib/ai/ai-image-models.ts` — `AiImageGeneration` type, `ImageSize`/`ImageStatus` types. Constants: `SEEDREAM_MODEL` (`seedream-5-0-260128`), `SEEDREAM_ENDPOINT`, `MAX_DAILY_GENERATIONS=20`, `MAX_BATCH_SIZE=4`. `isAllowedImageHost()` SSRF guard.
+- `/src/app/api/ai-images/route.ts` — GET (list + remaining count) + POST (validate → concurrency check → rate limit → insert pending rows → parallel Seedream calls → download/reupload → update DB). `maxDuration=120`.
+- `/src/app/api/ai-images/[id]/route.ts` — DELETE (auth + RLS ownership check + storage + DB delete).
+- `/src/app/api/ai-images/upload-reference/route.ts` — Reference image upload (FormData, validates JPEG/PNG/WebP, 10MB max, uploads to Supabase).
+- **Seedream `image` parameter**: Reference image URL passed as `image` field in API body (image-to-image generation).
+- **Per-user concurrency**: Max 4 active images (`pending`/`processing`) per user. `MAX_USER_CONCURRENT_IMAGES` env var (default 4).
+- **Daily rate limit**: 20 images/day per user. DB-backed (counts rows in last 24h).
+- **Storage**: `ai-generated-images` bucket, public read. Path: `{userId}/{imageId}.{ext}`. User-scoped upload/delete policies.
+- **No global queue needed**: Unlike video, Seedream API calls are fast (~15s) with no documented concurrent limit.
+- `/supabase/migrations/20260316_create_ai_image_generations.sql` — Table + RLS (4 policies: SELECT/INSERT/UPDATE/DELETE all `auth.uid() = publisher_id`) + indexes
+- `/supabase/migrations/20260316_ai_images_storage_policies.sql` — Storage bucket policies (user-scoped upload/delete, public read)
+
 ### Key API Routes
 - `/src/app/api/runs/[id]/content/refine/route.ts` — Content refinement (6 presets)
 - `/src/app/api/runs/[id]/content/route.ts` — Content generation (carousel/infographic/video/text/audio)
@@ -284,6 +304,7 @@ All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `aud
 | `BYTEPLUS_MODELARK_API_KEY` | Seedance 1.5 T2V + Seedream T2I (read first, falls back to `BYTEPLUS_API_KEY`) |
 | `BYTEPLUS_WEBHOOK_SECRET` | BytePlus webhook auth token (optional — polling fallback if unset) |
 | `MAX_GLOBAL_CONCURRENT_JOBS` | Global BytePlus concurrent limit (default: 10). Queue buffers excess. |
+| `MAX_USER_CONCURRENT_IMAGES` | Per-user concurrent image gen limit (default: 4) |
 | `YOUTUBE_CLIENT_ID/SECRET/REDIRECT_URI` | YouTube OAuth |
 | `TIKTOK_CLIENT_KEY/SECRET/REDIRECT_URI` | TikTok OAuth |
 | `FACEBOOK_APP_ID/SECRET/REDIRECT_URI` | Facebook OAuth |
@@ -333,6 +354,7 @@ Verify complete workflow and edge cases:
 - Verify n8n image generation (download individual/all, different formats)
 
 **Recently Completed** (older entries in [docs/HISTORY.md](docs/HISTORY.md)):
+- AI Image Studio (`/dashboard/ai-images`): Full-stack text-to-image generation with BytePlus Seedream 5.0 Lite. Gallery-first masonry layout, batch generation (1-4), lightbox viewer, image-to-image reference support (`image` API param), per-user concurrency (max 4) + daily rate limit (20/day). DB-backed history, Supabase storage with user-scoped RLS. Branch: `feat/ai-image-studio`. (Mar 17, 2026)
 - Seedance 1.5 reference image support: Optional reference image upload in AI Video Generator. Image influences style/subject without constraining frames — sent to BytePlus API content array without `role` field. Upload slot in Advanced options (not main form). Server-side validation, queue drain passthrough, DELETE cleanup, retry prefill. Branch: `feat/seedance-reference-image`. Plan: `docs/plans/2026-03-16-feat-seedance-reference-image-support-plan.md`. (Mar 16, 2026)
 - AI Video global queue system: Postgres-backed queue for BytePlus concurrent limit. `drainPendingJobs()` with CAS guard, completion-triggered + cron (60s) drain, FIFO ordering, "Position N in queue" UI. `MAX_GLOBAL_CONCURRENT_JOBS` env var. Tested with limit=1. Branch: `feat/ai-video-queue-system`. Documented in `docs/solutions/integration-issues/byteplus-queue-buffer-concurrent-limit-management.md`. (Mar 16, 2026)
 - Figma upload 413 fix: Created Server Action (`src/lib/figma/actions.ts`) to bypass Vercel's 4.5MB API route body limit. `next.config.js` `bodySizeLimit: '50mb'` only applies to Server Actions, not API Route Handlers. (Mar 13, 2026)

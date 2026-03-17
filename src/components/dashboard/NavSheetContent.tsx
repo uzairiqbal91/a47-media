@@ -15,6 +15,7 @@ import {
   Wand2,
   HelpCircle,
   Sparkles,
+  ImageIcon,
 } from 'lucide-react'
 
 export const navItems = [
@@ -26,6 +27,7 @@ export const navItems = [
   { label: 'Templates', href: '/dashboard/templates', icon: LayoutTemplate },
   { label: 'Automations', href: '/dashboard/automations', icon: Wand2 },
   { label: 'AI Videos', href: '/dashboard/ai-videos', icon: Sparkles },
+  { label: 'AI Images', href: '/dashboard/ai-images', icon: ImageIcon },
 ]
 
 function isRouteActive(pathname: string | null, href: string): boolean {
