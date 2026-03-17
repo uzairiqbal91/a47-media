@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Page 6: Agent Configuration</title>
+  <script src="https://mcp.figma.com/mcp/html-to-design/capture.js" async></script>
+  <link href="https://fonts.googleapis.com/css2?family=Saira+Semi+Condensed:wght@400;500;600;700;800&family=Montserrat:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --red: #FF3C51; --red-hover: #E7000B; --navy: #12122E; --navy-light: #1C1C47;
+      --navy-dark: #0A0A1F; --bg: #F5F6FC; --card: #FFFFFF; --text: #0A0A0A;
+      --text-muted: #6A7282; --border: rgba(0,0,0,0.1); --green: #1A7F7F;
+      --yellow: #FFD600; --purple: #7B3FF2; --sidebar-border: #393B54;
+      --destructive: #D4163C; --radius: 16px; --radius-sm: 6px;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: 'Montserrat', sans-serif; color: var(--text); background: var(--bg); font-size: 13px; line-height: 1.5; }
+    h1,h2,h3,h4,h5,h6 { font-family: 'Saira Semi Condensed', sans-serif; font-weight: 600; }
+    .frame { width: 1440px; height: 900px; display: flex; overflow: hidden; background: var(--bg); }
+    .sidebar { width: 260px; min-width: 260px; background: var(--navy); color: white; display: flex; flex-direction: column; height: 100%; }
+    .sidebar-logo { padding: 20px 24px; border-bottom: 1px solid var(--sidebar-border); min-height: 73px; display: flex; flex-direction: column; justify-content: center; }
+    .sidebar-logo .brand { font-family: 'Saira Semi Condensed', sans-serif; font-weight: 700; font-size: 20px; }
+    .sidebar-logo .brand span { color: var(--red); }
+    .sidebar-logo .subtitle { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+    .sidebar-nav { padding: 16px 12px; display: flex; flex-direction: column; gap: 4px; flex: 1; }
+    .nav-section-label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.15em; color: var(--text-muted); padding: 16px 12px 6px; font-weight: 600; }
+    .nav-item { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 8px; font-size: 13px; font-weight: 500; color: #DDE0E3; }
+    .nav-item.active { background: var(--red); color: white; box-shadow: 0 4px 12px rgba(255,60,81,0.3); }
+    .status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+    .status-dot.green { background: #10B981; box-shadow: 0 0 6px rgba(16,185,129,0.5); }
+    .status-dot.yellow { background: #F59E0B; box-shadow: 0 0 6px rgba(245,158,11,0.5); }
+    .status-dot.blue { background: #3B82F6; box-shadow: 0 0 6px rgba(59,130,246,0.5); }
+    .status-dot.red-dot { background: #EF4444; box-shadow: 0 0 6px rgba(239,68,68,0.5); }
+    .sidebar-bottom { padding: 12px; border-top: 1px solid var(--sidebar-border); }
+    .main { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+    .header { background: var(--card); border-bottom: 1px solid var(--border); padding: 0 32px; height: 64px; display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; }
+    .header-title { font-family: 'Saira Semi Condensed', sans-serif; font-size: 20px; font-weight: 700; }
+    .header-title .subtitle { font-family: 'Montserrat', sans-serif; font-size: 12px; color: var(--text-muted); font-weight: 400; }
+    .header-right { display: flex; align-items: center; gap: 20px; }
+    .notif { position: relative; width: 36px; height: 36px; background: var(--bg); border-radius: 8px; display: flex; align-items: center; justify-content: center; font-size: 16px; }
+    .notif-badge { position: absolute; top: -4px; right: -4px; background: var(--red); color: white; font-size: 9px; font-weight: 700; width: 18px; height: 18px; border-radius: 50%; display: flex; align-items: center; justify-content: center; }
+    .avatar { width: 36px; height: 36px; border-radius: 50%; background: linear-gradient(135deg, var(--red), var(--purple)); border: 2px solid #E5E7EB; }
+    .tabs { display: flex; gap: 0; border-bottom: 1px solid var(--border); background: var(--card); padding: 0 32px; flex-shrink: 0; }
+    .tab { padding: 12px 20px; font-size: 13px; font-weight: 500; color: var(--text-muted); border-bottom: 2px solid transparent; }
+    .tab.active { color: var(--red); border-bottom-color: var(--red); font-weight: 600; }
+    .content { flex: 1; overflow-y: auto; padding: 24px 32px; }
+    .card { background: var(--card); border-radius: var(--radius); box-shadow: 0 1px 3px rgba(0,0,0,0.06); border: 1px solid var(--border); }
+    .card-header { padding: 18px 20px 14px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border); }
+    .card-header h3 { font-size: 14px; display: flex; align-items: center; gap: 8px; }
+    .card-body { padding: 16px 20px; }
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 16px; border-radius: var(--radius-sm); font-size: 12px; font-weight: 600; border: none; cursor: pointer; font-family: 'Montserrat', sans-serif; }
+    .btn-primary { background: var(--red); color: white; }
+    .config-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }
+    .slider-field { margin-bottom: 20px; }
+    .slider-field .slider-label { font-size: 12px; font-weight: 600; margin-bottom: 6px; display: flex; justify-content: space-between; }
+    .slider-field .slider-value { color: var(--red); font-weight: 700; }
+    .slider-track { width: 100%; height: 6px; border-radius: 3px; background: #E5E7EB; position: relative; }
+    .slider-fill { height: 100%; border-radius: 3px; position: absolute; left: 0; top: 0; }
+    .slider-thumb { width: 18px; height: 18px; border-radius: 50%; background: var(--red); border: 3px solid white; box-shadow: 0 1px 4px rgba(0,0,0,0.2); position: absolute; top: -6px; }
+    .slider-desc { font-size: 11px; color: var(--text-muted); margin-top: 6px; }
+    .toggle-switch { width: 40px; height: 22px; border-radius: 11px; position: relative; flex-shrink: 0; }
+    .toggle-switch.on { background: var(--red); }
+    .toggle-switch.off { background: #D1D5DB; }
+    .toggle-switch::after { content: ''; position: absolute; width: 16px; height: 16px; border-radius: 50%; background: white; top: 3px; }
+    .toggle-switch.on::after { left: 21px; }
+    .toggle-switch.off::after { left: 3px; }
+    .tool-item { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+    .tool-item:last-child { border-bottom: none; }
+    .tool-item .tool-info { flex: 1; }
+    .tool-item .tool-name { font-weight: 600; font-size: 13px; }
+    .tool-item .tool-desc { font-size: 11px; color: var(--text-muted); }
+    .custom-textarea { width: 100%; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 12px 16px; font-size: 13px; font-family: 'Montserrat', sans-serif; resize: vertical; min-height: 80px; line-height: 1.6; }
+    .input-field { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 12px; font-size: 13px; font-family: 'Montserrat', sans-serif; width: 120px; }
+  </style>
+</head>
+<body>
+<div class="frame">
+  <div class="sidebar">
+    <div class="sidebar-logo"><div class="brand"><span>A47</span> Media Workbench</div><div class="subtitle">Content Studio</div></div>
+    <div class="sidebar-nav">
+      <div class="nav-item"><span>&#9889;</span> Mission Control</div>
+      <div class="nav-item"><span>&#128203;</span> Content Feed</div>
+      <div class="nav-section-label">Clients</div>
+      <div class="nav-item active"><span class="status-dot green"></span> Fashion Brand X</div>
+      <div class="nav-item"><span class="status-dot yellow"></span> News Publisher Y</div>
+      <div class="nav-item"><span class="status-dot green"></span> Fast Food Chain Z</div>
+      <div class="nav-item"><span class="status-dot blue"></span> Fitness Brand W</div>
+      <div class="nav-item"><span class="status-dot red-dot"></span> Client D</div>
+    </div>
+    <div class="sidebar-bottom">
+      <div class="nav-item"><span>&#9881;</span> Settings</div>
+    </div>
+  </div>
+  <div class="main">
+    <div class="header">
+      <div class="header-title">Fashion Brand X <div class="subtitle">Agent Configuration</div></div>
+      <div class="header-right">
+        <div class="notif">&#128276;<div class="notif-badge">7</div></div>
+        <div class="avatar"></div>
+      </div>
+    </div>
+    <div class="tabs">
+      <div class="tab">Chat + Feed</div>
+      <div class="tab">Content Library</div>
+      <div class="tab">Brand Setup</div>
+      <div class="tab">Automations</div>
+      <div class="tab active">Agent Config</div>
+    </div>
+    <div class="content">
+      <div class="config-grid">
+        <!-- Autonomy -->
+        <div class="card">
+          <div class="card-header"><h3>&#129302; Autonomy Level</h3></div>
+          <div class="card-body">
+            <div class="slider-field">
+              <div class="slider-label"><span>Auto-Approve Threshold</span><span class="slider-value">90%</span></div>
+              <div class="slider-track">
+                <div class="slider-fill" style="width:90%;background:linear-gradient(90deg, var(--destructive) 0%, #D97706 70%, var(--green) 90%);"></div>
+                <div class="slider-thumb" style="left:calc(90% - 9px);"></div>
+              </div>
+              <div class="slider-desc">Content above this score is auto-approved</div>
+            </div>
+            <div class="slider-field">
+              <div class="slider-label"><span>Review Threshold</span><span class="slider-value">70%</span></div>
+              <div class="slider-track">
+                <div class="slider-fill" style="width:70%;background:linear-gradient(90deg, var(--destructive) 0%, #D97706 70%);"></div>
+                <div class="slider-thumb" style="left:calc(70% - 9px);"></div>
+              </div>
+              <div class="slider-desc">Content below this is held as draft</div>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-top:1px solid var(--border);margin-top:8px;">
+              <div><div style="font-weight:600;font-size:13px;">Auto-Publish</div><div style="font-size:11px;color:var(--text-muted);">Automatically publish auto-approved content</div></div>
+              <div class="toggle-switch off"></div>
+            </div>
+            <div style="background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.2);border-radius:6px;padding:8px 12px;font-size:11px;color:#92400E;margin-top:4px;">&#9888; Shadow mode active for first 30 days &#8212; content will be scored but not published</div>
+            <div style="display:flex;gap:16px;margin-top:16px;">
+              <div><div style="font-size:11px;color:var(--text-muted);font-weight:600;margin-bottom:4px;">DAILY TOKEN BUDGET</div><input class="input-field" type="text" value="100,000"></div>
+              <div><div style="font-size:11px;color:var(--text-muted);font-weight:600;margin-bottom:4px;">MAX CONCURRENT TASKS</div><input class="input-field" type="text" value="5"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tools -->
+        <div class="card">
+          <div class="card-header"><h3>&#128736; Enabled Tools</h3></div>
+          <div class="card-body">
+            <div class="tool-item"><div class="toggle-switch on" style="width:36px;height:20px;"></div><div class="tool-info"><div class="tool-name">Search Articles</div><div class="tool-desc">Find trending articles relevant to this client</div></div></div>
+            <div class="tool-item"><div class="toggle-switch on" style="width:36px;height:20px;"></div><div class="tool-info"><div class="tool-name">Select Angle</div><div class="tool-desc">Choose content angles from articles</div></div></div>
+            <div class="tool-item"><div class="toggle-switch on" style="width:36px;height:20px;"></div><div class="tool-info"><div class="tool-name">Generate Storyboard</div><div class="tool-desc">Create storyboards from angles</div></div></div>
+            <div class="tool-item"><div class="toggle-switch on" style="width:36px;height:20px;"></div><div class="tool-info"><div class="tool-name">Generate Content</div><div class="tool-desc">Produce final content from storyboards</div></div></div>
+            <div class="tool-item"><div class="toggle-switch on" style="width:36px;height:20px;"></div><div class="tool-info"><div class="tool-name">Search Content Library</div><div class="tool-desc">Search past content by format, date, keywords</div></div></div>
+            <div class="tool-item"><div class="toggle-switch off" style="width:36px;height:20px;"></div><div class="tool-info"><div class="tool-name">Schedule Publish</div><div class="tool-desc">Schedule content for publishing to platforms</div></div></div>
+            <div class="tool-item"><div class="toggle-switch off" style="width:36px;height:20px;"></div><div class="tool-info"><div class="tool-name">Store Memory</div><div class="tool-desc">Save learned preferences or corrections</div></div></div>
+            <div class="tool-item"><div class="toggle-switch off" style="width:36px;height:20px;"></div><div class="tool-info"><div class="tool-name">Recall Memory</div><div class="tool-desc">Retrieve client preferences for generation</div></div></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Custom Instructions -->
+      <div class="card">
+        <div class="card-header"><h3>&#128221; Custom Instructions</h3><span style="font-size:12px;color:var(--text-muted);">234/500</span></div>
+        <div class="card-body">
+          <textarea class="custom-textarea">Always prioritize sustainable fashion angles. Use lifestyle photography references over studio shots. Avoid mentioning competitor brands. When generating carousels, prefer 5-slide format over 4-slide. Include trending hashtags relevant to the US market.</textarea>
+          <div style="margin-top:12px;text-align:right;"><button class="btn btn-primary">Save Changes</button></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>
