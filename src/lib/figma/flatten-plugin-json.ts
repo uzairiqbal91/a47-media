@@ -60,8 +60,15 @@ function flattenChildren(
   const result: PluginChild[] = []
 
   for (const child of children) {
-    const absX = parentX + child.x
-    const absY = parentY + child.y
+    let absX = parentX + child.x
+    let absY = parentY + child.y
+
+    // Handle relativeTransform with Y-flip (e.g. gradient overlay flipped vertically)
+    // Transform [[1,0,x],[0,-1,y]] means y-flip: actual render position = y - height
+    const rt = child.relativeTransform
+    if (rt && Array.isArray(rt) && rt[1]?.[1] === -1) {
+      absY = parentY + child.y - child.height
+    }
 
     if (child.type === 'FRAME' && child.children && child.children.length > 0) {
       // This is a nested frame (like the red banner "Frame 1" or button "Frame 2")
@@ -127,13 +134,22 @@ function flattenChildren(
           result.push(...flatChildren)
         }
       } else if (child.layerPreview || child.exportedImage) {
-        // Frame without solid fill but with a preview image (e.g. Isolation_Mode, logo)
-        // Keep as-is — VPS already handles these correctly with transparent PNGs
-        result.push({
-          ...child,
-          x: absX,
-          y: absY,
-        })
+        // Frame without fill but with a preview image.
+        // If it contains TEXT children, we must flatten to get absolute coordinates
+        // (VPS would use relative positions otherwise). Non-text composites
+        // (Isolation_Mode, logos) are kept as-is — VPS handles them correctly.
+        const hasTextChild = child.children.some((c: any) => c.type === 'TEXT')
+        if (hasTextChild) {
+          const flatChildren = flattenChildren(child.children, absX, absY)
+          result.push(...flatChildren)
+        } else {
+          // Pure composite (no text) — keep as-is for VPS (e.g. Isolation_Mode, logos)
+          result.push({
+            ...child,
+            x: absX,
+            y: absY,
+          })
+        }
       } else {
         // Frame without fill or preview — just flatten children
         const flatChildren = flattenChildren(child.children, absX, absY)
@@ -141,9 +157,13 @@ function flattenChildren(
       }
     } else if (child.type === 'GROUP' && child.children && child.children.length > 0) {
       if (child.exportedImage || child.layerPreview) {
-        // Group has a pre-rendered image — keep as-is, VPS handles correctly
+        // Group has a pre-rendered image — convert to RECTANGLE so VPS treats it
+        // as a single image layer (VPS skips empty GROUPs). Strip children to
+        // prevent VPS from extracting them with wrong relative coordinates.
+        const { children: _stripped, ...rest } = child
         result.push({
-          ...child,
+          ...rest,
+          type: 'RECTANGLE',
           x: absX,
           y: absY,
         })
