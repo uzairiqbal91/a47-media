@@ -1110,13 +1110,13 @@ New workspace-scoped routes are additive. After migration cutover, old routes ca
 
 ## Documentation Plan
 
-> **Status:** Implementation complete (2026-03-18). Documentation updates pending.
+> **Status:** Implementation and documentation complete (2026-03-18).
 
-- [ ] Update CLAUDE.md with workspace model, new routes, agent architecture
-- [ ] Create `docs/WORKSPACE-MODEL.md` — Schema, RLS, migration guide
-- [ ] Create `docs/AGENT-ARCHITECTURE.md` — Agent loop, tools, memory, streaming
-- [ ] Update `docs/ARCHITECTURE.md` — New file paths, ER diagram
-- [ ] Update `docs/HISTORY.md` — Each phase completion
+- [x] Update CLAUDE.md with workspace model, new routes, agent architecture
+- [x] Create `docs/WORKSPACE-MODEL.md` — Schema, RLS, migration guide
+- [x] Create `docs/AGENT-ARCHITECTURE.md` — Agent loop, tools, memory, streaming
+- [x] Update `docs/ARCHITECTURE.md` — New file paths, ER diagram
+- [x] Update `docs/HISTORY.md` — Each phase completion
 
 ## Sources & References
 
