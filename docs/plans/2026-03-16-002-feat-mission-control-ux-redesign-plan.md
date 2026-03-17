@@ -16,8 +16,8 @@ origin: docs/brainstorms/2026-03-16-mission-control-ux-redesign-brainstorm.md
 
 ### Key Improvements (from 14 parallel agents)
 
-1. **RLS strategy upgraded**: IN-subquery pattern (evaluated once per query) replaces function-per-row pattern. Role-based helpers (`is_workspace_owner` + `is_workspace_member`) for privilege separation.
-2. **Agent execution decoupled from SSE**: Agent tasks run via durable Postgres queue + cron, not inline with SSE connection. SSE becomes notification-only channel. Prevents Vercel timeout fragility.
+1. **RLS strategy upgraded**: ~~IN-subquery with role-based helpers~~ **TRIAGE #291: Simplified to single-owner model.** `created_by = auth.uid()` on workspaces. No members table. Ownership-based RLS on all workspace-scoped tables.
+2. **Agent execution**: ~~Queue-only via cron~~ **TRIAGE #289: Fast-path inline + queue safety net.** Chat POST runs agent loop inline (maxDuration=300). 60s cron as safety net. CAS `processing → executing` for idempotency (#298). Pause/resume for multi-turn (#290).
 3. **Credit system kept on publisher_id during coexistence**: No split-brain billing. Workspace credits are post-migration only.
 4. **All JSONB columns typed**: `AgentConfig`, `AgentTask`, `AgentMessage` metadata all get TypeScript interfaces + Zod validators at read boundaries.
 5. **SSE + Realtime deduplication**: Messages keyed by DB ID in Map, not array index. Prevents duplicate/out-of-order rendering.
@@ -34,6 +34,37 @@ origin: docs/brainstorms/2026-03-16-mission-control-ux-redesign-brainstorm.md
 - Two-phase cancellation required (client AbortController + server-side status check in DB)
 - Pipeline.ts (1300 lines) must be refactored into importable functions before Phase 3 — add as explicit Phase 1 work item
 - Consider splitting Phase 1 into 1A (schema + API) and 1B (migration tooling)
+
+---
+
+## Triage Decisions (2026-03-17)
+
+**Reviewed by:** 7 parallel agents (Security Sentinel, Performance Oracle, Architecture Strategist, TypeScript Reviewer, Code Simplicity Reviewer, Agent-Native Reviewer, Learnings Researcher). 17 findings created, triaged into 5 P1 + 10 P2 + 2 P3. Todo files: `todos/287-303`.
+
+### P1 Decisions (Applied to plan below)
+
+| # | Decision | Impact |
+|---|----------|--------|
+| 291 | **Single-owner workspaces** — drop `client_workspace_members` table, use `created_by` as owner. No RBAC, no members API, no RLS benchmarking. | Simplifies Phase 1 by weeks, removes ~500 lines |
+| 287 | **RLS in CREATE migration** — every new table gets `ENABLE ROW LEVEL SECURITY` + policies in the same migration. No separate step. | Prevents forgotten RLS |
+| 288 | **Scoped service client** — `createWorkspaceScopedClient(workspaceId, userId)` verifies ownership + auto-appends workspace filter. Tool executors never get raw service client. | Prevents cross-tenant IDOR |
+| 289 | **Fast-path inline execution** — chat POST runs agent loop inline (maxDuration=300). 60s cron as safety net only. | <2s chat latency |
+| 290 | **Paused status for multi-turn** — agent returns text without `complete_task` → task set to `paused`. Next user message resumes via new task on same conversation_id. | Enables clarifying questions |
+
+### P2 Decisions (Applied to plan below)
+
+| # | Decision |
+|---|----------|
+| 294 | **Binary confidence scoring** — pass/fail on required fields + text limits. Defer weighted scoring. |
+| 295 | **Keep all 13 agent tools** — moderate simplification (binary scoring, but full tool set). |
+| 296 | **Pipeline orchestration extraction moved to Phase 1A** — extract `prepareRun()` + `routeByFormat()` from `executeAutomation()`. Parallel track, no dependency on migrations. |
+| 298 | **CAS intermediate status** — agent tasks use `executing` intermediate status for webhook/polling claim. |
+| 299 | **NOT NULL cutover gate** — verification script + `ALTER TABLE ... SET NOT NULL` migration as gate for removing old routes. |
+| 300 | **Missing indexes added** — 4 new indexes, 1 redundant removed. |
+| 292 | **Prompt injection guards** — customInstructions: 2000-char limit, delimiters, placed after security rules. store_memory: tagged with source, reviewable. |
+| 293 | **Type all JSONB columns** — discriminated unions for metadata, Zod-derived tool schemas, shared union types. |
+| 301 | **Stale closure prevention** — getState() in async callbacks, RAF-batch Realtime messages. |
+| 297 | **Won't fix** — keep 4-phase structure (phase collapse rejected). |
 
 ---
 
@@ -137,7 +168,7 @@ The current platform is designed for one user creating one content piece at a ti
 > ```
 
 ```sql
--- Core workspace tables
+-- Core workspace table (TRIAGE #291: single-owner model, no members table)
 CREATE TABLE public.client_workspaces (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   name text NOT NULL,
@@ -145,95 +176,74 @@ CREATE TABLE public.client_workspaces (
   lens_id uuid REFERENCES public.lenses(id),     -- primary House Lens
   brand_kit_id uuid REFERENCES public.brand_kits(id),
   agent_config jsonb DEFAULT '{}',                -- autonomy thresholds, preferred formats
-  created_by uuid NOT NULL REFERENCES auth.users(id),
+  created_by uuid NOT NULL REFERENCES auth.users(id),  -- single owner
   created_at timestamptz DEFAULT now(),
   updated_at timestamptz DEFAULT now(),
   archived_at timestamptz                         -- soft delete for offboarding
 );
 
-CREATE TABLE public.client_workspace_members (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  workspace_id uuid NOT NULL REFERENCES public.client_workspaces(id) ON DELETE CASCADE,
-  user_id uuid NOT NULL REFERENCES auth.users(id),
-  role text NOT NULL CHECK (role IN ('owner', 'member')) DEFAULT 'member',
-  created_at timestamptz DEFAULT now(),
-  UNIQUE(workspace_id, user_id)
-);
+-- RLS: simple ownership check (no members table needed for internal team)
+ALTER TABLE public.client_workspaces ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "owner_all" ON public.client_workspaces
+  FOR ALL TO authenticated
+  USING (created_by = (SELECT auth.uid()) AND archived_at IS NULL)
+  WITH CHECK (created_by = (SELECT auth.uid()));
 
--- Performance indexes for RLS
-CREATE INDEX idx_cwm_user ON client_workspace_members(user_id);
-CREATE INDEX idx_cwm_composite ON client_workspace_members(workspace_id, user_id);
+CREATE INDEX idx_cw_created_by ON client_workspaces(created_by);
 ```
 
-#### Decision 2: RLS Strategy — IN-Subquery + Role-Based Helpers
+> **TRIAGE #291 (2026-03-17):** Removed `client_workspace_members` table + role-based RBAC. A47 is an internal agency with <10 trusted operators. Single-owner model (`created_by = auth.uid()`) is sufficient. If shared workspaces are needed later, add as a feature request.
 
-> **Research insight (Performance Oracle):** SECURITY DEFINER PL/pgSQL functions cannot be inlined by Postgres — each invocation has ~0.05-0.1ms overhead. At 1000 rows evaluated, that's 50-100ms just for RLS. Use IN-subquery pattern for SELECT policies (evaluated once per query as a semi-join), reserve helper functions for INSERT/UPDATE/DELETE (executed once per operation).
+#### Decision 2: RLS Strategy — Ownership-Based (Simplified)
 
-> **Research insight (Security Sentinel):** A single `is_workspace_member()` with no role distinction means members can archive workspaces, remove owners, and modify agent config. Create role-specific helpers.
+> **TRIAGE #291 + #287 (2026-03-17):** With single-owner workspaces, RLS simplifies dramatically. No IN-subquery needed, no helper functions, no benchmarking. Every table uses an ownership IN-subquery against `client_workspaces.created_by`.
 
 ```sql
--- Role-based SECURITY DEFINER helpers (for INSERT/UPDATE/DELETE — runs once per operation)
-CREATE OR REPLACE FUNCTION public.is_workspace_member(p_workspace_id uuid)
-RETURNS boolean
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
-AS $$
-BEGIN
-  RETURN EXISTS(
-    SELECT 1 FROM public.client_workspace_members
-    WHERE workspace_id = p_workspace_id
-    AND user_id = (SELECT auth.uid())
-  );
-END;
-$$;
+-- RLS pattern for workspace-scoped tables (TRIAGE #287: RLS in CREATE migration)
+-- Applied to: runs, content_outputs, agent_tasks, agent_conversations, agent_messages, etc.
 
-CREATE OR REPLACE FUNCTION public.is_workspace_owner(p_workspace_id uuid)
-RETURNS boolean
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
-AS $$
-BEGIN
-  RETURN EXISTS(
-    SELECT 1 FROM public.client_workspace_members
-    WHERE workspace_id = p_workspace_id
-    AND user_id = (SELECT auth.uid())
-    AND role = 'owner'
-  );
-END;
-$$;
-
--- SELECT policies: IN-subquery pattern (evaluated ONCE per query, not per row)
-CREATE POLICY "workspace_member_select" ON public.runs
+CREATE POLICY "workspace_owner_select" ON public.runs
 FOR SELECT TO authenticated
 USING (
   client_workspace_id IN (
-    SELECT workspace_id FROM public.client_workspace_members
-    WHERE user_id = (SELECT auth.uid())
+    SELECT id FROM public.client_workspaces
+    WHERE created_by = (SELECT auth.uid()) AND archived_at IS NULL
   )
 );
 
--- INSERT/UPDATE: helper function (runs once per operation, acceptable overhead)
-CREATE POLICY "workspace_member_insert" ON public.runs
+CREATE POLICY "workspace_owner_insert" ON public.runs
 FOR INSERT TO authenticated
-WITH CHECK (public.is_workspace_member(client_workspace_id));
+WITH CHECK (
+  client_workspace_id IN (
+    SELECT id FROM public.client_workspaces
+    WHERE created_by = (SELECT auth.uid())
+  )
+);
 
--- DELETE: owner-only for destructive operations
-CREATE POLICY "workspace_owner_delete" ON public.client_workspaces
+CREATE POLICY "workspace_owner_delete" ON public.runs
 FOR DELETE TO authenticated
-USING (public.is_workspace_owner(id));
+USING (
+  client_workspace_id IN (
+    SELECT id FROM public.client_workspaces
+    WHERE created_by = (SELECT auth.uid())
+  )
+);
 ```
 
-**Critical index — must lead with user_id** (the IN-subquery filters by user_id first):
-```sql
-CREATE INDEX idx_cwm_user_first ON client_workspace_members(user_id, workspace_id);
-```
-
-**Archived workspace guard** — add to membership check:
-```sql
--- Membership function should verify workspace is not archived
-AND EXISTS (
-  SELECT 1 FROM public.client_workspaces
-  WHERE id = p_workspace_id AND archived_at IS NULL
-)
-```
+> **TRIAGE #288: Service client authorization boundary.** Agent tool executors run background tasks without cookie auth, so they use `createServiceClient()` (bypasses RLS). To prevent cross-tenant IDOR, all tool executors must use:
+>
+> ```typescript
+> // src/lib/workspace/workspace-scoped-client.ts
+> async function createWorkspaceScopedClient(workspaceId: string, userId: string) {
+>   const client = createServiceClient()
+>   // Verify ownership (throws if not owner)
+>   const { data } = await client.from('client_workspaces')
+>     .select('id').eq('id', workspaceId).eq('created_by', userId).single()
+>   if (!data) throw new Error('Not workspace owner')
+>   // Return scoped helpers that auto-append .eq('client_workspace_id', workspaceId)
+>   return createScopedHelpers(client, workspaceId)
+> }
+> ```
 
 #### Decision 3: Coexistence Strategy — Feature-Flagged Parallel Routes
 
@@ -251,7 +261,9 @@ src/app/mission-control/   # New Mission Control home
 - Data migration is per-operator: when an operator opts in, their lenses/content are clustered into workspaces
 - Final cutover: old routes removed after all operators are migrated
 
-#### Decision 4: Agent Execution — Background Job Queue via Supabase
+#### Decision 4: Agent Execution — Fast-Path Inline + Queue Safety Net
+
+> **TRIAGE #289 (2026-03-17):** Two-path execution strategy. Chat POST runs agent loop inline for <2s latency. 60s cron as safety net for crashed fast-path and automation triggers.
 
 ```sql
 CREATE TABLE public.agent_tasks (
@@ -260,22 +272,48 @@ CREATE TABLE public.agent_tasks (
   triggered_by uuid NOT NULL REFERENCES auth.users(id),
   trigger_type text NOT NULL CHECK (trigger_type IN ('chat', 'automation', 'cron')),
   conversation_id uuid REFERENCES public.agent_conversations(id),
+  -- TRIAGE #298: added 'executing' intermediate status for CAS claims
+  -- TRIAGE #290: 'paused' status for multi-turn conversations
   status text NOT NULL DEFAULT 'pending'
-    CHECK (status IN ('pending', 'running', 'paused', 'completed', 'failed', 'cancelled')),
+    CHECK (status IN ('pending', 'processing', 'executing', 'paused', 'completed', 'failed', 'cancelled')),
   task_type text NOT NULL,  -- 'generate_content', 'research_topics', 'publish', etc.
-  input jsonb NOT NULL,     -- function arguments
-  output jsonb,             -- result data
+  input jsonb NOT NULL,     -- function arguments (typed per task_type, see #293)
+  output jsonb,             -- result data (typed per task_type, see #293)
   error text,
-  steps jsonb DEFAULT '[]', -- [{step, status, started_at, completed_at, result}]
+  steps jsonb DEFAULT '[]', -- [{step, status, started_at, completed_at, result}] (see #293)
   created_at timestamptz DEFAULT now(),
   updated_at timestamptz DEFAULT now()
 );
 
+-- TRIAGE #287: RLS in CREATE migration
+ALTER TABLE public.agent_tasks ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "workspace_owner_all" ON public.agent_tasks
+  FOR ALL TO authenticated
+  USING (workspace_id IN (SELECT id FROM public.client_workspaces WHERE created_by = (SELECT auth.uid())));
+
+-- TRIAGE #300: indexes for drain function + workspace queries
 CREATE INDEX idx_agent_tasks_workspace_status
-  ON agent_tasks(workspace_id, status) WHERE status IN ('pending', 'running');
+  ON agent_tasks(workspace_id, status) WHERE status IN ('pending', 'processing', 'executing');
+CREATE INDEX idx_agent_tasks_drain
+  ON agent_tasks(status, created_at ASC) WHERE status = 'pending';
+CREATE INDEX idx_agent_tasks_workspace_recent
+  ON agent_tasks(workspace_id, created_at DESC);
 ```
 
-Agent pipelines use `createServiceClient()` (bypasses RLS) with application-level workspace membership checks. This is necessary because agents run asynchronously (cron, background tasks) without cookie-based auth sessions.
+**Two-path execution (TRIAGE #289):**
+1. **Fast path (chat-triggered):** `POST /api/agent/[workspaceId]/chat` creates `agent_task` row (status `pending`) → CAS to `processing` → runs agent loop inline (maxDuration=300) → SSE streams progress. If request dies, task stays `pending` for cron pickup.
+2. **Slow path (cron/automation):** `/api/cron/agent-queue` (60s interval) picks up `pending` tasks. Safety net for crashed fast-path and automation-triggered tasks.
+3. **CAS guard (TRIAGE #298):** `processing → executing` transition prevents double-execution. Only one handler wins; loser gets null and bails. On transient failure, catch block resets to `processing`.
+
+**Pause/resume for multi-turn (TRIAGE #290):**
+- Agent returns text without calling `complete_task` → set task status to `paused`
+- Conversation state already persisted in `agent_messages`
+- Next user message creates new task referencing same `conversation_id`, resumes from context
+- Stale cleanup excludes `paused` tasks (or uses 24h timeout instead of 30min)
+
+**Status flow:** `pending → processing → executing → completed/failed/cancelled` or `pending → processing → paused → (new task resumes)`
+
+Agent pipelines use `createWorkspaceScopedClient()` (TRIAGE #288) — verifies ownership + auto-scopes queries. Never raw `createServiceClient()`.
 
 > **Research insight (Performance Oracle + Architecture Strategist + Frontend Races):** Three independent reviewers flagged SSE-as-execution as an anti-pattern. Running multi-step pipelines inside an SSE handler couples execution lifetime to network connection lifetime. With Vercel's 120s `maxDuration` and pipelines taking 60-90s, this is fragile. **Decouple execution from SSE:**
 >
@@ -296,6 +334,15 @@ CREATE TABLE public.agent_conversations (
   created_at timestamptz DEFAULT now()
 );
 
+-- TRIAGE #287: RLS in CREATE migration
+ALTER TABLE public.agent_conversations ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "workspace_owner_all" ON public.agent_conversations
+  FOR ALL TO authenticated
+  USING (workspace_id IN (SELECT id FROM public.client_workspaces WHERE created_by = (SELECT auth.uid())));
+
+-- TRIAGE #300: index for listing conversations per workspace
+CREATE INDEX idx_agent_conversations_workspace ON agent_conversations(workspace_id, created_at DESC);
+
 CREATE TABLE public.agent_messages (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   conversation_id uuid NOT NULL REFERENCES public.agent_conversations(id) ON DELETE CASCADE,
@@ -303,13 +350,19 @@ CREATE TABLE public.agent_messages (
   message_type text NOT NULL DEFAULT 'text'
     CHECK (message_type IN ('text', 'status', 'content_preview', 'structured_choice', 'error', 'tool_call')),
   content text NOT NULL,
-  metadata jsonb DEFAULT '{}',  -- linked run_id, task_id, content_output_id, confidence_score
+  metadata jsonb DEFAULT '{}',  -- typed per message_type (see #293)
   created_at timestamptz DEFAULT now()
 );
 
+-- TRIAGE #287: RLS in CREATE migration
+ALTER TABLE public.agent_messages ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "workspace_owner_all" ON public.agent_messages
+  FOR ALL TO authenticated
+  USING (workspace_id IN (SELECT id FROM public.client_workspaces WHERE created_by = (SELECT auth.uid())));
+
 CREATE INDEX idx_agent_messages_conv ON agent_messages(conversation_id, created_at);
 
--- Denormalize workspace_id onto agent_messages (eliminates subquery in trigger)
+-- Denormalize workspace_id onto agent_messages (eliminates subquery in trigger + RLS)
 ALTER TABLE agent_messages ADD COLUMN workspace_id uuid;
 
 -- Broadcast trigger with safety: SET search_path, BEGIN/EXCEPTION guard
@@ -381,25 +434,26 @@ CREATE TABLE public.workspace_content_stats (
 -- Mission Control reads this single-row-per-workspace table instead of aggregating content_outputs
 ```
 
-#### Decision 7: Confidence Scoring — Rule-Based V1
+#### Decision 7: Confidence Scoring — Binary Pass/Fail V1
 
-Composite score (0-100) from deterministic signals:
+> **TRIAGE #294 (2026-03-17):** Simplified to binary pass/fail. No TF-IDF, no historical rates, no weighted signals. Add complexity when operator rejection data exists.
 
-| Signal | Weight | Calculation |
-|--------|--------|-------------|
-| Text limit compliance | 25% | All fields within character limits = 100. Each violation = -20 per field. |
-| Format spec adherence | 25% | Required fields present = 100. Missing fields = 0. |
-| Lens keyword overlap | 25% | TF-IDF similarity between generated content and lens `json_payload` keywords. |
-| Historical approval rate | 25% | Rolling 30-day approval rate for same format + lens combo. Default 75% if <5 data points. |
+```typescript
+// src/lib/agent/confidence-scorer.ts (~20 lines)
+function scoreContent(output: ContentOutput): 'pass' | 'fail' {
+  const fieldsPresent = checkRequiredFields(output);   // all required fields non-empty
+  const withinLimits = checkTextLimits(output);         // all text within char limits
+  return fieldsPresent && withinLimits ? 'pass' : 'fail';
+}
+```
 
-**Thresholds** (configurable per workspace via `agent_config`):
-- 90%+ → Auto-approve, schedule for publishing
-- 70-89% → Flagged for review in content feed
-- <70% → Held as draft, operator must explicitly approve
+**Behavior:**
+- `pass` → auto-approvable (if workspace has `auto_approve_enabled = true`)
+- `fail` → flagged for review in content feed (`review_status = 'pending_review'`)
+- Auto-approve disabled by default on all workspaces. Operators enable when ready.
+- `reviewed_by` column tracks who approved (operator or auto-approve system).
 
-> **Research insight (Simplicity Reviewer):** Consider starting even simpler: binary pass/fail on two checks: (1) all required fields present, (2) all text fields within character limits. If both pass → auto-approve. If either fails → flag for review. This covers the actual failure modes of the existing content pipeline (truncated JSON, missing fields). Add TF-IDF and historical signals when you have operator rejection data to learn from. The weighted composite scoring is a tuning problem that can be deferred.
-
-> **Research insight (Security Sentinel):** Add a "shadow mode" for the first 30 days where auto-approve scores content but still flags for review. Log all auto-approve decisions for audit. Require explicit opt-in per workspace to enable auto-publish (not just auto-approve).
+> **Deferred:** TF-IDF lens overlap, historical approval rates, weighted composite scoring. Revisit after 3 months of operator rejection data.
 
 #### Decision 8: Agent Function-Calling Interface
 
@@ -492,11 +546,9 @@ Each tool maps to existing API route logic (reused, not rewritten).
 
 ```mermaid
 erDiagram
-    auth_users ||--o{ client_workspace_members : "has memberships"
+    auth_users ||--o{ client_workspaces : "owns (created_by)"
     auth_users ||--o{ publishers : "has profile"
 
-    client_workspaces ||--o{ client_workspace_members : "has members"
-    client_workspaces ||--o{ workspace_credits : "has credits"
     client_workspaces ||--|| lenses : "primary lens"
     client_workspaces ||--o| brand_kits : "brand kit"
     client_workspaces ||--o{ agent_conversations : "has conversations"
@@ -511,12 +563,6 @@ erDiagram
 
     runs ||--o{ content_outputs : "produces"
     content_outputs ||--o{ content_output_posts : "posted to"
-
-    client_workspace_members {
-        uuid workspace_id FK
-        uuid user_id FK
-        text role
-    }
 
     client_workspaces {
         uuid id PK
@@ -558,11 +604,6 @@ erDiagram
         uuid reviewed_by FK
     }
 
-    workspace_credits {
-        uuid id PK
-        uuid workspace_id FK
-        integer balance
-    }
 ```
 
 #### File Structure (New Routes)
@@ -593,8 +634,7 @@ src/app/
 │   │   └── tasks/route.ts        # Agent task management
 │   ├── workspaces/
 │   │   ├── route.ts              # CRUD workspaces
-│   │   ├── [id]/route.ts         # Get/update/archive workspace
-│   │   └── [id]/members/route.ts # Manage members
+│   │   └── [id]/route.ts         # Get/update/archive workspace
 │   ├── content-feed/
 │   │   ├── route.ts              # Feed query (workspace-scoped, filtered)
 │   │   ├── [id]/review/route.ts  # Approve/reject/regenerate
@@ -735,52 +775,63 @@ src/stores/
 
 **Goal**: Client workspaces exist, data is workspace-scoped, new navigation shell works alongside old routes.
 
+> **TRIAGE updates applied:** Single-owner model (#291), RLS in CREATE migrations (#287), pipeline extraction to 1A (#296), removed members table/API, removed workspace_credits table, simplified RLS (no benchmarking needed), added NOT NULL cutover gate (#299).
+
+**Phase 1A (Weeks 1-2): Schema + API + Pipeline Extraction**
+
 **Database migrations:**
-1. Create `client_workspaces` + `client_workspace_members` tables
-2. Create `workspace_credits` table (mirrors existing `credits` pattern)
-3. Add `client_workspace_id` (nullable) to: `runs`, `content_outputs`, `lenses`, `brand_kits`, `automations`, `social_connections`, `ai_video_generations`, `brand_documents`, `user_templates`
-4. Create `is_workspace_member()` helper function
-5. Add new RLS policies (additive — old policies stay during coexistence)
-6. Add `review_status`, `confidence_score`, `reviewed_by`, `reviewed_at`, `rejection_reason` to `content_outputs`
-7. Create composite indexes for feed queries
+1. Create `client_workspaces` table with RLS (single-owner: `created_by = auth.uid()`)
+2. Add `client_workspace_id` (nullable) to: `runs`, `content_outputs`, `lenses`, `brand_kits`, `automations`, `social_connections`, `ai_video_generations`, `brand_documents`, `user_templates`
+3. Add ownership-based RLS policies on all modified tables (additive — old policies stay during coexistence)
+4. Add `review_status`, `confidence_score`, `reviewed_by`, `reviewed_at`, `rejection_reason` to `content_outputs`
+5. Create composite indexes for feed queries + workspace queries (#300)
+6. Add `workspace_id` FK to `credit_transactions` for per-client cost reporting (no separate credits table)
 
 **API routes:**
-- `POST /api/workspaces` — Create workspace (auto-add creator as owner)
+- `POST /api/workspaces` — Create workspace (creator = owner via `created_by`)
 - `GET /api/workspaces` — List workspaces for current user
-- `GET /api/workspaces/[id]` — Workspace detail with lens, brand kit, stats
+- `GET /api/workspaces/[id]` — Workspace detail with lens, brand kit, inline aggregation stats
 - `PATCH /api/workspaces/[id]` — Update workspace config
 - `DELETE /api/workspaces/[id]` — Archive (soft delete)
-- `POST /api/workspaces/[id]/members` — Add member
-- `DELETE /api/workspaces/[id]/members/[userId]` — Remove member
+
+**Pipeline extraction (TRIAGE #296):** Extract orchestration from `executeAutomation()` into shared module:
+- `prepareRun()` — stale-run guard, in-progress check, lens loading
+- `routeByFormat()` — format-routing switch (carousel/video/text/audio)
+- Keep `executeAutomation()` as thin wrapper calling shared pieces
+- Agent loop and automation cron both use shared orchestrator
 
 **Frontend:**
 - `WorkspaceSidebar.tsx` — Client list with status badges
 - `WorkspaceLayout.tsx` — Shell with sidebar + header + tabs
-- `WorkspaceProvider.tsx` — Context for workspace data
-- `MissionControlDashboard.tsx` — Placeholder with workspace list + basic stats
+- `WorkspaceProvider.tsx` — Context for workspace data (typed interface: `WorkspaceContext`)
+- `MissionControlDashboard.tsx` — Placeholder with workspace list + inline aggregation stats
 - Navigation: feature-flagged — `ENABLE_WORKSPACE_UI=true` shows new sidebar, `false` shows old
+
+**Phase 1B (Weeks 3-4): Data Migration + Cutover Tooling**
 
 **Data migration tooling:**
 - Script to cluster existing content by lens → create workspace per lens
 - Script to reassign `client_workspace_id` on existing rows
-- Script to migrate `credits` → `workspace_credits`
 - Script to migrate `social_connections` to workspace scope
+- Old-route verification (confirm existing routes still work)
+
+**NOT NULL cutover gate (TRIAGE #299):**
+- Verification script asserting zero NULL `client_workspace_id` rows remain
+- Prepared `ALTER TABLE ... SET NOT NULL` migration (run at cutover)
+- This is the gate for removing old `dashboard/` routes
+
+**Shared utilities:**
+- `parseIntEnv()` utility for safe numeric env var parsing (prevents NaN bypass)
+- `createWorkspaceScopedClient()` wrapper (#288) — ready for Phase 3 tool executors
 
 **Success criteria:**
 - Operator can create/configure client workspaces
 - Old routes still work unchanged
 - New workspace routes show workspace-scoped data
-- RLS properly isolates workspace data between operators
+- RLS properly isolates workspace data between operators (simple ownership check, no benchmarking needed)
+- Pipeline orchestration functions extracted and importable
 
-> **Research insight (Architecture Strategist):** Split Phase 1 into 1A and 1B:
-> - **Phase 1A (Weeks 1-2):** Schema design + tables + RLS benchmarking + workspace CRUD API + navigation shell
-> - **Phase 1B (Weeks 3-4):** Data migration tooling (cluster by lens, reassign workspace IDs) + old-route verification + pipeline.ts refactoring into importable functions (prerequisite for Phase 3)
-
-> **Research insight (Learnings):** Pipeline.ts at 1300 lines is the agent's backbone but is tightly coupled to automation context. Extract `selectArticle()`, `generateAnglesForRun()`, `generateStoryboardForRun()`, `generateContentForRun()` into standalone importable functions as explicit Phase 1B work item. This unblocks Phase 3.
-
-> **Research insight (Learnings):** New cron routes for agent tasks must guard `!cronSecret` before comparison (CRON_SECRET undefined bypass). All new numeric env vars (`MAX_WORKSPACE_CONCURRENT_TASKS`, `MAX_AGENT_ITERATIONS`) must use a shared `parseIntEnv` utility to prevent NaN bypass.
-
-**Estimated effort:** 4 weeks (schema design is the critical path; requires careful RLS benchmarking)
+**Estimated effort:** 4 weeks (simplified — no members table, no RLS benchmarking, no credits migration)
 
 ---
 
@@ -984,8 +1035,7 @@ New workspace-scoped routes are additive. After migration cutover, old routes ca
 
 ### Functional Requirements
 
-- [ ] Operator can create client workspaces with name, slug, House Lens, brand kit
-- [ ] Operator can invite other operators to a workspace
+- [ ] Operator can create client workspaces with name, slug, House Lens, brand kit (single-owner)
 - [ ] Mission Control shows real-time agent activity across all workspaces
 - [ ] Mission Control shows attention queue (items needing review, failed tasks)
 - [ ] Agent chat accepts natural language commands and executes content pipeline
@@ -1001,7 +1051,7 @@ New workspace-scoped routes are additive. After migration cutover, old routes ca
 
 ### Non-Functional Requirements
 
-- [ ] RLS policies benchmarked: feed query < 200ms for 1000+ items
+- [ ] RLS policies use simple ownership check (no benchmarking needed with single-owner model)
 - [ ] Agent chat response starts streaming within 2 seconds
 - [ ] Content feed pagination: cursor-based, 20 items per page
 - [ ] Mission Control loads in < 1 second (cached aggregation)
@@ -1010,7 +1060,7 @@ New workspace-scoped routes are additive. After migration cutover, old routes ca
 
 ### Quality Gates
 
-- [ ] All new tables have RLS policies with negative test cases (User B cannot access User A's workspace)
+- [ ] All new tables have RLS policies in CREATE migration with negative test cases (User B cannot access User A's workspace)
 - [ ] All API routes have auth + workspace membership checks
 - [ ] Agent loop has max iteration guard (15) and cancellation support
 - [ ] Error messages never expose internal details to chat
@@ -1036,11 +1086,11 @@ New workspace-scoped routes are additive. After migration cutover, old routes ca
 
 | Risk | Severity | Probability | Mitigation |
 |------|----------|-------------|------------|
-| RLS performance regression with join-based policies | High | Medium | **Updated:** Use IN-subquery for SELECT (once/query), helper functions for mutations only. Benchmark Week 1. Fallback: denormalized equality. |
+| ~~RLS performance regression~~ | ~~High~~ | ~~Medium~~ | **TRIAGE #291: Eliminated.** Single-owner model uses simple `created_by = auth.uid()` — no joins, no subqueries on members table, no benchmarking needed. |
 | Agent reliability (hallucinated tool calls, infinite loops) | High | Medium | Max iteration guard, `complete_task` explicit completion, input validation, IDOR guards on all tool executors, idempotency on mutations. |
-| Service client privilege escalation | High | Medium | **New (Security):** Workspace ID from URL only (never LLM output). Re-verify membership per tool. Join resource IDs against workspace_id. |
+| Service client privilege escalation | High | Medium | **TRIAGE #288:** `createWorkspaceScopedClient()` wrapper verifies ownership + auto-scopes. Tool executors never get raw service client. |
 | Data migration corrupts existing content | High | Low | Reversible migration (nullable `client_workspace_id`), backup before migration, per-operator opt-in. Verify no rows assigned to workspaces where creator is not a member. |
-| SSE connection drops mid-pipeline on Vercel | High | Medium | **New (Architecture):** Decouple execution from SSE. Agent tasks run via durable queue + cron. SSE is notification-only. |
+| SSE connection drops mid-pipeline on Vercel | Medium | Medium | **TRIAGE #289:** Fast-path inline (maxDuration=300) + queue safety net. If request dies, cron picks up pending task. CAS prevents double-execution. |
 | SSE + Realtime message duplication | High | High | **New (Frontend Races):** ID-keyed Map dedup. Both channels push into same Map. Render from sorted values. |
 | 16-week timeline slips | Medium | Medium | Phases are independently valuable. Phase 1+2 alone delivers significant value. Consider Simplicity Reviewer's recommendation to defer agent chat. |
 | Supabase Realtime at scale | Medium | Low | Broadcast from Database is efficient. Subscribe active workspace only. Poll inactive workspaces (30s). Channel lifecycle manager with cleanup. |
