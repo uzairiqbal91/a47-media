@@ -17,7 +17,7 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
     .from('client_workspaces')
     .select(`
       *,
-      lenses (id, name, description, topics, audience, tone_of_voice),
+      lenses!client_workspaces_lens_id_fkey (id, name, description, topics, audience, tone_of_voice),
       brand_kits (id, name, primary_color, secondary_color, logo_url),
       workspace_content_stats (
         draft_count,

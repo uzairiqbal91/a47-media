@@ -22,7 +22,7 @@ export default async function MissionControlPage({
       .from('client_workspaces')
       .select(`
         id, name, slug,
-        lenses (id, name),
+        lenses!client_workspaces_lens_id_fkey (id, name),
         workspace_content_stats (
           draft_count,
           pending_review_count,

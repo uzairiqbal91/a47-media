@@ -31,7 +31,7 @@ export default async function WorkspaceLayout({
       .from('client_workspaces')
       .select(`
         *,
-        lenses (id, name, description),
+        lenses!client_workspaces_lens_id_fkey (id, name, description),
         brand_kits (id, name),
         workspace_content_stats (
           draft_count,

@@ -14,7 +14,7 @@ export async function GET() {
     .from('client_workspaces')
     .select(`
       *,
-      lenses (id, name),
+      lenses!client_workspaces_lens_id_fkey (id, name),
       brand_kits (id, name),
       workspace_content_stats (
         draft_count,

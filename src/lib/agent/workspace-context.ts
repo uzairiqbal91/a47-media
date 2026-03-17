@@ -26,7 +26,7 @@ export async function buildAgentSystemPrompt(
     .from('client_workspaces')
     .select(`
       id, name, slug, agent_config, lens_id, brand_kit_id,
-      lenses (
+      lenses!client_workspaces_lens_id_fkey (
         id, name,
         lens_versions!inner (
           id, version_number, json_payload
