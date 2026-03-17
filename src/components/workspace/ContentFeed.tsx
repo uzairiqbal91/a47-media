@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { useWorkspace } from './WorkspaceProvider'
 import { ContentFeedItem, type FeedItem } from './ContentFeedItem'
 import { RejectDialog } from './RejectDialog'
+import { PublishDialog } from './PublishDialog'
 import { Loader2 } from 'lucide-react'
 
 interface ContentFeedProps {
@@ -21,6 +22,7 @@ export function ContentFeed({ statusFilter, formatFilter }: ContentFeedProps) {
   const [hasMore, setHasMore] = useState(false)
   const [actioningId, setActioningId] = useState<string | null>(null)
   const [rejectingId, setRejectingId] = useState<string | null>(null)
+  const [publishingId, setPublishingId] = useState<string | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
 
   const fetchFeed = useCallback(
@@ -203,6 +205,7 @@ export function ContentFeed({ statusFilter, formatFilter }: ContentFeedProps) {
             item={item}
             onApprove={handleApprove}
             onReject={handleReject}
+            onPublish={(id) => setPublishingId(id)}
             isActioning={actioningId === item.id}
           />
         ))}
@@ -225,6 +228,24 @@ export function ContentFeed({ statusFilter, formatFilter }: ContentFeedProps) {
         onOpenChange={(open) => !open && setRejectingId(null)}
         onConfirm={handleRejectConfirm}
       />
+
+      {publishingId && (
+        <PublishDialog
+          open={!!publishingId}
+          onOpenChange={(open) => !open && setPublishingId(null)}
+          contentOutputId={publishingId}
+          onPublished={() => {
+            setItems((prev) =>
+              prev.map((item) =>
+                item.id === publishingId
+                  ? { ...item, reviewStatus: 'published' }
+                  : item
+              )
+            )
+            setPublishingId(null)
+          }}
+        />
+      )}
     </>
   )
 }

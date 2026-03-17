@@ -16,6 +16,7 @@ interface WorkspaceListItem {
   name: string
   slug: string
   status?: 'active' | 'idle' | 'warning' | 'error'
+  pendingReviewCount?: number
 }
 
 interface WorkspaceSidebarProps {
@@ -101,6 +102,11 @@ export function WorkspaceSidebar({ workspaces }: WorkspaceSidebarProps) {
                 className={cn('w-2 h-2 rounded-full flex-shrink-0', statusColor)}
               />
               <span className="truncate">{ws.name}</span>
+              {ws.pendingReviewCount != null && ws.pendingReviewCount > 0 && (
+                <span className="ml-auto bg-amber-500 text-white text-[9px] font-bold w-5 h-5 rounded-full flex items-center justify-center flex-shrink-0">
+                  {ws.pendingReviewCount > 9 ? '9+' : ws.pendingReviewCount}
+                </span>
+              )}
             </Link>
           )
         })}

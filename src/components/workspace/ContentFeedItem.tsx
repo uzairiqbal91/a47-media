@@ -30,6 +30,7 @@ interface ContentFeedItemProps {
   item: FeedItem
   onApprove: (id: string) => void
   onReject: (id: string) => void
+  onPublish?: (id: string) => void
   isActioning?: boolean
 }
 
@@ -88,6 +89,7 @@ export function ContentFeedItem({
   item,
   onApprove,
   onReject,
+  onPublish,
   isActioning,
 }: ContentFeedItemProps) {
   const formatKey = getFormatKey(item.format)
@@ -198,7 +200,29 @@ export function ContentFeedItem({
           </div>
         )}
 
-        {(item.reviewStatus === 'approved' || item.reviewStatus === 'published') && (
+        {item.reviewStatus === 'approved' && (
+          <div className="flex gap-1.5">
+            {onPublish && (
+              <Button
+                size="sm"
+                className="text-[11px] h-7 px-3"
+                onClick={() => onPublish(item.id)}
+              >
+                Publish
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="outline"
+              className="text-[11px] h-7 px-3"
+              asChild
+            >
+              <a href={`/dashboard/history/${item.runId}`}>Preview</a>
+            </Button>
+          </div>
+        )}
+
+        {item.reviewStatus === 'published' && (
           <div className="flex gap-1.5">
             <Button
               size="sm"
