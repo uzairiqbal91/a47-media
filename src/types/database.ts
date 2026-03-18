@@ -524,6 +524,7 @@ export interface SelectionCriteria {
 export interface Automation {
   id: string
   publisher_id: string
+  client_workspace_id: string | null
   name: string
   status: AutomationStatus
   schedule_type: ScheduleType

@@ -36,6 +36,7 @@ export const DEFAULT_BRAND_COLORS: BrandColors = {
 export interface BrandKit {
   id: string
   publisher_id: string
+  client_workspace_id: string | null
   colors: BrandColors
   templates: BrandKitTemplate[]
   guidelines?: string          // Optional brand guidelines text

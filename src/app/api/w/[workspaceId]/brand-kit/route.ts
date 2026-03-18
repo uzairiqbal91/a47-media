@@ -1,0 +1,184 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { createClient } from '@/lib/supabase/server'
+import { createWorkspaceScopedClient } from '@/lib/workspace/workspace-scoped-client'
+import type { BrandKitUpdateRequest, BrandColors } from '@/types/brand-kit'
+import { DEFAULT_BRAND_COLORS, MAX_TEMPLATES, MAX_GUIDELINES_LENGTH } from '@/types/brand-kit'
+
+export const maxDuration = 30
+
+// GET - Fetch workspace's linked brand kit
+export async function GET(
+  _request: NextRequest,
+  { params }: { params: Promise<{ workspaceId: string }> }
+) {
+  try {
+    const { workspaceId } = await params
+    const supabase = await createClient()
+    const { data: { user } } = await supabase.auth.getUser()
+
+    if (!user) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+
+    const { client } = await createWorkspaceScopedClient(workspaceId, user.id)
+
+    // Fetch workspace to get brand_kit_id
+    const { data: workspace } = await client
+      .from('client_workspaces')
+      .select('brand_kit_id')
+      .eq('id', workspaceId)
+      .single()
+
+    if (!workspace?.brand_kit_id) {
+      return NextResponse.json({ success: true, brandKit: null })
+    }
+
+    const { data: brandKit, error } = await client
+      .from('brand_kits')
+      .select('*')
+      .eq('id', workspace.brand_kit_id)
+      .single()
+
+    if (error) {
+      console.error('Error fetching workspace brand kit:', error)
+      return NextResponse.json({ error: 'Failed to fetch brand kit' }, { status: 500 })
+    }
+
+    return NextResponse.json({
+      success: true,
+      brandKit: {
+        ...brandKit,
+        colors: brandKit.colors || DEFAULT_BRAND_COLORS,
+        templates: brandKit.templates || [],
+      },
+    })
+  } catch (error: unknown) {
+    if (error instanceof Error && error.message.includes('Not workspace owner')) {
+      return NextResponse.json({ error: 'Workspace not found' }, { status: 404 })
+    }
+    console.error('Error in GET /api/w/[workspaceId]/brand-kit:', error)
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+  }
+}
+
+// POST - Create or update workspace's brand kit
+export async function POST(
+  request: NextRequest,
+  { params }: { params: Promise<{ workspaceId: string }> }
+) {
+  try {
+    const { workspaceId } = await params
+    const supabase = await createClient()
+    const { data: { user } } = await supabase.auth.getUser()
+
+    if (!user) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+
+    const { client } = await createWorkspaceScopedClient(workspaceId, user.id)
+    const body: BrandKitUpdateRequest = await request.json()
+
+    // Validate colors if provided
+    if (body.colors) {
+      const hexRegex = /^#[0-9A-Fa-f]{6}$/
+      const colorKeys: (keyof BrandColors)[] = ['primary', 'secondary', 'accent', 'background', 'text']
+      for (const key of colorKeys) {
+        if (body.colors[key] && !hexRegex.test(body.colors[key])) {
+          return NextResponse.json({ error: `Invalid hex color for ${key}` }, { status: 400 })
+        }
+      }
+    }
+
+    // Validate templates if provided
+    if (body.templates) {
+      if (body.templates.length > MAX_TEMPLATES) {
+        return NextResponse.json({ error: `Maximum ${MAX_TEMPLATES} templates allowed` }, { status: 400 })
+      }
+      for (const template of body.templates) {
+        if (!template.name || template.name.length > 100) {
+          return NextResponse.json({ error: 'Template name must be 1-100 characters' }, { status: 400 })
+        }
+        if (!template.figma_url || !template.figma_url.includes('figma.com')) {
+          return NextResponse.json({ error: 'Template must have a valid Figma URL' }, { status: 400 })
+        }
+      }
+    }
+
+    // Validate guidelines if provided
+    if (body.guidelines && body.guidelines.length > MAX_GUIDELINES_LENGTH) {
+      return NextResponse.json({ error: `Guidelines must be under ${MAX_GUIDELINES_LENGTH} characters` }, { status: 400 })
+    }
+
+    // Fetch workspace to get brand_kit_id
+    const { data: workspace } = await client
+      .from('client_workspaces')
+      .select('brand_kit_id')
+      .eq('id', workspaceId)
+      .single()
+
+    let result
+    if (workspace?.brand_kit_id) {
+      // Update existing brand kit
+      const { data, error } = await client
+        .from('brand_kits')
+        .update({
+          ...(body.colors && { colors: body.colors }),
+          ...(body.templates !== undefined && { templates: body.templates }),
+          ...(body.guidelines !== undefined && { guidelines: body.guidelines }),
+          ...(body.avatar_url !== undefined && { avatar_url: body.avatar_url }),
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', workspace.brand_kit_id)
+        .select()
+        .single()
+
+      if (error) {
+        console.error('Error updating workspace brand kit:', error)
+        return NextResponse.json({ error: 'Failed to update brand kit' }, { status: 500 })
+      }
+      result = data
+    } else {
+      // Create new brand kit and link to workspace
+      const { data, error } = await client
+        .from('brand_kits')
+        .insert({
+          publisher_id: user.id,
+          client_workspace_id: workspaceId,
+          colors: body.colors || DEFAULT_BRAND_COLORS,
+          templates: body.templates || [],
+          guidelines: body.guidelines || null,
+          avatar_url: body.avatar_url || null,
+        })
+        .select()
+        .single()
+
+      if (error) {
+        console.error('Error creating workspace brand kit:', error)
+        return NextResponse.json({ error: 'Failed to create brand kit' }, { status: 500 })
+      }
+
+      // Link brand kit to workspace
+      await client
+        .from('client_workspaces')
+        .update({ brand_kit_id: data.id })
+        .eq('id', workspaceId)
+
+      result = data
+    }
+
+    return NextResponse.json({
+      success: true,
+      brandKit: {
+        ...result,
+        colors: result.colors || DEFAULT_BRAND_COLORS,
+        templates: result.templates || [],
+      },
+    })
+  } catch (error: unknown) {
+    if (error instanceof Error && error.message.includes('Not workspace owner')) {
+      return NextResponse.json({ error: 'Workspace not found' }, { status: 404 })
+    }
+    console.error('Error in POST /api/w/[workspaceId]/brand-kit:', error)
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+  }
+}

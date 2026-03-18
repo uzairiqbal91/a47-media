@@ -13,7 +13,7 @@ export function ChatPanelWrapper({ workspaceId }: { workspaceId: string }) {
   const isOnChatTab = pathname === `/w/${workspaceId}`
 
   return (
-    <div className={isOnChatTab ? '' : 'hidden'}>
+    <div className={isOnChatTab ? 'w-[38%] flex-shrink-0' : 'hidden'}>
       <ChatPanel />
     </div>
   )
