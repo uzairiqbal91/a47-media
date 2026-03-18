@@ -1,14 +1,43 @@
 # A47 Media Workbench - Technical Architecture
 
-**Last Updated: March 13, 2026**
+**Last Updated: March 18, 2026**
 
 ## Overview
 
-A47 Media Workbench is an AI-powered content automation platform that transforms verified news articles into publish-ready multi-format content (video, audio, text, graphic) while maintaining authentic brand voice through the "House Lens" system.
+A47 Media Workbench is an AI-powered content automation platform that transforms verified news articles into publish-ready multi-format content (video, audio, text, graphic) while maintaining authentic brand voice through the “House Lens” system.
 
 **Core Philosophy**: Human-in-the-loop AI assistance where AI augments creativity, humans maintain control, and brand voice is sacred.
 
-See also: [Social Posting](SOCIAL-POSTING.md) (Library “Publish” modal + normalized posting state via `content_output_posts`).
+See also: [Workspace Model](WORKSPACE-MODEL.md) | [Agent Architecture](AGENT-ARCHITECTURE.md) | [Social Posting](SOCIAL-POSTING.md) | [Video Pipeline](VIDEO-PIPELINE.md) | [Carousel Rendering](CAROUSEL.md)
+
+## Mission Control (added Mar 2026)
+
+Agent-centric agency operations platform. Operators manage 3-5 clients via per-client AI agents.
+
+**New Routes (coexist with `/dashboard/`)**:
+- `/mission-control` — cross-workspace dashboard (stat cards, attention queue, agent activity)
+- `/w/[workspaceId]` — workspace detail (Chat + Feed, Content Library, Brand, Automations, Config tabs)
+- `/w/[workspaceId]/video/[id]` — smart video assembly (scene strip, preview, reorder, re-render)
+
+**New API Routes**:
+- `/api/workspaces/*` — CRUD, migrate, cutover-status
+- `/api/agent/[workspaceId]/chat` — SSE streaming agent chat (maxDuration=300)
+- `/api/content-feed` — paginated feed with cursor pagination
+- `/api/content-feed/[id]/review` — approve/reject
+- `/api/content-feed/[id]/publish` — publish to social platforms
+- `/api/w/[workspaceId]/video/[id]/*` — assembly, reorder, render
+
+**New Libraries**:
+- `src/lib/workspace/` — types, scoped client, migration, verification, credits
+- `src/lib/agent/` — agent loop, tools, workspace context, confidence scorer
+- `src/lib/automation/orchestrator.ts` — extracted `prepareRun()` + `routeByFormat()`
+
+**New Components**:
+- `src/components/workspace/` — ChatPanel, ChatMessage, ContentFeed, ContentFeedItem, WorkspaceSidebar, WorkspaceTabs, WorkspaceProvider, CreateWorkspaceDialog, PublishDialog, RejectDialog, ConfidenceBadge
+- `src/components/mission-control/` — MissionControlDashboard, MissionControlHeader
+- `src/components/video-assembly/` — SmartAssembly, SceneCard
+
+---
 
 ---
 

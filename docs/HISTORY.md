@@ -63,6 +63,19 @@ Figma plugin page linked to Figma Community. Keyword web search: Grok live searc
 - **Merge regression fix** (Mar 7): PR #87 "accept mine" overwrote 76 files. Restored 12 files (+331/-12 lines).
 - **n8n callback fixes** (Mar 8): Array serialization (comma-joined→JSON arrays), Supabase `/public/` URL requirement, upload size limits (compression threshold 4MB→3.5MB, server MAX_FILE_SIZE→4MB).
 
+### v2.0 (Mar 18, 2026) — Mission Control UX Redesign
+
+Ground-up addition of agent-centric agency operations platform ("Mission Control"). 44 new files, ~5,800 lines. Zero existing files modified. All 4 phases implemented in a single feature branch (`feat/mission-control-ux-redesign`).
+
+- **Phase 1A — Workspace Foundation**: `client_workspaces` table (single-owner RLS), nullable `client_workspace_id` FK on 9 existing tables, `workspace_content_stats` materialized table with trigger, workspace CRUD API, Mission Control layout + sidebar + dashboard, workspace detail layout with tabs, pipeline orchestrator extraction (`prepareRun()` + `routeByFormat()`).
+- **Phase 1B — Migration Tooling**: Data migration script (lens→workspace clustering, idempotent), migration API (self/all/dry-run), cutover verification + prepared NOT NULL migration, Create Workspace dialog with lens/brand kit selectors.
+- **Phase 2 — Content Feed + Review**: Content feed API with cursor pagination (composite key), approve/reject API, binary confidence scorer (TRIAGE #294), ContentFeed with infinite scroll, ContentFeedItem with format badges + confidence traffic light, filter dropdowns, rejection dialog.
+- **Phase 3 — Agent Chat + Autonomy**: Agent DB tables (conversations, messages, tasks with RLS + broadcast trigger), agent loop (Claude Sonnet 4.5 via OpenRouter, max 15 iterations, CAS status transitions, pause/resume, two-phase cancellation), 4 agent tools (`search_articles`, `generate_full_pipeline`, `get_workspace_status`, `complete_task`), workspace context builder (lens + brand kit + RAG + custom instructions), SSE streaming chat endpoint (maxDuration=300), ChatPanel + ChatMessage components.
+- **Phase 4 — Video Assembly + Polish**: Smart Video Assembly (scene strip, preview, detail panel, reorder, re-render), publish flow (platform selector dialog → `content_output_posts`), sidebar pending review badges, state machine for assembly interactions.
+- **Review Fixes (17 items)**: Cursor injection prevention, chat IDOR fix, conversation history order, rate limiting (3 concurrent tasks), message length cap, LLM format validation, PATCH FK ownership checks, ChatPanel persistence in layout, migration batching, agent loop message cap, render state reset, credit init dedup, scopedFrom removal, RAF-batched streaming, crypto.randomUUID IDs, SWAPPING state removal, semantic bg-card tokens.
+
+See: [Workspace Model](WORKSPACE-MODEL.md) | [Agent Architecture](AGENT-ARCHITECTURE.md) | [Plan](../plans/2026-03-16-002-feat-mission-control-ux-redesign-plan.md)
+
 ---
 
 ## Session Summaries

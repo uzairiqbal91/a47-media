@@ -4,7 +4,7 @@ AI-powered content automation platform. News articles into multi-format content 
 
 **Stack**: Next.js 14 + React 19 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
 
-> **Detailed docs**: [Architecture & File Paths](docs/ARCHITECTURE.md) | [Video Pipeline](docs/VIDEO-PIPELINE.md) | [Carousel Rendering](docs/CAROUSEL.md) | [History](docs/HISTORY.md)
+> **Detailed docs**: [Architecture & File Paths](docs/ARCHITECTURE.md) | [Workspace Model](docs/WORKSPACE-MODEL.md) | [Agent Architecture](docs/AGENT-ARCHITECTURE.md) | [Video Pipeline](docs/VIDEO-PIPELINE.md) | [Carousel Rendering](docs/CAROUSEL.md) | [History](docs/HISTORY.md)
 > | [Social Posting](docs/SOCIAL-POSTING.md)
 
 ## Quick Start
@@ -15,7 +15,7 @@ npm run build              # Production build
 vercel ls                  # Check deployment status
 ```
 
-**Key URLs**: `/dashboard`, `/dashboard/create`, `/dashboard/templates` (`?tab=brand-kit`), `/dashboard/library`, `/dashboard/ai-videos`, `/dashboard/ai-images`, `/dashboard/help`
+**Key URLs**: `/dashboard`, `/dashboard/create`, `/dashboard/templates` (`?tab=brand-kit`), `/dashboard/library`, `/dashboard/ai-videos`, `/dashboard/ai-images`, `/dashboard/help`, `/mission-control`, `/w/[workspaceId]`
 
 ---
 
@@ -29,6 +29,11 @@ vercel ls                  # Check deployment status
 - **Soft-delete (lenses)**: Always add `.is('archived_at', null)` to lens queries.
 - **Social posting status**: DO NOT read/write `content_outputs.{youtube,tiktok,facebook}_*` columns (dropped on 2026-03-12). Use `content_output_posts` (`UNIQUE(content_output_id, platform)`) as the source of truth for `{ status, external_id, url, error_message, payload }`.
 - **LinkedIn OAuth env**: Requires `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET`, `LINKEDIN_REDIRECT_URI` (points to `/dashboard/settings/linkedin-callback`).
+- **Workspace model**: `client_workspaces` table — single-owner (`created_by = auth.uid()`). Workspace-scoped tables have nullable `client_workspace_id` FK during coexistence. See [Workspace Model](docs/WORKSPACE-MODEL.md).
+- **Workspace service client**: Use `createWorkspaceScopedClient(workspaceId, userId)` from `src/lib/workspace/workspace-scoped-client.ts` — verifies ownership before returning service client. Never pass raw `createServiceClient()` to agent tool executors.
+- **Agent chat rate limit**: Max 3 concurrent agent tasks per workspace. 10K char message limit. Agent loop max 15 iterations.
+- **Content review columns**: `content_outputs` has `review_status` (draft/pending_review/approved/rejected/published), `confidence_score`, `reviewed_by`, `reviewed_at`, `rejection_reason`.
+- **Cursor pagination**: Content feed uses composite key `(created_at DESC, id DESC)`. Cursor values MUST be validated as ISO timestamp + UUID before interpolation into PostgREST filters (injection prevention).
 
 ### TypeScript
 - Use `Array.from(new Set())` instead of `[...new Set()]`.
