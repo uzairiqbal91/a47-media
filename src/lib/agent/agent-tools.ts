@@ -110,6 +110,53 @@ export const AGENT_TOOL_DEFINITIONS = [
   {
     type: 'function' as const,
     function: {
+      name: 'get_video_assembly',
+      description: 'Get the scene breakdown for a video content output. Shows scenes with titles, durations, captions, and confidence scores.',
+      parameters: {
+        type: 'object',
+        properties: {
+          content_output_id: { type: 'string', description: 'The video content output ID' },
+        },
+        required: ['content_output_id'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'reorder_video_scenes',
+      description: 'Reorder scenes in a video. Provide the new order as an array of scene indices.',
+      parameters: {
+        type: 'object',
+        properties: {
+          content_output_id: { type: 'string', description: 'The video content output ID' },
+          order: {
+            type: 'array',
+            items: { type: 'number' },
+            description: 'New scene order as array of scene indices (e.g., [2, 0, 1, 3] to move scene 2 first)',
+          },
+        },
+        required: ['content_output_id', 'order'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'render_video',
+      description: 'Trigger a re-render of a video with the current scene order. Returns immediately — rendering happens in the background.',
+      parameters: {
+        type: 'object',
+        properties: {
+          content_output_id: { type: 'string', description: 'The video content output ID to re-render' },
+        },
+        required: ['content_output_id'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
       name: 'complete_task',
       description: 'Signal that the current task is complete. Call this when you have finished all requested work and provided a summary.',
       parameters: {
@@ -130,6 +177,9 @@ export type AgentToolName =
   | 'review_content'
   | 'list_content_feed'
   | 'publish_content'
+  | 'get_video_assembly'
+  | 'reorder_video_scenes'
+  | 'render_video'
   | 'complete_task'
 
 // ─── Tool Executor ───
@@ -170,6 +220,15 @@ export async function executeAgentTool(
 
       case 'publish_content':
         return await executePublishContent(args, userId, scoped)
+
+      case 'get_video_assembly':
+        return await executeGetVideoAssembly(args, scoped)
+
+      case 'reorder_video_scenes':
+        return await executeReorderVideoScenes(args, scoped)
+
+      case 'render_video':
+        return await executeRenderVideo(args, scoped, serviceClient)
 
       case 'complete_task':
         return { success: true, completed: true, data: { summary: args.summary } }
@@ -549,5 +608,183 @@ async function executePublishContent(
       platforms,
       status: 'published',
     },
+  }
+}
+
+// ─── Video Assembly Tool Executors (Phase 2) ───
+
+async function executeGetVideoAssembly(
+  args: Record<string, unknown>,
+  scoped: Awaited<ReturnType<typeof createWorkspaceScopedClient>>
+): Promise<ToolExecutionResult> {
+  const contentOutputId = String(args.content_output_id)
+
+  const { data: contentOutput } = await scoped.client
+    .from('content_outputs')
+    .select(`
+      id, video_url, video_status,
+      runs!inner (
+        id, storyboard,
+        news (title),
+        format_specs (spec_name)
+      )
+    `)
+    .eq('id', contentOutputId)
+    .eq('client_workspace_id', scoped.workspaceId)
+    .eq('is_current', true)
+    .single()
+
+  if (!contentOutput) {
+    return { success: false, error: 'Video content output not found in this workspace' }
+  }
+
+  const run = Array.isArray(contentOutput.runs) ? contentOutput.runs[0] : contentOutput.runs
+  const news = run ? (Array.isArray(run.news) ? run.news[0] : run.news) : null
+  const formatSpec = run ? (Array.isArray(run.format_specs) ? run.format_specs[0] : run.format_specs) : null
+  const storyboard = run?.storyboard as Record<string, unknown> | null
+
+  // Extract scenes from storyboard
+  const sections = (storyboard?.sections || (storyboard?.graphic_structure as Record<string, unknown>)?.sections || []) as Array<Record<string, unknown>>
+
+  let currentTime = 0
+  const scenes = sections.map((section, i) => {
+    const duration = (section.duration || section.estimated_duration || 12) as number
+    const scene = {
+      index: i,
+      title: section.title || section.heading || `Scene ${i + 1}`,
+      duration,
+      startTime: currentTime,
+      caption: ((section.script || section.narration || section.caption || '') as string).slice(0, 150),
+      confidence: (section.confidence as number) ?? null,
+    }
+    currentTime += duration
+    return scene
+  })
+
+  return {
+    success: true,
+    data: {
+      id: contentOutput.id,
+      title: (news as Record<string, unknown> | null)?.title ?? 'Untitled Video',
+      format: (formatSpec as Record<string, unknown> | null)?.spec_name ?? 'video',
+      videoUrl: contentOutput.video_url,
+      videoStatus: contentOutput.video_status,
+      totalDuration: currentTime,
+      sceneCount: scenes.length,
+      scenes,
+    },
+  }
+}
+
+async function executeReorderVideoScenes(
+  args: Record<string, unknown>,
+  scoped: Awaited<ReturnType<typeof createWorkspaceScopedClient>>
+): Promise<ToolExecutionResult> {
+  const contentOutputId = String(args.content_output_id)
+  const order = args.order as number[] | undefined
+
+  if (!Array.isArray(order)) {
+    return { success: false, error: 'order must be an array of scene indices' }
+  }
+
+  const { data: contentOutput } = await scoped.client
+    .from('content_outputs')
+    .select('id, runs!inner(id, storyboard)')
+    .eq('id', contentOutputId)
+    .eq('client_workspace_id', scoped.workspaceId)
+    .eq('is_current', true)
+    .single()
+
+  if (!contentOutput) {
+    return { success: false, error: 'Video content output not found in this workspace' }
+  }
+
+  const run = Array.isArray(contentOutput.runs) ? contentOutput.runs[0] : contentOutput.runs
+  const storyboard = run?.storyboard as Record<string, unknown> | null
+  if (!storyboard) {
+    return { success: false, error: 'No storyboard data found' }
+  }
+
+  const sections = (storyboard.sections || (storyboard.graphic_structure as Record<string, unknown>)?.sections || []) as unknown[]
+  const reordered = order.map((idx) => sections[idx]).filter(Boolean)
+
+  const updatedStoryboard = {
+    ...storyboard,
+    sections: reordered,
+    ...(storyboard.graphic_structure ? {
+      graphic_structure: { ...(storyboard.graphic_structure as Record<string, unknown>), sections: reordered }
+    } : {}),
+  }
+
+  const { error } = await scoped.client
+    .from('runs')
+    .update({ storyboard: updatedStoryboard })
+    .eq('id', run.id)
+
+  if (error) {
+    return { success: false, error: 'Failed to save scene order' }
+  }
+
+  return {
+    success: true,
+    data: { contentOutputId, sceneCount: reordered.length, newOrder: order },
+  }
+}
+
+async function executeRenderVideo(
+  args: Record<string, unknown>,
+  scoped: Awaited<ReturnType<typeof createWorkspaceScopedClient>>,
+  serviceClient: SupabaseClient
+): Promise<ToolExecutionResult> {
+  const contentOutputId = String(args.content_output_id)
+
+  const { data: contentOutput } = await scoped.client
+    .from('content_outputs')
+    .select('id, run_id, video_status')
+    .eq('id', contentOutputId)
+    .eq('client_workspace_id', scoped.workspaceId)
+    .eq('is_current', true)
+    .single()
+
+  if (!contentOutput) {
+    return { success: false, error: 'Video content output not found in this workspace' }
+  }
+
+  if (contentOutput.video_status === 'rendering') {
+    return { success: false, error: 'Video is already rendering' }
+  }
+
+  // Update status to rendering
+  await serviceClient
+    .from('content_outputs')
+    .update({ video_status: 'rendering', video_progress: 0 })
+    .eq('id', contentOutputId)
+
+  // Trigger VPS worker
+  const workerUrl = process.env.VIDEO_WORKER_URL
+  const workerSecret = process.env.VIDEO_WORKER_SECRET
+
+  if (workerUrl) {
+    try {
+      await fetch(`${workerUrl}/api/render`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(workerSecret ? { Authorization: `Bearer ${workerSecret}` } : {}),
+        },
+        body: JSON.stringify({
+          runId: contentOutput.run_id,
+          contentOutputId,
+          rerender: true,
+        }),
+      })
+    } catch (error) {
+      console.error('[AgentRenderVideo] Worker request failed:', error)
+    }
+  }
+
+  return {
+    success: true,
+    data: { contentOutputId, status: 'rendering' },
   }
 }

@@ -57,6 +57,7 @@ You are a content production assistant for the client "${workspace.name}". You h
 - List content feed items with filters (status, format)
 - Approve or reject content (with reasons for rejection)
 - Publish approved content to social platforms (YouTube, TikTok, Facebook, Instagram, LinkedIn, X)
+- View video scene breakdowns, reorder scenes, and trigger re-renders
 - Check production status across the workspace
 - Provide recommendations based on the client's brand voice
 
