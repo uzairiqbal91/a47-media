@@ -142,8 +142,9 @@ export async function POST(
     })
   }
 
-  // Create SSE stream
+  // Create SSE stream with abort detection
   const encoder = new TextEncoder()
+  const abortController = new AbortController()
   const stream = new ReadableStream({
     async start(controller) {
       const writer = {
@@ -175,6 +176,7 @@ export async function POST(
           userMessage: message.trim(),
           serviceClient,
           writer,
+          signal: abortController.signal,
         })
       } catch (error) {
         writer.write({
@@ -186,6 +188,10 @@ export async function POST(
       }
 
       controller.close()
+    },
+    cancel() {
+      // Client disconnected — abort the agent loop to stop wasting compute
+      abortController.abort()
     },
   })
 

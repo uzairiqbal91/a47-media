@@ -14,7 +14,7 @@ import { useState } from 'react'
 export interface ChatMessageData {
   id: string
   role: 'user' | 'agent' | 'system'
-  messageType: 'text' | 'status' | 'content_preview' | 'error' | 'tool_call'
+  messageType: 'text' | 'status' | 'error' | 'tool_call'
   content: string
   metadata?: Record<string, unknown>
   createdAt?: string
@@ -64,9 +64,6 @@ export function ChatMessage({ message }: ChatMessageProps) {
 }
 
 function StatusMessage({ content }: { content: string }) {
-  // Try to parse as structured status (multiple steps)
-  let steps: Array<{ text: string; done: boolean }> = []
-
   try {
     const parsed = JSON.parse(content)
     if (parsed.conversationId) {

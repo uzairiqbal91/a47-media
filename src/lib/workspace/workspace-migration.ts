@@ -168,6 +168,16 @@ export async function migratePublisherToWorkspaces(
     report.runsAssigned += _upd?.length ?? 0
   }
 
+  // 4b. Catch-all: assign runs with NULL lens_version_id to default workspace
+  const { data: orphanedRuns } = await client
+    .from('runs')
+    .update({ client_workspace_id: defaultWorkspaceId })
+    .eq('publisher_id', publisherId)
+    .is('client_workspace_id', null)
+    .select('id')
+
+  report.runsAssigned += orphanedRuns?.length ?? 0
+
   // 5. Assign content_outputs via their parent run's workspace
   // Use SQL for this cross-table update since Supabase JS doesn't support joins in UPDATE
   const { data: coResult } = await client.rpc('assign_content_outputs_workspace', {

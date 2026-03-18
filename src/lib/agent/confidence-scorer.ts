@@ -5,8 +5,6 @@
  * Add complexity when operator rejection data exists.
  */
 
-import { enforceTextLimits } from '@/lib/templates/enforceTextLimits'
-
 export type ConfidenceResult = 'pass' | 'fail'
 
 interface ScoringInput {

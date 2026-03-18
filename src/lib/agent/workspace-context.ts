@@ -82,9 +82,10 @@ ${lensMarkdown}`)
   const kit = firstOrSelf(workspace.brand_kits)
   if (kit) {
     const k = kit as Record<string, unknown>
-    sections.push(`## Brand Kit: ${k.name}
-- Primary Color: ${k.primary_color || 'Not set'}
-- Secondary Color: ${k.secondary_color || 'Not set'}`)
+    const colors = k.colors as Record<string, string> | null
+    sections.push(`## Brand Kit
+- Colors: ${colors ? JSON.stringify(colors) : 'Not set'}
+- Guidelines: ${k.guidelines || 'Not set'}`)
   }
 
   // 4. Brand documents (RAG context)

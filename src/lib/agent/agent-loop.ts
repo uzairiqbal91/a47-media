@@ -17,6 +17,7 @@ const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions'
 const AGENT_MODEL = 'anthropic/claude-sonnet-4.5'
 const MAX_ITERATIONS = 15
 const MAX_CONVERSATION_MESSAGES = 20
+const MAX_MESSAGES_IN_CONTEXT = 40
 
 export interface SSEWriter {
   write(event: AgentSSEEvent): void
@@ -125,7 +126,6 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<void> {
     // Agent loop
     let iterations = 0
     let taskCompleted = false
-    const MAX_MESSAGES_IN_CONTEXT = 40 // Cap in-loop message growth
 
     while (iterations < MAX_ITERATIONS && !taskCompleted) {
       iterations++
@@ -281,21 +281,6 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<void> {
             toolCallId: toolCall.id,
             result: result.data,
             success: result.success,
-          })
-
-          // Update task steps
-          await serviceClient.rpc('jsonb_array_append', {
-            p_table: 'agent_tasks',
-            p_id: taskId,
-            p_column: 'steps',
-            p_value: JSON.stringify({
-              tool: toolName,
-              args: toolArgs,
-              success: result.success,
-              timestamp: new Date().toISOString(),
-            }),
-          }).then(null, () => {
-            // RPC might not exist — fall back to direct update
           })
 
           // Add tool result to conversation

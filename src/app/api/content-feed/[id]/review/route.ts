@@ -51,7 +51,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     return NextResponse.json({ error: 'Content output not found' }, { status: 404 })
   }
 
-  // Verify workspace ownership
+  // Verify ownership — workspace check or fallback to run publisher_id
   if (contentOutput.client_workspace_id) {
     const { data: workspace } = await supabase
       .from('client_workspaces')
@@ -61,6 +61,12 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
 
     if (!workspace) {
       return NextResponse.json({ error: 'Not authorized for this workspace' }, { status: 403 })
+    }
+  } else {
+    // Pre-migration content: verify via run publisher_id
+    const run = Array.isArray(contentOutput.runs) ? contentOutput.runs[0] : contentOutput.runs
+    if ((run as Record<string, unknown>)?.publisher_id !== user.id) {
+      return NextResponse.json({ error: 'Not authorized' }, { status: 403 })
     }
   }
 
@@ -83,7 +89,8 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     .single()
 
   if (updateError) {
-    return NextResponse.json({ error: updateError.message }, { status: 500 })
+    console.error('[content-feed/review] Update error:', updateError)
+    return NextResponse.json({ error: 'Failed to update review status' }, { status: 500 })
   }
 
   return NextResponse.json({ contentOutput: updated })

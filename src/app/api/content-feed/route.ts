@@ -31,11 +31,12 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'workspace_id is required' }, { status: 400 })
   }
 
-  // Verify workspace ownership (RLS handles this, but explicit check for clarity)
+  // Verify workspace ownership (defense-in-depth alongside RLS)
   const { data: workspace } = await supabase
     .from('client_workspaces')
     .select('id')
     .eq('id', workspaceId)
+    .eq('created_by', user.id)
     .single()
 
   if (!workspace) {
@@ -112,7 +113,8 @@ export async function GET(req: NextRequest) {
   const { data: items, error } = await query
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 })
+    console.error('[content-feed] Query error:', error)
+    return NextResponse.json({ error: 'Failed to fetch content feed' }, { status: 500 })
   }
 
   const hasMore = (items?.length ?? 0) > limit
@@ -128,8 +130,8 @@ export async function GET(req: NextRequest) {
   // Format response
   const formatted = feedItems.map((item) => {
     const run = Array.isArray(item.runs) ? item.runs[0] : item.runs
-    const rawFormatSpec = run?.format_specs as any
-    const rawNews = run?.news as any
+    const rawFormatSpec = run?.format_specs
+    const rawNews = run?.news
     const formatSpec = Array.isArray(rawFormatSpec) ? rawFormatSpec[0] : rawFormatSpec
     const news = Array.isArray(rawNews) ? rawNews[0] : rawNews
 

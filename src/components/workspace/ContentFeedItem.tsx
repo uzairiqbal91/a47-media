@@ -1,5 +1,6 @@
 'use client'
 
+import React from 'react'
 import { cn } from '@/lib/utils'
 import { ConfidenceBadge } from './ConfidenceBadge'
 import { Button } from '@/components/ui/button'
@@ -85,7 +86,7 @@ const GRADIENTS = [
   'bg-gradient-to-br from-secondary to-slate-500',
 ]
 
-export function ContentFeedItem({
+export const ContentFeedItem = React.memo(function ContentFeedItem({
   item,
   onApprove,
   onReject,
@@ -237,4 +238,4 @@ export function ContentFeedItem({
       </div>
     </div>
   )
-}
+})

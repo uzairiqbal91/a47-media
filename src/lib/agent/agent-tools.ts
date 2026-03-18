@@ -215,13 +215,20 @@ async function executeGenerateFullPipeline(
     return { success: false, error: prepResult.reason }
   }
 
-  const contentResult = await routeByFormat(
-    prepResult.runId,
-    prepResult.lensMarkdown,
-    prepResult.lensVersion,
-    userId,
-    serviceClient
-  )
+  let contentResult: Awaited<ReturnType<typeof routeByFormat>>
+  try {
+    contentResult = await routeByFormat(
+      prepResult.runId,
+      prepResult.lensMarkdown,
+      prepResult.lensVersion,
+      userId,
+      serviceClient
+    )
+  } catch (pipelineError) {
+    // Mark run as failed to prevent orphaned 'generating' rows
+    await serviceClient.from('runs').update({ status: 'failed' }).eq('id', prepResult.runId)
+    throw pipelineError
+  }
 
   // Score and set review status
   const scoring = scoreContent({

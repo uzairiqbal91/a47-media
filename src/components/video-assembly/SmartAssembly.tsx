@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useRef, useEffect } from 'react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { SceneCard, type SceneData } from './SceneCard'
@@ -8,8 +8,6 @@ import { Button } from '@/components/ui/button'
 import {
   Play,
   RefreshCw,
-  Download,
-  Check,
   ChevronLeft,
   ChevronRight,
   Loader2,
@@ -43,6 +41,14 @@ export function SmartAssembly({
   const [scenes, setScenes] = useState(initialScenes)
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [state, setState] = useState<AssemblyState>('IDLE')
+  const renderTimeoutRef = useRef<NodeJS.Timeout>(null)
+
+  // Cleanup render timeout on unmount
+  useEffect(() => {
+    return () => {
+      if (renderTimeoutRef.current) clearTimeout(renderTimeoutRef.current)
+    }
+  }, [])
 
   const selectedScene = scenes[selectedIndex] ?? scenes[0]
 
@@ -92,7 +98,7 @@ export function SmartAssembly({
       toast.success('Re-render started. This may take a few minutes.')
       // Reset state after a timeout — polling for actual completion would be better
       // but for V1 this prevents permanent UI lock
-      setTimeout(() => setState('IDLE'), 60_000)
+      renderTimeoutRef.current = setTimeout(() => setState('IDLE'), 60_000)
     } catch {
       toast.error('Failed to start render')
       setState('IDLE')
@@ -125,14 +131,7 @@ export function SmartAssembly({
           )}
           Re-render All
         </Button>
-        <Button variant="outline" size="sm" className="text-[12px]">
-          <Download className="h-3.5 w-3.5 mr-1.5" />
-          Export ZIP
-        </Button>
-        <Button size="sm" className="text-[12px]">
-          <Check className="h-3.5 w-3.5 mr-1.5" />
-          Approve & Publish
-        </Button>
+        {/* Export ZIP and Approve & Publish — deferred to post-V1 */}
       </div>
 
       {/* Scene strip (horizontal scroll) */}
@@ -232,17 +231,7 @@ export function SmartAssembly({
             </div>
 
             <div className="space-y-2 pt-2">
-              <Button
-                className="w-full text-[12px]"
-                disabled={state !== 'IDLE'}
-              >
-                <RefreshCw className="h-3.5 w-3.5 mr-1.5" />
-                Regenerate Scene
-              </Button>
-              <Button variant="outline" className="w-full text-[12px]" disabled={state !== 'IDLE'}>
-                <Download className="h-3.5 w-3.5 mr-1.5" />
-                Swap with Upload
-              </Button>
+              {/* Regenerate Scene and Swap with Upload — deferred to post-V1 */}
 
               {/* Reorder controls */}
               <div className="flex gap-2">

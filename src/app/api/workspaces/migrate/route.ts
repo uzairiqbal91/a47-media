@@ -36,6 +36,11 @@ export async function POST(req: NextRequest) {
   }
 
   if (mode === 'all') {
+    // Admin-only: restrict to allowlisted user IDs
+    const adminIds = (process.env.ADMIN_USER_IDS || '').split(',').filter(Boolean)
+    if (!adminIds.includes(user.id)) {
+      return NextResponse.json({ error: 'Forbidden: admin access required' }, { status: 403 })
+    }
     const serviceClient = await createServiceClient()
     const reports = await migrateAllPublishers(serviceClient)
 

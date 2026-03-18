@@ -47,7 +47,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     return NextResponse.json({ error: 'Content must be approved before publishing' }, { status: 400 })
   }
 
-  // Verify workspace ownership
+  // Verify ownership — workspace check or fallback to run publisher_id
   if (contentOutput.client_workspace_id) {
     const { data: workspace } = await supabase
       .from('client_workspaces')
@@ -56,6 +56,18 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       .single()
 
     if (!workspace) {
+      return NextResponse.json({ error: 'Not authorized' }, { status: 403 })
+    }
+  } else {
+    // Pre-migration content: verify via run → publisher_id
+    const { data: run } = await supabase
+      .from('runs')
+      .select('publisher_id')
+      .eq('id', contentOutput.id)
+      .single()
+
+    // If we can't verify ownership, block
+    if (!run || run.publisher_id !== user.id) {
       return NextResponse.json({ error: 'Not authorized' }, { status: 403 })
     }
   }
@@ -73,7 +85,8 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     .upsert(posts, { onConflict: 'content_output_id,platform' })
 
   if (insertError) {
-    return NextResponse.json({ error: insertError.message }, { status: 500 })
+    console.error('[content-feed/publish] Insert error:', insertError)
+    return NextResponse.json({ error: 'Failed to create publish entries' }, { status: 500 })
   }
 
   // Update review status to published

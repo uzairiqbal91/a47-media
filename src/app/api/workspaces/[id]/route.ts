@@ -117,6 +117,7 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
     .from('client_workspaces')
     .update(updates)
     .eq('id', id)
+    .eq('created_by', user.id)
     .select()
     .single()
 
@@ -127,7 +128,8 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
     if (error.code === '23505') {
       return NextResponse.json({ error: 'Slug already taken' }, { status: 409 })
     }
-    return NextResponse.json({ error: error.message }, { status: 500 })
+    console.error('[workspaces] PATCH error:', error)
+    return NextResponse.json({ error: 'Failed to update workspace' }, { status: 500 })
   }
 
   return NextResponse.json({ workspace })
@@ -146,9 +148,11 @@ export async function DELETE(_req: NextRequest, { params }: RouteParams) {
     .from('client_workspaces')
     .update({ archived_at: new Date().toISOString() })
     .eq('id', id)
+    .eq('created_by', user.id)
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 })
+    console.error('[workspaces] DELETE error:', error)
+    return NextResponse.json({ error: 'Failed to archive workspace' }, { status: 500 })
   }
 
   return NextResponse.json({ success: true })

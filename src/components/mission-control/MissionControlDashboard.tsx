@@ -199,17 +199,13 @@ export function MissionControlDashboard({
           </div>
         </div>
 
-        {/* Agent Activity */}
+        {/* Agent Activity — workspace quick links */}
         <div className="lg:col-span-2 bg-card rounded-2xl border border-black/10 shadow-sm">
           <div className="px-5 py-4 border-b border-black/10 flex items-center justify-between">
             <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-sm font-semibold flex items-center gap-2">
               <Bot className="h-4 w-4" />
-              Agent Activity
+              Workspaces
             </h3>
-            <span className="bg-teal-600 text-white text-[10px] font-semibold px-2 py-0.5 rounded flex items-center gap-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
-              Live
-            </span>
           </div>
           <div className="px-5 py-2">
             {workspaces.length === 0 ? (
@@ -217,25 +213,17 @@ export function MissionControlDashboard({
                 No workspaces yet. Create your first client workspace to get started.
               </div>
             ) : (
-              workspaces.map((ws, i) => (
-                <div
+              workspaces.map((ws) => (
+                <Link
                   key={ws.id}
-                  className="flex items-center gap-3 py-2.5 border-b border-black/10 last:border-b-0"
+                  href={`/w/${ws.id}`}
+                  className="flex items-center gap-3 py-2.5 border-b border-black/10 last:border-b-0 hover:bg-muted/30 -mx-5 px-5 transition-colors"
                 >
-                  <span className="w-2 h-2 rounded-full bg-blue-500 shadow-[0_0_6px_rgba(59,130,246,0.5)] flex-shrink-0" />
                   <div className="flex-1 min-w-0">
                     <div className="font-semibold text-[13px]">{ws.name}</div>
-                    <div className="text-xs text-muted-foreground">
-                      Idle
-                    </div>
                   </div>
-                  <Link
-                    href={`/w/${ws.id}`}
-                    className="text-muted-foreground hover:text-foreground transition-colors"
-                  >
-                    <ArrowRight className="h-4 w-4" />
-                  </Link>
-                </div>
+                  <ArrowRight className="h-4 w-4 text-muted-foreground" />
+                </Link>
               ))
             )}
           </div>

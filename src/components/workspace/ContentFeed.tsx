@@ -80,20 +80,21 @@ export function ContentFeed({ statusFilter, formatFilter }: ContentFeedProps) {
     }
   }, [nextCursor, loadingMore, fetchFeed])
 
-  // Infinite scroll
+  // Infinite scroll via IntersectionObserver (replaces scroll event listener)
+  const sentinelRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    const container = scrollRef.current
-    if (!container) return
-
-    const handleScroll = () => {
-      const { scrollTop, scrollHeight, clientHeight } = container
-      if (scrollHeight - scrollTop - clientHeight < 200 && hasMore && !loadingMore) {
-        loadMore()
-      }
-    }
-
-    container.addEventListener('scroll', handleScroll)
-    return () => container.removeEventListener('scroll', handleScroll)
+    const sentinel = sentinelRef.current
+    if (!sentinel) return
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting && hasMore && !loadingMore) {
+          loadMore()
+        }
+      },
+      { rootMargin: '200px' }
+    )
+    observer.observe(sentinel)
+    return () => observer.disconnect()
   }, [hasMore, loadingMore, loadMore])
 
   const handleApprove = useCallback(
@@ -130,6 +131,10 @@ export function ContentFeed({ statusFilter, formatFilter }: ContentFeedProps) {
 
   const handleReject = useCallback((id: string) => {
     setRejectingId(id)
+  }, [])
+
+  const handlePublish = useCallback((id: string) => {
+    setPublishingId(id)
   }, [])
 
   const handleRejectConfirm = useCallback(
@@ -205,7 +210,7 @@ export function ContentFeed({ statusFilter, formatFilter }: ContentFeedProps) {
             item={item}
             onApprove={handleApprove}
             onReject={handleReject}
-            onPublish={(id) => setPublishingId(id)}
+            onPublish={handlePublish}
             isActioning={actioningId === item.id}
           />
         ))}
@@ -215,6 +220,9 @@ export function ContentFeed({ statusFilter, formatFilter }: ContentFeedProps) {
             <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
           </div>
         )}
+
+        {/* Sentinel element for IntersectionObserver */}
+        <div ref={sentinelRef} />
 
         {!hasMore && items.length > 0 && (
           <div className="text-center text-[11px] text-muted-foreground py-4">
