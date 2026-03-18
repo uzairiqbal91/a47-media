@@ -12,6 +12,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { AGENT_TOOL_DEFINITIONS, executeAgentTool, type AgentToolName } from './agent-tools'
 import { buildAgentSystemPrompt } from './workspace-context'
+import type { OpenRouterChatResponse } from '@/lib/supabase/utils'
 
 const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions'
 const AGENT_MODEL = 'anthropic/claude-sonnet-4.5'
@@ -186,7 +187,7 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<void> {
         throw new Error(`OpenRouter error ${response.status}: ${errorText.slice(0, 200)}`)
       }
 
-      const data = await response.json()
+      const data: OpenRouterChatResponse = await response.json()
       const choice = data.choices?.[0]
       const assistantMessage = choice?.message
 

@@ -11,6 +11,9 @@
 -- TRIAGE #299: NOT NULL cutover gate
 -- ============================================================================
 
+-- Wrap in explicit transaction to prevent partial cutover
+BEGIN;
+
 -- Pre-flight check: abort if any NULL rows remain
 DO $$
 DECLARE
@@ -74,3 +77,5 @@ ALTER TABLE public.social_connections ALTER COLUMN client_workspace_id SET NOT N
 ALTER TABLE public.ai_video_generations ALTER COLUMN client_workspace_id SET NOT NULL;
 ALTER TABLE public.brand_documents ALTER COLUMN client_workspace_id SET NOT NULL;
 ALTER TABLE public.user_templates ALTER COLUMN client_workspace_id SET NOT NULL;
+
+COMMIT;

@@ -179,40 +179,32 @@ export async function migratePublisherToWorkspaces(
   report.runsAssigned += orphanedRuns?.length ?? 0
 
   // 5. Assign content_outputs via their parent run's workspace
-  // Use SQL for this cross-table update since Supabase JS doesn't support joins in UPDATE
-  const { data: coResult } = await client.rpc('assign_content_outputs_workspace', {
-    p_publisher_id: publisherId,
-  })
-  // Fallback: if RPC doesn't exist, batch by workspace_id
-  if (coResult === null) {
-    // Group runs by workspace_id, then batch-update content_outputs per workspace
-    const { data: migratedRuns } = await client
-      .from('runs')
-      .select('id, client_workspace_id')
-      .eq('publisher_id', publisherId)
-      .not('client_workspace_id', 'is', null)
+  // Group runs by workspace_id, then batch-update content_outputs per workspace
+  const { data: migratedRuns } = await client
+    .from('runs')
+    .select('id, client_workspace_id')
+    .eq('publisher_id', publisherId)
+    .not('client_workspace_id', 'is', null)
 
-    if (migratedRuns) {
-      // Group run IDs by workspace
-      const runsByWorkspace = new Map<string, string[]>()
-      for (const run of migratedRuns) {
-        const wsId = run.client_workspace_id as string
-        const ids = runsByWorkspace.get(wsId) || []
-        ids.push(run.id)
-        runsByWorkspace.set(wsId, ids)
-      }
+  if (migratedRuns) {
+    const runsByWorkspace = new Map<string, string[]>()
+    for (const run of migratedRuns) {
+      const wsId = run.client_workspace_id as string
+      const ids = runsByWorkspace.get(wsId) || []
+      ids.push(run.id)
+      runsByWorkspace.set(wsId, ids)
+    }
 
-      // Batch update per workspace (1 query per workspace instead of 1 per run)
-      for (const [wsId, runIds] of runsByWorkspace) {
-        const { data: _upd } = await client
-          .from('content_outputs')
-          .update({ client_workspace_id: wsId })
-          .in('run_id', runIds)
-          .is('client_workspace_id', null)
-          .select('id')
+    // Batch update per workspace (1 query per workspace instead of 1 per run)
+    for (const [wsId, runIds] of runsByWorkspace) {
+      const { data: updated } = await client
+        .from('content_outputs')
+        .update({ client_workspace_id: wsId })
+        .in('run_id', runIds)
+        .is('client_workspace_id', null)
+        .select('id')
 
-        report.contentOutputsAssigned += _upd?.length ?? 0
-      }
+      report.contentOutputsAssigned += updated?.length ?? 0
     }
   }
 

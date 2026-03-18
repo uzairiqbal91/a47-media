@@ -39,7 +39,7 @@ export interface PrepareRunInput {
 export interface PrepareRunResult {
   runId: string
   article: { news_id: string; title: string; summary?: string }
-  lensVersion: { id: string; version_number: number; json_payload: any; lensName: string }
+  lensVersion: { id: string; version_number: number; json_payload: Record<string, unknown> | null; lensName: string }
   lensMarkdown: string
   brandContext: string | null
   skipped?: false
@@ -56,8 +56,8 @@ export interface RouteByFormatResult {
   format: string
   isCarousel: boolean
   isAudio: boolean
-  contentData: any
-  storyboardData: any
+  contentData: Record<string, unknown>
+  storyboardData: Record<string, unknown>
 }
 
 // ─── prepareRun() ───
@@ -131,9 +131,10 @@ export async function prepareRun(
     throw new Error('House Lens not found or archived')
   }
 
-  const lensVersion = (lensData as any).lens_versions[0]
+  const lensWithVersions = lensData as unknown as { name: string; lens_versions: Array<{ id: string; version_number: number; json_payload: Record<string, unknown> | null }> }
+  const lensVersion = lensWithVersions.lens_versions[0]
   const lensMarkdown = lensVersion.json_payload
-    ? lensDataToMarkdown(lensVersion.json_payload)
+    ? lensDataToMarkdown(lensVersion.json_payload as unknown as Parameters<typeof lensDataToMarkdown>[0])
     : '(No creator lens defined)'
 
   // Select or validate article
@@ -215,7 +216,7 @@ export async function prepareRun(
       id: lensVersion.id,
       version_number: lensVersion.version_number,
       json_payload: lensVersion.json_payload,
-      lensName: lensData.name,
+      lensName: lensWithVersions.name,
     },
     lensMarkdown,
     brandContext,
@@ -234,7 +235,7 @@ export async function prepareRun(
 export async function routeByFormat(
   runId: string,
   lensMarkdown: string,
-  lensVersion: { id: string; version_number: number; json_payload: any; lensName: string },
+  lensVersion: { id: string; version_number: number; json_payload: Record<string, unknown> | null; lensName: string },
   publisherId: string,
   client: SupabaseClient
 ): Promise<RouteByFormatResult> {

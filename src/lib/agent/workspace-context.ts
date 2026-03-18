@@ -9,12 +9,11 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { fetchBrandContext } from '@/lib/rag/brand-context'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
-
-/** Supabase relations may return arrays or single objects — normalize to single. */
-function firstOrSelf<T>(val: T | T[] | null | undefined): T | null {
-  if (val == null) return null
-  return Array.isArray(val) ? val[0] ?? null : val
-}
+import {
+  firstOrSelf,
+  type LensWithVersions,
+  type BrandKitRow,
+} from '@/lib/supabase/utils'
 
 export async function buildAgentSystemPrompt(
   workspaceId: string,
@@ -65,27 +64,23 @@ You are a content production assistant for the client "${workspace.name}". You h
 - Call complete_task when you've finished all requested work`)
 
   // 2. House Lens (brand voice)
-  const lens = firstOrSelf(workspace.lenses)
+  const lens = firstOrSelf(workspace.lenses as LensWithVersions | LensWithVersions[] | null)
   if (lens) {
-    const versions = (lens as Record<string, unknown>).lens_versions
-    const version = firstOrSelf(versions as Array<Record<string, unknown>> | Record<string, unknown>)
-    if (version && (version as Record<string, unknown>).json_payload) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const lensMarkdown = lensDataToMarkdown((version as Record<string, unknown>).json_payload as any)
-      sections.push(`## House Lens: ${(lens as Record<string, unknown>).name}
+    const version = firstOrSelf(lens.lens_versions)
+    if (version?.json_payload) {
+      const lensMarkdown = lensDataToMarkdown(version.json_payload as unknown as Parameters<typeof lensDataToMarkdown>[0])
+      sections.push(`## House Lens: ${lens.name}
 
 ${lensMarkdown}`)
     }
   }
 
   // 3. Brand kit
-  const kit = firstOrSelf(workspace.brand_kits)
+  const kit = firstOrSelf(workspace.brand_kits as BrandKitRow | BrandKitRow[] | null)
   if (kit) {
-    const k = kit as Record<string, unknown>
-    const colors = k.colors as Record<string, string> | null
     sections.push(`## Brand Kit
-- Colors: ${colors ? JSON.stringify(colors) : 'Not set'}
-- Guidelines: ${k.guidelines || 'Not set'}`)
+- Colors: ${kit.colors ? JSON.stringify(kit.colors) : 'Not set'}
+- Guidelines: ${kit.guidelines || 'Not set'}`)
   }
 
   // 4. Brand documents (RAG context)
