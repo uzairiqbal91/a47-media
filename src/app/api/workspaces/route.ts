@@ -15,7 +15,7 @@ export async function GET() {
     .select(`
       *,
       lenses!client_workspaces_lens_id_fkey (id, name),
-      brand_kits (id, name),
+      brand_kits!client_workspaces_brand_kit_id_fkey (id, colors, guidelines),
       workspace_content_stats (
         draft_count,
         pending_review_count,

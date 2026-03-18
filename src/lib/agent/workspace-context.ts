@@ -32,8 +32,8 @@ export async function buildAgentSystemPrompt(
           id, version_number, json_payload
         )
       ),
-      brand_kits (
-        id, name, primary_color, secondary_color, logo_url
+      brand_kits!client_workspaces_brand_kit_id_fkey (
+        id, colors, guidelines, avatar_url
       )
     `)
     .eq('id', workspaceId)
