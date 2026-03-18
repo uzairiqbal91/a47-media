@@ -5,6 +5,7 @@ import { AI_VIDEO_MODELS, isValidModelId, calculateVideoCreditCost, isSeedanceRe
 import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
+import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount, getMaxGlobalConcurrent } from '@/lib/ai/byteplus-accounts'
 
 // Allow up to 120s for multi-quantity parallel API submissions
 export const maxDuration = 120
@@ -99,7 +100,11 @@ export async function GET() {
   const maxConcurrent = parseIntEnv('MAX_USER_CONCURRENT_JOBS', 2)
   const availableSlots = Math.max(0, maxConcurrent - (activeCount ?? 0))
 
-  return NextResponse.json({ videos: data, availableSlots, maxConcurrent })
+  // Strip internal fields (account_index) from client response
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const videos = (data ?? []).map(({ account_index, ...rest }: Record<string, unknown>) => rest)
+
+  return NextResponse.json({ videos, availableSlots, maxConcurrent })
 }
 
 // POST /api/ai-videos — submit a new generation job
@@ -234,8 +239,8 @@ export async function POST(req: NextRequest) {
     )
   }
 
-  // Global concurrent limit — queue if at capacity instead of rejecting
-  const maxGlobalConcurrent = parseIntEnv('MAX_GLOBAL_CONCURRENT_JOBS', 10)
+  // Global concurrent limit — auto-derives from account count (N accounts × 10 slots)
+  const maxGlobalConcurrent = getMaxGlobalConcurrent()
 
   const shouldQueue = globalActiveCount !== null && globalActiveCount >= maxGlobalConcurrent
 
@@ -350,13 +355,33 @@ export async function POST(req: NextRequest) {
   }
 
   // Fast path — under global limit, submit immediately in parallel
+  // Get per-account load for least-loaded selection
+  const accountCounts = await getAccountCounts(serviceClient)
+
+  // Pre-assign accounts synchronously to avoid race condition in parallel submissions
+  // (Promise.allSettled runs callbacks concurrently — reading shared Map across await boundaries is unsafe)
+  const assignments = rowIds.map((rowId) => {
+    const accountIndex = pickLeastLoadedAccount(accountCounts)
+    if (accountIndex !== null) {
+      accountCounts.set(accountIndex, (accountCounts.get(accountIndex) || 0) + 1)
+    }
+    return { rowId, accountIndex }
+  })
+
   await Promise.allSettled(
-    rowIds.map(async (rowId) => {
+    assignments.map(async ({ rowId, accountIndex }) => {
       try {
-        const taskId = await submitSeedanceJob(prompt.trim(), seedanceOpts, negativePromptStr)
+        if (accountIndex === null) {
+          // All accounts full — leave as pending for drain to handle
+          console.log(`[ai-videos] All accounts full, leaving ${rowId} as pending`)
+          return
+        }
+        const apiKey = getKeyForAccount(accountIndex)
+
+        const taskId = await submitSeedanceJob(prompt.trim(), seedanceOpts, negativePromptStr, apiKey)
         await serviceClient
           .from('ai_video_generations')
-          .update({ status: 'processing', external_task_id: taskId })
+          .update({ status: 'processing', external_task_id: taskId, account_index: accountIndex })
           .eq('id', rowId)
       } catch (err) {
         console.error('[ai-videos] model submission error for row', rowId, ':', err)

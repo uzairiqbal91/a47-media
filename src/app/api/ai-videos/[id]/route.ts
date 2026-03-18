@@ -4,6 +4,7 @@ import {
   pollSeedanceJob,
   isAllowedVideoUrl,
 } from '@/lib/ai/ai-video-providers'
+import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { downloadAndUploadVideo, deleteVideoFromStorage, type StorageProvider } from '@/lib/storage/upload-video'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
@@ -35,6 +36,10 @@ export async function GET(
     .maybeSingle()            // returns null instead of throwing PGRST116
 
   if (error || !row) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+
+  // Save account_index for internal use, strip from all client responses
+  const rowAccountIndex: number | null = (row as Record<string, unknown>).account_index as number | null ?? null
+  delete (row as Record<string, unknown>).account_index
 
   // Terminal statuses — return immediately, no external API call needed
   if (['completed', 'failed', 'cancelled'].includes(row.status)) {
@@ -86,7 +91,8 @@ export async function GET(
         return NextResponse.json({ ...row, status: 'failed' })
       }
 
-      const result = await pollSeedanceJob(row.external_task_id)
+      const apiKey = getKeyForAccount(rowAccountIndex)
+      const result = await pollSeedanceJob(row.external_task_id, apiKey)
 
       if (result.status === 'succeeded' && result.videoUrl) {
         // SSRF check: validate hostname before fetching from external URL
