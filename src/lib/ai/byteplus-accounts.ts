@@ -134,9 +134,9 @@ export function pickLeastLoadedAccount(
   return candidates[Math.floor(Math.random() * candidates.length)]
 }
 
-/** Global max concurrent jobs — N accounts × 50 slots each, minimum 50. Overridable via MAX_GLOBAL_CONCURRENT_JOBS env var. */
+/** Global max concurrent jobs — N accounts × 50 slots each. Overridable via MAX_GLOBAL_CONCURRENT_JOBS env var. */
 export function getMaxGlobalConcurrent(): number {
-  const defaultMax = Math.max(keys.length * MAX_PER_ACCOUNT, 50)
+  const defaultMax = keys.length * MAX_PER_ACCOUNT
   const raw = process.env.MAX_GLOBAL_CONCURRENT_JOBS
   if (!raw) return defaultMax
   const parsed = parseInt(raw, 10)

@@ -15,8 +15,8 @@
 import { createClient } from '@supabase/supabase-js'
 import 'dotenv/config'
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
-const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY!
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY
 
 if (!supabaseUrl || !serviceRoleKey) {
   console.error('Missing NEXT_PUBLIC_SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY')
@@ -42,10 +42,6 @@ interface AccountDistribution {
 }
 
 async function getTestUserIds(): Promise<string[]> {
-  const { data, error } = await supabase.rpc('get_test_user_ids_for_monitor', {})
-    .select('*')
-
-  // Fallback: query auth.users directly (service role)
   const { data: users } = await supabase.auth.admin.listUsers({ perPage: 100 })
   return (users?.users || [])
     .filter(u => u.email?.match(/^stress-test-\d+@a47-test\.local$/))
@@ -164,7 +160,7 @@ async function main() {
   const testUserIds = await getTestUserIds()
   console.log(`Found ${testUserIds.length} test users. Starting monitor...\n`)
 
-  let lastResult: any = null
+  let lastResult: { total: number; counts: StatusCounts; avgCompletionTime: number } | null | undefined = null
 
   const interval = setInterval(async () => {
     lastResult = await pollStatus(testUserIds)

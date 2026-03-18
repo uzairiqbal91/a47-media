@@ -4,32 +4,40 @@
  * Returns current test status: counts by status, account distribution, timing.
  * Only counts rows from test users (stress-test-*@a47-test.local).
  *
- * Auth: Bearer token via STRESS_TEST_STATUS_TOKEN env var (simple shared secret).
+ * Auth: Authorization: Bearer <STRESS_TEST_STATUS_TOKEN> header (timing-safe).
  * No token configured = endpoint disabled (404).
+ * Blocked in production (VERCEL_ENV === 'production').
  *
- * GET /api/stress-test-status
- * GET /api/stress-test-status?token=<shared-secret>
+ * GET /api/stress-test-status (with Authorization header)
  */
 
+import { timingSafeEqual } from 'crypto'
 import { NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 30
 
+function safeCompare(a: string, b: string): boolean {
+  if (a.length !== b.length) return false
+  return timingSafeEqual(Buffer.from(a), Buffer.from(b))
+}
+
 export async function GET(req: Request) {
+  // Block in production — this is stress-test-only tooling
+  if (process.env.VERCEL_ENV === 'production') {
+    return NextResponse.json({ error: 'Not available' }, { status: 404 })
+  }
+
   const expectedToken = process.env.STRESS_TEST_STATUS_TOKEN
   if (!expectedToken) {
     return NextResponse.json({ error: 'Stress test monitoring not enabled' }, { status: 404 })
   }
 
-  // Auth: check query param or Authorization header
-  const url = new URL(req.url)
-  const queryToken = url.searchParams.get('token')
+  // Auth: Authorization header only (query params leak into logs)
   const headerToken = req.headers.get('authorization')?.replace('Bearer ', '')
-  const providedToken = queryToken || headerToken
 
-  if (providedToken !== expectedToken) {
+  if (!headerToken || !safeCompare(headerToken, expectedToken)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
@@ -51,12 +59,12 @@ export async function GET(req: Request) {
   // Query all test user video generations
   const { data: rows, error } = await client
     .from('ai_video_generations')
-    .select('id, status, account_index, created_at, updated_at, model, options')
+    .select('id, status, account_index, created_at, updated_at')
     .in('publisher_id', testUserIds)
     .order('created_at', { ascending: true })
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 })
+    return NextResponse.json({ error: 'Internal error' }, { status: 500 })
   }
 
   const allRows = rows || []

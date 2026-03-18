@@ -36,11 +36,7 @@ const supabase = createClient(supabaseUrl, serviceRoleKey, {
 })
 
 // Safety: ONLY match test email patterns
-const TEST_EMAIL_PATTERNS = [
-  'stress-test-%@a47-test.local',
-  'stress-signup-%@a47-test.local',
-  'stress-hackathon-%@a47-test.local',
-]
+const TEST_EMAIL_REGEX = /^stress-(test|signup|hackathon)-.*@a47-test\.local$/
 
 async function main() {
   console.log(DRY_RUN ? '\n🔍 DRY RUN — no changes will be made\n' : '\n🗑️  CLEANUP — removing test data\n')
@@ -57,11 +53,7 @@ async function main() {
   }
 
   const testUserEmails = authUsers.users.filter(u =>
-    TEST_EMAIL_PATTERNS.some(pattern => {
-      const prefix = pattern.replace('%', '')
-      return u.email?.startsWith(prefix.split('@')[0].replace('-', '').length > 0 ? prefix.split('%')[0] : '')
-    }) ||
-    u.email?.match(/^stress-(test|signup|hackathon)-.*@a47-test\.local$/)
+    u.email?.match(TEST_EMAIL_REGEX)
   )
 
   console.log(`   Found ${testUserEmails.length} test users`)

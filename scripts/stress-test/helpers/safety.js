@@ -12,7 +12,8 @@ const BLOCKED_DOMAINS = [
   'www.a47.com',
   'a47.io',
   'www.a47.io',
-  'a47-newsroom.vercel.app', // production Vercel deploy
+  'a47-newsroom.vercel.app',
+  'a47-newsroom-platform-andre.vercel.app',
 ]
 
 /**
@@ -31,8 +32,16 @@ export function enforceNonProduction() {
     return
   }
 
+  // Use URL hostname parsing for safe domain matching
+  let hostname
+  try {
+    hostname = new URL(baseUrl).hostname
+  } catch {
+    fail(`BASE_URL "${baseUrl}" is not a valid URL.`)
+  }
+
   for (const blocked of BLOCKED_DOMAINS) {
-    if (baseUrl.includes(blocked)) {
+    if (hostname === blocked || hostname.endsWith('.' + blocked)) {
       fail(`SAFETY BLOCK: BASE_URL "${baseUrl}" matches production domain "${blocked}". Tier 1-2 tests MUST target a preview deploy.`)
     }
   }
