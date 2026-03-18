@@ -1147,4 +1147,89 @@ logger.warn('Slow response', { duration: 5000 })
 
 ---
 
-**Architecture Last Reviewed**: February 13, 2026
+## Component & File Path Index
+
+### Core Wizard (6-step flow, 40/60 split layout)
+- `/src/components/wizard/ContentWizard.tsx` — Main orchestrator (40% left controls, 60% right panel)
+- `/src/components/wizard/Step1SelectArticle.tsx` — Two-tile layout: Browse A47 Articles + Search the Web
+- `/src/components/wizard/Step6ReviewStoryboard.tsx` — TOC left, section detail right panel
+- `/src/components/wizard/Step7GenerateContent.tsx` — Controls left, ContentOutputView right panel
+- `/src/components/wizard/right-panels/RecipeCard.tsx` — Steps 1-3 context accumulator (article + lens + format)
+- `/src/components/wizard/right-panels/AngleDetailView.tsx` — Step 4 angle detail display
+- `/src/components/wizard/right-panels/StoryboardSectionView.tsx` — Step 5 section detail with inline editing
+- `/src/components/wizard/right-panels/ContentOutputView.tsx` — Step 6-7 content output display
+
+### AI System
+- `/src/lib/ai/index.ts` — Barrel re-exports all prompts + utilities
+- `/src/lib/ai/openrouter.ts` — callOpenRouter, callOpenRouterVision, callOpenRouterImageGen, parseAIResponse. Vision models: VISION_MODEL (Llama 4 Maverick), YOUTUBE_VISION_MODEL (Llama 3.2 90B, exported)
+
+### Template System
+- `/src/lib/templates/getTemplatesForCarousel.ts` — Runtime DB query with selection_criteria
+- `/src/lib/templates/formatTemplatesForPrompt.ts` — Format templates for AI (human-readable + JSON)
+- `/src/lib/templates/enforceTextLimits.ts` — Server-side text limit enforcement + `buildTemplateLimitsLookup()` helper
+
+### Keyword Search
+- `/src/app/api/search/keyword/route.ts` — Grok live search + URL verification
+- `/src/app/api/search/process/route.ts` — Scrape + deep research + summarize + INSERT into news
+- `/src/components/wizard/KeywordSearchPanel.tsx` — Search UI (input → results → processing)
+- `/src/components/wizard/SearchResultCard.tsx` — Expandable cards with executive summary
+
+### Figma Integration
+- `/src/lib/figma/` — types, api, template-storage, content-mapper, actions (Server Action for large uploads)
+- `/src/components/figma/` — UI components for template editing/rendering
+- `/src/app/api/figma/` — Proxy routes with ownership checks (to `http://72.62.254.27:8200`)
+
+### Video Pipeline (VPS Worker)
+- `/worker/server.ts` — Express server, job queue, FFmpeg pipeline
+- `/worker/script-expander.ts` — AI expands storyboard beats → scene instructions
+- `/worker/scene-processor.ts` — TTS + I2V/T2I per scene (presenter/voiceover/kinetic modes)
+- `/worker/concurrency.ts` — p-queue bounded concurrency + async-mutex render lock
+- `/worker/pipeline/clip-acquirer.ts` — B-roll acquisition (YouTube → Pexels → T2I+Ken Burns fallback)
+- `/worker/pipeline/smart-timestamp.ts` — AI timestamp selection cascade
+- `/worker/pipeline/clip-scorer.ts` — Claude Haiku vision scoring of B-roll candidates
+- `/worker/pipeline/visual-orchestrator.ts` — Claude Sonnet narrative-aware B-roll query generation
+- `/worker/types.ts` — VideoTypeConfig, SceneInstruction, OverlayIntent types
+- `/worker/remotion/` — Remotion compositions (captions, text cards, overlays)
+- `/worker/remotion/render.ts` — 3 render functions. Per-render UUID dirs for parallel safety.
+- `/worker/remotion/bundle-cache.ts` — Webpack bundle caching (saves 15-30s/render)
+- `/worker/timing-orchestrator.ts` — Master timeline: scene offsets, whisper word chunks, A/V sync
+- `/worker/pipeline/tts.ts` — TTS synthesis with multi-model routing
+- `/worker/pipeline/omnihuman.ts` — BytePlus OmniHuman 1.5 API client
+- `/worker/pipeline/byteplus-signer.ts` — HMAC-SHA256 request signing
+
+### Carousel Editor (Live Text Rendering)
+- `/src/components/carousel-editor/CarouselEditor.tsx` — Main editor orchestrator (text-free BG fetch, Konva canvas)
+- `/src/components/carousel-editor/KonvaCanvas.tsx` — Konva slide canvas (baked + live text mode). React.memo + RAF-batched fontSize.
+- `/src/components/carousel/SeedreamImageField.tsx` — 3-tab image selector: Current | AI Generate | Upload Your Own
+- `/src/lib/carousel/template-layers.ts` — Template layer definitions for Konva (1080x1350 coordinate space)
+- `/src/app/api/carousel/[runId]/render-slide/route.ts` — Per-slide re-render (VPS ComfyUI proxy)
+- `/src/app/api/carousel/[runId]/save-overrides/route.ts` — Save carousel copy edits
+- `/src/app/api/webhook/n8n-callback/route.ts` — n8n callback: persists `generated_image_urls` + injects `sourceImageUrls`
+
+### AI Image Studio
+- `/src/components/ai-images/AiImageStudio.tsx` — Gallery-first layout orchestrator
+- `/src/components/ai-images/ImagePromptBar.tsx` — Sticky prompt bar with `forwardRef` + `setPrompt()` handle
+- `/src/components/ai-images/ImageGrid.tsx` — CSS masonry grid
+- `/src/components/ai-images/ImageLightbox.tsx` — Full-screen viewer with keyboard nav
+- `/src/lib/ai/ai-image-models.ts` — Types, constants, SSRF guard
+- `/src/app/api/ai-images/route.ts` — GET (list) + POST (validate → billing → generate → download/reupload)
+- Per-user concurrency: max 4. Daily rate limit: 20/day. Storage: `ai-generated-images` bucket.
+
+### Key API Routes
+- `/src/app/api/runs/[id]/content/refine/route.ts` — Content refinement (6 presets)
+- `/src/app/api/runs/[id]/content/route.ts` — Content generation (carousel/infographic/video/text/audio)
+- `/src/app/api/runs/[id]/storyboard/route.ts` — Storyboard generation (video-aware)
+- `/src/app/api/webhook/n8n-images/route.ts` — n8n image generation proxy
+- `/src/app/api/saved-articles/route.ts` — GET saved list, POST save article
+- `/src/app/api/automations/[id]/run/route.ts` — Manual "Run Now" trigger
+- `/src/app/api/help/chat/route.ts` — FAQ chatbot (Claude via OpenRouter)
+
+### Automations
+- `/src/components/automations/ScheduleAutomationWizard.tsx` — 5-step wizard
+- `/src/lib/automation/executor.ts` — executeAutomation(), updateAutomationStats(), createNotification()
+- `/src/lib/automation/pipeline.ts` — generateAnglesForRun, generateStoryboardForRun, generateContentForRun
+- `/src/lib/automation/scheduler.ts` — getDueAutomations() for cron-like scheduling
+
+---
+
+**Architecture Last Reviewed**: March 18, 2026

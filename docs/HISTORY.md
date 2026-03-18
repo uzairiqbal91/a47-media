@@ -1,6 +1,6 @@
 # A47 Media Workbench - Project History
 
-*Last Updated: March 8, 2026*
+*Last Updated: March 18, 2026*
 
 ## Version History
 
@@ -75,6 +75,19 @@ Ground-up addition of agent-centric agency operations platform ("Mission Control
 - **Review Fixes (17 items)**: Cursor injection prevention, chat IDOR fix, conversation history order, rate limiting (3 concurrent tasks), message length cap, LLM format validation, PATCH FK ownership checks, ChatPanel persistence in layout, migration batching, agent loop message cap, render state reset, credit init dedup, scopedFrom removal, RAF-batched streaming, crypto.randomUUID IDs, SWAPPING state removal, semantic bg-card tokens.
 
 See: [Workspace Model](WORKSPACE-MODEL.md) | [Agent Architecture](AGENT-ARCHITECTURE.md) | [Plan](../plans/2026-03-16-002-feat-mission-control-ux-redesign-plan.md)
+
+### v2.1 (Mar 10-18, 2026) — AI Video & Image Studio
+
+- **AI Video Generator** (Mar 10): Full-stack text-to-video with Seedance 1.5 (BytePlus) + Wan 2.6 (DashScope). Backend polls provider API → downloads to Supabase `ai_videos` bucket. P1/P2 code review fixes: `maxDuration=120`, storage RLS policies, stale job cleanup, pagination, buffer optimization, poll debounce.
+- **AI Video hackathon scaling** (Mar 12, PR #109): BytePlus webhook for instant completion, retry with exponential backoff (3× on 429/5xx), credit billing (upfront deduct → refund on failure), polling 15s→60s. Split-panel layout (380px form + scrollable history). New env: `BYTEPLUS_WEBHOOK_SECRET`.
+- **Carousel fixes** (Mar 13): Figma upload 413 fix (Server Action bypasses 4.5MB API route limit). `breaking_news_text` text duplication fix (banner_frame shape layer covers baked text).
+- **AI Video global queue** (Mar 16): Postgres-backed queue for BytePlus concurrent limit. `drainPendingJobs()` with CAS guard, completion-triggered + cron drain, FIFO ordering, queue position UI. `MAX_GLOBAL_CONCURRENT_JOBS` env var.
+- **Seedance reference image** (Mar 16): Optional reference image influences style/subject without constraining frames. Sent to BytePlus API content array without `role` field. Upload in Advanced options.
+- **AI Image Studio** (Mar 17): Full-stack text-to-image with BytePlus Seedream 5.0 Lite. Gallery-first masonry layout, batch generation (1-4), lightbox viewer, image-to-image reference, per-user concurrency (max 4) + daily rate limit (20/day).
+- **Enhance-prompt fix** (Mar 17): Vision pre-pass (Gemini 2.0 Flash), duration-aware complexity scaling, maxTokens 2048→600, condensing fallback, "Less Is More" rules.
+- **AI Video error handling UX** (Mar 18): Friendly error messages (7 categories via `categorizeVideoError()`), CancelledRow + enhanced FailedRow components, cross-origin download fix.
+- **Parent video tracking** (Mar 18): `parent_video_id` column (self-referencing FK). POST validates ownership. Best-effort update after insert.
+- **BytePlus multi-account key rotation** (Mar 18): `ARK_API_KEYS` env var (comma-separated) → N accounts × 10 concurrent each. Least-loaded account selection with random tie-break. `account_index` column on `ai_video_generations`.
 
 ---
 
