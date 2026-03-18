@@ -52,3 +52,6 @@ news_prod.json
 
 # Audio lab experiments (large WAV files)
 experiments/
+
+# Stress test credentials (contains passwords)
+scripts/stress-test/test-users.json
