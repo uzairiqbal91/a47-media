@@ -15,10 +15,39 @@ interface VideoGeneratorFormProps {
   onSubmit: (data: SubmitFormData) => Promise<void>
   isSubmitting: boolean
   prefillData?: Partial<SubmitFormData> | null
+  availableSlots: number
 }
 
 export interface VideoGeneratorFormHandle {
   focusPrompt: () => void
+}
+
+// ── Image dimension validation (Seedance 1.5 Pro: 300–6000px) ──
+
+const MIN_IMAGE_PX = 300
+const MAX_IMAGE_PX = 6000
+
+function validateImageDimensions(file: File): Promise<{ valid: boolean; error?: string }> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file)
+    const img = new Image()
+    img.onload = () => {
+      URL.revokeObjectURL(url)
+      const { naturalWidth: w, naturalHeight: h } = img
+      if (w < MIN_IMAGE_PX || h < MIN_IMAGE_PX) {
+        resolve({ valid: false, error: `Image too small (${w}×${h}). Minimum ${MIN_IMAGE_PX}×${MIN_IMAGE_PX} pixels required.` })
+      } else if (w > MAX_IMAGE_PX || h > MAX_IMAGE_PX) {
+        resolve({ valid: false, error: `Image too large (${w}×${h}). Maximum ${MAX_IMAGE_PX}×${MAX_IMAGE_PX} pixels allowed.` })
+      } else {
+        resolve({ valid: true })
+      }
+    }
+    img.onerror = () => {
+      URL.revokeObjectURL(url)
+      resolve({ valid: false, error: 'Could not read image. Please use a JPEG or PNG file.' })
+    }
+    img.src = url
+  })
 }
 
 // ── Frame Upload Slot ────────────────────────────────────────
@@ -125,13 +154,14 @@ function RatioIcon({ ratio, className }: { ratio: string; className?: string }) 
 // ── Main Component ───────────────────────────────────────────
 
 export const VideoGeneratorForm = forwardRef<VideoGeneratorFormHandle, VideoGeneratorFormProps>(
-function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }, ref) {
+function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlots }, ref) {
   const model: ModelId = MODEL_ID
   const [prompt, setPrompt] = useState('')
   const [negativePrompt, setNegativePrompt] = useState('')
   const [options, setOptions] = useState<Record<string, unknown>>(getDefaultOptions(MODEL_ID))
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
+  const [isEnhancing, setIsEnhancing] = useState(false)
 
   const [firstFrameUrl, setFirstFrameUrl] = useState<string | null>(null)
   const [lastFrameUrl, setLastFrameUrl] = useState<string | null>(null)
@@ -170,6 +200,13 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }, ref) {
   }
 
   async function handleFrameUpload(slot: 'first' | 'last' | 'reference', file: File) {
+    // Client-side dimension validation (Seedance 1.5 Pro: 300–6000px)
+    const { valid, error: dimError } = await validateImageDimensions(file)
+    if (!valid) {
+      toast.error(dimError!)
+      return
+    }
+
     const setUploading = slot === 'first' ? setIsUploadingFirst : slot === 'last' ? setIsUploadingLast : setIsUploadingRef
     setUploading(true)
     try {
@@ -187,6 +224,36 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }, ref) {
       else setReferenceImageUrl(url)
     } finally {
       setUploading(false)
+    }
+  }
+
+  async function handleEnhancePrompt() {
+    if (isEnhancing || prompt.trim().length === 0) return
+    setIsEnhancing(true)
+    try {
+      const res = await fetch('/api/ai-videos/enhance-prompt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: prompt.trim(),
+          generateAudio: Boolean(options.generateAudio),
+          duration: options.duration || 5,
+          firstFrameUrl: firstFrameUrl || undefined,
+          lastFrameUrl: lastFrameUrl || undefined,
+          referenceImageUrl: referenceImageUrl || undefined,
+        }),
+      })
+      if (!res.ok) {
+        const { error } = await res.json().catch(() => ({ error: 'Enhancement failed' }))
+        toast.error(error ?? 'Failed to enhance prompt')
+        return
+      }
+      const { enhancedPrompt } = await res.json()
+      if (enhancedPrompt) setPrompt(enhancedPrompt)
+    } catch {
+      toast.error('Failed to enhance prompt. Please try again.')
+    } finally {
+      setIsEnhancing(false)
     }
   }
 
@@ -219,7 +286,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }, ref) {
 
   const durationSec = Number(options.duration ?? 5)
   const frames = Math.round(durationSec * 24)
-  const quantity = Number(options.quantity ?? 1)
+  const maxQuantity = Math.max(1, Math.min(4, availableSlots))
+  const quantity = Math.min(Number(options.quantity ?? 1), maxQuantity)
   const resolution = String(options.resolution ?? '720p')
   const ratioValue = String(options.ratio ?? '16:9')
 
@@ -294,6 +362,37 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }, ref) {
           maxLength={maxPromptChars + 100}
         />
 
+        {/* Enhance prompt button */}
+        {prompt.trim().length > 0 && (
+          <div className="flex justify-end mt-2">
+            <button
+              type="button"
+              onClick={handleEnhancePrompt}
+              disabled={isEnhancing || isSubmitting}
+              className={cn(
+                'flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
+                'border border-primary/30 text-primary hover:bg-primary/10',
+                (isEnhancing || isSubmitting) && 'opacity-50 cursor-not-allowed'
+              )}
+            >
+              {isEnhancing ? (
+                <>
+                  <Spinner className="h-3 w-3" />
+                  Enhancing...
+                </>
+              ) : (
+                <>
+                  <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                      d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z" />
+                  </svg>
+                  Enhance prompt
+                </>
+              )}
+            </button>
+          </div>
+        )}
+
         {/* Inline chips row */}
         <div className="flex items-center gap-2 mt-3 pt-3 border-t border-border/60 flex-wrap">
           {/* Ratio chip */}
@@ -320,9 +419,15 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }, ref) {
 
           {/* Quantity chip */}
           <button type="button" onClick={() => setShowSettings(true)}
-            className="rounded-md border border-border bg-background text-xs px-2 py-1 text-muted-foreground hover:border-primary/50 hover:text-foreground transition-colors whitespace-nowrap"
-            title="Change number of videos">
+            className={cn(
+              'rounded-md border bg-background text-xs px-2 py-1 transition-colors whitespace-nowrap',
+              availableSlots === 0
+                ? 'border-amber-500/50 text-amber-600'
+                : 'border-border text-muted-foreground hover:border-primary/50 hover:text-foreground'
+            )}
+            title={availableSlots === 0 ? 'All slots in use — wait for a video to finish' : 'Change number of videos'}>
             {quantity} {quantity === 1 ? 'video' : 'videos'}
+            {availableSlots === 0 && <span className="ml-1 text-[10px]">(full)</span>}
           </button>
 
           {/* Audio toggle */}
@@ -373,7 +478,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }, ref) {
                 negativePrompt.length > maxNegativeChars ||
                 isUploadingFirst ||
                 isUploadingLast ||
-                isUploadingRef
+                isUploadingRef ||
+                availableSlots === 0
               }
               size="sm"
               className="px-4 gap-1.5"
@@ -461,13 +567,14 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }, ref) {
             }
 
             if (opt.type === 'range') {
+              const rangeMax = key === 'quantity' ? maxQuantity : (opt.max as number)
               return (
                 <div key={key} className="flex items-center gap-3">
                   <label className="text-xs text-muted-foreground whitespace-nowrap w-20">{opt.label as string}</label>
                   <input
                     type="range"
                     min={opt.min as number}
-                    max={opt.max as number}
+                    max={rangeMax}
                     step={(opt.step as number | undefined) ?? 1}
                     value={Number(currentValue)}
                     onChange={e => handleOptionChange(key, Number(e.target.value))}

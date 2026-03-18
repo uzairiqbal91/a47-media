@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { Download, Trash2, RotateCcw, AlertCircle, Loader2 } from 'lucide-react'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
+import { downloadFile } from '@/components/ai-videos/utils'
 
 interface Props {
   image: AiImageGeneration
@@ -69,11 +70,7 @@ export function ImageCard({ image, onClick, onDelete, onRetry }: Props) {
           <button
             onClick={(e) => {
               e.stopPropagation()
-              const a = document.createElement('a')
-              a.href = image.image_url!
-              a.download = `ai-image-${image.id.slice(0, 8)}.png`
-              a.target = '_blank'
-              a.click()
+              downloadFile(image.image_url!, `ai-image-${image.id.slice(0, 8)}.png`)
             }}
             className="p-1.5 rounded bg-white/20 hover:bg-white/40 text-white transition-colors"
             title="Download"

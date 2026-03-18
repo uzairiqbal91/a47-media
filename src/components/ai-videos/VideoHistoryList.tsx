@@ -7,11 +7,12 @@ interface VideoHistoryListProps {
   videos: AiVideoGeneration[]
   onDelete: (id: string) => Promise<void>
   onRetry: (video: AiVideoGeneration) => void
+  onRefine: (video: AiVideoGeneration) => void
   expandedId: string | null
   onToggleExpand: (id: string) => void
 }
 
-export function VideoHistoryList({ videos, onDelete, onRetry, expandedId, onToggleExpand }: VideoHistoryListProps) {
+export function VideoHistoryList({ videos, onDelete, onRetry, onRefine, expandedId, onToggleExpand }: VideoHistoryListProps) {
   if (videos.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center py-20 text-center px-6">
@@ -39,6 +40,7 @@ export function VideoHistoryList({ videos, onDelete, onRetry, expandedId, onTogg
           onToggleExpand={onToggleExpand}
           onDelete={onDelete}
           onRetry={onRetry}
+          onRefine={onRefine}
         />
       ))}
     </div>

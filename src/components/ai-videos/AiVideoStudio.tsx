@@ -4,6 +4,7 @@ import { useState, useRef, useEffect } from 'react'
 import { toast } from 'sonner'
 import { VideoGeneratorForm, type VideoGeneratorFormHandle } from './VideoGeneratorForm'
 import { VideoHistoryList } from './VideoHistoryList'
+import { VideoRefinementChat } from './VideoRefinementChat'
 import type { AiVideoGeneration, ModelId } from '@/lib/ai/ai-video-models'
 
 export interface SubmitFormData {
@@ -11,6 +12,10 @@ export interface SubmitFormData {
   negativePrompt?: string
   model: ModelId
   options: Record<string, unknown>
+}
+
+interface SubmitMetadata {
+  parentVideoId?: string
 }
 
 // Cancellable sleep — clears timer on AbortSignal abort
@@ -30,13 +35,20 @@ function cancellableSleep(ms: number, signal: AbortSignal): Promise<void> {
 
 interface AiVideoStudioProps {
   initialVideos: AiVideoGeneration[]
+  maxConcurrent: number
 }
 
-export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
+export function AiVideoStudio({ initialVideos, maxConcurrent }: AiVideoStudioProps) {
   const [videos, setVideos] = useState<AiVideoGeneration[]>(initialVideos)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [retryData, setRetryData] = useState<Partial<SubmitFormData> | null>(null)
   const [expandedId, setExpandedId] = useState<string | null>(null)
+  const [isRefining, setIsRefining] = useState(false)
+  const [refinementVideo, setRefinementVideo] = useState<AiVideoGeneration | null>(null)
+
+  // Derive available slots from local video state — always in sync
+  const activeJobCount = videos.filter(v => ['pending', 'processing', 'downloading'].includes(v.status)).length
+  const availableSlots = Math.max(0, maxConcurrent - activeJobCount)
 
   // Map of id → AbortController — supports multiple concurrent polling jobs
   const abortMapRef = useRef<Map<string, AbortController>>(new Map())
@@ -113,7 +125,7 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  async function handleSubmit(formData: SubmitFormData) {
+  async function handleSubmit(formData: SubmitFormData, meta?: SubmitMetadata) {
     if (isSubmitting) return
     setIsSubmitting(true)
     setRetryData(null)
@@ -122,7 +134,10 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
       const res = await fetch('/api/ai-videos', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData),
+        body: JSON.stringify({
+          ...formData,
+          ...(meta?.parentVideoId && { parentVideoId: meta.parentVideoId }),
+        }),
       })
 
       if (res.status === 402) {
@@ -175,14 +190,25 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
   }
 
   async function handleDelete(id: string) {
+    const video = videos.find(v => v.id === id)
+    const wasInProgress = video && ['pending', 'processing', 'downloading'].includes(video.status)
+
     const res = await fetch(`/api/ai-videos/${id}`, { method: 'DELETE' })
     if (res.ok) {
       // Abort any ongoing polling for this job
       const controller = abortMapRef.current.get(id)
       if (controller) controller.abort()
-      setVideos(prev => prev.filter(v => v.id !== id))
-      // Clear expanded state if the deleted video was expanded
-      setExpandedId(prev => prev === id ? null : prev)
+
+      if (wasInProgress) {
+        // Soft-cancel: keep row visible with cancelled status
+        setVideos(prev => prev.map(v =>
+          v.id === id ? { ...v, status: 'cancelled', credits_refunded: true } : v
+        ))
+      } else {
+        // Hard-delete: remove from list
+        setVideos(prev => prev.filter(v => v.id !== id))
+        setExpandedId(prev => prev === id ? null : prev)
+      }
     } else {
       toast.error('Failed to delete video')
     }
@@ -199,6 +225,36 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
     setTimeout(() => formRef.current?.focusPrompt(), 50)
   }
 
+  function handleRefine(video: AiVideoGeneration) {
+    setRefinementVideo(video)
+    setIsRefining(true)
+  }
+
+  function handleRefineComplete(prompt: string, options: Record<string, unknown>, action: 'prefill' | 'generate') {
+    if (!refinementVideo) return
+
+    if (action === 'prefill') {
+      setRetryData({ prompt, options, model: refinementVideo.model })
+      setIsRefining(false)
+      setRefinementVideo(null)
+      setTimeout(() => formRef.current?.focusPrompt(), 50)
+    } else {
+      // Lock immediately before async submit to prevent double-submit
+      setIsSubmitting(true)
+      handleSubmit(
+        { prompt, model: refinementVideo.model, options },
+        { parentVideoId: refinementVideo.id }
+      )
+      setIsRefining(false)
+      setRefinementVideo(null)
+    }
+  }
+
+  function handleRefineBack() {
+    setIsRefining(false)
+    setRefinementVideo(null)
+  }
+
   function handleToggleExpand(id: string) {
     setExpandedId(prev => prev === id ? null : id)
   }
@@ -210,16 +266,29 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
       {/* Two-panel row — min-h-0 is essential to prevent overflow */}
       <div className="flex flex-1 min-h-0 flex-col md:flex-row">
 
-        {/* Left panel — form, independently scrollable */}
+        {/* Left panel — form + refinement chat, independently scrollable */}
         <div className="w-full md:w-[380px] md:shrink-0 border-b md:border-b-0 md:border-r border-border overflow-y-auto">
-          <div className="p-4">
-            <VideoGeneratorForm
-              ref={formRef}
-              onSubmit={handleSubmit}
-              isSubmitting={isSubmitting}
-              prefillData={retryData}
-            />
+          {/* Form — CSS hidden when refining (preserves state + prevents AbortController cleanup) */}
+          <div style={{ display: isRefining ? 'none' : 'block' }}>
+            <div className="p-4">
+              <VideoGeneratorForm
+                ref={formRef}
+                onSubmit={handleSubmit}
+                isSubmitting={isSubmitting}
+                prefillData={retryData}
+                availableSlots={availableSlots}
+              />
+            </div>
           </div>
+          {/* Refinement chat — shown when refining */}
+          {isRefining && refinementVideo && (
+            <VideoRefinementChat
+              video={refinementVideo}
+              onComplete={handleRefineComplete}
+              onBack={handleRefineBack}
+              availableSlots={availableSlots}
+            />
+          )}
         </div>
 
         {/* Right panel — scrollable history list */}
@@ -240,6 +309,7 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
             videos={videos}
             onDelete={handleDelete}
             onRetry={handleRetry}
+            onRefine={handleRefine}
             expandedId={expandedId}
             onToggleExpand={handleToggleExpand}
           />

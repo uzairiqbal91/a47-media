@@ -19,7 +19,12 @@ export default async function AiVideosPage() {
     .order('created_at', { ascending: false })
     .limit(50)
 
+  const maxConcurrent = parseInt(process.env.MAX_USER_CONCURRENT_JOBS ?? '2', 10) || 2
+
   return (
-    <AiVideoStudio initialVideos={(videos ?? []) as AiVideoGeneration[]} />
+    <AiVideoStudio
+      initialVideos={(videos ?? []) as AiVideoGeneration[]}
+      maxConcurrent={maxConcurrent}
+    />
   )
 }

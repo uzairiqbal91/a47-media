@@ -140,6 +140,7 @@ export async function submitSeedanceJob(
 export async function pollSeedanceJob(taskId: string): Promise<{
   status: 'pending' | 'processing' | 'succeeded' | 'failed'
   videoUrl?: string
+  errorMessage?: string
 }> {
   const apiKey = process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
   if (!apiKey) throw new Error('BYTEPLUS_MODELARK_API_KEY / BYTEPLUS_API_KEY not configured')
@@ -156,8 +157,16 @@ export async function pollSeedanceJob(taskId: string): Promise<{
   const raw: string = data.status ?? 'failed'
   const status = raw === 'submitted' ? 'pending' : raw as 'pending' | 'processing' | 'succeeded' | 'failed'
 
+  // Extract error detail from BytePlus response (may be in error.message, error.code, or message)
+  let errorMessage: string | undefined
+  if (status === 'failed') {
+    const reason = data.error?.message || data.error?.code || data.message || data.reason
+    errorMessage = reason ? String(reason).slice(0, 200) : 'Model generation failed'
+  }
+
   return {
     status,
     videoUrl: status === 'succeeded' ? (data.content?.video_url as string | undefined) : undefined,
+    errorMessage,
   }
 }

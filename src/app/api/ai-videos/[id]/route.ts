@@ -152,11 +152,12 @@ export async function GET(
       }
 
       if (result.status === 'failed') {
+        const errMsg = result.errorMessage || 'Model generation failed'
         await serviceClient
           .from('ai_video_generations')
-          .update({ status: 'failed', error_message: 'Model generation failed' })
+          .update({ status: 'failed', error_message: errMsg })
           .eq('id', row.id)
-        await refundVideoCredits(serviceClient, row.id, user.id, row.credit_cost, 'model generation failed')
+        await refundVideoCredits(serviceClient, row.id, user.id, row.credit_cost, errMsg)
         // Slot opened — drain pending queue (fire-and-forget; cron is safety net)
         drainPendingJobs(serviceClient).catch(err =>
           console.error('[ai-videos] Background drain failed:', err)

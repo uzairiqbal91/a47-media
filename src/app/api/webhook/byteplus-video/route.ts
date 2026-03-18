@@ -77,12 +77,16 @@ export async function POST(req: NextRequest) {
 
   // 5. Handle failed / expired
   if (status === 'failed' || status === 'expired') {
+    // Extract error detail from BytePlus callback body
+    const errBody = body.error && typeof body.error === 'object' ? body.error as Record<string, unknown> : null
+    const reason = errBody?.message || errBody?.code || body.message || body.reason
+    const errMsg = reason ? String(reason).slice(0, 200) : `Generation ${status}`
     await serviceClient
       .from('ai_video_generations')
-      .update({ status: 'failed', error_message: `Generation ${status}` })
+      .update({ status: 'failed', error_message: errMsg })
       .eq('id', row.id)
       .eq('status', 'processing')
-    await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, `generation ${status}`)
+    await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, errMsg)
     // Slot opened — drain pending queue (fire-and-forget; cron is safety net)
     drainPendingJobs(serviceClient).catch(err =>
       console.error('[byteplus-webhook] Background drain failed:', err)

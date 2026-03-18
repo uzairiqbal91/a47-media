@@ -9,7 +9,7 @@ export const GEMINI_FLASH_MODEL = 'google/gemini-2.0-flash-001'
 const MAX_RETRIES = 3
 const RETRY_DELAY = 1000 // 1 second
 
-interface OpenRouterMessage {
+export interface OpenRouterMessage {
   role: 'system' | 'user' | 'assistant'
   content: string
 }
@@ -99,6 +99,34 @@ async function callOpenRouterBase(
   throw new Error(
     `Failed ${label} after ${MAX_RETRIES} attempts. ${lastError?.message || ''}`
   )
+}
+
+/**
+ * Call OpenRouter API with a full messages array (multi-turn).
+ * Used by refine-prompt and help/chat routes.
+ */
+export async function callOpenRouterWithMessages(
+  messages: OpenRouterMessage[],
+  options: {
+    temperature?: number
+    maxTokens?: number
+    model?: string
+    timeout?: number
+    responseFormat?: { type: 'json_object' }
+  } = {}
+): Promise<string> {
+  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat } = options
+
+  const payload = {
+    model: model || MODEL,
+    messages,
+    temperature,
+    max_tokens: maxTokens,
+    stream: false,
+    ...(responseFormat && { response_format: responseFormat }),
+  }
+
+  return callOpenRouterBase(payload, timeout, 'Messages API')
 }
 
 /**

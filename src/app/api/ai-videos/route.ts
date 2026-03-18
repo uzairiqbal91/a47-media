@@ -74,21 +74,32 @@ async function cleanupStaleJobs(
   )
 }
 
-// GET /api/ai-videos — list user's videos (newest first)
+// GET /api/ai-videos — list user's videos (newest first) + available concurrent slots
 export async function GET() {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const { data, error } = await supabase
-    .from('ai_video_generations')
-    .select('*')
-    .eq('publisher_id', user.id)
-    .order('created_at', { ascending: false })
-    .limit(50)
+  const [{ data, error }, { count: activeCount }] = await Promise.all([
+    supabase
+      .from('ai_video_generations')
+      .select('*')
+      .eq('publisher_id', user.id)
+      .order('created_at', { ascending: false })
+      .limit(50),
+    supabase
+      .from('ai_video_generations')
+      .select('*', { count: 'exact', head: true })
+      .eq('publisher_id', user.id)
+      .in('status', ['pending', 'processing', 'downloading']),
+  ])
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-  return NextResponse.json({ videos: data })
+
+  const maxConcurrent = parseIntEnv('MAX_USER_CONCURRENT_JOBS', 2)
+  const availableSlots = Math.max(0, maxConcurrent - (activeCount ?? 0))
+
+  return NextResponse.json({ videos: data, availableSlots, maxConcurrent })
 }
 
 // POST /api/ai-videos — submit a new generation job
@@ -108,7 +119,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Invalid request body' }, { status: 400 })
   }
 
-  const { prompt, negativePrompt, model, options } = body as Record<string, unknown>
+  const { prompt, negativePrompt, model, options, parentVideoId } = body as Record<string, unknown>
 
   // Server-side validation
   if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
@@ -148,6 +159,23 @@ export async function POST(req: NextRequest) {
   // last_frame requires first_frame — reject early with a clear message
   if (lastFrameUrl && !firstFrameUrl) {
     return NextResponse.json({ error: 'Last frame requires a first frame' }, { status: 400 })
+  }
+
+  // Validate optional parentVideoId — must be owned by this user
+  // Note: parent_video_id column requires migration 20260317_add_parent_video_id.sql
+  let validatedParentVideoId: string | null = null
+  if (parentVideoId && typeof parentVideoId === 'string') {
+    const { data: parentRow } = await supabase
+      .from('ai_video_generations')
+      .select('id')
+      .eq('id', parentVideoId)
+      .eq('publisher_id', user.id)
+      .single()
+
+    if (parentRow) {
+      validatedParentVideoId = parentRow.id
+    }
+    // Silently skip if parent not found — non-critical tracking field
   }
 
   const serviceClient = await createServiceClient()
@@ -248,7 +276,8 @@ export async function POST(req: NextRequest) {
       : '16:9'),
     duration,
     resolution,
-    generate_audio: typeof safeOptions.generateAudio === 'boolean' ? safeOptions.generateAudio : true,
+    generate_audio: typeof safeOptions.generateAudio === 'boolean' ? safeOptions.generateAudio
+      : typeof safeOptions.generate_audio === 'boolean' ? safeOptions.generate_audio : true,
     watermark: false,
     firstFrameUrl,
     lastFrameUrl,
@@ -280,6 +309,7 @@ export async function POST(req: NextRequest) {
     options: seedanceOpts,
     status: 'pending' as const,
     credit_cost: perVideoCost,
+    // parent_video_id set via best-effort update after insert (avoids breaking if migration not yet applied)
   }))
 
   const { data: insertedRows, error: insertError } = await serviceClient
@@ -302,6 +332,15 @@ export async function POST(req: NextRequest) {
   }
   const rowIds = insertedRows.map(r => r.id)
 
+  // Best-effort: set parent_video_id if column exists (migration may not be applied yet)
+  if (validatedParentVideoId) {
+    await serviceClient
+      .from('ai_video_generations')
+      .update({ parent_video_id: validatedParentVideoId } as Record<string, unknown>)
+      .in('id', rowIds)
+      .then(() => {}, () => {}) // silently ignore if column doesn't exist
+  }
+
   // Phase 2: Submit to provider or queue for later
   if (shouldQueue) {
     // At global capacity — rows stay as 'pending' with no external_task_id.
@@ -321,11 +360,13 @@ export async function POST(req: NextRequest) {
           .eq('id', rowId)
       } catch (err) {
         console.error('[ai-videos] model submission error for row', rowId, ':', err)
+        const errDetail = err instanceof Error ? err.message : 'Unknown error'
+        const errMsg = `Failed to submit: ${errDetail}`.slice(0, 200)
         await serviceClient
           .from('ai_video_generations')
-          .update({ status: 'failed', error_message: 'Failed to submit to model API' })
+          .update({ status: 'failed', error_message: errMsg })
           .eq('id', rowId)
-        await refundVideoCredits(serviceClient, rowId, user.id, perVideoCost, 'submission failed')
+        await refundVideoCredits(serviceClient, rowId, user.id, perVideoCost, errMsg)
       }
     })
   )

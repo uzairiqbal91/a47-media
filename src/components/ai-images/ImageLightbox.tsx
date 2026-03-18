@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useCallback, useState } from 'react'
+import { downloadFile } from '@/components/ai-videos/utils'
 import {
   X,
   ChevronLeft,
@@ -84,11 +85,7 @@ export function ImageLightbox({
 
   const handleDownload = () => {
     if (image.image_url) {
-      const a = document.createElement('a')
-      a.href = image.image_url
-      a.download = `ai-image-${image.id.slice(0, 8)}.png`
-      a.target = '_blank'
-      a.click()
+      downloadFile(image.image_url, `ai-image-${image.id.slice(0, 8)}.png`)
     }
   }
 
@@ -162,6 +159,19 @@ export function ImageLightbox({
       >
         {/* Prompt */}
         <p className="text-sm text-white/80 line-clamp-2">{image.prompt}</p>
+
+        {/* Reference image */}
+        {image.reference_image_url && (
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-white/50">Reference:</span>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={image.reference_image_url}
+              alt="Reference"
+              className="h-10 w-10 rounded object-cover border border-white/20"
+            />
+          </div>
+        )}
 
         {/* Meta */}
         <div className="flex items-center gap-3 text-xs text-white/50">

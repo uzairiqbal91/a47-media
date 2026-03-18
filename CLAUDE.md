@@ -71,6 +71,8 @@ vercel ls                  # Check deployment status
 - **Queue position**: Polling GET returns `queue_position` when row is `pending` with no `external_task_id`. Position = COUNT of pending rows created at or before this row.
 - **Reference image (Seedance 1.5)**: Optional image that influences video style/subject without constraining frames. Sent to BytePlus API content array **without a `role` field** (no role = reference; `first_frame`/`last_frame` roles control frames). Max 1 no-role image per request. Can combine with first/last frame. Validated server-side with `isValidFrameUrl()`. Upload slot lives inside "Advanced options" collapsible (not in main form) to keep UI clean. Stored in existing `options` JSONB — no schema changes. Flows through queue drain automatically (SeedanceOptions cast).
 - **DashScope Wan API**: Requires `X-DashScope-Async: enable` header. `input` has prompt/negative_prompt, `parameters` has size/duration.
+- **Enhance-prompt pipeline (Mar 17)**: Vision pre-pass (Gemini 2.0 Flash describes attached images) → duration-aware enhancement (5s=simple, 8s=moderate, 12s=complex) → condensing fallback (second AI call if >1500 chars). `maxTokens` capped at 600 (was 2048). "Less Is More" principle + anti-patterns in system prompt. Both enhance-prompt and refine-prompt share the same rules via `loadSeedanceGuide()`.
+- **Seedance prompt guide**: `docs/seedance-1.5-pro-prompt-guide.md` is the single source of truth for all prompt-related system prompts. Includes official BytePlus sections: prompt complexity vs duration table, subject angles, narrative perspectives, effects, aesthetic styles, anti-patterns.
 
 ### Git / Merge Safety
 - **After pulling upstream**: Always run `git diff HEAD~1 HEAD --stat` to check scope. If unexpectedly large, investigate before continuing.
@@ -100,6 +102,7 @@ vercel ls                  # Check deployment status
 | I2V | BytePlus OmniHuman 1.5 |
 | T2V (Seedance) | BytePlus Seedance 1.5 via ModelArk (AI Videos page) |
 | T2I (Seedream) | BytePlus Seedream 5.0 Lite (`seedream-5-0-260128`) via ModelArk (AI Images page) |
+| Vision (enhance-prompt) | Gemini 2.0 Flash via OpenRouter (`google/gemini-2.0-flash-001`) — image description for video prompt enhancement |
 
 ### Prompt Files
 All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `audio-prompts.ts`, `infographic-prompts.ts`, `lens-prompts.ts`, `search-prompts.ts`, `video-storyboard-prompt.ts`, `help-prompts.ts`, `article-prompts.ts`
@@ -188,13 +191,17 @@ All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `aud
 
 ### AI Video Generator
 - `/src/app/dashboard/ai-videos/page.tsx` — SSR page with auth + initial video fetch (`.limit(50)`)
-- `/src/components/ai-videos/AiVideoStudio.tsx` — Two-panel split layout orchestrator (380px form left, scrollable history right). Webhook+polling hybrid (60s fallback), credit billing (402), AbortController per job.
+- `/src/components/ai-videos/AiVideoStudio.tsx` — Two-panel split layout orchestrator (380px form left, scrollable history right). Webhook+polling hybrid (60s fallback), credit billing (402), AbortController per job. Cancel keeps row visible (soft-cancel → status update, not removal).
 - `/src/components/ai-videos/VideoGeneratorForm.tsx` — forwardRef with `focusPrompt()` handle. Prompt textarea + model dropdown + options + credit cost display + generate button.
 - `/src/components/ai-videos/VideoHistoryList.tsx` — Scrollable video list mapping to VideoRow components + empty state
-- `/src/components/ai-videos/VideoRow.tsx` — Expandable row with sub-components: InProgressRow (shimmer+timer+cancel), FailedRow (retry/delete), completed (hover-play, expand, download, copy link, delete)
-- `/src/components/ai-videos/utils.ts` — Shared utilities: `isIOS()`, `copyToClipboard()`
+- `/src/components/ai-videos/VideoRow.tsx` — Expandable row with sub-components: InProgressRow (shimmer+timer+cancel), FailedRow (friendly error label+suggestion via `categorizeVideoError()`, thumbnail, credits badge, retry/refine/delete), CancelledRow (grey badge, prompt+thumbnail, credits badge, retry/delete), completed (hover-play, expand, download, copy link, delete)
+- `/src/components/ai-videos/utils.ts` — Shared utilities: `isIOS()`, `copyToClipboard()`, `downloadFile()` (fetch-as-blob for cross-origin downloads)
+- `/src/lib/ai/video-error-categories.ts` — Client-side error mapping: `categorizeVideoError(errorMessage)` → `{ label, suggestion }`. Pattern-matches against 7 categories (content policy, timeout, rate limit, expired, model unavailable, download error, submission failed) with fallback.
 - `/src/lib/ai/ai-video-models.ts` — Model registry (Seedance 1.5, Wan 2.6), options config, type exports
-- `/src/lib/ai/ai-video-providers.ts` — Submit/poll functions for BytePlus ModelArk + DashScope, SSRF URL allowlist, retry with exponential backoff (3× on 429/5xx)
+- `/src/app/api/ai-videos/enhance-prompt/route.ts` — Enhance user's video prompt. Vision pre-pass (Gemini Flash), duration-aware complexity scaling, condensing fallback for >1500 chars. `maxDuration=45`, `maxTokens=600`.
+- `/src/app/api/ai-videos/refine-prompt/route.ts` — Refine prompt in chat context. Aligned rules with enhance-prompt, condensing fallback for >1500 chars.
+- `/src/lib/ai/load-seedance-guide.ts` — Loads + caches `docs/seedance-1.5-pro-prompt-guide.md` at runtime. Used by enhance-prompt and refine-prompt system prompts.
+- `/src/lib/ai/ai-video-providers.ts` — Submit/poll functions for BytePlus ModelArk + DashScope, SSRF URL allowlist, retry with exponential backoff (3× on 429/5xx). `pollSeedanceJob()` returns `errorMessage` from BytePlus response.
 - `/src/app/api/ai-videos/route.ts` — GET (list, `.limit(50)`) + POST (validate, credit billing via `deduct_credits` RPC, submit to provider with optional webhook callback URL)
 - `/src/app/api/ai-videos/[id]/route.ts` — GET (poll + download + reupload, `maxDuration=120`, 10s debounce) + DELETE (soft-cancel or hard-delete, refunds credits)
 - `/src/app/api/webhook/byteplus-video/route.ts` — BytePlus webhook receiver. Auth via `?token=` query param. Handles succeeded (SSRF check → CAS `processing→downloading` → download → Supabase upload → DB update), failed/expired. Credit refund on all error paths. Try-catch resets to `processing` on transient failure. Calls `drainPendingJobs()` after terminal statuses. Uses `createServiceClient()`.
@@ -354,6 +361,8 @@ Verify complete workflow and edge cases:
 - Verify n8n image generation (download individual/all, different formats)
 
 **Recently Completed** (older entries in [docs/HISTORY.md](docs/HISTORY.md)):
+- AI Video error handling UX: Friendly error messages (7 categories via `categorizeVideoError()`), CancelledRow component (grey badge, prompt+thumbnail, retry/delete), FailedRow enhanced (thumbnail, credits badge, friendly label+suggestion). Cancel keeps row visible (soft-cancel → status update). Server-side: BytePlus error detail extraction in poll/webhook/submit paths. Cross-origin download fix (`downloadFile()` blob pattern). Plan: `docs/plans/2026-03-17-feat-ai-video-error-handling-ux-plan.md`. (Mar 18, 2026)
+- Enhance-prompt over-enhancement fix: Vision pre-pass (Gemini 2.0 Flash for image context), duration-aware complexity scaling, maxTokens 2048→600, condensing fallback, "Less Is More" rules + anti-patterns. Aligned refine-prompt rules. Expanded Seedance guide with official BytePlus sections. Documented in `docs/solutions/integration-issues/enhance-prompt-over-enhancement-and-vision-context.md`. (Mar 17, 2026)
 - AI Image Studio (`/dashboard/ai-images`): Full-stack text-to-image generation with BytePlus Seedream 5.0 Lite. Gallery-first masonry layout, batch generation (1-4), lightbox viewer, image-to-image reference support (`image` API param), per-user concurrency (max 4) + daily rate limit (20/day). DB-backed history, Supabase storage with user-scoped RLS. Branch: `feat/ai-image-studio`. (Mar 17, 2026)
 - Seedance 1.5 reference image support: Optional reference image upload in AI Video Generator. Image influences style/subject without constraining frames — sent to BytePlus API content array without `role` field. Upload slot in Advanced options (not main form). Server-side validation, queue drain passthrough, DELETE cleanup, retry prefill. Branch: `feat/seedance-reference-image`. Plan: `docs/plans/2026-03-16-feat-seedance-reference-image-support-plan.md`. (Mar 16, 2026)
 - AI Video global queue system: Postgres-backed queue for BytePlus concurrent limit. `drainPendingJobs()` with CAS guard, completion-triggered + cron (60s) drain, FIFO ordering, "Position N in queue" UI. `MAX_GLOBAL_CONCURRENT_JOBS` env var. Tested with limit=1. Branch: `feat/ai-video-queue-system`. Documented in `docs/solutions/integration-issues/byteplus-queue-buffer-concurrent-limit-management.md`. (Mar 16, 2026)
