@@ -60,6 +60,56 @@ export const AGENT_TOOL_DEFINITIONS = [
   {
     type: 'function' as const,
     function: {
+      name: 'review_content',
+      description: 'Approve or reject a content output. Use after reviewing content in the feed.',
+      parameters: {
+        type: 'object',
+        properties: {
+          content_output_id: { type: 'string', description: 'The content output ID to review' },
+          action: { type: 'string', enum: ['approve', 'reject'], description: 'Whether to approve or reject' },
+          reason: { type: 'string', description: 'Reason for rejection (required when rejecting)' },
+        },
+        required: ['content_output_id', 'action'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'list_content_feed',
+      description: 'List content items in this workspace with optional filters. Shows titles, formats, scores, and review status.',
+      parameters: {
+        type: 'object',
+        properties: {
+          status: { type: 'string', enum: ['all', 'draft', 'pending_review', 'approved', 'rejected', 'published'], description: 'Filter by review status. Default: all.' },
+          format: { type: 'string', enum: ['all', 'carousel', 'video', 'text', 'audio', 'infographic'], description: 'Filter by content format. Default: all.' },
+          limit: { type: 'number', description: 'Max items to return (1-10). Default: 10.' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'publish_content',
+      description: 'Publish approved content to social media platforms.',
+      parameters: {
+        type: 'object',
+        properties: {
+          content_output_id: { type: 'string', description: 'The content output ID to publish' },
+          platforms: {
+            type: 'array',
+            items: { type: 'string', enum: ['youtube', 'tiktok', 'facebook', 'instagram', 'linkedin', 'x'] },
+            description: 'Platforms to publish to',
+          },
+        },
+        required: ['content_output_id', 'platforms'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
       name: 'complete_task',
       description: 'Signal that the current task is complete. Call this when you have finished all requested work and provided a summary.',
       parameters: {
@@ -73,7 +123,14 @@ export const AGENT_TOOL_DEFINITIONS = [
   },
 ]
 
-export type AgentToolName = 'search_articles' | 'generate_full_pipeline' | 'get_workspace_status' | 'complete_task'
+export type AgentToolName =
+  | 'search_articles'
+  | 'generate_full_pipeline'
+  | 'get_workspace_status'
+  | 'review_content'
+  | 'list_content_feed'
+  | 'publish_content'
+  | 'complete_task'
 
 // ─── Tool Executor ───
 
@@ -104,6 +161,15 @@ export async function executeAgentTool(
 
       case 'get_workspace_status':
         return await executeGetWorkspaceStatus(scoped)
+
+      case 'review_content':
+        return await executeReviewContent(args, userId, scoped)
+
+      case 'list_content_feed':
+        return await executeListContentFeed(args, scoped)
+
+      case 'publish_content':
+        return await executePublishContent(args, userId, scoped)
 
       case 'complete_task':
         return { success: true, completed: true, data: { summary: args.summary } }
@@ -275,10 +341,10 @@ async function executeGetWorkspaceStatus(
     .eq('workspace_id', scoped.workspaceId)
     .single()
 
-  // Get recent content
+  // Get recent content with titles and formats
   const { data: recentContent } = await scoped.client
     .from('content_outputs')
-    .select('id, review_status, created_at, runs(format_specs(spec_name))')
+    .select('id, review_status, confidence_score, created_at, runs(format_specs(spec_name), news(title))')
     .eq('client_workspace_id', scoped.workspaceId)
     .eq('is_current', true)
     .order('created_at', { ascending: false })
@@ -288,11 +354,200 @@ async function executeGetWorkspaceStatus(
     success: true,
     data: {
       stats: stats ?? { draft_count: 0, pending_review_count: 0, approved_count: 0, published_count: 0 },
-      recentContent: (recentContent ?? []).map((c) => ({
-        id: c.id,
-        status: c.review_status,
-        createdAt: c.created_at,
-      })),
+      recentContent: (recentContent ?? []).map((c) => {
+        const run = Array.isArray(c.runs) ? c.runs[0] : c.runs
+        const formatSpec = run ? (Array.isArray(run.format_specs) ? run.format_specs[0] : run.format_specs) : null
+        const news = run ? (Array.isArray(run.news) ? run.news[0] : run.news) : null
+        return {
+          id: c.id,
+          title: (news as Record<string, unknown> | null)?.title ?? 'Untitled',
+          format: (formatSpec as Record<string, unknown> | null)?.spec_name ?? 'unknown',
+          status: c.review_status,
+          confidenceScore: c.confidence_score,
+          createdAt: c.created_at,
+        }
+      }),
+    },
+  }
+}
+
+// ─── New Tool Executors (Phase 1: review loop) ───
+
+async function executeReviewContent(
+  args: Record<string, unknown>,
+  userId: string,
+  scoped: Awaited<ReturnType<typeof createWorkspaceScopedClient>>
+): Promise<ToolExecutionResult> {
+  const contentOutputId = String(args.content_output_id)
+  const action = String(args.action)
+  const reason = args.reason ? String(args.reason) : undefined
+
+  if (!['approve', 'reject'].includes(action)) {
+    return { success: false, error: 'action must be "approve" or "reject"' }
+  }
+
+  if (action === 'reject' && !reason) {
+    return { success: false, error: 'reason is required when rejecting' }
+  }
+
+  // Verify content belongs to this workspace
+  const { data: contentOutput } = await scoped.client
+    .from('content_outputs')
+    .select('id, review_status, client_workspace_id')
+    .eq('id', contentOutputId)
+    .eq('client_workspace_id', scoped.workspaceId)
+    .single()
+
+  if (!contentOutput) {
+    return { success: false, error: 'Content output not found in this workspace' }
+  }
+
+  const updates: Record<string, unknown> = {
+    review_status: action === 'approve' ? 'approved' : 'rejected',
+    reviewed_by: userId,
+    reviewed_at: new Date().toISOString(),
+  }
+
+  if (action === 'reject' && reason) {
+    updates.rejection_reason = reason
+  }
+
+  const { error } = await scoped.client
+    .from('content_outputs')
+    .update(updates)
+    .eq('id', contentOutputId)
+
+  if (error) {
+    return { success: false, error: 'Failed to update review status' }
+  }
+
+  return {
+    success: true,
+    data: {
+      contentOutputId,
+      action,
+      newStatus: updates.review_status,
+      reason: reason ?? null,
+    },
+  }
+}
+
+async function executeListContentFeed(
+  args: Record<string, unknown>,
+  scoped: Awaited<ReturnType<typeof createWorkspaceScopedClient>>
+): Promise<ToolExecutionResult> {
+  const statusFilter = String(args.status || 'all')
+  const formatFilter = String(args.format || 'all')
+  const limit = Math.min(Math.max(Number(args.limit) || 10, 1), 10)
+
+  let query = scoped.client
+    .from('content_outputs')
+    .select('id, review_status, confidence_score, created_at, runs(format_specs(spec_name), news(title, summary))')
+    .eq('client_workspace_id', scoped.workspaceId)
+    .eq('is_current', true)
+    .order('created_at', { ascending: false })
+
+  if (statusFilter && statusFilter !== 'all') {
+    query = query.eq('review_status', statusFilter)
+  }
+
+  const { data: items, error } = await query.limit(limit)
+
+  if (error) {
+    return { success: false, error: 'Failed to fetch content feed' }
+  }
+
+  const formatted = (items ?? []).map((item) => {
+    const run = Array.isArray(item.runs) ? item.runs[0] : item.runs
+    const formatSpec = run ? (Array.isArray(run.format_specs) ? run.format_specs[0] : run.format_specs) : null
+    const news = run ? (Array.isArray(run.news) ? run.news[0] : run.news) : null
+    const specName = (formatSpec as Record<string, unknown> | null)?.spec_name as string | undefined
+    const newsObj = news as Record<string, unknown> | null
+
+    // Apply format filter client-side (PostgREST can't filter on joined table easily)
+    if (formatFilter !== 'all' && specName && !specName.toLowerCase().includes(formatFilter)) {
+      return null
+    }
+
+    return {
+      id: item.id,
+      title: newsObj?.title ?? 'Untitled',
+      summary: ((newsObj?.summary as string) ?? '').slice(0, 100),
+      format: specName ?? 'unknown',
+      status: item.review_status,
+      confidenceScore: item.confidence_score,
+      createdAt: item.created_at,
+    }
+  }).filter(Boolean)
+
+  return {
+    success: true,
+    data: { items: formatted, count: formatted.length },
+  }
+}
+
+async function executePublishContent(
+  args: Record<string, unknown>,
+  userId: string,
+  scoped: Awaited<ReturnType<typeof createWorkspaceScopedClient>>
+): Promise<ToolExecutionResult> {
+  const contentOutputId = String(args.content_output_id)
+  const platforms = args.platforms as string[] | undefined
+
+  if (!Array.isArray(platforms) || platforms.length === 0) {
+    return { success: false, error: 'platforms array is required' }
+  }
+
+  const validPlatforms = ['youtube', 'tiktok', 'facebook', 'instagram', 'linkedin', 'x']
+  const invalid = platforms.filter((p) => !validPlatforms.includes(p))
+  if (invalid.length > 0) {
+    return { success: false, error: `Invalid platforms: ${invalid.join(', ')}` }
+  }
+
+  // Verify content belongs to workspace and is approved
+  const { data: contentOutput } = await scoped.client
+    .from('content_outputs')
+    .select('id, review_status, client_workspace_id')
+    .eq('id', contentOutputId)
+    .eq('client_workspace_id', scoped.workspaceId)
+    .single()
+
+  if (!contentOutput) {
+    return { success: false, error: 'Content output not found in this workspace' }
+  }
+
+  if (contentOutput.review_status !== 'approved' && contentOutput.review_status !== 'published') {
+    return { success: false, error: 'Content must be approved before publishing' }
+  }
+
+  // Create content_output_posts entries
+  const posts = platforms.map((platform) => ({
+    content_output_id: contentOutputId,
+    platform,
+    status: 'pending',
+    payload: {},
+  }))
+
+  const { error: insertError } = await scoped.client
+    .from('content_output_posts')
+    .upsert(posts, { onConflict: 'content_output_id,platform' })
+
+  if (insertError) {
+    return { success: false, error: 'Failed to create publish entries' }
+  }
+
+  // Update review status to published
+  await scoped.client
+    .from('content_outputs')
+    .update({ review_status: 'published' })
+    .eq('id', contentOutputId)
+
+  return {
+    success: true,
+    data: {
+      contentOutputId,
+      platforms,
+      status: 'published',
     },
   }
 }
