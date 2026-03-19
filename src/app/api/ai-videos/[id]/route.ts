@@ -145,6 +145,7 @@ export async function GET(
             video_url: dlResult.videoUrl,
             storage_provider: dlResult.storageProvider,
             completed_at: new Date().toISOString(),
+            completed_via: 'poll',
           })
           .eq('id', row.id)
           .select()

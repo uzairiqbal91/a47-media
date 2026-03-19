@@ -70,9 +70,28 @@ const scenarios = {
     // Uses 60 VUs (1 video each) across 10 test users to fire all 60 simultaneously.
     // Per-user concurrent limit must be bumped: MAX_USER_CONCURRENT_JOBS=10
     executor: 'per-vu-iterations',
-    vus: 60,            // 60 VUs = 60 simultaneous submissions
+    vus: parseInt(__ENV.VUS || '60'),  // Override with --env VUS=6 for dry run
     iterations: 1,      // 1 video each
     maxDuration: '20m',
+  },
+  mockparallel: {
+    // Test 1: Parallel download verification — USE_MOCK_PROVIDER=true required
+    // 10 VUs × 1 video each, mock succeeds after MOCK_DELAY_SEC (default 5s)
+    // All 10 should discover "succeeded" at roughly the same poll cycle → parallel downloads
+    // Watch Vercel logs for 10 concurrent [MOCK] pollSeedanceJob → succeeded + downloads
+    executor: 'per-vu-iterations',
+    vus: parseInt(__ENV.VUS || '10'),
+    iterations: 1,
+    maxDuration: '5m',
+  },
+  mockqueue: {
+    // Test 2: Queue drain speed — USE_MOCK_PROVIDER=true + MAX_GLOBAL_CONCURRENT_JOBS=10
+    // 30 VUs × 1 video. First 10 go fast path, next 20 queue as pending.
+    // Measures how fast drainPendingJobs submits queued jobs as mock jobs complete.
+    executor: 'per-vu-iterations',
+    vus: parseInt(__ENV.VUS || '30'),
+    iterations: 1,
+    maxDuration: '10m',
   },
 }
 
@@ -119,8 +138,10 @@ export function setup() {
 
 export default function (data) {
   // Per-VU auth: multi/real use different users per VU
+  // Stagger logins to avoid Supabase Auth rate limits (max ~30/sec)
   if (!token) {
     if (SCENARIO === 'multi' || SCENARIO === 'real' || SCENARIO === 'byteplus60') {
+      sleep(Math.floor((__VU - 1) / 5))  // 5 logins per second (Supabase rate limit ~30/sec)
       const user = getTestUser(testUsers, __VU - 1)
       token = login(user.email, user.password)
     } else {

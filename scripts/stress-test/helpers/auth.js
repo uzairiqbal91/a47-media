@@ -1,5 +1,5 @@
 import http from 'k6/http'
-import { fail } from 'k6'
+import { fail, sleep } from 'k6'
 import encoding from 'k6/encoding'
 
 /**
@@ -33,19 +33,31 @@ const PROJECT_REF = getProjectRef()
  * Returns { accessToken, refreshToken } for building cookies/headers.
  */
 export function login(email, password) {
-  const res = http.post(
-    `${SUPABASE_URL}/auth/v1/token?grant_type=password`,
-    JSON.stringify({ email, password }),
-    {
-      headers: {
-        'Content-Type': 'application/json',
-        'apikey': SUPABASE_ANON_KEY,
-      },
-      tags: { name: 'auth_login' },
-    }
-  )
+  const maxRetries = 5
+  let res
 
-  if (res.status !== 200) {
+  for (let attempt = 0; attempt < maxRetries; attempt++) {
+    res = http.post(
+      `${SUPABASE_URL}/auth/v1/token?grant_type=password`,
+      JSON.stringify({ email, password }),
+      {
+        headers: {
+          'Content-Type': 'application/json',
+          'apikey': SUPABASE_ANON_KEY,
+        },
+        tags: { name: 'auth_login' },
+      }
+    )
+
+    if (res.status === 200) break
+
+    // Retry on 429 rate limit
+    if (res.status === 429 && attempt < maxRetries - 1) {
+      const backoff = (attempt + 1) * 2 + Math.random() * 2  // 2-4s, 4-6s, 6-8s...
+      sleep(backoff)
+      continue
+    }
+
     fail(`Login failed for ${email}: ${res.status} ${res.body}`)
   }
 

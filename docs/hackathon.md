@@ -488,6 +488,96 @@ Using **12 MB average** per video (real data):
 
 ### Stress Test Results (Mar 18)
 
+#### BytePlus Joint Test — 60 Real Videos (Production, 5:52-6:04 PM SGT)
+
+| Metric | Result |
+|---|---|
+| Videos submitted | 60/60 |
+| Videos completed | 60/60 (100% success) |
+| Videos failed | 0 |
+| Avg completion time | 389s (~6.5 min) |
+| Fastest | 76s |
+| Slowest | 738s (~12.3 min) |
+| All on 1 API account | `account_index: 0` |
+
+**Key findings:**
+1. **BytePlus GPU scheduling is the bottleneck, not our system.** All 60 submitted within 18s. BytePlus completed them 1-2 at a time over 11 minutes. Max 4 completions in any 15-second window.
+2. **Our queue delayed the last 10 jobs by ~1-2 min.** First 50 went fast path (submitted in 8s). Last 10 hit `MAX_GLOBAL_CONCURRENT_JOBS` limit → queued as `pending` → `drainPendingJobs` submitted them as slots opened.
+3. **Webhooks work perfectly.** BytePlus sent `queued → running → succeeded` callbacks for every job. Our webhook handler completed downloads in 3-5s each.
+4. **Downloads run in parallel when multiple `succeeded` arrive.** But BytePlus mostly sends 1-2 `succeeded` at a time, so only 1-2 concurrent downloads observed.
+5. **BytePlus `queued` callbacks confirmed** for jobs 51-60 — their 50 concurrent limit is real, but it's an acceptance queue, not 50 parallel GPUs.
+6. **One Supabase error:** `[drain] Failed to count active jobs` at 17:54:18 — connection issue under load. Non-critical (cron retry catches it).
+
+**Question for BytePlus:** "How many GPUs are actually allocated per account? We submitted 50 jobs in 8s, they completed 1-2 at a time over 10 min. Is the GPU pool shared across all customers?"
+
+#### Verification Tests (Pending — One Deploy)
+
+Mock provider added (`USE_MOCK_PROVIDER=true`). Four tests prepared to confirm our system's behavior:
+
+| Test | Scenario | Env Vars | What It Proves |
+|---|---|---|---|
+| 1. Parallel download | `mockparallel` (10 VUs) | `USE_MOCK_PROVIDER=true`, `MOCK_DELAY_SEC=5` | Downloads run concurrently when multiple videos succeed at once |
+| 2. Queue drain speed | `mockqueue` (30 VUs) | Above + `MAX_GLOBAL_CONCURRENT_JOBS=10` | Queue drains pending jobs fast enough (< 60s per batch) |
+| 3. Dashboard read load | `dashboard-load` (50 VUs) | None (existing scenario) | Supabase handles 50 concurrent reads under 1s |
+| 4. Credit accuracy | `verify-credits.js` | Local script | No double-charges or missed refunds |
+| 5. Signup surge | `signup-surge.js` (100 VUs) | None | 100 signups in 60s — find Supabase Auth rate limit threshold |
+| 6. Credit atomicity | `credit-atomicity.js` (5 VUs) | `USE_MOCK_PROVIDER=true` | 5 concurrent submits, same user — no double-deduction |
+| 7. RLS isolation | `rls-isolation.js` (1 VU) | None | User B cannot see User A's videos (list or direct ID fetch) |
+
+**Commands:** See `scripts/stress-test/README.md` for full run instructions.
+
+**Run order:**
+```bash
+# Set env vars
+export BASE_URL="https://your-preview.vercel.app"
+export SUPABASE_URL=$(grep '^NEXT_PUBLIC_SUPABASE_URL=' .env.local | cut -d= -f2)
+export SUPABASE_ANON_KEY=$(grep '^NEXT_PUBLIC_SUPABASE_ANON_KEY=' .env.local | cut -d= -f2)
+export SUPABASE_SERVICE_ROLE_KEY=$(grep '^SUPABASE_SERVICE_ROLE_KEY=' .env.local | cut -d= -f2)
+
+# --- Requires USE_MOCK_PROVIDER=true on Vercel ---
+
+# 1. Parallel downloads
+node scripts/stress-test/cleanup-test-videos.js
+k6 run scripts/stress-test/scenarios/video-generation.js \
+  --env BASE_URL="$BASE_URL" --env SUPABASE_URL="$SUPABASE_URL" \
+  --env SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" --env SCENARIO=mockparallel
+
+# 2. Queue drain
+node scripts/stress-test/cleanup-test-videos.js
+k6 run scripts/stress-test/scenarios/video-generation.js \
+  --env BASE_URL="$BASE_URL" --env SUPABASE_URL="$SUPABASE_URL" \
+  --env SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" --env SCENARIO=mockqueue
+
+# 3. Credit atomicity (same user, 5 concurrent submits)
+node scripts/stress-test/cleanup-test-videos.js
+k6 run scripts/stress-test/scenarios/credit-atomicity.js \
+  --env BASE_URL="$BASE_URL" --env SUPABASE_URL="$SUPABASE_URL" \
+  --env SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
+
+# --- Works on any deploy (no mock needed) ---
+
+# 4. Dashboard load
+k6 run scripts/stress-test/scenarios/dashboard-load.js \
+  --env BASE_URL="$BASE_URL" --env SUPABASE_URL="$SUPABASE_URL" \
+  --env SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
+
+# 5. Signup surge (100 users in 60s)
+k6 run scripts/stress-test/scenarios/signup-surge.js \
+  --env BASE_URL="$BASE_URL" --env SUPABASE_URL="$SUPABASE_URL" \
+  --env SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
+
+# 6. RLS isolation
+k6 run scripts/stress-test/scenarios/rls-isolation.js \
+  --env BASE_URL="$BASE_URL" --env SUPABASE_URL="$SUPABASE_URL" \
+  --env SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
+
+# 7. Credit accuracy (run LAST, after all tests)
+SUPABASE_URL="$SUPABASE_URL" SUPABASE_SERVICE_ROLE_KEY="$SUPABASE_SERVICE_ROLE_KEY" \
+  node scripts/stress-test/verify-credits.js
+```
+
+#### Previous Local Tests (Mar 18, earlier)
+
 Ran 5 k6 stress tests against local dev server with mock provider. Full results: `scripts/stress-test/TEST-RESULTS.md`
 
 | Test | Status | Key Metrics |
@@ -595,6 +685,25 @@ Ran 5 k6 stress tests against local dev server with mock provider. Full results:
 
 ---
 
+## Stress Test Results (March 18-19, 2026)
+
+All tests passed. Full details in `docs/byteplus-readiness-report-march-2026.md`.
+
+| Test | Result | Key Metric |
+|------|--------|------------|
+| 60-video concurrent (BytePlus real) | 60/60 PASS | avg 315.7s, p95 660.5s |
+| Webhook delivery | 92% rate | 68 webhook, 6 poll |
+| RLS isolation (3 users) | PASS | Zero cross-user violations |
+| Credit atomicity (5 concurrent) | PASS | No double-charges |
+| Dashboard load (50 VUs, 3 min) | PASS | p95 993ms, 0% errors |
+| Signup surge (20 VUs) | Expected | 56 created, rate-limited correctly |
+| Multi-account key rotation | PASS | Even 3/3 distribution |
+| Queue overflow handling | PASS | 50 concurrent + 9 queued, FIFO maintained |
+
+**Hackathon recommendation:** Pre-create participant accounts to avoid signup rate limit bottleneck.
+
+---
+
 ## Related Docs
 
 - **BytePlus questions:** `docs/brainstorms/byteplus-questions-reference.md`
@@ -605,4 +714,7 @@ Ran 5 k6 stress tests against local dev server with mock provider. Full results:
 - **Stress test brainstorm:** `docs/brainstorms/2026-03-13-hackathon-stress-test-brainstorm.md`
 - **CAS idempotency fix:** `docs/solutions/integration-issues/byteplus-webhook-polling-race-condition-cas-idempotency.md`
 - **CHECK constraint fix:** `docs/solutions/database-issues/supabase-check-constraint-missing-cas-status.md`
+- **BytePlus readiness report:** `docs/byteplus-readiness-report-march-2026.md`
+- **Stress test runbook:** `docs/plans/2026-03-17-stress-test-runbook.md`
+- **Stress test solution doc:** `docs/solutions/integration-issues/byteplus-stress-testing-webhook-concurrency-and-completion-tracking.md`
 - **Meeting notes:** `/bytedance_meeting.md`

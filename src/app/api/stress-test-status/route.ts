@@ -13,7 +13,7 @@
 
 import { timingSafeEqual } from 'crypto'
 import { NextResponse } from 'next/server'
-import { createServiceClient } from '@/lib/supabase/server'
+import { createClient } from '@supabase/supabase-js'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 30
@@ -41,13 +41,27 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const client = await createServiceClient()
+  const client = createClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.SUPABASE_SERVICE_ROLE_KEY!,
+    { auth: { autoRefreshToken: false, persistSession: false } }
+  )
 
-  // Get test user IDs
-  const { data: authUsers } = await client.auth.admin.listUsers({ perPage: 100 })
-  const testUserIds = (authUsers?.users || [])
-    .filter(u => u.email?.match(/^stress-test-\d+@a47-test\.local$/))
-    .map(u => u.id)
+  // Get test user IDs — paginate to avoid DB errors on large user tables
+  const testUserIds: string[] = []
+  let page = 1
+  const perPage = 100
+  while (true) {
+    const { data: authUsers, error: authError } = await client.auth.admin.listUsers({ page, perPage })
+    if (authError || !authUsers?.users?.length) break
+    for (const u of authUsers.users) {
+      if (u.email?.match(/^stress-(test|surge|signup|hackathon)-.*@a47-test\.local$/)) {
+        testUserIds.push(u.id)
+      }
+    }
+    if (authUsers.users.length < perPage) break
+    page++
+  }
 
   if (testUserIds.length === 0) {
     return NextResponse.json({
@@ -56,12 +70,27 @@ export async function GET(req: Request) {
     })
   }
 
+  // Optional: filter by time (e.g. ?since=2026-03-19T10:00:00Z or ?since=10m for last 10 minutes)
+  const sinceParam = url.searchParams.get('since')
+  let sinceDate: string | null = null
+  if (sinceParam) {
+    const minMatch = sinceParam.match(/^(\d+)m$/)
+    if (minMatch) {
+      sinceDate = new Date(Date.now() - parseInt(minMatch[1]) * 60 * 1000).toISOString()
+    } else {
+      sinceDate = sinceParam
+    }
+  }
+
   // Query all test user video generations
-  const { data: rows, error } = await client
+  let query = client
     .from('ai_video_generations')
-    .select('id, status, account_index, created_at, updated_at')
+    .select('id, status, account_index, created_at, updated_at, model, options, completed_via')
     .in('publisher_id', testUserIds)
-    .order('created_at', { ascending: true })
+  if (sinceDate) {
+    query = query.gte('created_at', sinceDate)
+  }
+  const { data: rows, error } = await query.order('created_at', { ascending: true })
 
   if (error) {
     return NextResponse.json({ error: 'Internal error' }, { status: 500 })
@@ -111,6 +140,14 @@ export async function GET(req: Request) {
     ? allRows.reduce((latest, r) => r.updated_at > latest ? r.updated_at : latest, allRows[0].updated_at)
     : null
 
+  // Count by completed_via (webhook vs poll)
+  const byCompletedVia: Record<string, number> = {}
+  for (const row of allRows) {
+    if (row.completed_via) {
+      byCompletedVia[row.completed_via] = (byCompletedVia[row.completed_via] || 0) + 1
+    }
+  }
+
   // Progress
   const completed = byStatus['completed'] || 0
   const failed = byStatus['failed'] || 0
@@ -121,7 +158,7 @@ export async function GET(req: Request) {
   const done = completed + failed
   const progressPct = total > 0 ? Math.round((done / total) * 100) : 0
 
-  return NextResponse.json({
+  const body = {
     timestamp: new Date().toISOString(),
     test_users: testUserIds.length,
     total_jobs: total,
@@ -135,6 +172,7 @@ export async function GET(req: Request) {
       done,
       remaining: total - done,
     },
+    completed_via: byCompletedVia,
     account_distribution: byAccount,
     timing,
     window: {
@@ -142,5 +180,10 @@ export async function GET(req: Request) {
       last_submit: lastSubmit,
       last_update: lastUpdate,
     },
+  }
+
+  // Pretty-print JSON for easier reading in browser
+  return new Response(JSON.stringify(body, null, 2), {
+    headers: { 'Content-Type': 'application/json' },
   })
 }
