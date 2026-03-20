@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useRef, useEffect, useCallback } from 'react'
+import { motion } from 'motion/react'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import { renderMarkdown } from '@/lib/render-markdown'
 
@@ -142,7 +143,13 @@ export function VideoRefinementChat({ video, onComplete, onBack, availableSlots 
   const turnCount = messages.filter(m => m.role === 'user').length
 
   return (
-    <div className="flex flex-col h-full">
+    <motion.div
+      initial={{ y: '100%', opacity: 0 }}
+      animate={{ y: 0, opacity: 1 }}
+      exit={{ y: '100%', opacity: 0 }}
+      transition={{ duration: 0.3, ease: [0.23, 1, 0.32, 1] }}
+      className="absolute inset-x-0 bottom-0 z-30 mx-4 lg:mx-6 max-w-4xl lg:mx-auto flex flex-col max-h-[70vh] bg-card/95 backdrop-blur-xl border border-border rounded-t-2xl shadow-lg"
+    >
       {/* Header */}
       <div className="px-4 py-3 border-b border-border flex items-center gap-2">
         <button
@@ -271,6 +278,6 @@ export function VideoRefinementChat({ video, onComplete, onBack, availableSlots 
           </div>
         )}
       </div>
-    </div>
+    </motion.div>
   )
 }
