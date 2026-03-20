@@ -22,7 +22,7 @@ export function ImageGrid({ images, onImageClick, onDelete, onRetry }: Props) {
           Create your first image
         </h3>
         <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif] max-w-sm">
-          Type a prompt above to generate AI images with Seedream 5.0
+          Describe a scene below to generate AI images with Seedream 5.0
         </p>
       </div>
     )
