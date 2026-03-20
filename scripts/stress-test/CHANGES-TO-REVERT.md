@@ -47,6 +47,25 @@ if (process.env.VERCEL_ENV === 'production') {
 **Revert**: `ALTER TABLE ai_video_generations DROP COLUMN IF EXISTS completed_via;`
 **Risk if not reverted**: NONE — nullable column, no constraints, no index. Can keep permanently if useful.
 
+### 7. `src/app/api/ai-images/route.ts`
+**Change**: Added mock image provider mode behind `USE_MOCK_PROVIDER=true` env var.
+**What was added**:
+- `USE_MOCK`, `MOCK_DELAY_MS`, `MOCK_IMAGE_URL` constants at top of file
+- Mock early return in `generateSingleImage()` — sleeps `MOCK_DELAY_SEC_IMAGES` then returns picsum.photos URL
+- Production guard (throws if `USE_MOCK_PROVIDER=true` + `VERCEL_ENV=production`)
+
+**Revert**: Remove the mock constants (lines 27-33) and the `if (USE_MOCK)` block in `generateSingleImage()`.
+**Risk if not reverted**: LOW — only activates when `USE_MOCK_PROVIDER=true`, which is never set in production. Production guard adds safety net.
+
+### 8. `src/lib/ai/ai-image-models.ts`
+**Change**: Made `MAX_DAILY_GENERATIONS` configurable via env var + added `picsum.photos` to SSRF allowlist when mock enabled.
+**What was added**:
+- `MAX_DAILY_GENERATIONS` changed from hardcoded `20` to `parseInt(process.env.MAX_DAILY_GENERATIONS || '20', 10)`
+- `...(process.env.USE_MOCK_PROVIDER === 'true' ? ['picsum.photos'] : [])` appended to `ALLOWED_IMAGE_HOSTS`
+
+**Revert**: Change `MAX_DAILY_GENERATIONS` back to `= 20`. Remove the `picsum.photos` spread from `ALLOWED_IMAGE_HOSTS`.
+**Risk if not reverted**: LOW — `MAX_DAILY_GENERATIONS` defaults to 20 when env var unset. `picsum.photos` only added when `USE_MOCK_PROVIDER=true`. Can keep the env var change permanently (useful for ops).
+
 ## New Files Created (Delete After Testing)
 
 All of these can be safely deleted:
@@ -62,6 +81,7 @@ scripts/stress-test/                    # Entire directory
 │   ├── signup-surge.js
 │   ├── credit-atomicity.js
 │   ├── rls-isolation.js
+│   ├── image-generation.js
 │   └── full-hackathon.js
 ├── helpers/
 │   ├── auth.js
@@ -88,8 +108,11 @@ These are only set locally or on preview deploys, never on production:
 
 | Variable | Purpose | Production? |
 |---|---|---|
-| `USE_MOCK_PROVIDER=true` | Enables mock video provider | NEVER |
-| `MAX_GLOBAL_CONCURRENT_JOBS=50` | Raised for load testing | Keep default (10) |
+| `USE_MOCK_PROVIDER=true` | Enables mock video + image provider | NEVER |
+| `MAX_GLOBAL_CONCURRENT_JOBS=50` | Raised for video load testing | Keep default (10) |
+| `MAX_DAILY_GENERATIONS=300` | Raised image daily limit for testing | Keep default (20) |
+| `MAX_USER_CONCURRENT_IMAGES=20` | Raised image concurrency for testing | Keep default (4) |
+| `MOCK_DELAY_SEC_IMAGES=3` | Mock image delay in seconds | N/A (only for mock) |
 
 ## Test Data in Supabase (Clean Up!)
 
@@ -122,8 +145,10 @@ This removes:
 - 50 auth users matching `stress-test-*@a47-test.local`
 - ~25 signup surge users matching `stress-signup-*@a47-test.local` (created during signup-surge.js test on March 19)
 - Their `ai_video_generations` rows (162 rows)
+- Their `ai_image_generations` rows (from image stress tests)
 - Their credit rows + transaction logs (50 rows)
 - Their storage files in `ai_videos/{userId}/`
+- Their storage files in `ai-generated-images/{userId}/`
 
 ## Post-Cleanup Verification
 

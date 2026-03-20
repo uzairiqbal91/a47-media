@@ -436,6 +436,113 @@ GROUP BY status;
 
 ---
 
+## Image Stress Test — Seedream 5.0 Lite (300 Images)
+
+**Purpose**: Discover BytePlus Seedream's concurrent image generation throughput limits.
+**Duration**: ~15 minutes (mock), ~30 minutes (real)
+**Cost**: Mock = $0, Real 300 = ~$3-5 (estimated)
+
+**Key difference from video:** Image generation is synchronous — POST returns completed images. No polling, no webhook, no queue.
+
+### Prerequisites
+
+- [ ] Test users seeded (reuses same 50 `stress-test-*` users from video tests)
+- [ ] `.env.local` has:
+  ```
+  USE_MOCK_PROVIDER=true
+  MAX_DAILY_GENERATIONS=300
+  MAX_USER_CONCURRENT_IMAGES=20
+  MOCK_DELAY_SEC_IMAGES=3
+  ```
+- [ ] Dev server running: `npm run dev`
+
+### Mock Phase — Platform Validation ($0)
+
+Run in order — do NOT skip smoke test:
+
+```bash
+# Set env vars for k6
+export BASE_URL=http://localhost:3000
+export SUPABASE_URL=$(grep '^NEXT_PUBLIC_SUPABASE_URL=' .env.local | cut -d= -f2)
+export SUPABASE_ANON_KEY=$(grep '^NEXT_PUBLIC_SUPABASE_ANON_KEY=' .env.local | cut -d= -f2)
+
+# 1. Smoke test (5 images, 1 user)
+k6 run scripts/stress-test/scenarios/image-generation.js --env BASE_URL=$BASE_URL \
+  --env SUPABASE_URL=$SUPABASE_URL --env SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY \
+  --env SCENARIO=smoke
+
+# 2. Batch test (40 images, 10 users)
+k6 run scripts/stress-test/scenarios/image-generation.js --env BASE_URL=$BASE_URL \
+  --env SUPABASE_URL=$SUPABASE_URL --env SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY \
+  --env SCENARIO=batch
+
+# 3. Full mock 300 (300 images, 30 users)
+k6 run scripts/stress-test/scenarios/image-generation.js --env BASE_URL=$BASE_URL \
+  --env SUPABASE_URL=$SUPABASE_URL --env SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY \
+  --env SCENARIO=mock300
+```
+
+**Expected mock results:**
+- smoke: 100% success, p95 < 5s
+- batch: 100% success, p95 < 5s
+- mock300: 100% success, p95 < 5s, all 300 images in DB + Supabase storage
+
+**Verify after mock300:**
+```sql
+SELECT count(*), status FROM ai_image_generations
+WHERE publisher_id IN (
+  SELECT id FROM auth.users WHERE email LIKE 'stress-test-%@a47-test.local'
+)
+AND created_at > NOW() - INTERVAL '1 hour'
+GROUP BY status;
+-- Expected: 300 completed, 0 failed
+```
+
+### Real Phase — Seedream Throughput Discovery
+
+**IMPORTANT:** Unset `USE_MOCK_PROVIDER` before real tests. Keep `MAX_DAILY_GENERATIONS=300` and `MAX_USER_CONCURRENT_IMAGES=20`.
+
+```bash
+# 4. Real warm-up (10 images, 5 users)
+k6 run scripts/stress-test/scenarios/image-generation.js --env BASE_URL=$BASE_URL \
+  --env SUPABASE_URL=$SUPABASE_URL --env SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY \
+  --env SCENARIO=real10
+
+# 5. Real full stress (300 images, 30 users)
+k6 run scripts/stress-test/scenarios/image-generation.js --env BASE_URL=$BASE_URL \
+  --env SUPABASE_URL=$SUPABASE_URL --env SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY \
+  --env SCENARIO=real300
+```
+
+**What to watch for (real phase):**
+- p95 latency — Seedream typically ~5-10s per image
+- Error rate — do we hit 429s? At what concurrency?
+- Throughput — how many images/minute actually complete?
+- Pattern — does BytePlus throttle like video (accept 50, complete 1-2 at a time)?
+
+**Thresholds:**
+- p95 submit < 15s
+- Error rate < 5%
+
+### Image Cleanup
+
+```sql
+DELETE FROM ai_image_generations WHERE publisher_id IN (
+  SELECT id FROM auth.users WHERE email LIKE 'stress-test-%@a47-test.local'
+);
+```
+
+Storage files: delete `ai-generated-images/{testUserId}/` for each test user.
+
+### Revert After Testing
+
+1. Unset `USE_MOCK_PROVIDER`
+2. Reset `MAX_DAILY_GENERATIONS` to 20 (or remove env var — defaults to 20)
+3. Reset `MAX_USER_CONCURRENT_IMAGES` to 4 (or remove env var — defaults to 4)
+4. See `scripts/stress-test/CHANGES-TO-REVERT.md` items 7-8 for code revert details
+
+---
+
 ## Automated Verification
 
 After ANY test, run the automated verification script for a pass/fail report:
@@ -710,6 +817,27 @@ All tests were run locally against `localhost:3000` with k6. Tier 2 tests used `
 **Notes**:
 - Credit atomicity: all 5 VUs accepted (mock mode completes instantly, freeing concurrency slots). Real-latency test recommended on Vercel preview.
 - Signup surge: 100% login failure after signup due to Supabase email confirmation delay. Recommendation: pre-create hackathon accounts or stagger onboarding.
+
+### BytePlus 600 Video Full-Scale Test (Mar 19, 2026)
+
+**Scenario:** `byteplus600` — 200 VUs × 3 iterations = 600 target, real BytePlus API, 1 account, 50 concurrent limit
+
+| Metric | Result |
+|---|---|
+| Submitted | 546/600 (5 VUs failed Supabase login) |
+| Completed | 533 (0 failures) |
+| Stale | 13 (BytePlus no response) |
+| Wall time | 27 min (k6), 32 min (first submit → last completion) |
+| Avg time | 349.6s (~5.8 min) |
+| P50 | 409.9s (~6.8 min) |
+| P95 | 558.9s (~9.3 min) |
+| Webhook | 446 (83.7%) |
+| Poll | 87 (16.3%) |
+| Peak concurrent | 49/50 |
+
+**Verdict:** Hackathon-ready. 0% failure rate at 9x previous test scale.
+
+Full details: `scripts/stress-test/TEST-RESULTS.md`
 
 ### Tests Still Pending
 

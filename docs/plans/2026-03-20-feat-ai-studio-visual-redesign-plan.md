@@ -376,6 +376,38 @@ Each phase is independently shippable — the page works at each checkpoint.
 | Framer Motion bundle size increase | Low | Low | Already in deps, tree-shaking handles unused exports |
 | Layout shift during image batch load | Medium | Medium | Fixed-size placeholders, crossfade on completion |
 
+## Revert / Rollback Plan
+
+**Branch**: `feat/ai-studio-redesign`
+**Baseline commit**: `ced9cdd` — snapshot of all files before any redesign changes
+
+### Option 1: Reset everything to pre-redesign state
+```bash
+git checkout feat/ai-studio-redesign
+git reset --hard ced9cdd
+```
+
+### Option 2: Revert only specific files
+```bash
+# Revert AI Videos components
+git checkout ced9cdd -- src/components/ai-videos/
+
+# Revert AI Images components
+git checkout ced9cdd -- src/components/ai-images/
+
+# Revert page files
+git checkout ced9cdd -- src/app/dashboard/ai-videos/ src/app/dashboard/ai-images/
+
+# Delete new shared components (didn't exist before)
+rm -rf src/components/ai-studio/
+```
+
+### Option 3: Abandon branch entirely
+```bash
+git checkout feat/stress-test-byteplus60
+git branch -D feat/ai-studio-redesign
+```
+
 ## References
 
 - Brainstorm: [docs/brainstorms/2026-03-20-ai-studio-visual-redesign-brainstorm.md](docs/brainstorms/2026-03-20-ai-studio-visual-redesign-brainstorm.md)

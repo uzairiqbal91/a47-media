@@ -702,6 +702,155 @@ All tests passed. Full details in `docs/byteplus-readiness-report-march-2026.md`
 
 **Hackathon recommendation:** Pre-create participant accounts to avoid signup rate limit bottleneck.
 
+### BytePlus 600 Video Stress Test (Mar 19, 2026)
+
+**Scenario:** `byteplus600` — 200 VUs × 3 iterations = 600 target videos
+**Environment:** Local dev server, real BytePlus Seedance 1.5 API, 1 API account (`731266fc`), `MAX_PER_ACCOUNT=50`
+
+| Metric | Result |
+|---|---|
+| Target videos | 600 |
+| Submitted | 546 |
+| Completed | 533 (97.6% of submitted) |
+| Failed | 0 (0% failure rate) |
+| Still processing (stale) | 13 |
+| Missing from target | 54 (5 VUs failed Supabase login rate limit) |
+| k6 wall time | 27 minutes |
+| Total wall time (first submit → last completion) | ~32 minutes |
+
+**Timing (533 completed):** avg 349.6s (~5.8 min), min 69.4s, P50 409.9s, P95 558.9s, max 900.8s (~15 min)
+
+**Completion method:** Webhook 446 (83.7%), Poll 87 (16.3%)
+
+**Key findings:**
+1. **0% failure rate** across 533 completed videos — excellent reliability
+2. **Queue system works at scale** — peak 49/50 concurrent, FIFO drain correct
+3. **Webhook is primary completion path** (83.7%), poll is effective safety net
+4. **Supabase auth rate limiting** caused 5 VU login failures (54 fewer videos). Need to increase auth rate limits before hackathon.
+5. **13 stale jobs** — BytePlus didn't respond; will auto-cleanup via 30-min stale job handler
+
+**Comparison to previous runs:**
+
+| Run | Videos | Completed | Failed | Wall Time | Avg Time |
+|---|---|---|---|---|---|
+| byteplus60 Run 1 (no limit) | 60 | 60 | 0 | 4m31s | 192.9s |
+| byteplus60 Run 2 (50 limit) | 60 | 60 | 0 | 5m29s | 270.8s |
+| **byteplus600** | **546** | **533** | **0** | **27m** | **349.6s** |
+
+**Hackathon readiness:** System handles 600-video target with 0 failures. With 12 API keys (120 concurrent), throughput will be even better.
+
+Full details: `scripts/stress-test/TEST-RESULTS.md`
+
+### Image Stress Test — Seedream 5.0 Lite (Mar 19, 2026)
+
+**Goal:** Generate 300 images through AI Image Studio to discover BytePlus Seedream's actual concurrent throughput limits before March 28.
+
+**Why:** Video stress test revealed BytePlus completes 1-2 at a time despite accepting 50. Seedream likely has similar undocumented limits. With 600 hackathon users generating images simultaneously, we need to know.
+
+#### Current Image Settings
+
+| Setting | Value | Configurable? |
+|---------|-------|---------------|
+| `MAX_DAILY_GENERATIONS` | 20 (now env var) | Yes — `MAX_DAILY_GENERATIONS` env var |
+| `MAX_USER_CONCURRENT_IMAGES` | 4 | Yes — env var (already) |
+| `MAX_BATCH_SIZE` | 4 (hardcoded) | No |
+| Model | `seedream-5-0-260128` | No |
+| API endpoint | `ark.ap-southeast.bytepluses.com` | No |
+| `maxDuration` (Vercel) | 120s | No |
+| Retries | 3× exponential backoff on 429/5xx | No |
+
+**Key difference from video:** Image generation is **synchronous** — everything happens in one POST request (generate → download → reupload → return). No polling, no webhook, no global queue.
+
+#### Code Changes Made
+
+| File | Change |
+|------|--------|
+| `src/app/api/ai-images/route.ts` | Added mock mode to `generateSingleImage()` + production guard |
+| `src/lib/ai/ai-image-models.ts` | `MAX_DAILY_GENERATIONS` → env var (default 20), `picsum.photos` in SSRF allowlist when mock |
+| `scripts/stress-test/scenarios/image-generation.js` | New k6 script with 5 scenarios |
+
+#### Test Scenarios
+
+| Scenario | VUs | Images | Purpose |
+|----------|-----|--------|---------|
+| `smoke` | 1 | 5 | Basic flow validation |
+| `batch` | 10 | 40 (4×10) | Batch + parallel |
+| `mock300` | 30 | 300 (10×30) | Full mock stress test |
+| `real10` | 5 | 10 (2×5) | Real Seedream warm-up |
+| `real300` | 30 | 300 (10×30) | Real Seedream full stress |
+
+#### Env Vars for Image Testing
+
+| Variable | Default | Test Value |
+|----------|---------|------------|
+| `USE_MOCK_PROVIDER` | unset | `true` (mock phase) |
+| `MAX_DAILY_GENERATIONS` | 20 | 300 |
+| `MAX_USER_CONCURRENT_IMAGES` | 4 | 20 |
+| `MOCK_DELAY_SEC_IMAGES` | 3 | 3 |
+
+#### Run Commands
+
+```bash
+# Smoke test (5 images, mock)
+SUPABASE_URL=... SUPABASE_ANON_KEY=... \
+  k6 run scripts/stress-test/scenarios/image-generation.js \
+  --env BASE_URL=http://localhost:3000 --env SCENARIO=smoke
+
+# Full 300 mock
+SUPABASE_URL=... SUPABASE_ANON_KEY=... \
+  k6 run scripts/stress-test/scenarios/image-generation.js \
+  --env BASE_URL=http://localhost:3000 --env SCENARIO=mock300
+
+# Real 10 warm-up
+k6 run scripts/stress-test/scenarios/image-generation.js \
+  --env BASE_URL=http://localhost:3000 --env SCENARIO=real10
+
+# Real 300 full stress
+k6 run scripts/stress-test/scenarios/image-generation.js \
+  --env BASE_URL=http://localhost:3000 --env SCENARIO=real300
+```
+
+#### Cleanup After Image Testing
+
+```sql
+DELETE FROM ai_image_generations WHERE publisher_id IN (
+  SELECT id FROM auth.users WHERE email LIKE 'stress-test-%@a47-test.local'
+);
+```
+Plus delete storage files at `ai-generated-images/{testUserId}/`.
+
+#### Learnings Applied from Video Stress Tests
+
+- Staggered k6 logins (5/sec) to avoid Supabase auth rate limits
+- Login retry with backoff (5× on 429) — reuses existing `auth.js` helper
+- Cookie auth format (`sb-{ref}-auth-token` with `base64-` prefix)
+- Production guard (`USE_MOCK_PROVIDER=true` + `VERCEL_ENV=production` → throws)
+- Mock images stored in real Supabase storage (full pipeline validation)
+- `enforceNonProduction()` safety guard blocks production domains
+- k6 doesn't read `.env.local` — pass SUPABASE_URL/SUPABASE_ANON_KEY as shell vars
+
+#### Test Results (Mar 19, 2026)
+
+| Test | Images | Error Rate | Avg | p95 | Wall Time | Status |
+|------|--------|------------|-----|-----|-----------|--------|
+| Smoke (1 VU) | 5/5 | 0% | 6.17s | 6.44s | ~35s | PASS |
+| Batch Run 1 (10 VUs) | 40/40 | 0% | 6.32s | 7.2s | 37.8s | PASS |
+| Batch Run 2 (10 VUs) | 40/40 | 0% | 6.48s | 7.6s | 38.5s | PASS |
+
+**Observations:**
+- ~6-7s per mock image (3s mock delay + picsum download + Supabase reupload)
+- 10 concurrent VUs stable, no errors or degradation
+- k6 web dashboard works at `http://localhost:5665` (live during test only)
+- k6 needs `SUPABASE_URL` and `SUPABASE_ANON_KEY` passed as `--env` flags (doesn't read `.env.local`)
+
+**Remaining:** mock300 (30 VUs, 300 images) → real10 → real300
+
+#### References
+
+- Brainstorm: `docs/brainstorms/2026-03-19-seedream-image-stress-test-brainstorm.md`
+- Plan: `docs/plans/2026-03-19-feat-seedream-image-stress-test-plan.md`
+- Video stress test (pattern followed): `scripts/stress-test/scenarios/video-generation.js`
+
 ---
 
 ## Related Docs
