@@ -200,6 +200,14 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   }
 
   async function handleFrameUpload(slot: 'first' | 'last' | 'reference', file: File) {
+    // Client-side file size check (4MB — Vercel body limit)
+    const MAX_FILE_SIZE_MB = 4
+    if (file.size > MAX_FILE_SIZE_MB * 1024 * 1024) {
+      const sizeMB = (file.size / (1024 * 1024)).toFixed(1)
+      toast.error(`Image is too large (${sizeMB} MB). Maximum file size is ${MAX_FILE_SIZE_MB} MB. Try compressing it or using a lower-resolution export.`)
+      return
+    }
+
     // Client-side dimension validation (Seedance 1.5 Pro: 300–6000px)
     const { valid, error: dimError } = await validateImageDimensions(file)
     if (!valid) {
@@ -378,7 +386,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
               {isEnhancing ? (
                 <>
                   <Spinner className="h-3 w-3" />
-                  Enhancing...
+                  Researching & enhancing...
                 </>
               ) : (
                 <>
@@ -501,6 +509,9 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
               )}
             </Button>
           </div>
+          {availableSlots === 0 && !isSubmitting && (
+            <p className="text-[11px] text-amber-500">Max concurrent videos reached — wait for a video to finish before generating.</p>
+          )}
         </div>
       </div>
 

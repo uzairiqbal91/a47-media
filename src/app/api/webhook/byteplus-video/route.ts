@@ -151,6 +151,7 @@ export async function POST(req: NextRequest) {
           video_url: dlResult.videoUrl,
           storage_provider: dlResult.storageProvider,
           completed_at: new Date().toISOString(),
+          completed_via: 'webhook',
         })
         .eq('id', row.id)
 

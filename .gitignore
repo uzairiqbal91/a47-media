@@ -55,3 +55,11 @@ experiments/
 
 # Stress test credentials (contains passwords)
 scripts/stress-test/test-users.json
+scripts/stress-test/test-users.json.bak
+
+# Debug/test files — do not commit
+test-videos/
+worker/scene-processor-backup.ts
+worker/scripts/test-openrouter-video.mjs
+supabase/.temp/
+figmatic_handover.md

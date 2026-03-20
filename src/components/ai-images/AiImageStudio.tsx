@@ -114,14 +114,12 @@ export function AiImageStudio({ initialImages, initialRemaining }: Props) {
   const handleRetry = useCallback((image: AiImageGeneration) => {
     promptBarRef.current?.setPrompt(image.prompt)
     setLightboxIndex(null)
-    window.scrollTo({ top: 0, behavior: 'smooth' })
   }, [])
 
   const handleUseAsReference = useCallback((image: AiImageGeneration) => {
     if (image.image_url) {
       setReferenceImage({ url: image.image_url })
       setLightboxIndex(null)
-      window.scrollTo({ top: 0, behavior: 'smooth' })
     }
   }, [])
 
@@ -135,28 +133,42 @@ export function AiImageStudio({ initialImages, initialRemaining }: Props) {
   }, [lightboxIndex, images, lightboxImages])
 
   return (
-    <div className="flex flex-col h-[calc(100vh-80px)] -mx-4 lg:-mx-8 -my-8">
-      {/* Sticky Prompt Bar */}
-      <div className="sticky top-0 z-10 bg-background border-b border-border px-4 lg:px-8 py-4">
-        <ImagePromptBar
-          ref={promptBarRef}
-          onGenerate={handleGenerate}
-          isGenerating={isGenerating}
-          remaining={remaining}
-          referenceImage={referenceImage}
-          onClearReference={() => setReferenceImage(null)}
-          onSetReference={(url) => setReferenceImage({ url })}
-        />
+    <div className="flex flex-col h-[calc(100vh-80px)] -mx-4 lg:-mx-8 -my-8 bg-background text-foreground relative">
+      {/* Gallery header */}
+      <div className="px-4 lg:px-6 py-3 flex items-center gap-2 sticky top-0 bg-background/95 backdrop-blur-sm z-10 border-b border-border">
+        <h2 className="text-sm font-semibold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
+          My Images
+        </h2>
+        {images.length > 0 && (
+          <span className="text-xs text-muted-foreground">
+            ({images.length})
+          </span>
+        )}
       </div>
 
-      {/* Image Grid */}
-      <div className="flex-1 overflow-y-auto px-4 lg:px-8 py-6">
+      {/* Scrollable image gallery */}
+      <div className="flex-1 overflow-y-auto px-4 lg:px-6 py-4">
         <ImageGrid
           images={images}
           onImageClick={(index) => setLightboxIndex(index)}
           onDelete={handleDelete}
           onRetry={handleRetry}
         />
+      </div>
+
+      {/* Floating prompt bar at bottom */}
+      <div className="sticky bottom-0 z-20 px-4 lg:px-6 pb-[env(safe-area-inset-bottom)]">
+        <div className="mx-auto max-w-4xl bg-card/80 backdrop-blur-xl border border-border rounded-t-2xl shadow-lg p-4">
+          <ImagePromptBar
+            ref={promptBarRef}
+            onGenerate={handleGenerate}
+            isGenerating={isGenerating}
+            remaining={remaining}
+            referenceImage={referenceImage}
+            onClearReference={() => setReferenceImage(null)}
+            onSetReference={(url) => setReferenceImage({ url })}
+          />
+        </div>
       </div>
 
       {/* Lightbox */}

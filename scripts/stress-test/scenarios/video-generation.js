@@ -64,15 +64,59 @@ const scenarios = {
     iterations: 4, // 5 VUs × 4 = 20 max videos
     maxDuration: '15m',
   },
+  byteplus50: {
+    // BytePlus stress test — 50 videos, 1 API account, 720p 10s
+    // Exactly matches BytePlus concurrency limit: 50 per account. No queuing.
+    executor: 'per-vu-iterations',
+    vus: 50,
+    iterations: 1,
+    maxDuration: '20m',
+  },
+  byteplus600: {
+    // BytePlus stress test — 600 videos, 200 VUs × 3 iterations each
+    // 200 users, each generates 3 videos sequentially. 50 concurrent on BytePlus.
+    executor: 'per-vu-iterations',
+    vus: 200,
+    iterations: 3,
+    maxDuration: '90m',
+  },
+  byteplus300: {
+    // BytePlus stress test — 300 videos, 1 API account, 720p 10s
+    // 50 concurrent limit means ~6 waves of 50. Queue handles overflow.
+    // 50 VUs × 6 iterations = 300 videos total.
+    executor: 'per-vu-iterations',
+    vus: 50,
+    iterations: 6,
+    maxDuration: '45m',
+  },
   byteplus60: {
     // Joint BytePlus stress test — 60 videos, 1 API account, 720p 10s
     // BytePlus concurrency limit: 50 per account. Our queue buffers overflow.
     // Uses 60 VUs (1 video each) across 10 test users to fire all 60 simultaneously.
     // Per-user concurrent limit must be bumped: MAX_USER_CONCURRENT_JOBS=10
     executor: 'per-vu-iterations',
-    vus: 60,            // 60 VUs = 60 simultaneous submissions
+    vus: parseInt(__ENV.VUS || '60'),  // Override with --env VUS=6 for dry run
     iterations: 1,      // 1 video each
     maxDuration: '20m',
+  },
+  mockparallel: {
+    // Test 1: Parallel download verification — USE_MOCK_PROVIDER=true required
+    // 10 VUs × 1 video each, mock succeeds after MOCK_DELAY_SEC (default 5s)
+    // All 10 should discover "succeeded" at roughly the same poll cycle → parallel downloads
+    // Watch Vercel logs for 10 concurrent [MOCK] pollSeedanceJob → succeeded + downloads
+    executor: 'per-vu-iterations',
+    vus: parseInt(__ENV.VUS || '10'),
+    iterations: 1,
+    maxDuration: '5m',
+  },
+  mockqueue: {
+    // Test 2: Queue drain speed — USE_MOCK_PROVIDER=true + MAX_GLOBAL_CONCURRENT_JOBS=10
+    // 30 VUs × 1 video. First 10 go fast path, next 20 queue as pending.
+    // Measures how fast drainPendingJobs submits queued jobs as mock jobs complete.
+    executor: 'per-vu-iterations',
+    vus: parseInt(__ENV.VUS || '30'),
+    iterations: 1,
+    maxDuration: '10m',
   },
 }
 
@@ -94,7 +138,19 @@ let authHeaders = null
 export function setup() {
   enforceNonProduction()
 
-  if (SCENARIO === 'byteplus60') {
+  if (SCENARIO === 'byteplus600') {
+    logTestBanner('Video Generation — BytePlus 600 Video Test', 'Tier 3')
+    console.log('⚠️  600 REAL BytePlus videos — 720p, 10 seconds, 50 concurrent')
+    console.log('⚠️  50 VUs × 12 iterations. ~12 waves of 50. Est. ~60 min.')
+  } else if (SCENARIO === 'byteplus300') {
+    logTestBanner('Video Generation — BytePlus 300 Video Test', 'Tier 3')
+    console.log('⚠️  300 REAL BytePlus videos — 720p, 10 seconds, 50 concurrent')
+    console.log('⚠️  50 VUs × 6 iterations. Queue buffers overflow beyond 50 concurrent.')
+  } else if (SCENARIO === 'byteplus50') {
+    logTestBanner('Video Generation — BytePlus 50 Concurrent Test', 'Tier 3')
+    console.log('⚠️  50 REAL BytePlus videos — 720p, 10 seconds, 1 account')
+    console.log('⚠️  Exactly 50 = BytePlus concurrency limit. No queuing.')
+  } else if (SCENARIO === 'byteplus60') {
     logTestBanner('Video Generation — BytePlus Joint Test (60 videos)', 'Tier 3')
     console.log('⚠️  60 REAL BytePlus videos — 720p, 10 seconds, 1 account')
     console.log('⚠️  BytePlus concurrency limit: 50. Our queue buffers the extra 10.')
@@ -119,8 +175,10 @@ export function setup() {
 
 export default function (data) {
   // Per-VU auth: multi/real use different users per VU
+  // Stagger logins to avoid Supabase Auth rate limits (max ~30/sec)
   if (!token) {
-    if (SCENARIO === 'multi' || SCENARIO === 'real' || SCENARIO === 'byteplus60') {
+    if (SCENARIO === 'multi' || SCENARIO === 'real' || SCENARIO === 'byteplus50' || SCENARIO === 'byteplus300' || SCENARIO === 'byteplus600' || SCENARIO === 'byteplus60') {
+      sleep(Math.floor((__VU - 1) / 5))  // 5 logins per second (Supabase rate limit ~30/sec)
       const user = getTestUser(testUsers, __VU - 1)
       token = login(user.email, user.password)
     } else {
@@ -137,7 +195,7 @@ export default function (data) {
       model: 'seedance-1-5',
       options: {
         ratio: '16:9',
-        duration: SCENARIO === 'byteplus60' ? 10 : 5,
+        duration: SCENARIO === 'byteplus50' || SCENARIO === 'byteplus300' || SCENARIO === 'byteplus600' || SCENARIO === 'byteplus60' ? 10 : 5,
         resolution: '720p',
         generateAudio: false,
         quantity: 1,
@@ -167,7 +225,7 @@ export default function (data) {
   const videoId = ids[0]
 
   // 2. Poll individual video endpoint (triggers server-side pollSeedanceJob and DB update)
-  const isRealApi = SCENARIO === 'real' || SCENARIO === 'byteplus60'
+  const isRealApi = SCENARIO === 'real' || SCENARIO === 'byteplus50' || SCENARIO === 'byteplus300' || SCENARIO === 'byteplus600' || SCENARIO === 'byteplus60'
   const maxPollTime = isRealApi ? 600 : 60    // 10 min for real API
   const pollInterval = isRealApi ? 15 : 3     // 15s poll for real API
   const startTime = Date.now()

@@ -145,6 +145,7 @@ export async function GET(
             video_url: dlResult.videoUrl,
             storage_provider: dlResult.storageProvider,
             completed_at: new Date().toISOString(),
+            completed_via: 'poll',
           })
           .eq('id', row.id)
           .select()
@@ -218,6 +219,10 @@ export async function DELETE(
       .update({ status: 'cancelled' })
       .eq('id', row.id)
     await refundVideoCredits(serviceClient, row.id, user.id, row.credit_cost, 'cancelled by user')
+    // Slot freed — drain pending queue so next job starts immediately
+    drainPendingJobs(serviceClient).catch(err =>
+      console.error('[ai-videos] Background drain after cancel failed:', err)
+    )
     return NextResponse.json({ success: true })
   }
 

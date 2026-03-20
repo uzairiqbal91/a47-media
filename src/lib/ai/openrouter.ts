@@ -6,6 +6,10 @@ export const VISION_MODEL = 'meta-llama/llama-4-maverick'
 export const YOUTUBE_VISION_MODEL = 'meta-llama/llama-3.2-90b-vision-instruct'
 // For web page URL analysis — Gemini 2.0 Flash (very affordable, fast, great at structured JSON)
 export const GEMINI_FLASH_MODEL = 'google/gemini-2.0-flash-001'
+// For web search with real-time retrieval — Perplexity Sonar
+export const PERPLEXITY_SONAR_MODEL = 'perplexity/sonar'
+// For fast classification — Haiku 4.5
+export const HAIKU_MODEL = 'anthropic/claude-haiku-4.5'
 const MAX_RETRIES = 3
 const RETRY_DELAY = 1000 // 1 second
 

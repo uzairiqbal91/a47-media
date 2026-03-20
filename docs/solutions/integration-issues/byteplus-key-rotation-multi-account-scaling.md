@@ -163,6 +163,10 @@ const cookie = `sb-${projectRef}-auth-token=${encoded}`
 
 Chunking required if session JSON exceeds ~3500 bytes.
 
+## Scale Validation — 600 Video Test (Mar 19, 2026)
+
+The 600-video stress test (`byteplus600`) ran with a **single API account** (50 concurrent limit). Results: 546 submitted, 533 completed, 0 failures. All jobs on `account_0`. With 12 accounts (120 concurrent), queue wait times will drop significantly — the single-account bottleneck (349.6s avg including queue wait) will shrink to near-BytePlus-processing-time (~60-90s).
+
 ## Backward Compatibility
 
 - Single-key deployments continue working with `BYTEPLUS_API_KEY`
