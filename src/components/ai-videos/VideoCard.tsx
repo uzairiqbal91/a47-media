@@ -4,25 +4,7 @@ import { useState, useRef, useEffect } from 'react'
 import { Loader2, AlertCircle } from 'lucide-react'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import { categorizeVideoError } from '@/lib/ai/video-error-categories'
-
-function timeAgo(dateStr: string): string {
-  const diff = Date.now() - new Date(dateStr).getTime()
-  const mins = Math.floor(diff / 60_000)
-  if (mins < 1) return 'just now'
-  if (mins < 60) return `${mins}m ago`
-  const hours = Math.floor(mins / 60)
-  if (hours < 24) return `${hours}h ago`
-  const days = Math.floor(hours / 24)
-  return `${days}d ago`
-}
-
-function formatElapsed(dateStr: string): string {
-  const diff = Date.now() - new Date(dateStr).getTime()
-  const secs = Math.floor(diff / 1_000)
-  const mins = Math.floor(secs / 60)
-  const remainSecs = secs % 60
-  return mins > 0 ? `${mins}m ${remainSecs}s` : `${secs}s`
-}
+import { timeAgo, formatElapsed } from './utils'
 
 interface Props {
   video: AiVideoGeneration

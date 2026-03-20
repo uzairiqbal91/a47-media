@@ -20,6 +20,34 @@ import { join } from 'path'
 export const dynamic = 'force-dynamic'
 export const maxDuration = 30
 
+// ── Row types for type-safe query results ──
+
+interface VideoRow {
+  id: string
+  status: string
+  account_index: number | null
+  created_at: string
+  updated_at: string
+  model: string
+  options: Record<string, unknown>
+  completed_via: string | null
+}
+
+interface ImageRow {
+  id: string
+  status: string
+  created_at: string
+  updated_at: string
+  size: string
+  batch_id: string | null
+}
+
+interface TimedRow {
+  created_at: string
+  updated_at: string
+  status: string
+}
+
 export async function GET(req: Request) {
   try {
   // Production guard — this endpoint is for stress testing only
@@ -59,8 +87,8 @@ export async function GET(req: Request) {
   let testUserIds: string[] = []
   try {
     const testUsersPath = join(process.cwd(), 'scripts', 'stress-test', 'test-users.json')
-    const testUsers = JSON.parse(readFileSync(testUsersPath, 'utf-8'))
-    testUserIds = testUsers.map((u: any) => u.userId).filter(Boolean)
+    const testUsers = JSON.parse(readFileSync(testUsersPath, 'utf-8')) as Array<{ userId?: string }>
+    testUserIds = testUsers.map(u => u.userId).filter((id): id is string => Boolean(id))
   } catch {
     // Fallback: paginate auth API (slow with many users)
     for (let p = 1; p <= 20; p++) {
@@ -95,8 +123,8 @@ export async function GET(req: Request) {
   }
 
   // Helper: compute timing stats from rows with created_at/updated_at
-  function computeTiming(rows: { created_at: string; updated_at: string }[]) {
-    const completed = rows.filter((r: any) => r.status === 'completed')
+  function computeTiming(rows: TimedRow[]) {
+    const completed = rows.filter(r => r.status === 'completed')
     if (completed.length === 0) return null
     const durations = completed.map(r => {
       return (new Date(r.updated_at).getTime() - new Date(r.created_at).getTime()) / 1000
@@ -113,7 +141,7 @@ export async function GET(req: Request) {
   }
 
   // Helper: compute summary from rows
-  function computeSummary(allRows: any[]) {
+  function computeSummary(allRows: TimedRow[]) {
     const byStatus: Record<string, number> = {}
     for (const row of allRows) {
       byStatus[row.status] = (byStatus[row.status] || 0) + 1
@@ -136,31 +164,31 @@ export async function GET(req: Request) {
         first_submit: allRows.length > 0 ? allRows[0].created_at : null,
         last_submit: allRows.length > 0 ? allRows[allRows.length - 1].created_at : null,
         last_update: allRows.length > 0
-          ? allRows.reduce((latest: string, r: any) => r.updated_at > latest ? r.updated_at : latest, allRows[0].updated_at)
+          ? allRows.reduce((latest: string, r) => r.updated_at > latest ? r.updated_at : latest, allRows[0].updated_at)
           : null,
       },
     }
   }
 
   // ── Chunk helper: .in() breaks with 599 IDs (URL too long). Query in batches of 50. ──
-  async function queryInChunks<T>(
+  async function queryInChunks(
     table: string,
     select: string,
     ids: string[],
     sinceFilter: string | null,
-  ): Promise<{ data: T[]; error: any }> {
+  ): Promise<{ data: TimedRow[]; error: string | null }> {
     const chunkSize = 50
-    const allRows: T[] = []
+    const allRows: TimedRow[] = []
     for (let i = 0; i < ids.length; i += chunkSize) {
       const chunk = ids.slice(i, i + chunkSize)
       let q = client.from(table).select(select).in('publisher_id', chunk)
       if (sinceFilter) q = q.gte('created_at', sinceFilter)
       const { data, error } = await q.order('created_at', { ascending: true })
-      if (error) return { data: [], error }
-      if (data) allRows.push(...(data as T[]))
+      if (error) return { data: [], error: error.message }
+      if (data) allRows.push(...(data as unknown as TimedRow[]))
     }
     // Re-sort since we merged chunks
-    allRows.sort((a: any, b: any) => a.created_at < b.created_at ? -1 : 1)
+    allRows.sort((a, b) => a.created_at < b.created_at ? -1 : 1)
     return { data: allRows, error: null }
   }
 
@@ -181,11 +209,11 @@ export async function GET(req: Request) {
   )
 
   if (videoError || imageError) {
-    return NextResponse.json({ error: (videoError || imageError)!.message }, { status: 500 })
+    return NextResponse.json({ error: videoError || imageError }, { status: 500 })
   }
 
-  const allVideoRows = videoRows || []
-  const allImageRows = imageRows || []
+  const allVideoRows = (videoRows || []) as VideoRow[]
+  const allImageRows = (imageRows || []) as ImageRow[]
 
   // Video-specific: account distribution + completed_via
   const activeVideoRows = allVideoRows.filter(r => ['processing', 'downloading'].includes(r.status))
@@ -205,10 +233,10 @@ export async function GET(req: Request) {
   let peakImageConcurrency = 0
   if (allImageRows.length > 0) {
     // Count images that were processing at each image's start time
-    const completed = allImageRows.filter((r: any) => r.status === 'completed')
+    const completed = allImageRows.filter(r => r.status === 'completed')
     for (const row of completed) {
       const start = new Date(row.created_at).getTime()
-      const concurrent = completed.filter((r: any) => {
+      const concurrent = completed.filter(r => {
         const rStart = new Date(r.created_at).getTime()
         const rEnd = new Date(r.updated_at).getTime()
         return rStart <= start && rEnd >= start
@@ -241,8 +269,9 @@ export async function GET(req: Request) {
   return new Response(JSON.stringify(body, null, 2), {
     headers: { 'Content-Type': 'application/json' },
   })
-  } catch (err: any) {
-    console.error('[stress-test-status] Unhandled error:', err?.message || err)
-    return NextResponse.json({ error: err?.message || 'Internal Server Error' }, { status: 500 })
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Internal Server Error'
+    console.error('[stress-test-status] Unhandled error:', message)
+    return NextResponse.json({ error: message }, { status: 500 })
   }
 }

@@ -45,10 +45,18 @@ export async function extractKeyframes(videoUrl: string): Promise<string[]> {
   const framePaths: string[] = []
 
   try {
-    // Download video
+    // Download video with size guard (50MB limit to prevent OOM in serverless)
+    const MAX_VIDEO_SIZE = 50 * 1024 * 1024
     const res = await fetch(videoUrl)
     if (!res.ok) throw new Error(`Failed to download video: ${res.status}`)
+    const contentLength = parseInt(res.headers.get('content-length') || '0')
+    if (contentLength > MAX_VIDEO_SIZE) {
+      throw new Error(`Video too large (${Math.round(contentLength / 1024 / 1024)}MB). Maximum ${MAX_VIDEO_SIZE / 1024 / 1024}MB allowed.`)
+    }
     const buffer = Buffer.from(await res.arrayBuffer())
+    if (buffer.length > MAX_VIDEO_SIZE) {
+      throw new Error(`Video too large (${Math.round(buffer.length / 1024 / 1024)}MB). Maximum ${MAX_VIDEO_SIZE / 1024 / 1024}MB allowed.`)
+    }
     await writeFile(videoPath, buffer)
 
     // Get duration

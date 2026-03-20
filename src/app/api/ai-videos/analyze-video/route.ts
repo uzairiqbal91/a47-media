@@ -2,8 +2,12 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { extractKeyframes } from '@/lib/ai/extract-keyframes'
 import { callOpenRouterVision, GEMINI_FLASH_MODEL } from '@/lib/ai/openrouter'
+import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
 
 export const maxDuration = 60
+
+// Supabase storage prefix for user-uploaded videos
+const SUPABASE_VIDEO_PREFIX = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/ai_videos/`
 
 const ANALYSIS_PROMPT = `Analyze these keyframes from a generated AI video. Describe concisely:
 1. Main subjects and their appearance
@@ -38,8 +42,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'video_url is required' }, { status: 400 })
   }
 
-  // Basic URL validation — only allow HTTPS URLs (Supabase storage)
-  if (!video_url.startsWith('https://')) {
+  // SSRF protection: only allow Supabase storage URLs or allowlisted video CDN hosts
+  if (!video_url.startsWith(SUPABASE_VIDEO_PREFIX) && !isAllowedVideoUrl(video_url)) {
     return NextResponse.json({ error: 'Invalid video URL' }, { status: 400 })
   }
 
