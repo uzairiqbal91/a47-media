@@ -15,7 +15,6 @@ const ALLOWED_VIDEO_HOSTS = [
   'volces.com',                                 // Seedance video CDN (*.tos-ap-southeast-1.volces.com)
   'tos-cn-i-qvj2lq49k0.cloud.bytedance.com',  // BytePlus CDN
   'tos-s-drcn-cn.cloud.huawei.com',            // Occasional BytePlus CDN
-  ...(process.env.USE_MOCK_PROVIDER === 'true' ? ['test-videos.co.uk'] : []),
 ]
 
 export function isAllowedVideoUrl(url: string): boolean {
@@ -62,37 +61,12 @@ function sleepWithJitter(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, jitter))
 }
 
-// ============================================================
-// Mock Provider — USE_MOCK_PROVIDER=true for stress testing
-// Returns fake task IDs; pollSeedanceJob returns 'succeeded'
-// with a real small MP4 URL after a configurable delay.
-// ============================================================
-
-const USE_MOCK = process.env.USE_MOCK_PROVIDER === 'true'
-
-// Mock delay before job "succeeds" (seconds). Default 5s.
-const MOCK_DELAY_SEC = parseInt(process.env.MOCK_DELAY_SEC || '5', 10)
-
-// Small public domain MP4 for download testing (~750KB)
-const MOCK_VIDEO_URL = 'https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/720/Big_Buck_Bunny_720_10s_1MB.mp4'
-
-if (USE_MOCK && process.env.VERCEL_ENV === 'production') {
-  throw new Error('[MOCK MODE] Cannot use mock provider in production!')
-}
-
 export async function submitSeedanceJob(
   prompt: string,
   options: SeedanceOptions,
   negativePrompt?: string | null,
   apiKeyOverride?: string
 ): Promise<string> {
-  // Mock mode — encode submit timestamp in task ID (serverless = no shared memory)
-  if (USE_MOCK) {
-    const mockId = `mock-${Date.now()}-${crypto.randomUUID()}`
-    console.log(`[MOCK] submitSeedanceJob → ${mockId}`)
-    return mockId
-  }
-
   const apiKey = apiKeyOverride || process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
   if (!apiKey) throw new Error('BYTEPLUS_MODELARK_API_KEY / BYTEPLUS_API_KEY not configured')
 
@@ -169,17 +143,6 @@ export async function pollSeedanceJob(taskId: string, apiKeyOverride?: string): 
   videoUrl?: string
   errorMessage?: string
 }> {
-  // Mock mode — extract submit timestamp from task ID, succeed after delay
-  if (USE_MOCK && taskId.startsWith('mock-')) {
-    const submitTime = parseInt(taskId.split('-')[1], 10)
-    const elapsed = (Date.now() - submitTime) / 1000
-    if (elapsed < MOCK_DELAY_SEC) {
-      return { status: 'processing' }
-    }
-    console.log(`[MOCK] pollSeedanceJob → succeeded (${elapsed.toFixed(1)}s)`)
-    return { status: 'succeeded', videoUrl: MOCK_VIDEO_URL }
-  }
-
   const apiKey = apiKeyOverride || process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
   if (!apiKey) throw new Error('BYTEPLUS_MODELARK_API_KEY / BYTEPLUS_API_KEY not configured')
 

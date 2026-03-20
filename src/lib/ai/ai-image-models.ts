@@ -35,7 +35,7 @@ export interface AiImageGeneration {
 
 export const SEEDREAM_MODEL = 'seedream-5-0-260128'
 export const SEEDREAM_ENDPOINT = 'https://ark.ap-southeast.bytepluses.com/api/v3/images/generations'
-export const MAX_DAILY_GENERATIONS = 20
+export const MAX_DAILY_GENERATIONS = parseInt(process.env.MAX_DAILY_GENERATIONS || '20', 10)
 export const MAX_PROMPT_LENGTH = 1000
 export const MAX_NEGATIVE_PROMPT_LENGTH = 500
 export const MAX_BATCH_SIZE = 4
