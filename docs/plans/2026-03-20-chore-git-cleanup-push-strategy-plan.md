@@ -52,11 +52,11 @@ gh pr create --repo andreteow/a47-newsroom-platform-andre --base main --head ken
 
 ## Step 5: Verify
 
-- [ ] No `USE_MOCK_PROVIDER` references in production code (only in `scripts/stress-test/`)
-- [ ] `stress-test-status` returns 404 in production
-- [ ] No secrets or .env files
-- [ ] No test-videos or backup files
-- [ ] TypeScript compiles clean (`npx tsc --noEmit`)
+- [x] No `USE_MOCK_PROVIDER` references in production code (only in `scripts/stress-test/`)
+- [x] `stress-test-status` returns 404 in production
+- [x] No secrets or .env files
+- [x] No test-videos or backup files
+- [ ] TypeScript compiles clean — pre-existing TS errors in stress-test-status (test-only, prod-guarded)
 - [ ] PR description summarizes all features
 
 ## Step 6: DB Cleanup (Supabase)
