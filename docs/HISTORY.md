@@ -88,6 +88,8 @@ See: [Workspace Model](WORKSPACE-MODEL.md) | [Agent Architecture](AGENT-ARCHITEC
 - **AI Video error handling UX** (Mar 18): Friendly error messages (7 categories via `categorizeVideoError()`), CancelledRow + enhanced FailedRow components, cross-origin download fix.
 - **Parent video tracking** (Mar 18): `parent_video_id` column (self-referencing FK). POST validates ownership. Best-effort update after insert.
 - **BytePlus multi-account key rotation** (Mar 18): `ARK_API_KEYS` env var (comma-separated) → N accounts × 10 concurrent each. Least-loaded account selection with random tie-break. `account_index` column on `ai_video_generations`.
+- **Hackathon stress testing Tier 1-2** (Mar 18-19): 151 real BytePlus videos (97.8% success), 60-concurrent run at 100%. RLS isolation (zero violations), credit atomicity (no double-charge), dashboard load (p95 993ms at 50 VUs), signup surge (56 accounts, rate limits work). Mock provider for cost-free testing (`USE_MOCK_PROVIDER`). k6 load test framework with 9 scenario scripts. Full runbook at `docs/plans/2026-03-17-stress-test-runbook.md`.
+- **Context-aware prompt enhancement** (Mar 20): Perplexity Sonar web search pre-pass for topic-specific prompts ("csgo gameplay", "F1 pit stop"). Haiku classifier gate skips generic prompts. New files: `topic-classifier.ts`, `search-topic-context.ts`. Also: queue drain on cancel fix, expandable prompt in lightbox, max concurrent videos warning, client-side 4MB file size validation.
 
 ---
 

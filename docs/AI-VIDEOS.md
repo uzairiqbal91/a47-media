@@ -71,8 +71,15 @@ Optional image that influences video style/subject without constraining frames. 
 ## Parent Video Tracking
 `parent_video_id` column (`self-referencing FK, ON DELETE SET NULL`). POST validates ownership. Best-effort update after insert.
 
-## Enhance-Prompt Pipeline (Mar 17)
-Vision pre-pass (Gemini 2.0 Flash) → duration-aware enhancement (5s=simple, 8s=moderate, 12s=complex) → condensing fallback (>1500 chars). `maxTokens` capped at 600. "Less Is More" principle. Both enhance-prompt and refine-prompt share rules via `loadSeedanceGuide()`. Prompt guide: `docs/seedance-1.5-pro-prompt-guide.md`.
+## Enhance-Prompt Pipeline (Mar 20)
+Vision pre-pass (Gemini 2.0 Flash describes attached images) → topic classifier (Claude Haiku 4.5 YES/NO gate) → web search pre-pass (Perplexity Sonar for topic-specific visual context) → duration-aware enhancement (5s=simple, 8s=moderate, 12s=complex) → condensing fallback (>1500 chars). `maxTokens` capped at 600. "Less Is More" principle + anti-patterns + Topic Awareness rule in system prompt. Both enhance-prompt and refine-prompt share rules via `loadSeedanceGuide()`. Silent degradation: classifier failure → skip search; search failure → enhance without context. Total latency ~10-12s for topic-specific prompts, ~3s for generic (classifier skips search). Prompt guide: `docs/seedance-1.5-pro-prompt-guide.md`.
+
+Key files:
+- `src/lib/ai/topic-classifier.ts` — Haiku-based YES/NO classifier (temperature 0, maxTokens 5, timeout 5s)
+- `src/lib/ai/search-topic-context.ts` — Perplexity Sonar visual context search via OpenRouter
+- `src/app/api/ai-videos/enhance-prompt/route.ts` — Full pipeline endpoint (`maxDuration=60`)
+- `src/app/api/ai-videos/refine-prompt/route.ts` — Chat-context refinement (aligned rules)
+- `src/lib/ai/load-seedance-guide.ts` — Loads + caches prompt guide at runtime
 
 ## DashScope Wan API
 Requires `X-DashScope-Async: enable` header. `input` has prompt/negative_prompt, `parameters` has size/duration.

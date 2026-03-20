@@ -780,13 +780,19 @@ $$ LANGUAGE plpgsql SECURITY DEFINER;
 | Automation | n8n | Graphic generation |
 | Figma Backend | Custom Python service | Template rendering |
 
-### Design System
+### Design System (Redesign Feb 2026)
 
-- **Brand Color**: Teal (#007367)
-- **Visual Style**: Glassmorphism effects with backdrop blur
-- **Typography**: Inter font family
-- **Accessibility**: WCAG AA compliant
-- **Animation**: GPU-accelerated, 60fps target
+- **Brand Colors**: Red (#FF3C51) + Navy (#12122E), mapped to shadcn semantic tokens
+- **Fonts**: Saira Semi Condensed (headings, 500/600/700 weights) + Montserrat (body, 400/500/600)
+- **Font classes**: Use `font-['Saira_Semi_Condensed',sans-serif]` for headings, `font-['Montserrat',sans-serif]` for body
+- **Components**: shadcn/ui (Button, Input, Tabs, Separator, Accordion, Badge, Switch, Label) — no more LegacyButton
+- **Color tokens**: Use `bg-primary`, `text-primary`, `bg-secondary`, `text-foreground`, `text-muted-foreground`, `bg-muted`, `bg-card`, `border` (no raw `bg-brand`/`text-brand`)
+- **NEVER use**: `text-neutral-*`, `bg-neutral-*`, `border-neutral-*` hardcoded colors — always use semantic tokens
+- **NEVER use**: Glassmorphism (`bg-white/40 backdrop-blur-xl`, `bg-white/60`, `bg-white/80`) — use `bg-card`, `bg-muted/50`, `bg-background`
+- **Dark surfaces**: Inside dark backgrounds (e.g. AudioPlayer), use `bg-white/10`, `bg-white/20` instead of `bg-muted`
+- **Error states**: `bg-destructive/5 border-destructive/20 text-destructive`
+- **Sidebar**: Navy with `--sidebar-*` tokens, 8 nav items + Help at bottom
+- **Card radius**: Dashboard/Sources cards `rounded-[4px]`, others `rounded-lg`
 
 ---
 
@@ -968,26 +974,46 @@ graph TB
 
 ## Environment Variables
 
-```bash
-# Supabase
-NEXT_PUBLIC_SUPABASE_URL=https://cfsktcwxalknmohpuocg.supabase.co
-NEXT_PUBLIC_SUPABASE_ANON_KEY=[configured]
-SUPABASE_SERVICE_ROLE_KEY=[configured]
-
-# AI Services
-OPENROUTER_API_KEY=[configured]                    # Claude + Grok
-NEXT_PUBLIC_GEMINI_API_KEY=[configured]           # Infographics
-
-# n8n Automation
-N8N_GRAPHIC_WEBHOOK_URL=[configured]              # Image generation
-N8N_CALLBACK_SECRET=[configured]                  # Webhook auth
-
-# Figma Integration
-FIGMA_API_URL=http://72.62.254.27:8200           # Template backend
-
-# App Config
-NEXT_PUBLIC_SITE_URL=https://a47.app             # Production URL
-```
+| Variable | Purpose |
+|----------|---------|
+| `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase anonymous key |
+| `SUPABASE_SERVICE_ROLE_KEY` | Supabase service role (RLS bypass) |
+| `OPENROUTER_API_KEY` | AI (Claude + Grok) |
+| `DASHSCOPE_API_KEY` | TTS synthesis + Wan 2.6 T2I |
+| `ELEVENLABS_API_KEY` | ElevenLabs TTS (optional) |
+| `FIGMA_API_URL` | `http://72.62.254.27:8200` |
+| `N8N_GRAPHIC_WEBHOOK_URL` | Image generation |
+| `N8N_CALLBACK_SECRET` | Webhook auth |
+| `VIDEO_WORKER_URL` | `http://72.62.254.27:3100` |
+| `VIDEO_WORKER_SECRET` | Worker auth |
+| `PEXELS_API_KEY` | B-roll search (optional) |
+| `YT_PROXY_URL` | `http://136.113.202.246:3200` |
+| `YT_PROXY_SECRET` | Proxy auth |
+| `BYTEPLUS_AK/SK` | OmniHuman 1.5 (VPS) |
+| `ARK_API_KEYS` | Comma-separated BytePlus API keys for multi-account load balancing (N keys = N×10 concurrent). Falls back to single-key env vars if unset. |
+| `BYTEPLUS_MODELARK_API_KEY` | Seedance 1.5 T2V + Seedream T2I (single-account fallback; read first, falls back to `BYTEPLUS_API_KEY`) |
+| `BYTEPLUS_WEBHOOK_SECRET` | BytePlus webhook auth token (optional — polling fallback if unset) |
+| `MAX_GLOBAL_CONCURRENT_JOBS` | Global BytePlus concurrent limit (default: 10). Queue buffers excess. |
+| `MAX_USER_CONCURRENT_IMAGES` | Per-user concurrent image gen limit (default: 4) |
+| `YOUTUBE_CLIENT_ID/SECRET/REDIRECT_URI` | YouTube OAuth |
+| `TIKTOK_CLIENT_KEY/SECRET/REDIRECT_URI` | TikTok OAuth |
+| `FACEBOOK_APP_ID/SECRET/REDIRECT_URI` | Facebook OAuth |
+| `INSTAGRAM_APP_ID/SECRET/REDIRECT_URI` | Instagram OAuth |
+| `LINKEDIN_CLIENT_ID/SECRET/REDIRECT_URI` | LinkedIn OAuth |
+| `X_CLIENT_ID/SECRET/REDIRECT_URI` | X/Twitter OAuth |
+| `META_APP_ID/SECRET` | Meta token debug (used alongside Facebook OAuth) |
+| `ENABLE_BUNDLE_CACHE` | Remotion bundle cache (default: true) (VPS) |
+| `SCENE_CONCURRENCY` | Parallel scene processing limit (default: 2) (VPS) |
+| `DASHSCOPE_CONCURRENCY` | DashScope API call limit (default: 4) (VPS) |
+| `STRIPE_SECRET_KEY` | Stripe API secret key |
+| `STRIPE_WEBHOOK_SECRET` | Stripe webhook signing secret |
+| `STRIPE_PRICE_STARTER` | Stripe Price ID for Starter tier |
+| `STRIPE_PRICE_BASIC` | Stripe Price ID for Basic tier |
+| `STRIPE_PRICE_STANDARD` | Stripe Price ID for Standard tier |
+| `STRIPE_PRICE_PRO` | Stripe Price ID for Pro tier |
+| `STRIPE_PRICE_ENTERPRISE` | Stripe Price ID for Enterprise tier |
+| `NEXT_PUBLIC_SITE_URL` | `https://a47.app` |
 
 ---
 
