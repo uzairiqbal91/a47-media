@@ -307,7 +307,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   return (
     <form onSubmit={handleSubmit} className="flex flex-col h-full">
       {/* ── ZONE 1: Fixed prompt top ── */}
-      <div className="p-5 border-b border-border">
+      <div className="px-6 py-5 border-b border-border">
         <div className="flex items-center justify-between mb-2">
           <label htmlFor="prompt" className="text-sm font-semibold text-foreground">
             Describe your video
@@ -373,7 +373,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       </div>
 
       {/* ── ZONE 2: Scrollable settings (all flat, no collapsibles) ── */}
-      <div className="flex-1 overflow-y-auto min-h-0 p-5 space-y-4">
+      <div className="flex-1 overflow-y-auto min-h-0 px-6 py-5 space-y-4">
         {/* Frame guides */}
         <div>
           <label className="text-xs text-muted-foreground mb-2 block">Frame guides</label>
@@ -546,7 +546,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       </div>
 
       {/* ── ZONE 3: Pinned generate button ── */}
-      <div className="p-4 border-t border-border">
+      <div className="px-6 py-4 border-t border-border">
         {availableSlots === 0 && !isSubmitting && (
           <p className="text-[11px] text-amber-500 mb-2 text-center">All slots in use — wait for a video to finish.</p>
         )}

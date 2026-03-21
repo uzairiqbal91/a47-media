@@ -4,6 +4,7 @@ import { useState, forwardRef, useImperativeHandle, useRef } from 'react'
 import { toast } from 'sonner'
 import { Loader2, X, Upload } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Spinner } from '@/components/ui/spinner'
 import {
   IMAGE_SIZE_LABELS,
   IMAGE_SIZES,
@@ -41,6 +42,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
     const [count, setCount] = useState(1)
     const [negativePrompt, setNegativePrompt] = useState('')
     const [watermark, setWatermark] = useState(false)
+    const [isEnhancing, setIsEnhancing] = useState(false)
     const textareaRef = useRef<HTMLTextAreaElement>(null)
 
     useImperativeHandle(ref, () => ({
@@ -71,10 +73,36 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
       }
     }
 
+    async function handleEnhancePrompt() {
+      if (isEnhancing || prompt.trim().length === 0) return
+      setIsEnhancing(true)
+      try {
+        const res = await fetch('/api/ai-images/enhance-prompt', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt: prompt.trim(),
+            referenceImageUrl: referenceImage?.url,
+          }),
+        })
+        if (!res.ok) {
+          const { error } = await res.json().catch(() => ({ error: 'Enhancement failed' }))
+          toast.error(error ?? 'Failed to enhance prompt')
+          return
+        }
+        const { enhancedPrompt } = await res.json()
+        if (enhancedPrompt) setPrompt(enhancedPrompt)
+      } catch {
+        toast.error('Failed to enhance prompt. Please try again.')
+      } finally {
+        setIsEnhancing(false)
+      }
+    }
+
     return (
       <div className="flex flex-col h-full">
         {/* ── ZONE 1: Fixed prompt top ── */}
-        <div className="p-5 border-b border-border">
+        <div className="px-6 py-5 border-b border-border">
           <div className="flex items-center justify-between mb-2">
             <label htmlFor="image-prompt" className="text-sm font-semibold text-foreground">
               Describe your image
@@ -93,10 +121,39 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
             rows={3}
             className="w-full resize-none rounded-lg border border-input bg-background px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary transition-colors"
           />
+
+          {/* Enhance prompt button */}
+          {prompt.trim().length > 0 && (
+            <div className="flex justify-end mt-2">
+              <button
+                type="button"
+                onClick={handleEnhancePrompt}
+                disabled={isEnhancing || isGenerating}
+                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors border border-primary/30 text-primary hover:bg-primary/10 ${
+                  (isEnhancing || isGenerating) ? 'opacity-50 cursor-not-allowed' : ''
+                }`}
+              >
+                {isEnhancing ? (
+                  <>
+                    <Spinner className="h-3 w-3" />
+                    Enhancing...
+                  </>
+                ) : (
+                  <>
+                    <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                        d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z" />
+                    </svg>
+                    Enhance prompt
+                  </>
+                )}
+              </button>
+            </div>
+          )}
         </div>
 
         {/* ── ZONE 2: Scrollable settings ── */}
-        <div className="flex-1 overflow-y-auto min-h-0 p-5 space-y-4">
+        <div className="flex-1 overflow-y-auto min-h-0 px-6 py-5 space-y-4">
           {/* Reference image (larger preview ~80x80) */}
           <div>
             <label className="text-xs text-muted-foreground mb-2 block">Reference image</label>
@@ -231,7 +288,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
         </div>
 
         {/* ── ZONE 3: Pinned generate button ── */}
-        <div className="p-4 border-t border-border">
+        <div className="px-6 py-4 border-t border-border">
           <Button
             onClick={handleSubmit}
             disabled={!canGenerate}
