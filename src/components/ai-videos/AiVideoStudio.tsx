@@ -266,8 +266,8 @@ export function AiVideoStudio({ initialVideos, maxConcurrent }: AiVideoStudioPro
   }, [])
 
   return (
-    <div className="flex h-[calc(100vh-80px)] -mx-4 lg:-mx-8 -my-8 bg-background text-foreground">
-      {/* ── LEFT PANEL (340px) ── */}
+    <div className="flex h-[calc(100vh-80px)] bg-background text-foreground">
+      {/* ── LEFT PANEL ── */}
       <div className="w-[340px] flex-shrink-0 border-r border-border flex flex-col bg-background">
         {isRefining && refinementVideo ? (
           <VideoRefinementChat
