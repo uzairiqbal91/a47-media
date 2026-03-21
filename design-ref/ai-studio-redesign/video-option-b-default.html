@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<script src="https://mcp.figma.com/mcp/html-to-design/capture.js" async></script>
+<meta name="viewport" content="width=1440">
+<title>AI Videos — Option B: Left Panel (Default)</title>
+<link href="https://fonts.googleapis.com/css2?family=Saira+Semi+Condensed:wght@500;600;700&family=Montserrat:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { width: 1440px; height: 900px; overflow: hidden; background: #F9FAFB; font-family: 'Montserrat', sans-serif; }
+
+  .sidebar { position: fixed; left: 0; top: 0; width: 80px; height: 900px; background: #12122E; display: flex; flex-direction: column; align-items: center; padding: 20px 0; z-index: 40; }
+  .sidebar-logo { width: 40px; height: 40px; background: #FF3C51; border-radius: 8px; margin-bottom: 32px; display: flex; align-items: center; justify-content: center; color: white; font-weight: 700; font-size: 14px; font-family: 'Saira Semi Condensed', sans-serif; }
+  .sidebar-icon { width: 40px; height: 40px; border-radius: 8px; display: flex; align-items: center; justify-content: center; margin-bottom: 4px; color: rgba(255,255,255,0.5); }
+  .sidebar-icon.active { background: rgba(255,255,255,0.1); color: white; }
+  .sidebar-icon svg { width: 20px; height: 20px; }
+
+  .header { position: fixed; top: 0; left: 80px; right: 0; height: 80px; background: white; border-bottom: 1px solid rgba(0,0,0,0.08); display: flex; align-items: center; justify-content: space-between; padding: 0 32px; z-index: 30; }
+  .header-title { font-family: 'Saira Semi Condensed', sans-serif; font-weight: 600; font-size: 22px; color: #0A0A0A; }
+  .header-count { font-size: 13px; color: #6B7280; margin-left: 8px; }
+  .credits-badge { background: #12122E; color: white; font-size: 12px; font-weight: 500; padding: 6px 14px; border-radius: 20px; display: flex; align-items: center; gap: 6px; }
+  .credits-badge .coin { color: #FFD700; }
+
+  .main { position: absolute; top: 80px; left: 80px; right: 0; bottom: 0; display: flex; }
+
+  /* Left Panel */
+  .left-panel { width: 340px; flex-shrink: 0; background: white; border-right: 1px solid rgba(0,0,0,0.08); display: flex; flex-direction: column; overflow-y: auto; }
+  .panel-section { padding: 20px; border-bottom: 1px solid rgba(0,0,0,0.06); }
+  .panel-label { font-size: 11px; font-weight: 600; color: #6B7280; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 10px; }
+
+  .prompt-textarea { width: 100%; min-height: 100px; border: 1px solid #E5E7EB; border-radius: 8px; padding: 12px; font-family: 'Montserrat', sans-serif; font-size: 13px; color: #374151; resize: vertical; outline: none; line-height: 1.5; }
+  .prompt-textarea:focus { border-color: #FF3C51; }
+  .prompt-textarea::placeholder { color: #9CA3AF; }
+  .char-count { font-size: 10px; color: #9CA3AF; text-align: right; margin-top: 4px; }
+
+  .frame-uploads { display: flex; gap: 12px; }
+  .frame-upload-slot { width: 64px; height: 64px; border-radius: 8px; border: 2px dashed #D1D5DB; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; cursor: pointer; background: #F9FAFB; transition: border-color 0.15s; }
+  .frame-upload-slot:hover { border-color: #FF3C51; }
+  .frame-upload-slot svg { width: 18px; height: 18px; color: #9CA3AF; }
+  .frame-upload-slot span { font-size: 9px; color: #9CA3AF; }
+
+  .setting-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+  .setting-row:last-child { margin-bottom: 0; }
+  .setting-label { font-size: 12px; color: #374151; }
+
+  .aspect-pills { display: flex; gap: 4px; }
+  .aspect-pill { width: 36px; height: 30px; display: flex; align-items: center; justify-content: center; border-radius: 6px; border: 1px solid #E5E7EB; cursor: pointer; color: #9CA3AF; background: white; }
+  .aspect-pill.active { border-color: #FF3C51; color: #FF3C51; background: rgba(255,60,81,0.04); }
+  .aspect-pill svg { width: 16px; height: 16px; }
+
+  .duration-pills { display: flex; gap: 4px; }
+  .duration-pill { padding: 5px 14px; border-radius: 6px; border: 1px solid #E5E7EB; font-size: 12px; color: #6B7280; cursor: pointer; background: white; }
+  .duration-pill.active { background: #FF3C51; color: white; border-color: #FF3C51; }
+
+  .model-select { width: 100%; padding: 8px 12px; border: 1px solid #E5E7EB; border-radius: 6px; font-size: 12px; font-family: 'Montserrat', sans-serif; color: #374151; background: white; appearance: none; cursor: pointer; }
+
+  .advanced-section { }
+  .advanced-toggle { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #6B7280; cursor: pointer; padding: 12px 20px; border-bottom: 1px solid rgba(0,0,0,0.06); }
+  .advanced-toggle:hover { color: #374151; }
+  .advanced-toggle svg { width: 12px; height: 12px; transition: transform 0.2s; }
+
+  .generate-section { padding: 16px 20px; margin-top: auto; border-top: 1px solid rgba(0,0,0,0.08); background: white; }
+  .generate-btn { width: 100%; background: #FF3C51; color: white; border: none; border-radius: 8px; padding: 12px; font-size: 14px; font-weight: 600; font-family: 'Montserrat', sans-serif; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px; }
+  .generate-btn:hover { background: #E6354A; }
+
+  /* Right Gallery */
+  .right-gallery { flex: 1; overflow-y: auto; padding: 20px 24px; }
+  .gallery-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+
+  .video-card { border-radius: 4px; overflow: hidden; background: #E5E7EB; position: relative; }
+  .video-card .thumb { aspect-ratio: 16/9; position: relative; overflow: hidden; }
+  .video-card .thumb .overlay { position: absolute; inset: 0; background: rgba(0,0,0,0); transition: background 0.2s; display: flex; align-items: center; justify-content: center; }
+  .video-card:hover .thumb .overlay { background: rgba(0,0,0,0.4); }
+  .video-card .play-icon { opacity: 0; transition: opacity 0.2s; color: white; }
+  .video-card:hover .play-icon { opacity: 1; }
+  .video-card .info { padding: 8px 10px; }
+  .video-card .info .prompt-text { font-size: 11px; color: #374151; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .video-card .info .meta { font-size: 10px; color: #9CA3AF; margin-top: 4px; }
+  .video-card .duration-badge { position: absolute; bottom: 8px; right: 8px; background: rgba(0,0,0,0.7); color: white; font-size: 10px; padding: 2px 6px; border-radius: 4px; }
+
+  .video-card.processing .thumb { background: linear-gradient(110deg, #E5E7EB 30%, #F3F4F6 50%, #E5E7EB 70%); background-size: 200% 100%; animation: shimmer 1.5s infinite; }
+  .processing-content { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; }
+  .spinner { width: 24px; height: 24px; border: 2px solid #D1D5DB; border-top-color: #6B7280; border-radius: 50%; animation: spin 1s linear infinite; }
+  .processing-label { font-size: 10px; color: #6B7280; }
+  .queue-label { font-size: 9px; color: #9CA3AF; }
+
+  .video-card.failed .thumb { background: rgba(239,68,68,0.05); border: 1px solid rgba(239,68,68,0.2); display: flex; align-items: center; justify-content: center; aspect-ratio: 16/9; }
+  .failed-content { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+  .failed-icon { color: #EF4444; font-size: 20px; }
+  .failed-label { font-size: 10px; color: #EF4444; }
+
+  .floating-indicator { position: fixed; top: 96px; right: 24px; background: rgba(255,255,255,0.95); backdrop-filter: blur(12px); border: 1px solid rgba(0,0,0,0.08); border-radius: 20px; padding: 6px 14px; display: flex; align-items: center; gap: 8px; font-size: 12px; color: #374151; box-shadow: 0 2px 8px rgba(0,0,0,0.08); z-index: 25; }
+  .floating-indicator .dot { width: 8px; height: 8px; background: #FF3C51; border-radius: 50%; animation: pulse 2s infinite; }
+
+  @keyframes shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
+</style>
+</head>
+<body>
+
+<!-- Sidebar -->
+<div class="sidebar">
+  <div class="sidebar-logo">A47</div>
+  <div class="sidebar-icon"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1" stroke-width="1.5"/><rect x="14" y="3" width="7" height="7" rx="1" stroke-width="1.5"/><rect x="3" y="14" width="7" height="7" rx="1" stroke-width="1.5"/><rect x="14" y="14" width="7" height="7" rx="1" stroke-width="1.5"/></svg></div>
+  <div class="sidebar-icon"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.5" d="M12 5v14m-7-7h14"/></svg></div>
+  <div class="sidebar-icon active"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><polygon points="5,3 19,12 5,21" stroke-width="1.5" stroke-linejoin="round"/></svg></div>
+  <div class="sidebar-icon"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" stroke-width="1.5"/><circle cx="8.5" cy="8.5" r="1.5" stroke-width="1.5"/><path d="M21 15l-5-5-8 8" stroke-width="1.5"/></svg></div>
+  <div class="sidebar-icon"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="1.5" d="M4 19.5A2.5 2.5 0 016.5 17H20"/><path stroke-width="1.5" d="M6.5 2H20v20H6.5A2.5 2.5 0 014 19.5v-15A2.5 2.5 0 016.5 2z"/></svg></div>
+</div>
+
+<!-- Header -->
+<div class="header">
+  <div style="display:flex;align-items:baseline;">
+    <span class="header-title">My Videos</span>
+    <span class="header-count">28 videos</span>
+  </div>
+  <div style="display:flex;align-items:center;gap:16px;">
+    <div class="credits-badge"><span class="coin">&#9679;</span> 42 credits</div>
+    <div style="width:32px;height:32px;border-radius:50%;background:#E5E7EB;"></div>
+  </div>
+</div>
+
+<!-- Floating Indicator -->
+<div class="floating-indicator">
+  <div class="dot"></div>
+  <span>2 generating...</span>
+</div>
+
+<!-- Main Content -->
+<div class="main">
+
+  <!-- Left Panel -->
+  <div class="left-panel">
+    <div class="panel-section">
+      <div class="panel-label">Prompt</div>
+      <textarea class="prompt-textarea" placeholder="Describe your video — a cinematic aerial shot over a tropical rainforest at golden hour..."></textarea>
+      <div class="char-count">0 / 2000</div>
+    </div>
+
+    <div class="panel-section">
+      <div class="panel-label">Reference Frames</div>
+      <div class="frame-uploads">
+        <div class="frame-upload-slot">
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" stroke-width="1.5"/><path d="M3 15l5-5 4 4 3-3 6 6" stroke-width="1.5"/></svg>
+          <span>First</span>
+        </div>
+        <div class="frame-upload-slot">
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" stroke-width="1.5"/><path d="M3 15l5-5 4 4 3-3 6 6" stroke-width="1.5"/></svg>
+          <span>Last</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel-section">
+      <div class="panel-label">Settings</div>
+      <div class="setting-row">
+        <span class="setting-label">Aspect Ratio</span>
+        <div class="aspect-pills">
+          <div class="aspect-pill active" title="16:9">
+            <svg viewBox="0 0 16 16" fill="none"><rect x="1" y="4" width="14" height="8" rx="1" stroke="currentColor" stroke-width="1.2"/></svg>
+          </div>
+          <div class="aspect-pill" title="9:16">
+            <svg viewBox="0 0 16 16" fill="none"><rect x="4" y="1" width="8" height="14" rx="1" stroke="currentColor" stroke-width="1.2"/></svg>
+          </div>
+          <div class="aspect-pill" title="1:1">
+            <svg viewBox="0 0 16 16" fill="none"><rect x="2" y="2" width="12" height="12" rx="1" stroke="currentColor" stroke-width="1.2"/></svg>
+          </div>
+        </div>
+      </div>
+      <div class="setting-row">
+        <span class="setting-label">Duration</span>
+        <div class="duration-pills">
+          <div class="duration-pill active">5s</div>
+          <div class="duration-pill">10s</div>
+        </div>
+      </div>
+      <div class="setting-row">
+        <span class="setting-label">Model</span>
+        <select class="model-select">
+          <option>Seedance 1.5</option>
+          <option>OmniHuman 1.5</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="advanced-toggle">
+      <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" d="M6 9l6 6 6-6"/></svg>
+      Advanced options
+    </div>
+
+    <div class="generate-section">
+      <button class="generate-btn">
+        <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-width="2" stroke-linecap="round" d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+        Generate &middot; 3 credits
+      </button>
+    </div>
+  </div>
+
+  <!-- Right Gallery -->
+  <div class="right-gallery">
+    <div class="gallery-grid">
+
+      <div class="video-card processing">
+        <div class="thumb"><div class="processing-content"><div class="spinner"></div><div class="processing-label">Generating...</div><div class="queue-label">Position 1 &middot; 0:42</div></div></div>
+        <div class="info"><div class="prompt-text">A cinematic drone shot over a tropical rainforest at golden hour</div><div class="meta">Just now</div></div>
+      </div>
+
+      <div class="video-card processing">
+        <div class="thumb"><div class="processing-content"><div class="spinner"></div><div class="processing-label">Queued</div><div class="queue-label">Position 2</div></div></div>
+        <div class="info"><div class="prompt-text">Close-up of coffee cup with steam in morning light</div><div class="meta">1 min ago</div></div>
+      </div>
+
+      <div class="video-card">
+        <div class="thumb"><div style="aspect-ratio:16/9;background:linear-gradient(135deg,#1a1a2e,#16213e,#0f3460);"></div><div class="overlay"><svg class="play-icon" width="32" height="32" fill="white" viewBox="0 0 24 24"><polygon points="8,5 19,12 8,19"/></svg></div><div class="duration-badge">0:05</div></div>
+        <div class="info"><div class="prompt-text">Futuristic cityscape at night with neon reflections on wet streets</div><div class="meta">16:9 &middot; 2h ago</div></div>
+      </div>
+
+      <div class="video-card">
+        <div class="thumb"><div style="aspect-ratio:16/9;background:linear-gradient(135deg,#2d6a4f,#40916c,#52b788);"></div><div class="overlay"><svg class="play-icon" width="32" height="32" fill="white" viewBox="0 0 24 24"><polygon points="8,5 19,12 8,19"/></svg></div><div class="duration-badge">0:10</div></div>
+        <div class="info"><div class="prompt-text">Aerial view of winding river through dense forest canopy</div><div class="meta">16:9 &middot; 3h ago</div></div>
+      </div>
+
+      <div class="video-card">
+        <div class="thumb"><div style="aspect-ratio:16/9;background:linear-gradient(135deg,#ff6b6b,#ee5a24,#f0932b);"></div><div class="overlay"><svg class="play-icon" width="32" height="32" fill="white" viewBox="0 0 24 24"><polygon points="8,5 19,12 8,19"/></svg></div><div class="duration-badge">0:05</div></div>
+        <div class="info"><div class="prompt-text">Sunset timelapse over desert landscape with dramatic clouds</div><div class="meta">16:9 &middot; 5h ago</div></div>
+      </div>
+
+      <div class="video-card failed">
+        <div class="thumb"><div class="failed-content"><div class="failed-icon">&#9888;</div><div class="failed-label">Generation failed</div><div style="font-size:9px;color:#9CA3AF;">Credits refunded</div></div></div>
+        <div class="info"><div class="prompt-text">Underwater coral reef with tropical fish</div><div class="meta">6h ago</div></div>
+      </div>
+
+      <div class="video-card">
+        <div class="thumb"><div style="aspect-ratio:16/9;background:linear-gradient(135deg,#6c5ce7,#a29bfe,#dfe6e9);"></div><div class="overlay"><svg class="play-icon" width="32" height="32" fill="white" viewBox="0 0 24 24"><polygon points="8,5 19,12 8,19"/></svg></div><div class="duration-badge">0:05</div></div>
+        <div class="info"><div class="prompt-text">Abstract fluid motion with iridescent colors flowing</div><div class="meta">9:16 &middot; 8h ago</div></div>
+      </div>
+
+      <div class="video-card">
+        <div class="thumb"><div style="aspect-ratio:16/9;background:linear-gradient(135deg,#2c3e50,#3498db,#2980b9);"></div><div class="overlay"><svg class="play-icon" width="32" height="32" fill="white" viewBox="0 0 24 24"><polygon points="8,5 19,12 8,19"/></svg></div><div class="duration-badge">0:10</div></div>
+        <div class="info"><div class="prompt-text">Ocean waves crashing against dramatic cliffs with lighthouse</div><div class="meta">16:9 &middot; Yesterday</div></div>
+      </div>
+
+      <div class="video-card">
+        <div class="thumb"><div style="aspect-ratio:16/9;background:linear-gradient(135deg,#c0392b,#e74c3c,#f39c12);"></div><div class="overlay"><svg class="play-icon" width="32" height="32" fill="white" viewBox="0 0 24 24"><polygon points="8,5 19,12 8,19"/></svg></div><div class="duration-badge">0:05</div></div>
+        <div class="info"><div class="prompt-text">Campfire in wilderness at night with sparks flying</div><div class="meta">1:1 &middot; Yesterday</div></div>
+      </div>
+
+      <div class="video-card">
+        <div class="thumb"><div style="aspect-ratio:16/9;background:linear-gradient(135deg,#00b894,#00cec9,#0984e3);"></div><div class="overlay"><svg class="play-icon" width="32" height="32" fill="white" viewBox="0 0 24 24"><polygon points="8,5 19,12 8,19"/></svg></div><div class="duration-badge">0:10</div></div>
+        <div class="info"><div class="prompt-text">Northern lights over frozen lake with snow-covered pines</div><div class="meta">16:9 &middot; 2 days ago</div></div>
+      </div>
+
+      <div class="video-card">
+        <div class="thumb"><div style="aspect-ratio:16/9;background:linear-gradient(135deg,#636e72,#b2bec3,#dfe6e9);"></div><div class="overlay"><svg class="play-icon" width="32" height="32" fill="white" viewBox="0 0 24 24"><polygon points="8,5 19,12 8,19"/></svg></div><div class="duration-badge">0:05</div></div>
+        <div class="info"><div class="prompt-text">Minimalist architecture with clean lines and natural light</div><div class="meta">16:9 &middot; 2 days ago</div></div>
+      </div>
+
+      <div class="video-card">
+        <div class="thumb"><div style="aspect-ratio:16/9;background:linear-gradient(135deg,#e17055,#fab1a0,#ffeaa7);"></div><div class="overlay"><svg class="play-icon" width="32" height="32" fill="white" viewBox="0 0 24 24"><polygon points="8,5 19,12 8,19"/></svg></div><div class="duration-badge">0:10</div></div>
+        <div class="info"><div class="prompt-text">Golden wheat field swaying in breeze during golden hour</div><div class="meta">16:9 &middot; 3 days ago</div></div>
+      </div>
+
+    </div>
+  </div>
+
+</div>
+
+</body>
+</html>
