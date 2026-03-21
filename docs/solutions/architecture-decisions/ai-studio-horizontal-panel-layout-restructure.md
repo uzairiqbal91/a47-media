@@ -40,23 +40,27 @@ Restructured both pages from vertical to horizontal: **340px fixed left panel** 
 ### Layout Architecture
 
 ```
-div.flex.h-[calc(100vh-80px)]
+div.flex.h-[calc(100vh-80px)].bg-background
   ├── div.w-[340px].flex-shrink-0.border-r.flex.flex-col  (LEFT PANEL)
-  │   ├── div.p-5.border-b                                 (ZONE 1: Fixed prompt + enhance)
-  │   ├── div.flex-1.overflow-y-auto.min-h-0.p-5          (ZONE 2: Scrollable settings)
-  │   └── div.p-4.border-t                                 (ZONE 3: Pinned generate button)
-  └── div.flex-1.flex.flex-col.min-w-0                    (RIGHT GALLERY)
+  │   ├── div.px-6.py-5.border-b                          (ZONE 1: Fixed prompt + enhance)
+  │   ├── div.flex-1.overflow-y-auto.min-h-0.px-6.py-5   (ZONE 2: Scrollable settings)
+  │   └── div.px-6.py-4.border-t                          (ZONE 3: Pinned generate button)
+  └── div.flex-1.flex.flex-col.min-w-0.relative           (RIGHT GALLERY)
       ├── div.sticky.top-0.z-10.px-6.py-3.border-b       (Gallery header + view toggle)
       └── div.ref.flex-1.overflow-y-auto.px-6.py-4        (Scrollable gallery)
 ```
+
+**Important**: Do NOT use negative margins (`-mx-*`, `-my-*`) on this container. An earlier version used `-mx-4 lg:-mx-8 -my-8` to bleed edge-to-edge, which caused the left panel to render behind the sidebar and header (see [clipping fix](../ui-bugs/ai-studio-left-panel-clipping-behind-sidebar.md)).
 
 ### Critical CSS Patterns
 
 | Pattern | Why |
 |---------|-----|
 | `w-[340px] flex-shrink-0` on left panel | Fixed width, never use percentage — prevents flex collapse |
+| `px-6 py-5` on panel zones (not `p-5`) | Extra horizontal padding prevents content clipping behind the sidebar |
 | `flex-1 overflow-y-auto min-h-0` on scrollable zone | `min-h-0` overrides flex default `min-height: auto`, allowing shrink below content height |
-| `flex-1 min-w-0` on right gallery | Prevents flex child from overflowing when grid content loads |
+| `flex-1 min-w-0 relative` on right gallery | `min-w-0` prevents overflow; `relative` anchors the FloatingProcessingIndicator |
+| No negative margins (`-mx-*`, `-my-*`) | Causes panel to render behind sidebar/header — see [clipping bug](../ui-bugs/ai-studio-left-panel-clipping-behind-sidebar.md) |
 | No React Fragments as direct flex children | Fragments create invisible flex items causing layout bugs |
 
 ### Files Modified (9) + Created (2)
@@ -98,11 +102,21 @@ div.flex.h-[calc(100vh-80px)]
 
 When `isRefining` is true, the left panel conditionally renders `VideoRefinementChat` instead of the form. The chat fills the full panel height (`flex flex-col h-full`). Previously it was a `motion.div` absolute-positioned bottom sheet overlay.
 
+### Image Settings (Final Order, All Flat)
+
+1. Reference image upload (80x80 preview)
+2. Size dropdown (2K, Square, Landscape, Portrait)
+3. Quantity pills (1-4)
+4. Negative prompt textarea
+
+Watermark option removed (always off). Enhance prompt button added (same pattern as video page, Seedream 5.0 optimized system prompt via `/api/ai-images/enhance-prompt`).
+
 ## Settings Iteration History
 
 During implementation, settings were iterated:
-- **Removed**: 21:9 aspect ratio (rarely used), model selector display (only one model), quantity was briefly hardcoded to 2 then restored as 1/2 pills
+- **Removed**: 21:9 aspect ratio (rarely used), model selector display (only one model), quantity was briefly hardcoded to 2 then restored as 1/2 pills, watermark toggle (always off)
 - **Added then removed**: Lock camera toggle (`camera_fixed` API param), seed input — Seedance 1.5 Pro supports both but added complexity without user value
+- **Added**: Enhance prompt button on image page (matching video page pattern)
 - **Moved from collapsible to flat**: negative prompt, resolution, reference image — all always visible now
 
 ## Prevention Strategies
@@ -113,7 +127,10 @@ Before building any flex-based panel layout:
 - [ ] Scrollable zones have `flex-1 overflow-y-auto min-h-0`
 - [ ] Flexible children have `min-w-0` to prevent overflow
 - [ ] No React Fragments as direct flex children
+- [ ] **No negative margins** on the container — they cause clipping behind sidebar/header
+- [ ] Use `px-6` (not `p-5`) for panel zone padding to clear the sidebar
 - [ ] Test at multiple viewport heights — verify zones don't collapse
+- [ ] Test with the sidebar visible — verify no label clipping
 
 ### localStorage Convention
 First localStorage key in the codebase. Convention established:
@@ -130,6 +147,7 @@ Extract to `src/components/shared/` when:
 
 ## Related Documentation
 
+- [Left panel clipping fix](../ui-bugs/ai-studio-left-panel-clipping-behind-sidebar.md) — negative margins caused panel to render behind sidebar/header
 - [Chat panel width collapse fix](../ui-bugs/chat-panel-width-collapse-wrapper-div.md) — `flex-shrink-0` pattern origin
 - [Mobile sidebar blank column fix](../ui-bugs/mobile-sidebar-blank-column-flex-layout.md) — Fragment siblings in flex-row
 - [Wizard right panel redesign](../architecture-decisions/wizard-right-panel-context-redesign.md) — callback pattern for conditional panel rendering
