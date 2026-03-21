@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { VideoCard } from './VideoCard'
 import { VideoLightbox } from './VideoLightbox'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
+import type { GalleryViewMode } from '@/components/shared/GalleryViewToggle'
 
 interface VideoHistoryListProps {
   videos: AiVideoGeneration[]
@@ -12,9 +13,10 @@ interface VideoHistoryListProps {
   onRefine: (video: AiVideoGeneration) => void
   onSubmitRefined: (video: AiVideoGeneration, prompt: string, options: Record<string, unknown>) => void
   availableSlots: number
+  viewMode?: GalleryViewMode
 }
 
-export function VideoHistoryList({ videos, onDelete, onRetry, onRefine, onSubmitRefined, availableSlots }: VideoHistoryListProps) {
+export function VideoHistoryList({ videos, onDelete, onRetry, onRefine, onSubmitRefined, availableSlots, viewMode = 'detailed' }: VideoHistoryListProps) {
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
 
   if (videos.length === 0) {
@@ -36,13 +38,18 @@ export function VideoHistoryList({ videos, onDelete, onRetry, onRefine, onSubmit
 
   return (
     <>
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {videos.map((video, i) => (
-          <VideoCard
+          <div
             key={video.id}
-            video={video}
-            onClick={() => setLightboxIndex(i)}
-          />
+            {...(['pending', 'processing', 'downloading'].includes(video.status) ? { 'data-processing': '' } : {})}
+          >
+            <VideoCard
+              video={video}
+              onClick={() => setLightboxIndex(i)}
+              compact={viewMode === 'compact'}
+            />
+          </div>
         ))}
       </div>
 

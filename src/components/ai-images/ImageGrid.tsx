@@ -3,15 +3,17 @@
 import { ImageIcon } from 'lucide-react'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
 import { ImageCard } from './ImageCard'
+import type { GalleryViewMode } from '@/components/shared/GalleryViewToggle'
 
 interface Props {
   images: AiImageGeneration[]
   onImageClick: (index: number) => void
   onDelete: (id: string) => void
   onRetry: (image: AiImageGeneration) => void
+  viewMode?: GalleryViewMode
 }
 
-export function ImageGrid({ images, onImageClick, onDelete, onRetry }: Props) {
+export function ImageGrid({ images, onImageClick, onDelete, onRetry, viewMode = 'detailed' }: Props) {
   if (images.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center py-24 text-center">
@@ -29,9 +31,13 @@ export function ImageGrid({ images, onImageClick, onDelete, onRetry }: Props) {
   }
 
   return (
-    <div className="columns-2 sm:columns-3 lg:columns-4 gap-3">
+    <div className="columns-2 sm:columns-3 gap-3">
       {images.map((image, index) => (
-        <div key={image.id} className="break-inside-avoid mb-3">
+        <div
+          key={image.id}
+          className="break-inside-avoid mb-3"
+          {...(image.status === 'processing' ? { 'data-processing': '' } : {})}
+        >
           <ImageCard
             image={image}
             onClick={() => onImageClick(index)}

@@ -6,6 +6,8 @@ import type { AiImageGeneration, ImageSize } from '@/lib/ai/ai-image-models'
 import { ImagePromptBar } from './ImagePromptBar'
 import { ImageGrid } from './ImageGrid'
 import { ImageLightbox } from './ImageLightbox'
+import { GalleryViewToggle, getInitialViewMode, persistViewMode, type GalleryViewMode } from '@/components/shared/GalleryViewToggle'
+import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcessingIndicator'
 
 interface Props {
   initialImages: AiImageGeneration[]
@@ -18,7 +20,19 @@ export function AiImageStudio({ initialImages, initialRemaining }: Props) {
   const [isGenerating, setIsGenerating] = useState(false)
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
   const [referenceImage, setReferenceImage] = useState<{ url: string } | null>(null)
+  const [viewMode, setViewMode] = useState<GalleryViewMode>(getInitialViewMode)
   const promptBarRef = useRef<{ setPrompt: (p: string) => void } | null>(null)
+  const galleryRef = useRef<HTMLDivElement>(null)
+
+  const handleViewModeChange = useCallback((mode: GalleryViewMode) => {
+    setViewMode(mode)
+    persistViewMode(mode)
+  }, [])
+
+  const processingCount = useMemo(
+    () => images.filter(img => img.status === 'processing').length,
+    [images]
+  )
 
   // Memoize lightbox-eligible images (P2 #283: prevent -1 index)
   const lightboxImages = useMemo(
@@ -133,42 +147,53 @@ export function AiImageStudio({ initialImages, initialRemaining }: Props) {
   }, [lightboxIndex, images, lightboxImages])
 
   return (
-    <div className="flex flex-col h-[calc(100vh-80px)] -mx-4 lg:-mx-8 -my-8 bg-background text-foreground relative">
-      {/* Gallery header */}
-      <div className="px-4 lg:px-6 py-3 flex items-center gap-2 sticky top-0 bg-background/95 backdrop-blur-sm z-10 border-b border-border">
-        <h2 className="text-sm font-semibold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
-          My Images
-        </h2>
-        {images.length > 0 && (
-          <span className="text-xs text-muted-foreground">
-            ({images.length})
-          </span>
-        )}
-      </div>
-
-      {/* Scrollable image gallery */}
-      <div className="flex-1 overflow-y-auto px-4 lg:px-6 py-4">
-        <ImageGrid
-          images={images}
-          onImageClick={(index) => setLightboxIndex(index)}
-          onDelete={handleDelete}
-          onRetry={handleRetry}
+    <div className="flex h-[calc(100vh-80px)] -mx-4 lg:-mx-8 -my-8 bg-background text-foreground">
+      {/* ── LEFT PANEL (340px) ── */}
+      <div className="w-[340px] flex-shrink-0 border-r border-border flex flex-col bg-background">
+        <ImagePromptBar
+          ref={promptBarRef}
+          onGenerate={handleGenerate}
+          isGenerating={isGenerating}
+          remaining={remaining}
+          referenceImage={referenceImage}
+          onClearReference={() => setReferenceImage(null)}
+          onSetReference={(url) => setReferenceImage({ url })}
         />
       </div>
 
-      {/* Floating prompt bar at bottom */}
-      <div className="sticky bottom-0 z-20 px-4 lg:px-6 pb-[env(safe-area-inset-bottom)]">
-        <div className="mx-auto max-w-4xl bg-card/80 backdrop-blur-xl border border-border rounded-t-2xl shadow-lg p-4">
-          <ImagePromptBar
-            ref={promptBarRef}
-            onGenerate={handleGenerate}
-            isGenerating={isGenerating}
-            remaining={remaining}
-            referenceImage={referenceImage}
-            onClearReference={() => setReferenceImage(null)}
-            onSetReference={(url) => setReferenceImage({ url })}
+      {/* ── RIGHT GALLERY ── */}
+      <div className="flex-1 flex flex-col min-w-0 relative">
+        {/* Gallery header */}
+        <div className="sticky top-0 z-10 px-6 py-3 border-b border-border bg-background/95 backdrop-blur-sm flex items-center gap-2">
+          <h2 className="text-sm font-semibold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
+            My Images
+          </h2>
+          {images.length > 0 && (
+            <span className="text-xs text-muted-foreground">
+              ({images.length})
+            </span>
+          )}
+          <div className="ml-auto">
+            <GalleryViewToggle mode={viewMode} onChange={handleViewModeChange} />
+          </div>
+        </div>
+
+        {/* Scrollable gallery */}
+        <div ref={galleryRef} className="flex-1 overflow-y-auto px-6 py-4">
+          <ImageGrid
+            images={images}
+            onImageClick={(index) => setLightboxIndex(index)}
+            onDelete={handleDelete}
+            onRetry={handleRetry}
+            viewMode={viewMode}
           />
         </div>
+
+        <FloatingProcessingIndicator
+          processingCount={processingCount}
+          galleryRef={galleryRef}
+          processingSelector="[data-processing]"
+        />
       </div>
 
       {/* Lightbox */}

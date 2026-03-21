@@ -15,8 +15,8 @@ export const AI_VIDEO_MODELS = {
       ratio: {
         label: 'Aspect Ratio',
         type: 'icon-grid' as const,
-        choices: ['21:9', '16:9', '4:3', '1:1', '3:4', '9:16', 'adaptive'] as const,
-        labels: ['21:9', '16:9', '4:3', '1:1', '3:4', '9:16', 'Smart'] as const,
+        choices: ['16:9', '4:3', '1:1', '3:4', '9:16', 'adaptive'] as const,
+        labels: ['16:9', '4:3', '1:1', '3:4', '9:16', 'Smart'] as const,
         default: '16:9',
       },
       duration: {
@@ -40,7 +40,7 @@ export const AI_VIDEO_MODELS = {
         min: 1,
         max: 4,
         step: 1,
-        default: 1,
+        default: 2,
         suffix: '',
       },
       generateAudio: {

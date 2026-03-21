@@ -276,7 +276,7 @@ export async function POST(req: NextRequest) {
 
   // Build provider options (quantity NOT included — provider receives one call per video)
   const seedanceOpts: SeedanceOptions = {
-    ratio: (['21:9', '16:9', '4:3', '1:1', '3:4', '9:16', 'adaptive'].includes(safeOptions.ratio as string)
+    ratio: (['16:9', '4:3', '1:1', '3:4', '9:16', 'adaptive'].includes(safeOptions.ratio as string)
       ? safeOptions.ratio as string
       : '16:9'),
     duration,

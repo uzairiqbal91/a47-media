@@ -51,6 +51,8 @@ export function ImageCard({ image, onClick, onDelete, onRetry }: Props) {
   }
 
   // Completed state
+  if (!image.image_url) return null
+
   return (
     <div
       className="relative rounded-[4px] overflow-hidden bg-muted cursor-pointer group"
@@ -58,7 +60,7 @@ export function ImageCard({ image, onClick, onDelete, onRetry }: Props) {
     >
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
-        src={image.image_url!}
+        src={image.image_url}
         alt={image.prompt.slice(0, 80)}
         loading="lazy"
         className="w-full h-auto block transition-transform duration-200 group-hover:scale-105"
