@@ -12,6 +12,7 @@ import { Step3SelectFormat } from './Step3SelectFormat'
 import { Step4GenerateAngles } from './Step4GenerateAngles'
 import { Step5ReviewStoryboard } from './Step5ReviewStoryboard'
 import { Step6GenerateContent } from './Step6GenerateContent'
+import { ChangeStepDialog } from './ChangeStepDialog'
 import type {
   WizardArticle,
   WizardLens,
@@ -64,6 +65,19 @@ export function ContentWizard({
   const activeJobs = useBackgroundJobs(selectActiveJobs)
   const [currentStepIndex, setCurrentStepIndex] = useState(0)
   const [maxStepReached, setMaxStepReached] = useState(0)
+
+  // Track which steps are currently generating (lifted from step components)
+  const [generatingSteps, setGeneratingSteps] = useState<Set<string>>(new Set())
+  const isAnyGenerating = generatingSteps.size > 0
+
+  const handleGenerationStateChange = useCallback((stepId: string, generating: boolean) => {
+    setGeneratingSteps(prev => {
+      const next = new Set(prev)
+      if (generating) next.add(stepId)
+      else next.delete(stepId)
+      return next
+    })
+  }, [])
   const [wizardData, setWizardData] = useState<WizardData>({
     article: preselectedArticle || null,
     additionalArticles: null,
@@ -140,40 +154,14 @@ export function ContentWizard({
     return summaries
   }, [wizardData])
 
-  // Is the content step currently generating? (browsing should be read-only)
-  const isContentStepActive = currentStep?.id === 'content'
-  const isGenerationInProgress = isContentStepActive && (activeJobs.length > 0 || wizardData.runId)
-
-  // Back-navigation handler: clear downstream state when going backward
+  // Step header click: all navigation is read-only browse — never clears downstream state.
+  // The Change button (per step) is the sole mechanism for intentional restarts.
   const handleStepClick = useCallback((targetIndex: number) => {
     if (targetIndex < 0 || targetIndex >= steps.length) return
     if (targetIndex === currentStepIndex) return
-
-    // Going forward is only allowed up to maxStepReached (handled by accordion)
-    if (targetIndex > currentStepIndex) {
-      setCurrentStepIndex(targetIndex)
-      return
-    }
-
-    // If generation is in progress, allow read-only browsing without clearing data
-    if (isGenerationInProgress) {
-      setCurrentStepIndex(targetIndex)
-      return
-    }
-
-    // Going backward — clear downstream data
-    const targetStepId = steps[targetIndex].id
-    const fieldsToClear = STEP_DOWNSTREAM_FIELDS[targetStepId]
-    if (fieldsToClear) {
-      const clearUpdate = Object.fromEntries(
-        fieldsToClear.map(f => [f, null])
-      ) as Partial<WizardData>
-      setWizardData(prev => ({ ...prev, ...clearUpdate }))
-    }
-    // Reset maxStepReached to the target so user must re-do steps
-    setMaxStepReached(targetIndex)
+    if (targetIndex > maxStepReached) return  // can't jump past progress
     setCurrentStepIndex(targetIndex)
-  }, [steps, currentStepIndex, isGenerationInProgress])
+  }, [steps.length, currentStepIndex, maxStepReached])
 
   const nextStep = useCallback(() => {
     if (currentStepIndex < steps.length - 1) {
@@ -188,6 +176,31 @@ export function ContentWizard({
       setCurrentStepIndex(currentStepIndex - 1)
     }
   }, [currentStepIndex])
+
+  // Change dialog state
+  const [changeDialog, setChangeDialog] = useState<{ stepId: string } | null>(null)
+
+  const handleChangeClick = useCallback((stepId: string) => {
+    setChangeDialog({ stepId })
+  }, [])
+
+  const handleChangeConfirm = useCallback(() => {
+    if (!changeDialog) return
+    const targetIndex = steps.findIndex(s => s.id === changeDialog.stepId)
+    if (targetIndex === -1) return
+
+    // Clear all downstream wizard data
+    const fieldsToNull = STEP_DOWNSTREAM_FIELDS[changeDialog.stepId] ?? []
+    if (fieldsToNull.length > 0) {
+      const cleared = Object.fromEntries(fieldsToNull.map(f => [f, null])) as Partial<WizardData>
+      setWizardData(prev => ({ ...prev, ...cleared }))
+    }
+
+    // Navigate to the changed step and reset max progress to that step
+    setCurrentStepIndex(targetIndex)
+    setMaxStepReached(targetIndex)
+    setChangeDialog(null)
+  }, [changeDialog, steps])
 
   const handleCancel = useCallback(() => {
     router.push('/dashboard')
@@ -248,6 +261,8 @@ export function ContentWizard({
             nextStep={nextStep}
             prevStep={prevStep}
             onRightPanelUpdate={updateRightPanel}
+            isActive={currentStep?.id === 'angles'}
+            onGenerationStateChange={(generating) => handleGenerationStateChange('angles', generating)}
           />
         )
       case 'storyboard':
@@ -258,6 +273,8 @@ export function ContentWizard({
             nextStep={nextStep}
             prevStep={prevStep}
             onRightPanelUpdate={updateRightPanel}
+            isActive={currentStep?.id === 'storyboard'}
+            onGenerationStateChange={(generating) => handleGenerationStateChange('storyboard', generating)}
           />
         )
       case 'content':
@@ -266,12 +283,14 @@ export function ContentWizard({
             wizardData={wizardData}
             updateWizardData={updateWizardData}
             onRightPanelUpdate={updateRightPanel}
+            isActive={currentStep?.id === 'content'}
+            onGenerationStateChange={(generating) => handleGenerationStateChange('content', generating)}
           />
         )
       default:
         return null
     }
-  }, [wizardData, updateWizardData, userId, formats, lenses, nextStep, prevStep, handleCancel, autoOpenSearch, updateRightPanel, currentStep])
+  }, [wizardData, updateWizardData, userId, formats, lenses, nextStep, prevStep, handleCancel, autoOpenSearch, updateRightPanel, currentStep, handleGenerationStateChange])
 
   return (
     <div className="w-full flex flex-col overflow-hidden bg-background" style={{ height: 'calc(100vh - 4rem)' }}>
@@ -311,7 +330,10 @@ export function ContentWizard({
             onStepClick={handleStepClick}
             selectionSummaries={selectionSummaries}
             renderContent={renderStepContent}
-            keepAliveStepIds={['content', 'article']}
+            keepAliveStepIds={['article', 'angles', 'storyboard', 'content']}
+            onChangeClick={handleChangeClick}
+            isAnyGenerating={isAnyGenerating}
+            changeableStepIds={['article', 'lens', 'format', 'angles', 'storyboard']}
           />
         </div>
 
@@ -333,6 +355,26 @@ export function ContentWizard({
           </AnimatePresence>
         </div>
       </div>
+
+      {/* Change Step confirmation dialog */}
+      {changeDialog && (() => {
+        const targetIndex = steps.findIndex(s => s.id === changeDialog.stepId)
+        const targetStep = steps[targetIndex]
+        const downstreamTitles = targetIndex >= 0
+          ? steps
+              .slice(targetIndex + 1)
+              .filter(s => selectionSummaries[s.id])
+              .map(s => s.title)
+          : []
+        return (
+          <ChangeStepDialog
+            stepTitle={targetStep?.title ?? ''}
+            downstreamStepTitles={downstreamTitles}
+            onConfirm={handleChangeConfirm}
+            onCancel={() => setChangeDialog(null)}
+          />
+        )
+      })()}
     </div>
   )
 }
