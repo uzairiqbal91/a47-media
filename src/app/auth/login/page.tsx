@@ -75,7 +75,7 @@ function LoginForm() {
       }
 
       if (data.user) {
-        router.push('/dashboard')
+        router.push('/dashboard/ai-videos')
         router.refresh()
       }
     } catch (err) {

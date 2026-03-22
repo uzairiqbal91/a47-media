@@ -12,7 +12,6 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   SEEDREAM_MODEL,
   SEEDREAM_ENDPOINT,
-  MAX_DAILY_GENERATIONS,
   MAX_PROMPT_LENGTH,
   MAX_NEGATIVE_PROMPT_LENGTH,
   MAX_BATCH_SIZE,
@@ -183,22 +182,14 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Reference image must be from our storage' }, { status: 400 })
     }
 
-    // Parallelize concurrency + rate limit queries
+    // Check per-user concurrency (max 4 concurrent)
     const MAX_USER_CONCURRENT = parseInt(process.env.MAX_USER_CONCURRENT_IMAGES || '4')
-    const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
 
-    const [concurrencyResult, rateLimitResult] = await Promise.all([
-      supabase
-        .from('ai_image_generations')
-        .select('*', { count: 'exact', head: true })
-        .eq('publisher_id', user.id)
-        .in('status', ['pending', 'processing']),
-      supabase
-        .from('ai_image_generations')
-        .select('*', { count: 'exact', head: true })
-        .eq('publisher_id', user.id)
-        .gte('created_at', oneDayAgo),
-    ])
+    const concurrencyResult = await supabase
+      .from('ai_image_generations')
+      .select('*', { count: 'exact', head: true })
+      .eq('publisher_id', user.id)
+      .in('status', ['pending', 'processing'])
 
     const activeCount = concurrencyResult.count ?? 0
     if (activeCount + batchCount > MAX_USER_CONCURRENT) {
@@ -207,19 +198,23 @@ export async function POST(request: NextRequest) {
       }, { status: 429 })
     }
 
-    if (rateLimitResult.error) {
-      console.error('[AI Images] Rate limit query error:', rateLimitResult.error)
-      return NextResponse.json({ error: 'Internal error' }, { status: 500 })
-    }
+    // Deduct credits before generation (1 credit per image, atomic)
+    const serviceClient = await createServiceClient()
+    const creditCost = batchCount  // 1 credit per image
 
-    const used = rateLimitResult.count ?? 0
-    const remaining = MAX_DAILY_GENERATIONS - used
+    const { error: deductError } = await serviceClient.rpc('deduct_credits', {
+      p_publisher_id: user.id,
+      p_amount: creditCost,
+      p_description: `AI Image generation: ${batchCount} image(s)`,
+      p_related_id: null,
+    })
 
-    if (batchCount > remaining) {
-      return NextResponse.json({
-        error: `This batch of ${batchCount} would exceed your daily limit of ${MAX_DAILY_GENERATIONS}. You have ${remaining} remaining.`,
-        remaining,
-      }, { status: 429 })
+    if (deductError) {
+      console.error('[AI Images] Credit deduction failed:', deductError)
+      return NextResponse.json(
+        { error: `Insufficient credits. You need ${creditCost} credits to generate ${batchCount} image(s).` },
+        { status: 402 }
+      )
     }
 
     // Insert pending rows
@@ -239,11 +234,23 @@ export async function POST(request: NextRequest) {
 
     if (insertError || !insertedRows) {
       console.error('[AI Images] Insert error:', insertError)
+      // Refund credits since we couldn't create the records
+      try {
+        await serviceClient.rpc('refund_credits', {
+          p_publisher_id: user.id,
+          p_amount: creditCost,
+          p_description: `AI Image refund: failed to create records`,
+          p_related_id: null,
+          p_video_gen_id: null,
+        })
+      } catch (err) {
+        console.error('[AI Images] Refund after insert failure failed:', err)
+      }
       return NextResponse.json({ error: 'Failed to create image records' }, { status: 500 })
     }
 
-    // Fire all API calls in parallel, sharing a single service client
-    const serviceClient = await createServiceClient()
+    // Fire all API calls in parallel
+    let failedCount = 0
     const results = await Promise.allSettled(
       insertedRows.map(async (row) => {
         try {
@@ -278,6 +285,7 @@ export async function POST(request: NextRequest) {
             .update({ status: 'failed', error_message: errorMessage })
             .eq('id', row.id)
 
+          failedCount++
           return { id: row.id, status: 'failed' as const, error_message: errorMessage }
         }
       })
@@ -287,9 +295,23 @@ export async function POST(request: NextRequest) {
       r.status === 'fulfilled' ? r.value : { id: 'unknown', status: 'failed' as const, error_message: 'Unexpected error' }
     )
 
+    // Refund credits for failed images
+    if (failedCount > 0) {
+      try {
+        await serviceClient.rpc('refund_credits', {
+          p_publisher_id: user.id,
+          p_amount: failedCount,
+          p_description: `AI Image refund: ${failedCount} image(s) failed`,
+          p_related_id: null,
+          p_video_gen_id: null,
+        })
+      } catch (err) {
+        console.error('[AI Images] Refund for failed images failed:', err)
+      }
+    }
+
     return NextResponse.json({
       images: imageResults,
-      remaining: remaining - batchCount,
     })
   } catch (error) {
     console.error('[AI Images] Error:', error)
@@ -305,32 +327,21 @@ export async function GET() {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
+    const { data: images, error: imagesError } = await supabase
+      .from('ai_image_generations')
+      .select('*')
+      .eq('publisher_id', user.id)
+      .is('deleted_at', null)
+      .order('created_at', { ascending: false })
+      .limit(50)
 
-    // Parallelize list + rate limit count
-    const [imagesResult, countResult] = await Promise.all([
-      supabase
-        .from('ai_image_generations')
-        .select('*')
-        .eq('publisher_id', user.id)
-        .is('deleted_at', null)
-        .order('created_at', { ascending: false })
-        .limit(50),
-      supabase
-        .from('ai_image_generations')
-        .select('*', { count: 'exact', head: true })
-        .eq('publisher_id', user.id)
-        .gte('created_at', oneDayAgo),
-    ])
-
-    if (imagesResult.error) {
-      console.error('[AI Images] Fetch error:', imagesResult.error)
+    if (imagesError) {
+      console.error('[AI Images] Fetch error:', imagesError)
       return NextResponse.json({ error: 'Failed to fetch images' }, { status: 500 })
     }
 
     return NextResponse.json({
-      images: imagesResult.data ?? [],
-      remaining: MAX_DAILY_GENERATIONS - (countResult.count ?? 0),
+      images: images ?? [],
     })
   } catch (error) {
     console.error('[AI Images] Error:', error)

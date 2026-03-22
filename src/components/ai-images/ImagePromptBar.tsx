@@ -25,7 +25,6 @@ interface Props {
     reference_image_url?: string
   }) => void
   isGenerating: boolean
-  remaining: number
   referenceImage: { url: string } | null
   onClearReference: () => void
   onSetReference: (url: string) => void
@@ -36,7 +35,7 @@ export interface ImagePromptBarHandle {
 }
 
 export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
-  function ImagePromptBar({ onGenerate, isGenerating, remaining, referenceImage, onClearReference, onSetReference }, ref) {
+  function ImagePromptBar({ onGenerate, isGenerating, referenceImage, onClearReference, onSetReference }, ref) {
     const [prompt, setPrompt] = useState('')
     const [size, setSize] = useState<ImageSize>('2K')
     const [count, setCount] = useState(1)
@@ -51,7 +50,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
       },
     }))
 
-    const canGenerate = prompt.trim().length > 0 && !isGenerating && remaining >= count
+    const canGenerate = prompt.trim().length > 0 && !isGenerating
 
     const handleSubmit = () => {
       if (!canGenerate) return
@@ -280,7 +279,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
                 Generating...
               </>
             ) : (
-              <>Generate &middot; {remaining} left</>
+              <>Generate</>
             )}
           </Button>
         </div>

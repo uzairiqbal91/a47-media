@@ -11,12 +11,10 @@ import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcess
 
 interface Props {
   initialImages: AiImageGeneration[]
-  initialRemaining: number
 }
 
-export function AiImageStudio({ initialImages, initialRemaining }: Props) {
+export function AiImageStudio({ initialImages }: Props) {
   const [images, setImages] = useState<AiImageGeneration[]>(initialImages)
-  const [remaining, setRemaining] = useState(initialRemaining)
   const [isGenerating, setIsGenerating] = useState(false)
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
   const [referenceImage, setReferenceImage] = useState<{ url: string } | null>(null)
@@ -61,7 +59,6 @@ export function AiImageStudio({ initialImages, initialRemaining }: Props) {
       updated_at: new Date().toISOString(),
     }))
     setImages(prev => [...placeholders, ...prev])
-    setRemaining(prev => prev - opts.count)
 
     try {
       const res = await fetch('/api/ai-images', {
@@ -80,7 +77,6 @@ export function AiImageStudio({ initialImages, initialRemaining }: Props) {
       if (res.status === 429) {
         const data = await res.json()
         setImages(prev => prev.filter(img => !img.id.startsWith('placeholder-')))
-        setRemaining(prev => data.remaining ?? prev + opts.count)
         toast.error(data.error || 'Rate limit reached')
         return
       }
@@ -88,20 +84,15 @@ export function AiImageStudio({ initialImages, initialRemaining }: Props) {
       if (!res.ok) {
         const data = await res.json().catch(() => ({ error: 'Generation failed' }))
         setImages(prev => prev.filter(img => !img.id.startsWith('placeholder-')))
-        setRemaining(prev => prev + opts.count)
         toast.error(data.error || 'Generation failed')
         return
       }
-
-      const data = await res.json()
-      setRemaining(data.remaining)
 
       // Refresh full list from server (replaces placeholders with real data)
       const refreshRes = await fetch('/api/ai-images')
       if (refreshRes.ok) {
         const refreshData = await refreshRes.json()
         setImages(refreshData.images)
-        setRemaining(refreshData.remaining)
       } else {
         // Fallback: just remove placeholders
         setImages(prev => prev.filter(img => !img.id.startsWith('placeholder-')))
@@ -109,7 +100,6 @@ export function AiImageStudio({ initialImages, initialRemaining }: Props) {
     } catch (err) {
       console.error('[AiImageStudio] Generation error:', err)
       setImages(prev => prev.filter(img => !img.id.startsWith('placeholder-')))
-      setRemaining(prev => prev + opts.count)
       toast.error('Failed to generate images. Please try again.')
     } finally {
       setIsGenerating(false)
@@ -120,7 +110,6 @@ export function AiImageStudio({ initialImages, initialRemaining }: Props) {
     const res = await fetch(`/api/ai-images/${id}`, { method: 'DELETE' })
     if (res.ok) {
       setImages(prev => prev.filter(img => img.id !== id))
-      // Don't increment remaining — soft-delete preserves the row for rate limit counting
       setLightboxIndex(null)
     }
   }, [])
@@ -154,7 +143,6 @@ export function AiImageStudio({ initialImages, initialRemaining }: Props) {
           ref={promptBarRef}
           onGenerate={handleGenerate}
           isGenerating={isGenerating}
-          remaining={remaining}
           referenceImage={referenceImage}
           onClearReference={() => setReferenceImage(null)}
           onSetReference={(url) => setReferenceImage({ url })}

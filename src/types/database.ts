@@ -11,6 +11,7 @@ export interface Publisher {
   default_lens_id: string | null
   default_format: string | null
   interests: string[]
+  full_platform_access: boolean
   created_at: string
   updated_at: string
 }

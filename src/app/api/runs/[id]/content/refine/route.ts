@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { getContentCreditCost } from '@/lib/credits/content-costs'
 import { callOpenRouter, callOpenRouterImageGen, parseAIResponse } from '@/lib/ai/openrouter'
 import { VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
 
@@ -114,18 +115,22 @@ export async function POST(
       )
     }
 
-    // Deduct 1 credit before refinement (atomic — prevents race conditions)
+    // Deduct credits before refinement (atomic — prevents race conditions)
+    // Cost varies by format: text=1, graphic=5, audio=10, video=30
+    const creditCost = getContentCreditCost(run.format_specs.format)
+
     const serviceClient = await createServiceClient()
-    const { data: deductResult, error: deductError } = await serviceClient.rpc('deduct_credit', {
+    const { data: deductResult, error: deductError } = await serviceClient.rpc('deduct_credits', {
       p_publisher_id: run.publisher_id,
-      p_run_id: runId,
-      p_description: `Content refinement: ${run.format_specs.spec_name} (${sanitizedInstruction})`
+      p_amount: creditCost,
+      p_description: `Content refinement: ${run.format_specs.spec_name} (${creditCost} credits) — ${sanitizedInstruction}`,
+      p_related_id: runId,
     })
 
     if (deductError) {
       console.error('[Refine Route] Credit deduction failed:', deductError)
       return NextResponse.json(
-        { error: 'Insufficient credits. You need at least 1 credit to refine content.' },
+        { error: `Insufficient credits. You need ${creditCost} credits to refine ${run.format_specs.spec_name}.` },
         { status: 402 }
       )
     }

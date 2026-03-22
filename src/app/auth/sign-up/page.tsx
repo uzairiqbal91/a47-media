@@ -87,7 +87,7 @@ export default function SignUpPage() {
 
         if (data.session) {
           setTimeout(() => {
-            router.push('/dashboard')
+            router.push('/dashboard/ai-videos')
             router.refresh()
           }, 2000)
         }

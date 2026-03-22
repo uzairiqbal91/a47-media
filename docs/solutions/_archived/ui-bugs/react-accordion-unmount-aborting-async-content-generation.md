@@ -19,6 +19,9 @@ tags:
   - keep-alive
 stack: React 18, Framer Motion (motion/react), Next.js 14
 date_solved: 2026-02-27
+archived_date: 2026-03-22
+archive_reason: "Superseded by PR #136. The handleStepClick guard approach described here was replaced by read-only navigation + Change button flow. keepAliveStepIds was extended from ['content'] to ['article', 'angles', 'storyboard', 'content']. Step 5 is incorrect: backward navigation no longer clears downstream data under any circumstances."
+superseded_by: docs/solutions/ui-bugs/wizard-back-nav-keepalive-generation-state.md
 ---
 
 # Wizard Step Navigation Kills In-Flight Content Generation
@@ -94,10 +97,10 @@ const hasBeenRendered = renderedKeepAliveRef.current.has(step.id)
 
 ### 2. Read-Only Browsing During Generation in ContentWizard
 
-When generation is in progress, allow navigating backward without clearing downstream data:
+⚠️ **STALE — this approach was replaced in PR #136.** The `isGenerationInProgress` guard no longer exists. `handleStepClick` is now a pure index setter with no data-clearing logic at all. Clearing only happens via the Change button + confirmation dialog. See `superseded_by` doc.
 
 ```typescript
-// ContentWizard.tsx
+// ContentWizard.tsx — STALE, do not follow this pattern
 const isContentStepActive = currentStep?.id === 'content'
 const isGenerationInProgress = isContentStepActive &&
   (activeJobs.length > 0 || wizardData.runId)
@@ -125,13 +128,15 @@ Register the content step as keep-alive:
 />
 ```
 
+⚠️ **STALE** — `keepAliveStepIds` now includes `['article', 'angles', 'storyboard', 'content']`.
+
 ## How It Works Now
 
 1. User starts generation on Step 6
 2. Clicks a previous step to browse -- Step 6 stays mounted but hidden
 3. Generation continues uninterrupted (no unmount, no abort, no state clearing)
 4. User clicks back to Step 6 -- sees generation progress or completed result
-5. When no generation is active, backward navigation works as before (clears downstream data)
+5. ~~When no generation is active, backward navigation works as before (clears downstream data)~~ **STALE** — backward navigation never clears data. Use the Change button to intentionally restart a step.
 
 ## Prevention
 

@@ -46,9 +46,18 @@ export async function POST(request: NextRequest) {
     }
 
     // Build messages array: system + history + current message
+    // Sanitize history: only allow 'user' and 'assistant' roles, enforce max length
+    const sanitizedHistory = history
+      .slice(-10)
+      .filter((msg): msg is ChatMessage =>
+        (msg.role === 'user' || msg.role === 'assistant') &&
+        typeof msg.content === 'string' &&
+        msg.content.length <= MAX_MESSAGE_LENGTH
+      )
+
     const messages: OpenRouterMessage[] = [
       { role: 'system', content: FAQ_CHATBOT_SYSTEM_PROMPT },
-      ...history.slice(-10).map((msg): OpenRouterMessage => ({
+      ...sanitizedHistory.map((msg): OpenRouterMessage => ({
         role: msg.role,
         content: msg.content,
       })),
