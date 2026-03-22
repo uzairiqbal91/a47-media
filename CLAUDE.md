@@ -62,7 +62,7 @@ npm run build              # Production build
 ### AI Images (safety-critical only — full details in [ARCHITECTURE.md](docs/ARCHITECTURE.md))
 - **Seedream `image` parameter**: Reference image URL passed as `image` field in API body.
 - **Per-user concurrency**: Max 4 active images. `MAX_USER_CONCURRENT_IMAGES` env var (default 4).
-- **Daily rate limit**: 20 images/day per user. DB-backed.
+- **Credit cost**: 1 credit per image. Credits are the natural rate limiter (daily rate limit removed).
 - **SSRF guard**: `isAllowedImageHost()` in `ai-image-models.ts`.
 
 ### Git / Merge Safety
