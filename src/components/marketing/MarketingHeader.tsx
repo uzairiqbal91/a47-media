@@ -15,41 +15,48 @@ type DropdownId = 'platform' | 'solutions' | null;
 // Data
 // ---------------------------------------------------------------------------
 
-const platformCards = [
+const platformColumns = [
   {
-    title: 'Content & Video',
-    href: '/platform/content-video',
-    bg: '#F4EDFF',
-    description: 'Create multi-format content at scale with AI-powered tools.',
+    card: {
+      title: 'Content & Video',
+      href: '/platform/content-video',
+      bg: '#F4EDFF',
+      image: '/marketing/illustrations/corecast-canvas-card.png',
+      description: 'Every format from one input.',
+    },
+    links: [
+      {
+        title: 'Corecast',
+        href: '/platform/content-video/corecast',
+        description: 'Source monitoring',
+      },
+      {
+        title: 'Canvas',
+        href: '/platform/content-video/canvas',
+        description: 'Content generation',
+      },
+    ],
   },
   {
-    title: 'Social Branding',
-    href: '/platform/social-branding',
-    bg: '#FFEEED',
-    description: 'Build consistent brand presence across every social channel.',
-  },
-];
-
-const platformLinks = [
-  {
-    title: 'Corecast',
-    href: '/platform/content-video/corecast',
-    description: 'AI-driven video and audio generation from any article.',
-  },
-  {
-    title: 'Canvas',
-    href: '/platform/content-video/canvas',
-    description: 'Dynamic carousel and graphic creation engine.',
-  },
-  {
-    title: 'Imprint',
-    href: '/platform/social-branding/imprint',
-    description: 'Brand kit management and voice consistency system.',
-  },
-  {
-    title: 'Resonance',
-    href: '/platform/social-branding/resonance',
-    description: 'Audience engagement and content amplification tools.',
+    card: {
+      title: 'Social Branding',
+      href: '/platform/social-branding',
+      bg: '#FFEEED',
+      image: '/marketing/illustrations/imprint-resonance-card.png',
+      description: 'Your brand on autopilot.',
+    },
+    links: [
+      {
+        title: 'Imprint',
+        href: '/platform/social-branding/imprint',
+        description: 'Brand voice learning',
+      },
+      {
+        title: 'Resonance',
+        href: '/platform/social-branding/resonance',
+        description: 'Multi-platform distribution',
+      },
+    ],
   },
 ];
 
@@ -58,19 +65,22 @@ const solutionsCards = [
     title: 'Media Publishing',
     href: '/solutions/media-publishing',
     bg: '#F4EDFF',
-    description: 'Automate newsroom content workflows end-to-end.',
+    image: '/marketing/illustrations/media-publishing-card.png',
+    description: 'AI-powered newsrooms at scale',
   },
   {
     title: 'E-commerce & Retail',
     href: '/solutions/ecommerce-retail',
     bg: '#FFEEED',
-    description: 'Product content and social commerce at scale.',
+    image: '/marketing/illustrations/ecommerce-retail-card.png',
+    description: 'Your brand on autopilot.',
   },
   {
     title: 'Corporate & Enterprise',
     href: '/solutions/corporate-enterprise',
-    bg: '#E4F1F3',
-    description: 'Internal comms and employer branding automation.',
+    bg: '#ECFEF9',
+    image: '/marketing/illustrations/corporate-enterprise-card.png',
+    description: 'Every channel, Zero bottleneck',
   },
 ];
 
@@ -229,57 +239,76 @@ export function MarketingHeader() {
       {/* ---- Platform Dropdown ---- */}
       {openDropdown === 'platform' && (
         <div
-          className="absolute left-1/2 -translate-x-1/2 top-[79px] hidden lg:block w-full max-w-[820px]"
+          className="absolute right-[100px] top-[87px] hidden lg:block"
           onMouseEnter={() => handleMouseEnter('platform')}
           onMouseLeave={handleMouseLeave}
         >
-          <div className="mt-2 rounded-[10px] bg-white p-8 shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)]">
-            {/* Main cards */}
-            <div className="grid grid-cols-2 gap-5 mb-8">
-              {platformCards.map((card) => (
-                <Link
-                  key={card.href}
-                  href={card.href}
-                  className="group flex flex-col rounded-[10px] p-6 transition-shadow hover:shadow-md"
-                  style={{ backgroundColor: card.bg }}
-                >
-                  {/* Placeholder illustration */}
-                  <div className="mb-4 h-[100px] w-full rounded-[8px] bg-white/50" />
-                  <h3 className="font-['Montserrat',sans-serif] text-[18px] font-semibold text-[#12122E]">
-                    {card.title}
-                  </h3>
-                  <p className="mt-1 font-['Montserrat',sans-serif] text-[14px] text-[#65677C]">
-                    {card.description}
-                  </p>
-                </Link>
-              ))}
-            </div>
-
-            {/* Text links */}
-            <div className="grid grid-cols-2 gap-4">
-              {platformLinks.map((link) => (
-                <Link
-                  key={link.href}
-                  href={link.href}
-                  className="group flex items-center justify-between rounded-[8px] px-4 py-3 transition-colors hover:bg-[#F8F8FA]"
-                >
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-['Montserrat',sans-serif] text-[15px] font-semibold text-[#12122E]">
-                        {link.title}
-                      </span>
-                      <ArrowRight
-                        size={14}
-                        className="text-[#65677C] transition-transform group-hover:translate-x-0.5"
+          <div className="flex items-start overflow-hidden rounded-[20px] bg-white p-[16px] shadow-[0px_15px_30px_0px_rgba(10,10,31,0.05)]">
+            {platformColumns.map((col, colIdx) => (
+              <div key={col.card.href} className="flex items-start">
+                {/* Vertical divider between columns */}
+                {colIdx > 0 && (
+                  <div className="mx-0 w-px self-stretch bg-[#E8E8ED]" />
+                )}
+                <div className="flex w-[353px] flex-col gap-[25px] bg-white p-[24px]">
+                  {/* Navigation Card */}
+                  <Link
+                    href={col.card.href}
+                    className="group flex flex-col gap-[16px] overflow-hidden rounded-[10px] bg-[#FAFAFC] pb-[16px] transition-shadow hover:shadow-md"
+                  >
+                    <div
+                      className="relative h-[169px] w-full overflow-hidden"
+                      style={{ backgroundColor: col.card.bg }}
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={col.card.image}
+                        alt={col.card.title}
+                        className="absolute inset-0 h-full w-full object-contain object-center"
                       />
                     </div>
-                    <p className="mt-0.5 font-['Montserrat',sans-serif] text-[13px] text-[#65677C]">
-                      {link.description}
-                    </p>
+                    <div className="flex flex-col gap-[7px] px-[16px]">
+                      <div className="flex items-center gap-[5px]">
+                        <span className="font-['Montserrat',sans-serif] text-[16px] font-semibold leading-[20px] tracking-[0.1984px] text-[#12122E]">
+                          {col.card.title}
+                        </span>
+                        <ArrowRight
+                          size={16}
+                          className="text-[#FF3C51] transition-transform group-hover:translate-x-0.5"
+                        />
+                      </div>
+                      <p className="font-['Montserrat',sans-serif] text-[14px] font-medium leading-[20px] tracking-[0.1736px] text-[#4E5068]">
+                        {col.card.description}
+                      </p>
+                    </div>
+                  </Link>
+
+                  {/* Sub-links */}
+                  <div className="flex flex-col gap-[24px]">
+                    {col.links.map((link) => (
+                      <Link
+                        key={link.href}
+                        href={link.href}
+                        className="group flex flex-col gap-[7px] px-[16px]"
+                      >
+                        <div className="flex items-center gap-[5px]">
+                          <span className="font-['Montserrat',sans-serif] text-[16px] font-semibold leading-[20px] tracking-[0.1984px] text-[#12122E]">
+                            {link.title}
+                          </span>
+                          <ArrowRight
+                            size={16}
+                            className="text-[#FF3C51] transition-transform group-hover:translate-x-0.5"
+                          />
+                        </div>
+                        <p className="font-['Montserrat',sans-serif] text-[14px] font-medium leading-[20px] tracking-[0.1736px] text-[#4E5068]">
+                          {link.description}
+                        </p>
+                      </Link>
+                    ))}
                   </div>
-                </Link>
-              ))}
-            </div>
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       )}
@@ -287,36 +316,51 @@ export function MarketingHeader() {
       {/* ---- Solutions Dropdown ---- */}
       {openDropdown === 'solutions' && (
         <div
-          className="absolute left-1/2 -translate-x-1/2 top-[79px] hidden lg:block w-full max-w-[920px]"
+          className="absolute right-[128px] top-[95px] hidden lg:block"
           onMouseEnter={() => handleMouseEnter('solutions')}
           onMouseLeave={handleMouseLeave}
         >
-          <div className="mt-2 rounded-[10px] bg-white p-8 shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)]">
-            <div className="grid grid-cols-3 gap-5">
-              {solutionsCards.map((card) => (
-                <Link
-                  key={card.href}
-                  href={card.href}
-                  className="group flex flex-col rounded-[10px] p-6 transition-shadow hover:shadow-md"
-                  style={{ backgroundColor: card.bg }}
-                >
-                  {/* Placeholder illustration */}
-                  <div className="mb-4 h-[100px] w-full rounded-[8px] bg-white/50" />
-                  <div className="flex items-center gap-2">
-                    <h3 className="font-['Montserrat',sans-serif] text-[18px] font-semibold text-[#12122E]">
-                      {card.title}
-                    </h3>
-                    <ArrowRight
-                      size={16}
-                      className="text-[#12122E] transition-transform group-hover:translate-x-0.5"
-                    />
-                  </div>
-                  <p className="mt-1 font-['Montserrat',sans-serif] text-[14px] text-[#65677C]">
-                    {card.description}
-                  </p>
-                </Link>
-              ))}
-            </div>
+          <div className="flex items-start overflow-hidden rounded-[20px] bg-white p-[16px] shadow-[0px_15px_30px_0px_rgba(10,10,31,0.05)]">
+            {solutionsCards.map((card, idx) => (
+              <div key={card.href} className="flex items-start">
+                {/* Vertical divider between columns */}
+                {idx > 0 && (
+                  <div className="mx-0 w-px self-stretch bg-[#E8E8ED]" />
+                )}
+                <div className="flex w-[320px] flex-col bg-white p-[24px]">
+                  <Link
+                    href={card.href}
+                    className="group flex flex-col gap-[16px] overflow-hidden rounded-[10px] bg-[#FAFAFC] pb-[16px] transition-shadow hover:shadow-md"
+                  >
+                    <div
+                      className="relative h-[169px] w-full overflow-hidden"
+                      style={{ backgroundColor: card.bg }}
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={card.image}
+                        alt={card.title}
+                        className="absolute inset-0 h-full w-full object-contain object-center"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-[7px] px-[16px]">
+                      <div className="flex items-center gap-[5px]">
+                        <span className="font-['Montserrat',sans-serif] text-[16px] font-semibold leading-[20px] tracking-[0.1984px] text-[#12122E]">
+                          {card.title}
+                        </span>
+                        <ArrowRight
+                          size={16}
+                          className="text-[#FF3C51] transition-transform group-hover:translate-x-0.5"
+                        />
+                      </div>
+                      <p className="font-['Montserrat',sans-serif] text-[14px] font-medium leading-[20px] tracking-[0.1736px] text-[#4E5068]">
+                        {card.description}
+                      </p>
+                    </div>
+                  </Link>
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       )}
@@ -351,25 +395,26 @@ function MobileMenuFallback({
         <span className="font-['Montserrat',sans-serif] text-[13px] font-semibold uppercase tracking-[1px] text-[rgba(101,103,124,0.5)]">
           Platform
         </span>
-        {platformCards.map((card) => (
-          <Link
-            key={card.href}
-            href={card.href}
-            onClick={onClose}
-            className="font-['Montserrat',sans-serif] text-[16px] font-semibold text-[#12122E] pl-3"
-          >
-            {card.title}
-          </Link>
-        ))}
-        {platformLinks.map((link) => (
-          <Link
-            key={link.href}
-            href={link.href}
-            onClick={onClose}
-            className="font-['Montserrat',sans-serif] text-[15px] text-[#65677C] pl-3"
-          >
-            {link.title}
-          </Link>
+        {platformColumns.map((col) => (
+          <div key={col.card.href} className="flex flex-col gap-4">
+            <Link
+              href={col.card.href}
+              onClick={onClose}
+              className="font-['Montserrat',sans-serif] text-[16px] font-semibold text-[#12122E] pl-3"
+            >
+              {col.card.title}
+            </Link>
+            {col.links.map((link) => (
+              <Link
+                key={link.href}
+                href={link.href}
+                onClick={onClose}
+                className="font-['Montserrat',sans-serif] text-[15px] text-[#65677C] pl-3"
+              >
+                {link.title}
+              </Link>
+            ))}
+          </div>
         ))}
 
         <div className="h-px bg-[#E8E8ED]" />
