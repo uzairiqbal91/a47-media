@@ -65,6 +65,12 @@ export function getStripePriceId(tierName: string): string | undefined {
 **Symptom:** Payment succeeds, card charged, but credits not added when testing locally.
 **Root cause:** Expected behavior — Stripe webhook sends to the production URL, not localhost. Use `stripe listen --forward-to localhost:3000/api/webhook/stripe` for local webhook testing.
 
+### 5. Credits Not Added for 100% Off Promo Code ($0 Checkout)
+**Symptom:** User redeems a 100% off promo code (e.g., `BWAI-A47`), receives a Stripe receipt for $0.00, but credits are never provisioned. No error in logs.
+**Root cause:** Stripe sets `payment_intent: null` on `checkout.session.completed` for $0 sessions — no actual charge occurs. The webhook required a non-null `payment_intent` as the idempotency key for `add_credits()` and silently broke when it was null. Because the handler returned 200, Stripe did not retry.
+**Fix:** Fall back to `cs_${session.id}` as the idempotency key when `payment_intent` is null. The `cs_` prefix prevents collisions with real payment intent IDs (`pi_` prefix) in the unique partial index. See [detailed writeup](./stripe-webhook-null-payment-intent-on-free-checkout.md).
+**Commit:** `d9f8103` (2026-03-23)
+
 ## Prevention
 
 - **Always use `printf` (not `echo`) when piping values to `vercel env add`** to avoid trailing newlines.
@@ -72,6 +78,7 @@ export function getStripePriceId(tierName: string): string | undefined {
 - **Always redeploy after changing Vercel env vars** — they're baked at build time.
 - **Credit amounts must be derived server-side** from `PRICING_TIERS`, never from the client request body (prevents manipulation).
 - **Webhook idempotency** via unique partial index on `stripe_payment_id` + `EXCEPTION WHEN unique_violation` handler in `add_credits()`.
+- **Never gate provisioning on `payment_intent` presence** — use `payment_status === 'paid'` as the source of truth. `payment_intent` is null for $0 sessions (100% off coupons). Use `session.id` as fallback idempotency key.
 
 ## Related Files
 
