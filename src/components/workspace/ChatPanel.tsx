@@ -3,8 +3,44 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { useWorkspace } from './WorkspaceProvider'
 import { ChatMessage, type ChatMessageData } from './ChatMessage'
-import { Bot, Send, Square } from 'lucide-react'
+import { Bot, Send, Square, ChevronDown, Plus, MessageSquare, Loader2 } from 'lucide-react'
 import type { AgentSSEEvent } from '@/lib/agent/agent-loop'
+
+interface ConversationSummary {
+  id: string
+  title: string
+  created_at: string
+}
+
+interface DbMessage {
+  id: string
+  role: string
+  message_type: string
+  content: string
+  metadata: Record<string, unknown> | null
+}
+
+function mapDbMessage(m: DbMessage): ChatMessageData {
+  return {
+    id: m.id,
+    role: m.role === 'agent' ? 'agent' : m.role === 'user' ? 'user' : 'system',
+    messageType: m.message_type as ChatMessageData['messageType'],
+    content: m.content,
+    metadata: m.metadata || undefined,
+  }
+}
+
+function formatRelativeTime(dateStr: string): string {
+  const diff = Date.now() - new Date(dateStr).getTime()
+  const mins = Math.floor(diff / 60000)
+  if (mins < 1) return 'just now'
+  if (mins < 60) return `${mins}m ago`
+  const hours = Math.floor(mins / 60)
+  if (hours < 24) return `${hours}h ago`
+  const days = Math.floor(hours / 24)
+  if (days < 7) return `${days}d ago`
+  return new Date(dateStr).toLocaleDateString()
+}
 
 export function ChatPanel() {
   const { workspace } = useWorkspace()
@@ -12,9 +48,14 @@ export function ChatPanel() {
   const [input, setInput] = useState('')
   const [streaming, setStreaming] = useState(false)
   const [conversationId, setConversationId] = useState<string | null>(null)
+  const [conversationTitle, setConversationTitle] = useState<string | null>(null)
+  const [conversations, setConversations] = useState<ConversationSummary[]>([])
+  const [dropdownOpen, setDropdownOpen] = useState(false)
+  const [loadingHistory, setLoadingHistory] = useState(true)
   const abortRef = useRef<AbortController | null>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const dropdownRef = useRef<HTMLDivElement>(null)
 
   // Auto-scroll only when new messages are added (not on content updates)
   const prevMessageCountRef = useRef(0)
@@ -28,6 +69,99 @@ export function ChatPanel() {
   // Cleanup AbortController on unmount
   useEffect(() => {
     return () => { abortRef.current?.abort() }
+  }, [])
+
+  // Close dropdown on outside click
+  useEffect(() => {
+    function handleClickOutside(e: MouseEvent) {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+        setDropdownOpen(false)
+      }
+    }
+    if (dropdownOpen) {
+      document.addEventListener('mousedown', handleClickOutside)
+      return () => document.removeEventListener('mousedown', handleClickOutside)
+    }
+  }, [dropdownOpen])
+
+  // Load most recent conversation on mount
+  useEffect(() => {
+    let cancelled = false
+
+    async function loadRecentConversation() {
+      try {
+        // Fetch conversation list
+        const listRes = await fetch(`/api/agent/${workspace.id}/conversations?limit=20`)
+        if (!listRes.ok) throw new Error('Failed to fetch conversations')
+        const listData: { conversations: ConversationSummary[] } = await listRes.json()
+
+        if (cancelled) return
+        setConversations(listData.conversations)
+
+        // Load most recent conversation's messages
+        if (listData.conversations.length > 0) {
+          const recent = listData.conversations[0]
+          const msgsRes = await fetch(
+            `/api/agent/${workspace.id}/conversations/${recent.id}/messages`
+          )
+          if (!msgsRes.ok) throw new Error('Failed to fetch messages')
+          const msgsData = await msgsRes.json()
+
+          if (cancelled) return
+
+          setMessages((msgsData.messages || []).map(mapDbMessage))
+          setConversationId(recent.id)
+          setConversationTitle(recent.title)
+        }
+      } catch (err) {
+        console.error('Error loading chat history:', err)
+      } finally {
+        if (!cancelled) setLoadingHistory(false)
+      }
+    }
+
+    loadRecentConversation()
+    return () => { cancelled = true }
+  }, [workspace.id])
+
+  // Fetch conversations list (for dropdown refresh)
+  const refreshConversations = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/agent/${workspace.id}/conversations?limit=20`)
+      if (res.ok) {
+        const data: { conversations: ConversationSummary[] } = await res.json()
+        setConversations(data.conversations)
+      }
+    } catch { /* best effort */ }
+  }, [workspace.id])
+
+  // Switch to a different conversation
+  const switchConversation = useCallback(async (conv: ConversationSummary) => {
+    setDropdownOpen(false)
+    setConversationId(conv.id)
+    setConversationTitle(conv.title)
+    setMessages([]) // Clear while loading
+
+    try {
+      const res = await fetch(
+        `/api/agent/${workspace.id}/conversations/${conv.id}/messages`
+      )
+      if (!res.ok) throw new Error('Failed to fetch messages')
+      const data = await res.json()
+
+      setMessages((data.messages || []).map(mapDbMessage))
+    } catch (err) {
+      console.error('Error loading conversation:', err)
+    }
+  }, [workspace.id])
+
+  // Start a new chat
+  const handleNewChat = useCallback(() => {
+    setConversationId(null)
+    setConversationTitle(null)
+    setMessages([])
+    setDropdownOpen(false)
+    inputRef.current?.focus()
   }, [])
 
   const handleSend = useCallback(async () => {
@@ -202,10 +336,16 @@ export function ChatPanel() {
               ])
               break
 
+            case 'conversation_title':
+              setConversationTitle(event.title)
+              break
+
             case 'done':
               // Reset for next message
               currentAgentText = ''
               currentAgentMsgId = `agent-${Date.now()}`
+              // Refresh conversation list (new conversation may have been created)
+              refreshConversations()
               break
           }
         }
@@ -226,7 +366,7 @@ export function ChatPanel() {
       setStreaming(false)
       abortRef.current = null
     }
-  }, [input, streaming, workspace.id, conversationId])
+  }, [input, streaming, workspace.id, conversationId, refreshConversations])
 
   const handleStop = useCallback(() => {
     abortRef.current?.abort()
@@ -240,21 +380,73 @@ export function ChatPanel() {
   }
 
   return (
-    <div className="w-[38%] bg-card border-r border-black/10 flex flex-col">
-      {/* Header */}
-      <div className="px-5 py-4 border-b border-black/10 flex items-center justify-between flex-shrink-0">
-        <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-sm font-semibold flex items-center gap-2">
-          <Bot className="h-4 w-4" />
-          {workspace.name} Agent
-          <span className="bg-teal-600/10 text-teal-600 text-[10px] font-semibold px-2 py-0.5 rounded">
-            {streaming ? 'Working...' : 'Online'}
-          </span>
-        </h3>
+    <div className="w-full h-full bg-card border-r border-black/10 flex flex-col">
+      {/* Header with conversation dropdown */}
+      <div className="px-4 py-3 border-b border-black/10 flex items-center justify-between flex-shrink-0 gap-2">
+        <div className="relative flex-1 min-w-0" ref={dropdownRef}>
+          <button
+            onClick={() => setDropdownOpen(!dropdownOpen)}
+            className="flex items-center gap-1.5 text-left w-full min-w-0 hover:bg-muted/50 rounded-lg px-2 py-1 -mx-2 transition-colors"
+          >
+            <Bot className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
+            <span className="font-['Saira_Semi_Condensed',sans-serif] text-sm font-semibold truncate">
+              {conversationTitle || `${workspace.name} Agent`}
+            </span>
+            <ChevronDown className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
+            <span className="bg-teal-600/10 text-teal-600 text-[10px] font-semibold px-1.5 py-0.5 rounded flex-shrink-0">
+              {streaming ? 'Working...' : 'Online'}
+            </span>
+          </button>
+
+          {/* Dropdown */}
+          {dropdownOpen && (
+            <div className="absolute top-full left-0 right-0 mt-1 bg-card border rounded-lg shadow-lg z-50 max-h-[300px] overflow-y-auto">
+              {conversations.length > 0 && (
+                <div className="p-1.5">
+                    {conversations.map((conv) => (
+                      <button
+                        key={conv.id}
+                        onClick={() => switchConversation(conv)}
+                        className={`w-full flex items-start gap-2 px-3 py-2 text-left rounded-md transition-colors ${
+                          conv.id === conversationId
+                            ? 'bg-primary/5 text-foreground'
+                            : 'hover:bg-muted/50 text-foreground'
+                        }`}
+                      >
+                        <MessageSquare className="h-3.5 w-3.5 mt-0.5 flex-shrink-0 text-muted-foreground" />
+                        <div className="min-w-0 flex-1">
+                          <p className="font-['Montserrat',sans-serif] text-xs font-medium truncate">
+                            {conv.title}
+                          </p>
+                          <p className="font-['Montserrat',sans-serif] text-[10px] text-muted-foreground mt-0.5">
+                            {formatRelativeTime(conv.created_at)}
+                          </p>
+                        </div>
+                      </button>
+                    ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* New Chat button (always visible) */}
+        <button
+          onClick={handleNewChat}
+          className="h-7 w-7 rounded-md flex items-center justify-center hover:bg-muted/50 transition-colors flex-shrink-0"
+          title="New Chat"
+        >
+          <Plus className="h-4 w-4 text-muted-foreground" />
+        </button>
       </div>
 
       {/* Messages */}
       <div className="flex-1 overflow-y-auto px-5 py-4 bg-[#F5F6FC] space-y-3">
-        {messages.length === 0 && (
+        {loadingHistory ? (
+          <div className="flex items-center justify-center h-full">
+            <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+          </div>
+        ) : messages.length === 0 ? (
           <div className="flex items-center justify-center h-full">
             <div className="text-center max-w-[280px]">
               <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-primary to-purple-500 flex items-center justify-center mx-auto mb-4">
@@ -268,16 +460,17 @@ export function ChatPanel() {
               </p>
             </div>
           </div>
+        ) : (
+          messages.map((msg) => (
+            <ChatMessage key={msg.id} message={msg} />
+          ))
         )}
 
-        {messages.map((msg) => (
-          <ChatMessage key={msg.id} message={msg} />
-        ))}
         <div ref={messagesEndRef} />
       </div>
 
       {/* Input */}
-      <div className="px-5 py-4 border-t border-black/10 flex items-end gap-2.5 flex-shrink-0">
+      <div className="px-4 py-3 border-t border-black/10 flex items-end gap-2 flex-shrink-0">
         <textarea
           ref={inputRef}
           value={input}

@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 
+export const maxDuration = 30
+
 /**
  * GET /api/content-feed
  *
@@ -71,9 +73,10 @@ export async function GET(req: NextRequest) {
         format_spec_id,
         news_id,
         publisher_id,
-        format_specs (
-          name,
-          spec_name
+        format_specs!runs_format_spec_id_fkey (
+          id,
+          spec_name,
+          format
         ),
         news (
           title,
@@ -113,7 +116,7 @@ export async function GET(req: NextRequest) {
   const { data: items, error } = await query
 
   if (error) {
-    console.error('[content-feed] Query error:', error)
+    console.error('[content-feed] Query error:', error.message, error.details, error.hint)
     return NextResponse.json({ error: 'Failed to fetch content feed' }, { status: 500 })
   }
 
@@ -142,7 +145,7 @@ export async function GET(req: NextRequest) {
       summary: news?.summary ?? '',
       imageUrl: news?.image_scrape_url ?? null,
       format: formatSpec?.spec_name ?? 'unknown',
-      formatName: formatSpec?.name ?? 'Unknown Format',
+      formatName: formatSpec?.spec_name ?? 'Unknown Format',
       reviewStatus: item.review_status ?? 'draft',
       confidenceScore: item.confidence_score ?? null,
       reviewedBy: item.reviewed_by,

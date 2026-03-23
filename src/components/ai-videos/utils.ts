@@ -1,5 +1,34 @@
 /** Shared utilities for AI video components */
 
+// ── Time formatting ─────────────────────────────────────────
+
+export function timeAgo(dateStr: string): string {
+  const diff = Date.now() - new Date(dateStr).getTime()
+  const mins = Math.floor(diff / 60_000)
+  if (mins < 1) return 'just now'
+  if (mins < 60) return `${mins}m ago`
+  const hours = Math.floor(mins / 60)
+  if (hours < 24) return `${hours}h ago`
+  const days = Math.floor(hours / 24)
+  return `${days}d ago`
+}
+
+export function formatElapsed(dateStr: string): string {
+  const diff = Date.now() - new Date(dateStr).getTime()
+  const secs = Math.floor(diff / 1_000)
+  const mins = Math.floor(secs / 60)
+  const remainSecs = secs % 60
+  return mins > 0 ? `${mins}m ${remainSecs}s` : `${secs}s`
+}
+
+// ── Chat types for refinement ───────────────────────────────
+
+export type UserMessage = { role: 'user'; content: string }
+export type AssistantMessage = { role: 'assistant'; content: string; refinedPrompt?: string }
+export type ChatMessage = UserMessage | AssistantMessage
+
+// ── Platform utilities ──────────────────────────────────────
+
 export function isIOS(): boolean {
   if (typeof navigator === 'undefined') return false
   return /iPad|iPhone|iPod/.test(navigator.userAgent)

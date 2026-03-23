@@ -44,6 +44,8 @@ interface Step6Props {
   wizardData: WizardData
   updateWizardData: (updates: Partial<WizardData>) => void
   onRightPanelUpdate: (content: React.ReactNode, key: string) => void
+  isActive?: boolean
+  onGenerationStateChange?: (isGenerating: boolean) => void
 }
 
 
@@ -51,6 +53,8 @@ export function Step6GenerateContent({
   wizardData,
   updateWizardData,
   onRightPanelUpdate,
+  isActive,
+  onGenerationStateChange,
 }: Step6Props) {
   const router = useRouter()
   const [isGenerating, setIsGenerating] = useState(false)
@@ -147,11 +151,12 @@ export function Step6GenerateContent({
       silentStoryboard.abortRef.current?.abort()
       generationAbortRef.current?.abort()
       audioGen.stopVoicePreview()
+      onGenerationStateChange?.(false)
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Abort all operations when runId is cleared (back-navigation)
+  // Abort all operations when runId is cleared (back-navigation via Change flow)
   useEffect(() => {
     if (!wizardData.runId) {
       silentStoryboard.abortRef.current?.abort()
@@ -159,6 +164,7 @@ export function Step6GenerateContent({
       imagePolling.setImagePollingState('idle')
       videoPolling.setVideoPollingState('idle')
       setIsGenerating(false)
+      onGenerationStateChange?.(false)
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wizardData.runId])
@@ -205,6 +211,7 @@ export function Step6GenerateContent({
 
   // ── Right panel: push loading skeleton during generation ──
   useEffect(() => {
+    if (!isActive) return
     if (isGenerating) {
       onRightPanelUpdate(
         <div className="p-6 flex flex-col items-center justify-center py-20">
@@ -221,10 +228,11 @@ export function Step6GenerateContent({
         'step6-generating'
       )
     }
-  }, [isGenerating, isInfographicFormat, generatingStatus, onRightPanelUpdate])
+  }, [isActive, isGenerating, isInfographicFormat, generatingStatus, onRightPanelUpdate])
 
   // ── Right panel: push content output when ready ──
   useEffect(() => {
+    if (!isActive) return
     // For video format, push right panel even during polling (to show video progress there)
     const shouldPushRightPanel = isVideoFormat
       ? !isGenerating && !error && (content || videoPolling.videoPollingState !== 'idle')
@@ -262,7 +270,7 @@ export function Step6GenerateContent({
       )
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isGenerating, content, error, currentVersion, imagePolling.imagePollingState, imagePolling.generatedImageUrls, audioGen.audioFile, heroImagePolling.heroImage, videoPolling.videoPollingState, videoPolling.videoUrl, videoPolling.videoProgress, videoPolling.videoStage, videoPolling.videoPollingElapsed, onRightPanelUpdate, templateLimitsLookup, handleSlideUpdated])
+  }, [isActive, isGenerating, content, error, currentVersion, imagePolling.imagePollingState, imagePolling.generatedImageUrls, audioGen.audioFile, heroImagePolling.heroImage, videoPolling.videoPollingState, videoPolling.videoUrl, videoPolling.videoProgress, videoPolling.videoStage, videoPolling.videoPollingElapsed, onRightPanelUpdate, templateLimitsLookup, handleSlideUpdated])
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const isMultiArticle = !!(wizardData.format?.spec_details as any)?.multi_article
@@ -283,6 +291,7 @@ export function Step6GenerateContent({
     generationAbortRef.current = abortController
 
     setIsGenerating(true)
+    onGenerationStateChange?.(true)
     setError(null)
 
     try {
@@ -430,6 +439,7 @@ export function Step6GenerateContent({
 
       // Release spinner before Figma rendering (non-blocking)
       setIsGenerating(false)
+      onGenerationStateChange?.(false)
 
       // Update background job status (poller handles toast resolution)
       if (runId) {
@@ -496,6 +506,7 @@ export function Step6GenerateContent({
       console.error('Error generating content:', error)
       setError(error instanceof Error ? error.message : 'Failed to generate content. Please try again.')
       setIsGenerating(false)
+      onGenerationStateChange?.(false)
 
       // Update background job status (poller handles toast resolution)
       const runId = wizardData.runId

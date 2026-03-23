@@ -34,7 +34,7 @@ export function isAllowedVideoUrl(url: string): boolean {
 const ARK_BASE = 'https://ark.ap-southeast.bytepluses.com/api/v3'
 
 export interface SeedanceOptions {
-  ratio: string           // '16:9', '9:16', '1:1', '4:3', '3:4', '21:9', 'adaptive'
+  ratio: string           // '16:9', '9:16', '1:1', '4:3', '3:4', 'adaptive'
   duration: number        // 4–12 integer seconds
   resolution: string      // '720p' | '1080p'
   generate_audio: boolean
@@ -64,9 +64,10 @@ function sleepWithJitter(ms: number): Promise<void> {
 export async function submitSeedanceJob(
   prompt: string,
   options: SeedanceOptions,
-  negativePrompt?: string | null
+  negativePrompt?: string | null,
+  apiKeyOverride?: string
 ): Promise<string> {
-  const apiKey = process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
+  const apiKey = apiKeyOverride || process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
   if (!apiKey) throw new Error('BYTEPLUS_MODELARK_API_KEY / BYTEPLUS_API_KEY not configured')
 
   // Build content array — images before text (BytePlus convention)
@@ -137,12 +138,12 @@ export async function submitSeedanceJob(
   throw lastError ?? new Error('Seedance submit failed after retries')
 }
 
-export async function pollSeedanceJob(taskId: string): Promise<{
+export async function pollSeedanceJob(taskId: string, apiKeyOverride?: string): Promise<{
   status: 'pending' | 'processing' | 'succeeded' | 'failed'
   videoUrl?: string
   errorMessage?: string
 }> {
-  const apiKey = process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
+  const apiKey = apiKeyOverride || process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
   if (!apiKey) throw new Error('BYTEPLUS_MODELARK_API_KEY / BYTEPLUS_API_KEY not configured')
 
   const res = await fetch(`${ARK_BASE}/contents/generations/tasks/${encodeURIComponent(taskId)}`, {

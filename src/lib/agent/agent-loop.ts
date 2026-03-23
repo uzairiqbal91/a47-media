@@ -31,6 +31,7 @@ export type AgentSSEEvent =
   | { type: 'status'; message: string }
   | { type: 'error'; message: string; recoverable: boolean }
   | { type: 'done'; messageId: string }
+  | { type: 'conversation_title'; title: string }
 
 interface AgentLoopInput {
   workspaceId: string
@@ -327,6 +328,11 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<void> {
       .limit(1)
       .single()
 
+    // Auto-generate conversation title before done (so SSE is still open)
+    await generateConversationTitle(
+      conversationId, userMessage, serviceClient, writer
+    ).catch(() => { /* title generation is best-effort */ })
+
     writer.write({ type: 'done', messageId: lastMsg?.id || '' })
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error'
@@ -354,5 +360,46 @@ export async function runAgentLoop(input: AgentLoopInput): Promise<void> {
     })
 
     writer.write({ type: 'done', messageId: '' })
+  }
+}
+
+/**
+ * Auto-generate a short title for a conversation if one doesn't exist.
+ * Runs after the first agent response. Best-effort — failures are silent.
+ */
+async function generateConversationTitle(
+  conversationId: string,
+  userMessage: string,
+  serviceClient: SupabaseClient,
+  writer: SSEWriter
+): Promise<void> {
+  // Check if title already exists
+  const { data: conv } = await serviceClient
+    .from('agent_conversations')
+    .select('title')
+    .eq('id', conversationId)
+    .single()
+
+  if (conv?.title) return // Already has a title
+
+  try {
+    const { callOpenRouter } = await import('@/lib/ai/openrouter')
+    const result = await callOpenRouter(
+      'You generate short conversation titles. Return ONLY the title, nothing else.',
+      `Generate a 5-8 word title for this conversation:\n\n"${userMessage.slice(0, 200)}"`,
+      { maxTokens: 30, temperature: 0.3 }
+    )
+
+    const title = result?.trim().slice(0, 100) // Cap at 100 chars
+    if (!title) return
+
+    await serviceClient
+      .from('agent_conversations')
+      .update({ title })
+      .eq('id', conversationId)
+
+    writer.write({ type: 'conversation_title', title })
+  } catch {
+    // Best-effort — silently ignore failures
   }
 }

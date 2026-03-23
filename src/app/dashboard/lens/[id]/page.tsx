@@ -5,12 +5,13 @@ import { getCardSummary } from '@/lib/lens/types'
 import type { LensData } from '@/components/lens/StructuredLensEditor'
 
 interface LensDetailPageProps {
-  params: {
+  params: Promise<{
     id: string
-  }
+  }>
 }
 
 export default async function LensDetailPage({ params }: LensDetailPageProps) {
+  const { id } = await params
   const supabase = await createClient()
 
   const {
@@ -33,7 +34,7 @@ export default async function LensDetailPage({ params }: LensDetailPageProps) {
         json_payload
       )
     `)
-    .eq('id', params.id)
+    .eq('id', id)
     .eq('publisher_id', user?.id || '')
     .eq('lens_versions.is_current', true)
     .single()

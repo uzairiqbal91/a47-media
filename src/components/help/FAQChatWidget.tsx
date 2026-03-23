@@ -126,9 +126,9 @@ export function FAQChatWidget() {
                 </p>
                 <div className="mt-4 space-y-2">
                   {[
-                    'How do I create a House Lens?',
-                    'What output formats are available?',
+                    'How do I generate an AI video?',
                     'How do credits work?',
+                    'Tell me about the Seedance hackathon',
                   ].map((q) => (
                     <button
                       key={q}

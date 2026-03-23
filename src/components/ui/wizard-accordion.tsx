@@ -2,7 +2,7 @@
 
 import { useRef } from 'react'
 import { motion, AnimatePresence } from 'motion/react'
-import { Check, ChevronDown } from 'lucide-react'
+import { Check, ChevronDown, Pencil } from 'lucide-react'
 import { accordionTransition } from '@/lib/animations'
 
 export interface WizardStep {
@@ -20,6 +20,12 @@ interface WizardAccordionProps {
   renderContent: (stepId: string) => React.ReactNode
   /** Step IDs that should stay mounted (hidden) when navigated away from */
   keepAliveStepIds?: string[]
+  /** Called when user clicks Change on a completed step */
+  onChangeClick?: (stepId: string) => void
+  /** When true, all Change buttons are disabled */
+  isAnyGenerating?: boolean
+  /** Step IDs that show a Change button when completed. Defaults to all steps. */
+  changeableStepIds?: string[]
 }
 
 export function WizardAccordion({
@@ -30,6 +36,9 @@ export function WizardAccordion({
   onStepClick,
   renderContent,
   keepAliveStepIds = [],
+  onChangeClick,
+  isAnyGenerating = false,
+  changeableStepIds,
 }: WizardAccordionProps) {
   // Track which keep-alive steps have been rendered at least once
   const renderedKeepAliveRef = useRef<Set<string>>(new Set())
@@ -42,6 +51,10 @@ export function WizardAccordion({
         const isPending = index > maxStepReached
         const isClickable = index <= maxStepReached && index !== currentStepIndex
         const isKeepAlive = keepAliveStepIds.includes(step.id)
+        const showChangeBtn =
+          isCompleted &&
+          !!onChangeClick &&
+          (changeableStepIds === undefined || changeableStepIds.includes(step.id))
 
         // Track that this keep-alive step has been rendered
         if (isActive && isKeepAlive) {
@@ -59,65 +72,91 @@ export function WizardAccordion({
             }`}
           >
             {/* Header */}
-            <button
-              onClick={() => isClickable && onStepClick(index)}
-              disabled={isPending}
-              className={`w-full flex items-center gap-4 px-5 py-4 transition-colors rounded-t-2xl ${
-                isClickable
-                  ? 'cursor-pointer hover:bg-muted/50'
-                  : isPending
-                  ? 'cursor-not-allowed opacity-60'
-                  : ''
+            <div
+              className={`flex items-center gap-4 px-5 py-4 transition-colors rounded-t-2xl ${
+                isPending ? 'opacity-60' : ''
               }`}
             >
-              {/* Step Circle */}
-              <div
-                className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold flex-shrink-0 transition-all ${
-                  isActive
-                    ? 'bg-primary text-white'
-                    : isCompleted
-                    ? 'bg-secondary text-white'
-                    : 'bg-muted text-muted-foreground'
+              {/* Clickable nav area (step circle + title) */}
+              <button
+                type="button"
+                onClick={() => isClickable && onStepClick(index)}
+                disabled={isPending}
+                className={`flex items-center gap-4 flex-1 min-w-0 text-left ${
+                  isClickable
+                    ? 'cursor-pointer hover:opacity-80'
+                    : isPending
+                    ? 'cursor-not-allowed'
+                    : 'cursor-default'
                 }`}
               >
-                {isCompleted ? (
-                  <Check className="w-4 h-4" />
-                ) : (
-                  index + 1
-                )}
-              </div>
-
-              {/* Title & Description */}
-              <div className="flex-1 text-left min-w-0">
-                <p
-                  className={`text-sm font-bold font-['Saira_Semi_Condensed',sans-serif] ${
+                {/* Step Circle */}
+                <div
+                  className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold flex-shrink-0 transition-all ${
                     isActive
-                      ? 'text-foreground'
+                      ? 'bg-primary text-white'
                       : isCompleted
-                      ? 'text-foreground'
-                      : 'text-muted-foreground'
+                      ? 'bg-secondary text-white'
+                      : 'bg-muted text-muted-foreground'
                   }`}
                 >
-                  {step.title}
-                </p>
-                {!isActive && isCompleted && selectionSummaries[step.id] ? (
-                  <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif] truncate">
-                    {selectionSummaries[step.id]}
+                  {isCompleted ? (
+                    <Check className="w-4 h-4" />
+                  ) : (
+                    index + 1
+                  )}
+                </div>
+
+                {/* Title & Description */}
+                <div className="flex-1 min-w-0">
+                  <p
+                    className={`text-sm font-bold font-['Saira_Semi_Condensed',sans-serif] ${
+                      isActive
+                        ? 'text-foreground'
+                        : isCompleted
+                        ? 'text-foreground'
+                        : 'text-muted-foreground'
+                    }`}
+                  >
+                    {step.title}
                   </p>
-                ) : !isActive ? (
-                  <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
-                    {step.description}
-                  </p>
-                ) : null}
-              </div>
+                  {!isActive && isCompleted && selectionSummaries[step.id] ? (
+                    <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif] truncate">
+                      {selectionSummaries[step.id]}
+                    </p>
+                  ) : !isActive ? (
+                    <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                      {step.description}
+                    </p>
+                  ) : null}
+                </div>
+              </button>
+
+              {/* Change button — only on completed steps */}
+              {showChangeBtn && (
+                <button
+                  type="button"
+                  onClick={() => onChangeClick?.(step.id)}
+                  disabled={isAnyGenerating}
+                  title={isAnyGenerating ? 'Cannot change while generating' : `Change ${step.title}`}
+                  className={`flex items-center gap-1.5 text-xs font-['Montserrat',sans-serif] font-semibold px-2.5 py-1 rounded-full border transition-colors flex-shrink-0 ${
+                    isAnyGenerating
+                      ? 'opacity-40 cursor-not-allowed border-border text-muted-foreground'
+                      : 'border-border text-muted-foreground hover:border-primary hover:text-primary'
+                  }`}
+                >
+                  <Pencil className="w-3 h-3" />
+                  Change
+                </button>
+              )}
 
               {/* Chevron */}
               <ChevronDown
-                className={`w-4 h-4 text-muted-foreground transition-transform ${
+                className={`w-4 h-4 text-muted-foreground transition-transform flex-shrink-0 ${
                   isActive ? 'rotate-180' : ''
                 }`}
               />
-            </button>
+            </div>
 
             {/* Expandable Content */}
             {isKeepAlive && hasBeenRendered ? (

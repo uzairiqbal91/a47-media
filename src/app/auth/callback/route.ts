@@ -4,9 +4,9 @@ import { createClient } from '@/lib/supabase/server'
 export async function GET(request: NextRequest) {
   const { searchParams, origin } = request.nextUrl
   const code = searchParams.get('code')
-  const nextParam = searchParams.get('next') ?? '/dashboard'
+  const nextParam = searchParams.get('next') ?? '/dashboard/ai-videos'
   // Sanitize redirect: only allow relative paths (prevent open redirect)
-  const next = nextParam.startsWith('/') && !nextParam.startsWith('//') ? nextParam : '/dashboard'
+  const next = nextParam.startsWith('/') && !nextParam.startsWith('//') ? nextParam : '/dashboard/ai-videos'
 
   // Handle OAuth errors (e.g. user cancelled, token error, state mismatch)
   const oauthError = searchParams.get('error_description') || searchParams.get('error')

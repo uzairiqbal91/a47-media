@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation'
 import { Toaster } from 'sonner'
 import { DashboardNav } from '@/components/dashboard/DashboardNav'
 import { DashboardHeader } from '@/components/dashboard/DashboardHeader'
+import { DashboardRouteGuard } from '@/components/dashboard/DashboardRouteGuard'
 import { FAQChatWidget } from '@/components/help/FAQChatWidget'
 import { BackgroundJobManager } from '@/components/BackgroundJobManager'
 import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
@@ -21,11 +22,14 @@ export default async function DashboardLayout({
     redirect('/auth/login')
   }
 
-  // Fetch header metrics in parallel
-  const [creditsResult, lensesResult] = await Promise.all([
+  // Fetch header metrics + platform access flag in parallel
+  const [creditsResult, lensesResult, publisherResult] = await Promise.all([
     supabase.from('credits').select('balance').eq('publisher_id', user.id).single(),
     supabase.from('lenses').select('id', { count: 'exact', head: true }).eq('publisher_id', user.id).is('archived_at', null),
+    supabase.from('publishers').select('full_platform_access').eq('id', user.id).single(),
   ])
+
+  const isUnlocked = publisherResult.data?.full_platform_access ?? false
 
   // Auto-initialize credits for new users who don't have a row yet
   let creditBalance = creditsResult.data?.balance ?? null
@@ -49,7 +53,7 @@ export default async function DashboardLayout({
   return (
     <div className="flex h-screen w-full overflow-hidden bg-[#F9FAFB]">
       {/* Sidebar Navigation */}
-      <DashboardNav />
+      <DashboardNav isUnlocked={isUnlocked} />
 
       {/* Main Content Area — 80px offset for collapsed sidebar */}
       <div className="flex-1 flex flex-col h-screen overflow-hidden lg:pl-20 transition-all duration-300">
@@ -58,6 +62,7 @@ export default async function DashboardLayout({
           user={user}
           creditBalance={creditBalance}
           lensCount={lensesResult.count ?? 0}
+          isUnlocked={isUnlocked}
         />
 
         {/* Page Content */}
@@ -65,6 +70,9 @@ export default async function DashboardLayout({
           {children}
         </main>
       </div>
+
+      {/* Route guard — redirects gated users away from restricted pages */}
+      <DashboardRouteGuard isUnlocked={isUnlocked} />
 
       {/* FAQ Chat Widget — lazy-loaded, persists across page navigations */}
       <FAQChatWidget />

@@ -22,6 +22,7 @@ interface DashboardHeaderProps {
   user: SupabaseUser
   creditBalance?: number | null
   lensCount?: number | null
+  isUnlocked?: boolean
 }
 
 const PAGE_TITLES: Record<string, string> = {
@@ -52,7 +53,7 @@ function getPageTitle(pathname: string | null): string {
   return match ? match[1] : 'Dashboard'
 }
 
-export function DashboardHeader({ user, creditBalance, lensCount }: DashboardHeaderProps) {
+export function DashboardHeader({ user, creditBalance, lensCount, isUnlocked = false }: DashboardHeaderProps) {
   const router = useRouter()
   const pathname = usePathname()
   const pageTitle = getPageTitle(pathname)
@@ -138,7 +139,7 @@ export function DashboardHeader({ user, creditBalance, lensCount }: DashboardHea
                   className="w-[280px] bg-secondary border-none p-0"
                 >
                   <SheetTitle className="sr-only">Navigation</SheetTitle>
-                  <NavSheetContent onClose={() => setMobileOpen(false)} />
+                  <NavSheetContent onClose={() => setMobileOpen(false)} isUnlocked={isUnlocked} />
                 </SheetContent>
               </Sheet>
             ) : (
