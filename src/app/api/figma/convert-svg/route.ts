@@ -1,13 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
-import { createServiceClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import type { DraftFigmaTemplate } from '@/lib/figma/types'
-import { mapTemplateToBackend } from '@/lib/figma/api'
-import type { FigmaCanvasTemplate } from '@/lib/figma/types'
 
 export const maxDuration = 60
-
-const FIGMA_API_URL = process.env.FIGMA_API_URL
 
 export async function POST(request: NextRequest) {
   try {
@@ -28,24 +23,55 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid template data' }, { status: 400 })
     }
 
-    const templateId = template.id || crypto.randomUUID()
     const warnings: string[] = []
+    const serviceClient = await createServiceClient()
+
+    // Generate slug
+    const slug = template.name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 60) || 'template'
+    const templateSlug = `${slug}-${Date.now()}`
+
+    // Insert template row
+    const bgType = template.background?.type === 'solid' ? 'solid'
+      : template.background?.type === 'gradient' ? 'gradient' : 'none'
+
+    const { data: templateRow, error: insertError } = await serviceClient
+      .from('figma_templates')
+      .insert({
+        publisher_id: user.id,
+        name: template.name,
+        template_slug: templateSlug,
+        width: template.width,
+        height: template.height,
+        background_type: bgType,
+        background_color: template.background?.color || null,
+        background_stops: template.background?.stops || null,
+      })
+      .select('id')
+      .single()
+
+    if (insertError || !templateRow) {
+      console.error('[SVG Convert] Failed to insert template:', insertError)
+      return NextResponse.json({ error: 'Failed to save template' }, { status: 500 })
+    }
+
+    const templateId = templateRow.id
 
     // Upload embedded images to Supabase storage
-    const serviceClient = await createServiceClient()
     const imageUrlMap = new Map<string, string>()
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || ''
 
     for (const img of images) {
       try {
         const { buffer, contentType, ext } = decodeDataUri(img.dataUri)
-        const storagePath = `${user.id}/${templateId}/${img.layerId}.${ext}`
+        const storagePath = `${user.id}/${templateId}/assets/${img.layerId}.${ext}`
 
         const { error: uploadError } = await serviceClient.storage
           .from('figma_templates')
-          .upload(storagePath, buffer, {
-            contentType,
-            upsert: true,
-          })
+          .upload(storagePath, buffer, { contentType, upsert: true })
 
         if (uploadError) {
           console.error(`[SVG Convert] Image upload failed for ${img.layerId}:`, uploadError)
@@ -53,10 +79,7 @@ export async function POST(request: NextRequest) {
           continue
         }
 
-        const { data: { publicUrl } } = serviceClient.storage
-          .from('figma_templates')
-          .getPublicUrl(storagePath)
-
+        const publicUrl = `${supabaseUrl}/storage/v1/object/public/figma_templates/${storagePath}`
         imageUrlMap.set(img.layerId, publicUrl)
       } catch (err) {
         console.error(`[SVG Convert] Image decode failed for ${img.layerId}:`, err)
@@ -64,84 +87,60 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Replace base64 data URIs with Supabase public URLs in layers
-    for (const layer of template.layers) {
-      if (layer.assetUrl && imageUrlMap.has(layer.id)) {
-        layer.assetUrl = imageUrlMap.get(layer.id)!
-      } else if (layer.assetUrl?.startsWith('data:')) {
-        // Data URI that wasn't in the images array — remove it to avoid bloating the DB
-        delete layer.assetUrl
-        warnings.push(`Layer "${layer.name}" had embedded image that was not uploaded`)
-      }
+    // Insert layer rows
+    const layerRows = template.layers.map((layer, index) => ({
+      template_id: templateId,
+      layer_key: layer.id,
+      layer_order: index,
+      name: layer.name,
+      layer_type: layer.type,
+      x: layer.x,
+      y: layer.y,
+      width: layer.width,
+      height: layer.height,
+      opacity: layer.opacity ?? 1,
+      rotation: layer.rotation ?? 0,
+      visible: layer.visible !== false,
+      requires_input: layer.requiresInput ?? false,
+      input_name: layer.inputName || null,
+      asset_url: imageUrlMap.get(layer.id) || (layer.assetUrl?.startsWith('data:') ? null : layer.assetUrl) || null,
+      clip_mask_url: null,
+      fill_color: layer.fillColor || null,
+      border_radius: layer.borderRadius || null,
+      gradient_stops: layer.gradientStops || null,
+      font_family: layer.fontFamily || null,
+      font_weight: layer.fontWeight || null,
+      font_size: layer.fontSize || null,
+      text_color: layer.textColor || null,
+      text_align: layer.textAlign || null,
+      line_height: layer.lineHeight || null,
+      letter_spacing: layer.letterSpacing || null,
+      text_content: layer.textContent || null,
+      min_words: layer.minWords || null,
+      max_words: layer.maxWords || null,
+      max_characters: layer.maxCharacters || null,
+    }))
+
+    const { error: layersError } = await serviceClient
+      .from('figma_template_layers')
+      .insert(layerRows)
+
+    if (layersError) {
+      console.error('[SVG Convert] Failed to insert layers:', layersError)
+      // Clean up template row
+      await serviceClient.from('figma_templates').delete().eq('id', templateId)
+      return NextResponse.json({ error: 'Failed to save template layers' }, { status: 500 })
     }
 
-    // Convert to backend format using existing mapper
-    const fullTemplate: FigmaCanvasTemplate = {
-      ...template,
-      id: templateId,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      userId: user.id,
-    }
-    const backendData = mapTemplateToBackend(fullTemplate)
-
-    // Store template via VPS backend if available, otherwise store directly in user_templates
-    if (FIGMA_API_URL) {
-      try {
-        const storageConfig = {
-          supabase_url: process.env.NEXT_PUBLIC_SUPABASE_URL,
-          supabase_key: process.env.SUPABASE_SERVICE_ROLE_KEY,
-          bucket: 'figma_templates',
-          path_prefix: `${user.id}`,
-        }
-
-        const backendRes = await fetch(
-          `${FIGMA_API_URL}/api/a47/templates/${encodeURIComponent(templateId)}`,
-          {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              storage_config: storageConfig,
-              updates: backendData,
-            }),
-          }
-        )
-
-        if (!backendRes.ok) {
-          const errData = await backendRes.json().catch(() => ({}))
-          console.error('[SVG Convert] VPS backend error:', errData)
-          warnings.push('Template saved locally but VPS sync failed')
-        }
-      } catch (err) {
-        console.error('[SVG Convert] VPS backend unreachable:', err)
-        warnings.push('Template saved locally but VPS sync failed')
-      }
-    }
-
-    // Insert ownership record in user_templates
-    const { error: insertError } = await supabase
-      .from('user_templates')
-      .upsert({
-        publisher_id: user.id,
-        figma_template_id: templateId,
-        name: template.name,
-        preview_url: null,
-        storage_bucket: 'figma_templates',
-        template_data: backendData,
-      }, { onConflict: 'publisher_id,figma_template_id' })
-
-    if (insertError) {
-      console.error('[SVG Convert] Failed to insert ownership:', insertError)
-      return NextResponse.json({ error: 'Failed to save template' }, { status: 500 })
-    }
+    const inputCount = template.layers.filter(l => l.requiresInput).length
 
     return NextResponse.json({
       templates_created: 1,
       templates: [{
-        template_id: templateId,
+        id: templateId,
         name: template.name,
-        input_fields: backendData.input_fields || [],
-        word_limits: backendData.word_limits || {},
+        layerCount: template.layers.length,
+        inputFieldCount: inputCount,
       }],
       warnings,
     })
@@ -151,9 +150,6 @@ export async function POST(request: NextRequest) {
   }
 }
 
-/**
- * Decode a data URI into a Buffer + content type + file extension
- */
 function decodeDataUri(dataUri: string): { buffer: Buffer; contentType: string; ext: string } {
   const match = dataUri.match(/^data:([^;]+);base64,(.+)$/)
   if (!match) {

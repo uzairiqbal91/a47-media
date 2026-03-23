@@ -66,29 +66,13 @@ function adaptLayer(
 
   const scaleX = canvasW / nativeW
   const scaleY = canvasH / nativeH
-  const heightSame = Math.abs(scaleY - 1) < 0.01
 
   // Full-width layers (spanning ~full native width) should span full new width
-  const isFullWidth = layer.width >= nativeW * 0.9
+  const isFullWidth = layer.width >= nativeW * 0.85
 
-  if (heightSame) {
-    // Height-matched canvas: Y stays the same, X re-centers
-    const xOffset = (canvasW - nativeW) / 2
-
-    if (isFullWidth) {
-      return { x: 0, y: layer.y, w: canvasW, h: layer.height, fontSize: layer.fontSize || 16 }
-    }
-
-    return {
-      x: Math.round(layer.x + xOffset),
-      y: layer.y,
-      w: layer.width,
-      h: layer.height,
-      fontSize: layer.fontSize || 16,
-    }
-  }
-
-  // General case: both dimensions differ — scale proportionally
+  // Scale X positions and widths proportionally — works for both
+  // narrower canvases (9x16) and wider canvases (1x1).
+  // Y scales by scaleY (usually 1.0 for height-matched canvases).
   const fontScale = Math.min(scaleX, scaleY)
 
   if (isFullWidth) {
@@ -330,12 +314,15 @@ export function CanvasPreview({
                 src={layer.assetUrl}
                 alt={layer.name}
                 draggable={false}
+                loading="lazy"
+                decoding="async"
                 style={{
                   position: 'absolute',
                   inset: 0,
                   width: '100%',
                   height: '100%',
-                  objectFit: isLargeBackground ? 'cover' : 'fill',
+                  objectFit: 'cover',
+                  objectPosition: 'center',
                   pointerEvents: 'none',
                 }}
               />

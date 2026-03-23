@@ -6,13 +6,13 @@ import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/
 import { cn } from '@/lib/utils'
 import type { BrandKitTemplate, TemplateCategory } from '@/types/brand-kit'
 import { TEMPLATE_CATEGORIES, MAX_TEMPLATES } from '@/types/brand-kit'
-import type { BackendTemplateListItem } from '@/lib/figma/api'
+import type { TemplateListItem } from '@/lib/figma/api'
 import { Loader2, CheckCircle2, AlertCircle, Link2, Plus, Pencil, Trash2 } from 'lucide-react'
 
 interface BrandKitFigmaLinksProps {
   templates: BrandKitTemplate[]
   onTemplatesChange: (templates: BrandKitTemplate[]) => void
-  figmaTemplates: BackendTemplateListItem[]
+  figmaTemplates: TemplateListItem[]
 }
 
 export function BrandKitFigmaLinks({ templates, onTemplatesChange, figmaTemplates }: BrandKitFigmaLinksProps) {
@@ -266,8 +266,8 @@ export function BrandKitFigmaLinks({ templates, onTemplatesChange, figmaTemplate
                         >
                           <option value="">No Figma template linked</option>
                           {figmaTemplates.map(ft => (
-                            <option key={ft.template_id} value={ft.template_id}>
-                              {ft.name} ({ft.input_fields.length} inputs)
+                            <option key={ft.id} value={ft.id}>
+                              {ft.name} ({ft.input_field_count} inputs)
                             </option>
                           ))}
                         </select>

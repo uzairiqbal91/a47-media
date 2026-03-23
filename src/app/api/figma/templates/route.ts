@@ -1,8 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 
-const FIGMA_API_URL = process.env.FIGMA_API_URL
-
 export async function GET() {
   try {
     const supabase = await createClient()
@@ -12,47 +10,57 @@ export async function GET() {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    if (!FIGMA_API_URL) {
-      return NextResponse.json({ error: 'Figma API URL not configured' }, { status: 500 })
+    // Query templates directly from DB (RLS ensures only user's own)
+    const { data: templates, error } = await supabase
+      .from('figma_templates')
+      .select(`
+        id,
+        name,
+        template_slug,
+        width,
+        height,
+        preview_url,
+        created_at,
+        updated_at
+      `)
+      .order('created_at', { ascending: false })
+
+    if (error) {
+      console.error('[Figma Templates] DB error:', error)
+      return NextResponse.json({ error: 'Failed to fetch templates' }, { status: 500 })
     }
 
-    // Get user's owned template IDs from user_templates
-    const { data: userTemplates, error: dbError } = await supabase
-      .from('user_templates')
-      .select('figma_template_id')
-      .eq('publisher_id', user.id)
+    // Get input field counts for each template
+    const templateIds = (templates || []).map(t => t.id)
+    let inputCounts: Record<string, number> = {}
 
-    if (dbError) {
-      console.error('[Figma Templates] DB error:', dbError)
-      return NextResponse.json({ error: 'Failed to fetch user templates' }, { status: 500 })
+    if (templateIds.length > 0) {
+      const { data: layers } = await supabase
+        .from('figma_template_layers')
+        .select('template_id, requires_input')
+        .in('template_id', templateIds)
+        .eq('requires_input', true)
+
+      if (layers) {
+        for (const l of layers) {
+          inputCounts[l.template_id] = (inputCounts[l.template_id] || 0) + 1
+        }
+      }
     }
 
-    const ownedIds = new Set(userTemplates?.map(t => t.figma_template_id) || [])
+    const result = (templates || []).map(t => ({
+      id: t.id,
+      name: t.name,
+      template_slug: t.template_slug,
+      width: t.width,
+      height: t.height,
+      preview_url: t.preview_url,
+      input_field_count: inputCounts[t.id] || 0,
+      created_at: t.created_at,
+      updated_at: t.updated_at,
+    }))
 
-    // If user has no templates, return empty list
-    if (ownedIds.size === 0) {
-      return NextResponse.json({ templates: [] })
-    }
-
-    // Fetch all templates from backend
-    const backendRes = await fetch(`${FIGMA_API_URL}/api/templates`)
-
-    if (!backendRes.ok) {
-      console.error('[Figma Templates] Backend error:', backendRes.status)
-      return NextResponse.json({ error: 'Failed to fetch templates from backend' }, { status: backendRes.status })
-    }
-
-    const backendData = await backendRes.json()
-
-    // Filter to only return templates the user owns
-    const filtered = {
-      ...backendData,
-      templates: (backendData.templates || []).filter(
-        (t: { template_id: string }) => ownedIds.has(t.template_id)
-      ),
-    }
-
-    return NextResponse.json(filtered)
+    return NextResponse.json({ templates: result })
   } catch (error) {
     console.error('[Figma Templates] Error:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

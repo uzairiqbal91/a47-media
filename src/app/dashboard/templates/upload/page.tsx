@@ -5,9 +5,8 @@ import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { ArrowLeft } from 'lucide-react'
 import { DragDropZone } from '@/components/figma/DragDropZone'
-import { convertTemplate, convertSvgTemplate } from '@/lib/figma/api'
+import { convertTemplate } from '@/lib/figma/api'
 import { parseSvgToTemplate } from '@/lib/figma/svg-parser'
-import { saveFlattenMetadata } from '@/lib/figma/template-storage'
 import type { ConvertResponse } from '@/lib/figma/api'
 import Link from 'next/link'
 
@@ -26,20 +25,10 @@ export default function UploadTemplatePage() {
       const response = await convertTemplate(content)
       setResult(response)
 
-      // Store flatten metadata (fill colors, border radii) for each template
-      if (response._fillColorMap || response._borderRadiusMap) {
-        for (const tpl of response.templates) {
-          saveFlattenMetadata(tpl.template_id, {
-            fillColorMap: response._fillColorMap,
-            borderRadiusMap: response._borderRadiusMap,
-          })
-        }
-      }
-
       // Auto-redirect to first template if only one was created
       if (response.templates_created === 1 && response.templates[0]) {
         setTimeout(() => {
-          router.push(`/dashboard/templates/${response.templates[0].template_id}`)
+          router.push(`/dashboard/templates/${response.templates[0].id}`)
         }, 1500)
       }
     } catch (err: any) {
@@ -65,14 +54,23 @@ export default function UploadTemplatePage() {
         return
       }
 
-      // Send parsed data to API
-      const response = await convertSvgTemplate(template, images)
+      // Send parsed data to convert-svg API
+      const res = await fetch('/api/figma/convert-svg', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ template, images }),
+      })
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}))
+        throw new Error(body.error || `Conversion failed (${res.status})`)
+      }
+      const response = await res.json() as ConvertResponse
       setResult(response)
 
       // Auto-redirect to first template if only one was created
       if (response.templates_created === 1 && response.templates[0]) {
         setTimeout(() => {
-          router.push(`/dashboard/templates/${response.templates[0].template_id}`)
+          router.push(`/dashboard/templates/${response.templates[0].id}`)
         }, 1500)
       }
     } catch (err: any) {
@@ -119,13 +117,13 @@ export default function UploadTemplatePage() {
 
       {/* Error */}
       {error && (
-        <div className="mt-6 flex items-start gap-3 p-4 rounded-xl bg-red-50 border border-red-200">
-          <svg className="w-5 h-5 text-red-600 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+        <div className="mt-6 flex items-start gap-3 p-4 rounded-xl border border-destructive/20 bg-destructive/5">
+          <svg className="w-5 h-5 text-destructive shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
           </svg>
           <div>
-            <p className="text-sm font-semibold text-red-900">Conversion Failed</p>
-            <p className="text-sm text-red-700 mt-1">{error}</p>
+            <p className="text-sm font-semibold text-foreground">Conversion Failed</p>
+            <p className="text-sm text-muted-foreground mt-1">{error}</p>
           </div>
         </div>
       )}

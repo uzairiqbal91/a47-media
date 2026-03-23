@@ -2,6 +2,7 @@
 
 import { Layer } from '@/lib/figma/types'
 import { cn } from '@/lib/utils'
+import { Type, ImageIcon } from 'lucide-react'
 
 interface DynamicFormProps {
   layers: Layer[]
@@ -29,17 +30,30 @@ export function DynamicForm({ layers, values, onChange }: DynamicFormProps) {
           const isOverWordLimit = layer.maxWords && wordCount > layer.maxWords
           const isUnderWordLimit = layer.minWords && wordCount < layer.minWords
 
+          const variableName = layer.inputName || layer.id
+          const displayLabel = layer.name || variableName
+
           return (
             <div
               key={layer.id}
               className="space-y-2 transition-all duration-300"
               style={{ animationDelay: `${index * 50}ms` }}
             >
-              <div className="flex items-center justify-between">
-                <label className="block text-sm font-semibold text-foreground">
-                  {layer.inputName || layer.name}
-                </label>
-                <div className="flex items-center gap-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  {layer.type === 'text' ? (
+                    <Type className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                  ) : layer.type === 'image' ? (
+                    <ImageIcon className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                  ) : null}
+                  <label className="block text-sm font-semibold text-foreground truncate">
+                    {displayLabel}
+                  </label>
+                  <code className="text-[11px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground font-mono shrink-0">
+                    {`{{${variableName}}}`}
+                  </code>
+                </div>
+                <div className="flex items-center gap-3 text-xs shrink-0">
                   {layer.type === 'text' && (
                     <>
                       {layer.maxCharacters && (
@@ -64,7 +78,7 @@ export function DynamicForm({ layers, values, onChange }: DynamicFormProps) {
                   <textarea
                     value={value}
                     onChange={(e) => onChange(layer.id, e.target.value)}
-                    placeholder={`Enter ${layer.inputName || layer.name.toLowerCase()}...`}
+                    placeholder={`Enter ${displayLabel.toLowerCase()}...`}
                     className={cn(
                       'w-full px-4 py-3 border rounded-xl text-foreground placeholder:text-muted-foreground/60 resize-none focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent',
                       isOverCharLimit || isOverWordLimit ? 'border-red-400' : 'border'
@@ -75,7 +89,7 @@ export function DynamicForm({ layers, values, onChange }: DynamicFormProps) {
                   <input
                     value={value}
                     onChange={(e) => onChange(layer.id, e.target.value)}
-                    placeholder={`Enter ${layer.inputName || layer.name.toLowerCase()}...`}
+                    placeholder={`Enter ${displayLabel.toLowerCase()}...`}
                     className={cn(
                       'w-full px-4 py-3 border rounded-xl text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent',
                       isOverCharLimit || isOverWordLimit ? 'border-red-400' : 'border'
@@ -87,13 +101,14 @@ export function DynamicForm({ layers, values, onChange }: DynamicFormProps) {
                   <input
                     value={value}
                     onChange={(e) => onChange(layer.id, e.target.value)}
-                    placeholder="Enter image URL..."
-                    className="w-full px-4 py-3 border border rounded-xl text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent"
+                    placeholder="Paste an image URL..."
+                    className="w-full px-4 py-3 border rounded-xl text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent"
                   />
                   {value && (
-                    <div className="relative aspect-video rounded-xl overflow-hidden bg-muted border border">
+                    <div className="relative aspect-video rounded-xl overflow-hidden bg-muted border">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img
-                        src={value}
+                        src={value.startsWith('data:') || value.startsWith('blob:') ? value : `/api/figma/image-proxy?url=${encodeURIComponent(value)}`}
                         alt={layer.name}
                         className="w-full h-full object-cover"
                         onError={(e) => {

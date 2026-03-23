@@ -1,16 +1,49 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useParams, useSearchParams } from 'next/navigation'
 import { Button } from '@/components/ui/button'
-import { CanvasPreview } from '@/components/figma/CanvasPreview'
 import { DynamicForm } from '@/components/figma/DynamicForm'
-import { RenderPreview } from '@/components/figma/RenderPreview'
-import { ArrowLeft, ImageIcon, Loader2, AlertCircle, Info } from 'lucide-react'
-import { getTemplate, renderTemplate } from '@/lib/figma/api'
+import { KonvaTemplateRenderer, type KonvaTemplateRendererHandle } from '@/components/figma/KonvaTemplateRenderer'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+  DropdownMenuSeparator,
+  DropdownMenuLabel,
+} from '@/components/ui/dropdown-menu'
+import { ArrowLeft, Download, Loader2, AlertCircle, Info, ChevronDown, Monitor } from 'lucide-react'
+import { getTemplate } from '@/lib/figma/api'
 import { decodeAutomationConfig, applyAutomationConfig } from '@/lib/figma/template-storage'
 import type { FigmaCanvasTemplate } from '@/lib/figma/types'
 import Link from 'next/link'
+
+// --- Format Presets ---
+
+interface FormatPreset {
+  id: string
+  label: string
+  description: string
+  width: number
+  height: number
+}
+
+function getFormatPresets(nativeW: number, nativeH: number): FormatPreset[] {
+  return [
+    { id: 'original', label: 'Original', description: `${nativeW}x${nativeH} — Template size`, width: nativeW, height: nativeH },
+    { id: 'ig-post', label: 'Instagram Post', description: '1080x1080 — Square', width: 1080, height: 1080 },
+    { id: 'ig-portrait', label: 'Instagram Portrait', description: '1080x1350 — 4:5 ratio', width: 1080, height: 1350 },
+    { id: 'ig-story', label: 'Instagram Story / TikTok', description: '1080x1920 — 9:16 vertical', width: 1080, height: 1920 },
+    { id: 'fb-post', label: 'Facebook Post', description: '1200x630 — Landscape', width: 1200, height: 630 },
+    { id: 'x-post', label: 'X (Twitter) Post', description: '1600x900 — 16:9 landscape', width: 1600, height: 900 },
+    { id: 'linkedin', label: 'LinkedIn Post', description: '1200x627 — Professional', width: 1200, height: 627 },
+    { id: 'yt-thumb', label: 'YouTube Thumbnail', description: '1280x720 — 16:9 HD', width: 1280, height: 720 },
+    { id: 'whatsapp', label: 'WhatsApp Status', description: '1080x1920 — Full screen', width: 1080, height: 1920 },
+  ]
+}
+
+// --- Page ---
 
 export default function TemplateRenderPage() {
   const params = useParams()
@@ -21,10 +54,31 @@ export default function TemplateRenderPage() {
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [values, setValues] = useState<Record<string, string>>({})
-  const [isRendering, setIsRendering] = useState(false)
-  const [renderedUrl, setRenderedUrl] = useState<string | null>(null)
-  const [showPreview, setShowPreview] = useState(false)
-  const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null)
+  const [isDownloading, setIsDownloading] = useState(false)
+  const [selectedFormatId, setSelectedFormatId] = useState('original')
+
+  const rendererRef = useRef<KonvaTemplateRendererHandle>(null)
+  const previewContainerRef = useRef<HTMLDivElement>(null)
+  const [containerSize, setContainerSize] = useState({ w: 600, h: 700 })
+
+  // Format presets
+  const formats = useMemo(
+    () => template ? getFormatPresets(template.width, template.height) : [],
+    [template],
+  )
+  const selectedFormat = formats.find(f => f.id === selectedFormatId) || formats[0]
+
+  // Track container size for responsive Konva canvas
+  useEffect(() => {
+    const el = previewContainerRef.current
+    if (!el) return
+    const observer = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect
+      if (rect) setContainerSize({ w: rect.width, h: rect.height })
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
 
   useEffect(() => {
     loadTemplate()
@@ -53,34 +107,46 @@ export default function TemplateRenderPage() {
     }
   }
 
-  const handleRender = async () => {
-    if (!template) return
-    setIsRendering(true)
+  const handleDownload = useCallback(async (format?: FormatPreset) => {
+    if (!template || !rendererRef.current) return
+    const fmt = format || selectedFormat
+    if (!fmt) return
+
+    setIsDownloading(true)
     setError(null)
 
     try {
-      // Build inputs from form values, keyed by inputName
-      const inputs: Record<string, string> = {}
-      for (const layer of template.layers) {
-        if (layer.requiresInput && values[layer.id]) {
-          inputs[layer.inputName || layer.id] = values[layer.id]
-        }
+      const dataUrl = rendererRef.current.exportPng(1)
+      if (!dataUrl) {
+        throw new Error('Failed to export image from canvas')
       }
 
-      const result = await renderTemplate(id, inputs)
-      setRenderedUrl(result.image_url)
-      setShowPreview(true)
-    } catch (err: any) {
-      setError(err.message || 'Failed to render template')
-    } finally {
-      setIsRendering(false)
-    }
-  }
+      // Convert data URL to blob and trigger download
+      const [header, base64] = dataUrl.split(',')
+      const mime = header.match(/:(.*?);/)?.[1] || 'image/png'
+      const binary = atob(base64)
+      const bytes = new Uint8Array(binary.length)
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i)
+      }
+      const blob = new Blob([bytes], { type: mime })
+      const blobUrl = URL.createObjectURL(blob)
 
-  const handleRenderAgain = () => {
-    setShowPreview(false)
-    setRenderedUrl(null)
-  }
+      const safeName = template.name.replace(/[^a-zA-Z0-9-_ ]/g, '')
+      const link = document.createElement('a')
+      link.href = blobUrl
+      link.download = `${safeName}-${fmt.width}x${fmt.height}.png`
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
+
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 1000)
+    } catch (err: any) {
+      setError(err.message || 'Failed to download image')
+    } finally {
+      setIsDownloading(false)
+    }
+  }, [template, selectedFormat])
 
   if (isLoading) {
     return (
@@ -93,9 +159,9 @@ export default function TemplateRenderPage() {
   if (error && !template) {
     return (
       <div className="p-8">
-        <div className="bg-red-50 border border-red-200 rounded-xl p-6">
-          <p className="font-semibold text-red-900 mb-1">Failed to load template</p>
-          <p className="text-sm text-red-700">{error}</p>
+        <div className="rounded-lg border border-destructive/20 bg-destructive/5 p-6">
+          <p className="font-semibold text-foreground mb-1">Failed to load template</p>
+          <p className="text-sm text-muted-foreground">{error}</p>
           <Button variant="outline" size="sm" onClick={loadTemplate} className="mt-3">
             Try Again
           </Button>
@@ -110,6 +176,11 @@ export default function TemplateRenderPage() {
   const hasInputs = inputLayers.length > 0
   const allFilled = inputLayers.every(l => values[l.id]?.trim())
 
+  // Current render dimensions (format or original)
+  const renderW = selectedFormat?.width || template.width
+  const renderH = selectedFormat?.height || template.height
+  const isAdapted = renderW !== template.width || renderH !== template.height
+
   return (
     <div className="p-8">
       {/* Header */}
@@ -123,7 +194,7 @@ export default function TemplateRenderPage() {
         </Link>
         <h1 className="text-2xl font-display font-bold text-foreground mt-1">Render: {template.name}</h1>
         <p className="text-muted-foreground text-sm mt-1">
-          Fill in the template fields and generate your graphic.
+          Fill in the fields, preview live, and download at your desired format.
         </p>
       </div>
 
@@ -136,15 +207,70 @@ export default function TemplateRenderPage() {
       )}
 
       {/* Two-panel layout */}
-      <div className="grid grid-cols-1 lg:grid-cols-[1fr_400px] gap-6">
-        <CanvasPreview
-          width={template.width}
-          height={template.height}
-          layers={template.layers}
-          selectedLayerId={selectedLayerId}
-          onSelectLayer={setSelectedLayerId}
-          background={template.background}
-        />
+      <div className="grid grid-cols-1 lg:grid-cols-[1fr_400px] gap-6" style={{ minHeight: 600 }}>
+        {/* Live Konva preview */}
+        <div className="space-y-3">
+          {/* Format selector bar */}
+          <div className="flex items-center gap-3">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" size="sm" className="gap-2">
+                  <Monitor className="w-4 h-4" />
+                  {selectedFormat?.label || 'Original'}
+                  <span className="text-muted-foreground text-xs">({renderW}x{renderH})</span>
+                  <ChevronDown className="w-3.5 h-3.5 opacity-60" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="w-72">
+                <DropdownMenuLabel className="text-xs text-muted-foreground">Preview &amp; Download Format</DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                {formats.map((fmt) => (
+                  <DropdownMenuItem
+                    key={fmt.id}
+                    onClick={() => setSelectedFormatId(fmt.id)}
+                    className="flex flex-col items-start gap-0 cursor-pointer"
+                  >
+                    <span className="font-medium text-sm">
+                      {fmt.label}
+                      {fmt.id === selectedFormatId && ' \u2713'}
+                    </span>
+                    <span className="text-xs text-muted-foreground">{fmt.description}</span>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+
+            {isAdapted && (
+              <span className="text-xs text-muted-foreground bg-muted px-2 py-1 rounded-full">
+                Adapted from {template.width}x{template.height}
+              </span>
+            )}
+          </div>
+
+          <div
+            ref={previewContainerRef}
+            className="relative overflow-hidden rounded-lg flex items-center justify-center"
+            style={{
+              backgroundColor: '#e5e5e5',
+              backgroundImage: 'radial-gradient(circle, rgba(0,0,0,0.06) 1px, transparent 1px)',
+              backgroundSize: '24px 24px',
+              minHeight: 500,
+            }}
+          >
+            <KonvaTemplateRenderer
+              ref={rendererRef}
+              width={renderW}
+              height={renderH}
+              nativeWidth={template.width}
+              nativeHeight={template.height}
+              layers={template.layers}
+              values={values}
+              background={template.background}
+              containerWidth={containerSize.w}
+              containerHeight={containerSize.h}
+            />
+          </div>
+        </div>
 
         <div className="rounded-lg border bg-card p-6 flex flex-col">
           {hasInputs ? (
@@ -157,19 +283,22 @@ export default function TemplateRenderPage() {
                 }}
               />
 
-              <div className="mt-6 pt-4 border-t">
+              <div className="mt-6 pt-4 border-t space-y-3">
                 <Button
-                  onClick={handleRender}
-                  disabled={isRendering || !allFilled}
+                  onClick={() => handleDownload()}
+                  disabled={isDownloading || !allFilled}
                   className="w-full gap-2"
                 >
-                  {isRendering ? (
+                  {isDownloading ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
                   ) : (
-                    <ImageIcon className="w-4 h-4" />
+                    <Download className="w-4 h-4" />
                   )}
-                  {isRendering ? 'Generating...' : 'Generate Image'}
+                  {isDownloading ? 'Downloading...' : `Download PNG (${renderW}x${renderH})`}
                 </Button>
+                <p className="text-xs text-muted-foreground text-center">
+                  {selectedFormat?.label || 'Original'} — {renderW}x{renderH}px
+                </p>
               </div>
             </>
           ) : (
@@ -183,14 +312,6 @@ export default function TemplateRenderPage() {
           )}
         </div>
       </div>
-
-      {/* Render preview modal */}
-      <RenderPreview
-        isOpen={showPreview}
-        onClose={() => setShowPreview(false)}
-        imageUrl={renderedUrl}
-        onRenderAgain={handleRenderAgain}
-      />
     </div>
   )
 }

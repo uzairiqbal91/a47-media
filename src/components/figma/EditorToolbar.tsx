@@ -12,7 +12,6 @@ import {
   Loader2,
   Layers,
   SlidersHorizontal,
-  Check,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
@@ -88,26 +87,11 @@ export function EditorToolbar({
         </span>
       </div>
 
-      {/* Center: Aspect ratio toggles (like Animm reference) */}
-      <div className="flex items-center gap-1">
-        {ASPECT_PRESETS.map((preset) => {
-          const isActive = activeFormats.includes(preset.label)
-          return (
-            <button
-              key={preset.label}
-              onClick={() => onToggleFormat(preset.label)}
-              className={cn(
-                'flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors',
-                isActive
-                  ? 'bg-foreground text-background'
-                  : 'text-muted-foreground hover:text-foreground hover:bg-muted'
-              )}
-            >
-              {isActive && <Check className="w-3 h-3" />}
-              {preset.label}
-            </button>
-          )
-        })}
+      {/* Center: Template dimensions */}
+      <div className="flex items-center">
+        <span className="text-xs text-muted-foreground font-medium">
+          {width} &times; {height}
+        </span>
       </div>
 
       {/* Right section: Actions */}

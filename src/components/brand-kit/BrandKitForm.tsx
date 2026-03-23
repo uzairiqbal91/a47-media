@@ -18,7 +18,7 @@ import {
   ALLOWED_AVATAR_TYPES
 } from '@/types/brand-kit'
 import { getTemplates as getFigmaTemplates } from '@/lib/figma/api'
-import type { BackendTemplateListItem } from '@/lib/figma/api'
+import type { TemplateListItem } from '@/lib/figma/api'
 
 type TabType = 'colors' | 'templates' | 'guidelines' | 'avatar'
 
@@ -48,7 +48,7 @@ export function BrandKitForm({ initialData }: BrandKitFormProps) {
   })
 
   // Figma templates for linking
-  const [figmaTemplates, setFigmaTemplates] = useState<BackendTemplateListItem[]>([])
+  const [figmaTemplates, setFigmaTemplates] = useState<TemplateListItem[]>([])
   const [figmaLoading, setFigmaLoading] = useState(false)
 
   useEffect(() => {
@@ -491,8 +491,8 @@ export function BrandKitForm({ initialData }: BrandKitFormProps) {
                         >
                           <option value="">No Figma template linked</option>
                           {figmaTemplates.map(ft => (
-                            <option key={ft.template_id} value={ft.template_id}>
-                              {ft.name} ({ft.input_fields.length} inputs)
+                            <option key={ft.id} value={ft.id}>
+                              {ft.name} ({ft.input_field_count} inputs)
                             </option>
                           ))}
                         </select>

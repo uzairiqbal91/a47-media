@@ -1,27 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-
-const FIGMA_API_URL = process.env.FIGMA_API_URL
-
-// Helper to verify template ownership and get storage info
-async function verifyOwnershipAndGetStorage(
-  supabase: Awaited<ReturnType<typeof createClient>>,
-  userId: string,
-  templateId: string
-) {
-  console.log('[Figma Template] Checking ownership:', { userId, templateId })
-
-  const { data: ownership, error } = await supabase
-    .from('user_templates')
-    .select('id, storage_bucket')
-    .eq('publisher_id', userId)
-    .eq('figma_template_id', templateId)
-    .single()
-
-  console.log('[Figma Template] Ownership result:', { ownership, error })
-
-  return ownership
-}
+import type { DbFigmaTemplate, DbFigmaTemplateLayer } from '@/lib/figma/types'
 
 export async function GET(
   _request: NextRequest,
@@ -35,71 +14,35 @@ export async function GET(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    if (!FIGMA_API_URL) {
-      return NextResponse.json({ error: 'Figma API URL not configured' }, { status: 500 })
-    }
-
     const { id } = await params
 
-    // Verify ownership and get storage info
-    const ownership = await verifyOwnershipAndGetStorage(supabase, user.id, id)
-    if (!ownership) {
+    // Fetch template (RLS ensures ownership)
+    const { data: template, error: tplError } = await supabase
+      .from('figma_templates')
+      .select('*')
+      .eq('id', id)
+      .single()
+
+    if (tplError || !template) {
       return NextResponse.json({ error: 'Template not found' }, { status: 404 })
     }
 
-    const isA47Bucket = ownership.storage_bucket === 'figma_templates'
-    let backendRes: Response
+    // Fetch layers
+    const { data: layers, error: layersError } = await supabase
+      .from('figma_template_layers')
+      .select('*')
+      .eq('template_id', id)
+      .order('layer_order', { ascending: true })
 
-    if (isA47Bucket) {
-      // Use new A47 endpoint with storage_config
-      const storageConfig = {
-        supabase_url: process.env.NEXT_PUBLIC_SUPABASE_URL,
-        supabase_key: process.env.SUPABASE_SERVICE_ROLE_KEY,
-        bucket: 'figma_templates',
-        path_prefix: `${user.id}`,
-      }
-
-      backendRes = await fetch(
-        `${FIGMA_API_URL}/api/a47/templates/${encodeURIComponent(id)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ storage_config: storageConfig }),
-        }
-      )
-    } else {
-      // Legacy template - use old endpoint
-      backendRes = await fetch(
-        `${FIGMA_API_URL}/api/templates/${encodeURIComponent(id)}`
-      )
+    if (layersError) {
+      console.error('[Figma Template GET] Layers error:', layersError)
+      return NextResponse.json({ error: 'Failed to fetch layers' }, { status: 500 })
     }
 
-    const data = await backendRes.json()
-
-    // Debug: Log ALL layers from VPS to diagnose position/structure issues
-    if (data?.template_data?.layers) {
-      const layers = data.template_data.layers
-      const layerOrder = data.template_data.layer_order || Object.keys(layers)
-      console.log('[Figma Template GET] layer_order:', layerOrder)
-      for (const key of layerOrder) {
-        const l = layers[key] as any
-        if (!l) continue
-        console.log(`[Figma Template GET] Layer "${l.name}" (${key}):`, {
-          type: l.type,
-          pos: l.position,
-          dims: l.dimensions,
-          color: l.color,
-          fill_color: l.fill_color,
-          font: l.font,
-          asset_url: l.asset_url ? `${l.asset_url.substring(0, 80)}...` : undefined,
-          input_required: l.input_required,
-          visible: l.visible,
-          locked: l.locked,
-        })
-      }
-    }
-
-    return NextResponse.json(data, { status: backendRes.status })
+    return NextResponse.json({
+      template: template as DbFigmaTemplate,
+      layers: (layers || []) as DbFigmaTemplateLayer[],
+    })
   } catch (error) {
     console.error('[Figma Template GET] Error:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
@@ -118,67 +61,110 @@ export async function PUT(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    if (!FIGMA_API_URL) {
-      return NextResponse.json({ error: 'Figma API URL not configured' }, { status: 500 })
-    }
-
     const { id } = await params
+    const body = await request.json()
 
-    // Verify ownership
-    const ownership = await verifyOwnershipAndGetStorage(supabase, user.id, id)
-    if (!ownership) {
+    // Verify ownership via RLS select
+    const { data: existing } = await supabase
+      .from('figma_templates')
+      .select('id')
+      .eq('id', id)
+      .single()
+
+    if (!existing) {
       return NextResponse.json({ error: 'Template not found' }, { status: 404 })
     }
 
-    const body = await request.json()
-    const isA47Bucket = ownership.storage_bucket === 'figma_templates'
+    // Update template metadata
+    const metaUpdates: Record<string, any> = {}
+    if (body.name) metaUpdates.name = body.name
+    if (body.width) metaUpdates.width = body.width
+    if (body.height) metaUpdates.height = body.height
+    if (body.background_type) {
+      metaUpdates.background_type = body.background_type
+      metaUpdates.background_color = body.background_color || null
+      metaUpdates.background_stops = body.background_stops || null
+    }
 
-    let backendRes: Response
+    // Handle preview image upload (data URL → Supabase storage)
+    if (body.preview_data_url && typeof body.preview_data_url === 'string') {
+      try {
+        const match = body.preview_data_url.match(/^data:([^;]+);base64,(.+)$/)
+        if (match) {
+          const buffer = Buffer.from(match[2], 'base64')
+          const filePath = `${user.id}/${id}/preview.png`
 
-    if (isA47Bucket) {
-      // Use new A47 endpoint with storage_config
-      const storageConfig = {
-        supabase_url: process.env.NEXT_PUBLIC_SUPABASE_URL,
-        supabase_key: process.env.SUPABASE_SERVICE_ROLE_KEY,
-        bucket: 'figma_templates',
-        path_prefix: `${user.id}`,
+          const { createServiceClient } = await import('@/lib/supabase/server')
+          const serviceClient = await createServiceClient()
+          const { error: uploadErr } = await serviceClient.storage
+            .from('figma_templates')
+            .upload(filePath, buffer, { contentType: 'image/png', upsert: true })
+
+          if (!uploadErr) {
+            const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || ''
+            // Add cache-busting param so browser fetches the updated preview
+            metaUpdates.preview_url = `${supabaseUrl}/storage/v1/object/public/figma_templates/${filePath}?v=${Date.now()}`
+          }
+        }
+      } catch (previewErr) {
+        console.warn('[Figma Template PUT] Preview upload failed:', previewErr)
       }
-
-      backendRes = await fetch(
-        `${FIGMA_API_URL}/api/a47/templates/${encodeURIComponent(id)}`,
-        {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            storage_config: storageConfig,
-            updates: body,
-          }),
-        }
-      )
-    } else {
-      // Legacy template - use old endpoint
-      backendRes = await fetch(
-        `${FIGMA_API_URL}/api/templates/${encodeURIComponent(id)}`,
-        {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        }
-      )
     }
 
-    const data = await backendRes.json()
+    if (Object.keys(metaUpdates).length > 0) {
+      const { error: updateError } = await supabase
+        .from('figma_templates')
+        .update(metaUpdates)
+        .eq('id', id)
 
-    // Update name in user_templates if changed
-    if (body.name) {
-      await supabase
-        .from('user_templates')
-        .update({ name: body.name })
-        .eq('publisher_id', user.id)
-        .eq('figma_template_id', id)
+      if (updateError) {
+        console.error('[Figma Template PUT] Update error:', updateError)
+        return NextResponse.json({ error: 'Failed to update template' }, { status: 500 })
+      }
     }
 
-    return NextResponse.json(data, { status: backendRes.status })
+    // Update layers if provided
+    if (body.layers && Array.isArray(body.layers)) {
+      for (const layerUpdate of body.layers) {
+        if (!layerUpdate.layer_key) continue
+
+        const { error: layerError } = await supabase
+          .from('figma_template_layers')
+          .update({
+            name: layerUpdate.name,
+            x: layerUpdate.x,
+            y: layerUpdate.y,
+            width: layerUpdate.width,
+            height: layerUpdate.height,
+            opacity: layerUpdate.opacity,
+            rotation: layerUpdate.rotation,
+            visible: layerUpdate.visible,
+            requires_input: layerUpdate.requires_input,
+            input_name: layerUpdate.input_name,
+            fill_color: layerUpdate.fill_color,
+            border_radius: layerUpdate.border_radius,
+            font_family: layerUpdate.font_family,
+            font_weight: layerUpdate.font_weight,
+            font_size: layerUpdate.font_size,
+            text_color: layerUpdate.text_color,
+            text_align: layerUpdate.text_align,
+            line_height: layerUpdate.line_height,
+            letter_spacing: layerUpdate.letter_spacing,
+            text_content: layerUpdate.text_content,
+            min_words: layerUpdate.min_words,
+            max_words: layerUpdate.max_words,
+            max_characters: layerUpdate.max_characters,
+          })
+          .eq('template_id', id)
+          .eq('layer_key', layerUpdate.layer_key)
+
+        if (layerError) {
+          console.error(`[Figma Template PUT] Layer update error for ${layerUpdate.layer_key}:`, layerError)
+        }
+      }
+    }
+
+    return NextResponse.json({ success: true })
   } catch (error) {
     console.error('[Figma Template PUT] Error:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
@@ -197,37 +183,44 @@ export async function DELETE(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    if (!FIGMA_API_URL) {
-      return NextResponse.json({ error: 'Figma API URL not configured' }, { status: 500 })
-    }
-
     const { id } = await params
 
-    // Verify ownership
-    const ownership = await verifyOwnershipAndGetStorage(supabase, user.id, id)
-    if (!ownership) {
-      return NextResponse.json({ error: 'Template not found' }, { status: 404 })
+    // Delete template (CASCADE will delete layers)
+    const { error: deleteError } = await supabase
+      .from('figma_templates')
+      .delete()
+      .eq('id', id)
+
+    if (deleteError) {
+      console.error('[Figma Template DELETE] Error:', deleteError)
+      return NextResponse.json({ error: 'Failed to delete template' }, { status: 500 })
     }
 
-    // TODO: When backend adds DELETE /api/a47/templates/{id}, update this for A47 bucket templates
-    const backendRes = await fetch(
-      `${FIGMA_API_URL}/api/templates/${encodeURIComponent(id)}`,
-      { method: 'DELETE' }
-    )
+    // Clean up storage assets
+    try {
+      const { data: files } = await supabase.storage
+        .from('figma_templates')
+        .list(`${user.id}/${id}`)
 
-    if (backendRes.status === 204 || backendRes.ok) {
-      // Remove ownership record
-      await supabase
-        .from('user_templates')
-        .delete()
-        .eq('publisher_id', user.id)
-        .eq('figma_template_id', id)
+      if (files && files.length > 0) {
+        const paths = files.map(f => `${user.id}/${id}/${f.name}`)
+        await supabase.storage.from('figma_templates').remove(paths)
+      }
 
-      return NextResponse.json({ success: true })
+      // Also try to clean up assets subfolder
+      const { data: assetFiles } = await supabase.storage
+        .from('figma_templates')
+        .list(`${user.id}/${id}/assets`)
+
+      if (assetFiles && assetFiles.length > 0) {
+        const assetPaths = assetFiles.map(f => `${user.id}/${id}/assets/${f.name}`)
+        await supabase.storage.from('figma_templates').remove(assetPaths)
+      }
+    } catch (storageErr) {
+      console.warn('[Figma Template DELETE] Storage cleanup warning:', storageErr)
     }
 
-    const data = await backendRes.json()
-    return NextResponse.json(data, { status: backendRes.status })
+    return NextResponse.json({ success: true })
   } catch (error) {
     console.error('[Figma Template DELETE] Error:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

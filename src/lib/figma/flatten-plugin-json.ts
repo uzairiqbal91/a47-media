@@ -135,15 +135,25 @@ function flattenChildren(
         }
       } else if (child.layerPreview || child.exportedImage) {
         // Frame without fill but with a preview image.
-        // If it contains TEXT children, we must flatten to get absolute coordinates
-        // (VPS would use relative positions otherwise). Non-text composites
-        // (Isolation_Mode, logos) are kept as-is — VPS handles them correctly.
+        // Check if children are mixed types (image + vector/shape) — if so, split
+        // them into separate layers so they can be moved independently in the editor.
+        // Pure composites like logos (all vectors, no images) stay as-is.
         const hasTextChild = child.children.some((c: any) => c.type === 'TEXT')
-        if (hasTextChild) {
+        const hasImageChild = child.children.some((c: any) =>
+          c.fills?.some((f: any) => f.type === 'IMAGE')
+        )
+        const hasVectorOrShape = child.children.some((c: any) =>
+          c.type === 'VECTOR' || c.type === 'ELLIPSE' || c.type === 'STAR' || c.type === 'POLYGON' ||
+          c.type === 'BOOLEAN_OPERATION' ||
+          (c.type === 'RECTANGLE' && c.fills?.some((f: any) => f.type === 'SOLID') && !c.fills?.some((f: any) => f.type === 'IMAGE'))
+        )
+
+        if (hasTextChild || (hasImageChild && hasVectorOrShape)) {
+          // Mixed content (image + vector, or has text) — flatten to separate layers
           const flatChildren = flattenChildren(child.children, absX, absY)
           result.push(...flatChildren)
         } else {
-          // Pure composite (no text) — keep as-is for VPS (e.g. Isolation_Mode, logos)
+          // Pure composite (all vectors = logo, or single image) — keep as-is for VPS
           result.push({
             ...child,
             x: absX,
@@ -157,16 +167,31 @@ function flattenChildren(
       }
     } else if (child.type === 'GROUP' && child.children && child.children.length > 0) {
       if (child.exportedImage || child.layerPreview) {
-        // Group has a pre-rendered image — convert to RECTANGLE so VPS treats it
-        // as a single image layer (VPS skips empty GROUPs). Strip children to
-        // prevent VPS from extracting them with wrong relative coordinates.
-        const { children: _stripped, ...rest } = child
-        result.push({
-          ...rest,
-          type: 'RECTANGLE',
-          x: absX,
-          y: absY,
-        })
+        // Group has a pre-rendered image. Check if it contains mixed types
+        // (image + vector/shape) — split them so each is an independent layer.
+        const hasImageChild = child.children.some((c: any) =>
+          c.fills?.some((f: any) => f.type === 'IMAGE')
+        )
+        const hasVectorOrShape = child.children.some((c: any) =>
+          c.type === 'VECTOR' || c.type === 'ELLIPSE' || c.type === 'STAR' || c.type === 'POLYGON' ||
+          c.type === 'BOOLEAN_OPERATION' || c.type === 'TEXT' ||
+          (c.type === 'RECTANGLE' && c.fills?.some((f: any) => f.type === 'SOLID') && !c.fills?.some((f: any) => f.type === 'IMAGE'))
+        )
+
+        if (hasImageChild && hasVectorOrShape) {
+          // Mixed content — flatten children into separate layers
+          const flatChildren = flattenChildren(child.children, absX, absY)
+          result.push(...flatChildren)
+        } else {
+          // Pure composite (all same type) — keep as single layer for VPS
+          const { children: _stripped, ...rest } = child
+          result.push({
+            ...rest,
+            type: 'RECTANGLE',
+            x: absX,
+            y: absY,
+          })
+        }
       } else {
         // Group without exported image — flatten children only
         const flatChildren = flattenChildren(child.children, absX, absY)

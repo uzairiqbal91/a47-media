@@ -7,6 +7,7 @@ import { EditorToolbar } from '@/components/figma/EditorToolbar'
 import { EditorViewport } from '@/components/figma/EditorViewport'
 import { LayerList } from '@/components/figma/LayerList'
 import { LayerProperties } from '@/components/figma/LayerProperties'
+import { KonvaTemplateRenderer, type KonvaTemplateRendererHandle } from '@/components/figma/KonvaTemplateRenderer'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { Loader2, AlertCircle } from 'lucide-react'
 import { useEditorHistory } from '@/hooks/useEditorHistory'
@@ -15,28 +16,15 @@ import {
   getTemplate,
   updateTemplate,
   deleteTemplate as deleteTemplateApi,
-  mapTemplateToBackend,
+  layersToDbFormat,
 } from '@/lib/figma/api'
 import {
   saveTemplateOverrides,
   loadTemplateOverrides,
   mergeTemplateWithOverrides,
   clearTemplateOverrides,
-  loadFlattenMetadata,
-  clearFlattenMetadata,
-  applyFlattenMetadata,
 } from '@/lib/figma/template-storage'
 import type { FigmaCanvasTemplate } from '@/lib/figma/types'
-
-/** Derive initial format labels from the template's native aspect ratio */
-function getNativeFormatLabel(w: number, h: number): string {
-  const ratio = w / h
-  if (Math.abs(ratio - 9 / 16) < 0.02) return '9x16'
-  if (Math.abs(ratio - 1) < 0.02) return '1x1'
-  if (Math.abs(ratio - 4 / 5) < 0.02) return '4x5'
-  if (Math.abs(ratio - 16 / 9) < 0.02) return '16x9'
-  return '9x16' // default
-}
 
 export default function TemplateEditPage() {
   const router = useRouter()
@@ -54,10 +42,9 @@ export default function TemplateEditPage() {
   const [showLayers, setShowLayers] = useState(false)
   const [showProperties, setShowProperties] = useState(false)
 
-  // Active format previews (multiple can be selected)
-  const [activeFormats, setActiveFormats] = useState<string[]>(['9x16', '1x1'])
-
   const containerRef = useRef<HTMLDivElement>(null)
+  const previewRendererRef = useRef<KonvaTemplateRendererHandle>(null)
+  const previewCapturedRef = useRef(false)
 
   const templateName = template?.name || ''
 
@@ -73,14 +60,23 @@ export default function TemplateEditPage() {
     canRedo,
   } = useEditorHistory(id, templateName)
 
-  // Save handler
+  // Save handler — writes to DB via API + captures preview thumbnail
   const handleSave = useCallback(async () => {
     if (!template || layers.length === 0) return
     setIsSaving(true)
     try {
-      const updated = { ...template, layers }
-      const backendData = mapTemplateToBackend(updated)
-      await updateTemplate(id, backendData)
+      // Capture preview from hidden Konva renderer
+      let previewDataUrl: string | undefined
+      if (previewRendererRef.current) {
+        const dataUrl = previewRendererRef.current.exportPng(0.5)
+        if (dataUrl) previewDataUrl = dataUrl
+      }
+
+      await updateTemplate(id, {
+        name: template.name,
+        layers: layersToDbFormat(layers),
+        ...(previewDataUrl ? { preview_data_url: previewDataUrl } : {}),
+      } as any)
       clearTemplateOverrides(id)
     } catch (err: any) {
       setError(err.message || 'Failed to save template')
@@ -116,8 +112,27 @@ export default function TemplateEditPage() {
     setSelectedLayerId(null)
     setError(null)
     setIsLoading(true)
+    previewCapturedRef.current = false
     loadTemplate()
   }, [id])
+
+  // Auto-capture preview thumbnail after template loads (with delay for fonts/images)
+  useEffect(() => {
+    if (!template || previewCapturedRef.current) return
+    const timer = setTimeout(async () => {
+      const renderer = previewRendererRef.current
+      if (!renderer) return
+      previewCapturedRef.current = true
+      try {
+        const dataUrl = renderer.exportPng(0.5) // Half-size thumbnail
+        if (!dataUrl) return
+        await updateTemplate(id, { preview_data_url: dataUrl } as any)
+      } catch {
+        // Preview capture is best-effort, don't show errors
+      }
+    }, 2000) // Wait for fonts/images to load
+    return () => clearTimeout(timer)
+  }, [template, id])
 
   const loadTemplate = async () => {
     setIsLoading(true)
@@ -125,13 +140,7 @@ export default function TemplateEditPage() {
     try {
       let data = await getTemplate(id)
 
-      const flattenMeta = loadFlattenMetadata(id)
-      if (flattenMeta) {
-        data = applyFlattenMetadata(data, flattenMeta)
-        clearFlattenMetadata(id)
-        saveTemplateOverrides(id, { layers: data.layers, name: data.name })
-      }
-
+      // Merge with local overrides if any
       const overrides = loadTemplateOverrides(id)
       if (overrides) {
         data = mergeTemplateWithOverrides(data, overrides)
@@ -139,15 +148,6 @@ export default function TemplateEditPage() {
 
       setTemplate(data)
       setLayers(data.layers)
-
-      // Set initial formats based on native aspect ratio
-      const native = getNativeFormatLabel(data.width, data.height)
-      // Always include native + 1x1 if native isn't 1x1, like the Animm reference
-      if (native === '1x1') {
-        setActiveFormats(['9x16', '1x1'])
-      } else {
-        setActiveFormats([native, '1x1'])
-      }
     } catch (err: any) {
       setError(err.message || 'Failed to load template')
     } finally {
@@ -164,17 +164,6 @@ export default function TemplateEditPage() {
       setError(err.message || 'Failed to delete template')
     }
   }
-
-  const handleToggleFormat = useCallback((label: string) => {
-    setActiveFormats(prev => {
-      if (prev.includes(label)) {
-        // Don't allow deselecting the last format
-        if (prev.length <= 1) return prev
-        return prev.filter(f => f !== label)
-      }
-      return [...prev, label]
-    })
-  }, [])
 
   const selectedLayer = useMemo(
     () => layers.find(l => l.id === selectedLayerId) || null,
@@ -226,14 +215,14 @@ export default function TemplateEditPage() {
           isSaving={isSaving}
           showLayers={showLayers}
           showProperties={showProperties}
-          activeFormats={activeFormats}
+          activeFormats={[]}
           onUndo={undo}
           onRedo={redo}
           onSave={handleSave}
           onDelete={() => setShowDeleteConfirm(true)}
           onToggleLayers={() => setShowLayers(v => !v)}
           onToggleProperties={() => setShowProperties(v => !v)}
-          onToggleFormat={handleToggleFormat}
+          onToggleFormat={() => {}}
         />
 
         {/* Error banner */}
@@ -247,9 +236,9 @@ export default function TemplateEditPage() {
           </div>
         )}
 
-        {/* Main editor area — canvas always gets full width */}
+        {/* Main editor area */}
         <div className="flex-1 flex overflow-hidden relative">
-          {/* Canvas viewport — always full size */}
+          {/* Canvas viewport — single native canvas */}
           <EditorViewport
             width={template.width}
             height={template.height}
@@ -258,10 +247,9 @@ export default function TemplateEditPage() {
             onSelectLayer={handleSelectLayer}
             onUpdateLayer={updateLayer}
             background={template.background}
-            activeFormats={activeFormats}
           />
 
-          {/* Left: Layers panel — always overlay so canvas stays full */}
+          {/* Left: Layers panel */}
           {showLayers && (
             <div className="absolute left-0 top-0 bottom-0 z-20 shadow-xl">
               <LayerList
@@ -275,7 +263,7 @@ export default function TemplateEditPage() {
             </div>
           )}
 
-          {/* Right: Properties panel — always overlay so canvas stays full */}
+          {/* Right: Properties panel */}
           {showProperties && (
             <div className="absolute right-0 top-0 bottom-0 z-20 shadow-xl">
               <LayerProperties
@@ -285,6 +273,20 @@ export default function TemplateEditPage() {
               />
             </div>
           )}
+        </div>
+
+        {/* Hidden Konva renderer for preview capture */}
+        <div style={{ position: 'absolute', left: -9999, top: -9999, width: 540, height: 675, overflow: 'hidden' }}>
+          <KonvaTemplateRenderer
+            ref={previewRendererRef}
+            width={template.width}
+            height={template.height}
+            layers={layers}
+            values={{}}
+            background={template.background}
+            containerWidth={540}
+            containerHeight={675}
+          />
         </div>
 
         {/* Delete Confirmation Modal */}

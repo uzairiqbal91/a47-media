@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { TemplateCard } from '@/components/figma/TemplateCard'
 import { getTemplates } from '@/lib/figma/api'
-import type { BackendTemplateListItem } from '@/lib/figma/api'
+import type { TemplateListItem } from '@/lib/figma/api'
 import { BrandKitColors } from '@/components/brand-kit/BrandKitColors'
 import { BrandKitGuidelines } from '@/components/brand-kit/BrandKitGuidelines'
 import { BrandKitAvatar } from '@/components/brand-kit/BrandKitAvatar'
@@ -23,7 +23,7 @@ export default function TemplatesPage() {
   const initialTab = tabParam === 'brand-kit' ? 'brand-kit' : tabParam === 'voices' ? 'voices' : 'design-templates'
 
   // Figma templates state
-  const [templates, setTemplates] = useState<BackendTemplateListItem[]>([])
+  const [templates, setTemplates] = useState<TemplateListItem[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
@@ -172,10 +172,12 @@ export default function TemplatesPage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
               {templates.map((template) => (
                 <TemplateCard
-                  key={template.template_id}
-                  id={template.template_id}
+                  key={template.id}
+                  id={template.id}
                   name={template.name}
-                  inputFieldCount={template.input_fields.length}
+                  inputFieldCount={template.input_field_count}
+                  previewUrl={template.preview_url}
+                  dimensions={`${template.width}x${template.height}`}
                 />
               ))}
             </div>

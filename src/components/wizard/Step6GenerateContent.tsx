@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import { triggerGraphicGenerationWebhook } from '@/lib/webhooks/n8n'
-import { renderTemplate, getTemplate as getFigmaTemplate } from '@/lib/figma/api'
+import { getTemplate as getFigmaTemplate } from '@/lib/figma/api'
 import { mapSlideToTemplateInputs, mapContentToTemplateInputs } from '@/lib/figma/content-mapper'
 import { Spinner } from '@/components/ui/spinner'
 import { isStructuredTextContent } from '@/types/text-content'
@@ -476,33 +476,9 @@ export function Step6GenerateContent({
           )
 
           if (linkedTemplates.length > 0) {
-            const figmaImages: string[] = []
-
-            for (const linkedTpl of linkedTemplates) {
-              const figTemplate = await getFigmaTemplate(linkedTpl.figma_template_id)
-
-              if (contentData.carousel_copy?.slides) {
-                for (const slide of contentData.carousel_copy.slides) {
-                  const inputs = mapSlideToTemplateInputs(slide, figTemplate)
-                  if (Object.keys(inputs).length > 0) {
-                    const result = await renderTemplate(linkedTpl.figma_template_id, inputs)
-                    if (result.image_url) figmaImages.push(result.image_url)
-                  }
-                }
-              } else if (contentData.body || contentData.title) {
-                const inputs = mapContentToTemplateInputs(contentData, figTemplate)
-                if (Object.keys(inputs).length > 0) {
-                  const result = await renderTemplate(linkedTpl.figma_template_id, inputs)
-                  if (result.image_url) figmaImages.push(result.image_url)
-                }
-              }
-            }
-
-            if (figmaImages.length > 0) {
-              console.log('[Step6] Rendered', figmaImages.length, 'images via Figma')
-              const existing = wizardData.generatedImages || []
-              updateWizardData({ generatedImages: [...existing, ...figmaImages] })
-            }
+            // TODO: Figma template rendering moved to client-side Konva.
+            // Server-side auto-rendering will be re-implemented with headless canvas.
+            console.log('[Step6] Figma template auto-render skipped (client-side only)')
           }
         }
       } catch (figmaErr) {

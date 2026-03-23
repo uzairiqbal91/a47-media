@@ -1,4 +1,4 @@
-import { FigmaCanvasTemplate, Layer, LayerType } from './types'
+import { FigmaCanvasTemplate, Layer, LayerType, FormatOverrides } from './types'
 
 const STORAGE_PREFIX = 'figma_template_'
 const MIGRATION_KEY = 'figma_storage_v2'
@@ -9,6 +9,7 @@ export interface TemplateOverrides {
   version?: number
   name?: string
   layers: Layer[]
+  formatOverrides?: FormatOverrides
 }
 
 interface AutomationEntry {
@@ -93,6 +94,7 @@ export function mergeTemplateWithOverrides(
     ...template,
     name: overrides.name || template.name,
     layers: mergedLayers,
+    formatOverrides: overrides.formatOverrides || template.formatOverrides,
   }
 }
 
