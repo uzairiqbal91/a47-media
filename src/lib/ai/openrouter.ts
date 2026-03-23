@@ -53,11 +53,12 @@ function isNonRetryable(status: number): boolean {
 async function callOpenRouterBase(
   payload: object,
   timeout: number,
-  label: string
+  label: string,
+  maxRetries: number = MAX_RETRIES
 ): Promise<string> {
   let lastError: Error | null = null
 
-  for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+  for (let attempt = 0; attempt < maxRetries; attempt++) {
     try {
       const response = await fetch(OPENROUTER_API_URL, {
         method: 'POST',
@@ -94,14 +95,14 @@ async function callOpenRouterBase(
       if (lastError.message.includes('OpenRouter') && isNonRetryable(parseInt(lastError.message.match(/error: (\d+)/)?.[1] || '0'))) {
         break
       }
-      if (attempt < MAX_RETRIES - 1) {
+      if (attempt < maxRetries - 1) {
         await new Promise(resolve => setTimeout(resolve, RETRY_DELAY * (attempt + 1)))
       }
     }
   }
 
   throw new Error(
-    `Failed ${label} after ${MAX_RETRIES} attempts. ${lastError?.message || ''}`
+    `Failed ${label} after ${maxRetries} attempts. ${lastError?.message || ''}`
   )
 }
 
@@ -145,9 +146,10 @@ export async function callOpenRouter(
     model?: string
     timeout?: number
     responseFormat?: { type: 'json_object' }
+    maxRetries?: number
   } = {}
 ): Promise<string> {
-  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat } = options
+  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, maxRetries } = options
 
   const payload: OpenRouterRequest & { response_format?: { type: string } } = {
     model: model || MODEL,
@@ -161,7 +163,7 @@ export async function callOpenRouter(
     ...(responseFormat && { response_format: responseFormat }),
   }
 
-  return callOpenRouterBase(payload, timeout, 'API')
+  return callOpenRouterBase(payload, timeout, 'API', maxRetries)
 }
 
 /**
