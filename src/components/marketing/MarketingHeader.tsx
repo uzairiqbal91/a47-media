@@ -130,11 +130,10 @@ export function MarketingHeader() {
     >
       <div className="mx-auto flex h-[79px] items-center justify-between px-6 sm:px-10 lg:px-[100px]">
         {/* ---- Logo ---- */}
-        <Link href="/" className="flex items-baseline gap-1 shrink-0">
-          <span className="font-['Saira_Semi_Condensed',sans-serif] text-[30px] font-bold italic leading-none text-[#FF3C51]">
-            A47
-          </span>
-          <span className="font-['Montserrat',sans-serif] text-[30px] font-semibold leading-none tracking-[0.372px] text-[#12122E]">
+        <Link href="/" className="flex items-center gap-[7px] p-[8px] shrink-0">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/marketing/logos/a47-vector.svg" alt="A47" className="h-[21px] w-[55px]" />
+          <span className="font-['Montserrat',sans-serif] text-[30px] font-semibold leading-[20px] tracking-[0.372px] text-[#12122E]">
             Media
           </span>
         </Link>
@@ -210,7 +209,8 @@ export function MarketingHeader() {
           {/* Sign In */}
           <Link
             href="/auth/login"
-            className="flex items-center justify-center rounded-[8px] border border-[rgba(101,103,124,0.3)] px-5 py-2 font-['Montserrat',sans-serif] text-[14px] font-bold text-[rgba(101,103,124,0.5)] transition-colors hover:border-[rgba(101,103,124,0.6)] hover:text-[#65677C]"
+            className="flex w-[96px] items-center justify-center rounded-[8px] border border-[rgba(18,18,46,0.05)] py-[6px] font-['Montserrat',sans-serif] text-[14px] font-bold leading-[28px] tracking-[0.184px] text-[rgba(101,103,124,0.5)] transition-colors hover:border-[rgba(18,18,46,0.15)] hover:text-[#65677C]"
+            style={{ backgroundImage: 'linear-gradient(90deg, rgba(18,18,46,0.022) 0%, rgba(18,18,46,0.022) 100%), linear-gradient(90deg, rgba(255,255,255,0.2) 0%, rgba(255,255,255,0.2) 100%)' }}
           >
             Sign In
           </Link>
@@ -409,15 +409,6 @@ function MobileMenuFallback({
           Contact
         </Link>
 
-        <div className="h-px bg-[#E8E8ED]" />
-
-        <Link
-          href="/auth/login"
-          onClick={onClose}
-          className="flex items-center justify-center rounded-[8px] border border-[rgba(101,103,124,0.3)] px-5 py-3 font-['Montserrat',sans-serif] text-[14px] font-bold text-[rgba(101,103,124,0.5)]"
-        >
-          Sign In
-        </Link>
       </nav>
     </div>
   );
