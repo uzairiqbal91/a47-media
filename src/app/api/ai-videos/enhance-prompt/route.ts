@@ -101,43 +101,40 @@ export async function POST(request: NextRequest) {
         ? `Video duration: ${videoDuration}s — moderate complexity. 1-2 actions, one camera movement, 2 shots max.`
         : `Video duration: ${videoDuration}s — can handle more complexity. 2-3 actions, multi-shot structure OK.`
 
-    // Run vision pre-pass and topic classifier in parallel (they are independent)
+    // Vision pre-pass + web search pre-pass run in parallel (independent)
     const imageInputs: Array<{ url: string; label: string }> = []
     if (ffu) imageInputs.push({ url: ffu, label: 'first frame (starting frame)' })
     if (lfu) imageInputs.push({ url: lfu, label: 'last frame (ending frame)' })
     if (riu) imageInputs.push({ url: riu, label: 'reference image (style/subject reference)' })
 
-    const visionPromise = imageInputs.length > 0
-      ? (async () => {
-          try {
-            const visionImages = imageInputs.map(i => ({ url: i.url }))
-            const labelList = imageInputs.map((i, idx) => `Image ${idx + 1}: ${i.label}`).join('\n')
-            const visionDescription = await callOpenRouterVision(
-              'You describe images concisely for a video generation AI. Focus on: subject appearance (gender, age, clothing, hairstyle, expression), setting/environment, lighting, color palette, and composition. Be factual and brief — max 200 words total.',
-              visionImages,
-              `Describe these images briefly:\n${labelList}`,
-              { temperature: 0.2, maxTokens: 300, timeout: 10_000, model: 'google/gemini-2.0-flash-001' }
-            )
-            return `The user attached images. Here's what's in them:\n${visionDescription.trim()}\nThe prompt should describe MOTION and ACTION for what's visible — don't re-describe the subject in detail since the image already defines it.`
-          } catch (err) {
-            console.error('[Enhance] Vision pre-pass failed, continuing without image context:', err)
-            return `The user has attached ${imageInputs.map(i => i.label).join(' and ')}. Focus the prompt on MOTION and ACTION rather than re-describing the subject.`
-          }
-        })()
-      : Promise.resolve('')
-
-    const classifierPromise = needsWebSearch(prompt.trim())
-
-    const [imageContext, shouldSearch] = await Promise.all([visionPromise, classifierPromise])
-
-    // Web search pre-pass: get visual context for topic-specific prompts
-    let webSearchContext = ''
-    if (shouldSearch) {
-      const context = await searchTopicContext(prompt.trim())
-      if (context) {
-        webSearchContext = `\nTopic context from research:\n${context}\nUse these specific visual details to make the prompt authentic — don't use generic descriptions when specific ones are available.`
-      }
-    }
+    const [imageContext, webSearchContext] = await Promise.all([
+      // Vision pre-pass: describe attached images so the text LLM has context
+      (async () => {
+        if (imageInputs.length === 0) return ''
+        try {
+          const visionImages = imageInputs.map(i => ({ url: i.url }))
+          const labelList = imageInputs.map((i, idx) => `Image ${idx + 1}: ${i.label}`).join('\n')
+          const visionDescription = await callOpenRouterVision(
+            'You describe images concisely for a video generation AI. Focus on: subject appearance (gender, age, clothing, hairstyle, expression), setting/environment, lighting, color palette, and composition. Be factual and brief — max 200 words total.',
+            visionImages,
+            `Describe these images briefly:\n${labelList}`,
+            { temperature: 0.2, maxTokens: 300, timeout: 10_000, model: 'google/gemini-2.0-flash-001' }
+          )
+          return `The user attached images. Here's what's in them:\n${visionDescription.trim()}\nThe prompt should describe MOTION and ACTION for what's visible — don't re-describe the subject in detail since the image already defines it.`
+        } catch (err) {
+          console.error('[Enhance] Vision pre-pass failed, continuing without image context:', err)
+          return `The user has attached ${imageInputs.map(i => i.label).join(' and ')}. Focus the prompt on MOTION and ACTION rather than re-describing the subject.`
+        }
+      })(),
+      // Web search pre-pass: get visual context for topic-specific prompts
+      (async () => {
+        const shouldSearch = await needsWebSearch(prompt)
+        if (!shouldSearch) return ''
+        const context = await searchTopicContext(prompt)
+        if (!context) return ''
+        return `\n<research_context>\n${context}\n</research_context>\nUse the specific visual details from the research context above to make the prompt authentic — don't use generic descriptions when specific ones are available.`
+      })(),
+    ])
 
     const userPrompt = `${audioContext}\n${durationContext}${imageContext ? '\n' + imageContext : ''}${webSearchContext}\n\nUser's video idea:\n${prompt.trim()}`
 
