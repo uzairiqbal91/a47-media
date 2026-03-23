@@ -76,7 +76,7 @@ vercel ls                  # Check deployment status
 - **Queue position**: Polling GET returns `queue_position` when row is `pending` with no `external_task_id`. Position = COUNT of pending rows created at or before this row.
 - **Reference image (Seedance 1.5)**: Optional image that influences video style/subject without constraining frames. Sent to BytePlus API content array **without a `role` field** (no role = reference; `first_frame`/`last_frame` roles control frames). Max 1 no-role image per request. Can combine with first/last frame. Validated server-side with `isValidFrameUrl()`. Upload slot lives inside "Advanced options" collapsible (not in main form) to keep UI clean. Stored in existing `options` JSONB — no schema changes. Flows through queue drain automatically (SeedanceOptions cast).
 - **DashScope Wan API**: Requires `X-DashScope-Async: enable` header. `input` has prompt/negative_prompt, `parameters` has size/duration.
-- **Enhance-prompt pipeline (Mar 17)**: Vision pre-pass (Gemini 2.0 Flash describes attached images) → duration-aware enhancement (5s=simple, 8s=moderate, 12s=complex) → condensing fallback (second AI call if >1500 chars). `maxTokens` capped at 600 (was 2048). "Less Is More" principle + anti-patterns in system prompt. Both enhance-prompt and refine-prompt share the same rules via `loadSeedanceGuide()`.
+- **Enhance-prompt pipeline (Mar 17, updated Mar 22)**: Haiku classifier gate (`src/lib/ai/topic-classifier.ts`) → Perplexity Sonar web search (`src/lib/ai/search-topic-context.ts`, only if topic-specific) → Vision pre-pass (Gemini 2.0 Flash describes attached images) → duration-aware enhancement (5s=simple, 8s=moderate, 12s=complex) → condensing fallback (second AI call if >1500 chars). `maxTokens` capped at 600 (was 2048). "Less Is More" principle + anti-patterns in system prompt. Both enhance-prompt and refine-prompt share the same rules via `loadSeedanceGuide()`.
 - **Seedance prompt guide**: `docs/seedance-1.5-pro-prompt-guide.md` is the single source of truth for all prompt-related system prompts. Includes official BytePlus sections: prompt complexity vs duration table, subject angles, narrative perspectives, effects, aesthetic styles, anti-patterns.
 
 ### Git / Merge Safety
@@ -108,6 +108,8 @@ vercel ls                  # Check deployment status
 | T2V (Seedance) | BytePlus Seedance 1.5 via ModelArk (AI Videos page) |
 | T2I (Seedream) | BytePlus Seedream 5.0 Lite (`seedream-5-0-260128`) via ModelArk (AI Images page) |
 | Vision (enhance-prompt) | Gemini 2.0 Flash via OpenRouter (`google/gemini-2.0-flash-001`) — image description for video prompt enhancement |
+| Classifier (enhance-prompt) | Claude Haiku 4.5 via OpenRouter (`anthropic/claude-haiku-4.5`) — topic classifier gate for web search |
+| Web Search (enhance-prompt) | Perplexity Sonar via OpenRouter (`perplexity/sonar`) — visual context research for topic-specific prompts |
 
 ### Prompt Files
 All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `audio-prompts.ts`, `infographic-prompts.ts`, `lens-prompts.ts`, `search-prompts.ts`, `video-storyboard-prompt.ts`, `help-prompts.ts`, `article-prompts.ts`
@@ -203,7 +205,9 @@ All importable from `@/lib/ai`: `wizard-prompts.ts`, `carousel-prompts.ts`, `aud
 - `/src/components/ai-videos/utils.ts` — Shared utilities: `isIOS()`, `copyToClipboard()`, `downloadFile()` (fetch-as-blob for cross-origin downloads)
 - `/src/lib/ai/video-error-categories.ts` — Client-side error mapping: `categorizeVideoError(errorMessage)` → `{ label, suggestion }`. Pattern-matches against 7 categories (content policy, timeout, rate limit, expired, model unavailable, download error, submission failed) with fallback.
 - `/src/lib/ai/ai-video-models.ts` — Model registry (Seedance 1.5, Wan 2.6), options config, type exports
-- `/src/app/api/ai-videos/enhance-prompt/route.ts` — Enhance user's video prompt. Vision pre-pass (Gemini Flash), duration-aware complexity scaling, condensing fallback for >1500 chars. `maxDuration=45`, `maxTokens=600`.
+- `/src/app/api/ai-videos/enhance-prompt/route.ts` — Enhance user's video prompt. Haiku classifier → Perplexity Sonar web search (topic-specific) → Vision pre-pass (Gemini Flash) → duration-aware complexity scaling → condensing fallback for >1500 chars. `maxDuration=60`, `maxTokens=600`.
+- `/src/lib/ai/topic-classifier.ts` — Haiku YES/NO gate: decides if prompt needs web search context. Silent degradation on error.
+- `/src/lib/ai/search-topic-context.ts` — Perplexity Sonar visual research: returns concise visual description for topic-specific prompts. Silent degradation on error.
 - `/src/app/api/ai-videos/refine-prompt/route.ts` — Refine prompt in chat context. Aligned rules with enhance-prompt, condensing fallback for >1500 chars.
 - `/src/lib/ai/load-seedance-guide.ts` — Loads + caches `docs/seedance-1.5-pro-prompt-guide.md` at runtime. Used by enhance-prompt and refine-prompt system prompts.
 - `/src/lib/ai/ai-video-providers.ts` — Submit/poll functions for BytePlus ModelArk + DashScope, SSRF URL allowlist, retry with exponential backoff (3× on 429/5xx). `pollSeedanceJob()` returns `errorMessage` from BytePlus response.
