@@ -1,4 +1,4 @@
-export const DEFAULT_CREDIT_BALANCE = 240
+export const DEFAULT_CREDIT_BALANCE = 30
 
 export const PRICING_TIERS = [
   { name: 'Starter', credits: 60, price: 15, perCredit: 0.25 },
