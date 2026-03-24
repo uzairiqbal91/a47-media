@@ -44,51 +44,24 @@ async function getAllAuthUsers() {
   return all
 }
 
-/** Count rows matching test user IDs in batches of BATCH_SIZE (by publisher_id) */
-async function countInBatches(table: string, userIds: string[]): Promise<number> {
+/** Count rows matching user IDs in batches of BATCH_SIZE */
+async function countInBatches(table: string, userIds: string[], column: string = 'publisher_id'): Promise<number> {
   let total = 0
   for (let i = 0; i < userIds.length; i += BATCH_SIZE) {
     const chunk = userIds.slice(i, i + BATCH_SIZE)
-    const { count } = await supabase.from(table).select('*', { count: 'exact', head: true }).in('publisher_id', chunk)
+    const { count } = await supabase.from(table).select('*', { count: 'exact', head: true }).in(column, chunk)
     total += count || 0
   }
   return total
 }
 
-/** Count rows matching test user IDs by 'id' column (for publishers table) */
-async function countInBatches_byId(table: string, userIds: string[]): Promise<number> {
-  let total = 0
-  for (let i = 0; i < userIds.length; i += BATCH_SIZE) {
-    const chunk = userIds.slice(i, i + BATCH_SIZE)
-    const { count } = await supabase.from(table).select('*', { count: 'exact', head: true }).in('id', chunk)
-    total += count || 0
-  }
-  return total
-}
-
-/** Delete rows by 'id' column in batches */
-async function deleteByIdInBatches(table: string, userIds: string[]): Promise<{ deleted: number; errors: string[] }> {
+/** Delete rows matching user IDs in batches of BATCH_SIZE */
+async function deleteInBatches(table: string, userIds: string[], column: string = 'publisher_id'): Promise<{ deleted: number; errors: string[] }> {
   let deleted = 0
   const errors: string[] = []
   for (let i = 0; i < userIds.length; i += BATCH_SIZE) {
     const chunk = userIds.slice(i, i + BATCH_SIZE)
-    const { error, count } = await supabase.from(table).delete({ count: 'exact' }).in('id', chunk)
-    if (error) {
-      errors.push(`Batch ${i}-${i + chunk.length}: ${error.message}`)
-    } else {
-      deleted += count || 0
-    }
-  }
-  return { deleted, errors }
-}
-
-/** Delete rows matching test user IDs in batches of BATCH_SIZE */
-async function deleteInBatches(table: string, userIds: string[]): Promise<{ deleted: number; errors: string[] }> {
-  let deleted = 0
-  const errors: string[] = []
-  for (let i = 0; i < userIds.length; i += BATCH_SIZE) {
-    const chunk = userIds.slice(i, i + BATCH_SIZE)
-    const { error, count } = await supabase.from(table).delete({ count: 'exact' }).in('publisher_id', chunk)
+    const { error, count } = await supabase.from(table).delete({ count: 'exact' }).in(column, chunk)
     if (error) {
       errors.push(`Batch ${i}-${i + chunk.length}: ${error.message}`)
     } else {
@@ -142,14 +115,15 @@ async function main() {
   }
   console.log('  ✅ All emails match test pattern\n')
 
-  // === STEP 2: Count what will be deleted (batched) ===
+  // === STEP 2: Count what will be deleted (batched, parallelized) ===
   console.log('Step 2: Counting test data...')
-  const videoCount = await countInBatches('ai_video_generations', testUserIds)
-  const imageCount = await countInBatches('ai_image_generations', testUserIds)
-  const creditCount = await countInBatches('credits', testUserIds)
-  const txnCount = await countInBatches('credit_transactions', testUserIds)
-  // publishers table uses 'id' not 'publisher_id'
-  const pubCount = await countInBatches_byId('publishers', testUserIds)
+  const [videoCount, imageCount, creditCount, txnCount, pubCount] = await Promise.all([
+    countInBatches('ai_video_generations', testUserIds),
+    countInBatches('ai_image_generations', testUserIds),
+    countInBatches('credits', testUserIds),
+    countInBatches('credit_transactions', testUserIds),
+    countInBatches('publishers', testUserIds, 'id'),
+  ])
 
   console.log(`  ai_video_generations: ${videoCount} rows`)
   console.log(`  ai_image_generations: ${imageCount} rows`)
@@ -210,7 +184,7 @@ async function main() {
 
   // 4e. Publishers rows (uses 'id' not 'publisher_id')
   console.log('  [5/8] Publishers...')
-  const pubResult = await deleteByIdInBatches('publishers', testUserIds)
+  const pubResult = await deleteInBatches('publishers', testUserIds, 'id')
   console.log(`    Deleted: ${pubResult.deleted}${pubResult.errors.length ? ' (errors: ' + pubResult.errors.length + ')' : ''}`)
 
   // 4f. Video storage files (ai_videos bucket)
@@ -264,7 +238,7 @@ async function main() {
   const postRealUsers = postAuthUsers.filter(u => u.email.length > 0 && !u.email.includes(TEST_PATTERN))
   const postVideos = await countInBatches('ai_video_generations', testUserIds)
   const postImages = await countInBatches('ai_image_generations', testUserIds)
-  const postPubs = await countInBatches_byId('publishers', testUserIds)
+  const postPubs = await countInBatches('publishers', testUserIds, 'id')
 
   console.log(`  Remaining test auth users: ${postTestUsers.length} (expected: 0)`)
   console.log(`  Remaining test videos: ${postVideos} (expected: 0)`)
