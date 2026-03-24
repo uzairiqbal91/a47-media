@@ -56,6 +56,8 @@ function flattenChildren(
   children: PluginChild[],
   parentX: number,
   parentY: number,
+  /** Clip bounds inherited from a parent FRAME with clipsContent */
+  inheritedClipBounds?: { x: number; y: number; width: number; height: number },
 ): PluginChild[] {
   const result: PluginChild[] = []
 
@@ -70,7 +72,15 @@ function flattenChildren(
       absY = parentY + child.y - child.height
     }
 
+    // Determine clip bounds: if this child is inside a clipping container, inherit the bounds.
+    // Layers will carry _clipBounds so the renderer can clip them to the container.
+    const clipBounds = inheritedClipBounds
+
     if (child.type === 'FRAME' && child.children && child.children.length > 0) {
+      // If this frame clips its children, pass its bounds as clip bounds to children
+      const frameClipBounds = child.clipsContent
+        ? { x: absX, y: absY, width: child.width, height: child.height }
+        : clipBounds
       // This is a nested frame (like the red banner "Frame 1" or button "Frame 2")
       const solidFill = child.fills?.find(
         (f: any) => f.type === 'SOLID' && f.color
@@ -130,7 +140,7 @@ function flattenChildren(
             fill_color: fillHex,
             _fillColor: fillHex,
           })
-          const flatChildren = flattenChildren(child.children, absX, absY)
+          const flatChildren = flattenChildren(child.children, absX, absY, frameClipBounds)
           result.push(...flatChildren)
         }
       } else if (child.layerPreview || child.exportedImage) {
@@ -150,19 +160,20 @@ function flattenChildren(
 
         if (hasTextChild || (hasImageChild && hasVectorOrShape)) {
           // Mixed content (image + vector, or has text) — flatten to separate layers
-          const flatChildren = flattenChildren(child.children, absX, absY)
+          const flatChildren = flattenChildren(child.children, absX, absY, frameClipBounds)
           result.push(...flatChildren)
         } else {
-          // Pure composite (all vectors = logo, or single image) — keep as-is for VPS
+          // Pure composite (all vectors = logo, or single image) — keep as-is
           result.push({
             ...child,
             x: absX,
             y: absY,
+            ...(frameClipBounds ? { _clipBounds: frameClipBounds } : {}),
           })
         }
       } else {
         // Frame without fill or preview — just flatten children
-        const flatChildren = flattenChildren(child.children, absX, absY)
+        const flatChildren = flattenChildren(child.children, absX, absY, frameClipBounds)
         result.push(...flatChildren)
       }
     } else if (child.type === 'GROUP' && child.children && child.children.length > 0) {
@@ -180,21 +191,22 @@ function flattenChildren(
 
         if (hasImageChild && hasVectorOrShape) {
           // Mixed content — flatten children into separate layers
-          const flatChildren = flattenChildren(child.children, absX, absY)
+          const flatChildren = flattenChildren(child.children, absX, absY, clipBounds)
           result.push(...flatChildren)
         } else {
-          // Pure composite (all same type) — keep as single layer for VPS
+          // Pure composite (all same type) — keep as single layer
           const { children: _stripped, ...rest } = child
           result.push({
             ...rest,
             type: 'RECTANGLE',
             x: absX,
             y: absY,
+            ...(clipBounds ? { _clipBounds: clipBounds } : {}),
           })
         }
       } else {
         // Group without exported image — flatten children only
-        const flatChildren = flattenChildren(child.children, absX, absY)
+        const flatChildren = flattenChildren(child.children, absX, absY, clipBounds)
         result.push(...flatChildren)
       }
     } else if (child.type === 'LINE') {
@@ -212,6 +224,7 @@ function flattenChildren(
         fills: stroke ? [{ type: 'SOLID', color: stroke.color, opacity: stroke.opacity ?? 1 }] : [],
         _fillColor: fillHex,
         _convertedLine: true,
+        ...(clipBounds ? { _clipBounds: clipBounds } : {}),
       })
     } else {
       // Regular layer (TEXT, RECTANGLE, VECTOR, etc.) — just update coordinates
@@ -226,6 +239,10 @@ function flattenChildren(
         if (solidFill) {
           updated._fillColor = rgbaToHex(solidFill.color)
         }
+      }
+      // Carry clip bounds from parent clipping container
+      if (clipBounds) {
+        updated._clipBounds = clipBounds
       }
       result.push(updated)
     }
@@ -264,7 +281,7 @@ export function flattenPluginJson(pluginJson: PluginJson): FlattenResult {
         )
         for (const child of flatChildren) {
           console.log(
-            `  [flatten] "${child.name}" type=${child.type} pos=(${child.x}, ${child.y}) size=${child.width}x${child.height}${child._fillColor ? ` fillColor=${child._fillColor}` : ''}${child.cornerRadius ? ` cornerRadius=${child.cornerRadius}` : ''}`
+            `  [flatten] "${child.name}" type=${child.type} pos=(${child.x}, ${child.y}) size=${child.width}x${child.height}${child._fillColor ? ` fillColor=${child._fillColor}` : ''}${child.cornerRadius ? ` cornerRadius=${child.cornerRadius}` : ''}${child._clipBounds ? ` clipBounds=(${child._clipBounds.x},${child._clipBounds.y},${child._clipBounds.width}x${child._clipBounds.height})` : ''}`
           )
           if (child._fillColor) {
             fillColorMap[child.id] = child._fillColor

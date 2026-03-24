@@ -14,6 +14,8 @@ export interface Layer {
   assetUrl?: string
   // Clip mask URL for clipped images
   clipMaskUrl?: string
+  // Clip bounds from parent FRAME with clipsContent (image shows only within these bounds)
+  clipBounds?: { x: number; y: number; width: number; height: number }
   // Text content (the actual text displayed in the layer)
   textContent?: string
   // Text-specific
@@ -116,6 +118,7 @@ export interface DbFigmaTemplateLayer {
   input_name: string | null
   asset_url: string | null
   clip_mask_url: string | null
+  clip_bounds: { x: number; y: number; width: number; height: number } | null
   fill_color: string | null
   border_radius: number | null
   gradient_stops: { position: number; color: string }[] | null
@@ -154,6 +157,7 @@ export function mapDbToTemplate(
       inputName: lr.input_name ?? undefined,
       assetUrl: lr.asset_url ?? undefined,
       clipMaskUrl: lr.clip_mask_url ?? undefined,
+      clipBounds: lr.clip_bounds ?? undefined,
       fillColor: lr.fill_color ?? undefined,
       borderRadius: lr.border_radius ?? undefined,
       gradientStops: lr.gradient_stops ?? undefined,

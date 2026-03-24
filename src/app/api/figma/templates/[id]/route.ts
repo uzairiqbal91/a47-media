@@ -131,6 +131,8 @@ export async function PUT(
         const { error: layerError } = await supabase
           .from('figma_template_layers')
           .update({
+            layer_order: layerUpdate.layer_order,
+            layer_type: layerUpdate.layer_type,
             name: layerUpdate.name,
             x: layerUpdate.x,
             y: layerUpdate.y,
@@ -142,7 +144,9 @@ export async function PUT(
             requires_input: layerUpdate.requires_input,
             input_name: layerUpdate.input_name,
             fill_color: layerUpdate.fill_color,
+            clip_bounds: layerUpdate.clip_bounds,
             border_radius: layerUpdate.border_radius,
+            gradient_stops: layerUpdate.gradient_stops,
             font_family: layerUpdate.font_family,
             font_weight: layerUpdate.font_weight,
             font_size: layerUpdate.font_size,

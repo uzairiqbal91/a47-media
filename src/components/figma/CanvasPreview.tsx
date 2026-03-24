@@ -305,7 +305,14 @@ export function CanvasPreview({
               transition: isBeingDragged ? 'none' : 'box-shadow 0.15s',
               userSelect: 'none',
               pointerEvents: isLargeBackground ? 'none' : 'auto',
-              backgroundColor: layer.fillColor || 'transparent',
+              // Render gradient stops as CSS gradient for overlay layers
+              ...(layer.type === 'overlay' && layer.gradientStops && layer.gradientStops.length >= 2
+                ? {
+                    background: `linear-gradient(180deg, ${layer.gradientStops.map(s => `${s.color} ${s.position * 100}%`).join(', ')})`,
+                  }
+                : {
+                    backgroundColor: layer.fillColor || 'transparent',
+                  }),
             }}
           >
             {layer.assetUrl && layer.type !== 'text' && (
@@ -321,8 +328,7 @@ export function CanvasPreview({
                   inset: 0,
                   width: '100%',
                   height: '100%',
-                  objectFit: 'cover',
-                  objectPosition: 'center',
+                  objectFit: 'fill',
                   pointerEvents: 'none',
                 }}
               />

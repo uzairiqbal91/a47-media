@@ -38,9 +38,9 @@ export default function TemplateEditPage() {
   const [error, setError] = useState<string | null>(null)
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
 
-  // Panel visibility
-  const [showLayers, setShowLayers] = useState(false)
-  const [showProperties, setShowProperties] = useState(false)
+  // Panel visibility — show both panels by default
+  const [showLayers, setShowLayers] = useState(true)
+  const [showProperties, setShowProperties] = useState(true)
 
   const containerRef = useRef<HTMLDivElement>(null)
   const previewRendererRef = useRef<KonvaTemplateRendererHandle>(null)

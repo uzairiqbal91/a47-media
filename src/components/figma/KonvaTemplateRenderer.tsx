@@ -21,6 +21,8 @@ export interface KonvaTemplateRendererProps {
     color?: string
     stops?: { position: number; color: string }[]
   }
+  /** Figma composite preview — renders as base image for pixel-perfect static elements */
+  previewUrl?: string
   containerWidth: number
   containerHeight: number
   interactive?: boolean
@@ -383,6 +385,121 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
       layers.filter(l => l.visible !== false),
     [layers])
 
+    // Compute masked images: when user provides an image for a layer that has an asset PNG
+    // (exported by Figma with mask/clip baked in), apply the asset's alpha channel as a mask
+    // to the user image. This preserves clip shapes that Figma doesn't export as data.
+    // Canvas is sized to the VISIBLE area (not full oversized layer) so cover-crop is correct.
+    const maskedImages = useMemo(() => {
+      const result: Record<string, HTMLCanvasElement & { _visX: number; _visY: number; _visW: number; _visH: number }> = {}
+      for (const layer of layers) {
+        if (layer.type !== 'image') continue
+        const userImg = loadedImages[`input_${layer.id}`]
+        const assetImg = loadedImages[layer.id]
+        if (!userImg || !assetImg) continue
+
+        const aw = assetImg.naturalWidth || assetImg.width
+        const ah = assetImg.naturalHeight || assetImg.height
+        if (aw < 1 || ah < 1) continue
+
+        // Compute adapted layer bounds
+        const adapted = isAdapted ? adaptLayerToFormat(layer, width, height, nw, nh) : null
+        const lx = adapted ? adapted.x : layer.x
+        const ly = adapted ? adapted.y : layer.y
+        const lw = adapted ? adapted.w : layer.width
+        const lh = adapted ? adapted.h : layer.height
+
+        // Compute visible area (intersect layer bounds with clip/canvas bounds)
+        // Scale clip bounds when rendering at a different format than native
+        const cb = layer.clipBounds
+        let clipX0 = 0, clipY0 = 0, clipX1 = nw, clipY1 = nh
+        if (cb && isAdapted) {
+          const adaptedCb = adaptLayerToFormat(
+            { ...layer, x: cb.x, y: cb.y, width: cb.width, height: cb.height } as Layer,
+            width, height, nw, nh,
+          )
+          clipX0 = adaptedCb.x
+          clipY0 = adaptedCb.y
+          clipX1 = adaptedCb.x + adaptedCb.w
+          clipY1 = adaptedCb.y + adaptedCb.h
+        } else if (cb) {
+          clipX0 = cb.x
+          clipY0 = cb.y
+          clipX1 = cb.x + cb.width
+          clipY1 = cb.y + cb.height
+        }
+        const visX = Math.max(clipX0, lx)
+        const visY = Math.max(clipY0, ly)
+        const visW = Math.max(1, Math.min(clipX1, lx + lw) - visX)
+        const visH = Math.max(1, Math.min(clipY1, ly + lh) - visY)
+
+        // Map visible area back to asset pixel coordinates
+        const srcX = lw > 0 ? ((visX - lx) / lw) * aw : 0
+        const srcY = lh > 0 ? ((visY - ly) / lh) * ah : 0
+        const srcW = lw > 0 ? (visW / lw) * aw : aw
+        const srcH = lh > 0 ? (visH / lh) * ah : ah
+
+        // Check if asset has meaningful transparency in the visible area.
+        // If mostly opaque (e.g. weather template with baked-in circle overlay),
+        // skip masking — the user image should just cover-crop to the visible area.
+        // If asset has significant transparency (e.g. D-shape mask), apply alpha mask.
+        const checkCanvas = document.createElement('canvas')
+        const checkW = Math.min(Math.round(visW), 200) // sample at reduced res
+        const checkH = Math.min(Math.round(visH), 200)
+        checkCanvas.width = checkW
+        checkCanvas.height = checkH
+        const checkCtx = checkCanvas.getContext('2d')
+        if (!checkCtx) continue
+        checkCtx.drawImage(assetImg, srcX, srcY, srcW, srcH, 0, 0, checkW, checkH)
+        const checkData = checkCtx.getImageData(0, 0, checkW, checkH).data
+        let transparentPixels = 0
+        const totalPixels = checkW * checkH
+        for (let i = 3; i < checkData.length; i += 16) { // sample every 4th pixel
+          if (checkData[i] < 128) transparentPixels++
+        }
+        const transparentRatio = transparentPixels / Math.ceil(totalPixels / 4)
+        const cW = Math.round(visW)
+        const cH = Math.round(visH)
+
+        // Shared: user image cover-crop values
+        const natW = userImg.naturalWidth || userImg.width
+        const natH = userImg.naturalHeight || userImg.height
+        const coverScale = Math.max(visW / natW, visH / natH)
+        const drawW = Math.round(natW * coverScale)
+        const drawH = Math.round(natH * coverScale)
+        const drawX = Math.round((visW - drawW) / 2)
+        const drawY = Math.round((visH - drawH) / 2)
+
+        if (transparentRatio < 0.05) {
+          // Asset is mostly opaque — overlay elements (circles, shapes) are baked into
+          // the background image and can't be cleanly separated. Skip masking so the
+          // user image renders cleanly via cover-crop fallback.
+          continue
+        }
+
+        // Create canvas at visible area dimensions (proper cover-crop proportions)
+        const canvas = document.createElement('canvas') as HTMLCanvasElement & { _visX: number; _visY: number; _visW: number; _visH: number }
+        canvas.width = cW
+        canvas.height = cH
+        const ctx = canvas.getContext('2d')
+        if (!ctx) continue
+
+        // Draw user image cover-cropped to fill visible area
+        ctx.drawImage(userImg, drawX, drawY, drawW, drawH)
+
+        // Apply the visible portion of the asset as alpha mask
+        ctx.globalCompositeOperation = 'destination-in'
+        ctx.drawImage(assetImg, srcX, srcY, srcW, srcH, 0, 0, visW, visH)
+
+        // Store position info so renderer knows where to place it
+        canvas._visX = visX
+        canvas._visY = visY
+        canvas._visW = visW
+        canvas._visH = visH
+        result[layer.id] = canvas
+      }
+      return result
+    }, [layers, loadedImages, width, height, nw, nh, isAdapted])
+
     return (
       <div
         className="flex items-center justify-center"
@@ -425,6 +542,30 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
 
               // --- Shape layer ---
               if (layer.type === 'shape') {
+                // Prefer exported PNG if available (may have complex visual effects)
+                const shapeImg = loadedImages[layer.id]
+                if (shapeImg) {
+                  return (
+                    <KonvaImage
+                      key={layer.id}
+                      image={shapeImg}
+                      x={lx}
+                      y={ly}
+                      width={lw}
+                      height={lh}
+                      opacity={layer.opacity}
+                      rotation={layer.rotation || 0}
+                      draggable={interactive}
+                      stroke={isSelected ? '#007367' : undefined}
+                      strokeWidth={isSelected ? 2 : 0}
+                      onClick={() => onLayerSelect?.(layer.id)}
+                      onTap={() => onLayerSelect?.(layer.id)}
+                      onDragEnd={(e) => handleDragEnd(layer.id, e)}
+                    />
+                  )
+                }
+
+                // Fallback: simple rect with fill
                 return (
                   <Rect
                     key={layer.id}
@@ -446,8 +587,33 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                 )
               }
 
-              // --- Overlay layer (gradient) ---
+              // --- Overlay layer (gradient / complex shape PNG) ---
               if (layer.type === 'overlay') {
+                // Prefer the exported PNG — it preserves complex shapes, clip paths,
+                // and transparency cutouts that a simple gradient Rect cannot replicate.
+                const overlayImg = loadedImages[layer.id]
+                if (overlayImg) {
+                  return (
+                    <KonvaImage
+                      key={layer.id}
+                      image={overlayImg}
+                      x={lx}
+                      y={ly}
+                      width={lw}
+                      height={lh}
+                      opacity={layer.opacity}
+                      rotation={layer.rotation || 0}
+                      draggable={interactive}
+                      stroke={isSelected ? '#007367' : undefined}
+                      strokeWidth={isSelected ? 2 : 0}
+                      onClick={() => onLayerSelect?.(layer.id)}
+                      onTap={() => onLayerSelect?.(layer.id)}
+                      onDragEnd={(e) => handleDragEnd(layer.id, e)}
+                    />
+                  )
+                }
+
+                // Fallback: render as gradient/solid rect if no image available
                 const overlayProps: any = {
                   x: lx,
                   y: ly,
@@ -505,39 +671,25 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                   )
                 }
 
-                // Cover-crop decorative images to match CSS objectFit: cover
-                const decNatW = img.naturalWidth || img.width
-                const decNatH = img.naturalHeight || img.height
-                const decCoverScale = Math.max(lw / decNatW, lh / decNatH)
-                const decImgW = Math.round(decNatW * decCoverScale)
-                const decImgH = Math.round(decNatH * decCoverScale)
-                const decImgX = lx + Math.round((lw - decImgW) / 2)
-                const decImgY = ly + Math.round((lh - decImgH) / 2)
-
+                // Stretch to fill layer bounds (matches CSS objectFit: fill)
+                // Assets are pre-rendered PNGs at correct dimensions
                 return (
-                  <Group
+                  <KonvaImage
                     key={layer.id}
-                    clipX={lx}
-                    clipY={ly}
-                    clipWidth={lw}
-                    clipHeight={lh}
-                  >
-                    <KonvaImage
-                      image={img}
-                      x={decImgX}
-                      y={decImgY}
-                      width={decImgW}
-                      height={decImgH}
-                      opacity={layer.opacity}
-                      rotation={layer.rotation || 0}
-                      draggable={interactive}
-                      stroke={isSelected ? '#9CA3AF' : undefined}
-                      strokeWidth={isSelected ? 2 : 0}
-                      onClick={() => onLayerSelect?.(layer.id)}
-                      onTap={() => onLayerSelect?.(layer.id)}
-                      onDragEnd={(e) => handleDragEnd(layer.id, e)}
-                    />
-                  </Group>
+                    image={img}
+                    x={lx}
+                    y={ly}
+                    width={lw}
+                    height={lh}
+                    opacity={layer.opacity}
+                    rotation={layer.rotation || 0}
+                    draggable={interactive}
+                    stroke={isSelected ? '#9CA3AF' : undefined}
+                    strokeWidth={isSelected ? 2 : 0}
+                    onClick={() => onLayerSelect?.(layer.id)}
+                    onTap={() => onLayerSelect?.(layer.id)}
+                    onDragEnd={(e) => handleDragEnd(layer.id, e)}
+                  />
                 )
               }
 
@@ -546,12 +698,33 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                 const inputImg = loadedImages[`input_${layer.id}`]
                 const assetImg = loadedImages[layer.id]
                 const img = inputImg || assetImg
+                const isUserImage = !!inputImg
 
-                // Visible area: clip adapted layer bounds to canvas
-                const visX = Math.max(0, lx)
-                const visY = Math.max(0, ly)
-                const visRight = Math.min(width, lx + lw)
-                const visBottom = Math.min(height, ly + lh)
+                // Clip area: use clipBounds from parent FRAME if available, else clip to canvas bounds
+                // Scale clip bounds when rendering at a different format than native
+                const cb = layer.clipBounds
+                let clipX0 = 0, clipY0 = 0, clipX1 = width, clipY1 = height
+                if (cb && isAdapted) {
+                  const adapted = adaptLayerToFormat(
+                    { ...layer, x: cb.x, y: cb.y, width: cb.width, height: cb.height } as Layer,
+                    width, height, nw, nh,
+                  )
+                  clipX0 = adapted.x
+                  clipY0 = adapted.y
+                  clipX1 = adapted.x + adapted.w
+                  clipY1 = adapted.y + adapted.h
+                } else if (cb) {
+                  clipX0 = cb.x
+                  clipY0 = cb.y
+                  clipX1 = cb.x + cb.width
+                  clipY1 = cb.y + cb.height
+                }
+
+                // Visible area: intersect layer bounds with clip area
+                const visX = Math.max(clipX0, lx)
+                const visY = Math.max(clipY0, ly)
+                const visRight = Math.min(clipX1, lx + lw)
+                const visBottom = Math.min(clipY1, ly + lh)
                 const visW = Math.max(0, visRight - visX)
                 const visH = Math.max(0, visBottom - visY)
 
@@ -576,16 +749,69 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                   )
                 }
 
-                // Cover-crop: scale image proportionally to fill visible area,
-                // center, and clip overflow — equivalent to CSS objectFit: cover
-                const natW = img.naturalWidth || img.width
-                const natH = img.naturalHeight || img.height
-                const coverScale = Math.max(visW / natW, visH / natH)
-                const imgW = Math.round(natW * coverScale)
-                const imgH = Math.round(natH * coverScale)
-                const imgX = visX + Math.round((visW - imgW) / 2)
-                const imgY = visY + Math.round((visH - imgH) / 2)
+                if (isUserImage) {
+                  // Check for masked version (asset alpha applied to user image)
+                  // This preserves clip/mask shapes from the Figma design
+                  const maskedCanvas = maskedImages[layer.id]
+                  if (maskedCanvas) {
+                    // Canvas is already sized to the visible area with mask applied.
+                    // Render directly at the visible-area position stored on the canvas.
+                    const mcX = (maskedCanvas as any)._visX ?? visX
+                    const mcY = (maskedCanvas as any)._visY ?? visY
+                    const mcW = (maskedCanvas as any)._visW ?? visW
+                    const mcH = (maskedCanvas as any)._visH ?? visH
+                    return (
+                      <KonvaImage
+                        key={layer.id}
+                        image={maskedCanvas}
+                        x={mcX}
+                        y={mcY}
+                        width={mcW}
+                        height={mcH}
+                        opacity={layer.opacity}
+                        draggable={interactive}
+                        onClick={() => onLayerSelect?.(layer.id)}
+                        onTap={() => onLayerSelect?.(layer.id)}
+                        onDragEnd={(e) => handleDragEnd(layer.id, e)}
+                      />
+                    )
+                  }
 
+                  // Fallback: no asset mask — cover-crop user image to visible area
+                  const natW = img.naturalWidth || img.width
+                  const natH = img.naturalHeight || img.height
+                  const coverScale = Math.max(visW / natW, visH / natH)
+                  const imgW = Math.round(natW * coverScale)
+                  const imgH = Math.round(natH * coverScale)
+                  const imgX = visX + Math.round((visW - imgW) / 2)
+                  const imgY = visY + Math.round((visH - imgH) / 2)
+
+                  return (
+                    <Group
+                      key={layer.id}
+                      clipX={visX}
+                      clipY={visY}
+                      clipWidth={visW}
+                      clipHeight={visH}
+                    >
+                      <KonvaImage
+                        image={img}
+                        x={imgX}
+                        y={imgY}
+                        width={imgW}
+                        height={imgH}
+                        opacity={layer.opacity}
+                        draggable={interactive}
+                        onClick={() => onLayerSelect?.(layer.id)}
+                        onTap={() => onLayerSelect?.(layer.id)}
+                        onDragEnd={(e) => handleDragEnd(layer.id, e)}
+                      />
+                    </Group>
+                  )
+                }
+
+                // Asset image (default): render at full layer bounds, clip to visible area
+                // Asset PNGs are pre-rendered by Figma with masks/clips baked in
                 return (
                   <Group
                     key={layer.id}
@@ -596,10 +822,10 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                   >
                     <KonvaImage
                       image={img}
-                      x={imgX}
-                      y={imgY}
-                      width={imgW}
-                      height={imgH}
+                      x={lx}
+                      y={ly}
+                      width={lw}
+                      height={lh}
                       opacity={layer.opacity}
                       draggable={interactive}
                       onClick={() => onLayerSelect?.(layer.id)}
@@ -643,6 +869,52 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                 const scaledRadius = layer.borderRadius
                   ? Math.round(layer.borderRadius * (a ? Math.min(lw / layer.width, lh / layer.height) : 1))
                   : 0
+
+                // When interactive + has fillColor, wrap in Group so bg rect + text drag together
+                if (interactive && layer.fillColor) {
+                  return (
+                    <Group
+                      key={layer.id}
+                      x={lx}
+                      y={ly}
+                      draggable
+                      rotation={layer.rotation || 0}
+                      onClick={() => onLayerSelect?.(layer.id)}
+                      onTap={() => onLayerSelect?.(layer.id)}
+                      onDragEnd={(e) => handleDragEnd(layer.id, e)}
+                    >
+                      <Rect
+                        width={lw}
+                        height={lh}
+                        fill={layer.fillColor}
+                        cornerRadius={scaledRadius}
+                        listening={false}
+                      />
+                      <Text
+                        width={lw}
+                        height={lh}
+                        text={text}
+                        fontSize={fontSize}
+                        fontFamily={fontFamily}
+                        fontStyle={fontStyle}
+                        fill={layer.textColor || '#000000'}
+                        opacity={layer.opacity}
+                        align={layer.textAlign || 'left'}
+                        verticalAlign="top"
+                        lineHeight={lineHeightVal}
+                        letterSpacing={layer.letterSpacing || 0}
+                        stroke={isSelected ? '#007367' : undefined}
+                        strokeWidth={isSelected ? 1 : 0}
+                        hitFunc={(context, shape) => {
+                          context.beginPath()
+                          context.rect(0, 0, shape.width(), shape.height())
+                          context.closePath()
+                          context.fillStrokeShape(shape)
+                        }}
+                      />
+                    </Group>
+                  )
+                }
 
                 return (
                   <React.Fragment key={layer.id}>

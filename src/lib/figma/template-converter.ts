@@ -169,6 +169,24 @@ export async function convertFigmaToTemplate(
   const warnings: string[] = []
   const templates: ConvertedTemplate[] = []
 
+  // Debug: log raw children structure BEFORE flattening to see nesting + clipsContent
+  function logChildTree(children: any[], indent = 0) {
+    for (const c of children) {
+      const prefix = '  '.repeat(indent)
+      const hasClip = c.clipsContent ? ' [CLIPS]' : ''
+      const childCount = c.children?.length ? ` (${c.children.length} children)` : ''
+      const fills = c.fills?.map((f: any) => f.type).join(',') || ''
+      console.log(`${prefix}[raw-pre-flatten] "${c.name}" type=${c.type} pos=(${c.x},${c.y}) size=${c.width}x${c.height}${hasClip}${childCount} fills=[${fills}]`)
+      if (c.children?.length) logChildTree(c.children, indent + 1)
+    }
+  }
+  for (const page of pluginJson.pages) {
+    for (const frame of page.frames) {
+      console.log(`[raw-pre-flatten] Frame "${frame.name}" ${frame.width}x${frame.height} clipsContent=${frame.clipsContent}`)
+      logChildTree(frame.children)
+    }
+  }
+
   // Flatten nested frames
   const { pluginJson: flattened } = flattenPluginJson(pluginJson)
 
@@ -236,10 +254,24 @@ export async function convertFigmaToTemplate(
           }
         }
 
-        // Upload frame preview
+        // Upload frame preview (thumbnail for template cards)
         let previewUrl: string | null = null
         if (frame.framePreview) {
           previewUrl = await uploadPreview(serviceClient, userId, templateId, frame.framePreview)
+
+          // Also upload as composite.png — the full Figma composite used for rendering base.
+          // This survives editor auto-capture which overwrites preview.png.
+          try {
+            let compBase64 = frame.framePreview
+            if (compBase64.includes(',')) compBase64 = compBase64.split(',')[1]
+            const compBuffer = Buffer.from(compBase64, 'base64')
+            const compPath = `${userId}/${templateId}/composite.png`
+            await serviceClient.storage
+              .from('figma_templates')
+              .upload(compPath, compBuffer, { contentType: 'image/png', upsert: true })
+          } catch (compErr) {
+            console.warn('[template-converter] Composite upload warning:', compErr)
+          }
         }
 
         // Update preview URL on template
@@ -268,6 +300,7 @@ export async function convertFigmaToTemplate(
           input_name: layer.inputName || null,
           asset_url: assetUrlMap.get(layer.layerKey) || null,
           clip_mask_url: null,
+          clip_bounds: layer.clipBounds || null,
           fill_color: layer.fillColor || null,
           border_radius: layer.borderRadius || null,
           gradient_stops: layer.gradientStops || null,

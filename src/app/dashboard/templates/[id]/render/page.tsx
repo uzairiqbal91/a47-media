@@ -15,7 +15,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { ArrowLeft, Download, Loader2, AlertCircle, Info, ChevronDown, Monitor } from 'lucide-react'
 import { getTemplate } from '@/lib/figma/api'
-import { decodeAutomationConfig, applyAutomationConfig } from '@/lib/figma/template-storage'
+import { decodeAutomationConfig, applyAutomationConfig, loadTemplateOverrides, mergeTemplateWithOverrides } from '@/lib/figma/template-storage'
 import type { FigmaCanvasTemplate } from '@/lib/figma/types'
 import Link from 'next/link'
 
@@ -89,6 +89,12 @@ export default function TemplateRenderPage() {
     setError(null)
     try {
       let data = await getTemplate(id)
+
+      // Apply unsaved editor changes from localStorage (so render matches editor)
+      const overrides = loadTemplateOverrides(id)
+      if (overrides) {
+        data = mergeTemplateWithOverrides(data, overrides)
+      }
 
       // Apply URL automation config if present
       const configParam = searchParams.get('c')
@@ -266,6 +272,7 @@ export default function TemplateRenderPage() {
               layers={template.layers}
               values={values}
               background={template.background}
+              previewUrl={template.previewUrl}
               containerWidth={containerSize.w}
               containerHeight={containerSize.h}
             />

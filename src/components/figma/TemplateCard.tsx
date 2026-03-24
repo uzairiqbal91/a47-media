@@ -1,11 +1,12 @@
 'use client'
 
 import Link from 'next/link'
-import { MoreVertical, Pencil, ImageIcon } from 'lucide-react'
+import { MoreVertical, Pencil, ImageIcon, Trash2 } from 'lucide-react'
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 
@@ -15,9 +16,10 @@ interface TemplateCardProps {
   inputFieldCount: number
   previewUrl?: string | null
   dimensions?: string
+  onDelete?: (id: string) => void
 }
 
-export function TemplateCard({ id, name, inputFieldCount, previewUrl, dimensions }: TemplateCardProps) {
+export function TemplateCard({ id, name, inputFieldCount, previewUrl, dimensions, onDelete }: TemplateCardProps) {
   return (
     <div className="bg-card rounded-xl border hover:shadow-md hover:border-foreground/20 transition-all duration-300 overflow-hidden">
       {/* Thumbnail */}
@@ -61,6 +63,18 @@ export function TemplateCard({ id, name, inputFieldCount, previewUrl, dimensions
                   Render
                 </Link>
               </DropdownMenuItem>
+              {onDelete && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    onClick={() => onDelete(id)}
+                    className="flex items-center gap-2 cursor-pointer text-destructive focus:text-destructive"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Delete
+                  </DropdownMenuItem>
+                </>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
         </div>

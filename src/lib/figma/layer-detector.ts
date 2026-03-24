@@ -31,6 +31,7 @@ interface PluginChild {
   _fillColor?: string
   fill_color?: string
   _convertedLine?: boolean
+  _clipBounds?: { x: number; y: number; width: number; height: number }
   relativeTransform?: number[][]
   strokes?: any[]
   strokeWeight?: number
@@ -66,6 +67,7 @@ export interface DetectedLayer {
   minWords?: number
   maxWords?: number
   maxCharacters?: number
+  clipBounds?: { x: number; y: number; width: number; height: number }
 }
 
 export interface DetectedAsset {
@@ -103,6 +105,16 @@ function rgbaToHex(color: { r: number; g: number; b: number; a?: number }): stri
   return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`
 }
 
+/** Like rgbaToHex but preserves alpha — returns rgba() when alpha < 1 */
+function rgbaToColor(color: { r: number; g: number; b: number; a?: number }): string {
+  const a = color.a ?? 1
+  if (a >= 1) return rgbaToHex(color)
+  const r = Math.round(color.r * 255)
+  const g = Math.round(color.g * 255)
+  const b = Math.round(color.b * 255)
+  return `rgba(${r},${g},${b},${parseFloat(a.toFixed(3))})`
+}
+
 function hasImageFill(node: PluginChild): boolean {
   return !!node.fills?.some((f: any) => f.type === 'IMAGE')
 }
@@ -130,7 +142,7 @@ function extractGradientStops(node: PluginChild): { position: number; color: str
   if (!gradFill?.gradientStops) return undefined
   return gradFill.gradientStops.map((s: any) => ({
     position: s.position ?? 0,
-    color: s.color ? rgbaToHex(s.color) : '#000000',
+    color: s.color ? rgbaToColor(s.color) : '#000000',
   }))
 }
 
@@ -247,6 +259,7 @@ function detectTextLayer(
     minWords: limits.minWords,
     maxWords: limits.maxWords,
     maxCharacters: limits.maxCharacters,
+    clipBounds: node._clipBounds || undefined,
   }
 }
 
@@ -285,6 +298,7 @@ function detectOtherLayer(
         visible: node.visible !== false,
         requiresInput: true,
         inputName: matchNamePattern(name) || 'image',
+        clipBounds: node._clipBounds || undefined,
       },
       asset,
     }
@@ -300,6 +314,10 @@ function detectOtherLayer(
     const gradientStops = extractGradientStops(node)
     const fillColor = node._fillColor || node.fill_color || undefined
     if (gradientStops || (fillColor && coverageRatio > 0.5)) {
+      // Also store exported image as asset so CSS renderer can show it
+      const base64 = node.exportedImage || node.layerPreview || undefined
+      const asset = base64 ? { layerKey: sanitizeKey(node.id), base64 } : undefined
+
       return {
         layer: {
           layerKey: sanitizeKey(node.id),
@@ -315,18 +333,23 @@ function detectOtherLayer(
           requiresInput: false,
           gradientStops,
           fillColor: !gradientStops ? fillColor : undefined,
+          clipBounds: node._clipBounds || undefined,
         },
+        asset,
       }
     }
   }
 
-  // Shape: flattened frame with solid fill (banner bar, button, etc.)
+  // Shape: flattened frame or rectangle with solid fill (banner bar, button, etc.)
   if (node._flattenedFrame || node._convertedLine || (
-    hasSolidFill(node) && !hasImageFill(node) && !hasGradientFill(node) &&
-    !(node.exportedImage || node.layerPreview)
+    hasSolidFill(node) && !hasImageFill(node) && !hasGradientFill(node)
   )) {
     const fillColor = node._fillColor || node.fill_color || undefined
     if (fillColor) {
+      // Store exported image as asset for CSS renderer fallback
+      const base64 = node.exportedImage || node.layerPreview || undefined
+      const asset = base64 ? { layerKey: sanitizeKey(node.id), base64 } : undefined
+
       return {
         layer: {
           layerKey: sanitizeKey(node.id),
@@ -342,7 +365,9 @@ function detectOtherLayer(
           requiresInput: false,
           fillColor,
           borderRadius: node.cornerRadius || node.border_radius || undefined,
+          clipBounds: node._clipBounds || undefined,
         },
+        asset,
       }
     }
   }
@@ -364,6 +389,7 @@ function detectOtherLayer(
       rotation: node.rotation ?? 0,
       visible: node.visible !== false,
       requiresInput: false,
+      clipBounds: node._clipBounds || undefined,
     },
     asset,
   }
