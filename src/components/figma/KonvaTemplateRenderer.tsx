@@ -192,6 +192,7 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
     ref,
   ) {
     const stageRef = useRef<Konva.Stage>(null)
+    const contentLayerRef = useRef<Konva.Layer>(null)
     const autoScaleCacheRef = useRef<Map<string, number>>(new Map())
 
     // Responsive adaptation: when rendering at different dimensions than native
@@ -269,6 +270,14 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
 
       return () => { cancelled = true }
     }, [imageUrlsJson])
+
+    // Set high-quality image smoothing on content layer (stable ref, no re-mount)
+    useEffect(() => {
+      const layer = contentLayerRef.current
+      if (!layer) return
+      const ctx = (layer.getCanvas() as any)?.getContext()?._context as CanvasRenderingContext2D | undefined
+      if (ctx) ctx.imageSmoothingQuality = 'high'
+    })
 
     // Scale to fit container
     const scaleX = containerWidth / width
@@ -472,15 +481,8 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
             />
           </KonvaLayer>
 
-          {/* Content layers — high-quality image smoothing for upscaled images */}
-          <KonvaLayer
-            ref={(layer: any) => {
-              if (layer) {
-                const ctx = layer.getCanvas()?.getContext()?._context
-                if (ctx) ctx.imageSmoothingQuality = 'high'
-              }
-            }}
-          >
+          {/* Content layers */}
+          <KonvaLayer ref={contentLayerRef}>
             {sortedLayers.map((layer) => {
               const isSelected = interactive && selectedLayerId === layer.id
 
