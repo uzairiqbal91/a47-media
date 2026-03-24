@@ -134,8 +134,10 @@ function CancelledCard({ video, onClick, compact }: { video: AiVideoGeneration; 
 
 function CompletedCard({ video, onClick, compact }: { video: AiVideoGeneration; onClick: () => void; compact?: boolean }) {
   const thumbRef = useRef<HTMLVideoElement>(null)
+  // Pin URL on mount so background reupload URL swap doesn't restart playback
+  const [pinnedUrl] = useState(() => video.video_url)
 
-  if (!video.video_url) return null
+  if (!pinnedUrl) return null
 
   return (
     <div
@@ -152,7 +154,7 @@ function CompletedCard({ video, onClick, compact }: { video: AiVideoGeneration; 
       <div className="aspect-video relative">
         <video
           ref={thumbRef}
-          src={video.video_url}
+          src={pinnedUrl}
           muted
           playsInline
           preload="metadata"

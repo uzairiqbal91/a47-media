@@ -1,22 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import {
-  pollSeedanceJob,
-  isAllowedVideoUrl,
-} from '@/lib/ai/ai-video-providers'
+import { pollSeedanceJob } from '@/lib/ai/ai-video-providers'
 import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
-import { downloadAndUploadVideo, deleteVideoFromStorage, type StorageProvider } from '@/lib/storage/upload-video'
+import { deleteVideoFromStorage, type StorageProvider } from '@/lib/storage/upload-video'
+import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 
 function isStorageProvider(v: unknown): v is StorageProvider {
   return v === 'supabase' || v === 'tos'
 }
 
-// Allow up to 120s for download+reupload of large video files (Vercel serverless default is 10s)
-export const maxDuration = 120
+// No longer downloading/uploading in poll — just DB writes + external API poll. Keep 30s.
+export const maxDuration = 30
 
-// GET /api/ai-videos/[id] — poll status; triggers download+reupload on completion
+// GET /api/ai-videos/[id] — poll status; marks completed with CDN URL on success
 export async function GET(
   _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -95,17 +93,6 @@ export async function GET(
       const result = await pollSeedanceJob(row.external_task_id, apiKey)
 
       if (result.status === 'succeeded' && result.videoUrl) {
-        // SSRF check: validate hostname before fetching from external URL
-        if (!isAllowedVideoUrl(result.videoUrl)) {
-          await serviceClient
-            .from('ai_video_generations')
-            .update({ status: 'failed', error_message: 'Invalid video URL from provider' })
-            .eq('id', row.id)
-          await refundVideoCredits(serviceClient, row.id, user.id, row.credit_cost, 'invalid video URL')
-          return NextResponse.json({ ...row, status: 'failed' })
-        }
-
-        const pollClaimedAt = Date.now()
         // Idempotency guard: CAS transition processing → downloading.
         // If webhook already set status to 'downloading', this returns null and we bail.
         const { data: claimed } = await serviceClient
@@ -121,43 +108,32 @@ export async function GET(
           return NextResponse.json(row)
         }
 
-        // Download, validate, and upload to storage (shared with webhook handler)
-        const dlResult = await downloadAndUploadVideo({
-          videoUrl: result.videoUrl,
-          publisherId: row.publisher_id,
-          rowId: row.id,
-          serviceClient,
-        })
+        const t0 = Date.now()
+        const completionResult = await handleVideoCompletion(serviceClient, row, result.videoUrl, 'poll')
+        console.log(`[baseline-timing] ${row.id}: poll-to-completed=${Date.now() - t0}ms, via=poll`)
 
-        if (!dlResult.ok) {
-          await serviceClient
+        if (completionResult.success) {
+          // Slot opened — drain pending queue (fire-and-forget; cron is safety net)
+          drainPendingJobs(serviceClient).catch(err =>
+            console.error('[ai-videos] Background drain failed:', err)
+          )
+          // Re-fetch the completed row to return fresh data to client
+          const { data: completedRow } = await serviceClient
             .from('ai_video_generations')
-            .update({ status: 'failed', error_message: dlResult.reason })
+            .select('*')
             .eq('id', row.id)
-          await refundVideoCredits(serviceClient, row.id, user.id, row.credit_cost, dlResult.reason)
-          return NextResponse.json({ ...row, status: 'failed' })
+            .maybeSingle()
+          return NextResponse.json(completedRow ?? { ...row, status: 'completed', video_url: completionResult.videoUrl })
         }
 
-        const { data: completedRow } = await serviceClient
-          .from('ai_video_generations')
-          .update({
-            status: 'completed',
-            storage_path: dlResult.storagePath,
-            video_url: dlResult.videoUrl,
-            storage_provider: dlResult.storageProvider,
-            completed_at: new Date().toISOString(),
-            completed_via: 'poll',
-          })
-          .eq('id', row.id)
-          .select()
-          .single()
-
-        console.log(`[baseline-timing] ${row.id}: poll-to-completed=${Date.now() - pollClaimedAt}ms, size=${dlResult.fileSizeBytes}bytes, via=poll`)
-        // Slot opened — drain pending queue (fire-and-forget; cron is safety net)
-        drainPendingJobs(serviceClient).catch(err =>
-          console.error('[ai-videos] Background drain failed:', err)
-        )
-        return NextResponse.json(completedRow ?? { ...row, status: 'completed', video_url: dlResult.videoUrl })
+        if (completionResult.retryable) {
+          // Reset to processing so next poll can retry
+          await serviceClient
+            .from('ai_video_generations')
+            .update({ status: 'processing' })
+            .eq('id', row.id)
+        }
+        return NextResponse.json({ ...row, status: completionResult.retryable ? row.status : 'failed' })
       }
 
       if (result.status === 'failed') {

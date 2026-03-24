@@ -104,6 +104,9 @@ export function VideoLightbox({
   // Early return AFTER all hooks
   if (!video) return null
 
+  // Pin URL on mount so background reupload URL swap doesn't restart playback
+  const [pinnedUrl] = useState(() => video.video_url)
+
   const isProcessing = ['pending', 'processing', 'downloading'].includes(video.status)
   const isFailed = video.status === 'failed'
   const isCancelled = video.status === 'cancelled'
@@ -118,8 +121,8 @@ export function VideoLightbox({
   }
 
   const handleDownload = () => {
-    if (video.video_url) {
-      downloadFile(video.video_url, `ai-video-${video.id.slice(0, 8)}.mp4`)
+    if (pinnedUrl) {
+      downloadFile(pinnedUrl, `ai-video-${video.id.slice(0, 8)}.mp4`)
     }
   }
 
@@ -207,9 +210,9 @@ export function VideoLightbox({
                   <p className="text-xs text-green-400">Credits refunded</p>
                 )}
               </div>
-            ) : isCompleted && video.video_url ? (
+            ) : isCompleted && pinnedUrl ? (
               <video
-                src={video.video_url}
+                src={pinnedUrl}
                 controls
                 playsInline
                 preload="metadata"
@@ -247,9 +250,9 @@ export function VideoLightbox({
 
             {/* Action bar */}
             <div className="inline-flex items-center gap-1 bg-muted/50 backdrop-blur-xl rounded-full px-3 py-2 border border-border">
-              {isCompleted && video.video_url && (
+              {isCompleted && pinnedUrl && (
                 isIOS() ? (
-                  <a href={video.video_url} target="_blank" rel="noopener noreferrer">
+                  <a href={pinnedUrl} target="_blank" rel="noopener noreferrer">
                     <Button size="sm" variant="ghost" className="text-xs text-white hover:text-white hover:bg-white/10">
                       <Download className="h-3.5 w-3.5 mr-1.5" />
                       Save

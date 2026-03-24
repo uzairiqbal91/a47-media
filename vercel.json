@@ -7,6 +7,10 @@
     {
       "path": "/api/cron/ai-video-queue",
       "schedule": "* * * * *"
+    },
+    {
+      "path": "/api/cron/ai-video-reupload",
+      "schedule": "* * * * *"
     }
   ]
 }
