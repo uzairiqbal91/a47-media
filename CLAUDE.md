@@ -13,7 +13,14 @@ npm run dev                 # Dev server (http://localhost:3000)
 npm run build              # Production build
 ```
 
-**Key URLs**: `/dashboard`, `/dashboard/create`, `/dashboard/templates` (`?tab=brand-kit`), `/dashboard/library`, `/dashboard/ai-videos`, `/dashboard/ai-images`, `/dashboard/help`, `/mission-control`, `/w/[workspaceId]`
+**Key URLs**: `/dashboard`, `/dashboard/create`, `/dashboard/templates` (`?tab=brand-kit`), `/dashboard/library`, `/dashboard/ai-videos`, `/dashboard/ai-images`, `/dashboard/help`, `/mission-control`, `/w/[workspaceId]`, `/(marketing)` (landing page, solutions, platform, about, contact)
+
+### Branding & Meta
+- **Favicon**: `src/app/favicon.ico` (32x32), `src/app/icon.png` (32x32), `src/app/apple-icon.png` (180x180) — all from A47 logo
+- **OG image**: `src/app/opengraph-image.png` — static 1200x630 hero from Figma landing page design
+- **Logo wordmark**: `public/a47-logo.png` — "A47 Media" text logo (red A47, navy Media) from Figma
+- **Metadata**: Title "A47 Media - AI Video Studio" in `src/app/layout.tsx`
+- **Default signup credits**: 30 (in `src/lib/credits/constants.ts`)
 
 ---
 
@@ -32,7 +39,8 @@ npm run build              # Production build
 - **Agent chat rate limit**: Max 3 concurrent agent tasks per workspace. 10K char message limit. Agent loop max 15 iterations.
 - **Cursor pagination**: Content feed uses composite key `(created_at DESC, id DESC)`. Cursor values MUST be validated as ISO timestamp + UUID before interpolation into PostgREST filters (injection prevention).
 - **`.in()` URL length limit**: Supabase `.in('col', ids)` encodes as URL query params. Use `queryInChunks()` pattern (batch at 50 IDs) for large ID sets.
-- **`listUsers()` at scale**: Admin `listUsers({ perPage: N })` times out with 300+ auth users. Never use for bulk queries.
+- **`listUsers()` at scale**: Admin `listUsers({ perPage: N })` returns "Database error" beyond ~800 users (pagination bug). Never use for bulk queries — use SQL Editor (`SELECT FROM auth.users`) instead.
+- **Stress test cleanup (Mar 24, 2026)**: All test data removed. Scripts at `scripts/stress-test/cleanup-safe.ts` and `verify-data.ts`. Cleanup deletes in order: transactions → credits → videos → images → publishers → storage → auth. Safety: regex-validates all emails, batches `.in()` at 50, preserves real users. Remaining auth users invisible to API were deleted via SQL Editor (`DELETE FROM auth.users WHERE email LIKE '%@a47-test.local'`).
 
 ### TypeScript
 - Use `Array.from(new Set())` instead of `[...new Set()]`.
