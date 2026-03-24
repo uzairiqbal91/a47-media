@@ -195,43 +195,53 @@ export default function ResonancePage() {
       </section>
 
       {/* ── Stats with animated counters ── */}
-      <section className="mx-auto max-w-[1571px] px-[100px] py-[90px]">
-        <div className="grid grid-cols-3 gap-[24px]">
-          <div className="rounded-[10px] bg-[#FF3C51] px-[32px] py-[40px] text-center text-white">
-            <p className="font-['Saira_Semi_Condensed',sans-serif] text-[48px] font-bold">
-              <AnimatedCounter target={6} />
-            </p>
-            <p className="mt-[8px] font-['Montserrat',sans-serif] text-[16px] font-medium">
-              Platforms supported natively
-            </p>
-          </div>
-          <div className="rounded-[10px] bg-[#FF3C51] px-[32px] py-[40px] text-center text-white">
-            <p className="font-['Saira_Semi_Condensed',sans-serif] text-[48px] font-bold">
-              <AnimatedCounter target={1} suffix=" click" />
-            </p>
-            <p className="mt-[8px] font-['Montserrat',sans-serif] text-[16px] font-medium">
-              To publish everywhere
-            </p>
-          </div>
-          <div className="rounded-[10px] bg-[#FF3C51] px-[32px] py-[40px] text-center text-white">
-            <p className="font-['Saira_Semi_Condensed',sans-serif] text-[48px] font-bold">
-              <AnimatedCounter target={0} />
-            </p>
-            <p className="mt-[8px] font-['Montserrat',sans-serif] text-[16px] font-medium">
-              Manual formatting required
-            </p>
+      <section className="relative overflow-hidden bg-[#FFEEED]">
+        <div
+          className="pointer-events-none absolute inset-0 opacity-[0.08]"
+          style={{
+            backgroundImage:
+              'linear-gradient(to right, #FF3C51 1px, transparent 1px), linear-gradient(to bottom, #FF3C51 1px, transparent 1px)',
+            backgroundSize: '24px 24px',
+          }}
+        />
+        <div className="relative mx-auto max-w-[1571px] px-[100px] py-[90px]">
+          <div className="grid grid-cols-3 gap-[24px]">
+            <div className="rounded-[10px] bg-white px-[32px] py-[40px] text-center shadow-[0px_4px_20px_0px_rgba(0,0,0,0.04)]">
+              <p className="font-['Saira_Semi_Condensed',sans-serif] text-[48px] font-bold text-[#FF3C51]">
+                <AnimatedCounter target={6} />
+              </p>
+              <p className="mt-[8px] font-['Montserrat',sans-serif] text-[16px] font-medium text-[#12122E]">
+                Platforms supported natively
+              </p>
+            </div>
+            <div className="rounded-[10px] bg-white px-[32px] py-[40px] text-center shadow-[0px_4px_20px_0px_rgba(0,0,0,0.04)]">
+              <p className="font-['Saira_Semi_Condensed',sans-serif] text-[48px] font-bold text-[#FF3C51]">
+                <AnimatedCounter target={1} suffix=" click" />
+              </p>
+              <p className="mt-[8px] font-['Montserrat',sans-serif] text-[16px] font-medium text-[#12122E]">
+                To publish everywhere
+              </p>
+            </div>
+            <div className="rounded-[10px] bg-white px-[32px] py-[40px] text-center shadow-[0px_4px_20px_0px_rgba(0,0,0,0.04)]">
+              <p className="font-['Saira_Semi_Condensed',sans-serif] text-[48px] font-bold text-[#FF3C51]">
+                <AnimatedCounter target={0} />
+              </p>
+              <p className="mt-[8px] font-['Montserrat',sans-serif] text-[16px] font-medium text-[#12122E]">
+                Manual formatting required
+              </p>
+            </div>
           </div>
         </div>
       </section>
 
       {/* ── CTA ── */}
-      <section className="relative overflow-hidden bg-[#D5BAFF]">
+      <section className="relative overflow-hidden bg-[#FFEEED]">
         <div
-          className="pointer-events-none absolute inset-0 opacity-10"
+          className="pointer-events-none absolute inset-0 opacity-[0.08]"
           style={{
             backgroundImage:
-              'linear-gradient(to right, #12122E 1px, transparent 1px), linear-gradient(to bottom, #12122E 1px, transparent 1px)',
-            backgroundSize: '60px 60px',
+              'linear-gradient(to right, #FF3C51 1px, transparent 1px), linear-gradient(to bottom, #FF3C51 1px, transparent 1px)',
+            backgroundSize: '24px 24px',
           }}
         />
         <div className="relative mx-auto max-w-[1571px] px-[100px] py-[80px]">
@@ -240,10 +250,10 @@ export default function ResonancePage() {
               Get Started
             </span>
 
-            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] text-black">
-              <span className="bg-white px-[29px] py-[8px]">See how Resonance</span>
-              <br />
-              <span className="bg-white px-[29px] py-[8px]"> distributes  your content.</span>
+            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[1.4] text-black">
+              <span className="box-decoration-clone bg-white px-[29px] py-[8px]" style={{ WebkitBoxDecorationBreak: 'clone' }}>
+                See how Resonance<br />distributes your content.
+              </span>
             </h2>
 
             <p className="inline-block bg-white px-[22px] py-[9px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px] text-black">

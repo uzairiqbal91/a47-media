@@ -158,13 +158,13 @@ export default function ImprintPage() {
       </section>
 
       {/* ── CTA ── */}
-      <section className="relative overflow-hidden bg-[#D5BAFF]">
+      <section className="relative overflow-hidden bg-[#FFEEED]">
         <div
-          className="pointer-events-none absolute inset-0 opacity-10"
+          className="pointer-events-none absolute inset-0 opacity-[0.08]"
           style={{
             backgroundImage:
-              'linear-gradient(to right, #12122E 1px, transparent 1px), linear-gradient(to bottom, #12122E 1px, transparent 1px)',
-            backgroundSize: '60px 60px',
+              'linear-gradient(to right, #FF3C51 1px, transparent 1px), linear-gradient(to bottom, #FF3C51 1px, transparent 1px)',
+            backgroundSize: '24px 24px',
           }}
         />
         <div className="relative mx-auto max-w-[1571px] px-[100px] py-[80px]">

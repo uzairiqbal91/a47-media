@@ -151,9 +151,7 @@ export default function SocialBrandingPage() {
       </section>
 
       {/* ── Use Case Cards ── */}
-      <section className="relative overflow-hidden">
-        {/* Top decorative bar */}
-        <div className="absolute top-[-54px] left-[-13px] h-[168px] w-[1598px] rounded-[20px] bg-[#FFEEED]" />
+      <section className="relative overflow-hidden bg-[#FFEEED]">
         {/* Grid background */}
         <div
           className="pointer-events-none absolute inset-0 opacity-[0.08]"
@@ -163,27 +161,29 @@ export default function SocialBrandingPage() {
             backgroundSize: '24px 24px',
           }}
         />
-        {/* Bottom decorative bar */}
-        <div className="absolute bottom-[-54px] left-[-13px] h-[168px] w-[1598px] rounded-[20px] bg-[#FFEEED]" />
+        {/* Top gradient fade from page bg */}
+        <div className="absolute left-0 right-0 top-0 h-[168px] bg-gradient-to-b from-[#FAFAFC] to-transparent" />
+        {/* Bottom gradient fade to CTA */}
+        <div className="absolute left-0 right-0 bottom-0 h-[168px] bg-gradient-to-b from-transparent to-[#FFEEED]" />
 
-        <div className="relative mx-auto max-w-[1571px] px-[100px] py-[90px]">
-          <div className="grid grid-cols-2 gap-[24px]">
-            <div className="rounded-[10px] bg-[#FFF6E6] p-[32px]">
-              <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-[40px] font-bold leading-[40px] text-[#0D1137]">
+        <div className="relative mx-auto max-w-[1571px] px-[100px] py-[120px]">
+          <div className="grid grid-cols-2 gap-[38px]">
+            <div className="rounded-[10px] bg-white p-[32px] shadow-[0px_4px_20px_0px_rgba(0,0,0,0.04)]">
+              <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-[40px] text-[#0D1137]">
                 A CEO who wanted LinkedIn presence without the time
               </h3>
-              <p className="mt-[24px] font-['Montserrat',sans-serif] text-[17px] font-normal leading-[27.6px] text-[#4A5565]">
+              <p className="mt-[24px] font-['Montserrat',sans-serif] text-[16px] font-normal leading-[28px] text-[#4A5565]">
                 Imprint cloned their voice from keynote transcripts. Five posts
                 per week. Engagement tripled. Zero time from the CEO.
               </p>
             </div>
-            <div className="rounded-[10px] bg-[#ECFEF9] p-[32px]">
-              <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-[40px] font-bold leading-[40px] text-[#0D1137]">
+            <div className="rounded-[10px] bg-white p-[32px] shadow-[0px_4px_20px_0px_rgba(0,0,0,0.04)]">
+              <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-[40px] text-[#0D1137]">
                 An e-commerce brand needing 100+ product posts monthly
               </h3>
-              <p className="mt-[24px] font-['Montserrat',sans-serif] text-[17px] font-normal leading-[27.6px] text-[#4A5565]">
+              <p className="mt-[24px] font-['Montserrat',sans-serif] text-[16px] font-normal leading-[28px] text-[#4A5565]">
                 Canvas generates product posts from catalogue data. Resonance
-                distributes everywhere. Social Manager: now oversees instead of
+                distributes everywhere. Social manager now oversees instead of
                 creates.
               </p>
             </div>
@@ -192,13 +192,13 @@ export default function SocialBrandingPage() {
       </section>
 
       {/* ── CTA ── */}
-      <section className="relative overflow-hidden bg-[#D5BAFF]">
+      <section className="relative overflow-hidden bg-[#FFEEED]">
         <div
-          className="pointer-events-none absolute inset-0 opacity-10"
+          className="pointer-events-none absolute inset-0 opacity-[0.08]"
           style={{
             backgroundImage:
-              'linear-gradient(to right, #12122E 1px, transparent 1px), linear-gradient(to bottom, #12122E 1px, transparent 1px)',
-            backgroundSize: '60px 60px',
+              'linear-gradient(to right, #FF3C51 1px, transparent 1px), linear-gradient(to bottom, #FF3C51 1px, transparent 1px)',
+            backgroundSize: '24px 24px',
           }}
         />
         <div className="relative mx-auto max-w-[1571px] px-[100px] py-[80px]">
