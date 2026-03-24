@@ -108,9 +108,7 @@ export async function GET(
           return NextResponse.json(row)
         }
 
-        const t0 = Date.now()
         const completionResult = await handleVideoCompletion(serviceClient, row, result.videoUrl, 'poll')
-        console.log(`[baseline-timing] ${row.id}: poll-to-completed=${Date.now() - t0}ms, via=poll`)
 
         if (completionResult.success) {
           // Slot opened — drain pending queue (fire-and-forget; cron is safety net)

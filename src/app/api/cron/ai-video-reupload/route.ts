@@ -9,11 +9,15 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { downloadAndUploadVideo, deleteVideoFromStorage } from '@/lib/storage/upload-video'
+import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
 
 export const maxDuration = 120
 
 // Typed constant for intermediate status (prevents ghost-status typo bugs)
 const REUPLOAD_UPLOADING = 'uploading' as const
+
+// CDN URLs expire after 24h. Stop retrying after 12h to avoid wasting cron cycles.
+const MAX_REUPLOAD_AGE_MS = 12 * 60 * 60 * 1000
 
 export async function GET(request: NextRequest) {
   // Auth: verify Vercel Cron secret
@@ -37,10 +41,23 @@ export async function GET(request: NextRequest) {
     console.log(`[reupload] stale_reset: ${staleRows.length}`)
   }
 
+  // Expire old pending reuploads — CDN URLs are stale after 12h, no point retrying
+  const reuploadCutoff = new Date(Date.now() - MAX_REUPLOAD_AGE_MS).toISOString()
+  const { data: expiredRows } = await serviceClient
+    .from('ai_video_generations')
+    .update({ reupload_status: 'failed' })
+    .eq('reupload_status', 'pending')
+    .lt('completed_at', reuploadCutoff)
+    .select('id')
+
+  if (expiredRows?.length) {
+    console.warn(`[reupload] expired: ${expiredRows.length} rows past ${MAX_REUPLOAD_AGE_MS / 3600000}h cutoff`)
+  }
+
   // Find ONE pending reupload (FIFO by completion time)
   const { data: rows } = await serviceClient
     .from('ai_video_generations')
-    .select('id, publisher_id, provider_video_url, credit_cost')
+    .select('id, publisher_id, provider_video_url, credit_cost, completed_at')
     .eq('reupload_status', 'pending')
     .order('completed_at', { ascending: true })
     .limit(1)
@@ -58,6 +75,15 @@ export async function GET(request: NextRequest) {
       .update({ reupload_status: 'failed' })
       .eq('id', row.id)
     return NextResponse.json({ ok: true, processed: 0, reason: 'null provider_video_url' })
+  }
+
+  // SSRF defense-in-depth: re-validate URL before server-side fetch
+  if (!isAllowedVideoUrl(row.provider_video_url)) {
+    await serviceClient
+      .from('ai_video_generations')
+      .update({ reupload_status: 'failed' })
+      .eq('id', row.id)
+    return NextResponse.json({ ok: true, processed: 0, reason: 'SSRF check failed' })
   }
 
   // CAS: pending → uploading
@@ -125,12 +151,12 @@ export async function GET(request: NextRequest) {
     const message = error instanceof Error ? error.message : 'Unknown error'
     console.error(`[reupload] failed ${row.id}:`, message)
 
-    // Reset to pending for retry
+    // Reset to pending for retry (the 12h cutoff above prevents infinite loops)
     await serviceClient
       .from('ai_video_generations')
       .update({ reupload_status: 'pending' })
       .eq('id', row.id)
 
-    return NextResponse.json({ ok: true, processed: 0, error: message })
+    return NextResponse.json({ ok: true, processed: 0, error: 'reupload_failed' })
   }
 }

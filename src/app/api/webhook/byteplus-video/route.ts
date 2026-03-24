@@ -111,9 +111,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ received: true, ignored: true })
     }
 
-    const t0 = Date.now()
     const result = await handleVideoCompletion(serviceClient, row, videoUrl, 'webhook')
-    console.log(`[baseline-timing] ${row.id}: webhook-to-completed=${Date.now() - t0}ms, via=webhook`)
 
     if (result.success) {
       console.log('[byteplus-webhook] Video completed with CDN URL:', { rowId: row.id, videoUrl: videoUrl.slice(0, 80) })

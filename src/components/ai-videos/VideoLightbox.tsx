@@ -101,11 +101,12 @@ export function VideoLightbox({
     return () => clearInterval(id)
   }, [video])
 
+  // Pin URL on mount so background reupload URL swap doesn't restart playback
+  // Must be above early return to satisfy React Rules of Hooks
+  const [pinnedUrl] = useState(() => video?.video_url)
+
   // Early return AFTER all hooks
   if (!video) return null
-
-  // Pin URL on mount so background reupload URL swap doesn't restart playback
-  const [pinnedUrl] = useState(() => video.video_url)
 
   const isProcessing = ['pending', 'processing', 'downloading'].includes(video.status)
   const isFailed = video.status === 'failed'

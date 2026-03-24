@@ -18,6 +18,17 @@ if (!SUPABASE_URL || !SUPABASE_KEY) {
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_KEY)
 
+// SSRF allowlist — must match ALLOWED_VIDEO_HOSTS in ai-video-providers.ts
+const ALLOWED_HOSTS = ['volces.com', 'bytepluses.com']
+function isAllowedHost(url: string): boolean {
+  try {
+    const { hostname } = new URL(url)
+    return ALLOWED_HOSTS.some(h => hostname === h || hostname.endsWith('.' + h))
+  } catch {
+    return false
+  }
+}
+
 async function main() {
   // Find all videos stuck on CDN URLs
   const { data: stuck, error } = await supabase
@@ -40,14 +51,23 @@ async function main() {
 
   for (const row of stuck) {
     try {
+      // SSRF check — validate URL before fetching from operator's machine
+      if (!isAllowedHost(row.provider_video_url)) {
+        console.error(`[SKIP] ${row.id} — URL failed SSRF check: ${row.provider_video_url.slice(0, 80)}`)
+        failed++
+        continue
+      }
+
       // Check if CDN URL is still accessible
       const head = await fetch(row.provider_video_url, { method: 'HEAD' })
       if (!head.ok) {
         console.error(`[LOST] ${row.id} — CDN returned ${head.status}, refunding credits`)
-        await supabase.rpc('refund_video_credits', {
-          p_generation_id: row.id,
+        await supabase.rpc('refund_credits', {
           p_publisher_id: row.publisher_id,
-          p_credit_cost: row.credit_cost,
+          p_amount: row.credit_cost,
+          p_description: `AI Video refund — CDN URL expired during revert — ${row.credit_cost} credits`,
+          p_related_id: row.id,
+          p_video_gen_id: row.id,
         })
         await supabase
           .from('ai_video_generations')
