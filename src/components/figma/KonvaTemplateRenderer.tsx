@@ -66,8 +66,14 @@ function adaptLayerToFormat(
   let w = Math.round(layer.width * scaleX)
   let h = Math.round(layer.height * scaleY)
 
-  // Decoratives & banners: uniform scale to preserve aspect ratio (logos, icons, labels)
-  if (layer.type === 'decorative' || (layer.type === 'text' && layer.fillColor)) {
+  // Small decoratives/shapes (logos, icons): uniform scale to preserve aspect ratio.
+  // Large decoratives/shapes (background graphics extending beyond canvas): per-axis to fill canvas area.
+  // Text banners: always uniform.
+  const isSmall = layer.width <= nativeW * 0.5 && layer.height <= nativeH * 0.5
+  if ((layer.type === 'decorative' || layer.type === 'shape') && isSmall) {
+    w = Math.round(layer.width * sizeScale)
+    h = Math.round(layer.height * sizeScale)
+  } else if (layer.type === 'text' && layer.fillColor) {
     w = Math.round(layer.width * sizeScale)
     h = Math.round(layer.height * sizeScale)
   }
