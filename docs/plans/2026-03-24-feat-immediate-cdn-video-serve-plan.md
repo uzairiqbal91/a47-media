@@ -44,6 +44,39 @@ deepened: 2026-03-24
 
 ---
 
+## Test Results (2026-03-24)
+
+**Environment:** Vercel preview deploy (`feat/immediate-cdn-video-serve` branch)
+**Test video ID:** `90b60751-f358-43cc-9b6f-8425c177b1b2`
+**Model:** Seedance 1.5 Pro, 720p, 5s
+
+### Timeline
+
+| Event | Timestamp (UTC) | Delta |
+|-------|-----------------|-------|
+| Job created | 13:23:21 | — |
+| Video completed (CDN URL served) | 13:24:40 | +79s (generation time only) |
+| Cron reupload to Supabase | 13:30:20 | +5m 40s after completion |
+
+### Key Observations
+
+1. **Immediate CDN serve: WORKING** — `video_url` set to BytePlus CDN URL at completion, `reupload_status` = `pending`
+2. **Background reupload: WORKING** — cron swapped `video_url` to Supabase permanent URL, `reupload_status` = `completed`
+3. **`provider_video_url` preserved** — original CDN URL kept as a record after reupload
+4. **Webhook routed to preview** — `completed_via: webhook` confirmed our code handled it (not production)
+5. **Vercel crons don't run on preview deploys** — had to trigger manually via `curl`. Will run automatically on production.
+6. **CDN URL TTL:** 24h (`X-Tos-Expires=86400` in the signed URL) — confirmed sufficient
+
+### Queue System Compatibility
+
+Verified that `drainPendingJobs()` is unaffected:
+- Queue counts active jobs by `status IN ('processing', 'downloading')` — reupload_status is independent
+- `handleVideoCompletion` transitions `downloading → completed` (frees a slot), then `drainPendingJobs` fires to fill the slot
+- Both webhook and poll handlers call `drainPendingJobs` after completion — same as before
+- The reupload cron runs on a separate schedule and doesn't interact with the queue system at all
+
+---
+
 ## Overview
 
 After BytePlus finishes generating a video, the user currently waits an unknown duration (estimated 30-60s) while a Vercel serverless function downloads the video from BytePlus CDN and reuploads it to Supabase. This plan eliminates that wait by serving the BytePlus CDN URL immediately, then reuploading to Supabase in the background.
