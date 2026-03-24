@@ -37,11 +37,12 @@ export default function AboutPage() {
             {/* Right: brand card */}
             <div className="flex h-[300px] w-full md:h-[400px] lg:w-[540px] lg:shrink-0 items-center justify-center overflow-hidden rounded-[10px] bg-[#FBFBFC]">
               <div className="flex items-start gap-[14px] p-[16px]">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
+                <Image
                   src="/marketing/about/a47-logo-large.svg"
                   alt="A47"
-                  className="h-[42px] w-[110px]"
+                  width={110}
+                  height={42}
+                  unoptimized
                 />
                 <span className="font-['Montserrat',sans-serif] text-[60px] font-semibold leading-[40px] tracking-[0.744px] text-[#0A0A1F]">
                   Media
