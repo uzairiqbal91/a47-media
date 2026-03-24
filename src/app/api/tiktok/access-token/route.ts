@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
+import { OAUTH_TOKENS_BUCKET } from "@/lib/social/oauth-tokens-storage"
 import { cookies } from "next/headers"
 
 export async function POST(req: NextRequest) {
@@ -56,7 +57,7 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    const expiresAt = Date.now() + (tokenData.expires_in || 86400) * 1000
+    const expiresAt = Math.floor(Date.now() / 1000) + (tokenData.expires_in || 86400)
     const tokensToStore = {
       access_token: tokenData.access_token,
       refresh_token: tokenData.refresh_token,
@@ -71,7 +72,7 @@ export async function POST(req: NextRequest) {
     const tokenBuffer = Buffer.from(JSON.stringify(tokensToStore), "utf8")
 
     const { error: uploadError } = await serviceClient.storage
-      .from("videos")
+      .from(OAUTH_TOKENS_BUCKET)
       .upload(`${user.id}/tiktok/token.json`, tokenBuffer, {
         contentType: "application/json",
         upsert: true,
@@ -98,6 +99,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ message: "TikTok connected successfully!" })
   } catch (err) {
     console.error("[TikTok OAuth] Token exchange error:", err)
-    return NextResponse.json({ error: `Authentication failed: ${(err as Error).message}` }, { status: 400 })
+    return NextResponse.json({ error: "Authentication failed. Please try again." }, { status: 400 })
   }
 }

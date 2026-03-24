@@ -15,8 +15,8 @@ export const AI_VIDEO_MODELS = {
       ratio: {
         label: 'Aspect Ratio',
         type: 'icon-grid' as const,
-        choices: ['21:9', '16:9', '4:3', '1:1', '3:4', '9:16', 'adaptive'] as const,
-        labels: ['21:9', '16:9', '4:3', '1:1', '3:4', '9:16', 'Smart'] as const,
+        choices: ['16:9', '4:3', '1:1', '3:4', '9:16', 'adaptive'] as const,
+        labels: ['16:9', '4:3', '1:1', '3:4', '9:16', 'Smart'] as const,
         default: '16:9',
       },
       duration: {
@@ -40,7 +40,7 @@ export const AI_VIDEO_MODELS = {
         min: 1,
         max: 4,
         step: 1,
-        default: 1,
+        default: 2,
         suffix: '',
       },
       generateAudio: {
@@ -73,6 +73,7 @@ export interface SeedanceFormOptions {
   generateAudio: boolean
   firstFrameUrl?: string
   lastFrameUrl?: string
+  referenceImageUrl?: string
 }
 
 /** Credit cost multipliers — keyed by resolution for exhaustive checking */
@@ -112,7 +113,7 @@ export interface AiVideoGeneration {
   negative_prompt?: string | null
   model: ModelId
   options: Record<string, unknown>
-  status: 'pending' | 'processing' | 'completed' | 'failed' | 'cancelled'
+  status: 'pending' | 'processing' | 'downloading' | 'completed' | 'failed' | 'cancelled'
   external_task_id?: string | null
   storage_path?: string | null
   video_url?: string | null
@@ -120,7 +121,10 @@ export interface AiVideoGeneration {
   error_message?: string | null
   credit_cost: number
   credits_refunded: boolean
+  storage_provider: 'supabase' | 'tos'
   created_at: string
   updated_at: string
   completed_at?: string | null
+  queue_position?: number | null
+  parent_video_id?: string | null
 }

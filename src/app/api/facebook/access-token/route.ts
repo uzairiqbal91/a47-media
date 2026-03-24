@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
+import { OAUTH_TOKENS_BUCKET } from "@/lib/social/oauth-tokens-storage"
 import { cookies } from "next/headers"
 
 const GRAPH_API = "https://graph.facebook.com/v22.0"
@@ -106,7 +107,7 @@ export async function POST(req: NextRequest) {
     const tokenBuffer = Buffer.from(JSON.stringify(token_data, null, 2), "utf8")
 
     const { error: uploadError } = await serviceClient.storage
-      .from("videos")
+      .from(OAUTH_TOKENS_BUCKET)
       .upload(`${user.id}/facebook/token.json`, tokenBuffer, {
         contentType: "application/json",
         upsert: true,
@@ -140,6 +141,6 @@ export async function POST(req: NextRequest) {
     })
   } catch (err) {
     console.error("[Facebook OAuth] Token exchange error:", err)
-    return NextResponse.json({ error: `Authentication failed: ${(err as Error).message}` }, { status: 400 })
+    return NextResponse.json({ error: "Authentication failed. Please try again." }, { status: 400 })
   }
 }

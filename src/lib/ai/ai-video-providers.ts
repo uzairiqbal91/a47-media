@@ -34,14 +34,15 @@ export function isAllowedVideoUrl(url: string): boolean {
 const ARK_BASE = 'https://ark.ap-southeast.bytepluses.com/api/v3'
 
 export interface SeedanceOptions {
-  ratio: string           // '16:9', '9:16', '1:1', '4:3', '3:4', '21:9', 'adaptive'
+  ratio: string           // '16:9', '9:16', '1:1', '4:3', '3:4', 'adaptive'
   duration: number        // 4–12 integer seconds
   resolution: string      // '720p' | '1080p'
   generate_audio: boolean
   watermark: boolean
-  firstFrameUrl?: string  // optional — triggers I2V mode
-  lastFrameUrl?: string   // optional — can combine with firstFrameUrl
-  callbackUrl?: string    // optional — BytePlus sends status callbacks to this URL
+  firstFrameUrl?: string      // optional — triggers I2V mode
+  lastFrameUrl?: string       // optional — can combine with firstFrameUrl
+  referenceImageUrl?: string  // optional — influences style/subject without constraining frames
+  callbackUrl?: string        // optional — BytePlus sends status callbacks to this URL
 }
 // Note: quantity is deliberately excluded — it controls how many times route.ts
 // calls submitSeedanceJob(), not anything the provider needs to know.
@@ -63,14 +64,19 @@ function sleepWithJitter(ms: number): Promise<void> {
 export async function submitSeedanceJob(
   prompt: string,
   options: SeedanceOptions,
-  negativePrompt?: string | null
+  negativePrompt?: string | null,
+  apiKeyOverride?: string
 ): Promise<string> {
-  const apiKey = process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
-  if (!apiKey) throw new Error('ARK_API_KEY / BYTEPLUS_API_KEY not configured')
+  const apiKey = apiKeyOverride || process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
+  if (!apiKey) throw new Error('BYTEPLUS_MODELARK_API_KEY / BYTEPLUS_API_KEY not configured')
 
   // Build content array — images before text (BytePlus convention)
   const content: { type: string; text?: string; image_url?: { url: string }; role?: string }[] = []
 
+  // Reference image — no role field (influences style/subject without constraining frames)
+  if (options.referenceImageUrl) {
+    content.push({ type: 'image_url', image_url: { url: options.referenceImageUrl } })
+  }
   if (options.firstFrameUrl) {
     content.push({ type: 'image_url', image_url: { url: options.firstFrameUrl }, role: 'first_frame' })
   }
@@ -132,12 +138,13 @@ export async function submitSeedanceJob(
   throw lastError ?? new Error('Seedance submit failed after retries')
 }
 
-export async function pollSeedanceJob(taskId: string): Promise<{
+export async function pollSeedanceJob(taskId: string, apiKeyOverride?: string): Promise<{
   status: 'pending' | 'processing' | 'succeeded' | 'failed'
   videoUrl?: string
+  errorMessage?: string
 }> {
-  const apiKey = process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
-  if (!apiKey) throw new Error('ARK_API_KEY / BYTEPLUS_API_KEY not configured')
+  const apiKey = apiKeyOverride || process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
+  if (!apiKey) throw new Error('BYTEPLUS_MODELARK_API_KEY / BYTEPLUS_API_KEY not configured')
 
   const res = await fetch(`${ARK_BASE}/contents/generations/tasks/${encodeURIComponent(taskId)}`, {
     headers: { 'Authorization': `Bearer ${apiKey}` },
@@ -151,8 +158,16 @@ export async function pollSeedanceJob(taskId: string): Promise<{
   const raw: string = data.status ?? 'failed'
   const status = raw === 'submitted' ? 'pending' : raw as 'pending' | 'processing' | 'succeeded' | 'failed'
 
+  // Extract error detail from BytePlus response (may be in error.message, error.code, or message)
+  let errorMessage: string | undefined
+  if (status === 'failed') {
+    const reason = data.error?.message || data.error?.code || data.message || data.reason
+    errorMessage = reason ? String(reason).slice(0, 200) : 'Model generation failed'
+  }
+
   return {
     status,
     videoUrl: status === 'succeeded' ? (data.content?.video_url as string | undefined) : undefined,
+    errorMessage,
   }
 }

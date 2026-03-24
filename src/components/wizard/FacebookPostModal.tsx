@@ -13,13 +13,18 @@ import type { WizardData } from '@/types/wizard'
 interface FacebookPostModalProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  wizardData: WizardData
+  wizardData?: WizardData
   videoUrl: string
   contentOutputId: string
+  /** Fallbacks used when posting from Library (no wizardData). */
+  videoTitle?: string
+  summary?: string
+  category?: string
   onPosted?: () => void
+  postType?: 'video' | 'single_photo' | 'multi_photo'
 }
 
-type ModalState = 'idle' | 'loading_pages' | 'uploading' | 'success' | 'error'
+type ModalState = 'idle' | 'loading_pages' | 'loading_images' | 'uploading' | 'success' | 'error'
 
 interface FacebookPage {
   page_id: string
@@ -30,10 +35,10 @@ interface FacebookPage {
 const FB_TITLE_MAX = 100
 const FB_DESCRIPTION_MAX = 5000
 
-function generateDefaultTitle(wizardData: WizardData): string {
-  const articleTitle = wizardData.article?.title || ''
-  const angleTitle = wizardData.angles?.[wizardData.selectedAngle ?? 0]?.angle_title
-    || wizardData.angles?.[wizardData.selectedAngle ?? 0]?.title
+function generateDefaultTitle(wizardData?: WizardData, videoTitle?: string): string {
+  const articleTitle = wizardData?.article?.title || videoTitle || ''
+  const angleTitle = wizardData?.angles?.[wizardData.selectedAngle ?? 0]?.angle_title
+    || wizardData?.angles?.[wizardData.selectedAngle ?? 0]?.title
     || ''
 
   if (articleTitle && angleTitle) {
@@ -43,13 +48,13 @@ function generateDefaultTitle(wizardData: WizardData): string {
   return articleTitle.slice(0, FB_TITLE_MAX) || 'Untitled Video'
 }
 
-function generateDefaultDescription(wizardData: WizardData): string {
+function generateDefaultDescription(wizardData?: WizardData, summary?: string): string {
   const parts: string[] = []
 
-  const summary = wizardData.article?.summary || wizardData.article?.blurb || ''
-  if (summary) parts.push(summary)
+  const bestSummary = wizardData?.article?.summary || wizardData?.article?.blurb || summary || ''
+  if (bestSummary) parts.push(bestSummary)
 
-  const angle = wizardData.angles?.[wizardData.selectedAngle ?? 0]
+  const angle = wizardData?.angles?.[wizardData.selectedAngle ?? 0]
   if (angle?.one_sentence_thesis) parts.push(angle.one_sentence_thesis)
 
   parts.push('Produced with A47 Media Workbench')
@@ -64,7 +69,11 @@ export function FacebookPostModal({
   wizardData,
   videoUrl,
   contentOutputId,
+  videoTitle,
+  summary,
+  category,
   onPosted,
+  postType = 'video',
 }: FacebookPostModalProps) {
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
@@ -75,16 +84,18 @@ export function FacebookPostModal({
   const [errorMessage, setErrorMessage] = useState('')
   const [facebookUrl, setFacebookUrl] = useState('')
   const [pollingCount, setPollingCount] = useState(0)
+  const [imageUrls, setImageUrls] = useState<string[]>([])
 
   // Fetch pages and pre-fill form on open
   useEffect(() => {
     if (!open || (modalState !== 'idle' && modalState !== 'error')) return
 
-    setTitle(generateDefaultTitle(wizardData))
-    setDescription(generateDefaultDescription(wizardData))
+    setTitle(generateDefaultTitle(wizardData, videoTitle))
+    setDescription(generateDefaultDescription(wizardData, summary))
     setErrorMessage('')
     setFacebookUrl('')
     setPollingCount(0)
+    setImageUrls([])
 
     // Fetch user's Facebook pages
     setModalState('loading_pages')
@@ -107,7 +118,33 @@ export function FacebookPostModal({
         setTargetType('personal')
         setModalState('idle')
       })
-  }, [open, wizardData]) // eslint-disable-line react-hooks/exhaustive-deps
+    if (postType === 'single_photo' || postType === 'multi_photo') {
+      const supabase = createClient()
+      setModalState('loading_images')
+      Promise.resolve(
+        supabase
+          .from('content_outputs')
+          .select('infographic_image, generated_image_urls')
+          .eq('id', contentOutputId)
+          .single()
+      )
+        .then(({ data }) => {
+          const urls: string[] = []
+          if (data?.infographic_image?.image_url) {
+            urls.push(data.infographic_image.image_url)
+          }
+          if (Array.isArray(data?.generated_image_urls)) {
+            for (const url of data.generated_image_urls) {
+              if (typeof url === 'string') urls.push(url)
+            }
+          }
+          setImageUrls(Array.from(new Set(urls)))
+        })
+        .finally(() => {
+          setModalState('idle')
+        })
+    }
+  }, [open, wizardData, videoTitle, summary, category, postType, contentOutputId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Poll for upload completion after submitting
   useEffect(() => {
@@ -126,21 +163,22 @@ export function FacebookPostModal({
       try {
         const supabase = createClient()
         const { data } = await supabase
-          .from('content_outputs')
-          .select('facebook_upload_status, facebook_video_id, facebook_url')
-          .eq('id', contentOutputId)
-          .single()
+          .from('content_output_posts')
+          .select('status, url, error_message')
+          .eq('content_output_id', contentOutputId)
+          .eq('platform', 'facebook')
+          .maybeSingle()
 
-        if (data?.facebook_upload_status === 'completed' && data?.facebook_url) {
-          setFacebookUrl(data.facebook_url)
+        if (data?.status === 'completed') {
+          if (data?.url) setFacebookUrl(data.url)
           setModalState('success')
           onPosted?.()
           return
         }
 
-        if (data?.facebook_upload_status === 'failed') {
+        if (data?.status === 'failed') {
           setModalState('error')
-          setErrorMessage('Facebook upload failed. Please try again.')
+          setErrorMessage(data?.error_message || 'Facebook upload failed. Please try again.')
           return
         }
       } catch (err) {
@@ -173,16 +211,44 @@ export function FacebookPostModal({
     setPollingCount(0)
 
     try {
-      const res = await fetch('/api/facebook/post-video', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          content_output_id: contentOutputId,
+      let endpoint = '/api/facebook/post-video'
+      let body: Record<string, unknown> = {
+        content_output_id: contentOutputId,
+        target_type: targetType,
+        page_id: targetType === 'page' ? selectedPageId : undefined,
+      }
+
+      if (postType === 'single_photo') {
+        if (!imageUrls.length) {
+          throw new Error('No images found on this content output.')
+        }
+        endpoint = '/api/facebook/post-photo'
+        body = {
+          ...body,
+          caption: description.trim() || title.trim(),
+        }
+      } else if (postType === 'multi_photo') {
+        if (!imageUrls.length) {
+          throw new Error('No images found on this content output.')
+        }
+        endpoint = '/api/facebook/post-multi-photo'
+        body = {
+          ...body,
+          message: description.trim() || title.trim(),
+        }
+      } else {
+        endpoint = '/api/facebook/post-video'
+        body = {
+          ...body,
           title: title.trim(),
           description: description.trim(),
-          target_type: targetType,
-          page_id: targetType === 'page' ? selectedPageId : undefined,
-        }),
+        }
+      }
+
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
       })
 
       if (!res.ok) {
@@ -207,7 +273,8 @@ export function FacebookPostModal({
     onOpenChange(open)
   }
 
-  const isFormDisabled = modalState === 'uploading' || modalState === 'success' || modalState === 'loading_pages'
+  const isFormDisabled =
+    modalState === 'uploading' || modalState === 'success' || modalState === 'loading_pages' || modalState === 'loading_images'
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
@@ -215,7 +282,11 @@ export function FacebookPostModal({
         <DialogHeader>
           <DialogTitle className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold flex items-center gap-2">
             <Facebook className="h-5 w-5 text-[#1877F2]" />
-            Post to Facebook
+            {postType === 'single_photo'
+              ? 'Post photo to Facebook'
+              : postType === 'multi_photo'
+                ? 'Post photos to Facebook'
+                : 'Post to Facebook'}
           </DialogTitle>
         </DialogHeader>
 
@@ -225,12 +296,12 @@ export function FacebookPostModal({
             <div className="flex flex-col items-center gap-3">
               <CheckCircle className="w-12 h-12 text-emerald-500" />
               <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-lg font-bold text-foreground">
-                {facebookUrl ? 'Video Posted!' : 'Upload in Progress'}
+                {facebookUrl ? 'Post Published!' : 'Upload in Progress'}
               </h3>
               <p className="text-sm text-muted-foreground text-center font-['Montserrat',sans-serif]">
                 {facebookUrl
-                  ? 'Your video has been uploaded to Facebook successfully.'
-                  : 'Your video is being uploaded. It may take a few minutes to appear.'}
+                  ? 'Your content has been uploaded to Facebook successfully.'
+                  : 'Your content is being uploaded. It may take a few minutes to appear.'}
               </p>
             </div>
             {facebookUrl && (
@@ -318,6 +389,40 @@ export function FacebookPostModal({
                 </div>
               )}
             </div>
+
+            {(postType === 'single_photo' || postType === 'multi_photo') && (
+              <div className="space-y-2">
+                <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
+                  Images to include {imageUrls.length ? `(${imageUrls.length})` : ''}
+                </Label>
+                <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                  Photos will be posted to Facebook using high-quality image URLs from this content output.
+                </p>
+                {modalState === 'loading_images' && (
+                  <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                    Loading images from this output...
+                  </p>
+                )}
+                {modalState !== 'loading_images' && imageUrls.length === 0 && (
+                  <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                    No images were found on this content output.
+                  </p>
+                )}
+                {imageUrls.length > 0 && (
+                  <div className="grid grid-cols-3 gap-2">
+                    {imageUrls.map(url => (
+                      <div
+                        key={url}
+                        className="relative w-full pb-[100%] overflow-hidden rounded-sm border bg-muted"
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={url} alt="" className="absolute inset-0 h-full w-full object-cover" />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="space-y-2">
               <div className="flex items-center justify-between">

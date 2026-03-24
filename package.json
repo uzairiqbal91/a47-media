@@ -9,6 +9,7 @@
     "export": "next export"
   },
   "dependencies": {
+    "@calcom/embed-react": "^1.5.3",
     "@radix-ui/react-accordion": "^1.2.12",
     "@radix-ui/react-avatar": "^1.1.11",
     "@radix-ui/react-dialog": "^1.1.15",
@@ -26,10 +27,12 @@
     "@supabase/supabase-js": "^2.97.0",
     "@tanstack/react-query": "^5.17.19",
     "@vercel/analytics": "^1.6.1",
+    "@volcengine/tos-sdk": "^2.9.0",
     "cheerio": "^1.2.0",
     "class-variance-authority": "^0.7.0",
     "clsx": "^2.1.0",
     "date-fns": "^3.3.1",
+    "embla-carousel-react": "^8.6.0",
     "express": "^5.2.1",
     "googleapis": "^171.4.0",
     "gsap": "^3.14.2",
@@ -39,7 +42,8 @@
     "lucide-react": "^0.574.0",
     "mammoth": "^1.11.0",
     "motion": "^12.34.1",
-    "next": "16.1.6",
+    "next": "16.2.0",
+    "puppeteer": "^24.40.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "react-is": "^19.2.4",
@@ -67,5 +71,10 @@
     "postcss": "^8.4.33",
     "tailwindcss": "^3.4.1",
     "typescript": "^5.3.3"
+  },
+  "overrides": {
+    "@volcengine/tos-sdk": {
+      "axios": "^1.8.2"
+    }
   }
 }

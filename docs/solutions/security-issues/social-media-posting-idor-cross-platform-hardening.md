@@ -203,8 +203,8 @@ Run this 5-platform x 5-scenario matrix (25 requests) on every PR.
 ## Known Remaining Gaps
 
 1. **Missing `maxDuration`**: Facebook, TikTok, Instagram use `after()` but don't export `maxDuration = 300`
-2. **No duplicate upload guard**: No check for `{platform}_upload_status === "uploading"` before starting new upload
-3. **Facebook missing error details**: Sets `"failed"` status but doesn't persist `facebook_upload_error` string
+2. **No duplicate upload guard**: No check for an existing `content_output_posts` row with `status === 'uploading'` (per `{ content_output_id, platform }`) before starting a new upload
+3. **Missing error details persistence**: Ensure failures persist a human-safe `error_message` in `content_output_posts` (and surface it in the UI), not ad-hoc `{platform}_upload_error` columns on `content_outputs`
 4. **TikTok server-side caption validation**: Client enforces 2200 char limit but server doesn't validate
 
 ## Cross-References

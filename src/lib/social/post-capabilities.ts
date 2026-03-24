@@ -1,0 +1,147 @@
+/**
+ * Single source of truth for "content_output → postable platforms".
+ * Capabilities are derived from the content_output row; platform availability
+ * is determined by PLATFORM_CONTENT_MATRIX + capabilities.
+ */
+
+export type PostContentKind = 'video' | 'text' | 'image' | 'carousel'
+
+export interface ContentOutputCapabilities {
+  hasVideo: boolean
+  hasText: boolean
+  hasImage: boolean
+  hasCarousel: boolean
+}
+
+/** Which platforms support each content kind. Used by getPostablePlatforms(). */
+export const PLATFORM_CONTENT_MATRIX: Record<PostContentKind, string[]> = {
+  video: ['youtube', 'tiktok', 'facebook', 'x', 'instagram'],
+  text: ['linkedin', 'x'],
+  image: ['facebook', 'x', 'instagram', 'linkedin'],
+  carousel: ['instagram', 'facebook', 'linkedin'],
+}
+
+import type { ContentOutputDetails } from '@/types/content-output'
+import {
+  isBlogPostOutput,
+  isLinkedInPostOutput,
+  isNewsletterOutput,
+  isTweetThreadOutput,
+} from '@/types/text-content'
+
+/** @deprecated Use ContentOutputDetails from @/types/content-output instead. */
+export type ContentOutputDetailsLike = Pick<
+  ContentOutputDetails,
+  'content' | 'carousel_copy' | 'video_status' | 'video_url' | 'infographic_image' | 'generated_image_urls'
+>
+
+/**
+ * Extract best available text from content_output (content body/sections or carousel slide text).
+ * Used for LinkedIn default text, Copy button, and hasText capability.
+ */
+export function extractBestText(details: ContentOutputDetailsLike | null | undefined): string {
+  if (!details) return ''
+
+  const content = details.content
+  if (content) {
+    if (typeof content === 'string') return content
+
+    // Use type guards to safely extract text from known AI output formats.
+    // Each format wraps content inside { generation_meta, content: { ... }, quality_checks }.
+    if (isLinkedInPostOutput(content)) {
+      return content.content.full_text
+    }
+
+    if (isBlogPostOutput(content)) {
+      return [
+        content.content.title,
+        content.content.introduction,
+        ...content.content.sections.map((s) => `${s.heading}\n${s.body}`),
+        content.content.conclusion,
+      ].join('\n\n')
+    }
+
+    if (isNewsletterOutput(content)) {
+      return [
+        content.content.greeting,
+        content.content.introduction,
+        ...content.content.sections.map((s) => `${s.heading}\n${s.body}`),
+        content.content.sign_off,
+      ].join('\n\n')
+    }
+
+    if (isTweetThreadOutput(content)) {
+      return Array.from(content.content.tweets)
+        .sort((a, b) => a.position - b.position)
+        .map((t) => t.text)
+        .join('\n\n')
+    }
+
+    // Fallback for unrecognised structured content — duck-type common fields
+    const inner = typeof (content as Record<string, unknown>)?.content === 'object'
+      && (content as Record<string, unknown>).content !== null
+      ? (content as Record<string, unknown>).content as Record<string, unknown>
+      : content as Record<string, unknown>
+
+    if (typeof inner?.full_text === 'string') return inner.full_text
+    if (typeof inner?.body === 'string') return inner.body as string
+    if (typeof inner?.text === 'string') return inner.text as string
+
+    // Never fall back to JSON.stringify — raw JSON is not valid post text
+  }
+
+  const slides = details.carousel_copy?.slides
+  if (Array.isArray(slides) && slides.length > 0) {
+    const parts: string[] = []
+    for (const slide of slides) {
+      const c = slide?.content
+      if (c && typeof c === 'object') {
+        const texts = Object.values(c).filter((v): v is string => typeof v === 'string')
+        if (texts.length) parts.push(texts.join(' '))
+      }
+    }
+    if (parts.length) return parts.join('\n\n')
+  }
+
+  return ''
+}
+
+/**
+ * Derive post capabilities from a content_output row (or details-like object).
+ * Does not depend on run format; only on the actual fields present.
+ */
+export function getCapabilities(details: ContentOutputDetailsLike | null | undefined): ContentOutputCapabilities {
+  if (!details) {
+    return { hasVideo: false, hasText: false, hasImage: false, hasCarousel: false }
+  }
+
+  const hasVideo =
+    details.video_status === 'completed' && !!details.video_url
+
+  const text = extractBestText(details)
+  const hasText = text.trim().length > 0
+
+  const hasImage = !!(details.infographic_image?.image_url)
+
+  const urls = details.generated_image_urls
+  const hasCarousel = Array.isArray(urls) && urls.length >= 2
+
+  return { hasVideo, hasText, hasImage, hasCarousel }
+}
+
+/**
+ * Return list of platforms this output can be posted to based on capabilities.
+ * Uses PLATFORM_CONTENT_MATRIX; each true capability adds its platforms (deduped).
+ */
+export function getPostablePlatforms(caps: ContentOutputCapabilities): string[] {
+  const set = new Set<string>()
+  if (caps.hasVideo) PLATFORM_CONTENT_MATRIX.video.forEach((p) => set.add(p))
+  if (caps.hasText) PLATFORM_CONTENT_MATRIX.text.forEach((p) => set.add(p))
+  if (caps.hasImage) PLATFORM_CONTENT_MATRIX.image.forEach((p) => set.add(p))
+  if (caps.hasCarousel) PLATFORM_CONTENT_MATRIX.carousel.forEach((p) => set.add(p))
+  return Array.from(set)
+}
+
+export function canPostTo(platform: string, caps: ContentOutputCapabilities): boolean {
+  return getPostablePlatforms(caps).includes(platform)
+}

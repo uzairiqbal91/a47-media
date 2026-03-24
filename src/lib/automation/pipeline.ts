@@ -40,6 +40,7 @@ import type { AudioFileMetadata } from '@/types/database'
 import { synthesizeAudio, buildAudioFileMetadata } from '@/lib/audio/synthesize-audio'
 import { selectArticle } from './article-selector'
 import { selectBestAngle } from './angle-selector'
+import { prepareRun, routeByFormat } from './orchestrator'
 import { CAROUSEL_FORMATS, ASPECT_RATIO_DIMENSIONS, VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
 import { fetchBrandContext } from '@/lib/rag/brand-context'
 
@@ -1138,9 +1139,13 @@ interface NotificationParams {
  * Run the full content generation pipeline for an automation.
  * Used by both Vercel Cron (scheduled) and "Run Now" (manual trigger).
  *
+ * Delegates to prepareRun() + routeByFormat() from orchestrator.ts (single source of truth).
+ * Wraps with automation-specific concerns: notifications, stats, logging.
+ *
  * Status lifecycle: generating → completed (success) | failed (error)
  */
 export async function executeAutomation(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   automation: any,
   client: SupabaseClient
 ): Promise<ExecutionResult> {
@@ -1151,28 +1156,7 @@ export async function executeAutomation(
   console.log(`[AutomationExecute] Running automation "${automation.name}" (${automationId})`)
 
   try {
-    // Expire stale runs stuck in 'generating' for over 10 minutes (e.g., Vercel timeout)
-    const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString()
-    await client
-      .from('runs')
-      .update({ status: 'failed', skip_reason: 'Expired: stuck in generating for over 10 minutes' })
-      .eq('automation_id', automationId)
-      .eq('status', 'generating')
-      .lt('created_at', tenMinutesAgo)
-
-    // Guard: check if a run is already in progress for this automation
-    const { count: inProgressCount } = await client
-      .from('runs')
-      .select('*', { count: 'exact', head: true })
-      .eq('automation_id', automationId)
-      .eq('status', 'generating')
-
-    if (inProgressCount && inProgressCount > 0) {
-      console.log(`[AutomationExecute] Skipping "${automation.name}" — run already in progress`)
-      return { automationId, runId: null, success: true, error: 'skipped: run in progress' }
-    }
-
-    // Step 1: Load the automation's House Lens (needed for AI article scoring)
+    // Pre-check: lens_id is required (automation-specific notification)
     if (!automation.lens_id) {
       console.log(`[AutomationExecute] No lens_id set for "${automation.name}"`)
       await createNotification(client, {
@@ -1186,191 +1170,70 @@ export async function executeAutomation(
       return { automationId, runId: null, success: false, error: 'no House Lens configured' }
     }
 
-    const { data: lensData, error: lensError } = await client
-      .from('lenses')
-      .select(`
-        id, name,
-        lens_versions!inner (
-          id, version_number, json_payload
-        )
-      `)
-      .eq('id', automation.lens_id)
-      .is('archived_at', null)
-      .eq('lens_versions.is_current', true)
-      .eq('lens_versions.is_definitive', true)
-      .single()
-
-    if (lensError || !lensData) {
-      console.log(`[AutomationExecute] House Lens not found or archived for "${automation.name}" (lens_id: ${automation.lens_id})`)
-      await createNotification(client, {
+    // Delegate to orchestrator's prepareRun (handles stale cleanup, in-progress guard,
+    // lens loading, article selection, duplicate guard, run creation, brand context)
+    const prepResult = await prepareRun(
+      {
         publisherId: automation.publisher_id,
-        type: 'automation_failed',
-        title: `${automation.name}: House Lens unavailable`,
-        message: 'The selected House Lens has been archived. Edit this automation to select a new one.',
+        lensId: automation.lens_id,
+        formatSpecId: automation.format_spec_id,
+        videoTypeId: automation.video_type_id,
         automationId,
-      })
-      await updateAutomationStats(automationId, client, { incrementRunCount: false })
-      return { automationId, runId: null, success: false, error: 'House Lens not found or archived' }
-    }
-
-    const lensVersion = lensData.lens_versions[0]
-    const lensMarkdown = lensVersion.json_payload
-      ? lensDataToMarkdown(lensVersion.json_payload)
-      : '(No creator lens defined)'
-
-    // Step 2: Select article (with lens context for AI scoring)
-    const article = await selectArticle(
-      automation.selection_criteria,
-      automation.publisher_id,
-      client,
-      lensMarkdown
+        selectionCriteria: automation.selection_criteria as Record<string, unknown>,
+      },
+      client
     )
 
-    if (!article) {
-      const criteria = automation.selection_criteria
-      console.log(`[AutomationExecute] No matching articles for "${automation.name}"`)
-      await createNotification(client, {
-        publisherId: automation.publisher_id,
-        type: 'system',
-        title: `${automation.name} skipped`,
-        message: criteria.topic_description
-          ? 'No articles matched your topic criteria in the selected time period.'
-          : 'No articles matched your criteria in the selected time period.',
-        automationId,
-      })
+    if (prepResult.skipped) {
+      // Map skip reasons to automation-specific notifications
+      const reason = prepResult.reason
+      console.log(`[AutomationExecute] Skipping "${automation.name}" — ${reason}`)
+
+      if (reason !== 'run already in progress') {
+        const criteria = automation.selection_criteria
+        await createNotification(client, {
+          publisherId: automation.publisher_id,
+          type: reason.startsWith('duplicate') ? 'system' : (reason.includes('House Lens') ? 'automation_failed' : 'system'),
+          title: `${automation.name} skipped`,
+          message: reason === 'no matching articles'
+            ? (criteria.topic_description
+                ? 'No articles matched your topic criteria in the selected time period.'
+                : 'No articles matched your criteria in the selected time period.')
+            : reason,
+          automationId,
+        })
+      }
       await updateAutomationStats(automationId, client, { incrementRunCount: false })
-      return { automationId, runId: null, success: true, error: 'skipped: no matching articles' }
+      return { automationId, runId: null, success: true, error: `skipped: ${reason}` }
     }
 
-    // Guard: check if this article was already used by this automation recently
-    // Exclude failed runs so the same article can be retried after fixing issues
-    const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000)
-    const { count: duplicateCount } = await client
-      .from('runs')
-      .select('*', { count: 'exact', head: true })
-      .eq('automation_id', automationId)
-      .eq('news_id', article.news_id)
-      .gte('created_at', twentyFourHoursAgo.toISOString())
-      .neq('status', 'failed')
+    runId = prepResult.runId
+    console.log(`[AutomationExecute] Run created: ${runId}`)
 
-    if (duplicateCount && duplicateCount > 0) {
-      console.log(`[AutomationExecute] Skipping "${automation.name}" — duplicate article "${article.title}"`)
-      await createNotification(client, {
-        publisherId: automation.publisher_id,
-        type: 'system',
-        title: `${automation.name} skipped`,
-        message: `Article "${article.title}" was already used in the last 24 hours.`,
-        automationId,
-      })
-      await updateAutomationStats(automationId, client, { incrementRunCount: false })
-      return { automationId, runId: null, success: true, error: 'skipped: duplicate article' }
-    }
-
-    // Step 3: Create run record
-    const runInsert: Record<string, any> = {
-      publisher_id: automation.publisher_id,
-      news_id: article.news_id,
-      lens_version_id: lensVersion.id,
-      format_spec_id: automation.format_spec_id,
-      status: 'generating',
-      automation_id: automationId,
-    }
-
-    // #070: Include video_type_id if configured on the automation
-    if (automation.video_type_id) {
-      runInsert.video_type_id = automation.video_type_id
-    }
-
-    const { data: run, error: runError } = await client
-      .from('runs')
-      .insert(runInsert)
-      .select()
-      .single()
-
-    if (runError || !run) {
-      throw new Error(`Failed to create run: ${runError?.message}`)
-    }
-
-    runId = run.id
-    const currentRunId: string = run.id
-    console.log(`[AutomationExecute] Run created: ${currentRunId}`)
-
-    // Fetch brand context once and cache on runs table
-    const brandQueryText = [article.title, article.summary].filter(Boolean).join(' ').slice(0, 500)
-    const brandContext = await fetchBrandContext(brandQueryText, automation.publisher_id)
-    if (brandContext) {
-      await client.from('runs').update({ brand_context_cache: brandContext }).eq('id', currentRunId)
-      console.log(`[AutomationExecute] Brand context cached on run`)
-    }
-
-    // Count this execution attempt immediately after creating a run record.
-    // This avoids stale dashboard stats if execution is interrupted mid-pipeline.
+    // Count this execution attempt immediately (automation-specific stat tracking)
     await updateAutomationStats(automationId, client)
     statsUpdatedForThisExecution = true
 
-    // Step 4: Generate angles
-    const anglesResult = await generateAnglesForRun(currentRunId, client)
-    console.log(`[AutomationExecute] Angles generated (${anglesResult.data.angle_menu?.length || 0} angles)`)
-
-    // Step 5: AI selects best angle (reuse lensMarkdown from Step 1)
-    const selectedIndex = await selectBestAngle(anglesResult.data, lensMarkdown)
-
-    await client
-      .from('runs')
-      .update({ selected_angle_index: selectedIndex })
-      .eq('id', currentRunId)
-
-    console.log(`[AutomationExecute] Angle selected: index ${selectedIndex}`)
-
-    // Step 6: Generate storyboard
-    const storyboardResult = await generateStoryboardForRun(currentRunId, client)
-    console.log(`[AutomationExecute] Storyboard generated`)
-
-    // Step 7: Generate content (sets status to 'completed' internally)
-    const contentResult = await generateContentForRun(currentRunId, client)
+    // Delegate to orchestrator's routeByFormat (angles → storyboard → content → n8n → TTS)
+    const contentResult = await routeByFormat(
+      prepResult.runId,
+      prepResult.lensMarkdown,
+      prepResult.lensVersion,
+      automation.publisher_id,
+      client
+    )
     console.log(`[AutomationExecute] Content generated (${contentResult.format})`)
 
-    // Step 8: Trigger n8n for carousel image generation
-    if (contentResult.isCarousel && contentResult.data.carousel_structure) {
-      const storyboard = storyboardResult.data
-      await triggerN8nImageGeneration({
-        runId: currentRunId,
-        newsId: article.news_id,
-        newsTitle: article.title,
-        formatSpecName: contentResult.format,
-        storyboard: storyboard.graphic_structure || storyboard,
-        narrativeStrategy: storyboard.narrative_strategy || [],
-        lensVersion: {
-          id: lensVersion.id,
-          versionNumber: lensVersion.version_number,
-          jsonPayload: lensVersion.json_payload,
-          lensName: lensData.name,
-        },
-      })
-      console.log(`[AutomationExecute] n8n image generation triggered`)
-    }
-
-    // Step 8b: Synthesize audio (TTS) for audio formats
-    if (contentResult.isAudio) {
-      try {
-        const audioMeta = await synthesizeAudioForRun(currentRunId, automation.publisher_id, client)
-        console.log(`[AutomationExecute] Audio synthesized (${audioMeta.total_segments} segments, voice: ${audioMeta.voice_id})`)
-      } catch (ttsError) {
-        // TTS failure is non-fatal — the script content is still usable
-        console.error(`[AutomationExecute] TTS synthesis failed (non-fatal):`, ttsError instanceof Error ? ttsError.message : ttsError)
-      }
-    }
-
-    // Step 9: Create success notification
+    // Automation-specific: success notification
     await createNotification(client, {
       publisherId: automation.publisher_id,
       type: 'automation_complete',
       title: `${automation.name} completed`,
-      message: `New ${contentResult.format} content ready: "${article.title}"`,
-      runId: currentRunId,
+      message: `New ${contentResult.format} content ready: "${prepResult.article.title}"`,
+      runId,
       automationId,
       previewData: {
-        article_title: article.title,
+        article_title: prepResult.article.title,
         format: contentResult.format,
       },
     })
@@ -1393,14 +1256,14 @@ export async function executeAutomation(
         })
     }
 
-    // Update stats if this execution path didn't already do it after run creation.
+    // Update stats if this execution path didn't already do it after run creation
     if (!statsUpdatedForThisExecution) {
       await updateAutomationStats(automationId, client, { incrementRunCount: !!runId }).catch((statsErr: Error) => {
         console.error('[AutomationExecute] Failed to update stats after failure:', statsErr.message)
       })
     }
 
-    // Create failure notification (with runId so user can navigate to partial run)
+    // Automation-specific: failure notification
     await createNotification(client, {
       publisherId: automation.publisher_id,
       type: 'automation_failed',

@@ -11,6 +11,7 @@ export interface Publisher {
   default_lens_id: string | null
   default_format: string | null
   interests: string[]
+  full_platform_access: boolean
   created_at: string
   updated_at: string
 }
@@ -35,6 +36,21 @@ export interface SocialConnection {
   platform_username: string | null
   connected_at: string | null
   expires_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface ContentOutputPost {
+  id: string
+  publisher_id: string
+  content_output_id: string
+  platform: 'youtube' | 'tiktok' | 'facebook' | 'x' | 'linkedin' | 'instagram' | string
+  method: 'api' | 'manual' | 'copy' | string
+  status: 'queued' | 'uploading' | 'completed' | 'failed' | string
+  external_id: string | null
+  url: string | null
+  error_message: string | null
+  payload: any
   created_at: string
   updated_at: string
 }
@@ -187,16 +203,6 @@ export interface ContentOutput {
   video_status?: 'processing' | 'completed' | 'failed' | null
   video_progress?: number | null
   video_stage?: string | null
-  youtube_upload_status?: 'uploading' | 'completed' | 'failed' | null
-  youtube_video_id?: string | null
-  youtube_url?: string | null
-  tiktok_upload_status?: 'uploading' | 'completed' | 'failed' | null
-  tiktok_video_id?: string | null
-  tiktok_url?: string | null
-  tiktok_publish_id?: string | null
-  facebook_upload_status?: 'uploading' | 'completed' | 'failed' | null
-  facebook_video_id?: string | null
-  facebook_url?: string | null
 }
 
 // ============================================
@@ -519,6 +525,7 @@ export interface SelectionCriteria {
 export interface Automation {
   id: string
   publisher_id: string
+  client_workspace_id: string | null
   name: string
   status: AutomationStatus
   schedule_type: ScheduleType

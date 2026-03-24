@@ -1,4 +1,5 @@
 import { createClient, createServiceClient } from "@/lib/supabase/server";
+import { OAUTH_TOKENS_BUCKET } from "@/lib/social/oauth-tokens-storage";
 import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
 
@@ -34,7 +35,7 @@ export async function POST(req: NextRequest) {
     });
 
     const tokenRes = await fetch(
-      `https://graph.facebook.com/v19.0/oauth/access_token?${tokenParams.toString()}`
+      `https://graph.facebook.com/v22.0/oauth/access_token?${tokenParams.toString()}`
     );
     const tokenData = await tokenRes.json();
 
@@ -51,7 +52,7 @@ export async function POST(req: NextRequest) {
     });
 
     const longLivedRes = await fetch(
-      `https://graph.facebook.com/v19.0/oauth/access_token?${longLivedParams.toString()}`
+      `https://graph.facebook.com/v22.0/oauth/access_token?${longLivedParams.toString()}`
     );
     const longLivedData = await longLivedRes.json();
 
@@ -63,7 +64,7 @@ export async function POST(req: NextRequest) {
 
     // 5. Get Facebook pages
     const pagesRes = await fetch(
-      `https://graph.facebook.com/v19.0/me/accounts?access_token=${long_lived_token}`
+      `https://graph.facebook.com/v22.0/me/accounts?access_token=${long_lived_token}`
     );
     const pagesData = await pagesRes.json();
 
@@ -75,7 +76,7 @@ export async function POST(req: NextRequest) {
     const pages = await Promise.all(
       (pagesData.data ?? []).map(async (page: any) => {
         const igRes = await fetch(
-          `https://graph.facebook.com/v19.0/${page.id}?fields=instagram_business_account&access_token=${page.access_token}`
+          `https://graph.facebook.com/v22.0/${page.id}?fields=instagram_business_account&access_token=${page.access_token}`
         );
         const igData = await igRes.json();
 
@@ -99,13 +100,27 @@ export async function POST(req: NextRequest) {
     const tokenBuffer = Buffer.from(JSON.stringify(token_data, null, 2), "utf8");
 
     const { error: uploadError } = await serviceClient.storage
-      .from("videos")
+      .from(OAUTH_TOKENS_BUCKET)
       .upload(`${user.id}/instagram/token.json`, tokenBuffer, {
         contentType: "application/json",
         upsert: true,
       });
 
     if (uploadError) throw new Error(`Supabase upload failed: ${uploadError.message}`);
+
+    // Upsert social connection
+    await serviceClient
+      .from("social_connections")
+      .upsert(
+        {
+          publisher_id: user.id,
+          platform: "instagram",
+          connected: true,
+          connected_at: new Date().toISOString(),
+          expires_at: token_data.expires_at ? new Date(token_data.expires_at * 1000).toISOString() : null,
+        },
+        { onConflict: "publisher_id,platform" }
+      )
 
     // 8. Clear the state cookie
     cookieStore.set("instagram_oauth_state", "", { maxAge: 0, path: "/" });

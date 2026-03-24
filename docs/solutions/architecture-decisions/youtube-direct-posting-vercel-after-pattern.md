@@ -27,6 +27,8 @@ resolution_type: Feature Implementation
 
 # YouTube Direct Posting with Vercel `after()` Pattern
 
+> **Update (2026-03-12):** Posting status/URLs are now stored in `content_output_posts` (not per-platform columns on `content_outputs`). The `after()` pattern still applies; treat DB column references below as legacy.
+
 ## Problem
 
 Generated videos in A47 ended at a Download button. Users had to manually download, open YouTube Studio, fill metadata, and upload — breaking the content automation promise. The YouTube backend (OAuth + upload) was ~80% built but:

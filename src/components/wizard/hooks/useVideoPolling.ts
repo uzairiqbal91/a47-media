@@ -72,7 +72,7 @@ export function useVideoPolling({ runId }: UseVideoPollingOptions): UseVideoPoll
         const supabase = createClient()
         const { data, error } = await supabase
           .from('content_outputs')
-          .select('video_status, video_url, video_progress, video_stage, youtube_upload_status, youtube_video_id, youtube_url, tiktok_upload_status, tiktok_video_id, tiktok_url, facebook_upload_status, facebook_video_id, facebook_url')
+          .select('id, video_status, video_url, video_progress, video_stage')
           .eq('run_id', currentRunId)
           .eq('is_current', true)
           .limit(1)
@@ -86,15 +86,28 @@ export function useVideoPolling({ runId }: UseVideoPollingOptions): UseVideoPoll
         if (data) {
           setVideoProgress(data.video_progress || 0)
           setVideoStage(data.video_stage || '')
-          setYoutubeUploadStatus(data.youtube_upload_status || null)
-          setYoutubeVideoId(data.youtube_video_id || null)
-          setYoutubeUrl(data.youtube_url || null)
-          setTiktokUploadStatus(data.tiktok_upload_status || null)
-          setTiktokVideoId(data.tiktok_video_id || null)
-          setTiktokUrl(data.tiktok_url || null)
-          setFacebookUploadStatus(data.facebook_upload_status || null)
-          setFacebookVideoId(data.facebook_video_id || null)
-          setFacebookUrl(data.facebook_url || null)
+          if (data.id) {
+            const { data: posts } = await supabase
+              .from('content_output_posts')
+              .select('platform, status, external_id, url')
+              .eq('content_output_id', data.id)
+              .in('platform', ['youtube', 'tiktok', 'facebook'])
+
+            const byPlatform = (posts || []).reduce((acc, row: any) => {
+              acc[row.platform] = row
+              return acc
+            }, {} as Record<string, any>)
+
+            setYoutubeUploadStatus(byPlatform.youtube?.status || null)
+            setYoutubeVideoId(byPlatform.youtube?.external_id || null)
+            setYoutubeUrl(byPlatform.youtube?.url || null)
+            setTiktokUploadStatus(byPlatform.tiktok?.status || null)
+            setTiktokVideoId(byPlatform.tiktok?.external_id || null)
+            setTiktokUrl(byPlatform.tiktok?.url || null)
+            setFacebookUploadStatus(byPlatform.facebook?.status || null)
+            setFacebookVideoId(byPlatform.facebook?.external_id || null)
+            setFacebookUrl(byPlatform.facebook?.url || null)
+          }
 
           if (data.video_status === 'completed' && data.video_url) {
             setVideoUrl(data.video_url)

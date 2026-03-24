@@ -8,6 +8,8 @@ origin: docs/brainstorms/2026-02-26-tiktok-direct-posting-brainstorm.md
 
 # feat: TikTok Direct Posting Integration
 
+> **Update (2026-03-12):** Social posting UI is now **Library-only** and posting state is tracked in `content_output_posts` (legacy `content_outputs.tiktok_*` columns were dropped). This plan remains as historical context.
+
 ## Overview
 
 Add TikTok direct posting to A47 Media Workbench, letting publishers post AI-generated videos to TikTok from the content wizard. This mirrors the YouTube Direct Posting feature (same branch) 1:1 — same OAuth flow, same `after()` upload pattern, same status tracking, same Settings/Wizard UI integration.

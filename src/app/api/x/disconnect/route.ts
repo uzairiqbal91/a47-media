@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
+import { OAUTH_TOKENS_BUCKET, downloadTokenData } from "@/lib/social/oauth-tokens-storage"
 
 export async function DELETE() {
   try {
@@ -13,29 +14,23 @@ export async function DELETE() {
 
     // Best-effort token revocation with X
     try {
-      const { data: tokenData } = await serviceClient.storage
-        .from("videos")
-        .download(`${user.id}/x/token.json`)
+      const tokens = await downloadTokenData(serviceClient, user.id, "x")
+      if (tokens.access_token) {
+        const credentials = Buffer.from(
+          `${process.env.X_CLIENT_ID!}:${process.env.X_CLIENT_SECRET!}`
+        ).toString("base64")
 
-      if (tokenData) {
-        const tokens = JSON.parse(await tokenData.text())
-        if (tokens.access_token) {
-          const credentials = Buffer.from(
-            `${process.env.X_CLIENT_ID!}:${process.env.X_CLIENT_SECRET!}`
-          ).toString("base64")
-
-          await fetch("https://api.twitter.com/2/oauth2/revoke", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/x-www-form-urlencoded",
-              Authorization: `Basic ${credentials}`,
-            },
-            body: new URLSearchParams({
-              token: tokens.access_token,
-              token_type_hint: "access_token",
-            }).toString(),
-          })
-        }
+        await fetch("https://api.twitter.com/2/oauth2/revoke", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+            Authorization: `Basic ${credentials}`,
+          },
+          body: new URLSearchParams({
+            token: String(tokens.access_token),
+            token_type_hint: "access_token",
+          }).toString(),
+        })
       }
     } catch {
       // Best effort — don't fail disconnect if revocation fails
@@ -43,7 +38,7 @@ export async function DELETE() {
 
     // Delete stored OAuth tokens
     const { error: deleteError } = await serviceClient.storage
-      .from("videos")
+      .from(OAUTH_TOKENS_BUCKET)
       .remove([`${user.id}/x/token.json`])
 
     if (deleteError) {
@@ -64,6 +59,6 @@ export async function DELETE() {
     return NextResponse.json({ message: "X disconnected successfully" })
   } catch (err) {
     console.error("[X Disconnect] Error:", err)
-    return NextResponse.json({ error: (err as Error).message }, { status: 500 })
+    return NextResponse.json({ error: "An unexpected error occurred" }, { status: 500 })
   }
 }

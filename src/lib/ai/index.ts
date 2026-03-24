@@ -58,7 +58,11 @@ export { DOCUMENT_IMAGE_ANALYSIS_PROMPT, DOCUMENT_SYNTHESIS_PROMPT, WEB_PAGE_SYN
 export { sanitizeForPrompt, wrapUserContent } from './prompt-safety'
 
 // OpenRouter client
-export { callOpenRouter, callOpenRouterImageGen, callOpenRouterVision, parseAIResponse, VISION_MODEL, YOUTUBE_VISION_MODEL, GEMINI_FLASH_MODEL } from './openrouter'
+export { callOpenRouter, callOpenRouterImageGen, callOpenRouterVision, parseAIResponse, VISION_MODEL, YOUTUBE_VISION_MODEL, GEMINI_FLASH_MODEL, HAIKU_MODEL, PERPLEXITY_SONAR_MODEL } from './openrouter'
+
+// Topic-aware web search (enhance-prompt pre-pass)
+export { needsWebSearch } from './topic-classifier'
+export { searchTopicContext } from './search-topic-context'
 
 // TTS provider abstraction
 export { getProvider, getVoiceIdFromConfig, getProviderName, validateVoiceConfig } from './tts-provider'

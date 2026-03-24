@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
+import { OAUTH_TOKENS_BUCKET } from "@/lib/social/oauth-tokens-storage"
 
 export async function DELETE() {
   try {
@@ -13,7 +14,7 @@ export async function DELETE() {
 
     // Delete stored OAuth tokens
     const { error: deleteError } = await serviceClient.storage
-      .from("videos")
+      .from(OAUTH_TOKENS_BUCKET)
       .remove([`${user.id}/youtube/token.json`])
 
     if (deleteError) {

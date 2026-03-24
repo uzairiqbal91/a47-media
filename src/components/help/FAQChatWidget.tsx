@@ -4,29 +4,11 @@ import { useState, useRef, useEffect, useCallback } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { MessageCircle, X, Send, Loader2, Plus } from 'lucide-react'
+import { renderMarkdown } from '@/lib/render-markdown'
 
 interface ChatMessage {
   role: 'user' | 'assistant'
   content: string
-}
-
-function renderMarkdown(text: string) {
-  const lines = text.split('\n')
-  return lines.map((line, i) => {
-    // Bold: **text**
-    let processed = line.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-    // Italic: *text* (but not inside bold)
-    processed = processed.replace(/(?<!\*)\*([^*]+)\*(?!\*)/g, '<em>$1</em>')
-    // Inline code: `code`
-    processed = processed.replace(/`([^`]+)`/g, '<code class="bg-black/5 dark:bg-white/10 px-1 rounded text-xs font-mono">$1</code>')
-    // Bullet points: - item or * item
-    if (/^[-*]\s/.test(processed)) {
-      processed = '<span class="pl-2">\u2022 ' + processed.replace(/^[-*]\s/, '') + '</span>'
-    }
-
-    if (line === '') return <br key={i} />
-    return <span key={i} className="block" dangerouslySetInnerHTML={{ __html: processed }} />
-  })
 }
 
 export function FAQChatWidget() {
@@ -144,9 +126,9 @@ export function FAQChatWidget() {
                 </p>
                 <div className="mt-4 space-y-2">
                   {[
-                    'How do I create a House Lens?',
-                    'What output formats are available?',
+                    'How do I generate an AI video?',
                     'How do credits work?',
+                    'Tell me about the Seedance hackathon',
                   ].map((q) => (
                     <button
                       key={q}

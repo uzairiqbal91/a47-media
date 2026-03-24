@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
+import { OAUTH_TOKENS_BUCKET, downloadTokenData } from "@/lib/social/oauth-tokens-storage"
 
 export async function DELETE() {
   try {
@@ -13,18 +14,12 @@ export async function DELETE() {
 
     // Best-effort token revocation with Meta
     try {
-      const { data: tokenData } = await serviceClient.storage
-        .from("videos")
-        .download(`${user.id}/instagram/token.json`)
-
-      if (tokenData) {
-        const tokens = JSON.parse(await tokenData.text())
-        if (tokens.user_access_token) {
-          await fetch(
-            `https://graph.facebook.com/v22.0/me/permissions?access_token=${tokens.user_access_token}`,
-            { method: "DELETE" }
-          )
-        }
+      const tokens = await downloadTokenData(serviceClient, user.id, "instagram")
+      if (tokens.user_access_token) {
+        await fetch(
+          `https://graph.facebook.com/v22.0/me/permissions?access_token=${tokens.user_access_token}`,
+          { method: "DELETE" }
+        )
       }
     } catch {
       // Best effort — don't fail disconnect if revocation fails
@@ -32,7 +27,7 @@ export async function DELETE() {
 
     // Delete stored OAuth tokens
     const { error: deleteError } = await serviceClient.storage
-      .from("videos")
+      .from(OAUTH_TOKENS_BUCKET)
       .remove([`${user.id}/instagram/token.json`])
 
     if (deleteError) {

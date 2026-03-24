@@ -145,6 +145,7 @@ export default function LibraryPage() {
             news!runs_news_id_fkey (
               news_id,
               title,
+              summary,
               category,
               image_scrape_url
             ),
@@ -454,7 +455,7 @@ export default function LibraryPage() {
                         <div className="absolute top-2 left-2">
                           <Badge
                             variant="secondary"
-                            className="bg-card/90 backdrop-blur-sm text-[10px]"
+                            className="bg-black/70 hover:bg-black/75 text-white border-white/20 shadow-sm backdrop-blur-sm text-[10px] rounded-[16px]"
                           >
                             {format?.spec_name ?? 'Unknown'}
                           </Badge>
@@ -505,7 +506,9 @@ export default function LibraryPage() {
                             day: 'numeric',
                           })}
                         </span>
-                        <ArrowRight className="w-3.5 h-3.5 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity" />
+                        <div className="flex items-center gap-2">
+                          <ArrowRight className="w-3.5 h-3.5 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity" />
+                        </div>
                       </div>
                     </Link>
                   )

@@ -24,13 +24,6 @@ import { useVideoPolling } from './hooks/useVideoPolling'
 import { useAudioGeneration } from './hooks/useAudioGeneration'
 import { useHeroImagePolling } from './hooks/useHeroImagePolling'
 import { useSilentStoryboard } from './hooks/useSilentStoryboard'
-import { useYouTubeConnection } from './hooks/useYouTubeConnection'
-import { useTikTokConnection } from './hooks/useTikTokConnection'
-import { useFacebookConnection } from './hooks/useFacebookConnection'
-import { YouTubePostModal } from './YouTubePostModal'
-import { TikTokPostModal } from './TikTokPostModal'
-import { FacebookPostModal } from './FacebookPostModal'
-import { Youtube, Facebook } from 'lucide-react'
 
 /** Lightweight shape of a content_outputs row used for version switching */
 interface ContentOutputRow {
@@ -45,22 +38,23 @@ interface ContentOutputRow {
   infographic_image?: { image_url: string; [key: string]: unknown } | null
   audio_file?: AudioFileMetadata | null
   hero_image?: HeroImageMetadata | null
-  youtube_upload_status?: string | null
-  tiktok_upload_status?: string | null
-  facebook_upload_status?: string | null
 }
 
 interface Step6Props {
   wizardData: WizardData
   updateWizardData: (updates: Partial<WizardData>) => void
   onRightPanelUpdate: (content: React.ReactNode, key: string) => void
+  isActive?: boolean
+  onGenerationStateChange?: (isGenerating: boolean) => void
 }
 
 
 export function Step6GenerateContent({
   wizardData,
   updateWizardData,
-  onRightPanelUpdate
+  onRightPanelUpdate,
+  isActive,
+  onGenerationStateChange,
 }: Step6Props) {
   const router = useRouter()
   const [isGenerating, setIsGenerating] = useState(false)
@@ -98,14 +92,6 @@ export function Step6GenerateContent({
   // Infographic aspect ratio state
   const [selectedAspectRatio, setSelectedAspectRatio] = useState('9:16')
 
-  // YouTube posting state
-  const youtubeConnection = useYouTubeConnection()
-  const [showYouTubeModal, setShowYouTubeModal] = useState(false)
-  const tiktokConnection = useTikTokConnection()
-  const [showTikTokModal, setShowTikTokModal] = useState(false)
-  const facebookConnection = useFacebookConnection()
-  const [showFacebookModal, setShowFacebookModal] = useState(false)
-
   // Background generation tracking
   const addJob = useBackgroundJobs(state => state.addJob)
   const updateJob = useBackgroundJobs(state => state.updateJob)
@@ -130,6 +116,7 @@ export function Step6GenerateContent({
       console.error('Error fetching versions:', error)
     }
   }, [wizardData.runId])
+
 
   const imagePolling = useImagePolling({
     runId: wizardData.runId,
@@ -164,11 +151,12 @@ export function Step6GenerateContent({
       silentStoryboard.abortRef.current?.abort()
       generationAbortRef.current?.abort()
       audioGen.stopVoicePreview()
+      onGenerationStateChange?.(false)
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Abort all operations when runId is cleared (back-navigation)
+  // Abort all operations when runId is cleared (back-navigation via Change flow)
   useEffect(() => {
     if (!wizardData.runId) {
       silentStoryboard.abortRef.current?.abort()
@@ -176,6 +164,7 @@ export function Step6GenerateContent({
       imagePolling.setImagePollingState('idle')
       videoPolling.setVideoPollingState('idle')
       setIsGenerating(false)
+      onGenerationStateChange?.(false)
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wizardData.runId])
@@ -222,6 +211,7 @@ export function Step6GenerateContent({
 
   // ── Right panel: push loading skeleton during generation ──
   useEffect(() => {
+    if (!isActive) return
     if (isGenerating) {
       onRightPanelUpdate(
         <div className="p-6 flex flex-col items-center justify-center py-20">
@@ -238,10 +228,11 @@ export function Step6GenerateContent({
         'step6-generating'
       )
     }
-  }, [isGenerating, isInfographicFormat, generatingStatus, onRightPanelUpdate])
+  }, [isActive, isGenerating, isInfographicFormat, generatingStatus, onRightPanelUpdate])
 
   // ── Right panel: push content output when ready ──
   useEffect(() => {
+    if (!isActive) return
     // For video format, push right panel even during polling (to show video progress there)
     const shouldPushRightPanel = isVideoFormat
       ? !isGenerating && !error && (content || videoPolling.videoPollingState !== 'idle')
@@ -279,7 +270,7 @@ export function Step6GenerateContent({
       )
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isGenerating, content, error, currentVersion, imagePolling.imagePollingState, imagePolling.generatedImageUrls, audioGen.audioFile, heroImagePolling.heroImage, videoPolling.videoPollingState, videoPolling.videoUrl, videoPolling.videoProgress, videoPolling.videoStage, videoPolling.videoPollingElapsed, onRightPanelUpdate, templateLimitsLookup, handleSlideUpdated])
+  }, [isActive, isGenerating, content, error, currentVersion, imagePolling.imagePollingState, imagePolling.generatedImageUrls, audioGen.audioFile, heroImagePolling.heroImage, videoPolling.videoPollingState, videoPolling.videoUrl, videoPolling.videoProgress, videoPolling.videoStage, videoPolling.videoPollingElapsed, onRightPanelUpdate, templateLimitsLookup, handleSlideUpdated])
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const isMultiArticle = !!(wizardData.format?.spec_details as any)?.multi_article
@@ -300,6 +291,7 @@ export function Step6GenerateContent({
     generationAbortRef.current = abortController
 
     setIsGenerating(true)
+    onGenerationStateChange?.(true)
     setError(null)
 
     try {
@@ -447,6 +439,7 @@ export function Step6GenerateContent({
 
       // Release spinner before Figma rendering (non-blocking)
       setIsGenerating(false)
+      onGenerationStateChange?.(false)
 
       // Update background job status (poller handles toast resolution)
       if (runId) {
@@ -489,6 +482,7 @@ export function Step6GenerateContent({
       console.error('Error generating content:', error)
       setError(error instanceof Error ? error.message : 'Failed to generate content. Please try again.')
       setIsGenerating(false)
+      onGenerationStateChange?.(false)
 
       // Update background job status (poller handles toast resolution)
       const runId = wizardData.runId
@@ -1288,143 +1282,16 @@ export function Step6GenerateContent({
               )}
             </Button>
 
-            {/* Post to YouTube — visible only for video format when video is ready */}
-            {isVideoFormat && videoPolling.videoPollingState === 'ready' && videoPolling.videoUrl && (() => {
-              const currentOutput = allVersions.find(v => v.is_current)
-              const isPosted = currentOutput?.youtube_upload_status === 'completed'
-
-              return (
-                <Button
-                  variant="outline"
-                  size="default"
-                  onClick={() => setShowYouTubeModal(true)}
-                  disabled={!youtubeConnection.isConnected || isPosted}
-                  className="w-full"
-                  title={
-                    isPosted
-                      ? 'Already posted to YouTube'
-                      : !youtubeConnection.isConnected
-                        ? 'Connect YouTube in Settings > Integrations'
-                        : 'Post this video to YouTube'
-                  }
-                >
-                  <Youtube className="w-4 h-4" />
-                  {isPosted ? 'Posted to YouTube' : 'Post to YouTube'}
-                </Button>
-              )
-            })()}
-
-            {/* Post to TikTok — visible only for video format when video is ready */}
-            {isVideoFormat && videoPolling.videoPollingState === 'ready' && videoPolling.videoUrl && (() => {
-              const currentOutput = allVersions.find(v => v.is_current)
-              const isPosted = currentOutput?.tiktok_upload_status === 'completed'
-
-              return (
-                <Button
-                  variant="outline"
-                  size="default"
-                  onClick={() => setShowTikTokModal(true)}
-                  disabled={!tiktokConnection.isConnected || isPosted}
-                  className="w-full"
-                  title={
-                    isPosted
-                      ? 'Already posted to TikTok'
-                      : !tiktokConnection.isConnected
-                        ? 'Connect TikTok in Settings > Integrations'
-                        : 'Post this video to TikTok'
-                  }
-                >
-                  <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
-                    <path d="M19.59 6.69a4.83 4.83 0 01-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 01-2.88 2.5 2.89 2.89 0 01-2.88-2.88 2.89 2.89 0 012.88-2.88c.28 0 .54.04.79.1v-3.5a6.37 6.37 0 00-.79-.05A6.34 6.34 0 003.15 15.3a6.34 6.34 0 0010.86 4.46 6.3 6.3 0 001.86-4.49V8.74a8.18 8.18 0 004.72 1.5V6.79a4.84 4.84 0 01-1-.1z" />
-                  </svg>
-                  {isPosted ? 'Posted to TikTok' : 'Post to TikTok'}
-                </Button>
-              )
-            })()}
-
-            {/* Post to Facebook — visible only for video format when video is ready */}
-            {isVideoFormat && videoPolling.videoPollingState === 'ready' && videoPolling.videoUrl && (() => {
-              const currentOutput = allVersions.find(v => v.is_current)
-              const isPosted = currentOutput?.facebook_upload_status === 'completed'
-
-              return (
-                <Button
-                  variant="outline"
-                  size="default"
-                  onClick={() => setShowFacebookModal(true)}
-                  disabled={!facebookConnection.isConnected || isPosted}
-                  className="w-full"
-                  title={
-                    isPosted
-                      ? 'Already posted to Facebook'
-                      : !facebookConnection.isConnected
-                        ? 'Connect Facebook in Settings > Integrations'
-                        : 'Post this video to Facebook'
-                  }
-                >
-                  <Facebook className="w-4 h-4" />
-                  {isPosted ? 'Posted to Facebook' : 'Post to Facebook'}
-                </Button>
-              )
-            })()}
-
             <Button
               variant="outline"
               size="default"
               onClick={handleDone}
               className="w-full"
             >
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-              </svg>
+              <Check className="w-4 h-4" />
               Done
             </Button>
           </div>
-
-          {/* YouTube Post Modal */}
-          {isVideoFormat && (() => {
-            const currentOutput = allVersions.find(v => v.is_current)
-            return (
-              <YouTubePostModal
-                open={showYouTubeModal}
-                onOpenChange={setShowYouTubeModal}
-                wizardData={wizardData}
-                videoUrl={videoPolling.videoUrl || ''}
-                contentOutputId={currentOutput?.id || (content as Record<string, any>)?.content_output_id || ''}
-                onPosted={() => fetchAllVersions()}
-              />
-            )
-          })()}
-
-          {/* TikTok Post Modal */}
-          {isVideoFormat && (() => {
-            const currentOutput = allVersions.find(v => v.is_current)
-            return (
-              <TikTokPostModal
-                open={showTikTokModal}
-                onOpenChange={setShowTikTokModal}
-                wizardData={wizardData}
-                videoUrl={videoPolling.videoUrl || ''}
-                contentOutputId={currentOutput?.id || (content as Record<string, any>)?.content_output_id || ''}
-                onPosted={() => fetchAllVersions()}
-              />
-            )
-          })()}
-
-          {/* Facebook Post Modal */}
-          {isVideoFormat && (() => {
-            const currentOutput = allVersions.find(v => v.is_current)
-            return (
-              <FacebookPostModal
-                open={showFacebookModal}
-                onOpenChange={setShowFacebookModal}
-                wizardData={wizardData}
-                videoUrl={videoPolling.videoUrl || ''}
-                contentOutputId={currentOutput?.id || (content as Record<string, any>)?.content_output_id || ''}
-                onPosted={() => fetchAllVersions()}
-              />
-            )
-          })()}
         </>
       )}
     </div>

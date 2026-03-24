@@ -1,6 +1,6 @@
 # A47 Media Workbench - Project History
 
-*Last Updated: March 8, 2026*
+*Last Updated: March 18, 2026*
 
 ## Version History
 
@@ -62,6 +62,34 @@ Figma plugin page linked to Figma Community. Keyword web search: Grok live searc
 - **Video pipeline speed optimization** (Mar 6): Bundle cache (saves 15-30s/render), parallel scene processing (26.5min→8m52s), ultrafast intermediates, smart trim, skip redundant normalize.
 - **Merge regression fix** (Mar 7): PR #87 "accept mine" overwrote 76 files. Restored 12 files (+331/-12 lines).
 - **n8n callback fixes** (Mar 8): Array serialization (comma-joined→JSON arrays), Supabase `/public/` URL requirement, upload size limits (compression threshold 4MB→3.5MB, server MAX_FILE_SIZE→4MB).
+
+### v2.0 (Mar 18, 2026) — Mission Control UX Redesign
+
+Ground-up addition of agent-centric agency operations platform ("Mission Control"). 44 new files, ~5,800 lines. Zero existing files modified. All 4 phases implemented in a single feature branch (`feat/mission-control-ux-redesign`).
+
+- **Phase 1A — Workspace Foundation**: `client_workspaces` table (single-owner RLS), nullable `client_workspace_id` FK on 9 existing tables, `workspace_content_stats` materialized table with trigger, workspace CRUD API, Mission Control layout + sidebar + dashboard, workspace detail layout with tabs, pipeline orchestrator extraction (`prepareRun()` + `routeByFormat()`).
+- **Phase 1B — Migration Tooling**: Data migration script (lens→workspace clustering, idempotent), migration API (self/all/dry-run), cutover verification + prepared NOT NULL migration, Create Workspace dialog with lens/brand kit selectors.
+- **Phase 2 — Content Feed + Review**: Content feed API with cursor pagination (composite key), approve/reject API, binary confidence scorer (TRIAGE #294), ContentFeed with infinite scroll, ContentFeedItem with format badges + confidence traffic light, filter dropdowns, rejection dialog.
+- **Phase 3 — Agent Chat + Autonomy**: Agent DB tables (conversations, messages, tasks with RLS + broadcast trigger), agent loop (Claude Sonnet 4.5 via OpenRouter, max 15 iterations, CAS status transitions, pause/resume, two-phase cancellation), 4 agent tools (`search_articles`, `generate_full_pipeline`, `get_workspace_status`, `complete_task`), workspace context builder (lens + brand kit + RAG + custom instructions), SSE streaming chat endpoint (maxDuration=300), ChatPanel + ChatMessage components.
+- **Phase 4 — Video Assembly + Polish**: Smart Video Assembly (scene strip, preview, detail panel, reorder, re-render), publish flow (platform selector dialog → `content_output_posts`), sidebar pending review badges, state machine for assembly interactions.
+- **Review Fixes (17 items)**: Cursor injection prevention, chat IDOR fix, conversation history order, rate limiting (3 concurrent tasks), message length cap, LLM format validation, PATCH FK ownership checks, ChatPanel persistence in layout, migration batching, agent loop message cap, render state reset, credit init dedup, scopedFrom removal, RAF-batched streaming, crypto.randomUUID IDs, SWAPPING state removal, semantic bg-card tokens.
+
+See: [Workspace Model](WORKSPACE-MODEL.md) | [Agent Architecture](AGENT-ARCHITECTURE.md) | [Plan](../plans/2026-03-16-002-feat-mission-control-ux-redesign-plan.md)
+
+### v2.1 (Mar 10-18, 2026) — AI Video & Image Studio
+
+- **AI Video Generator** (Mar 10): Full-stack text-to-video with Seedance 1.5 (BytePlus) + Wan 2.6 (DashScope). Backend polls provider API → downloads to Supabase `ai_videos` bucket. P1/P2 code review fixes: `maxDuration=120`, storage RLS policies, stale job cleanup, pagination, buffer optimization, poll debounce.
+- **AI Video hackathon scaling** (Mar 12, PR #109): BytePlus webhook for instant completion, retry with exponential backoff (3× on 429/5xx), credit billing (upfront deduct → refund on failure), polling 15s→60s. Split-panel layout (380px form + scrollable history). New env: `BYTEPLUS_WEBHOOK_SECRET`.
+- **Carousel fixes** (Mar 13): Figma upload 413 fix (Server Action bypasses 4.5MB API route limit). `breaking_news_text` text duplication fix (banner_frame shape layer covers baked text).
+- **AI Video global queue** (Mar 16): Postgres-backed queue for BytePlus concurrent limit. `drainPendingJobs()` with CAS guard, completion-triggered + cron drain, FIFO ordering, queue position UI. `MAX_GLOBAL_CONCURRENT_JOBS` env var.
+- **Seedance reference image** (Mar 16): Optional reference image influences style/subject without constraining frames. Sent to BytePlus API content array without `role` field. Upload in Advanced options.
+- **AI Image Studio** (Mar 17): Full-stack text-to-image with BytePlus Seedream 5.0 Lite. Gallery-first masonry layout, batch generation (1-4), lightbox viewer, image-to-image reference, per-user concurrency (max 4) + daily rate limit (20/day).
+- **Enhance-prompt fix** (Mar 17): Vision pre-pass (Gemini 2.0 Flash), duration-aware complexity scaling, maxTokens 2048→600, condensing fallback, "Less Is More" rules.
+- **AI Video error handling UX** (Mar 18): Friendly error messages (7 categories via `categorizeVideoError()`), CancelledRow + enhanced FailedRow components, cross-origin download fix.
+- **Parent video tracking** (Mar 18): `parent_video_id` column (self-referencing FK). POST validates ownership. Best-effort update after insert.
+- **BytePlus multi-account key rotation** (Mar 18): `ARK_API_KEYS` env var (comma-separated) → N accounts × 10 concurrent each. Least-loaded account selection with random tie-break. `account_index` column on `ai_video_generations`.
+- **Hackathon stress testing Tier 1-2** (Mar 18-19): 151 real BytePlus videos (97.8% success), 60-concurrent run at 100%. RLS isolation (zero violations), credit atomicity (no double-charge), dashboard load (p95 993ms at 50 VUs), signup surge (56 accounts, rate limits work). Mock provider for cost-free testing (`USE_MOCK_PROVIDER`). k6 load test framework with 9 scenario scripts. Full runbook at `docs/plans/2026-03-17-stress-test-runbook.md`.
+- **Context-aware prompt enhancement** (Mar 20): Perplexity Sonar web search pre-pass for topic-specific prompts ("csgo gameplay", "F1 pit stop"). Haiku classifier gate skips generic prompts. New files: `topic-classifier.ts`, `search-topic-context.ts`. Also: queue drain on cancel fix, expandable prompt in lightbox, max concurrent videos warning, client-side 4MB file size validation.
 
 ---
 

@@ -16,6 +16,8 @@ interface Step4Props {
   nextStep: () => void
   prevStep: () => void
   onRightPanelUpdate: (content: React.ReactNode, key: string) => void
+  isActive?: boolean
+  onGenerationStateChange?: (isGenerating: boolean) => void
 }
 
 export function Step4GenerateAngles({
@@ -24,7 +26,9 @@ export function Step4GenerateAngles({
   userId,
   nextStep,
   prevStep,
-  onRightPanelUpdate
+  onRightPanelUpdate,
+  isActive,
+  onGenerationStateChange,
 }: Step4Props) {
   const [isGenerating, setIsGenerating] = useState(false)
   const [loadingStep, setLoadingStep] = useState(1)
@@ -48,7 +52,9 @@ export function Step4GenerateAngles({
   useEffect(() => {
     return () => {
       if (progressTimerRef.current) clearInterval(progressTimerRef.current)
+      onGenerationStateChange?.(false)
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   useEffect(() => {
@@ -68,8 +74,9 @@ export function Step4GenerateAngles({
     }
   }, [angles])
 
-  // Push angle cards to right panel (desktop)
+  // Push angle cards to right panel (desktop) — re-syncs when step becomes active again
   useEffect(() => {
+    if (!isActive) return
     if (!angles || angles.length === 0 || selectedAngleIndex === null) return
 
     const cards = angles.map((angle, index) => (
@@ -87,10 +94,11 @@ export function Step4GenerateAngles({
       </RightPanelLayout>,
       `angle-carousel-${selectedAngleIndex}-v${currentVersionNumber}`
     )
-  }, [selectedAngleIndex, angles, currentVersionNumber, onRightPanelUpdate])
+  }, [isActive, selectedAngleIndex, angles, currentVersionNumber, onRightPanelUpdate])
 
-  // Push loading skeleton to right panel during generation
+  // Push loading skeleton to right panel during generation — re-syncs when step becomes active again
   useEffect(() => {
+    if (!isActive) return
     if (isGenerating) {
       onRightPanelUpdate(
         <div className="p-6 space-y-4 animate-pulse">
@@ -106,7 +114,7 @@ export function Step4GenerateAngles({
         'angle-generating'
       )
     }
-  }, [isGenerating, onRightPanelUpdate])
+  }, [isActive, isGenerating, onRightPanelUpdate])
 
   // Fetch all versions when runId is available
   useEffect(() => {
@@ -240,6 +248,7 @@ export function Step4GenerateAngles({
 
   const generateAngles = async () => {
     setIsGenerating(true)
+    onGenerationStateChange?.(true)
     setError(null)
     setLoadingStep(1)
 
@@ -295,6 +304,7 @@ export function Step4GenerateAngles({
       setError(error instanceof Error ? error.message : 'Failed to generate angles. Please try again.')
     } finally {
       setIsGenerating(false)
+      onGenerationStateChange?.(false)
     }
   }
 

@@ -3,29 +3,30 @@
  * BytePlus sends status updates (queued → running → succeeded/failed) to this endpoint.
  *
  * Auth: secret token embedded in callback_url query param (?token=...)
- * On succeeded: downloads video from BytePlus CDN → uploads to Supabase storage → updates DB.
- * Idempotency: check-and-set guard prevents duplicate processing if webhook + poll race.
- *
- * NOTE: download+reupload logic mirrors src/app/api/ai-videos/[id]/route.ts lines 69-150.
- * Keep in sync if that logic changes.
+ * On succeeded: marks completed with CDN URL immediately → background cron reuploads to storage.
+ * Idempotency: CAS transition processing→downloading so only one handler can claim.
  */
 
+import { timingSafeEqual } from 'crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
-import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
+import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
+import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 
-// Allow up to 120s for video download + reupload (same as [id]/route.ts)
-export const maxDuration = 120
+function safeCompare(a: string, b: string): boolean {
+  if (a.length !== b.length) return false
+  return timingSafeEqual(Buffer.from(a), Buffer.from(b))
+}
 
-const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!
-const BUCKET = 'ai_videos'
+// No longer downloading/uploading — just DB writes. Keep 30s for safety.
+export const maxDuration = 30
 
 export async function POST(req: NextRequest) {
   // 1. Auth — verify secret token in query param
   const token = req.nextUrl.searchParams.get('token')
   const expectedSecret = process.env.BYTEPLUS_WEBHOOK_SECRET
-  if (!expectedSecret || token !== expectedSecret) {
+  if (!expectedSecret || !token || !safeCompare(token, expectedSecret)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
@@ -41,6 +42,13 @@ export async function POST(req: NextRequest) {
   const status = typeof body.status === 'string' ? body.status : undefined
   const content = body.content && typeof body.content === 'object' ? body.content as Record<string, unknown> : undefined
   const videoUrl = typeof content?.video_url === 'string' ? content.video_url : undefined
+
+  console.log('[byteplus-webhook] Callback received:', {
+    taskId,
+    status,
+    hasVideoUrl: !!videoUrl,
+    bodyKeys: Object.keys(body),
+  })
 
   if (!taskId || !status) {
     return NextResponse.json({ error: 'Missing id or status' }, { status: 400 })
@@ -68,110 +76,59 @@ export async function POST(req: NextRequest) {
 
   // 5. Handle failed / expired
   if (status === 'failed' || status === 'expired') {
+    // Extract error detail from BytePlus callback body
+    const errBody = body.error && typeof body.error === 'object' ? body.error as Record<string, unknown> : null
+    const reason = errBody?.message || errBody?.code || body.message || body.reason
+    const errMsg = reason ? String(reason).slice(0, 200) : `Generation ${status}`
     await serviceClient
       .from('ai_video_generations')
-      .update({ status: 'failed', error_message: `Generation ${status}` })
+      .update({ status: 'failed', error_message: errMsg })
       .eq('id', row.id)
       .eq('status', 'processing')
-    await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, `generation ${status}`)
+    await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, errMsg)
+    // Slot opened — drain pending queue (fire-and-forget; cron is safety net)
+    drainPendingJobs(serviceClient).catch(err =>
+      console.error('[byteplus-webhook] Background drain failed:', err)
+    )
     return NextResponse.json({ received: true })
   }
 
-  // 6. Handle succeeded — download video and upload to permanent storage
+  // 6. Handle succeeded — mark completed with CDN URL immediately, reupload later via cron
   if (status === 'succeeded' && videoUrl) {
-    // SSRF check
-    if (!isAllowedVideoUrl(videoUrl)) {
-      await serviceClient
-        .from('ai_video_generations')
-        .update({ status: 'failed', error_message: 'Invalid video URL from provider' })
-        .eq('id', row.id)
-      await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, 'invalid video URL')
-      return NextResponse.json({ received: true })
-    }
-
-    // Idempotency guard — CAS transition processing → completing.
+    // Idempotency guard — CAS transition processing → downloading.
     // Only one handler (webhook or poll) can claim the row; the loser's
     // WHERE clause won't match and .maybeSingle() returns null.
     const { data: claimed } = await serviceClient
       .from('ai_video_generations')
-      .update({ status: 'completing' })
+      .update({ status: 'downloading' })
       .eq('id', row.id)
       .eq('status', 'processing')
       .select('id')
       .maybeSingle()
 
     if (!claimed) {
-      // Another request already handling completion
+      console.log('[byteplus-webhook] Row already claimed by another handler:', row.id)
       return NextResponse.json({ received: true, ignored: true })
     }
 
-    // Download from BytePlus CDN
-    const videoResponse = await fetch(videoUrl, {
-      signal: AbortSignal.timeout(120_000),
-    })
+    const result = await handleVideoCompletion(serviceClient, row, videoUrl, 'webhook')
 
-    if (!videoResponse.ok) {
+    if (result.success) {
+      console.log('[byteplus-webhook] Video completed with CDN URL:', { rowId: row.id, videoUrl: videoUrl.slice(0, 80) })
+      // Slot opened — drain pending queue (fire-and-forget; cron is safety net)
+      drainPendingJobs(serviceClient).catch(err =>
+        console.error('[byteplus-webhook] Background drain failed:', err)
+      )
+    } else if (result.retryable) {
+      // Reset to processing so polling fallback can retry
+      console.error('[byteplus-webhook] Completion failed (retryable):', { rowId: row.id, reason: result.reason })
       await serviceClient
         .from('ai_video_generations')
-        .update({ status: 'failed', error_message: 'Failed to download video from provider' })
+        .update({ status: 'processing' })
         .eq('id', row.id)
-      await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, 'download failed')
-      return NextResponse.json({ received: true })
+    } else {
+      console.error('[byteplus-webhook] Completion failed (non-retryable):', { rowId: row.id, reason: result.reason })
     }
-
-    // Validate content-type
-    const contentType = videoResponse.headers.get('content-type') ?? ''
-    if (!contentType.startsWith('video/')) {
-      await serviceClient
-        .from('ai_video_generations')
-        .update({ status: 'failed', error_message: 'Provider returned non-video content' })
-        .eq('id', row.id)
-      await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, 'non-video content')
-      return NextResponse.json({ received: true })
-    }
-
-    // Size guard: reject videos over 100MB to prevent OOM on serverless
-    const contentLength = Number(videoResponse.headers.get('content-length') ?? 0)
-    if (contentLength > 100 * 1024 * 1024) {
-      await serviceClient
-        .from('ai_video_generations')
-        .update({ status: 'failed', error_message: 'Video file too large (>100MB)' })
-        .eq('id', row.id)
-      await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, 'video too large')
-      return NextResponse.json({ received: true })
-    }
-
-    const videoBuffer = await videoResponse.arrayBuffer()
-    const storagePath = `${row.publisher_id}/${row.id}.mp4`
-
-    // Upload to Supabase storage
-    const { error: uploadError } = await serviceClient.storage
-      .from(BUCKET)
-      .upload(storagePath, videoBuffer, {
-        contentType: 'video/mp4',
-        upsert: false,
-      })
-
-    if (uploadError) {
-      await serviceClient
-        .from('ai_video_generations')
-        .update({ status: 'failed', error_message: 'Storage upload failed' })
-        .eq('id', row.id)
-      await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, 'storage upload failed')
-      return NextResponse.json({ received: true })
-    }
-
-    const publicUrl = `${SUPABASE_URL}/storage/v1/object/public/${BUCKET}/${storagePath}`
-
-    await serviceClient
-      .from('ai_video_generations')
-      .update({
-        status: 'completed',
-        storage_path: storagePath,
-        video_url: publicUrl,
-        completed_at: new Date().toISOString(),
-      })
-      .eq('id', row.id)
 
     return NextResponse.json({ received: true })
   }

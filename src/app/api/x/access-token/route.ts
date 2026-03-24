@@ -1,4 +1,5 @@
 import { createClient, createServiceClient } from "@/lib/supabase/server"
+import { OAUTH_TOKENS_BUCKET } from "@/lib/social/oauth-tokens-storage"
 import { NextRequest, NextResponse } from "next/server"
 import { cookies } from "next/headers"
 
@@ -72,7 +73,7 @@ export async function POST(req: NextRequest) {
     const tokenBuffer = Buffer.from(JSON.stringify(token_data, null, 2), "utf8")
 
     const { error: uploadError } = await serviceClient.storage
-      .from("videos")
+      .from(OAUTH_TOKENS_BUCKET)
       .upload(`${user.id}/x/token.json`, tokenBuffer, {
         contentType: "application/json",
         upsert: true,
@@ -80,12 +81,28 @@ export async function POST(req: NextRequest) {
 
     if (uploadError) throw new Error(`Supabase upload failed: ${uploadError.message}`)
 
+    // Upsert social_connections
+    await serviceClient
+      .from("social_connections")
+      .upsert(
+        {
+          publisher_id: user.id,
+          platform: "x",
+          connected: true,
+          platform_user_id: token_data.user_id ?? null,
+          platform_username: token_data.username ?? null,
+          connected_at: new Date().toISOString(),
+          expires_at: token_data.expires_at ? new Date(token_data.expires_at * 1000).toISOString() : null,
+        },
+        { onConflict: "publisher_id,platform" }
+      )
+
     // 6. Clear cookies
     cookieStore.set("x_oauth_state", "", { maxAge: 0, path: "/" })
     cookieStore.set("x_code_verifier", "", { maxAge: 0, path: "/" })
 
     return NextResponse.json({ message: "Authentication successful! Token saved." })
   } catch (err) {
-    return NextResponse.json({ error: (err as Error).message }, { status: 500 })
+    return NextResponse.json({ error: "An unexpected error occurred" }, { status: 500 })
   }
 }

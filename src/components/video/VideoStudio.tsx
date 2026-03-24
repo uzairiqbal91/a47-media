@@ -247,21 +247,22 @@ const handleShareToYoutube = async (video: VideoRecord) => {
 
         try {
           const { data } = await supabase
-            .from('content_outputs')
-            .select('youtube_upload_status, youtube_url, youtube_upload_error')
-            .eq('id', contentOutputId)
-            .single()
+            .from('content_output_posts')
+            .select('status, url, error_message')
+            .eq('content_output_id', contentOutputId)
+            .eq('platform', 'youtube')
+            .maybeSingle()
 
           consecutiveFailures = 0 // Reset on success
 
-          if (data?.youtube_upload_status === 'completed') {
+          if (data?.status === 'completed') {
             setYoutubeModalPhase({ phase: 'success' })
             return
           }
-          if (data?.youtube_upload_status === 'failed') {
+          if (data?.status === 'failed') {
             setYoutubeModalPhase({
               phase: 'error',
-              message: data.youtube_upload_error || 'Upload failed on YouTube. Please try again.',
+              message: data.error_message || 'Upload failed on YouTube. Please try again.',
             })
             return
           }

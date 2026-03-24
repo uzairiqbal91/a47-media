@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useEffect } from 'react'
-import { useRouter } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import { ArrowLeft, AlertCircle } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
@@ -10,6 +10,9 @@ import type { FormatSpec } from '@/types/database'
 
 export default function AutomationWizardPage() {
   const router = useRouter()
+  const searchParams = useSearchParams()
+  const workspaceId = searchParams.get('workspace_id')
+  const backUrl = workspaceId ? `/w/${workspaceId}/automations` : '/dashboard/automations'
   const [formatSpecs, setFormatSpecs] = useState<FormatSpec[]>([])
   const [lenses, setLenses] = useState<Array<{ id: string; name: string }>>([])
   const [categories, setCategories] = useState<string[]>([])
@@ -78,7 +81,7 @@ export default function AutomationWizardPage() {
           <AlertCircle className="w-6 h-6 text-destructive mx-auto mb-2" />
           <p className="text-sm text-destructive">{error}</p>
           <Link
-            href="/dashboard/automations"
+            href={backUrl}
             className="inline-block mt-4 text-primary hover:underline text-sm"
           >
             Back to Automations
@@ -93,7 +96,7 @@ export default function AutomationWizardPage() {
       {/* Header */}
       <div className="mb-8">
         <Link
-          href="/dashboard/automations"
+          href={backUrl}
           className="inline-flex items-center text-sm text-muted-foreground hover:text-primary mb-4 gap-1"
         >
           <ArrowLeft className="w-4 h-4" />
@@ -137,6 +140,7 @@ export default function AutomationWizardPage() {
                 schedule_days: data.schedule_type === 'weekly' ? data.schedule_days : null,
                 format_spec_id: data.format_spec_id,
                 lens_id: data.lens_id,
+                client_workspace_id: workspaceId || undefined,
                 selection_criteria: {
                   categories: data.categories.length > 0 ? data.categories : undefined,
                   topic_description: data.topic_description?.trim() || undefined,
@@ -151,13 +155,13 @@ export default function AutomationWizardPage() {
               return
             }
 
-            router.push('/dashboard/automations')
+            router.push(backUrl)
           } catch {
             setError('Network error. Please try again.')
             setSaving(false)
           }
         }}
-        onCancel={() => router.push('/dashboard/automations')}
+        onCancel={() => router.push(backUrl)}
       />
     </div>
   )
