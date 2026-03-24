@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { convertFigmaToTemplate } from '@/lib/figma/template-converter'
 
-const FIGMA_API_URL = process.env.FIGMA_API_URL
+export const maxDuration = 60
 
 export async function POST(request: NextRequest) {
   try {
@@ -12,61 +13,35 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    if (!FIGMA_API_URL) {
-      return NextResponse.json({ error: 'Figma API URL not configured' }, { status: 500 })
-    }
-
-    const pluginJson = await request.json()
-
-    // Build storage config for A47 bucket
-    const storageConfig = {
-      supabase_url: process.env.NEXT_PUBLIC_SUPABASE_URL,
-      supabase_key: process.env.SUPABASE_SERVICE_ROLE_KEY,
-      bucket: 'figma_templates',
-      path_prefix: `${user.id}`,
-    }
-
-    // Call the A47-specific convert endpoint
-    const backendRes = await fetch(`${FIGMA_API_URL}/api/a47/convert`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        plugin_json: pluginJson,
-        storage_config: storageConfig,
-      }),
-    })
-
-    const data = await backendRes.json()
-
-    // Log the full response for debugging
-    console.log('[Figma Convert] Backend response:', JSON.stringify(data, null, 2))
-    console.log('[Figma Convert] Storage config used:', JSON.stringify(storageConfig, null, 2))
-
-    if (!backendRes.ok) {
-      console.error('[Figma Convert] Backend error:', data)
-      return NextResponse.json(data, { status: backendRes.status })
-    }
-
-    // Insert ownership records for each created template (with A47 bucket marker)
-    if (data.templates && Array.isArray(data.templates)) {
-      for (const tpl of data.templates) {
-        const { error: insertError } = await supabase
-          .from('user_templates')
-          .upsert({
-            publisher_id: user.id,
-            figma_template_id: tpl.template_id,
-            name: tpl.name,
-            preview_url: tpl.preview_url || null,
-            storage_bucket: 'figma_templates',
-          }, { onConflict: 'publisher_id,figma_template_id' })
-
-        if (insertError) {
-          console.error('[Figma Convert] Failed to insert ownership:', insertError)
-        }
+    let pluginJson: any
+    try {
+      pluginJson = await request.json()
+    } catch (parseError: any) {
+      const isBodyTruncated = parseError?.message?.includes('Unterminated') || parseError?.message?.includes('position')
+      if (isBodyTruncated) {
+        return NextResponse.json({
+          error: 'File is too large to process. Try exporting fewer frames from Figma, or reduce embedded image sizes in your design.'
+        }, { status: 413 })
       }
+      return NextResponse.json({ error: 'Invalid JSON in request body' }, { status: 400 })
     }
 
-    return NextResponse.json(data, { status: backendRes.status })
+    if (!pluginJson?.pages) {
+      return NextResponse.json({ error: 'Invalid plugin JSON: no pages found' }, { status: 400 })
+    }
+
+    // Use service client for storage uploads and DB inserts (bypass RLS)
+    const serviceClient = await createServiceClient()
+
+    const result = await convertFigmaToTemplate(pluginJson, user.id, serviceClient)
+
+    console.log(`[Figma Convert] Created ${result.templates.length} templates for user ${user.id}`)
+
+    return NextResponse.json({
+      templates_created: result.templates.length,
+      templates: result.templates,
+      warnings: result.warnings,
+    })
   } catch (error) {
     console.error('[Figma Convert] Error:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

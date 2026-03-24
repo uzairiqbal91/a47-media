@@ -2,7 +2,8 @@
 // Single import source for all Figma-related functionality
 
 // Types
-export type { FigmaCanvasTemplate, DraftFigmaTemplate, Layer, LayerType } from './types'
+export type { FigmaCanvasTemplate, DraftFigmaTemplate, Layer, LayerType, DbFigmaTemplate, DbFigmaTemplateLayer } from './types'
+export { mapDbToTemplate } from './types'
 
 // API functions
 export {
@@ -11,21 +12,22 @@ export {
   updateTemplate,
   deleteTemplate,
   convertTemplate,
-  renderTemplate,
-  mapBackendToTemplate,
-  mapListItemToTemplate,
-  mapTemplateToBackend,
+  uploadRenderedImage,
+  layersToDbFormat,
   ApiError,
 } from './api'
 
 export type {
-  BackendLayer,
-  BackendInputField,
-  BackendTemplate,
-  BackendTemplateListItem,
+  TemplateListItem,
   ConvertResponse,
-  RenderResponse,
 } from './api'
+
+// Layer detection
+export { detectLayers } from './layer-detector'
+export type { DetectedLayer, DetectedAsset, DetectionResult } from './layer-detector'
+
+// Template conversion
+export { convertFigmaToTemplate } from './template-converter'
 
 // Content mapping utilities
 export {

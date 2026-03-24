@@ -6,31 +6,59 @@ import { Button } from '@/components/ui/button'
 
 interface DragDropZoneProps {
   onFileSelect: (file: File, content: Record<string, unknown>) => void
+  onSvgSelect?: (file: File, svgString: string) => void
   isLoading: boolean
 }
 
-export function DragDropZone({ onFileSelect, isLoading }: DragDropZoneProps) {
+export function DragDropZone({ onFileSelect, onSvgSelect, isLoading }: DragDropZoneProps) {
   const [isDragging, setIsDragging] = useState(false)
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
   const [error, setError] = useState<string | null>(null)
 
+  const MAX_FILE_SIZE = 100 * 1024 * 1024 // 100MB
+
   const handleFile = useCallback(async (file: File) => {
     setError(null)
 
-    if (!file.name.endsWith('.json')) {
-      setError('Please upload a .json file')
+    const isSvg = file.name.toLowerCase().endsWith('.svg')
+    const isJson = file.name.toLowerCase().endsWith('.json')
+
+    if (!isJson && !isSvg) {
+      setError('Please upload a .json or .svg file')
+      return
+    }
+
+    if (file.size > MAX_FILE_SIZE) {
+      setError(
+        `File is too large (${(file.size / 1024 / 1024).toFixed(0)}MB). Maximum upload size is 100MB. ` +
+        'Try exporting fewer frames from Figma, or reduce embedded image sizes in your design.'
+      )
       return
     }
 
     try {
       const text = await file.text()
-      const json = JSON.parse(text)
-      setSelectedFile(file)
-      onFileSelect(file, json)
+
+      if (isSvg) {
+        if (!onSvgSelect) {
+          setError('SVG uploads are not supported here')
+          return
+        }
+        setSelectedFile(file)
+        onSvgSelect(file, text)
+      } else {
+        const json = JSON.parse(text)
+        setSelectedFile(file)
+        onFileSelect(file, json)
+      }
     } catch {
-      setError('Invalid JSON file. Please check the file and try again.')
+      setError(
+        isJson
+          ? 'Invalid JSON file. Please check the file and try again.'
+          : 'Failed to read SVG file. Please check the file and try again.'
+      )
     }
-  }, [onFileSelect])
+  }, [onFileSelect, onSvgSelect])
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
     e.preventDefault()
@@ -76,7 +104,7 @@ export function DragDropZone({ onFileSelect, isLoading }: DragDropZoneProps) {
       >
         <input
           type="file"
-          accept=".json"
+          accept=".json,.svg"
           onChange={handleInputChange}
           className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
           disabled={isLoading}
@@ -93,10 +121,10 @@ export function DragDropZone({ onFileSelect, isLoading }: DragDropZoneProps) {
           </div>
 
           <h3 className="text-lg font-semibold text-foreground mb-2">
-            Drop your Figma plugin export here
+            Drop your template file here
           </h3>
           <p className="text-sm text-muted-foreground mb-4">
-            Accepts .json files exported from the Figma plugin
+            Accepts .json (Figma plugin export) or .svg (Figma SVG export). Max 100MB.
           </p>
           <Button variant="outline" size="sm" className="pointer-events-none">
             Browse files
