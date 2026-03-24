@@ -13,7 +13,18 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    const pluginJson = await request.json()
+    let pluginJson: any
+    try {
+      pluginJson = await request.json()
+    } catch (parseError: any) {
+      const isBodyTruncated = parseError?.message?.includes('Unterminated') || parseError?.message?.includes('position')
+      if (isBodyTruncated) {
+        return NextResponse.json({
+          error: 'File is too large to process. Try exporting fewer frames from Figma, or reduce embedded image sizes in your design.'
+        }, { status: 413 })
+      }
+      return NextResponse.json({ error: 'Invalid JSON in request body' }, { status: 400 })
+    }
 
     if (!pluginJson?.pages) {
       return NextResponse.json({ error: 'Invalid plugin JSON: no pages found' }, { status: 400 })

@@ -15,6 +15,8 @@ export function DragDropZone({ onFileSelect, onSvgSelect, isLoading }: DragDropZ
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
   const [error, setError] = useState<string | null>(null)
 
+  const MAX_FILE_SIZE = 100 * 1024 * 1024 // 100MB
+
   const handleFile = useCallback(async (file: File) => {
     setError(null)
 
@@ -23,6 +25,14 @@ export function DragDropZone({ onFileSelect, onSvgSelect, isLoading }: DragDropZ
 
     if (!isJson && !isSvg) {
       setError('Please upload a .json or .svg file')
+      return
+    }
+
+    if (file.size > MAX_FILE_SIZE) {
+      setError(
+        `File is too large (${(file.size / 1024 / 1024).toFixed(0)}MB). Maximum upload size is 100MB. ` +
+        'Try exporting fewer frames from Figma, or reduce embedded image sizes in your design.'
+      )
       return
     }
 
@@ -114,7 +124,7 @@ export function DragDropZone({ onFileSelect, onSvgSelect, isLoading }: DragDropZ
             Drop your template file here
           </h3>
           <p className="text-sm text-muted-foreground mb-4">
-            Accepts .json (Figma plugin export) or .svg (Figma SVG export)
+            Accepts .json (Figma plugin export) or .svg (Figma SVG export). Max 100MB.
           </p>
           <Button variant="outline" size="sm" className="pointer-events-none">
             Browse files
