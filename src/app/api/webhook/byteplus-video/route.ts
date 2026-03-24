@@ -122,6 +122,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ received: true, ignored: true })
     }
 
+    const webhookClaimedAt = Date.now()
     console.log('[byteplus-webhook] Claimed row, starting download:', { rowId: row.id, videoUrl: videoUrl.slice(0, 80) })
 
     try {
@@ -156,6 +157,7 @@ export async function POST(req: NextRequest) {
         .eq('id', row.id)
 
       console.log('[byteplus-webhook] Video completed:', { rowId: row.id, publicUrl: dlResult.videoUrl })
+      console.log(`[baseline-timing] ${row.id}: webhook-to-completed=${Date.now() - webhookClaimedAt}ms, size=${dlResult.fileSizeBytes}bytes, via=webhook`)
       // Slot opened — drain pending queue (fire-and-forget; cron is safety net)
       drainPendingJobs(serviceClient).catch(err =>
         console.error('[byteplus-webhook] Background drain failed:', err)

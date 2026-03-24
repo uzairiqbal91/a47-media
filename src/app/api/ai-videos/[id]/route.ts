@@ -105,6 +105,7 @@ export async function GET(
           return NextResponse.json({ ...row, status: 'failed' })
         }
 
+        const pollClaimedAt = Date.now()
         // Idempotency guard: CAS transition processing → downloading.
         // If webhook already set status to 'downloading', this returns null and we bail.
         const { data: claimed } = await serviceClient
@@ -151,6 +152,7 @@ export async function GET(
           .select()
           .single()
 
+        console.log(`[baseline-timing] ${row.id}: poll-to-completed=${Date.now() - pollClaimedAt}ms, size=${dlResult.fileSizeBytes}bytes, via=poll`)
         // Slot opened — drain pending queue (fire-and-forget; cron is safety net)
         drainPendingJobs(serviceClient).catch(err =>
           console.error('[ai-videos] Background drain failed:', err)
