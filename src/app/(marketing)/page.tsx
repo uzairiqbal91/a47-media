@@ -3,6 +3,7 @@
 import Image from 'next/image'
 import Link from 'next/link'
 import { useEffect, useRef } from 'react'
+import { FeatureCarousel } from '@/components/marketing/FeatureCarousel'
 
 /* eslint-disable @next/next/no-img-element */
 
@@ -11,6 +12,10 @@ export default function HomePage() {
   const rafId = useRef(0)
 
   useEffect(() => {
+    // Disable parallax on mobile for performance (iOS Safari batches scroll events)
+    const isDesktop = window.matchMedia('(min-width: 768px)').matches
+    if (!isDesktop) return
+
     const handleScroll = () => {
       cancelAnimationFrame(rafId.current)
       rafId.current = requestAnimationFrame(() => {
@@ -36,7 +41,7 @@ export default function HomePage() {
       {/* =========================================================
           SECTION 1: Hero
           ========================================================= */}
-      <section className="relative bg-[#EAEBF2]">
+      <section className="relative bg-[#EAEBF2] overflow-hidden">
         <div
           className="pointer-events-none absolute inset-0"
           style={{
@@ -45,12 +50,12 @@ export default function HomePage() {
           }}
         />
 
-        <div className="relative mx-auto w-full max-w-[1571px] pt-[80px]">
-          <div className="mx-auto flex w-[721px] flex-col items-center text-center">
-            <h1 className="w-full font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.7664px] text-black">
+        <div className="relative mx-auto w-full max-w-[1571px] pt-[60px] lg:pt-[80px] px-4 lg:px-0">
+          <div className="mx-auto flex w-full max-w-[721px] flex-col items-center text-center">
+            <h1 className="w-full font-['Saira_Semi_Condensed',sans-serif] text-[48px] md:text-[56px] lg:text-[64px] font-bold leading-[48px] md:leading-[58px] lg:leading-[67px] tracking-[-1.3248px] lg:tracking-[-1.7664px] text-black">
               The <span className="text-[#FF3C51]">AI engine</span> behind smarter enterprises.
             </h1>
-            <p className="mt-[32px] w-[745px] font-['Montserrat',sans-serif] text-[20px] font-medium leading-[28px] text-black">
+            <p className="mt-[32px] w-full max-w-[745px] font-['Montserrat',sans-serif] text-[18px] lg:text-[20px] font-medium leading-[25px] lg:leading-[28px] text-black text-center">
               One platform that monitors, creates, and distributes enterprise content.
               <br />
               So your team doesn&apos;t have to.
@@ -58,45 +63,45 @@ export default function HomePage() {
             <div className="mt-[32px]">
               <Link
                 href="/contact"
-                className="inline-flex w-[255px] items-center justify-center rounded-[8px] bg-[#FF3C51] py-[12px] font-['Montserrat',sans-serif] text-[18px] font-bold leading-[28px] tracking-[0.2365px] text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2),0px_4px_6px_0px_rgba(255,60,81,0.2)] transition-all duration-300 hover:shadow-[0px_14px_20px_0px_rgba(255,60,81,0.3),0px_6px_8px_0px_rgba(255,60,81,0.3)] hover:brightness-110"
+                className="inline-flex w-[240px] lg:w-[255px] items-center justify-center rounded-[8px] bg-[#FF3C51] py-[12px] font-['Montserrat',sans-serif] text-[16px] lg:text-[18px] font-bold leading-[28px] tracking-[0.2102px] lg:tracking-[0.2365px] text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2),0px_4px_6px_0px_rgba(255,60,81,0.2)] transition-all duration-300 hover:shadow-[0px_14px_20px_0px_rgba(255,60,81,0.3),0px_6px_8px_0px_rgba(255,60,81,0.3)] hover:brightness-110"
               >
                 Get a Demo
               </Link>
             </div>
           </div>
 
-          {/* Hero illustration - exact Figma grid overlay positions */}
-          <div className="relative mx-auto mt-[40px] h-[469px] w-[1026px]" data-parallax="0.03">
-            {/* Layer 1: Arrow flow vector - behind */}
+          {/* Hero illustration - mobile: simplified, desktop: full layered composition */}
+          <div className="relative mx-auto mt-[16px] lg:mt-[40px] h-[300px] md:h-[380px] lg:h-[469px] w-full max-w-[500px] lg:max-w-[1026px]" data-parallax="0.03">
+            {/* Layer 1: Arrow flow vector - desktop only */}
             <img
               src="/marketing/illustrations/arrow-flow.svg"
               alt="" aria-hidden="true"
-              className="absolute top-[37px] left-[619px] h-[202px] w-[304px]"
+              className="hidden lg:block absolute top-[37px] left-[619px] h-[202px] w-[304px]"
             />
-            {/* Layer 2: Curved arrow group */}
-            <div className="absolute top-[138px] left-[227px] h-[271px] w-[799px] overflow-hidden">
+            {/* Layer 2: Curved arrow group - desktop only */}
+            <div className="hidden lg:block absolute top-[138px] left-[227px] h-[271px] w-[799px] overflow-hidden">
               <img src="/marketing/illustrations/arrow-group.svg" alt="" aria-hidden="true" className="h-full w-full" />
             </div>
-            {/* Layer 3: AI icon */}
+            {/* Layer 3: AI icon - desktop only */}
             <img
               src="/marketing/illustrations/ai-icon.svg"
               alt="" aria-hidden="true"
-              className="absolute top-[11px] left-[704px] h-[188px] w-[188px]"
+              className="hidden lg:block absolute top-[11px] left-[704px] h-[188px] w-[188px]"
             />
-            {/* Layer 4: UI UX design mockup */}
+            {/* Layer 4: UI UX design mockup - hidden on mobile, shown on desktop */}
             <Image
               src="/marketing/photos/hero-ui-design.png"
               alt="" aria-hidden="true"
               width={455} height={455}
-              className="absolute top-[14px] left-0 h-[455px] w-[455px] object-cover"
+              className="hidden lg:block absolute top-[14px] left-0 h-[455px] w-[455px] object-cover"
             />
-            {/* Layer 5: Main hero photo (man) - topmost layer */}
-            <div className="absolute top-[-30px] left-[200px] z-10 h-[499px] w-[704px]">
+            {/* Layer 5: Main hero photo - responsive */}
+            <div className="absolute inset-0 lg:top-[-30px] lg:left-[200px] lg:h-[499px] lg:w-[704px] z-10">
               <Image
                 src="/marketing/photos/hero-main.png"
                 alt="A47 platform dashboard preview"
                 width={839} height={499}
-                className="absolute top-0 left-[-9.55%] h-full w-[119.18%] max-w-none object-contain object-bottom"
+                className="absolute top-0 left-1/2 -translate-x-1/2 lg:left-[-9.55%] lg:translate-x-0 h-full w-auto max-w-none object-contain object-bottom"
                 priority
               />
             </div>
@@ -107,22 +112,35 @@ export default function HomePage() {
       {/* =========================================================
           SECTION 2: Brands That Trust Us
           ========================================================= */}
-      <section className="mt-[90px] py-[16px]">
+      <section className="py-[30px] lg:mt-[90px] lg:py-[16px]">
         <div className="mx-auto max-w-[1571px]">
-          <h2 className="text-center font-['Saira_Semi_Condensed',sans-serif] text-[40px] font-bold leading-[67px] tracking-[-1.104px] text-black">
+          <h2 className="text-center font-['Saira_Semi_Condensed',sans-serif] text-[32px] lg:text-[40px] font-bold leading-[32px] lg:leading-[67px] tracking-[-0.8832px] lg:tracking-[-1.104px] text-black">
             Brands that trust us
           </h2>
 
-          {/* Exact Figma positions: container 767x82, logos absolutely positioned */}
-          <div className="relative mx-auto mt-[16px] h-[82px] w-[767px]">
-            <div className="absolute top-[9px] left-0 h-[59px] w-[207px]">
-              <img src="/marketing/logos/daman-markets.svg" alt="Daman Markets" className="h-full w-full" />
+          {/* Mobile: scrolling marquee strip | Desktop: static positioned logos */}
+          <div className="mt-[16px] overflow-hidden opacity-40 lg:opacity-100">
+            {/* Mobile marquee */}
+            <div className="flex gap-[8px] lg:hidden animate-[ticker_20s_linear_infinite]">
+              {[...Array(2)].map((_, setIdx) => (
+                <div key={setIdx} className="flex shrink-0 gap-[8px] items-center">
+                  <div className="h-[62px] w-[150px] shrink-0"><img src="/marketing/logos/daman-markets.svg" alt="Daman Markets" className="h-full w-full object-contain" /></div>
+                  <div className="h-[62px] w-[150px] shrink-0"><img src="/marketing/logos/myco.svg" alt="Myco" className="h-full w-full object-contain" /></div>
+                  <div className="h-[62px] w-[150px] shrink-0"><img src="/marketing/logos/mena-fintech.svg" alt="MENA Fintech Association" className="h-full w-full object-contain" /></div>
+                </div>
+              ))}
             </div>
-            <div className="absolute top-[24px] left-[304px] h-[57px] w-[139px]">
-              <img src="/marketing/logos/myco.svg" alt="Myco" className="h-full w-full" />
-            </div>
-            <div className="absolute top-0 left-[542px] h-[76px] w-[225px]">
-              <img src="/marketing/logos/mena-fintech.svg" alt="MENA Fintech Association" className="h-full w-full" />
+            {/* Desktop: static positioned */}
+            <div className="relative mx-auto hidden h-[82px] w-[767px] lg:block">
+              <div className="absolute top-[9px] left-0 h-[59px] w-[207px]">
+                <img src="/marketing/logos/daman-markets.svg" alt="Daman Markets" className="h-full w-full" />
+              </div>
+              <div className="absolute top-[24px] left-[304px] h-[57px] w-[139px]">
+                <img src="/marketing/logos/myco.svg" alt="Myco" className="h-full w-full" />
+              </div>
+              <div className="absolute top-0 left-[542px] h-[76px] w-[225px]">
+                <img src="/marketing/logos/mena-fintech.svg" alt="MENA Fintech Association" className="h-full w-full" />
+              </div>
             </div>
           </div>
         </div>
@@ -131,8 +149,33 @@ export default function HomePage() {
       {/* =========================================================
           SECTION 3: Problem Statement Card
           ========================================================= */}
-      <section className="mt-[90px] px-6">
-        <div className="relative mx-auto h-[557px] max-w-[1371px] overflow-hidden rounded-[10px] shadow-[0px_20px_30px_0px_rgba(0,0,0,0.05)]">
+      <section className="px-4 lg:mt-[90px] lg:px-6">
+        {/* Mobile: stacked card layout | Desktop: absolute positioned composition */}
+        {/* Mobile version */}
+        <div className="mx-auto max-w-[370px] lg:hidden">
+          <div className="relative overflow-hidden rounded-[10px] bg-white shadow-[0px_15px_25px_0px_rgba(0,0,0,0.07)]">
+            <div className="px-6 pt-[38px]">
+              <div className="flex flex-col gap-[24px]">
+                <div className="flex flex-col gap-[10px]">
+                  <p className="font-['Montserrat',sans-serif] text-[18px] font-bold leading-[23px] tracking-[-0.4968px] text-black text-center">
+                    Enterprise content demands are growing. Your team isn&apos;t.
+                  </p>
+                  <div className="h-[3px] w-full rounded-[12px] bg-[#EAEBF2]" />
+                </div>
+                <div className="flex flex-col tracking-[-1.7664px] text-center">
+                  <span className="font-['Saira_Semi_Condensed',sans-serif] text-[35px] font-normal leading-[51px] text-[rgba(255,60,81,0.5)]">More channels.</span>
+                  <span className="font-['Saira_Semi_Condensed',sans-serif] text-[43px] font-medium leading-[43px] text-[rgba(255,60,81,0.6)]">More formats.</span>
+                  <span className="font-['Saira_Semi_Condensed',sans-serif] text-[47px] font-semibold leading-[45px] text-[rgba(255,60,81,0.7)]">More markets.</span>
+                  <span className="font-['Saira_Semi_Condensed',sans-serif] text-[43px] font-bold leading-[44px] text-[rgba(255,60,81,0.8)]">Same headcount.</span>
+                  <span className="font-['Saira_Semi_Condensed',sans-serif] text-[42px] font-extrabold leading-[48px] text-[#4E5068]">A47 closes the gap.</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Desktop version */}
+        <div className="relative mx-auto hidden h-[557px] max-w-[1371px] overflow-hidden rounded-[10px] shadow-[0px_20px_30px_0px_rgba(0,0,0,0.05)] lg:block">
           <div className="absolute top-[39px] left-1/2 h-[518px] w-[1370px] -translate-x-1/2 rounded-[10px] bg-white" />
           <div className="absolute top-0 left-[664px] h-[492px] w-[492px]">
             <img src="/marketing/illustrations/circle-bg.svg" alt="" className="h-full w-full" aria-hidden="true" />
@@ -172,19 +215,19 @@ export default function HomePage() {
       {/* =========================================================
           SECTION 4: The A47 Platform
           ========================================================= */}
-      <section className="mt-[90px]">
-        <div className="mx-auto max-w-[1371px]">
+      <section className="pt-[30px] pb-[40px] lg:mt-[90px] lg:py-0">
+        <div className="mx-auto max-w-[1371px] px-4 lg:px-0">
           <div className="mx-auto flex max-w-[839px] flex-col items-center gap-[24px] text-center">
             <span className="inline-flex items-center justify-center rounded-[20px] bg-[#EAEBF2] px-[24px] py-[8px] font-['Montserrat',sans-serif] text-[18px] font-bold leading-[28px] text-black">The A47 Platform</span>
-            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.7664px] text-black">The content operations platform built for enterprises</h2>
-            <p className="font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px] text-black">
+            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[48px] lg:text-[64px] font-bold leading-[48px] lg:leading-[67px] tracking-[-1.3248px] lg:tracking-[-1.7664px] text-black">The content operations platform built for enterprises</h2>
+            <p className="font-['Montserrat',sans-serif] text-[16px] font-medium leading-[22px] lg:leading-[23px] text-black">
               A47 connects source monitoring, content generation, brand intelligence, and multi-channel distribution into a single automated system. Corecast monitors. Canvas generates. Imprint matches your voice. Resonance publishes. Operators automate. One platform replaces five vendors.
             </p>
           </div>
-          <div className="mt-[60px] flex items-center justify-center gap-[24px]">
-            <Link href="/platform/content-video" className="group w-[441px] overflow-hidden rounded-[10px] bg-white pb-[16px] shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)] transition-all duration-300 hover:shadow-[0px_30px_40px_0px_rgba(0,0,0,0.1)] hover:-translate-y-1">
-              <div className="relative h-[220px] w-full bg-[#F4EDFF]">
-                <Image src="/marketing/illustrations/corecast-canvas-card.png" alt="Corecast & Canvas" fill className="object-contain" sizes="441px" />
+          <div className="mt-[60px] flex flex-col lg:flex-row items-center justify-center gap-[24px] px-4 lg:px-0">
+            <Link href="/platform/content-video" className="group w-full max-w-[370px] lg:w-[441px] lg:max-w-none overflow-hidden rounded-[10px] bg-[#F4EDFF] pb-[16px] shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)] transition-all duration-300 hover:shadow-[0px_30px_40px_0px_rgba(0,0,0,0.1)] hover:-translate-y-1">
+              <div className="relative h-[220px] w-full overflow-hidden">
+                <Image src="/marketing/illustrations/corecast-canvas-card.png" alt="Corecast & Canvas" fill className="object-contain" sizes="(max-width: 1024px) 370px, 441px" />
               </div>
               <div className="px-[16px] pt-[16px]">
                 <div className="flex items-center gap-[5px]">
@@ -194,9 +237,9 @@ export default function HomePage() {
                 <p className="mt-[7px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[20px] tracking-[0.1984px] text-[#4E5068]">Intelligence and generation</p>
               </div>
             </Link>
-            <Link href="/platform/social-branding" className="group w-[441px] overflow-hidden rounded-[10px] bg-white pb-[16px] shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)] transition-all duration-300 hover:shadow-[0px_30px_40px_0px_rgba(0,0,0,0.1)] hover:-translate-y-1">
-              <div className="relative h-[220px] w-full bg-[#FFEEED]">
-                <Image src="/marketing/illustrations/imprint-resonance-card.png" alt="Imprint & Resonance" fill className="object-contain" sizes="441px" />
+            <Link href="/platform/social-branding" className="group w-full max-w-[370px] lg:w-[441px] lg:max-w-none overflow-hidden rounded-[10px] bg-[#FFEEED] pb-[16px] shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)] transition-all duration-300 hover:shadow-[0px_30px_40px_0px_rgba(0,0,0,0.1)] hover:-translate-y-1">
+              <div className="relative h-[220px] w-full overflow-hidden">
+                <Image src="/marketing/illustrations/imprint-resonance-card.png" alt="Imprint & Resonance" fill className="object-contain" sizes="(max-width: 1024px) 370px, 441px" />
               </div>
               <div className="px-[16px] pt-[16px]">
                 <div className="flex items-center gap-[5px]">
@@ -213,17 +256,31 @@ export default function HomePage() {
       {/* =========================================================
           SECTION 5: Pink CTA
           ========================================================= */}
-      <section className="mt-[90px] w-full overflow-hidden bg-[#FFEEED] px-[100px] py-[80px]">
+      <section className="w-full overflow-hidden bg-[#FFEEED] px-4 py-[40px] lg:mt-[90px] lg:px-[100px] lg:py-[80px]">
         <div className="mx-auto max-w-[1371px]">
           <div className="mx-auto max-w-[839px]">
-            <h2 className="text-center font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.7664px] text-black">
+            <h2 className="text-center font-['Saira_Semi_Condensed',sans-serif] text-[48px] lg:text-[64px] font-bold leading-[48px] lg:leading-[67px] tracking-[-1.3248px] lg:tracking-[-1.7664px] text-black">
               Everything your content operation needs.{' '}
               <span className="text-[#FF3C51]">One platform.</span>
             </h2>
           </div>
-          <div className="mt-[58px] flex justify-center">
+
+          {/* Mobile: swipeable carousel */}
+          <div className="mt-[32px] lg:hidden">
+            <FeatureCarousel />
+          </div>
+
+          {/* Desktop: simple CTA */}
+          <div className="mt-[58px] hidden justify-center lg:flex">
             <Link href="/contact" className="inline-flex items-center justify-center rounded-[8px] bg-[#FF3C51] px-[80px] py-[12px] font-['Montserrat',sans-serif] text-[18px] font-bold leading-[28px] tracking-[0.2365px] text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2),0px_4px_6px_0px_rgba(255,60,81,0.2)] transition-all duration-300 hover:shadow-[0px_14px_20px_0px_rgba(255,60,81,0.3),0px_6px_8px_0px_rgba(255,60,81,0.3)] hover:brightness-110">
               Want to know more?
+            </Link>
+          </div>
+
+          {/* Mobile: Let's Talk button */}
+          <div className="mt-[32px] flex justify-center lg:hidden">
+            <Link href="/contact" className="inline-flex items-center justify-center rounded-[8px] bg-[#FF3C51] px-[80px] py-[12px] font-['Montserrat',sans-serif] text-[18px] font-bold leading-[22px] tracking-[0.2365px] text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2),0px_4px_6px_0px_rgba(255,60,81,0.2)]">
+              Let&apos;s Talk.
             </Link>
           </div>
         </div>
@@ -233,7 +290,95 @@ export default function HomePage() {
           SECTION 6: One Input. Everything Else.
           Exact Figma positions: 1571x768 section, all absolute
           ========================================================= */}
-      <section className="relative mx-auto h-[768px] w-[1571px] overflow-hidden">
+      <section className="relative overflow-hidden">
+        {/* ===== MOBILE VERSION ===== */}
+        <div className="flex flex-col items-center gap-[21px] pt-[30px] lg:hidden">
+          <div className="flex flex-col gap-[24px] items-center text-center text-black w-[370px] px-4">
+            <h2 className="w-full font-['Saira_Semi_Condensed',sans-serif] text-[48px] font-bold leading-[48px] tracking-[-1.3248px]">
+              One input.<br />Everything else.
+            </h2>
+            <p className="w-full font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px]">
+              Give A47 a single source. Corecast processes it. Canvas generates every format. Imprint matches your voice. Resonance publishes everywhere.
+            </p>
+          </div>
+
+          {/* Mobile radial diagram - scaled from Figma mobile layout */}
+          <div className="relative w-[370px] h-[700px]">
+            {/* Top row: Video + Articles + Podcast */}
+            <div className="absolute top-0 left-0 flex flex-col items-center gap-[11px] w-[132px]">
+              <span className="font-['Montserrat',sans-serif] text-[16px] font-bold text-black text-center">Video</span>
+              <div className="flex h-[82px] w-[82px] items-center justify-center rounded-full bg-white border border-white shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)]">
+                <img src="/marketing/icons/play.svg" alt="" className="h-[42px] w-[42px]" aria-hidden="true" />
+              </div>
+            </div>
+            <div className="absolute top-[55px] left-[112px] flex flex-col items-center gap-[11px] w-[132px]">
+              <span className="font-['Montserrat',sans-serif] text-[16px] font-bold text-black text-center">Articles</span>
+              <div className="flex h-[108px] w-[108px] items-center justify-center rounded-full bg-white border border-white shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)]">
+                <img src="/marketing/icons/article.svg" alt="" className="h-[64px] w-[64px]" aria-hidden="true" />
+              </div>
+            </div>
+            <div className="absolute top-0 left-[236px] flex flex-col items-center gap-[11px] w-[132px]">
+              <span className="font-['Montserrat',sans-serif] text-[16px] font-bold text-black text-center">Podcast</span>
+              <div className="flex h-[94px] w-[94px] items-center justify-center rounded-full bg-white border border-white shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)]">
+                <img src="/marketing/icons/podcast.svg" alt="" className="h-[56px] w-[56px]" aria-hidden="true" />
+              </div>
+            </div>
+
+            {/* Center card - URL input mockup */}
+            <div className="absolute top-[225px] left-[9px] w-[351px]">
+              <div className="bg-white rounded-[10px] shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)] py-[18px] px-[18px]">
+                <div className="bg-[#F5F6FC] rounded-[9px] py-[10px] px-[10px]">
+                  <div className="bg-white rounded-[9px] h-[32px] flex items-center px-3 gap-2">
+                    <img src="/marketing/illustrations/ellipse-search.svg" alt="" className="h-[18px] w-[18px]" aria-hidden="true" />
+                    <span className="font-['Montserrat',sans-serif] text-[15px] font-medium tracking-[-0.414px] text-[#7D7F91]">https://news-source.com/article</span>
+                  </div>
+                </div>
+                <div className="mt-[12px] space-y-[8px]">
+                  <div className="h-[12px] w-full rounded-[9px] bg-[#F5F6FC]" />
+                  <div className="h-[12px] w-full rounded-[9px] bg-[#F5F6FC]" />
+                  <div className="h-[12px] w-full rounded-[9px] bg-[#F5F6FC]" />
+                  <div className="h-[12px] w-[65%] rounded-[9px] bg-[#F5F6FC]" />
+                </div>
+              </div>
+            </div>
+
+            {/* Bottom row: Short Post, Long Post, Newsletter, Carousel */}
+            <div className="absolute top-[432px] left-[2px] flex flex-col items-center gap-[11px] w-[100px]">
+              <div className="flex h-[68px] w-[68px] items-center justify-center rounded-full bg-white border border-white shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)]">
+                <img src="/marketing/icons/short-post.svg" alt="" className="h-[30px] w-[30px]" aria-hidden="true" />
+              </div>
+              <span className="font-['Montserrat',sans-serif] text-[16px] font-bold text-black text-center">Short Post</span>
+            </div>
+            <div className="absolute top-[420px] left-[114px] flex flex-col items-center gap-[11px] w-[100px]">
+              <div className="flex h-[68px] w-[68px] items-center justify-center rounded-full bg-white border border-white shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)]">
+                <img src="/marketing/icons/text-file.svg" alt="" className="h-[32px] w-[32px]" aria-hidden="true" />
+              </div>
+              <span className="font-['Montserrat',sans-serif] text-[16px] font-bold text-black text-center">Long Post</span>
+            </div>
+            <div className="absolute top-[541px] left-[72px] flex flex-col items-center gap-[11px] w-[132px]">
+              <div className="flex h-[82px] w-[82px] items-center justify-center rounded-full bg-white border border-white shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)]">
+                <img src="/marketing/icons/newsletter.svg" alt="" className="h-[44px] w-[44px]" aria-hidden="true" />
+              </div>
+              <span className="font-['Montserrat',sans-serif] text-[16px] font-bold text-black text-center">Newsletter</span>
+            </div>
+            <div className="absolute top-[517px] left-[261px] flex flex-col items-center gap-[11px] w-[102px]">
+              <div className="flex h-[74px] w-[74px] items-center justify-center rounded-full bg-white border border-white shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)]">
+                <img src="/marketing/icons/carousel.svg" alt="" className="h-[46px] w-[46px]" aria-hidden="true" />
+              </div>
+              <span className="font-['Montserrat',sans-serif] text-[16px] font-bold text-black text-center">Carousel</span>
+            </div>
+          </div>
+
+          {/* Yellow banner */}
+          <div className="bg-[#FFF6AA] w-[370px] flex items-center justify-center h-[45px]">
+            <span className="font-['Saira_Semi_Condensed',sans-serif] text-[24px] font-bold leading-[24px] tracking-[-0.6624px] text-black text-center">
+              10x the output. A fraction of the team.
+            </span>
+          </div>
+        </div>
+
+        {/* ===== DESKTOP VERSION ===== */}
+        <div className="relative mx-auto hidden h-[768px] w-[1571px] lg:block">
         {/* Heading */}
         <div className="absolute top-[26px] left-[366px] flex w-[839px] flex-col items-center gap-[24px] text-center text-black">
           <h2 className="w-full font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.7664px]">One input. Everything else.</h2>
@@ -320,6 +465,7 @@ export default function HomePage() {
             10x the output. A fraction of the team.
           </span>
         </div>
+        </div>{/* end desktop wrapper */}
       </section>
 
       {/* =========================================================
@@ -330,15 +476,16 @@ export default function HomePage() {
           className="pointer-events-none absolute inset-0 opacity-10"
           style={{ backgroundImage: `url('/marketing/illustrations/grid-bg.png')`, backgroundRepeat: 'repeat', backgroundSize: '24px 24px' }}
         />
-        <div className="pointer-events-none absolute top-[-54px] left-1/2 h-[168px] w-[1598px] -translate-x-1/2 bg-gradient-to-b from-[#FAFAFC] from-50% to-transparent" />
+        <div className="pointer-events-none absolute top-0 left-1/2 h-[90px] lg:h-[168px] lg:top-[-54px] w-full lg:w-[1598px] -translate-x-1/2 bg-gradient-to-b from-[#FAFAFC] from-50% to-transparent" />
 
-        <div className="relative py-[80px]">
+        <div className="relative py-[40px] lg:py-[80px] px-4 lg:px-0">
           <div className="mx-auto max-w-[1371px]">
-            <div className="mx-auto rounded-[10px] bg-white pt-[72px] pb-[64px] shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)]">
-              <div className="flex flex-col items-center gap-[60px]">
-                <div className="mx-auto flex max-w-[839px] flex-col items-center gap-[24px] text-center text-black">
-                  <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.7664px]">
-                    Don&apos;t take our word for it.<br />
+            <div className="mx-auto rounded-[10px] bg-white px-4 pt-[40px] pb-[40px] lg:px-0 lg:pt-[72px] lg:pb-[64px] shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)]">
+              <div className="flex flex-col items-center gap-[24px] lg:gap-[60px]">
+                <div className="mx-auto flex max-w-[839px] flex-col items-center gap-[24px] px-4 text-center text-black">
+                  <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[48px] lg:text-[64px] font-bold leading-[48px] lg:leading-[67px] tracking-[-1.3248px] lg:tracking-[-1.7664px]">
+                    Don&apos;t take our word for it.
+                    <br />
                     <span className="text-[#FF3C51]">This website runs itself.</span>
                   </h2>
                   <p className="font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px]">
@@ -346,22 +493,31 @@ export default function HomePage() {
                   </p>
                 </div>
 
-                <div className="flex items-start gap-[60px]">
-                  <div className="w-[363px] rounded-[10px] bg-[#FAFAFC] px-[24px] py-[16px] text-center text-black">
+                {/* Stats cards - stacked on mobile, row on desktop */}
+                <div className="flex flex-col lg:flex-row items-center lg:items-start gap-[24px] lg:gap-[60px]">
+                  <div className="w-[348px] lg:w-[363px] rounded-[10px] bg-[#FAFAFC] px-[24px] py-[16px] text-center lg:text-center text-left text-black">
                     <p className="font-['Saira_Semi_Condensed',sans-serif] text-[40px] font-bold tracking-[-1.104px]">1,000+</p>
                     <p className="font-['Montserrat',sans-serif] text-[16px] font-medium tracking-[-0.4416px]">More sources than your team could scan in a year</p>
                   </div>
-                  <div className="w-[363px] rounded-[10px] bg-[#FAFAFC] px-[24px] py-[16px] text-center text-black">
+                  <div className="w-[348px] lg:w-[363px] rounded-[10px] bg-[#FAFAFC] px-[24px] py-[16px] text-center lg:text-center text-left text-black">
                     <p className="font-['Saira_Semi_Condensed',sans-serif] text-[40px] font-bold tracking-[-1.104px]">50,000+</p>
                     <p className="font-['Montserrat',sans-serif] text-[16px] font-medium tracking-[-0.4416px]">Pieces of content created and published, zero human intervention</p>
                   </div>
-                  <div className="w-[363px] rounded-[10px] bg-[#FAFAFC] px-[24px] py-[16px] text-center text-black">
+                  <div className="w-[348px] lg:w-[363px] rounded-[10px] bg-[#FAFAFC] px-[24px] py-[16px] text-center lg:text-center text-left text-black">
                     <p className="font-['Saira_Semi_Condensed',sans-serif] text-[40px] font-bold tracking-[-1.104px]">7</p>
                     <p className="font-['Montserrat',sans-serif] text-[16px] font-medium tracking-[-0.4416px]">formats from a single input. Automatically.</p>
                   </div>
                 </div>
 
-                <div className="relative">
+                {/* CTA button - mobile only (replaces browser mockup) */}
+                <div className="lg:hidden px-[11px] w-full max-w-[354px]">
+                  <a href="https://a47news.ai/" target="_blank" rel="noopener noreferrer" className="flex w-full items-center justify-center rounded-[8px] bg-[#FF3C51] py-[12px] font-['Montserrat',sans-serif] text-[18px] font-bold leading-[28px] tracking-[0.2365px] text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2),0px_4px_6px_0px_rgba(255,60,81,0.2)]">
+                    Visit Live Website
+                  </a>
+                </div>
+
+                {/* Browser mockup - desktop only */}
+                <div className="relative hidden lg:block">
                   <div className="h-[549px] w-[984px] overflow-hidden rounded-[13px] border border-[rgba(13,17,55,0.06)] bg-white shadow-[0px_6.56px_26.24px_0px_rgba(13,17,55,0.08)]">
                     <div className="flex h-[58px] items-center gap-[10px] border-b border-[#E5E7EB] bg-[#F9FAFB] px-[20px]">
                       <div className="flex items-start gap-[6.56px]">
@@ -394,23 +550,23 @@ export default function HomePage() {
           </div>
         </div>
 
-        <div className="pointer-events-none absolute bottom-0 left-1/2 h-[168px] w-[1598px] -translate-x-1/2 bg-gradient-to-b from-transparent from-50% to-[#FAFAFC]" />
+        <div className="pointer-events-none absolute bottom-0 left-1/2 h-[90px] lg:h-[168px] w-full lg:w-[1598px] -translate-x-1/2 bg-gradient-to-b from-transparent from-50% to-[#FAFAFC]" />
       </section>
 
       {/* =========================================================
           SECTION 8: Built By a Team That Ships
           ========================================================= */}
-      <section className="py-[32px]">
-        <div className="mx-auto flex max-w-[1371px] items-center gap-[60px]">
-          <div className="flex w-[500px] shrink-0 flex-col gap-[24px]">
-            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.7664px] text-black">Built by a team that ships, not talks.</h2>
+      <section className="px-4 py-[30px] lg:py-[32px] lg:px-0">
+        <div className="mx-auto flex max-w-[1371px] flex-col lg:flex-row items-start lg:items-center gap-[60px]">
+          <div className="flex w-full lg:w-[500px] shrink-0 flex-col gap-[24px]">
+            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[48px] lg:text-[64px] font-bold leading-[48px] lg:leading-[67px] tracking-[-1.3248px] lg:tracking-[-1.7664px] text-black">Built by a team that ships, not talks.</h2>
             <p className="font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px] text-black">A47 was built by engineers and operators who ran content teams at scale. We built the system we wish we had. Now it&apos;s yours.</p>
             <Link href="/about" className="group inline-flex items-center gap-[12px] font-['Montserrat',sans-serif] text-[14px] font-bold leading-[28px] tracking-[0.184px] text-[#12122E] transition-opacity duration-300 hover:opacity-70">
               Meet the Team
               <img src="/marketing/icons/right-chevron.svg" alt="" className="h-[24px] w-[24px] transition-transform duration-300 group-hover:translate-x-1" aria-hidden="true" />
             </Link>
           </div>
-          <div className="min-h-[477px] flex-1 overflow-hidden rounded-[10px] bg-[#7D7F91]">
+          <div className="w-full h-[350px] lg:min-h-[477px] lg:h-auto lg:flex-1 overflow-hidden rounded-[10px] bg-[#7D7F91]">
             <Image src="/marketing/photos/team-photo.png" alt="A47 Media team" width={859} height={537} className="h-full w-full object-cover" />
           </div>
         </div>
@@ -422,17 +578,17 @@ export default function HomePage() {
       <section className="relative overflow-hidden">
         <div className="absolute inset-0 bg-[#D5BAFF]" />
         <div className="pointer-events-none absolute inset-0 opacity-10" style={{ backgroundImage: `url('/marketing/illustrations/grid-bg.png')`, backgroundRepeat: 'repeat', backgroundSize: '24px 24px' }} />
-        <div className="relative px-[100px] py-[40px]">
+        <div className="relative px-4 py-[40px] lg:px-[100px]">
           <div className="mx-auto flex max-w-[1371px] flex-col items-center gap-[24px]">
             <div className="flex flex-col items-center gap-[24px]">
               <span className="inline-flex items-center justify-center rounded-[20px] border border-black bg-[#12122E] px-[24px] py-[8px] font-['Montserrat',sans-serif] text-[18px] font-bold leading-[28px] text-white">Get Started</span>
-              <div className="flex flex-col items-center">
-                <div className="bg-white px-[29px] py-[8px] text-center whitespace-nowrap">
-                  <span className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.7664px] text-black">See A47 run your content operation.</span>
+              <div className="flex flex-col items-center w-full max-w-[370px] lg:max-w-none">
+                <div className="bg-white px-[16px] py-[8px] lg:px-[29px] text-center">
+                  <span className="font-['Saira_Semi_Condensed',sans-serif] text-[48px] lg:text-[64px] font-bold leading-[48px] lg:leading-[67px] tracking-[-1.3248px] lg:tracking-[-1.7664px] text-black">See A47 run your content operation.</span>
                 </div>
-                <div className="bg-white px-[22px] py-[9px]">
+                <div className="bg-white px-[16px] py-[9px] lg:px-[22px]">
                   <p className="text-center font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px] text-[#12122E]">
-                    Bring your sources, your brand guidelines, and your toughest content challenge. We&apos;ll show you what A47 produces. In your voice, across every format, published everywhere.
+                    Bring us sources, your brand guidelines, and your toughest content challenge. We&apos;ll show you what A47 produces. In your voice, across every format, published everywhere.
                   </p>
                 </div>
               </div>

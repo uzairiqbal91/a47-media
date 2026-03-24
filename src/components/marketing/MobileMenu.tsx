@@ -2,6 +2,7 @@
 
 import { useEffect } from 'react'
 import Link from 'next/link'
+import { usePathname } from 'next/navigation'
 
 interface MobileMenuProps {
   isOpen: boolean
@@ -13,6 +14,8 @@ const RedArrow = () => (
 )
 
 export function MobileMenu({ isOpen, onClose }: MobileMenuProps) {
+  const pathname = usePathname()
+
   useEffect(() => {
     if (isOpen) {
       document.body.style.overflow = 'hidden'
@@ -38,116 +41,89 @@ export function MobileMenu({ isOpen, onClose }: MobileMenuProps) {
 
   if (!isOpen) return null
 
-  return (
-    <div className="fixed inset-0 z-50 bg-white font-['Montserrat',sans-serif] animate-in slide-in-from-right duration-200 overflow-y-auto">
-      {/* Header */}
-      <div className="flex items-center justify-between px-6 py-4">
-        <Link href="/" onClick={onClose} className="text-[#12122E] text-xl font-bold">
-          A47 Media
-        </Link>
-        <button
-          onClick={onClose}
-          aria-label="Close menu"
-          className="p-2 text-[#12122E]"
-        >
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <line x1="18" y1="6" x2="6" y2="18" />
-            <line x1="6" y1="6" x2="18" y2="18" />
-          </svg>
-        </button>
-      </div>
+  const isActive = (href: string) => pathname === href
 
-      {/* Content */}
-      <div className="px-6 pb-8 space-y-6">
-        {/* Section 1 — Platform */}
-        <div>
-          <Link
-            href="/platform/content-video"
-            onClick={onClose}
-            className="block bg-[#F5F6FC] rounded-lg p-4"
-          >
+  return (
+    <div className="lg:hidden fixed inset-0 top-[79px] z-40 bg-white font-['Montserrat',sans-serif] overflow-y-auto">
+      <nav className="flex flex-col px-6 py-8 gap-6">
+        {/* Platform section */}
+        <span className="text-[13px] font-semibold uppercase tracking-[1px] text-[rgba(101,103,124,0.5)]">
+          Platform
+        </span>
+
+        <div className="flex flex-col gap-4">
+          <Link href="/platform/content-video" onClick={onClose} className="block bg-[#F5F6FC] rounded-lg p-4">
             <div className="text-[#12122E] font-bold text-base">
               Content &amp; Video <RedArrow />
             </div>
-            <p className="text-[#4E5068] text-sm mt-1 font-normal">
-              Every format from one input.
-            </p>
+            <p className="text-[#4E5068] text-sm mt-1 font-normal">Every format from one input.</p>
           </Link>
-
-          <div className="mt-3 space-y-3 pl-2">
-            <Link
-              href="/platform/content-video/corecast"
-              onClick={onClose}
-              className="block"
-            >
-              <div className="text-[#12122E] font-bold text-sm">
-                Corecase <RedArrow />
-              </div>
-              <p className="text-[#4E5068] text-sm font-normal">
-                Source monitoring
-              </p>
+          <div className="space-y-3 pl-3">
+            <Link href="/platform/content-video/corecast" onClick={onClose} className="block">
+              <div className="text-[#12122E] font-bold text-sm">Corecast <RedArrow /></div>
+              <p className="text-[#4E5068] text-sm font-normal">Source monitoring</p>
             </Link>
-
-            <Link
-              href="/platform/content-video/canvas"
-              onClick={onClose}
-              className="block"
-            >
-              <div className="text-[#12122E] font-bold text-sm">
-                Canvas <RedArrow />
-              </div>
-              <p className="text-[#4E5068] text-sm font-normal">
-                Content generation
-              </p>
+            <Link href="/platform/content-video/canvas" onClick={onClose} className="block">
+              <div className="text-[#12122E] font-bold text-sm">Canvas <RedArrow /></div>
+              <p className="text-[#4E5068] text-sm font-normal">Content generation</p>
             </Link>
           </div>
         </div>
 
-        {/* Section 2 — Social Branding */}
-        <div>
-          <Link
-            href="/platform/social-branding"
-            onClick={onClose}
-            className="block bg-[#F5F6FC] rounded-lg p-4"
-          >
+        <div className="flex flex-col gap-4">
+          <Link href="/platform/social-branding" onClick={onClose} className="block bg-[#F5F6FC] rounded-lg p-4">
             <div className="text-[#12122E] font-bold text-base">
               Social Branding <RedArrow />
             </div>
-            <p className="text-[#4E5068] text-sm mt-1 font-normal">
-              Your brand on autopilot.
-            </p>
+            <p className="text-[#4E5068] text-sm mt-1 font-normal">Your brand on autopilot.</p>
           </Link>
-
-          <div className="mt-3 space-y-3 pl-2">
-            <Link
-              href="/platform/social-branding/imprint"
-              onClick={onClose}
-              className="block"
-            >
-              <div className="text-[#12122E] font-bold text-sm">
-                Imprint <RedArrow />
-              </div>
-              <p className="text-[#4E5068] text-sm font-normal">
-                Brand voice learning
-              </p>
+          <div className="space-y-3 pl-3">
+            <Link href="/platform/social-branding/imprint" onClick={onClose} className="block">
+              <div className="text-[#12122E] font-bold text-sm">Imprint <RedArrow /></div>
+              <p className="text-[#4E5068] text-sm font-normal">Brand voice learning</p>
             </Link>
-
-            <Link
-              href="/platform/social-branding/resonance"
-              onClick={onClose}
-              className="block"
-            >
-              <div className="text-[#12122E] font-bold text-sm">
-                Resonance <RedArrow />
-              </div>
-              <p className="text-[#4E5068] text-sm font-normal">
-                Multi-platform distribution
-              </p>
+            <Link href="/platform/social-branding/resonance" onClick={onClose} className="block">
+              <div className="text-[#12122E] font-bold text-sm">Resonance <RedArrow /></div>
+              <p className="text-[#4E5068] text-sm font-normal">Multi-platform distribution</p>
             </Link>
           </div>
         </div>
 
-        {/* Sign In Button */}
+        <div className="h-px bg-[#E8E8ED]" />
+
+        {/* Solutions section */}
+        <span className="text-[13px] font-semibold uppercase tracking-[1px] text-[rgba(101,103,124,0.5)]">
+          Solutions
+        </span>
+        <Link href="/solutions/media-publishing" onClick={onClose} className="text-[16px] font-semibold text-[#12122E] pl-3">
+          Media Publishing
+        </Link>
+        <Link href="/solutions/ecommerce-retail" onClick={onClose} className="text-[16px] font-semibold text-[#12122E] pl-3">
+          E-commerce &amp; Retail
+        </Link>
+        <Link href="/solutions/corporate-enterprise" onClick={onClose} className="text-[16px] font-semibold text-[#12122E] pl-3">
+          Corporate &amp; Enterprise
+        </Link>
+
+        <div className="h-px bg-[#E8E8ED]" />
+
+        {/* Direct links */}
+        <Link
+          href="/about"
+          onClick={onClose}
+          className={`text-[16px] font-semibold ${isActive('/about') ? 'text-[#FF3C51]' : 'text-[#65677C]'}`}
+        >
+          About
+        </Link>
+        <Link
+          href="/contact"
+          onClick={onClose}
+          className={`text-[16px] font-semibold ${isActive('/contact') ? 'text-[#FF3C51]' : 'text-[#65677C]'}`}
+        >
+          Contact
+        </Link>
+
+        {/* Sign In */}
         <Link
           href="/auth/login"
           onClick={onClose}
@@ -155,7 +131,7 @@ export function MobileMenu({ isOpen, onClose }: MobileMenuProps) {
         >
           Sign In
         </Link>
-      </div>
+      </nav>
     </div>
   )
 }

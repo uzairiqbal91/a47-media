@@ -4,6 +4,7 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { ChevronDown, Menu, X, ArrowRight } from 'lucide-react';
+import { MobileMenu } from './MobileMenu';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -366,95 +367,7 @@ export function MarketingHeader() {
       )}
 
       {/* ---- Mobile Menu ---- */}
-      {mobileMenuOpen && (
-        <MobileMenuFallback
-          onClose={() => setMobileMenuOpen(false)}
-          pathname={pathname}
-        />
-      )}
+      <MobileMenu isOpen={mobileMenuOpen} onClose={() => setMobileMenuOpen(false)} />
     </header>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Inline mobile menu fallback (until MobileMenu component is built)
-// ---------------------------------------------------------------------------
-
-function MobileMenuFallback({
-  onClose,
-  pathname,
-}: {
-  onClose: () => void;
-  pathname: string;
-}) {
-  const isActive = (href: string) => pathname === href;
-
-  return (
-    <div className="lg:hidden fixed inset-0 top-[79px] z-40 bg-white overflow-y-auto">
-      <nav className="flex flex-col px-6 py-8 gap-6">
-        <span className="font-['Montserrat',sans-serif] text-[13px] font-semibold uppercase tracking-[1px] text-[rgba(101,103,124,0.5)]">
-          Platform
-        </span>
-        {platformColumns.map((col) => (
-          <div key={col.card.href} className="flex flex-col gap-4">
-            <Link
-              href={col.card.href}
-              onClick={onClose}
-              className="font-['Montserrat',sans-serif] text-[16px] font-semibold text-[#12122E] pl-3"
-            >
-              {col.card.title}
-            </Link>
-            {col.links.map((link) => (
-              <Link
-                key={link.href}
-                href={link.href}
-                onClick={onClose}
-                className="font-['Montserrat',sans-serif] text-[15px] text-[#65677C] pl-3"
-              >
-                {link.title}
-              </Link>
-            ))}
-          </div>
-        ))}
-
-        <div className="h-px bg-[#E8E8ED]" />
-
-        <span className="font-['Montserrat',sans-serif] text-[13px] font-semibold uppercase tracking-[1px] text-[rgba(101,103,124,0.5)]">
-          Solutions
-        </span>
-        {solutionsCards.map((card) => (
-          <Link
-            key={card.href}
-            href={card.href}
-            onClick={onClose}
-            className="font-['Montserrat',sans-serif] text-[16px] font-semibold text-[#12122E] pl-3"
-          >
-            {card.title}
-          </Link>
-        ))}
-
-        <div className="h-px bg-[#E8E8ED]" />
-
-        <Link
-          href="/about"
-          onClick={onClose}
-          className={`font-['Montserrat',sans-serif] text-[16px] font-semibold ${
-            isActive('/about') ? 'text-[#FF3C51]' : 'text-[#65677C]'
-          }`}
-        >
-          About
-        </Link>
-        <Link
-          href="/contact"
-          onClick={onClose}
-          className={`font-['Montserrat',sans-serif] text-[16px] font-semibold ${
-            isActive('/contact') ? 'text-[#FF3C51]' : 'text-[#65677C]'
-          }`}
-        >
-          Contact
-        </Link>
-
-      </nav>
-    </div>
   );
 }
