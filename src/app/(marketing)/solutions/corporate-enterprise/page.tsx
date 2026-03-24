@@ -1,296 +1,252 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
+import Image from 'next/image'
 
-export const metadata: Metadata = { title: 'Corporate & Enterprise' }
+export const metadata: Metadata = { title: 'Corporate & Enterprise — A47 Media' }
 
 export default function CorporateEnterprisePage() {
   return (
-    <div className="overflow-hidden bg-[#FAFAFC]">
-      {/* =========================================================
-          SECTION 1: Hero
-          ========================================================= */}
-      <section className="bg-[#E4F1F3]">
-        <div className="mx-auto max-w-[1280px] px-6 pt-[80px] pb-[80px] lg:px-8">
-          <div className="flex flex-col items-center gap-12 lg:flex-row lg:items-center lg:justify-between">
-            {/* Left content */}
-            <div className="max-w-[640px]">
-              <span className="inline-block rounded-full bg-[#A8D8D8] px-[20px] py-[6px] font-['Montserrat',sans-serif] text-[14px] font-semibold text-[#12122E]">
+    <div className="min-h-screen bg-[#FAFAFC]">
+      {/* ============================================
+          HERO
+          ============================================ */}
+      <section className="bg-[#C8F0D8]">
+        <div className="mx-auto flex max-w-[1371px] items-center gap-4 px-[100px] py-[80px]">
+          {/* Left text */}
+          <div className="flex w-[721px] shrink-0 flex-col gap-8">
+            <div className="inline-flex self-start rounded-[20px] bg-white px-6 py-2">
+              <span className="font-['Montserrat',sans-serif] text-[18px] font-bold leading-7 text-[#E7463C]">
                 Corporate &amp; Enterprise
               </span>
+            </div>
 
-              <h1 className="mt-[24px] font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-[40px] tracking-[-1px] text-[#12122E] lg:text-[64px] lg:leading-[67px] lg:tracking-[-1.7px]">
-                Your brand. Every channel. Zero bottleneck.
-              </h1>
+            <h1 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.77px] text-black">
+              Your brand. Every channel. Zero bottleneck.
+            </h1>
 
-              <p className="mt-[20px] max-w-[540px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[26px] text-[#3D3D4E]">
-                A47 handles executive thought leadership, external communications,
-                PR content, and social media management — automatically, on-brand,
-                at scale.
-              </p>
+            <p className="font-['Montserrat',sans-serif] text-[20px] font-medium leading-7 text-black">
+              A47 handles executive thought leadership, external
+              communications, PR content, and social media management
+              automatically, on-brand, at scale.
+            </p>
 
+            <div>
               <Link
                 href="/contact"
-                className="mt-[32px] inline-block rounded-[8px] bg-[#FF3C51] px-[40px] py-[14px] font-['Montserrat',sans-serif] text-[16px] font-bold text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2),0px_4px_6px_0px_rgba(255,60,81,0.2)] transition-opacity hover:opacity-90"
+                className="inline-flex items-center justify-center rounded-[8px] border border-[#12122E] bg-[#F5F6FC] px-[80px] py-3 font-['Montserrat',sans-serif] text-[18px] font-bold leading-7 tracking-[0.24px] text-[#12122E] shadow-[0px_10px_15px_-3px_rgba(175,176,188,0.2),0px_4px_6px_-4px_rgba(175,176,188,0.2)] transition-opacity hover:opacity-90"
               >
                 Get an Enterprise Roadmap
               </Link>
             </div>
+          </div>
 
-            {/* Right placeholder illustration */}
-            <div className="flex h-[300px] w-full max-w-[500px] items-center justify-center rounded-[16px] bg-[#C8E6E6] lg:h-[400px]">
-              <div className="text-center">
-                <div className="mx-auto mb-4 flex h-[80px] w-[80px] items-center justify-center rounded-full bg-[#A8D8D8]">
-                  <svg
-                    width="40"
-                    height="40"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="#12122E"
-                    strokeWidth="1.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <rect x="2" y="3" width="20" height="14" rx="2" />
-                    <path d="M8 21h8" />
-                    <path d="M12 17v4" />
-                    <path d="M7 8h2" />
-                    <path d="M7 11h4" />
-                  </svg>
-                </div>
-                <p className="font-['Montserrat',sans-serif] text-[14px] font-medium text-[#12122E]/60">
-                  Illustration placeholder
-                </p>
-              </div>
-            </div>
+          {/* Right hero image */}
+          <div className="relative h-[412px] w-[621px] shrink-0">
+            <Image
+              src="/marketing/solutions/corporate-enterprise/hero.png"
+              alt="Corporate enterprise illustration"
+              fill
+              className="object-cover"
+            />
           </div>
         </div>
       </section>
 
-      {/* =========================================================
-          SECTION 2: Problem
-          ========================================================= */}
-      <section className="py-[80px] lg:py-[120px]">
-        <div className="mx-auto max-w-[840px] px-6 text-center lg:px-8">
-          <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[32px] font-bold leading-[36px] tracking-[-0.8px] text-[#12122E] lg:text-[64px] lg:leading-[67px] lg:tracking-[-1.7px]">
-            The board keeps asking about your digital presence.
-          </h2>
-
-          <p className="mt-[28px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[28px] text-[#3D3D4E]">
-            Your CEO should post daily but doesn&apos;t have time. Your comms team
-            is stretched across press releases, investor updates, and social — all
-            manually. Content messaging is inconsistent because three teams and two
-            agencies produce it without a single system. Every quarter, the same
-            question: why doesn&apos;t our presence match our position?
-          </p>
-        </div>
-      </section>
-
-      {/* =========================================================
-          SECTION 3: Feature — Imprint
-          ========================================================= */}
-      <section className="py-[60px] lg:py-[80px]">
-        <div className="mx-auto max-w-[1280px] px-6 lg:px-8">
-          <div className="flex flex-col items-center gap-12 lg:flex-row">
-            {/* Left placeholder */}
-            <div className="flex h-[280px] w-full items-center justify-center rounded-[16px] bg-[#F0F0F5] lg:h-[360px] lg:w-1/2">
-              <div className="text-center">
-                <div className="mx-auto mb-3 flex h-[60px] w-[60px] items-center justify-center rounded-full bg-[#E4F1F3]">
-                  <svg
-                    width="28"
-                    height="28"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="#12122E"
-                    strokeWidth="1.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
-                    <circle cx="12" cy="7" r="4" />
-                  </svg>
-                </div>
-                <p className="font-['Montserrat',sans-serif] text-[13px] font-medium text-[#12122E]/40">
-                  Illustration
-                </p>
-              </div>
-            </div>
-
-            {/* Right content */}
-            <div className="lg:w-1/2">
-              <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-[28px] font-bold leading-[32px] text-[#12122E] lg:text-[40px] lg:leading-[44px]">
-                Imprint: Executive thought leadership
-              </h3>
-              <p className="mt-[16px] max-w-[520px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[28px] text-[#3D3D4E]">
-                Learn your CEO&apos;s voice from interviews and speeches. Generates
-                and posts daily content. Sounds like them because it was trained on
-                them. Works for any C-suite executive.
-              </p>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* =========================================================
-          SECTION 4: Feature — Canvas
-          ========================================================= */}
-      <section className="py-[60px] lg:py-[80px]">
-        <div className="mx-auto max-w-[1280px] px-6 lg:px-8">
-          <div className="flex flex-col-reverse items-center gap-12 lg:flex-row">
-            {/* Left content */}
-            <div className="lg:w-1/2">
-              <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-[28px] font-bold leading-[32px] text-[#12122E] lg:text-[40px] lg:leading-[44px]">
-                Canvas: External comms and PR
-              </h3>
-              <p className="mt-[16px] max-w-[520px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[28px] text-[#3D3D4E]">
-                Press releases, media statements, investor updates, event recaps.
-                Generated in your corporate voice, formatted to brand templates. No
-                more bottlenecking everything through one overworked comms team.
-              </p>
-            </div>
-
-            {/* Right placeholder */}
-            <div className="flex h-[280px] w-full items-center justify-center rounded-[16px] bg-[#F0F0F5] lg:h-[360px] lg:w-1/2">
-              <div className="text-center">
-                <div className="mx-auto mb-3 flex h-[60px] w-[60px] items-center justify-center rounded-full bg-[#E4F1F3]">
-                  <svg
-                    width="28"
-                    height="28"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="#12122E"
-                    strokeWidth="1.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                    <polyline points="14 2 14 8 20 8" />
-                    <line x1="16" y1="13" x2="8" y2="13" />
-                    <line x1="16" y1="17" x2="8" y2="17" />
-                  </svg>
-                </div>
-                <p className="font-['Montserrat',sans-serif] text-[13px] font-medium text-[#12122E]/40">
-                  Illustration
-                </p>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* =========================================================
-          SECTION 5: Feature — Resonance
-          ========================================================= */}
-      <section className="py-[60px] lg:py-[80px]">
-        <div className="mx-auto max-w-[1280px] px-6 lg:px-8">
-          <div className="flex flex-col items-center gap-12 lg:flex-row">
-            {/* Left placeholder */}
-            <div className="flex h-[280px] w-full items-center justify-center rounded-[16px] bg-[#F0F0F5] lg:h-[360px] lg:w-1/2">
-              <div className="text-center">
-                <div className="mx-auto mb-3 flex h-[60px] w-[60px] items-center justify-center rounded-full bg-[#E4F1F3]">
-                  <svg
-                    width="28"
-                    height="28"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="#12122E"
-                    strokeWidth="1.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
-                    <path d="M13.73 21a2 2 0 0 1-3.46 0" />
-                  </svg>
-                </div>
-                <p className="font-['Montserrat',sans-serif] text-[13px] font-medium text-[#12122E]/40">
-                  Illustration
-                </p>
-              </div>
-            </div>
-
-            {/* Right content */}
-            <div className="lg:w-1/2">
-              <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-[28px] font-bold leading-[32px] text-[#12122E] lg:text-[40px] lg:leading-[44px]">
-                Resonance: Social media management
-              </h3>
-              <p className="mt-[16px] max-w-[520px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[28px] text-[#3D3D4E]">
-                Consistent, on-brand social across every platform. Generated from
-                existing content, refreshed automatically, formatted correctly. Your
-                team curates instead of creates.
-              </p>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* =========================================================
-          SECTION 6: Stats Row
-          ========================================================= */}
-      <section className="py-[60px] lg:py-[100px]">
-        <div className="mx-auto max-w-[1280px] px-6 lg:px-8">
-          <div className="grid gap-8 md:grid-cols-3">
-            {/* Stat 1 */}
-            <div className="rounded-[10px] bg-[#E4F1F3] p-[32px] lg:p-[40px]">
-              <h4 className="font-['Saira_Semi_Condensed',sans-serif] text-[22px] font-bold leading-[28px] text-[#12122E] lg:text-[26px] lg:leading-[32px]">
-                CEO thought leader with zero effort
-              </h4>
-              <p className="mt-[14px] font-['Montserrat',sans-serif] text-[15px] font-medium leading-[24px] text-[#3D3D4E]">
-                Imprint clones their voice from keynote transcripts. Five posts per
-                week. Engagement tripled. It&apos;s invisible.
-              </p>
-            </div>
-
-            {/* Stat 2 */}
-            <div className="rounded-[10px] bg-[#E4F1F3] p-[32px] lg:p-[40px]">
-              <h4 className="font-['Saira_Semi_Condensed',sans-serif] text-[22px] font-bold leading-[28px] text-[#12122E] lg:text-[26px] lg:leading-[32px]">
-                Comms team: creators to editors
-              </h4>
-              <p className="mt-[14px] font-['Montserrat',sans-serif] text-[15px] font-medium leading-[24px] text-[#3D3D4E]">
-                Brand content that shifts for all departments. Canvas and from 5
-                days to same-day.
-              </p>
-            </div>
-
-            {/* Stat 3 */}
-            <div className="rounded-[10px] bg-[#E4F1F3] p-[32px] lg:p-[40px]">
-              <h4 className="font-['Saira_Semi_Condensed',sans-serif] text-[22px] font-bold leading-[28px] text-[#12122E] lg:text-[26px] lg:leading-[32px]">
-                Three agencies replaced by one platform
-              </h4>
-              <p className="mt-[14px] font-['Montserrat',sans-serif] text-[15px] font-medium leading-[24px] text-[#3D3D4E]">
-                PR + social + content agencies = $150k+. A47 consolidated all
-                three. Same output at a fraction.
-              </p>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* =========================================================
-          SECTION 7: CTA
-          ========================================================= */}
-      <section className="py-[60px] lg:py-[100px]">
-        <div className="mx-auto max-w-[1280px] px-6 lg:px-8">
-          <div className="rounded-[20px] bg-[#D5BAFF] px-[32px] py-[60px] text-center lg:px-[80px] lg:py-[80px]">
-            <span className="inline-block rounded-full bg-white/40 px-[20px] py-[6px] font-['Montserrat',sans-serif] text-[14px] font-semibold text-[#12122E]">
-              Get Started
-            </span>
-
-            <h2 className="mt-[24px] font-['Saira_Semi_Condensed',sans-serif] text-[32px] font-bold leading-[36px] tracking-[-0.8px] text-[#12122E] lg:text-[48px] lg:leading-[52px] lg:tracking-[-1.2px]">
-              See how A47 would transform your company.
+      {/* ============================================
+          PROBLEM STATEMENT
+          ============================================ */}
+      <section className="bg-[#FAFAFC] py-24">
+        <div className="mx-auto flex max-w-[960px] items-center justify-center bg-white px-12 py-[80px]">
+          <div className="flex flex-1 flex-col gap-6 items-start">
+            <h2 className="w-full text-center font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.77px] text-black">
+              The board keeps asking about your digital presence.
             </h2>
-
-            <p className="mx-auto mt-[20px] max-w-[680px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[26px] text-[#12122E]/80">
-              Bring your sources, your brand guidelines, and your toughest content
-              challenge. We&apos;ll show you what A47 produces in your voice, across
-              every format, published everywhere.
-            </p>
-
-            <Link
-              href="/contact"
-              className="mt-[32px] inline-block rounded-[8px] bg-[#FF3C51] px-[48px] py-[14px] font-['Montserrat',sans-serif] text-[16px] font-bold text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2),0px_4px_6px_0px_rgba(255,60,81,0.2)] transition-opacity hover:opacity-90"
-            >
-              Get a Demo
-            </Link>
+            <div className="flex w-full items-center justify-center px-10">
+              <p className="text-center font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px] text-black">
+                Your CEO should post daily but doesn&apos;t have time. Your
+                comms team is stretched across press releases, investor updates,
+                and social — all manually. External messaging is inconsistent
+                because three teams and two agencies produce it without a single
+                system. Every quarter, the same question: why doesn&apos;t our
+                presence match our position?
+              </p>
+            </div>
           </div>
+        </div>
+      </section>
+
+      {/* ============================================
+          FEATURE SECTIONS (on white background)
+          ============================================ */}
+      <section className="bg-white px-[185px] py-24">
+        <div className="mx-auto flex max-w-[1200px] flex-col gap-2">
+          {/* Imprint: text left, image right */}
+          <div className="flex items-center justify-center gap-[60px] py-8">
+            <div className="flex flex-1 flex-col gap-6 text-black">
+              <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.77px]">
+                Imprint: Executive thought leadership
+              </h2>
+              <p className="font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px]">
+                Learns your CEO&apos;s voice from interviews and speeches.
+                Generates and posts daily content. Sounds like them because it
+                was trained on them. Works for any C-suite executive.
+              </p>
+            </div>
+            <div className="flex flex-1 h-[400px] items-center justify-center overflow-hidden rounded-[10px] bg-[#C8F0D8] pb-4">
+              <Image
+                src="/marketing/solutions/corporate-enterprise/imprint.png"
+                alt="Imprint executive thought leadership"
+                width={384}
+                height={384}
+              />
+            </div>
+          </div>
+
+          {/* Canvas: image left, text right */}
+          <div className="flex items-center justify-center gap-[60px] py-8">
+            <div className="flex flex-1 h-[400px] items-center justify-center overflow-hidden rounded-[10px] bg-[#C8F0D8] pb-4">
+              <Image
+                src="/marketing/solutions/corporate-enterprise/canvas.png"
+                alt="Canvas external comms and PR"
+                width={300}
+                height={300}
+              />
+            </div>
+            <div className="flex flex-1 flex-col gap-6 text-black">
+              <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.77px]">
+                Canvas: External comms and PR
+              </h2>
+              <p className="font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px]">
+                Press releases, media statements, investor updates, event
+                recaps. Generated in your corporate voice, formatted to brand
+                templates. No more briefing agencies.
+              </p>
+            </div>
+          </div>
+
+          {/* Resonance: text left, image right */}
+          <div className="flex items-center justify-center gap-[60px] py-8">
+            <div className="flex flex-1 flex-col gap-6 text-black">
+              <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.77px]">
+                Resonance: Social media management
+              </h2>
+              <p className="font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px]">
+                Consistent, on-brand social across every platform. Generated
+                from existing content, scheduled automatically, formatted
+                correctly. Your team curates instead of creates.
+              </p>
+            </div>
+            <div className="flex flex-1 h-[400px] items-center justify-center overflow-hidden rounded-[10px] bg-[#C8F0D8] pb-4">
+              <Image
+                src="/marketing/solutions/corporate-enterprise/resonance.png"
+                alt="Resonance social media management"
+                width={350}
+                height={350}
+              />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* ============================================
+          STATS ROW
+          ============================================ */}
+      <section
+        className="py-[120px]"
+        style={{
+          backgroundImage:
+            'linear-gradient(180deg, rgba(200,240,216,0) 0%, #C8F0D8 20%, #C8F0D8 80%, rgba(200,240,216,0) 100%)',
+        }}
+      >
+        <div className="mx-auto flex max-w-[1244px] gap-6">
+          <div className="flex flex-1 flex-col self-stretch overflow-hidden rounded-[10px] bg-white py-10 shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)]">
+            <div className="flex flex-col gap-6 items-center justify-center px-4">
+              <h3 className="w-full font-['Montserrat',sans-serif] text-[20px] font-bold leading-5 tracking-[0.25px] text-[#12122E]">
+                CEO thought leader with zero time
+              </h3>
+              <p className="font-['Montserrat',sans-serif] text-[17px] font-normal leading-[27.6px] text-[#4A5565]">
+                Imprint cloned their voice from keynotes. Five posts per week.
+                Engagement tripled in 3 months.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-1 flex-col self-stretch overflow-hidden rounded-[10px] bg-white py-10 shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)]">
+            <div className="flex flex-col gap-6 items-center justify-center px-4">
+              <h3 className="w-full font-['Montserrat',sans-serif] text-[20px] font-bold leading-5 tracking-[0.25px] text-[#12122E]">
+                Comms team: creators to editors
+              </h3>
+              <p className="font-['Montserrat',sans-serif] text-[17px] font-normal leading-[27.6px] text-[#4A5565]">
+                Studio handles first drafts for all departments. Turnaround
+                from 5 days to same-day.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-1 flex-col self-stretch overflow-hidden rounded-[10px] bg-white py-10 shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)]">
+            <div className="flex flex-col gap-6 items-center justify-center px-4">
+              <h3 className="w-full font-['Montserrat',sans-serif] text-[20px] font-bold leading-5 tracking-[0.25px] text-[#12122E]">
+                Three agencies replaced by one platform
+              </h3>
+              <p className="font-['Montserrat',sans-serif] text-[17px] font-normal leading-[27.6px] text-[#4A5565]">
+                PR + social + content agencies = $150K/year. A47 consolidated
+                all three. Same output. One vendor.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* ============================================
+          CTA SECTION
+          ============================================ */}
+      <section className="relative overflow-hidden px-[100px] py-[80px]">
+        {/* Background */}
+        <div className="pointer-events-none absolute inset-0" aria-hidden="true">
+          <div className="absolute inset-0 bg-[#C8F0D8]" />
+          <div
+            className="absolute inset-0 opacity-10"
+            style={{
+              backgroundImage: 'url(/marketing/solutions/corporate-enterprise/grid-pattern.png)',
+              backgroundSize: '24px 24px',
+            }}
+          />
+        </div>
+
+        <div className="relative flex flex-col items-center gap-6">
+          <div className="flex w-[777px] flex-col items-center gap-6">
+            {/* Get Started pill */}
+            <div className="rounded-[20px] border border-black bg-[#12122E] px-6 py-2">
+              <span className="font-['Montserrat',sans-serif] text-[18px] font-bold leading-7 text-white">
+                Get Started
+              </span>
+            </div>
+
+            {/* Heading + description on white */}
+            <div className="flex flex-col items-center">
+              <div className="bg-white px-[29px] py-2">
+                <h2 className="text-center font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.77px] text-black">
+                  See how A47 would
+                  <br />
+                  transform your company.
+                </h2>
+              </div>
+              <div className="w-full bg-white px-[22px] py-[9px]">
+                <p className="text-center font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px] text-black">
+                  Bring your sources, your brand guidelines, and your toughest
+                  content challenge. We&apos;ll show you what A47 produces. In
+                  your voice, across every format, published everywhere.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <Link
+            href="/contact"
+            className="rounded-[8px] bg-[#FF3C51] px-[80px] py-3 font-['Montserrat',sans-serif] text-[18px] font-bold leading-7 tracking-[0.24px] text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2),0px_4px_6px_0px_rgba(255,60,81,0.2)] transition-opacity hover:opacity-90"
+          >
+            Get a Demo
+          </Link>
         </div>
       </section>
     </div>
