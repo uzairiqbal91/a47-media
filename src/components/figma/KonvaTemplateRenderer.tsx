@@ -40,11 +40,12 @@ export interface KonvaTemplateRendererHandle {
 /**
  * Adapt a layer from native template dimensions to a target canvas size.
  *
- * Strategy: **Anchor-based positioning**
- * 1. Determine which edges each layer is closest to (top/bottom, left/right)
- * 2. Keep the layer anchored to those edges in the new format
- * 3. Scale sizes uniformly to maintain proportions
- * 4. Full-canvas layers (backgrounds, overlays, images) fill the target
+ * Strategy: **Pure proportional mapping**
+ * Every layer maintains the same relative position and size in the canvas.
+ * X coords/widths scale by scaleX, Y coords/heights scale by scaleY.
+ * Oversized layers (extending beyond canvas) keep their proportional position —
+ * the Konva canvas naturally clips the visible portion.
+ * Decoratives & banners use uniform sizeScale to preserve aspect ratio.
  */
 function adaptLayerToFormat(
   layer: Layer,
@@ -53,85 +54,23 @@ function adaptLayerToFormat(
   nativeW: number,
   nativeH: number,
 ): { x: number; y: number; w: number; h: number; fontSize: number } {
-  const nativeArea = nativeW * nativeH
-
-  // --- Full-canvas layers: fill entire target ---
-  const isOversizedBg =
-    layer.type !== 'text' &&
-    (layer.x < -10 || layer.y < -10 ||
-     layer.x + layer.width > nativeW + 10 ||
-     layer.y + layer.height > nativeH + 10 ||
-     (layer.width * layer.height > nativeArea * 0.5 && !layer.requiresInput))
-
-  if (isOversizedBg) {
-    return { x: 0, y: 0, w: targetW, h: targetH, fontSize: layer.fontSize || 16 }
-  }
-
-  // Overlays and large image-input layers: fill entire canvas
-  if (layer.type === 'overlay' || (layer.type === 'image' && layer.requiresInput)) {
-    if (layer.width >= nativeW * 0.8 && layer.height >= nativeH * 0.5) {
-      return { x: 0, y: 0, w: targetW, h: targetH, fontSize: layer.fontSize || 16 }
-    }
-  }
-
-  // --- Scales ---
-  const sizeScale = Math.min(targetW / nativeW, targetH / nativeH)
   const scaleX = targetW / nativeW
   const scaleY = targetH / nativeH
-
-  // Edge gaps in native space
-  const gapTop = layer.y
-  const gapBottom = nativeH - (layer.y + layer.height)
-  const gapLeft = layer.x
-  const gapRight = nativeW - (layer.x + layer.width)
-
-  const isFullWidth = layer.width >= nativeW * 0.85
-  const isTextOrShape = layer.type === 'text' || layer.type === 'shape'
-
-  // --- Width & X ---
-  let w: number
-  let x: number
-
-  if (isFullWidth) {
-    w = targetW
-    x = 0
-  } else if (isTextOrShape) {
-    // Use sizeScale for left margin — keeps all text layers aligned + balanced margins
-    const scaledLeft = Math.round(gapLeft * sizeScale)
-    const scaledRight = Math.round(gapRight * sizeScale)
-    x = scaledLeft
-    if (layer.type === 'text' && layer.fillColor) {
-      // Banner labels: keep proportional width (compact around text)
-      w = Math.round(layer.width * sizeScale)
-    } else {
-      // Plain text/shapes: fill from left margin to right margin
-      w = Math.max(20, targetW - scaledLeft - scaledRight)
-    }
-  } else if (Math.abs(gapLeft - gapRight) < nativeW * 0.1) {
-    w = Math.round(layer.width * sizeScale)
-    x = Math.round((targetW - w) / 2)
-  } else if (gapLeft <= gapRight) {
-    w = Math.round(layer.width * sizeScale)
-    x = Math.round(gapLeft * sizeScale)
-  } else {
-    w = Math.round(layer.width * sizeScale)
-    x = targetW - w - Math.round(gapRight * sizeScale)
-  }
-
-  // --- Height & Y: anchor-based vertical positioning ---
-  let h = Math.round(layer.height * sizeScale)
+  const sizeScale = Math.min(scaleX, scaleY)
   const fontSize = Math.max(8, Math.round((layer.fontSize || 16) * sizeScale))
 
-  let y: number
-  if (gapTop <= gapBottom) {
-    y = Math.round(gapTop * sizeScale)
-  } else {
-    y = targetH - h - Math.round(gapBottom * sizeScale)
-  }
+  // Proportional per-axis — every layer maintains its relative canvas position.
+  // Oversized layers get negative coords / large sizes — canvas clips naturally.
+  const x = Math.round(layer.x * scaleX)
+  const y = Math.round(layer.y * scaleY)
+  let w = Math.round(layer.width * scaleX)
+  let h = Math.round(layer.height * scaleY)
 
-  // Clamp to canvas bounds
-  x = Math.max(0, Math.min(x, targetW - w))
-  y = Math.max(0, Math.min(y, targetH - h))
+  // Decoratives & banners: uniform scale to preserve aspect ratio (logos, icons, labels)
+  if (layer.type === 'decorative' || (layer.type === 'text' && layer.fillColor)) {
+    w = Math.round(layer.width * sizeScale)
+    h = Math.round(layer.height * sizeScale)
+  }
 
   return { x, y, w, h, fontSize }
 }
@@ -410,18 +349,16 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
         const lh = adapted ? adapted.h : layer.height
 
         // Compute visible area (intersect layer bounds with clip/canvas bounds)
-        // Scale clip bounds when rendering at a different format than native
+        // ClipBounds always map proportionally — they're structural containers, not visual elements
         const cb = layer.clipBounds
-        let clipX0 = 0, clipY0 = 0, clipX1 = nw, clipY1 = nh
+        let clipX0 = 0, clipY0 = 0, clipX1 = width, clipY1 = height
         if (cb && isAdapted) {
-          const adaptedCb = adaptLayerToFormat(
-            { ...layer, x: cb.x, y: cb.y, width: cb.width, height: cb.height } as Layer,
-            width, height, nw, nh,
-          )
-          clipX0 = adaptedCb.x
-          clipY0 = adaptedCb.y
-          clipX1 = adaptedCb.x + adaptedCb.w
-          clipY1 = adaptedCb.y + adaptedCb.h
+          const cbScaleX = width / nw
+          const cbScaleY = height / nh
+          clipX0 = Math.round(cb.x * cbScaleX)
+          clipY0 = Math.round(cb.y * cbScaleY)
+          clipX1 = Math.round((cb.x + cb.width) * cbScaleX)
+          clipY1 = Math.round((cb.y + cb.height) * cbScaleY)
         } else if (cb) {
           clipX0 = cb.x
           clipY0 = cb.y
@@ -702,18 +639,16 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                 const isUserImage = !!inputImg
 
                 // Clip area: use clipBounds from parent FRAME if available, else clip to canvas bounds
-                // Scale clip bounds when rendering at a different format than native
+                // ClipBounds always map proportionally — structural containers, not visual elements
                 const cb = layer.clipBounds
                 let clipX0 = 0, clipY0 = 0, clipX1 = width, clipY1 = height
                 if (cb && isAdapted) {
-                  const adapted = adaptLayerToFormat(
-                    { ...layer, x: cb.x, y: cb.y, width: cb.width, height: cb.height } as Layer,
-                    width, height, nw, nh,
-                  )
-                  clipX0 = adapted.x
-                  clipY0 = adapted.y
-                  clipX1 = adapted.x + adapted.w
-                  clipY1 = adapted.y + adapted.h
+                  const cbScaleX = width / nw
+                  const cbScaleY = height / nh
+                  clipX0 = Math.round(cb.x * cbScaleX)
+                  clipY0 = Math.round(cb.y * cbScaleY)
+                  clipX1 = Math.round((cb.x + cb.width) * cbScaleX)
+                  clipY1 = Math.round((cb.y + cb.height) * cbScaleY)
                 } else if (cb) {
                   clipX0 = cb.x
                   clipY0 = cb.y
