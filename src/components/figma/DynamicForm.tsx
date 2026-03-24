@@ -74,28 +74,16 @@ export function DynamicForm({ layers, values, onChange }: DynamicFormProps) {
               </div>
 
               {layer.type === 'text' ? (
-                layer.maxCharacters && layer.maxCharacters > 100 ? (
-                  <textarea
-                    value={value}
-                    onChange={(e) => onChange(layer.id, e.target.value)}
-                    placeholder={`Enter ${displayLabel.toLowerCase()}...`}
-                    className={cn(
-                      'w-full px-4 py-3 border rounded-xl text-foreground placeholder:text-muted-foreground/60 resize-none focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent',
-                      isOverCharLimit || isOverWordLimit ? 'border-red-400' : 'border'
-                    )}
-                    rows={3}
-                  />
-                ) : (
-                  <input
-                    value={value}
-                    onChange={(e) => onChange(layer.id, e.target.value)}
-                    placeholder={`Enter ${displayLabel.toLowerCase()}...`}
-                    className={cn(
-                      'w-full px-4 py-3 border rounded-xl text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent',
-                      isOverCharLimit || isOverWordLimit ? 'border-red-400' : 'border'
-                    )}
-                  />
-                )
+                <textarea
+                  value={value}
+                  onChange={(e) => onChange(layer.id, e.target.value)}
+                  placeholder={`Enter ${displayLabel.toLowerCase()}...`}
+                  className={cn(
+                    'w-full px-4 py-3 border rounded-xl text-foreground placeholder:text-muted-foreground/60 resize-none focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent',
+                    isOverCharLimit || isOverWordLimit ? 'border-red-400' : 'border'
+                  )}
+                  rows={layer.maxCharacters && layer.maxCharacters > 100 ? 4 : 2}
+                />
               ) : layer.type === 'image' ? (
                 <div className="space-y-3">
                   <input
@@ -105,12 +93,12 @@ export function DynamicForm({ layers, values, onChange }: DynamicFormProps) {
                     className="w-full px-4 py-3 border rounded-xl text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent"
                   />
                   {value && (
-                    <div className="relative aspect-video rounded-xl overflow-hidden bg-muted border">
+                    <div className="relative rounded-xl overflow-hidden bg-muted border flex items-center justify-center" style={{ maxHeight: 240 }}>
                       {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img
                         src={value.startsWith('data:') || value.startsWith('blob:') ? value : `/api/figma/image-proxy?url=${encodeURIComponent(value)}`}
                         alt={layer.name}
-                        className="w-full h-full object-cover"
+                        className="max-w-full max-h-[240px] object-contain"
                         onError={(e) => {
                           (e.target as HTMLImageElement).style.display = 'none'
                         }}

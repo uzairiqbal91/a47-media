@@ -116,6 +116,7 @@ function fitTextToBox(
   const measureNode = new KonvaLib.Text({
     text: trimmed,
     width: maxWidth,
+    wrap: 'char',
     fontFamily,
     fontStyle,
     lineHeight,
@@ -471,8 +472,15 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
             />
           </KonvaLayer>
 
-          {/* Content layers */}
-          <KonvaLayer>
+          {/* Content layers — high-quality image smoothing for upscaled images */}
+          <KonvaLayer
+            ref={(layer: any) => {
+              if (layer) {
+                const ctx = layer.getCanvas()?.getContext()?._context
+                if (ctx) ctx.imageSmoothingQuality = 'high'
+              }
+            }}
+          >
             {sortedLayers.map((layer) => {
               const isSelected = interactive && selectedLayerId === layer.id
 
@@ -812,58 +820,24 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                   ? Math.round(layer.borderRadius * (a ? Math.min(lw / layer.width, lh / layer.height) : 1))
                   : 0
 
-                // When interactive + has fillColor, wrap in Group so bg rect + text drag together
-                if (interactive && layer.fillColor) {
-                  return (
-                    <Group
-                      key={layer.id}
-                      x={lx}
-                      y={ly}
-                      draggable
-                      rotation={layer.rotation || 0}
-                      onClick={() => onLayerSelect?.(layer.id)}
-                      onTap={() => onLayerSelect?.(layer.id)}
-                      onDragEnd={(e) => handleDragEnd(layer.id, e)}
-                    >
-                      <Rect
-                        width={lw}
-                        height={lh}
-                        fill={layer.fillColor}
-                        cornerRadius={scaledRadius}
-                        listening={false}
-                      />
-                      <Text
-                        width={lw}
-                        height={lh}
-                        text={text}
-                        fontSize={fontSize}
-                        fontFamily={fontFamily}
-                        fontStyle={fontStyle}
-                        fill={layer.textColor || '#000000'}
-                        opacity={layer.opacity}
-                        align={layer.textAlign || 'left'}
-                        verticalAlign="top"
-                        lineHeight={lineHeightVal}
-                        letterSpacing={layer.letterSpacing || 0}
-                        stroke={isSelected ? '#007367' : undefined}
-                        strokeWidth={isSelected ? 1 : 0}
-                        hitFunc={(context, shape) => {
-                          context.beginPath()
-                          context.rect(0, 0, shape.width(), shape.height())
-                          context.closePath()
-                          context.fillStrokeShape(shape)
-                        }}
-                      />
-                    </Group>
-                  )
-                }
-
+                // Clip text to layer bounds so it never overflows
                 return (
-                  <React.Fragment key={layer.id}>
+                  <Group
+                    key={layer.id}
+                    x={lx}
+                    y={ly}
+                    clipX={0}
+                    clipY={0}
+                    clipWidth={lw}
+                    clipHeight={lh}
+                    rotation={layer.rotation || 0}
+                    draggable={interactive}
+                    onClick={() => onLayerSelect?.(layer.id)}
+                    onTap={() => onLayerSelect?.(layer.id)}
+                    onDragEnd={(e) => handleDragEnd(layer.id, e)}
+                  >
                     {layer.fillColor && (
                       <Rect
-                        x={lx}
-                        y={ly}
                         width={lw}
                         height={lh}
                         fill={layer.fillColor}
@@ -872,11 +846,10 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                       />
                     )}
                     <Text
-                      x={lx}
-                      y={ly}
                       width={lw}
                       height={lh}
                       text={text}
+                      wrap="char"
                       fontSize={fontSize}
                       fontFamily={fontFamily}
                       fontStyle={fontStyle}
@@ -886,8 +859,6 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                       verticalAlign="top"
                       lineHeight={lineHeightVal}
                       letterSpacing={layer.letterSpacing || 0}
-                      rotation={layer.rotation || 0}
-                      draggable={interactive}
                       stroke={isSelected ? '#007367' : undefined}
                       strokeWidth={isSelected ? 1 : 0}
                       hitFunc={interactive ? (context, shape) => {
@@ -896,11 +867,8 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                         context.closePath()
                         context.fillStrokeShape(shape)
                       } : undefined}
-                      onClick={() => onLayerSelect?.(layer.id)}
-                      onTap={() => onLayerSelect?.(layer.id)}
-                      onDragEnd={(e) => handleDragEnd(layer.id, e)}
                     />
-                  </React.Fragment>
+                  </Group>
                 )
               }
 
