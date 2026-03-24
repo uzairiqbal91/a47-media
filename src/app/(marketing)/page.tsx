@@ -141,10 +141,9 @@ export default function HomePage() {
             <img src="/marketing/illustrations/frame-stats-1.svg" alt="" className="h-full w-full" aria-hidden="true" />
           </div>
           <div className="absolute top-0 left-[662px] h-[557px] w-[708px] overflow-hidden">
-            <Image
+            <img
               src="/marketing/photos/platform-preview.png"
               alt="A47 platform preview"
-              width={1652} height={929}
               className="absolute max-w-none"
               style={{ width: '233.24%', height: '166.77%', left: '-91.39%', top: '-5.83%' }}
             />
