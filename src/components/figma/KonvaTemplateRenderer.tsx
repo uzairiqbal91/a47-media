@@ -360,6 +360,7 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
       })
     }, [interactive, onLayerChange])
 
+
     // Build background style
     const bgFillProps = useMemo(() => {
       if (!background) return { fill: '#F3F4F6' }
