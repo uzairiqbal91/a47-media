@@ -1,101 +1,167 @@
-import type { Metadata } from 'next'
-import Link from 'next/link'
+'use client'
 
-export const metadata: Metadata = { title: 'Resonance' }
+import Image from 'next/image'
+import Link from 'next/link'
+import { useEffect, useRef, useState } from 'react'
+
+function AnimatedCounter({ target, suffix = '', prefix = '' }: { target: number; suffix?: string; prefix?: string }) {
+  const [count, setCount] = useState(0)
+  const ref = useRef<HTMLSpanElement>(null)
+  const hasAnimated = useRef(false)
+
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting && !hasAnimated.current) {
+          hasAnimated.current = true
+          const duration = 2000
+          const start = performance.now()
+          const animate = (now: number) => {
+            const elapsed = now - start
+            const progress = Math.min(elapsed / duration, 1)
+            const eased = 1 - Math.pow(1 - progress, 3)
+            setCount(Math.round(eased * target))
+            if (progress < 1) requestAnimationFrame(animate)
+          }
+          requestAnimationFrame(animate)
+        }
+      },
+      { threshold: 0.3 }
+    )
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [target])
+
+  return (
+    <span ref={ref}>
+      {prefix}{count.toLocaleString()}{suffix}
+    </span>
+  )
+}
+
+const platforms = [
+  { name: 'LinkedIn', icon: '/marketing/platform/resonance/icon-linkedin.svg' },
+  { name: 'X/Twitter', icon: '/marketing/platform/resonance/icon-twitter.svg' },
+  { name: 'Instagram', icon: '/marketing/platform/resonance/icon-instagram.svg' },
+  { name: 'Facebook', icon: '/marketing/platform/resonance/icon-facebook.svg' },
+  { name: 'YouTube', icon: '/marketing/platform/resonance/icon-youtube.svg' },
+  { name: 'TikTok', icon: '/marketing/platform/resonance/icon-tiktok.svg' },
+]
 
 export default function ResonancePage() {
   return (
-    <div className="min-h-screen bg-[#FAFAFC]">
-      {/* Section 1: Hero */}
+    <div className="bg-[#FAFAFC]">
+      {/* ── Hero ── */}
       <section className="bg-[#FFEEED]">
-        <div className="mx-auto max-w-7xl px-6 py-20 md:py-32">
-          <div className="flex flex-col items-center gap-12 lg:flex-row lg:items-start lg:gap-16">
-            {/* Left content */}
-            <div className="flex flex-1 flex-col items-center text-center lg:items-start lg:text-left">
-              <span className="mb-6 inline-block rounded-full bg-[#FFB3B0] px-6 py-2 font-['Montserrat',sans-serif] text-[14px] font-medium text-[#12122E]">
+        <div className="mx-auto max-w-[1571px] px-[100px] pt-[81px] pb-[80px]">
+          <div className="flex items-start gap-[116px]">
+            <div className="w-[721px] shrink-0">
+              <span className="inline-block rounded-full bg-[#FFB3B0] px-[24px] py-[8px] font-['Montserrat',sans-serif] text-[14px] font-bold text-[#12122E]">
                 Resonance
               </span>
-              <h1 className="mb-6 font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-[1.1] text-[#12122E] md:text-[64px]">
+
+              <h1 className="mt-[32px] font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.7664px] text-black">
                 Publish everywhere.
                 <br />
                 Touch nothing.
               </h1>
-              <p className="mb-8 max-w-xl font-['Montserrat',sans-serif] text-[16px] font-medium leading-relaxed text-[#4A4A68]">
+
+              <p className="mt-[32px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[28px] text-black">
                 Resonance takes content from Canvas and distributes it across
                 every channel. Correctly formatted, correctly sized, on
                 schedule. One click. Every platform.
               </p>
+
               <Link
                 href="/contact"
-                className="inline-flex items-center rounded-lg bg-[#FF3C51] px-8 py-3 font-['Montserrat',sans-serif] text-[16px] font-semibold text-white transition-opacity hover:opacity-90"
+                className="mt-[32px] inline-block rounded-[8px] bg-[#FF3C51] px-[48px] py-[12px] font-['Montserrat',sans-serif] text-[18px] font-bold text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2)] transition hover:opacity-90"
               >
                 Get a Demo
               </Link>
             </div>
 
-            {/* Right illustration placeholder */}
-            <div className="w-full flex-1">
-              <div className="h-[300px] w-full rounded-lg bg-[#FFD6D4] md:h-[412px]" />
+            <div className="relative h-[412px] w-[621px] shrink-0 overflow-hidden rounded-[10px]">
+              <Image
+                src="/marketing/platform/resonance/hero-image.png"
+                alt="Resonance social distribution dashboard"
+                fill
+                className="object-cover"
+                priority
+              />
             </div>
           </div>
         </div>
       </section>
 
-      {/* Section 2: Platform Icons Row */}
-      <section className="mx-auto max-w-7xl px-6 py-20 md:py-28">
-        <h2 className="mb-16 text-center font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-[1.1] text-[#12122E] md:text-[64px]">
+      {/* ── Platform Icons ── */}
+      <section className="mx-auto max-w-[1571px] px-[100px] py-[90px]">
+        <h2 className="text-center font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] text-black">
           Every channel. One click.
         </h2>
-        <div className="grid grid-cols-3 gap-8 md:grid-cols-6">
-          {[
-            'LinkedIn',
-            'X/Twitter',
-            'Instagram',
-            'Facebook',
-            'YouTube',
-            'TikTok',
-          ].map((platform) => (
-            <div key={platform} className="flex flex-col items-center gap-3">
-              <div className="h-[56px] w-[56px] rounded-full bg-[#FFEEED]" />
+
+        <div className="mt-[48px] flex items-start justify-center gap-[48px]">
+          {platforms.map((p) => (
+            <div key={p.name} className="flex flex-col items-center gap-[12px]">
+              <div className="flex h-[56px] w-[56px] items-center justify-center rounded-full bg-[#FFEEED] p-[8px]">
+                <Image
+                  src={p.icon}
+                  alt={p.name}
+                  width={40}
+                  height={40}
+                  className="h-[40px] w-[40px]"
+                />
+              </div>
               <span className="font-['Montserrat',sans-serif] text-[14px] font-medium text-[#12122E]">
-                {platform}
+                {p.name}
               </span>
             </div>
           ))}
         </div>
       </section>
 
-      {/* Section 3: Feature Row — text left, illustration right */}
-      <section className="mx-auto max-w-7xl px-6 py-16 md:py-24">
-        <div className="flex flex-col items-center gap-12 lg:flex-row lg:gap-16">
-          <div className="flex-1">
-            <h2 className="mb-6 font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-[1.1] text-[#12122E] md:text-[64px]">
+      {/* ── Formatted for every platform ── */}
+      <section className="mx-auto max-w-[1571px] px-[100px] py-[90px]">
+        <div className="flex items-center gap-[60px]">
+          <div className="w-[592px] shrink-0">
+            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] text-black">
               Formatted for every platform automatically
             </h2>
-            <p className="max-w-xl font-['Montserrat',sans-serif] text-[16px] font-medium leading-relaxed text-[#4A4A68]">
+            <p className="mt-[24px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px] text-black">
               Instagram gets square images. LinkedIn gets professional text. X
               gets concise threads. Email gets newsletter layouts. Resonance
               handles every format specification without manual resizing or
               reformatting.
             </p>
           </div>
-          <div className="w-full flex-1">
-            <div className="h-[300px] w-full rounded-lg bg-[#FFEEED] md:h-[400px]" />
+          <div className="relative h-[400px] w-[592px] shrink-0 overflow-hidden rounded-[12px]">
+            <Image
+              src="/marketing/platform/resonance/illust-feature-1.png"
+              alt="Content formatted for every platform automatically"
+              fill
+              className="object-contain"
+            />
           </div>
         </div>
       </section>
 
-      {/* Section 4: Feature Row — illustration left, text right */}
-      <section className="mx-auto max-w-7xl px-6 py-16 md:py-24">
-        <div className="flex flex-col-reverse items-center gap-12 lg:flex-row lg:gap-16">
-          <div className="w-full flex-1">
-            <div className="h-[300px] w-full rounded-lg bg-[#FFEEED] md:h-[400px]" />
+      {/* ── Schedule or publish ── */}
+      <section className="mx-auto max-w-[1571px] px-[100px] py-[90px]">
+        <div className="flex items-center gap-[60px]">
+          <div className="relative h-[400px] w-[592px] shrink-0 overflow-hidden rounded-[12px]">
+            <Image
+              src="/marketing/platform/resonance/illust-feature-2.png"
+              alt="Schedule or publish content instantly"
+              fill
+              className="object-contain"
+            />
           </div>
-          <div className="flex-1">
-            <h2 className="mb-6 font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-[1.1] text-[#12122E] md:text-[64px]">
+          <div className="w-[592px] shrink-0">
+            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] text-black">
               Schedule or publish instantly
             </h2>
-            <p className="max-w-xl font-['Montserrat',sans-serif] text-[16px] font-medium leading-relaxed text-[#4A4A68]">
+            <p className="mt-[24px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px] text-black">
               Queue content for optimal posting times or publish immediately
               across all channels simultaneously. Resonance supports both
               automated scheduling and manual triggers.
@@ -104,67 +170,94 @@ export default function ResonancePage() {
         </div>
       </section>
 
-      {/* Section 5: Feature Row — text left, illustration right */}
-      <section className="mx-auto max-w-7xl px-6 py-16 md:py-24">
-        <div className="flex flex-col items-center gap-12 lg:flex-row lg:gap-16">
-          <div className="flex-1">
-            <h2 className="mb-6 font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-[1.1] text-[#12122E] md:text-[64px]">
+      {/* ── Approval workflows ── */}
+      <section className="mx-auto max-w-[1571px] px-[100px] py-[90px]">
+        <div className="flex items-center gap-[60px]">
+          <div className="w-[592px] shrink-0">
+            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] text-black">
               Approval workflows built in
             </h2>
-            <p className="max-w-xl font-['Montserrat',sans-serif] text-[16px] font-medium leading-relaxed text-[#4A4A68]">
+            <p className="mt-[24px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px] text-black">
               Content can route through your team&apos;s approval process before
               publishing. Review, approve, or request changes. All within the
               workflow. Nothing goes live without your say-so.
             </p>
           </div>
-          <div className="w-full flex-1">
-            <div className="h-[300px] w-full rounded-lg bg-[#FFEEED] md:h-[400px]" />
+          <div className="relative h-[400px] w-[592px] shrink-0 overflow-hidden rounded-[12px]">
+            <Image
+              src="/marketing/platform/resonance/illust-feature-3.png"
+              alt="Built-in approval workflows"
+              fill
+              className="object-contain"
+            />
           </div>
         </div>
       </section>
 
-      {/* Section 6: Stats Row */}
-      <section className="mx-auto max-w-7xl px-6 py-16 md:py-24">
-        <div className="grid gap-6 md:grid-cols-3">
-          {[
-            { value: '6', label: 'Platforms supported natively' },
-            { value: '1 click', label: 'To publish everywhere' },
-            { value: '0', label: 'Manual formatting required' },
-          ].map((stat) => (
-            <div
-              key={stat.label}
-              className="rounded-[10px] bg-[#FF3C51] px-8 py-6 text-center text-white"
-            >
-              <p className="mb-1 font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold md:text-[40px]">
-                {stat.value}
-              </p>
-              <p className="font-['Montserrat',sans-serif] text-[16px] font-medium">
-                {stat.label}
-              </p>
-            </div>
-          ))}
+      {/* ── Stats with animated counters ── */}
+      <section className="mx-auto max-w-[1571px] px-[100px] py-[90px]">
+        <div className="grid grid-cols-3 gap-[24px]">
+          <div className="rounded-[10px] bg-[#FF3C51] px-[32px] py-[40px] text-center text-white">
+            <p className="font-['Saira_Semi_Condensed',sans-serif] text-[48px] font-bold">
+              <AnimatedCounter target={6} />
+            </p>
+            <p className="mt-[8px] font-['Montserrat',sans-serif] text-[16px] font-medium">
+              Platforms supported natively
+            </p>
+          </div>
+          <div className="rounded-[10px] bg-[#FF3C51] px-[32px] py-[40px] text-center text-white">
+            <p className="font-['Saira_Semi_Condensed',sans-serif] text-[48px] font-bold">
+              <AnimatedCounter target={1} suffix=" click" />
+            </p>
+            <p className="mt-[8px] font-['Montserrat',sans-serif] text-[16px] font-medium">
+              To publish everywhere
+            </p>
+          </div>
+          <div className="rounded-[10px] bg-[#FF3C51] px-[32px] py-[40px] text-center text-white">
+            <p className="font-['Saira_Semi_Condensed',sans-serif] text-[48px] font-bold">
+              <AnimatedCounter target={0} />
+            </p>
+            <p className="mt-[8px] font-['Montserrat',sans-serif] text-[16px] font-medium">
+              Manual formatting required
+            </p>
+          </div>
         </div>
       </section>
 
-      {/* Section 7: CTA */}
-      <section className="bg-[#D5BAFF]">
-        <div className="mx-auto max-w-3xl px-6 py-20 text-center md:py-28">
-          <span className="mb-6 inline-block rounded-full bg-[#12122E] px-6 py-2 font-['Montserrat',sans-serif] text-[14px] font-medium text-white">
-            Get Started
-          </span>
-          <h2 className="mb-4 font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-[1.1] text-[#12122E] md:text-[48px]">
-            See how Resonance distributes your content.
-          </h2>
-          <p className="mb-8 font-['Montserrat',sans-serif] text-[16px] font-medium text-[#12122E]/80">
-            Share your website or a writing sample. We&apos;ll show you what A47
-            produces in your tone.
-          </p>
-          <Link
-            href="/contact"
-            className="inline-flex items-center rounded-lg bg-[#FF3C51] px-8 py-3 font-['Montserrat',sans-serif] text-[16px] font-semibold text-white transition-opacity hover:opacity-90"
-          >
-            Get a Demo
-          </Link>
+      {/* ── CTA ── */}
+      <section className="relative overflow-hidden bg-[#D5BAFF]">
+        <div
+          className="pointer-events-none absolute inset-0 opacity-10"
+          style={{
+            backgroundImage:
+              'linear-gradient(to right, #12122E 1px, transparent 1px), linear-gradient(to bottom, #12122E 1px, transparent 1px)',
+            backgroundSize: '60px 60px',
+          }}
+        />
+        <div className="relative mx-auto max-w-[1571px] px-[100px] py-[80px]">
+          <div className="flex flex-col items-center gap-[24px] text-center">
+            <span className="inline-block rounded-[20px] bg-[#12122E] px-[24px] py-[8px] font-['Montserrat',sans-serif] text-[14px] font-bold text-white">
+              Get Started
+            </span>
+
+            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] text-black">
+              <span className="bg-white px-[29px] py-[8px]">See how Resonance</span>
+              <br />
+              <span className="bg-white px-[29px] py-[8px]"> distributes  your content.</span>
+            </h2>
+
+            <p className="inline-block bg-white px-[22px] py-[9px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px] text-black">
+              Share your website or a writing sample. We&apos;ll show you what
+              A47 produces in your tone.
+            </p>
+
+            <Link
+              href="/contact"
+              className="mt-[24px] inline-block rounded-[8px] bg-[#FF3C51] px-[80px] py-[12px] font-['Montserrat',sans-serif] text-[18px] font-bold text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2)] transition hover:opacity-90"
+            >
+              Get a Demo
+            </Link>
+          </div>
         </div>
       </section>
     </div>
