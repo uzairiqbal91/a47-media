@@ -135,6 +135,7 @@ export function MarketingHeader() {
   const isActive = (href: string) => pathname === href;
 
   return (
+    <>
     <header
       ref={headerRef}
       className="sticky top-0 z-50 w-full backdrop-blur-[10px] bg-[rgba(255,255,255,0.9)]"
@@ -366,8 +367,9 @@ export function MarketingHeader() {
         </div>
       )}
 
-      {/* ---- Mobile Menu ---- */}
-      <MobileMenu isOpen={mobileMenuOpen} onClose={() => setMobileMenuOpen(false)} />
     </header>
+    {/* Mobile Menu rendered OUTSIDE header to avoid backdrop-blur containing block */}
+    <MobileMenu isOpen={mobileMenuOpen} onClose={() => setMobileMenuOpen(false)} />
+    </>
   );
 }
