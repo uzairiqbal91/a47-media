@@ -1,28 +1,38 @@
 import type { Metadata } from 'next'
+import Image from 'next/image'
 import Link from 'next/link'
+import { FeatureRow } from '@/components/marketing/FeatureRow'
+import { MarketingCTA } from '@/components/marketing/MarketingCTA'
 
 export const metadata: Metadata = { title: 'Canvas' }
 
+const formats = [
+  { name: 'Video', icon: '/marketing/platform/canvas/icon-video.svg', desc: 'Branded video from any text source' },
+  { name: 'Podcast', icon: '/marketing/platform/canvas/icon-podcast.svg', desc: 'AI-voiced episodes from articles' },
+  { name: 'Article', icon: '/marketing/platform/canvas/icon-article.svg', desc: 'Long-form in your house style' },
+  { name: 'Carousel', icon: '/marketing/platform/canvas/icon-carousel.svg', desc: 'Multi-slide social content' },
+  { name: 'Newsletter', icon: '/marketing/platform/canvas/icon-newsletter.svg', desc: 'Formatted email-ready layouts' },
+  { name: 'Short-form', icon: '/marketing/platform/canvas/icon-shortform.svg', desc: 'Social posts per platform' },
+  { name: 'Long-form', icon: '/marketing/platform/canvas/icon-longform.svg', desc: 'Reports, briefs, whitepapers' },
+]
+
 export default function CanvasPage() {
   return (
-    <div className="overflow-hidden bg-[#FAFAFC]">
-      {/* =========================================================
-          SECTION 1: Hero
-          ========================================================= */}
+    <div className="bg-[#FAFAFC]">
+      {/* ── Hero ── */}
       <section className="bg-[#F4EDFF]">
-        <div className="mx-auto max-w-[1200px] px-6 pt-[80px] pb-[60px] lg:px-8">
-          <div className="flex flex-col items-center gap-12 lg:flex-row lg:items-start lg:gap-16">
-            {/* Left text */}
-            <div className="flex-1 text-center lg:text-left">
-              <span className="inline-block rounded-full bg-[#D5BAFF] px-[20px] py-[6px] font-['Montserrat',sans-serif] text-[14px] font-semibold text-[#12122E]">
+        <div className="mx-auto max-w-[1571px] px-6 md:px-[100px] pt-[81px] pb-[80px]">
+          <div className="flex flex-col lg:flex-row items-start gap-[40px] lg:gap-[116px]">
+            <div className="w-full lg:w-[721px] lg:shrink-0">
+              <span className="inline-block rounded-full bg-[#D5BAFF] px-[24px] py-[8px] font-['Montserrat',sans-serif] text-[14px] font-bold text-[#12122E]">
                 Canvas
               </span>
 
-              <h1 className="mt-[20px] font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-[1.05] tracking-[-1px] text-[#12122E] lg:text-[64px] lg:tracking-[-1.7px]">
+              <h1 className="mt-[32px] font-['Saira_Semi_Condensed',sans-serif] text-[36px] md:text-[48px] lg:text-[64px] font-bold leading-[1.05] tracking-[-1.7664px] text-black">
                 One input. Seven formats. Seconds.
               </h1>
 
-              <p className="mt-[20px] max-w-[520px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[26px] text-[#3D3D4E] lg:text-[16px]">
+              <p className="mt-[32px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[28px] text-black">
                 Canvas takes any source — a URL, a brief, a document and
                 generates video, podcasts, articles, carousels, newsletters,
                 short-form, and long-form content. In your brand voice. Using
@@ -31,192 +41,84 @@ export default function CanvasPage() {
 
               <Link
                 href="/contact"
-                className="mt-[32px] inline-block rounded-[8px] bg-[#FF3C51] px-[48px] py-[12px] font-['Montserrat',sans-serif] text-[16px] font-bold text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2),0px_4px_6px_0px_rgba(255,60,81,0.2)] transition-opacity hover:opacity-90"
+                className="mt-[32px] inline-block rounded-[8px] bg-[#FF3C51] px-[48px] py-[12px] font-['Montserrat',sans-serif] text-[18px] font-bold text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2)] transition hover:opacity-90"
               >
                 Get a Demo
               </Link>
             </div>
 
-            {/* Right placeholder illustration */}
-            <div className="flex flex-1 items-center justify-center">
-              <div className="flex h-[280px] w-full max-w-[480px] items-center justify-center rounded-[16px] bg-[#E8D9FF] lg:h-[360px]">
-                <span className="font-['Montserrat',sans-serif] text-[14px] font-medium text-[#7C5CBF]">
-                  Illustration
-                </span>
+            <div className="relative h-[300px] w-full lg:h-[412px] lg:w-[621px] lg:shrink-0 overflow-hidden rounded-[10px]">
+              <Image
+                src="/marketing/platform/canvas/hero-picture.png"
+                alt="Canvas content generation"
+                fill
+                sizes="(max-width: 1024px) 100vw, 621px"
+                className="object-cover"
+                priority
+              />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* ── Format Icons ── */}
+      <section className="mx-auto max-w-[1571px] px-6 md:px-[100px] py-[90px]">
+        <h2 className="text-center font-['Saira_Semi_Condensed',sans-serif] text-[36px] md:text-[48px] lg:text-[64px] font-bold leading-[1.05] text-black">
+          Every format your content operation needs
+        </h2>
+
+        <div className="mt-[48px] grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-[16px]">
+          {formats.map((f) => (
+            <div key={f.name} className="flex flex-col items-center rounded-[10px] bg-white px-[10px] py-[24px] shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)]">
+              <div className="flex h-[40px] w-[40px] items-center justify-center">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={f.icon} alt={f.name} className="h-[40px] w-[40px] object-contain" />
               </div>
-            </div>
-          </div>
-
-          {/* Search bar mockup */}
-          <div className="mx-auto mt-[48px] max-w-[680px]">
-            <div className="flex items-center gap-3 rounded-[12px] border border-[#D5BAFF] bg-white px-[20px] py-[14px] shadow-[0px_4px_12px_rgba(0,0,0,0.06)]">
-              <svg
-                width="20"
-                height="20"
-                viewBox="0 0 20 20"
-                fill="none"
-                className="shrink-0 text-[#9B8ABF]"
-              >
-                <circle
-                  cx="9"
-                  cy="9"
-                  r="6"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                />
-                <path
-                  d="M14 14L18 18"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                />
-              </svg>
-              <span className="font-['Montserrat',sans-serif] text-[14px] font-medium text-[#9B8ABF]">
-                Paste a URL, upload a document, or describe your content...
+              <span className="mt-[8px] font-['Montserrat',sans-serif] text-[14px] font-bold text-[#12122E]">
+                {f.name}
+              </span>
+              <span className="mt-[0px] font-['Montserrat',sans-serif] text-[12px] font-medium leading-[18px] text-[#4E5068] text-center">
+                {f.desc}
               </span>
             </div>
-          </div>
+          ))}
         </div>
       </section>
 
-      {/* =========================================================
-          SECTION 2: Format Icons Row
-          ========================================================= */}
-      <section className="bg-[#FAFAFC] py-[80px] lg:py-[120px]">
-        <div className="mx-auto max-w-[1200px] px-6 lg:px-8">
-          <h2 className="text-center font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-[1.05] tracking-[-1px] text-[#12122E] lg:text-[64px] lg:tracking-[-1.7px]">
-            Every format your content operation needs
-          </h2>
+      {/* ── Feed any input ── */}
+      <FeatureRow
+        title="Feed any input"
+        description="A news article, a product page, a meeting transcript, a competitor report. Canvas treats any source as raw material. No reformatting required."
+        imageSrc="/marketing/platform/canvas/illust-feature-1.png"
+        imageAlt="Feed any input"
+        bgColor="#F4EDFF"
+      />
 
-          <div className="mt-[48px] flex flex-wrap items-start justify-center gap-8 lg:gap-12">
-            {[
-              'Video',
-              'Podcast',
-              'Article',
-              'Carousel',
-              'Newsletter',
-              'Short-form',
-              'Long-Form',
-            ].map((format) => (
-              <div
-                key={format}
-                className="flex flex-col items-center gap-[10px]"
-              >
-                <div className="flex h-[48px] w-[48px] items-center justify-center rounded-full bg-[#F4EDFF]">
-                  <div className="h-[20px] w-[20px] rounded-[4px] bg-[#D5BAFF]" />
-                </div>
-                <span className="font-['Montserrat',sans-serif] text-[14px] font-medium text-[#12122E]">
-                  {format}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
+      {/* ── Templates and brand voice ── */}
+      <FeatureRow
+        title="Templates and brand voice applied automatically"
+        description="Every output uses your templates, your visual identity, and your brand voice via Imprint. No manual styling. No brand inconsistency."
+        imageSrc="/marketing/platform/canvas/illust-feature-2.png"
+        imageAlt="Templates and brand voice"
+        imagePosition="left"
+        bgColor="#F4EDFF"
+      />
 
-      {/* =========================================================
-          SECTION 3: Feature — Feed any input (text left, illustration right)
-          ========================================================= */}
-      <section className="bg-[#FAFAFC] py-[60px] lg:py-[100px]">
-        <div className="mx-auto flex max-w-[1200px] flex-col items-center gap-12 px-6 lg:flex-row lg:gap-16 lg:px-8">
-          <div className="flex-1 text-center lg:text-left">
-            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-[1.05] tracking-[-1px] text-[#12122E] lg:text-[64px] lg:tracking-[-1.7px]">
-              Feed any input
-            </h2>
-            <p className="mt-[20px] max-w-[520px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[26px] text-[#3D3D4E]">
-              A news article, a product page, a meeting transcript, a competitor
-              report. Canvas treats any source as raw material. No reformatting
-              required.
-            </p>
-          </div>
+      {/* ── Ready to publish ── */}
+      <FeatureRow
+        title="Ready to publish or ready to review"
+        description="Configure Canvas for full automation or editorial oversight. Content can publish directly via Resonance or queue for your team's review. You choose the workflow."
+        imageSrc="/marketing/platform/canvas/illust-feature-3.png"
+        imageAlt="Ready to publish or review"
+        bgColor="#F4EDFF"
+      />
 
-          <div className="flex flex-1 items-center justify-center">
-            <div className="flex h-[260px] w-full max-w-[480px] items-center justify-center rounded-[16px] bg-[#F4EDFF] lg:h-[340px]">
-              <span className="font-['Montserrat',sans-serif] text-[14px] font-medium text-[#7C5CBF]">
-                Illustration
-              </span>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* =========================================================
-          SECTION 4: Feature — Templates (illustration left, text right)
-          ========================================================= */}
-      <section className="bg-[#FAFAFC] py-[60px] lg:py-[100px]">
-        <div className="mx-auto flex max-w-[1200px] flex-col items-center gap-12 px-6 lg:flex-row-reverse lg:gap-16 lg:px-8">
-          <div className="flex-1 text-center lg:text-left">
-            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-[1.05] tracking-[-1px] text-[#12122E] lg:text-[64px] lg:tracking-[-1.7px]">
-              Templates and brand voice applied automatically
-            </h2>
-            <p className="mt-[20px] max-w-[520px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[26px] text-[#3D3D4E]">
-              Every output uses your templates, your visual identity, and your
-              brand voice via Imprint. No manual styling. No brand
-              inconsistency.
-            </p>
-          </div>
-
-          <div className="flex flex-1 items-center justify-center">
-            <div className="flex h-[260px] w-full max-w-[480px] items-center justify-center rounded-[16px] bg-[#F4EDFF] lg:h-[340px]">
-              <span className="font-['Montserrat',sans-serif] text-[14px] font-medium text-[#7C5CBF]">
-                Illustration
-              </span>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* =========================================================
-          SECTION 5: Feature — Ready to publish (text left, illustration right)
-          ========================================================= */}
-      <section className="bg-[#FAFAFC] py-[60px] lg:py-[100px]">
-        <div className="mx-auto flex max-w-[1200px] flex-col items-center gap-12 px-6 lg:flex-row lg:gap-16 lg:px-8">
-          <div className="flex-1 text-center lg:text-left">
-            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-[1.05] tracking-[-1px] text-[#12122E] lg:text-[64px] lg:tracking-[-1.7px]">
-              Ready to publish or ready to review
-            </h2>
-            <p className="mt-[20px] max-w-[520px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[26px] text-[#3D3D4E]">
-              Configure Canvas for full automation or editorial oversight.
-              Content can publish directly via Resonance or queue for your
-              team&apos;s review. You choose the workflow.
-            </p>
-          </div>
-
-          <div className="flex flex-1 items-center justify-center">
-            <div className="flex h-[260px] w-full max-w-[480px] items-center justify-center rounded-[16px] bg-[#F4EDFF] lg:h-[340px]">
-              <span className="font-['Montserrat',sans-serif] text-[14px] font-medium text-[#7C5CBF]">
-                Illustration
-              </span>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* =========================================================
-          SECTION 6: CTA
-          ========================================================= */}
-      <section className="bg-[#D5BAFF]">
-        <div className="mx-auto max-w-[1200px] px-6 py-[80px] text-center lg:px-8 lg:py-[120px]">
-          <span className="inline-block rounded-full border border-[#12122E]/20 bg-white/30 px-[20px] py-[6px] font-['Montserrat',sans-serif] text-[14px] font-semibold text-[#12122E]">
-            Get Started
-          </span>
-
-          <h2 className="mt-[20px] font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-[1.05] tracking-[-1px] text-[#12122E] lg:text-[64px] lg:tracking-[-1.7px]">
-            See what Canvas produces from your sources.
-          </h2>
-
-          <p className="mt-[16px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[26px] text-[#3D3D4E] lg:text-[18px]">
-            Bring a URL. We&apos;ll generate every format in your brand voice.
-          </p>
-
-          <Link
-            href="/contact"
-            className="mt-[32px] inline-block rounded-[8px] bg-[#FF3C51] px-[48px] py-[12px] font-['Montserrat',sans-serif] text-[16px] font-bold text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2),0px_4px_6px_0px_rgba(255,60,81,0.2)] transition-opacity hover:opacity-90"
-          >
-            Get a Demo
-          </Link>
-        </div>
-      </section>
+      {/* ── CTA ── */}
+      <MarketingCTA
+        heading="See what Canvas produces from your sources."
+        description="Bring a URL. We'll generate every format in your brand voice."
+        bgColor="#D5BAFF"
+      />
     </div>
   )
 }

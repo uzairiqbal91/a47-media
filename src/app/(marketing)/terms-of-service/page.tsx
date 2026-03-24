@@ -127,10 +127,10 @@ export default function TermsOfServicePage() {
           If you have questions about these Terms of Service, please contact us
           at{' '}
           <Link
-            href="mailto:info@a47media.com"
+            href="mailto:ali@a47.ae"
             className="text-[#FF3C51] underline hover:opacity-80 transition-opacity"
           >
-            info@a47media.com
+            ali@a47.ae
           </Link>
           .
         </p>

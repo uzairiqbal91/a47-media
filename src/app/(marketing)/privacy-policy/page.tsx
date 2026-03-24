@@ -76,10 +76,10 @@ export default function PrivacyPolicyPage() {
       <p className="font-['Montserrat',sans-serif] text-[16px] font-medium text-[#4E5068] leading-[28px]">
         If you have questions about this Privacy Policy, please contact us at{' '}
         <Link
-          href="mailto:info@a47media.com"
+          href="mailto:ali@a47.ae"
           className="text-[#FF3C51] underline hover:opacity-80 transition-opacity"
         >
-          info@a47media.com
+          ali@a47.ae
         </Link>
         .
       </p>

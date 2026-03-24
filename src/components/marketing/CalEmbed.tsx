@@ -19,7 +19,7 @@ export function CalEmbed() {
       <noscript>
         <p>
           Unable to load booking calendar. Please email{' '}
-          <a href="mailto:info@a47media.com">info@a47media.com</a>
+          <a href="mailto:ali@a47.ae">ali@a47.ae</a>
         </p>
       </noscript>
     </div>
