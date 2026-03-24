@@ -10,6 +10,20 @@ interface LayerPropertiesProps {
   onClose?: () => void
 }
 
+/** Parse a number input value, returning fallback for empty/NaN */
+function parseNum(value: string, fallback: number): number {
+  if (value === '' || value === '-') return fallback
+  const n = Number(value)
+  return Number.isNaN(n) ? fallback : n
+}
+
+/** Parse an optional number input — empty string → undefined */
+function parseOptionalNum(value: string): number | undefined {
+  if (value === '') return undefined
+  const n = Number(value)
+  return Number.isNaN(n) || n < 0 ? undefined : n
+}
+
 export function LayerProperties({ layer, onUpdate, onClose }: LayerPropertiesProps) {
   if (!layer) {
     return (
@@ -86,8 +100,8 @@ export function LayerProperties({ layer, onUpdate, onClose }: LayerPropertiesPro
               <label className="block text-[10px] text-muted-foreground/60 mb-0.5">X</label>
               <input
                 type="number"
-                value={layer.x}
-                onChange={(e) => update({ x: parseInt(e.target.value) || 0 })}
+                value={layer.x ?? 0}
+                onChange={(e) => update({ x: parseNum(e.target.value, 0) })}
                 className={inputClass}
               />
             </div>
@@ -95,8 +109,8 @@ export function LayerProperties({ layer, onUpdate, onClose }: LayerPropertiesPro
               <label className="block text-[10px] text-muted-foreground/60 mb-0.5">Y</label>
               <input
                 type="number"
-                value={layer.y}
-                onChange={(e) => update({ y: parseInt(e.target.value) || 0 })}
+                value={layer.y ?? 0}
+                onChange={(e) => update({ y: parseNum(e.target.value, 0) })}
                 className={inputClass}
               />
             </div>
@@ -110,8 +124,9 @@ export function LayerProperties({ layer, onUpdate, onClose }: LayerPropertiesPro
               <label className="block text-[10px] text-muted-foreground/60 mb-0.5">W</label>
               <input
                 type="number"
-                value={layer.width}
-                onChange={(e) => update({ width: parseInt(e.target.value) || 0 })}
+                min={0}
+                value={layer.width ?? 0}
+                onChange={(e) => update({ width: parseNum(e.target.value, 0) })}
                 className={inputClass}
               />
             </div>
@@ -119,8 +134,9 @@ export function LayerProperties({ layer, onUpdate, onClose }: LayerPropertiesPro
               <label className="block text-[10px] text-muted-foreground/60 mb-0.5">H</label>
               <input
                 type="number"
-                value={layer.height}
-                onChange={(e) => update({ height: parseInt(e.target.value) || 0 })}
+                min={0}
+                value={layer.height ?? 0}
+                onChange={(e) => update({ height: parseNum(e.target.value, 0) })}
                 className={inputClass}
               />
             </div>
@@ -133,8 +149,8 @@ export function LayerProperties({ layer, onUpdate, onClose }: LayerPropertiesPro
           <div className="flex items-center gap-2">
             <input
               type="number"
-              value={layer.rotation || 0}
-              onChange={(e) => update({ rotation: parseFloat(e.target.value) || 0 })}
+              value={layer.rotation ?? 0}
+              onChange={(e) => update({ rotation: parseNum(e.target.value, 0) })}
               className={cn(inputClass, 'flex-1')}
             />
             <span className="text-[10px] text-muted-foreground shrink-0">deg</span>
@@ -149,12 +165,12 @@ export function LayerProperties({ layer, onUpdate, onClose }: LayerPropertiesPro
               type="range"
               min={0}
               max={100}
-              value={Math.round(layer.opacity * 100)}
-              onChange={(e) => update({ opacity: parseInt(e.target.value) / 100 })}
+              value={Math.round((layer.opacity ?? 1) * 100)}
+              onChange={(e) => update({ opacity: Number(e.target.value) / 100 })}
               className="flex-1 h-1.5 accent-primary cursor-pointer"
             />
             <span className="text-[10px] text-foreground font-mono w-8 text-right">
-              {Math.round(layer.opacity * 100)}%
+              {Math.round((layer.opacity ?? 1) * 100)}%
             </span>
           </div>
         </div>
@@ -244,8 +260,8 @@ export function LayerProperties({ layer, onUpdate, onClose }: LayerPropertiesPro
                 <div>
                   <label className="block text-[10px] text-muted-foreground/60 mb-0.5">Weight</label>
                   <select
-                    value={layer.fontWeight || 400}
-                    onChange={(e) => update({ fontWeight: parseInt(e.target.value) })}
+                    value={layer.fontWeight ?? 400}
+                    onChange={(e) => update({ fontWeight: Number(e.target.value) })}
                     className={inputClass}
                   >
                     {[100, 200, 300, 400, 500, 600, 700, 800, 900].map(w => (
@@ -258,8 +274,8 @@ export function LayerProperties({ layer, onUpdate, onClose }: LayerPropertiesPro
                   <input
                     type="number"
                     min={1}
-                    value={layer.fontSize || 16}
-                    onChange={(e) => update({ fontSize: parseInt(e.target.value) || 16 })}
+                    value={layer.fontSize ?? 16}
+                    onChange={(e) => update({ fontSize: parseNum(e.target.value, 16) })}
                     className={inputClass}
                   />
                 </div>
@@ -319,8 +335,8 @@ export function LayerProperties({ layer, onUpdate, onClose }: LayerPropertiesPro
                 <input
                   type="number"
                   min={0}
-                  value={layer.borderRadius || 0}
-                  onChange={(e) => update({ borderRadius: parseInt(e.target.value) || 0 })}
+                  value={layer.borderRadius ?? 0}
+                  onChange={(e) => update({ borderRadius: parseNum(e.target.value, 0) })}
                   className={cn(inputClass, 'flex-1')}
                 />
                 <span className="text-[10px] text-muted-foreground shrink-0">px</span>
@@ -359,7 +375,7 @@ export function LayerProperties({ layer, onUpdate, onClose }: LayerPropertiesPro
                   max={5}
                   step={0.1}
                   value={layer.lineHeight ?? 1.2}
-                  onChange={(e) => update({ lineHeight: parseFloat(e.target.value) || 1.2 })}
+                  onChange={(e) => update({ lineHeight: parseNum(e.target.value, 1.2) })}
                   className={inputClass}
                 />
               </div>
@@ -369,7 +385,7 @@ export function LayerProperties({ layer, onUpdate, onClose }: LayerPropertiesPro
                   type="number"
                   step={0.1}
                   value={layer.letterSpacing ?? 0}
-                  onChange={(e) => update({ letterSpacing: parseFloat(e.target.value) || 0 })}
+                  onChange={(e) => update({ letterSpacing: parseNum(e.target.value, 0) })}
                   className={inputClass}
                 />
               </div>
@@ -384,8 +400,9 @@ export function LayerProperties({ layer, onUpdate, onClose }: LayerPropertiesPro
                   <input
                     type="number"
                     min={0}
-                    value={layer.minWords || 0}
-                    onChange={(e) => update({ minWords: parseInt(e.target.value) || 0 })}
+                    value={layer.minWords ?? ''}
+                    onChange={(e) => update({ minWords: parseOptionalNum(e.target.value) })}
+                    placeholder="—"
                     className={inputClass}
                   />
                 </div>
@@ -394,8 +411,9 @@ export function LayerProperties({ layer, onUpdate, onClose }: LayerPropertiesPro
                   <input
                     type="number"
                     min={0}
-                    value={layer.maxWords || 0}
-                    onChange={(e) => update({ maxWords: parseInt(e.target.value) || 0 })}
+                    value={layer.maxWords ?? ''}
+                    onChange={(e) => update({ maxWords: parseOptionalNum(e.target.value) })}
+                    placeholder="—"
                     className={inputClass}
                   />
                 </div>
@@ -404,8 +422,9 @@ export function LayerProperties({ layer, onUpdate, onClose }: LayerPropertiesPro
                   <input
                     type="number"
                     min={0}
-                    value={layer.maxCharacters || 0}
-                    onChange={(e) => update({ maxCharacters: parseInt(e.target.value) || 0 })}
+                    value={layer.maxCharacters ?? ''}
+                    onChange={(e) => update({ maxCharacters: parseOptionalNum(e.target.value) })}
+                    placeholder="—"
                     className={inputClass}
                   />
                 </div>
