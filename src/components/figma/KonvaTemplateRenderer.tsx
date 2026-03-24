@@ -504,23 +504,40 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                     />
                   )
                 }
+
+                // Cover-crop decorative images to match CSS objectFit: cover
+                const decNatW = img.naturalWidth || img.width
+                const decNatH = img.naturalHeight || img.height
+                const decCoverScale = Math.max(lw / decNatW, lh / decNatH)
+                const decImgW = Math.round(decNatW * decCoverScale)
+                const decImgH = Math.round(decNatH * decCoverScale)
+                const decImgX = lx + Math.round((lw - decImgW) / 2)
+                const decImgY = ly + Math.round((lh - decImgH) / 2)
+
                 return (
-                  <KonvaImage
+                  <Group
                     key={layer.id}
-                    image={img}
-                    x={lx}
-                    y={ly}
-                    width={lw}
-                    height={lh}
-                    opacity={layer.opacity}
-                    rotation={layer.rotation || 0}
-                    draggable={interactive}
-                    stroke={isSelected ? '#9CA3AF' : undefined}
-                    strokeWidth={isSelected ? 2 : 0}
-                    onClick={() => onLayerSelect?.(layer.id)}
-                    onTap={() => onLayerSelect?.(layer.id)}
-                    onDragEnd={(e) => handleDragEnd(layer.id, e)}
-                  />
+                    clipX={lx}
+                    clipY={ly}
+                    clipWidth={lw}
+                    clipHeight={lh}
+                  >
+                    <KonvaImage
+                      image={img}
+                      x={decImgX}
+                      y={decImgY}
+                      width={decImgW}
+                      height={decImgH}
+                      opacity={layer.opacity}
+                      rotation={layer.rotation || 0}
+                      draggable={interactive}
+                      stroke={isSelected ? '#9CA3AF' : undefined}
+                      strokeWidth={isSelected ? 2 : 0}
+                      onClick={() => onLayerSelect?.(layer.id)}
+                      onTap={() => onLayerSelect?.(layer.id)}
+                      onDragEnd={(e) => handleDragEnd(layer.id, e)}
+                    />
+                  </Group>
                 )
               }
 
@@ -529,7 +546,6 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                 const inputImg = loadedImages[`input_${layer.id}`]
                 const assetImg = loadedImages[layer.id]
                 const img = inputImg || assetImg
-                const isUserImage = !!inputImg
 
                 // Visible area: clip adapted layer bounds to canvas
                 const visX = Math.max(0, lx)
@@ -560,39 +576,13 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                   )
                 }
 
+                // Cover-crop: scale image proportionally to fill visible area,
+                // center, and clip overflow — equivalent to CSS objectFit: cover
                 const natW = img.naturalWidth || img.width
                 const natH = img.naturalHeight || img.height
-
-                if (!isUserImage) {
-                  // Default asset: position within adapted visible area
-                  return (
-                    <Group
-                      key={layer.id}
-                      clipX={visX}
-                      clipY={visY}
-                      clipWidth={visW}
-                      clipHeight={visH}
-                    >
-                      <KonvaImage
-                        image={img}
-                        x={lx}
-                        y={ly}
-                        width={lw}
-                        height={lh}
-                        opacity={layer.opacity}
-                        listening={interactive}
-                      />
-                    </Group>
-                  )
-                }
-
-                // User image: fill-crop within visible area (1.5x max zoom)
-                const scaleToFill = Math.max(visW / natW, visH / natH)
-                const scaleToFit = Math.min(visW / natW, visH / natH)
-                const maxImgScale = scaleToFit * 1.5
-                const finalImgScale = Math.min(scaleToFill, maxImgScale)
-                const imgW = Math.round(natW * finalImgScale)
-                const imgH = Math.round(natH * finalImgScale)
+                const coverScale = Math.max(visW / natW, visH / natH)
+                const imgW = Math.round(natW * coverScale)
+                const imgH = Math.round(natH * coverScale)
                 const imgX = visX + Math.round((visW - imgW) / 2)
                 const imgY = visY + Math.round((visH - imgH) / 2)
 
