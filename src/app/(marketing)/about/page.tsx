@@ -1,8 +1,6 @@
 import type { Metadata } from 'next'
 import Image from 'next/image'
 
-/* eslint-disable @next/next/no-img-element */
-
 export const metadata: Metadata = { title: 'About Us' }
 
 export default function AboutPage() {
@@ -10,22 +8,22 @@ export default function AboutPage() {
     <div className="bg-white">
       {/* ── Section 1: Hero ── */}
       <section className="overflow-clip py-[80px]">
-        <div className="mx-auto flex max-w-[1244px] flex-col items-center gap-[32px] px-[160px]">
+        <div className="mx-auto flex max-w-[1244px] flex-col items-center gap-[32px] px-6 md:px-[80px] lg:px-[160px]">
           {/* Heading + subtitle */}
           <div className="flex flex-col items-center gap-[16px] text-center text-black">
-            <h1 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.7664px]">
+            <h1 className="font-['Saira_Semi_Condensed',sans-serif] text-[36px] md:text-[48px] lg:text-[64px] font-bold leading-[67px] tracking-[-1.7664px]">
               About A47 Media
             </h1>
-            <p className="w-[800px] font-['Montserrat',sans-serif] text-[20px] font-medium leading-[28px]">
+            <p className="max-w-[800px] w-full font-['Montserrat',sans-serif] text-[20px] font-medium leading-[28px]">
               We build AI-powered content engines for Middle East enterprises.
             </p>
           </div>
 
           {/* ── Section 2: Our Mission ── */}
-          <div className="flex w-full max-w-[1244px] items-center gap-[60px] py-[32px]">
+          <div className="flex w-full max-w-[1244px] flex-col gap-[40px] lg:flex-row lg:items-center lg:gap-[60px] py-[32px]">
             {/* Left: text */}
             <div className="flex flex-1 flex-col gap-[24px] text-black">
-              <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.7664px]">
+              <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[36px] md:text-[48px] lg:text-[64px] font-bold leading-[67px] tracking-[-1.7664px]">
                 Our Mission
               </h2>
               <p className="font-['Montserrat',sans-serif] text-[16px] font-medium leading-[1.6]">
@@ -37,8 +35,9 @@ export default function AboutPage() {
             </div>
 
             {/* Right: brand card */}
-            <div className="flex h-[400px] w-[540px] shrink-0 items-center justify-center overflow-hidden rounded-[10px] bg-[#FBFBFC]">
+            <div className="flex h-[300px] w-full md:h-[400px] lg:w-[540px] lg:shrink-0 items-center justify-center overflow-hidden rounded-[10px] bg-[#FBFBFC]">
               <div className="flex items-start gap-[14px] p-[16px]">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   src="/marketing/about/a47-logo-large.svg"
                   alt="A47"
@@ -76,7 +75,7 @@ export default function AboutPage() {
 
             {/* Content */}
             <div className="relative flex flex-col items-center gap-[24px]">
-              <h2 className="text-center font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.7664px] text-black">
+              <h2 className="text-center font-['Saira_Semi_Condensed',sans-serif] text-[36px] md:text-[48px] lg:text-[64px] font-bold leading-[67px] tracking-[-1.7664px] text-black">
                 What We Do
               </h2>
 
@@ -89,7 +88,7 @@ export default function AboutPage() {
                 </p>
 
                 {/* 4 cards */}
-                <div className="flex items-start justify-center gap-[12px]">
+                <div className="grid grid-cols-2 gap-[12px] lg:grid-cols-4">
                   {[
                     'Monitor thousands of sources and surface relevant content',
                     'Learn and maintain your brand voice and guidelines',
@@ -98,7 +97,7 @@ export default function AboutPage() {
                   ].map((text, i) => (
                     <div
                       key={i}
-                      className="flex h-[116px] w-[220px] flex-col items-center justify-center rounded-[4px] border-[1.34px] border-[#292944] bg-white p-[16px] shadow-[0px_2px_12px_0px_rgba(13,17,55,0.04)]"
+                      className="flex h-auto min-h-[116px] w-full flex-col items-center justify-center rounded-[4px] border-[1.34px] border-[#292944] bg-white p-[16px] shadow-[0px_2px_12px_0px_rgba(13,17,55,0.04)]"
                     >
                       <p className="w-full text-center font-['Montserrat',sans-serif] text-[16px] font-medium leading-[1.6] text-black">
                         {text}
@@ -111,7 +110,7 @@ export default function AboutPage() {
           </div>
 
           {/* ── Section 4: Team ── */}
-          <div className="flex items-start gap-[64px] py-[80px]">
+          <div className="flex flex-col items-center gap-[40px] md:flex-row md:items-start md:gap-[64px] py-[80px]">
             {/* Shahab */}
             <div className="flex flex-1 flex-col items-center justify-center gap-[24px]">
               <div className="relative h-[320px] w-[320px] overflow-hidden rounded-full shadow-[0px_1.758px_10.549px_1.758px_rgba(13,17,55,0.04)]">
@@ -119,6 +118,7 @@ export default function AboutPage() {
                   src="/marketing/about/shahab.png"
                   alt="Shahab"
                   fill
+                  sizes="320px"
                   className="object-cover"
                 />
               </div>
@@ -156,20 +156,21 @@ export default function AboutPage() {
         </div>
 
         {/* ── Section 5: Built for the Middle East ── */}
-        <div className="mx-auto flex max-w-[1244px] items-center gap-[60px]">
+        <div className="mx-auto flex max-w-[1244px] flex-col gap-[40px] lg:flex-row lg:items-center lg:gap-[60px]">
           {/* Left: Image */}
-          <div className="relative h-[726px] w-[592px] shrink-0 overflow-hidden rounded-[10px] bg-[#0A0A1F]">
+          <div className="relative h-[400px] w-full md:h-[726px] lg:w-[592px] lg:shrink-0 overflow-hidden rounded-[10px] bg-[#0A0A1F]">
             <Image
               src="/marketing/about/dubai-skyline.png"
               alt="Dubai skyline"
               fill
+              sizes="(max-width: 1024px) 100vw, 592px"
               className="object-cover"
             />
           </div>
 
           {/* Right: Text */}
           <div className="flex flex-1 flex-col gap-[24px] text-black">
-            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.7664px]">
+            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[36px] md:text-[48px] lg:text-[64px] font-bold leading-[67px] tracking-[-1.7664px]">
               Built for the
               <br />
               Middle East

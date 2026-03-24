@@ -1,6 +1,8 @@
 import type { Metadata } from 'next'
 import Image from 'next/image'
 import Link from 'next/link'
+import { FeatureRow } from '@/components/marketing/FeatureRow'
+import { MarketingCTA } from '@/components/marketing/MarketingCTA'
 
 export const metadata: Metadata = { title: 'Imprint' }
 
@@ -9,14 +11,14 @@ export default function ImprintPage() {
     <div className="bg-[#FAFAFC]">
       {/* ── Hero ── */}
       <section className="bg-[#FFEEED]">
-        <div className="mx-auto max-w-[1571px] px-[100px] pt-[81px] pb-[80px]">
-          <div className="flex items-start gap-[116px]">
-            <div className="w-[721px] shrink-0">
+        <div className="mx-auto max-w-[1571px] px-6 md:px-[100px] pt-[81px] pb-[80px]">
+          <div className="flex flex-col lg:flex-row items-start gap-[40px] lg:gap-[116px]">
+            <div className="w-full lg:w-[721px] lg:shrink-0">
               <span className="inline-block rounded-full bg-[#FFB3B0] px-[24px] py-[8px] font-['Montserrat',sans-serif] text-[14px] font-bold text-[#12122E]">
                 Imprint
               </span>
 
-              <h1 className="mt-[32px] font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.7664px] text-black">
+              <h1 className="mt-[32px] font-['Saira_Semi_Condensed',sans-serif] text-[36px] md:text-[48px] lg:text-[64px] font-bold leading-[1.05] tracking-[-1.7664px] text-black">
                 Your voice. Learned. Applied. Everywhere.
               </h1>
 
@@ -34,11 +36,12 @@ export default function ImprintPage() {
               </Link>
             </div>
 
-            <div className="relative h-[412px] w-[621px] shrink-0 overflow-hidden rounded-[10px]">
+            <div className="relative h-[300px] w-full lg:h-[412px] lg:w-[621px] lg:shrink-0 overflow-hidden rounded-[10px]">
               <Image
                 src="/marketing/platform/imprint/hero-image.png"
                 alt="Imprint brand voice analysis showing typography, colors, and voice profiles"
                 fill
+                sizes="(max-width: 1024px) 100vw, 621px"
                 className="object-cover"
                 priority
               />
@@ -48,8 +51,8 @@ export default function ImprintPage() {
       </section>
 
       {/* ── 3-Step Process ── */}
-      <section className="mx-auto max-w-[1571px] px-[100px] py-[90px]">
-        <div className="grid grid-cols-3 gap-[24px]">
+      <section className="mx-auto max-w-[1571px] px-6 md:px-[100px] py-[90px]">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-[24px]">
           {[
             {
               step: '1',
@@ -86,111 +89,42 @@ export default function ImprintPage() {
       </section>
 
       {/* ── Corporate voice ── */}
-      <section className="mx-auto max-w-[1571px] px-[100px] py-[90px]">
-        <div className="flex items-center gap-[60px]">
-          <div className="w-[592px] shrink-0">
-            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] text-black">
-              Corporate voice and personal voices
-            </h2>
-            <p className="mt-[24px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px] text-black">
-              Imprint can learn your company&apos;s brand voice AND individual
-              voices. Your CEO, your CMO, your leaders. Each gets their own
-              voice profile.
-            </p>
-          </div>
-          <div className="relative h-[400px] w-[592px] shrink-0 overflow-hidden rounded-[10px] bg-[#FFEEED]">
-            <Image
-              src="/marketing/platform/imprint/illust-feature-1.png"
-              alt="Corporate voice and personal voices"
-              fill
-              className="object-contain"
-            />
-          </div>
-        </div>
-      </section>
+      <FeatureRow
+        title="Corporate voice and personal voices"
+        description="Imprint can learn your company's brand voice AND individual voices. Your CEO, your CMO, your leaders. Each gets their own voice profile."
+        imageSrc="/marketing/platform/imprint/illust-feature-1.png"
+        imageAlt="Corporate voice and personal voices"
+        bgColor="#FFEEED"
+      />
 
       {/* ── Visual guidelines ── */}
-      <section className="mx-auto max-w-[1571px] px-[100px] py-[90px]">
-        <div className="flex items-center gap-[60px]">
-          <div className="relative h-[400px] w-[592px] shrink-0 overflow-hidden rounded-[10px] bg-[#FFEEED]">
-            <Image
-              src="/marketing/platform/imprint/illust-feature-2.png"
-              alt="Visual guidelines, not just written voice"
-              fill
-              className="object-contain"
-            />
-          </div>
-          <div className="w-[592px] shrink-0">
-            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] text-black">
-              Visual guidelines, not just written voice
-            </h2>
-            <p className="mt-[24px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px] text-black">
-              Imprint doesn&apos;t stop at words. It stores your visual
-              templates, color palettes, layout preferences, and editorial
-              standards. Every output is on-brand visually and verbally.
-            </p>
-          </div>
-        </div>
-      </section>
+      <FeatureRow
+        title="Visual guidelines, not just written voice"
+        description="Imprint doesn't stop at words. It stores your visual templates, color palettes, layout preferences, and editorial standards. Every output is on-brand visually and verbally."
+        imageSrc="/marketing/platform/imprint/illust-feature-2.png"
+        imageAlt="Visual guidelines"
+        imagePosition="left"
+        bgColor="#FFEEED"
+      />
 
       {/* ── Gets better over time ── */}
-      <section className="mx-auto max-w-[1571px] px-[100px] py-[90px]">
-        <div className="flex items-center gap-[60px]">
-          <div className="w-[592px] shrink-0">
-            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] text-black">
-              Gets better over time
-            </h2>
-            <p className="mt-[24px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px] text-black">
-              Every piece of feedback, every edit your team makes, trains
-              Imprint to be more accurate. The more you use A47, the more it
-              sounds like you.
-            </p>
-          </div>
-          <div className="relative h-[400px] w-[592px] shrink-0 overflow-hidden rounded-[10px] bg-[#FFEEED]">
-            <Image
-              src="/marketing/platform/imprint/illust-feature-3.png"
-              alt="Gets better over time"
-              fill
-              className="object-contain"
-            />
-          </div>
-        </div>
-      </section>
+      <FeatureRow
+        title="Gets better over time"
+        description="Every piece of feedback, every edit your team makes, trains Imprint to be more accurate. The more you use A47, the more it sounds like you."
+        imageSrc="/marketing/platform/imprint/illust-feature-3.png"
+        imageAlt="Gets better over time"
+        bgColor="#FFEEED"
+      />
 
       {/* ── CTA ── */}
-      <section className="relative overflow-hidden bg-[#FFEEED]">
-        <div
-          className="pointer-events-none absolute inset-0 opacity-[0.08]"
-          style={{
-            backgroundImage:
-              'linear-gradient(to right, #FF3C51 1px, transparent 1px), linear-gradient(to bottom, #FF3C51 1px, transparent 1px)',
-            backgroundSize: '24px 24px',
-          }}
-        />
-        <div className="relative mx-auto max-w-[1571px] px-[100px] py-[80px]">
-          <div className="flex flex-col items-center gap-[24px] text-center">
-            <span className="inline-block rounded-[20px] bg-[#12122E] px-[24px] py-[8px] font-['Montserrat',sans-serif] text-[14px] font-bold text-white">
-              Get Started
-            </span>
-
-            <h2 className="inline-block bg-white px-[29px] py-[8px] font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] text-black">
-              See how Imprint learns your voice.
-            </h2>
-
-            <p className="inline-block bg-white px-[22px] py-[9px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px] text-black">
-              Share your website or a writing sample. We&apos;ll show you what
-              A47 produces in your tone.
-            </p>
-
-            <Link
-              href="/contact"
-              className="mt-[24px] inline-block rounded-[8px] bg-[#FF3C51] px-[80px] py-[12px] font-['Montserrat',sans-serif] text-[18px] font-bold text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2)] transition hover:opacity-90"
-            >
-              Get a Brand Audit
-            </Link>
-          </div>
-        </div>
-      </section>
+      <MarketingCTA
+        heading="See how Imprint learns your voice."
+        description="Share your website or a writing sample. We'll show you what A47 produces in your tone."
+        buttonText="Get a Brand Audit"
+        bgColor="#FFEEED"
+        gridColor="#FF3C51"
+        gridSize="24px"
+      />
     </div>
   )
 }

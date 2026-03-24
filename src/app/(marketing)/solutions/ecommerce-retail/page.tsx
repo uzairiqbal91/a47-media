@@ -2,7 +2,7 @@ import type { Metadata } from 'next'
 import Link from 'next/link'
 import Image from 'next/image'
 
-export const metadata: Metadata = { title: 'E-Commerce & Retail — A47 Media' }
+export const metadata: Metadata = { title: 'E-Commerce & Retail' }
 
 export default function EcommerceRetailPage() {
   return (
@@ -11,16 +11,16 @@ export default function EcommerceRetailPage() {
           HERO
           ============================================ */}
       <section className="bg-[#FFE4B3]">
-        <div className="mx-auto flex max-w-[1371px] items-center gap-4 px-[100px] py-[80px]">
+        <div className="mx-auto flex max-w-[1371px] flex-col items-center gap-4 px-6 py-[80px] md:px-[100px] lg:flex-row">
           {/* Left text */}
-          <div className="flex w-[721px] shrink-0 flex-col gap-8">
+          <div className="flex w-full flex-col gap-8 lg:w-[721px] lg:shrink-0">
             <div className="inline-flex self-start rounded-[20px] bg-white px-6 py-2">
               <span className="font-['Montserrat',sans-serif] text-[18px] font-bold leading-7 text-[#E7463C]">
                 E-commerce &amp; Retail
               </span>
             </div>
 
-            <h1 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.77px] text-black">
+            <h1 className="font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-[67px] tracking-[-1.77px] text-black md:text-[48px] lg:text-[64px]">
               Every product. Every channel. Automatically.
             </h1>
 
@@ -41,11 +41,13 @@ export default function EcommerceRetailPage() {
           </div>
 
           {/* Right hero image */}
-          <div className="relative h-[412px] w-[621px] shrink-0">
+          <div className="relative h-[300px] w-full md:h-[412px] lg:w-[621px] lg:shrink-0">
             <Image
               src="/marketing/solutions/ecommerce-retail/hero.png"
               alt="E-commerce content automation"
               fill
+              priority
+              sizes="(max-width: 1024px) 100vw, 621px"
               className="object-cover"
             />
           </div>
@@ -82,7 +84,7 @@ export default function EcommerceRetailPage() {
       <section className="bg-[#FAFAFC]">
         <div className="mx-auto flex max-w-[1244px] flex-col gap-32 py-24">
           {/* Canvas: text left, image right */}
-          <div className="flex items-center justify-center gap-[60px] py-8">
+          <div className="flex flex-col items-center justify-center gap-[60px] py-8 lg:flex-row">
             <div className="flex flex-1 flex-col gap-6 text-black">
               <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.77px]">
                 Canvas: Product content at scale
@@ -105,7 +107,7 @@ export default function EcommerceRetailPage() {
           </div>
 
           {/* Imprint: image left, text right */}
-          <div className="flex items-center justify-center gap-[60px] py-8">
+          <div className="flex flex-col items-center justify-center gap-[60px] py-8 lg:flex-row">
             <div className="flex flex-1 h-[400px] items-center justify-center overflow-hidden rounded-[10px] bg-[#FFE4B3] pb-4">
               <Image
                 src="/marketing/solutions/ecommerce-retail/imprint.png"
@@ -127,7 +129,7 @@ export default function EcommerceRetailPage() {
           </div>
 
           {/* Resonance: text left, image right */}
-          <div className="flex items-center justify-center gap-[60px] py-8">
+          <div className="flex flex-col items-center justify-center gap-[60px] py-8 lg:flex-row">
             <div className="flex flex-1 flex-col gap-6 text-black">
               <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.77px]">
                 Resonance: Every platform, correctly formatted
@@ -149,7 +151,7 @@ export default function EcommerceRetailPage() {
           </div>
 
           {/* Corecast: image left, text right */}
-          <div className="flex items-center justify-center gap-[60px] py-8">
+          <div className="flex flex-col items-center justify-center gap-[60px] py-8 lg:flex-row">
             <div className="flex flex-1 h-[400px] items-center justify-center overflow-hidden rounded-[10px] bg-[#FFE4B3] pb-4">
               <Image
                 src="/marketing/solutions/ecommerce-retail/corecast.png"
@@ -182,7 +184,7 @@ export default function EcommerceRetailPage() {
             'linear-gradient(180deg, rgba(255,228,179,0) 0%, #FFE4B3 20%, #FFE4B3 80%, rgba(255,228,179,0) 100%)',
         }}
       >
-        <div className="mx-auto flex max-w-[1244px] gap-6">
+        <div className="mx-auto flex max-w-[1244px] flex-col gap-6 md:flex-row">
           <div className="flex flex-1 flex-col self-stretch overflow-hidden rounded-[10px] bg-white py-10 shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)]">
             <div className="flex flex-col gap-6 items-center justify-center px-4">
               <h3 className="w-full font-['Montserrat',sans-serif] text-[20px] font-bold leading-5 tracking-[0.25px] text-[#12122E]">
@@ -227,14 +229,14 @@ export default function EcommerceRetailPage() {
       {/* ============================================
           CTA SECTION
           ============================================ */}
-      <section className="relative overflow-hidden px-[100px] py-[80px]">
+      <section className="relative overflow-hidden px-6 py-[80px] md:px-[100px]">
         {/* Background */}
         <div className="pointer-events-none absolute inset-0" aria-hidden="true">
           <div className="absolute inset-0 bg-[#FFE4B3]" />
           <div
             className="absolute inset-0 opacity-10"
             style={{
-              backgroundImage: 'url(/marketing/solutions/ecommerce-retail/grid-pattern.png)',
+              backgroundImage: 'linear-gradient(to right, #12122E 1px, transparent 1px), linear-gradient(to bottom, #12122E 1px, transparent 1px)',
               backgroundSize: '24px 24px',
             }}
           />

@@ -8,20 +8,27 @@ import { useEffect, useRef } from 'react'
 
 export default function HomePage() {
   const parallaxRef = useRef<HTMLDivElement>(null)
+  const rafId = useRef(0)
 
   useEffect(() => {
     const handleScroll = () => {
-      if (!parallaxRef.current) return
-      const sections = parallaxRef.current.querySelectorAll('[data-parallax]')
-      sections.forEach((el) => {
-        const rect = el.getBoundingClientRect()
-        const speed = parseFloat((el as HTMLElement).dataset.parallax || '0.1')
-        const yPos = -(rect.top * speed)
-        ;(el as HTMLElement).style.transform = `translateY(${yPos}px)`
+      cancelAnimationFrame(rafId.current)
+      rafId.current = requestAnimationFrame(() => {
+        if (!parallaxRef.current) return
+        const sections = parallaxRef.current.querySelectorAll('[data-parallax]')
+        sections.forEach((el) => {
+          const rect = el.getBoundingClientRect()
+          const speed = parseFloat((el as HTMLElement).dataset.parallax || '0.1')
+          const yPos = -(rect.top * speed)
+          ;(el as HTMLElement).style.transform = `translateY(${yPos}px)`
+        })
       })
     }
     window.addEventListener('scroll', handleScroll, { passive: true })
-    return () => window.removeEventListener('scroll', handleScroll)
+    return () => {
+      window.removeEventListener('scroll', handleScroll)
+      cancelAnimationFrame(rafId.current)
+    }
   }, [])
 
   return (

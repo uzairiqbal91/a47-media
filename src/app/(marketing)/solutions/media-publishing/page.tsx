@@ -2,7 +2,7 @@ import type { Metadata } from 'next'
 import Link from 'next/link'
 import Image from 'next/image'
 
-export const metadata: Metadata = { title: 'Media & Publishing — A47 Media' }
+export const metadata: Metadata = { title: 'Media & Publishing' }
 
 export default function MediaPublishingPage() {
   return (
@@ -11,16 +11,16 @@ export default function MediaPublishingPage() {
           HERO
           ============================================ */}
       <section className="bg-[#FFD5C8]">
-        <div className="mx-auto flex max-w-[1371px] items-center gap-4 px-[100px] py-[80px]">
+        <div className="mx-auto flex max-w-[1371px] flex-col items-center gap-4 px-6 py-[80px] md:px-[100px] lg:flex-row">
           {/* Left text */}
-          <div className="flex w-[721px] shrink-0 flex-col gap-8">
+          <div className="flex w-full flex-col gap-8 lg:w-[721px] lg:shrink-0">
             <div className="inline-flex self-start rounded-[20px] bg-white px-6 py-2">
               <span className="font-['Montserrat',sans-serif] text-[18px] font-bold leading-7 text-[#E7463C]">
                 Media &amp; Publishing
               </span>
             </div>
 
-            <h1 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.77px] text-black">
+            <h1 className="font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-[67px] tracking-[-1.77px] text-black md:text-[48px] lg:text-[64px]">
               Your newsroom just got
               <br />
               10x faster.
@@ -44,13 +44,14 @@ export default function MediaPublishingPage() {
           </div>
 
           {/* Right hero composition */}
-          <div className="relative h-[412px] w-[621px] shrink-0">
+          <div className="relative h-[300px] w-full md:h-[412px] lg:w-[621px] lg:shrink-0">
             <div className="absolute left-[88px] top-0 h-[371px] w-[435px]">
               <Image
                 src="/marketing/solutions/media-publishing/hero-main.png"
                 alt="News publishing illustration"
                 width={321}
                 height={329}
+                priority
                 className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 translate-x-[5px] translate-y-[21px]"
                 style={{ transform: 'translate(calc(-50% + 5px), calc(-50% + 21px))' }}
               />
@@ -85,7 +86,7 @@ export default function MediaPublishingPage() {
           <div
             className="absolute inset-0 opacity-10"
             style={{
-              backgroundImage: 'url(/marketing/solutions/media-publishing/grid-pattern.png)',
+              backgroundImage: 'linear-gradient(to right, #12122E 1px, transparent 1px), linear-gradient(to bottom, #12122E 1px, transparent 1px)',
               backgroundSize: '24px 24px',
             }}
           />
@@ -120,7 +121,7 @@ export default function MediaPublishingPage() {
       <section className="bg-[#FAFAFC] py-24">
         <div className="mx-auto flex max-w-[1244px] flex-col gap-32">
           {/* Corecast: text left, image right */}
-          <div className="flex items-center justify-center gap-[60px] py-8">
+          <div className="flex flex-col items-center justify-center gap-[60px] py-8 lg:flex-row">
             <div className="flex flex-1 flex-col gap-6 text-black">
               <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.77px]">
                 Corecast:
@@ -144,7 +145,7 @@ export default function MediaPublishingPage() {
           </div>
 
           {/* Canvas Articles: image left, text right */}
-          <div className="flex items-center justify-center gap-[60px] py-8">
+          <div className="flex flex-col items-center justify-center gap-[60px] py-8 lg:flex-row">
             <div className="flex flex-1 h-[400px] items-center justify-center overflow-hidden rounded-[10px] bg-[#FFEEED] pb-4">
               <Image
                 src="/marketing/solutions/media-publishing/canvas-articles.png"
@@ -166,7 +167,7 @@ export default function MediaPublishingPage() {
           </div>
 
           {/* Canvas Video: text left, image right */}
-          <div className="flex items-center justify-center gap-[60px] py-8">
+          <div className="flex flex-col items-center justify-center gap-[60px] py-8 lg:flex-row">
             <div className="flex flex-1 flex-col gap-6 text-black">
               <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.77px]">
                 Canvas: Video and podcast from articles
@@ -187,7 +188,7 @@ export default function MediaPublishingPage() {
           </div>
 
           {/* Resonance: image left, text right */}
-          <div className="flex items-center justify-center gap-[60px] py-8">
+          <div className="flex flex-col items-center justify-center gap-[60px] py-8 lg:flex-row">
             <div className="flex flex-1 h-[400px] items-center justify-center overflow-hidden rounded-[10px] bg-[#FFEEED] pb-4">
               <Image
                 src="/marketing/solutions/media-publishing/resonance.png"
@@ -212,8 +213,8 @@ export default function MediaPublishingPage() {
       {/* ============================================
           STATS ROW
           ============================================ */}
-      <section className="bg-[#FFEEED] px-[100px] py-[120px]">
-        <div className="mx-auto flex max-w-[1371px] gap-6">
+      <section className="bg-[#FFEEED] px-6 py-[120px] md:px-[100px]">
+        <div className="mx-auto flex max-w-[1371px] flex-col gap-6 md:flex-row">
           <div className="flex flex-1 flex-col overflow-hidden rounded-[10px] bg-white py-6 shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)]">
             <div className="flex flex-col gap-6 px-4">
               <h3 className="font-['Montserrat',sans-serif] text-[20px] font-bold leading-5 tracking-[0.25px] text-[#12122E]">
@@ -255,14 +256,14 @@ export default function MediaPublishingPage() {
       {/* ============================================
           CTA SECTION
           ============================================ */}
-      <section className="relative overflow-hidden px-[100px] py-[80px]">
+      <section className="relative overflow-hidden px-6 py-[80px] md:px-[100px]">
         {/* Background */}
         <div className="pointer-events-none absolute inset-0" aria-hidden="true">
           <div className="absolute inset-0 bg-[#FFBFC6]" />
           <div
             className="absolute inset-0 opacity-10"
             style={{
-              backgroundImage: 'url(/marketing/solutions/media-publishing/grid-pattern.png)',
+              backgroundImage: 'linear-gradient(to right, #12122E 1px, transparent 1px), linear-gradient(to bottom, #12122E 1px, transparent 1px)',
               backgroundSize: '24px 24px',
             }}
           />

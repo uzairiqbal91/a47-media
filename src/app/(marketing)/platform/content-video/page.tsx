@@ -2,8 +2,6 @@ import type { Metadata } from 'next'
 import Image from 'next/image'
 import Link from 'next/link'
 
-/* eslint-disable @next/next/no-img-element */
-
 export const metadata: Metadata = { title: 'Content & Video' }
 
 export default function ContentVideoPage() {
@@ -11,15 +9,15 @@ export default function ContentVideoPage() {
     <div className="bg-[#FAFAFC]">
       {/* ── Hero ── */}
       <section className="bg-[#F4EDFF]">
-        <div className="mx-auto max-w-[1571px] px-[100px] pt-[81px] pb-[80px]">
-          <div className="flex items-start gap-[116px]">
+        <div className="mx-auto max-w-[1571px] px-6 md:px-[100px] pt-[81px] pb-[80px]">
+          <div className="flex flex-col gap-[40px] lg:flex-row lg:items-start lg:gap-[116px]">
             {/* Left */}
-            <div className="w-[721px] shrink-0">
+            <div className="w-full lg:w-[721px] lg:shrink-0">
               <span className="inline-block rounded-full bg-[#D5BAFF] px-[24px] py-[8px] font-['Montserrat',sans-serif] text-[14px] font-bold text-[#12122E]">
                 Content &amp; Video
               </span>
 
-              <h1 className="mt-[32px] font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.7664px] text-black">
+              <h1 className="mt-[32px] font-['Saira_Semi_Condensed',sans-serif] text-[36px] md:text-[48px] lg:text-[64px] font-bold leading-[67px] tracking-[-1.7664px] text-black">
                 Automate every format from a single source
               </h1>
 
@@ -38,11 +36,12 @@ export default function ContentVideoPage() {
             </div>
 
             {/* Right — Hero picture composition */}
-            <div className="relative h-[412px] w-[621px] shrink-0 overflow-hidden rounded-[10px]">
+            <div className="relative h-[300px] w-full md:h-[412px] lg:w-[621px] lg:shrink-0 overflow-hidden rounded-[10px]">
               <Image
                 src="/marketing/platform/cv/hero-composition.png"
                 alt="Content & Video platform"
                 fill
+                sizes="(max-width: 1024px) 100vw, 621px"
                 className="object-contain"
                 priority
               />
@@ -52,27 +51,27 @@ export default function ContentVideoPage() {
       </section>
 
       {/* ── How Content & Video works ── */}
-      <section className="mx-auto max-w-[1571px] px-[100px] py-[90px]">
+      <section className="mx-auto max-w-[1571px] px-6 md:px-[100px] py-[90px]">
         <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] text-black">
           How Content &amp; Video works
         </h2>
 
-        <div className="mt-[58px] grid grid-cols-3 gap-[24px]">
+        <div className="mt-[58px] grid grid-cols-1 md:grid-cols-3 gap-[24px]">
           {[
             {
               num: '1',
               title: 'Corecast monitors your sources',
-              desc: 'A news article. A URL. A brief. A product page. Canvas takes any source and treats it as raw material for everything that follows.',
+              desc: 'News sites, RSS feeds, social platforms, competitor pages, regulatory databases, custom sources. Corecast ingests and ranks everything relevant to your brand.',
             },
             {
               num: '2',
-              title: 'Corecast monitors your sources',
-              desc: 'A news article. A URL. A brief. A product page. Canvas takes any source and treats it as raw material for everything that follows.',
+              title: 'Canvas generates every format',
+              desc: 'A news article. A URL. A brief. A product page. Canvas takes any source and treats it as raw material — generating video, podcasts, articles, carousels, newsletters, and social posts.',
             },
             {
               num: '3',
-              title: 'Corecast monitors your sources',
-              desc: 'A news article. A URL. A brief. A product page. Canvas takes any source and treats it as raw material for everything that follows.',
+              title: 'Resonance distributes everywhere',
+              desc: 'Content is formatted correctly for every platform and published across all channels simultaneously. LinkedIn, Instagram, X, email, your CMS. One click.',
             },
           ].map((card) => (
             <div
@@ -110,9 +109,9 @@ export default function ContentVideoPage() {
       </section>
 
       {/* ── Corecast Feature Row ── */}
-      <section className="mx-auto max-w-[1571px] px-[100px] py-[90px]">
-        <div className="flex items-center gap-[60px]">
-          <div className="w-[655.5px] shrink-0">
+      <section className="mx-auto max-w-[1571px] px-6 md:px-[100px] py-[90px]">
+        <div className="flex flex-col gap-[40px] lg:flex-row lg:items-center lg:gap-[60px]">
+          <div className="w-full lg:w-[655.5px] lg:shrink-0">
             <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] text-black">
               Corecast monitors 1,000+ sources in real time
             </h2>
@@ -133,11 +132,12 @@ export default function ContentVideoPage() {
           </div>
 
           {/* Corecast illustration */}
-          <div className="relative h-[400px] w-[655.5px] shrink-0 overflow-hidden rounded-[10px] bg-[#F4EDFF]">
+          <div className="relative h-[400px] w-full lg:w-[655.5px] lg:shrink-0 overflow-hidden rounded-[10px] bg-[#F4EDFF]">
             <Image
               src="/marketing/platform/cv/illust-corecast.png"
               alt="Corecast monitors 1,000+ sources in real time"
               fill
+              sizes="(max-width: 1024px) 100vw, 655px"
               className="object-contain"
             />
           </div>
@@ -145,19 +145,20 @@ export default function ContentVideoPage() {
       </section>
 
       {/* ── Canvas Feature Row ── */}
-      <section className="mx-auto max-w-[1571px] px-[100px] py-[90px]">
-        <div className="flex items-center gap-[60px]">
+      <section className="mx-auto max-w-[1571px] px-6 md:px-[100px] py-[90px]">
+        <div className="flex flex-col gap-[40px] lg:flex-row lg:items-center lg:gap-[60px]">
           {/* Canvas illustration */}
-          <div className="relative h-[400px] w-[655.5px] shrink-0 overflow-hidden rounded-[10px] bg-[#F4EDFF]">
+          <div className="relative h-[400px] w-full lg:w-[655.5px] lg:shrink-0 overflow-hidden rounded-[10px] bg-[#F4EDFF]">
             <Image
               src="/marketing/platform/cv/illust-canvas.png"
               alt="Canvas generates every format automatically"
               fill
+              sizes="(max-width: 1024px) 100vw, 655px"
               className="object-contain"
             />
           </div>
 
-          <div className="w-[655.5px] shrink-0">
+          <div className="w-full lg:w-[655.5px] lg:shrink-0">
             <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] text-black">
               Canvas generates every format automatically
             </h2>
@@ -189,14 +190,14 @@ export default function ContentVideoPage() {
         <div
           className="pointer-events-none absolute inset-0 opacity-10"
           style={{
-            backgroundImage: `url('/marketing/platform/cv/grid-24px.png')`,
+            backgroundImage: 'linear-gradient(to right, #12122E 1px, transparent 1px), linear-gradient(to bottom, #12122E 1px, transparent 1px)',
             backgroundSize: '24px 24px',
           }}
         />
         {/* Bottom gradient fade to page bg */}
         <div className="absolute left-0 right-0 bottom-0 h-[168px] bg-gradient-to-b from-transparent to-[#FAFAFC]" />
 
-        <div className="relative mx-auto max-w-[1571px] px-[100px] py-[104px]">
+        <div className="relative mx-auto max-w-[1571px] px-6 md:px-[100px] py-[104px]">
           <div className="rounded-[10px] bg-white px-[81px] py-[49px] shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)]">
             <div className="mx-auto max-w-[839px] text-center">
               <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.7664px] text-black">
@@ -209,7 +210,7 @@ export default function ContentVideoPage() {
               </p>
             </div>
 
-            <div className="mt-[60px] grid grid-cols-3 gap-[60px] px-[81px]">
+            <div className="mt-[60px] grid grid-cols-1 gap-[32px] px-4 md:grid-cols-3 md:gap-[60px] md:px-[81px]">
               {[
                 {
                   icon: '/marketing/platform/cv/usecase-icon-monitor.png',
@@ -229,6 +230,7 @@ export default function ContentVideoPage() {
               ].map((uc) => (
                 <div key={uc.title} className="rounded-[10px] bg-[#FAFAFC] p-[24px]">
                   <div className="mb-[22px] h-[30px] w-[30px]">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img src={uc.icon} alt="" className="h-full w-full" aria-hidden="true" />
                   </div>
                   <h3 className="font-['Montserrat',sans-serif] text-[20px] font-bold tracking-[-0.552px] text-black">
@@ -249,12 +251,12 @@ export default function ContentVideoPage() {
         <div
           className="pointer-events-none absolute inset-0 opacity-10"
           style={{
-            backgroundImage: `url('/marketing/platform/cv/grid-24px.png')`,
+            backgroundImage: 'linear-gradient(to right, #12122E 1px, transparent 1px), linear-gradient(to bottom, #12122E 1px, transparent 1px)',
             backgroundSize: '24px 24px',
           }}
         />
 
-        <div className="relative mx-auto max-w-[1571px] px-[100px] py-[80px]">
+        <div className="relative mx-auto max-w-[1571px] px-6 md:px-[100px] py-[80px]">
           <div className="flex flex-col items-center gap-[24px] text-center">
             <span className="inline-block rounded-[20px] bg-[#12122E] px-[24px] py-[8px] font-['Montserrat',sans-serif] text-[14px] font-bold text-white">
               Get Started

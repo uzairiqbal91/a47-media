@@ -1,45 +1,10 @@
-'use client'
-
 import Image from 'next/image'
-import Link from 'next/link'
-import { useEffect, useRef, useState } from 'react'
+import type { Metadata } from 'next'
+import { AnimatedCounter } from '@/components/marketing/AnimatedCounter'
+import { FeatureRow } from '@/components/marketing/FeatureRow'
+import { MarketingCTA } from '@/components/marketing/MarketingCTA'
 
-function AnimatedCounter({ target, suffix = '', prefix = '' }: { target: number; suffix?: string; prefix?: string }) {
-  const [count, setCount] = useState(0)
-  const ref = useRef<HTMLSpanElement>(null)
-  const hasAnimated = useRef(false)
-
-  useEffect(() => {
-    const el = ref.current
-    if (!el) return
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (entry.isIntersecting && !hasAnimated.current) {
-          hasAnimated.current = true
-          const duration = 2000
-          const start = performance.now()
-          const animate = (now: number) => {
-            const elapsed = now - start
-            const progress = Math.min(elapsed / duration, 1)
-            const eased = 1 - Math.pow(1 - progress, 3)
-            setCount(Math.round(eased * target))
-            if (progress < 1) requestAnimationFrame(animate)
-          }
-          requestAnimationFrame(animate)
-        }
-      },
-      { threshold: 0.3 }
-    )
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [target])
-
-  return (
-    <span ref={ref}>
-      {prefix}{count.toLocaleString()}{suffix}
-    </span>
-  )
-}
+export const metadata: Metadata = { title: 'Resonance' }
 
 const platforms = [
   { name: 'LinkedIn', icon: '/marketing/platform/resonance/icon-linkedin.svg' },
@@ -55,14 +20,14 @@ export default function ResonancePage() {
     <div className="bg-[#FAFAFC]">
       {/* ── Hero ── */}
       <section className="bg-[#FFEEED]">
-        <div className="mx-auto max-w-[1571px] px-[100px] pt-[81px] pb-[80px]">
-          <div className="flex items-start gap-[116px]">
-            <div className="w-[721px] shrink-0">
+        <div className="mx-auto max-w-[1571px] px-6 pt-[81px] pb-[80px] md:px-[100px]">
+          <div className="flex flex-col items-start gap-[40px] lg:flex-row lg:gap-[116px]">
+            <div className="w-full lg:w-[721px] lg:shrink-0">
               <span className="inline-block rounded-full bg-[#FFB3B0] px-[24px] py-[8px] font-['Montserrat',sans-serif] text-[14px] font-bold text-[#12122E]">
                 Resonance
               </span>
 
-              <h1 className="mt-[32px] font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.7664px] text-black">
+              <h1 className="mt-[32px] font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-[1.1] tracking-[-1.7664px] text-black md:text-[48px] lg:text-[64px] lg:leading-[67px]">
                 Publish everywhere.
                 <br />
                 Touch nothing.
@@ -74,19 +39,20 @@ export default function ResonancePage() {
                 schedule. One click. Every platform.
               </p>
 
-              <Link
+              <a
                 href="/contact"
                 className="mt-[32px] inline-block rounded-[8px] bg-[#FF3C51] px-[48px] py-[12px] font-['Montserrat',sans-serif] text-[18px] font-bold text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2)] transition hover:opacity-90"
               >
                 Get a Demo
-              </Link>
+              </a>
             </div>
 
-            <div className="relative h-[412px] w-[621px] shrink-0 overflow-hidden rounded-[10px]">
+            <div className="relative h-[300px] w-full overflow-hidden rounded-[10px] md:h-[412px] lg:w-[621px] lg:shrink-0">
               <Image
                 src="/marketing/platform/resonance/hero-image.png"
                 alt="Resonance social distribution dashboard"
                 fill
+                sizes="(max-width: 1024px) 100vw, 621px"
                 className="object-cover"
                 priority
               />
@@ -96,12 +62,12 @@ export default function ResonancePage() {
       </section>
 
       {/* ── Platform Icons ── */}
-      <section className="mx-auto max-w-[1571px] px-[100px] py-[90px]">
-        <h2 className="text-center font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] text-black">
+      <section className="mx-auto max-w-[1571px] px-6 py-[90px] md:px-[100px]">
+        <h2 className="text-center font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-[1.1] text-black md:text-[48px] lg:text-[64px] lg:leading-[67px]">
           Every channel. One click.
         </h2>
 
-        <div className="mt-[48px] flex items-start justify-center gap-[48px]">
+        <div className="mt-[48px] flex flex-wrap items-start justify-center gap-[24px] md:gap-[48px]">
           {platforms.map((p) => (
             <div key={p.name} className="flex flex-col items-center gap-[12px]">
               <div className="flex h-[56px] w-[56px] items-center justify-center rounded-full bg-[#FFEEED] p-[8px]">
@@ -121,78 +87,33 @@ export default function ResonancePage() {
         </div>
       </section>
 
-      {/* ── Formatted for every platform ── */}
-      <section className="mx-auto max-w-[1571px] px-[100px] py-[90px]">
-        <div className="flex items-center gap-[60px]">
-          <div className="w-[592px] shrink-0">
-            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] text-black">
-              Formatted for every platform automatically
-            </h2>
-            <p className="mt-[24px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px] text-black">
-              Instagram gets square images. LinkedIn gets professional text. X
-              gets concise threads. Email gets newsletter layouts. Resonance
-              handles every format specification without manual resizing or
-              reformatting.
-            </p>
-          </div>
-          <div className="relative h-[400px] w-[592px] shrink-0 overflow-hidden rounded-[12px]">
-            <Image
-              src="/marketing/platform/resonance/illust-feature-1.png"
-              alt="Content formatted for every platform automatically"
-              fill
-              className="object-contain"
-            />
-          </div>
-        </div>
-      </section>
+      {/* ── Feature Rows ── */}
+      <FeatureRow
+        title="Formatted for every platform automatically"
+        description="Instagram gets square images. LinkedIn gets professional text. X gets concise threads. Email gets newsletter layouts. Resonance handles every format specification without manual resizing or reformatting."
+        imageSrc="/marketing/platform/resonance/illust-feature-1.png"
+        imageAlt="Content formatted for every platform automatically"
+        imagePosition="right"
+        bgColor="#FFEEED"
+      />
 
-      {/* ── Schedule or publish ── */}
-      <section className="mx-auto max-w-[1571px] px-[100px] py-[90px]">
-        <div className="flex items-center gap-[60px]">
-          <div className="relative h-[400px] w-[592px] shrink-0 overflow-hidden rounded-[12px]">
-            <Image
-              src="/marketing/platform/resonance/illust-feature-2.png"
-              alt="Schedule or publish content instantly"
-              fill
-              className="object-contain"
-            />
-          </div>
-          <div className="w-[592px] shrink-0">
-            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] text-black">
-              Schedule or publish instantly
-            </h2>
-            <p className="mt-[24px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px] text-black">
-              Queue content for optimal posting times or publish immediately
-              across all channels simultaneously. Resonance supports both
-              automated scheduling and manual triggers.
-            </p>
-          </div>
-        </div>
-      </section>
+      <FeatureRow
+        title="Schedule or publish instantly"
+        description="Queue content for optimal posting times or publish immediately across all channels simultaneously. Resonance supports both automated scheduling and manual triggers."
+        imageSrc="/marketing/platform/resonance/illust-feature-2.png"
+        imageAlt="Schedule or publish content instantly"
+        imagePosition="left"
+        bgColor="#FFEEED"
+      />
 
-      {/* ── Approval workflows ── */}
-      <section className="mx-auto max-w-[1571px] px-[100px] py-[90px]">
-        <div className="flex items-center gap-[60px]">
-          <div className="w-[592px] shrink-0">
-            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] text-black">
-              Approval workflows built in
-            </h2>
-            <p className="mt-[24px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px] text-black">
-              Content can route through your team&apos;s approval process before
-              publishing. Review, approve, or request changes. All within the
-              workflow. Nothing goes live without your say-so.
-            </p>
-          </div>
-          <div className="relative h-[400px] w-[592px] shrink-0 overflow-hidden rounded-[12px]">
-            <Image
-              src="/marketing/platform/resonance/illust-feature-3.png"
-              alt="Built-in approval workflows"
-              fill
-              className="object-contain"
-            />
-          </div>
-        </div>
-      </section>
+      <FeatureRow
+        title="Approval workflows built in"
+        description="Content can route through your team's approval process before publishing. Review, approve, or request changes. All within the workflow. Nothing goes live without your say-so."
+        imageSrc="/marketing/platform/resonance/illust-feature-3.png"
+        imageAlt="Built-in approval workflows"
+        imagePosition="right"
+        bgColor="#FFEEED"
+      />
 
       {/* ── Stats with animated counters ── */}
       <section className="relative overflow-hidden bg-[#FFEEED]">
@@ -204,8 +125,8 @@ export default function ResonancePage() {
             backgroundSize: '24px 24px',
           }}
         />
-        <div className="relative mx-auto max-w-[1571px] px-[100px] py-[90px]">
-          <div className="grid grid-cols-3 gap-[24px]">
+        <div className="relative mx-auto max-w-[1571px] px-6 py-[90px] md:px-[100px]">
+          <div className="grid grid-cols-1 gap-[24px] md:grid-cols-3">
             <div className="rounded-[10px] bg-white px-[32px] py-[40px] text-center shadow-[0px_4px_20px_0px_rgba(0,0,0,0.04)]">
               <p className="font-['Saira_Semi_Condensed',sans-serif] text-[48px] font-bold text-[#FF3C51]">
                 <AnimatedCounter target={6} />
@@ -235,41 +156,13 @@ export default function ResonancePage() {
       </section>
 
       {/* ── CTA ── */}
-      <section className="relative overflow-hidden bg-[#FFEEED]">
-        <div
-          className="pointer-events-none absolute inset-0 opacity-[0.08]"
-          style={{
-            backgroundImage:
-              'linear-gradient(to right, #FF3C51 1px, transparent 1px), linear-gradient(to bottom, #FF3C51 1px, transparent 1px)',
-            backgroundSize: '24px 24px',
-          }}
-        />
-        <div className="relative mx-auto max-w-[1571px] px-[100px] py-[80px]">
-          <div className="flex flex-col items-center gap-[24px] text-center">
-            <span className="inline-block rounded-[20px] bg-[#12122E] px-[24px] py-[8px] font-['Montserrat',sans-serif] text-[14px] font-bold text-white">
-              Get Started
-            </span>
-
-            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[1.4] text-black">
-              <span className="box-decoration-clone bg-white px-[29px] py-[8px]" style={{ WebkitBoxDecorationBreak: 'clone' }}>
-                See how Resonance<br />distributes your content.
-              </span>
-            </h2>
-
-            <p className="inline-block bg-white px-[22px] py-[9px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px] text-black">
-              Share your website or a writing sample. We&apos;ll show you what
-              A47 produces in your tone.
-            </p>
-
-            <Link
-              href="/contact"
-              className="mt-[24px] inline-block rounded-[8px] bg-[#FF3C51] px-[80px] py-[12px] font-['Montserrat',sans-serif] text-[18px] font-bold text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2)] transition hover:opacity-90"
-            >
-              Get a Demo
-            </Link>
-          </div>
-        </div>
-      </section>
+      <MarketingCTA
+        heading={<>See how Resonance<br />distributes your content.</>}
+        description="Share your website or a writing sample. We'll show you what A47 produces in your tone."
+        bgColor="#FFEEED"
+        gridColor="#FF3C51"
+        gridSize="24px"
+      />
     </div>
   )
 }

@@ -1,6 +1,8 @@
 import type { Metadata } from 'next'
 import Image from 'next/image'
 import Link from 'next/link'
+import { FeatureRow } from '@/components/marketing/FeatureRow'
+import { MarketingCTA } from '@/components/marketing/MarketingCTA'
 
 export const metadata: Metadata = { title: 'Social & Branding' }
 
@@ -9,14 +11,14 @@ export default function SocialBrandingPage() {
     <div className="bg-[#FAFAFC]">
       {/* ── Hero ── */}
       <section className="bg-[#FFEEED]">
-        <div className="mx-auto max-w-[1571px] px-[100px] pt-[81px] pb-[80px]">
-          <div className="flex items-start gap-[116px]">
-            <div className="w-[721px] shrink-0">
+        <div className="mx-auto max-w-[1571px] px-6 md:px-[100px] pt-[81px] pb-[80px]">
+          <div className="flex flex-col lg:flex-row items-start gap-[40px] lg:gap-[116px]">
+            <div className="w-full lg:w-[721px] lg:shrink-0">
               <span className="inline-block rounded-full bg-[#FFB3B0] px-[24px] py-[8px] font-['Montserrat',sans-serif] text-[14px] font-bold text-[#12122E]">
                 Social &amp; Branding
               </span>
 
-              <h1 className="mt-[32px] font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.7664px] text-black">
+              <h1 className="mt-[32px] font-['Saira_Semi_Condensed',sans-serif] text-[36px] md:text-[48px] lg:text-[64px] font-bold leading-[1.05] tracking-[-1.7664px] text-black">
                 Your brand, everywhere. Without the burnout.
               </h1>
 
@@ -35,11 +37,12 @@ export default function SocialBrandingPage() {
             </div>
 
             {/* Hero illustration */}
-            <div className="relative h-[421px] w-[634px] shrink-0 overflow-hidden rounded-[10px]">
+            <div className="relative h-[300px] w-full lg:h-[421px] lg:w-[634px] lg:shrink-0 overflow-hidden rounded-[10px]">
               <Image
                 src="/marketing/platform/social-branding/hero-image.png"
                 alt="Social branding platform — brand voice, social media automation"
                 fill
+                sizes="(max-width: 1024px) 100vw, 634px"
                 className="object-cover"
                 priority
               />
@@ -49,8 +52,8 @@ export default function SocialBrandingPage() {
       </section>
 
       {/* ── Three Feature Cards ── */}
-      <section className="mx-auto max-w-[1571px] px-[100px] py-[90px]">
-        <div className="grid grid-cols-3 gap-[24px]">
+      <section className="mx-auto max-w-[1571px] px-6 md:px-[100px] py-[90px]">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-[24px]">
           {[
             {
               title: 'Your CEO posts daily. Without writing a word.',
@@ -81,74 +84,25 @@ export default function SocialBrandingPage() {
       </section>
 
       {/* ── Imprint Feature ── */}
-      <section className="mx-auto max-w-[1571px] px-[100px] py-[90px]">
-        <div className="flex items-center gap-[60px]">
-          <div className="w-[655.5px] shrink-0">
-            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] text-black">
-              Imprint learns your brand voice from your own content
-            </h2>
-            <p className="mt-[24px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px] text-black">
-              Upload sample writing, paste a link, or point it to your social
-              profiles. Imprint extracts your tone, vocabulary, style &mdash;
-              then writes in it.
-            </p>
-            <Link
-              href="/platform/social-branding/imprint"
-              className="mt-[24px] inline-flex items-center gap-[12px] font-['Montserrat',sans-serif] text-[14px] font-bold text-[#12122E] transition hover:opacity-70"
-            >
-              Learn more about Imprint
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-                <path d="M5 12H19M19 12L12 5M19 12L12 19" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            </Link>
-          </div>
-
-          {/* Imprint illustration — laptop with social media UI */}
-          <div className="relative h-[400px] w-[655.5px] shrink-0 overflow-hidden rounded-[10px] bg-[#FFEEED]">
-            <Image
-              src="/marketing/platform/social-branding/illust-imprint.png"
-              alt="Imprint learns your brand voice"
-              fill
-              className="object-contain"
-            />
-          </div>
-        </div>
-      </section>
+      <FeatureRow
+        title="Imprint learns your brand voice from your own content"
+        description="Upload sample writing, paste a link, or point it to your social profiles. Imprint extracts your tone, vocabulary, style — then writes in it."
+        imageSrc="/marketing/platform/social-branding/illust-imprint.png"
+        imageAlt="Imprint learns your brand voice"
+        bgColor="#FFEEED"
+        link={{ text: "Learn more about Imprint", href: "/platform/social-branding/imprint" }}
+      />
 
       {/* ── Resonance Feature ── */}
-      <section className="mx-auto max-w-[1571px] px-[100px] py-[90px]">
-        <div className="flex items-center gap-[60px]">
-          {/* Resonance illustration — social media distribution */}
-          <div className="relative h-[400px] w-[655.5px] shrink-0 overflow-hidden rounded-[10px] bg-[#FFEEED]">
-            <Image
-              src="/marketing/platform/social-branding/illust-resonance.png"
-              alt="Resonance publishes everywhere"
-              fill
-              className="object-contain"
-            />
-          </div>
-
-          <div className="w-[655.5px] shrink-0">
-            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] text-black">
-              Resonance publishes everywhere, correctly formatted
-            </h2>
-            <p className="mt-[24px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px] text-black">
-              One piece of content distributed to LinkedIn, Instagram, X, email,
-              your CMS. Correctly sized, correctly toned, on schedule. You touch
-              nothing.
-            </p>
-            <Link
-              href="/platform/social-branding/resonance"
-              className="mt-[24px] inline-flex items-center gap-[12px] font-['Montserrat',sans-serif] text-[14px] font-bold text-[#12122E] transition hover:opacity-70"
-            >
-              Learn more about Resonance
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-                <path d="M5 12H19M19 12L12 5M19 12L12 19" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            </Link>
-          </div>
-        </div>
-      </section>
+      <FeatureRow
+        title="Resonance publishes everywhere, correctly formatted"
+        description="One piece of content distributed to LinkedIn, Instagram, X, email, your CMS. Correctly sized, correctly toned, on schedule. You touch nothing."
+        imageSrc="/marketing/platform/social-branding/illust-resonance.png"
+        imageAlt="Resonance publishes everywhere"
+        imagePosition="left"
+        bgColor="#FFEEED"
+        link={{ text: "Learn more about Resonance", href: "/platform/social-branding/resonance" }}
+      />
 
       {/* ── Use Case Cards ── */}
       <section className="relative overflow-hidden bg-[#FFEEED]">
@@ -166,8 +120,8 @@ export default function SocialBrandingPage() {
         {/* Bottom gradient fade to CTA */}
         <div className="absolute left-0 right-0 bottom-0 h-[168px] bg-gradient-to-b from-transparent to-[#FFEEED]" />
 
-        <div className="relative mx-auto max-w-[1571px] px-[100px] py-[120px]">
-          <div className="grid grid-cols-2 gap-[38px]">
+        <div className="relative mx-auto max-w-[1571px] px-6 md:px-[100px] py-[120px]">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-[38px]">
             <div className="rounded-[10px] bg-white p-[32px] shadow-[0px_4px_20px_0px_rgba(0,0,0,0.04)]">
               <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-[40px] text-[#0D1137]">
                 A CEO who wanted LinkedIn presence without the time
@@ -192,39 +146,14 @@ export default function SocialBrandingPage() {
       </section>
 
       {/* ── CTA ── */}
-      <section className="relative overflow-hidden bg-[#FFEEED]">
-        <div
-          className="pointer-events-none absolute inset-0 opacity-[0.08]"
-          style={{
-            backgroundImage:
-              'linear-gradient(to right, #FF3C51 1px, transparent 1px), linear-gradient(to bottom, #FF3C51 1px, transparent 1px)',
-            backgroundSize: '24px 24px',
-          }}
-        />
-        <div className="relative mx-auto max-w-[1571px] px-[100px] py-[80px]">
-          <div className="flex flex-col items-center gap-[24px] text-center">
-            <span className="inline-block rounded-[20px] bg-[#12122E] px-[24px] py-[8px] font-['Montserrat',sans-serif] text-[14px] font-bold text-white">
-              Get Started
-            </span>
-
-            <h2 className="inline-block bg-white px-[29px] py-[8px] font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] text-black">
-              See how Imprint learns your voice.
-            </h2>
-
-            <p className="inline-block bg-white px-[22px] py-[9px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px] text-black">
-              Share your website or a writing sample. We&apos;ll show you what
-              A47 produces in your tone.
-            </p>
-
-            <Link
-              href="/contact"
-              className="mt-[24px] inline-block rounded-[8px] bg-[#FF3C51] px-[80px] py-[12px] font-['Montserrat',sans-serif] text-[18px] font-bold text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2)] transition hover:opacity-90"
-            >
-              Get a Brand Audit
-            </Link>
-          </div>
-        </div>
-      </section>
+      <MarketingCTA
+        heading="See how Imprint learns your voice."
+        description="Share your website or a writing sample. We'll show you what A47 produces in your tone."
+        buttonText="Get a Brand Audit"
+        bgColor="#FFEEED"
+        gridColor="#FF3C51"
+        gridSize="24px"
+      />
     </div>
   )
 }
