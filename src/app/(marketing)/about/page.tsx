@@ -1,129 +1,182 @@
 import type { Metadata } from 'next'
 import Image from 'next/image'
-import Link from 'next/link'
+
+/* eslint-disable @next/next/no-img-element */
 
 export const metadata: Metadata = { title: 'About Us' }
 
 export default function AboutPage() {
   return (
-    <div className="min-h-screen bg-[#FAFAFC]">
-      {/* Section 1: Header */}
-      <section className="px-6 pt-24 pb-16 md:pt-32 md:pb-20">
-        <div className="mx-auto max-w-[1200px] text-center">
-          <h1 className="font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-tight text-[#12122E] md:text-[64px]">
-            About A47 Media
-          </h1>
-          <p className="mx-auto mt-4 max-w-[640px] font-['Montserrat',sans-serif] text-[14px] font-medium text-[#4E5068] md:text-[16px]">
-            We build AI-powered content engines for Middle East enterprises.
-          </p>
-        </div>
-      </section>
-
-      {/* Section 2: Our Mission */}
-      <section className="px-6 py-16 md:py-24">
-        <div className="mx-auto grid max-w-[1200px] gap-12 md:grid-cols-2 md:items-center">
-          {/* Left: Mission text */}
-          <div>
-            <h2 className="border-l-4 border-[#FF3C51] pl-4 font-['Saira_Semi_Condensed',sans-serif] text-[28px] font-bold leading-tight text-[#12122E] md:text-[40px]">
-              Our Mission
-            </h2>
-            <p className="mt-6 font-['Montserrat',sans-serif] text-[14px] font-medium leading-relaxed text-[#4E5068] md:text-[16px]">
-              A47 Media is an AI-powered content engine and agency designed
-              specifically for Middle East enterprises. We help businesses
-              transform their content operations from manual workflows to
-              intelligent, automated systems that scale.
+    <div className="bg-white">
+      {/* ── Section 1: Hero ── */}
+      <section className="overflow-clip py-[80px]">
+        <div className="mx-auto flex max-w-[1244px] flex-col items-center gap-[32px] px-[160px]">
+          {/* Heading + subtitle */}
+          <div className="flex flex-col items-center gap-[16px] text-center text-black">
+            <h1 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.7664px]">
+              About A47 Media
+            </h1>
+            <p className="w-[800px] font-['Montserrat',sans-serif] text-[20px] font-medium leading-[28px]">
+              We build AI-powered content engines for Middle East enterprises.
             </p>
           </div>
 
-          {/* Right: Brand card */}
-          <div className="flex items-center justify-center">
-            <div className="flex h-[240px] w-full max-w-[400px] items-center justify-center rounded-lg bg-[#F5F6FC] md:h-[280px]">
-              <span className="select-none">
-                <span className="font-['Saira_Semi_Condensed',sans-serif] text-[56px] font-bold italic text-[#FF3C51] md:text-[72px]">
-                  A47
-                </span>
-                <span className="ml-2 font-['Montserrat',sans-serif] text-[32px] font-semibold text-[#12122E] md:text-[40px]">
+          {/* ── Section 2: Our Mission ── */}
+          <div className="flex w-full max-w-[1244px] items-center gap-[60px] py-[32px]">
+            {/* Left: text */}
+            <div className="flex flex-1 flex-col gap-[24px] text-black">
+              <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.7664px]">
+                Our Mission
+              </h2>
+              <p className="font-['Montserrat',sans-serif] text-[16px] font-medium leading-[1.6]">
+                A47 Media is an AI-powered content engine and agency designed
+                specifically for Middle East enterprises. We help businesses
+                transform their content operations from manual workflows to
+                intelligent, automated systems that scale.
+              </p>
+            </div>
+
+            {/* Right: brand card */}
+            <div className="flex h-[400px] w-[540px] shrink-0 items-center justify-center overflow-hidden rounded-[10px] bg-[#FBFBFC]">
+              <div className="flex items-start gap-[14px] p-[16px]">
+                <img
+                  src="/marketing/about/a47-logo-large.svg"
+                  alt="A47"
+                  className="h-[42px] w-[110px]"
+                />
+                <span className="font-['Montserrat',sans-serif] text-[60px] font-semibold leading-[40px] tracking-[0.744px] text-[#0A0A1F]">
                   Media
                 </span>
-              </span>
+              </div>
+            </div>
+          </div>
+
+          {/* ── Section 3: What We Do ── */}
+          <div className="relative w-full px-[24px] py-[96px]">
+            {/* Background layers */}
+            <div aria-hidden="true" className="pointer-events-none absolute inset-0">
+              <div className="absolute inset-0 bg-[#F9FAFB]" />
+              <div
+                className="absolute inset-0 bg-[length:24px_24px] bg-left-top opacity-10 mix-blend-multiply"
+                style={{
+                  backgroundImage:
+                    "url('/marketing/about/grid-pattern.png')",
+                }}
+              />
+              <div
+                className="absolute inset-0"
+                style={{
+                  backgroundImage:
+                    'linear-gradient(110deg, #F9FAFB 80.6%, rgba(249,250,251,0.4) 100%)',
+                }}
+              />
+            </div>
+            {/* Inner glow */}
+            <div className="pointer-events-none absolute inset-0 rounded-[inherit] shadow-[inset_0px_0px_12px_0px_rgba(13,17,55,0.02)]" />
+
+            {/* Content */}
+            <div className="relative flex flex-col items-center gap-[24px]">
+              <h2 className="text-center font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.7664px] text-black">
+                What We Do
+              </h2>
+
+              <div className="flex flex-col items-center gap-[24px]">
+                <p className="max-w-[774px] text-center font-['Montserrat',sans-serif] text-[18px] font-medium leading-[1.6] text-[#4E5068]">
+                  Our platform combines four core AI agents
+                  <br />
+                  Corecast, Imprint, Canvas, and Resonance to automate the
+                  entire content lifecycle
+                </p>
+
+                {/* 4 cards */}
+                <div className="flex items-start justify-center gap-[12px]">
+                  {[
+                    'Monitor thousands of sources and surface relevant content',
+                    'Learn and maintain your brand voice and guidelines',
+                    'Generate content in every format from a single input',
+                    'Distribute content across all channels automatically',
+                  ].map((text, i) => (
+                    <div
+                      key={i}
+                      className="flex h-[116px] w-[220px] flex-col items-center justify-center rounded-[4px] border-[1.34px] border-[#292944] bg-white p-[16px] shadow-[0px_2px_12px_0px_rgba(13,17,55,0.04)]"
+                    >
+                      <p className="w-full text-center font-['Montserrat',sans-serif] text-[16px] font-medium leading-[1.6] text-black">
+                        {text}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* ── Section 4: Team ── */}
+          <div className="flex items-start gap-[64px] py-[80px]">
+            {/* Shahab */}
+            <div className="flex flex-1 flex-col items-center justify-center gap-[24px]">
+              <div className="relative h-[320px] w-[320px] overflow-hidden rounded-full shadow-[0px_1.758px_10.549px_1.758px_rgba(13,17,55,0.04)]">
+                <Image
+                  src="/marketing/about/shahab.png"
+                  alt="Shahab"
+                  fill
+                  className="object-cover"
+                />
+              </div>
+              <div className="flex flex-col items-center gap-[8px]">
+                <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-[32px] font-bold leading-[41.6px] text-[#0D1137]">
+                  Shahab
+                </h3>
+                <p className="text-center font-['Montserrat',sans-serif] text-[18px] font-medium leading-[29.25px] text-black">
+                  Co-founder
+                </p>
+              </div>
+            </div>
+
+            {/* Ali Rizvi */}
+            <div className="flex flex-1 flex-col items-center justify-center gap-[24px]">
+              <div className="relative h-[320px] w-[320px] overflow-hidden rounded-full shadow-[0px_1.758px_10.549px_1.758px_rgba(13,17,55,0.04)]">
+                <Image
+                  src="/marketing/about/ali-rizvi.png"
+                  alt="Ali Rizvi"
+                  width={242}
+                  height={362}
+                  className="absolute left-1/2 top-[7%] -translate-x-1/2"
+                />
+              </div>
+              <div className="flex flex-col items-center gap-[8px]">
+                <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-[32px] font-bold leading-[41.6px] text-[#0D1137]">
+                  Ali Rizvi
+                </h3>
+                <p className="text-center font-['Montserrat',sans-serif] text-[18px] font-medium leading-[29.25px] text-black">
+                  Co-founder
+                </p>
+              </div>
             </div>
           </div>
         </div>
-      </section>
 
-      {/* Section 3: What We Do */}
-      <section className="px-6 py-16 md:py-24">
-        <div className="mx-auto max-w-[1200px]">
-          <div className="text-center">
-            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-tight text-[#12122E] md:text-[64px]">
-              What We Do
-            </h2>
-            <p className="mx-auto mt-4 max-w-[720px] whitespace-pre-line font-['Montserrat',sans-serif] text-[14px] font-medium text-[#4E5068] md:text-[16px]">
-              {`Our platform combines four core AI agents\nCorecast, Imprint, Canvas, and Resonance to automate the entire content lifecycle`}
-            </p>
+        {/* ── Section 5: Built for the Middle East ── */}
+        <div className="mx-auto flex max-w-[1244px] items-center gap-[60px]">
+          {/* Left: Image */}
+          <div className="relative h-[726px] w-[592px] shrink-0 overflow-hidden rounded-[10px] bg-[#0A0A1F]">
+            <Image
+              src="/marketing/about/dubai-skyline.png"
+              alt="Dubai skyline"
+              fill
+              className="object-cover"
+            />
           </div>
-
-          <div className="mt-12 grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
-            {[
-              'Monitor thousands of sources and surface relevant content',
-              'Learn and maintain your brand voice and guidelines',
-              'Generate content in every format from a single input',
-              'Distribute content across all channels automatically',
-            ].map((text, i) => (
-              <div
-                key={i}
-                className="rounded-[10px] border border-[#EAEBF2] bg-white p-6"
-              >
-                <p className="font-['Montserrat',sans-serif] text-[14px] font-medium text-[#4E5068]">
-                  {text}
-                </p>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      {/* Section 4: Team */}
-      <section className="px-6 py-16 md:py-24">
-        <div className="mx-auto flex max-w-[1200px] flex-col items-center justify-center gap-16 sm:flex-row">
-          {/* Member 1 */}
-          <div className="flex flex-col items-center text-center">
-            <div className="h-[200px] w-[200px] rounded-full bg-[#EAEBF2]" />
-            <h3 className="mt-6 font-['Saira_Semi_Condensed',sans-serif] text-[24px] font-bold text-[#12122E]">
-              Shahab
-            </h3>
-            <p className="mt-1 font-['Montserrat',sans-serif] text-[16px] font-medium text-[#4E5068]">
-              Co-founder
-            </p>
-          </div>
-
-          {/* Member 2 */}
-          <div className="flex flex-col items-center text-center">
-            <div className="h-[200px] w-[200px] rounded-full bg-[#EAEBF2]" />
-            <h3 className="mt-6 font-['Saira_Semi_Condensed',sans-serif] text-[24px] font-bold text-[#12122E]">
-              Ali Rizvi
-            </h3>
-            <p className="mt-1 font-['Montserrat',sans-serif] text-[16px] font-medium text-[#4E5068]">
-              Co-founder
-            </p>
-          </div>
-        </div>
-      </section>
-
-      {/* Section 5: Built for the Middle East */}
-      <section className="px-6 py-16 md:py-24">
-        <div className="mx-auto grid max-w-[1200px] gap-12 md:grid-cols-2 md:items-center">
-          {/* Left: Image placeholder */}
-          <div className="h-[300px] w-full rounded-[10px] bg-[#EAEBF2] md:h-[400px]" />
 
           {/* Right: Text */}
-          <div>
-            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-tight text-[#12122E] md:text-[64px]">
-              Built for the Middle East
+          <div className="flex flex-1 flex-col gap-[24px] text-black">
+            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.7664px]">
+              Built for the
+              <br />
+              Middle East
             </h2>
-            <p className="mt-6 font-['Montserrat',sans-serif] text-[14px] font-medium leading-relaxed text-[#4E5068] md:text-[16px]">
+            <p className="font-['Montserrat',sans-serif] text-[16px] font-medium leading-[1.6]">
               We understand the unique challenges of content operations in the
-              Middle East. From multilingual requirements to regional market
+              Middle East from multilingual requirements to regional market
               nuances. Our platform is designed to handle the complexity of
               serving diverse audiences while maintaining brand consistency
               across markets.
