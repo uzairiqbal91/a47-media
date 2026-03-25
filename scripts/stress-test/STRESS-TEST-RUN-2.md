@@ -27,6 +27,7 @@ Simulate **600 real users** each generating **1 video simultaneously** to valida
 | Model | Seedance 1.5 | Seedance 1.5 |
 | CDN immediate serve | No | **Yes** (new feature) |
 | Background reupload | No | **Yes** (cron-based) |
+| `processing_started_at` column | No | **Yes** (enables queue vs gen split) |
 | Monitor timing breakdown | No | **Yes** (queue/gen/total P50/P95) |
 
 ## Infrastructure
@@ -72,7 +73,8 @@ Set in: **Supabase Dashboard → Authentication → Rate Limits**
 
 ## Pre-Test Checklist
 
-- [ ] PR #148 merged by Andre
+- [x] PR #148 merged by Andre
+- [ ] Add `processing_started_at` column: `ALTER TABLE ai_video_generations ADD COLUMN processing_started_at timestamptz;`
 - [ ] Supabase auth rate limits bumped (token refresh → 1000/5min)
 - [ ] `STRESS_TEST_STATUS_TOKEN` set on Vercel (already done)
 - [ ] `MAX_GLOBAL_CONCURRENT_JOBS=100` set on Vercel

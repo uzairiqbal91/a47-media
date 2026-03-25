@@ -32,6 +32,7 @@ interface VideoRow {
   model: string
   options: Record<string, unknown>
   completed_via: string | null
+  processing_started_at: string | null
   reupload_status: string | null
   reupload_completed_at: string | null
 }
@@ -49,6 +50,8 @@ interface TimedRow {
   created_at: string
   updated_at: string
   status: string
+  completed_at?: string | null
+  processing_started_at?: string | null
 }
 
 export async function GET(req: Request) {
@@ -129,8 +132,8 @@ export async function GET(req: Request) {
 
     // Total time: created_at → completed_at (or updated_at fallback)
     const durations = completed.map(r => {
-      const end = ('completed_at' in r && r.completed_at)
-        ? new Date(r.completed_at as string).getTime()
+      const end = r.completed_at
+        ? new Date(r.completed_at).getTime()
         : new Date(r.updated_at).getTime()
       return (end - new Date(r.created_at).getTime()) / 1000
     })
@@ -138,15 +141,33 @@ export async function GET(req: Request) {
 
     const pct = (arr: number[], p: number) => Math.round(arr[Math.floor(arr.length * p)] * 10) / 10
 
+    const stats = (arr: number[]) => {
+      if (arr.length === 0) return null
+      const sorted = [...arr].sort((a, b) => a - b)
+      return {
+        avg_seconds: Math.round(sorted.reduce((a, b) => a + b, 0) / sorted.length * 10) / 10,
+        min_seconds: Math.round(sorted[0] * 10) / 10,
+        max_seconds: Math.round(sorted[sorted.length - 1] * 10) / 10,
+        p50_seconds: pct(sorted, 0.5),
+        p95_seconds: pct(sorted, 0.95),
+      }
+    }
+
+    // Queue wait: created_at → processing_started_at
+    const queueWaits = completed
+      .filter(r => r.processing_started_at)
+      .map(r => (new Date(r.processing_started_at!).getTime() - new Date(r.created_at).getTime()) / 1000)
+
+    // Generation time: processing_started_at → completed_at
+    const genTimes = completed
+      .filter(r => r.processing_started_at && r.completed_at)
+      .map(r => (new Date(r.completed_at!).getTime() - new Date(r.processing_started_at!).getTime()) / 1000)
+
     return {
       count: completed.length,
-      total: {
-        avg_seconds: Math.round(durations.reduce((a, b) => a + b, 0) / durations.length * 10) / 10,
-        min_seconds: Math.round(durations[0] * 10) / 10,
-        max_seconds: Math.round(durations[durations.length - 1] * 10) / 10,
-        p50_seconds: pct(durations, 0.5),
-        p95_seconds: pct(durations, 0.95),
-      },
+      total: stats(durations),
+      queue_wait: stats(queueWaits),
+      generation: stats(genTimes),
     }
   }
 
@@ -205,7 +226,7 @@ export async function GET(req: Request) {
   // ── VIDEO GENERATIONS ──
   const { data: videoRows, error: videoError } = await queryInChunks(
     'ai_video_generations',
-    'id, status, account_index, created_at, updated_at, completed_at, model, options, completed_via, reupload_status, reupload_completed_at',
+    'id, status, account_index, created_at, updated_at, completed_at, processing_started_at, model, options, completed_via, reupload_status, reupload_completed_at',
     testUserIds,
     sinceDate,
   )
