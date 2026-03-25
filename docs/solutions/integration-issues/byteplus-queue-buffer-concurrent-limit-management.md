@@ -94,6 +94,21 @@ A server-side queue was built on top of the existing `ai_video_generations` Post
 
 **FIFO fairness**: `ORDER BY created_at ASC` ensures first-in-first-out processing.
 
+## Real-World Validation — 600 Video Stress Test (Mar 19, 2026)
+
+The queue system was validated at full hackathon scale:
+
+- **546 videos submitted**, 533 completed, **0 failures**
+- Peak concurrent: **49/50** slots used simultaneously
+- Queue correctly buffered overflow as `pending`, drained FIFO as slots opened
+- Ramp time: ~2 minutes from 2 → 50 concurrent
+- Three drain triggers all working: completion-triggered (primary), cron (60s safety net), stale cleanup
+- CAS guard prevented all double-submissions under 200 concurrent VUs
+- 83.7% completed via webhook, 16.3% via poll safety net
+- 13 stale jobs (BytePlus no response) — auto-cleanup will handle
+
+Full results: `scripts/stress-test/TEST-RESULTS.md`
+
 ## Verification
 
 Tested end-to-end with `MAX_GLOBAL_CONCURRENT_JOBS=1`:

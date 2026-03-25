@@ -13,6 +13,7 @@ import { SupabaseClient } from '@supabase/supabase-js'
 import { submitSeedanceJob } from '@/lib/ai/ai-video-providers'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
+import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount, getMaxGlobalConcurrent } from '@/lib/ai/byteplus-accounts'
 
 export interface DrainResult {
   submitted: number
@@ -23,9 +24,7 @@ export interface DrainResult {
 export async function drainPendingJobs(client: SupabaseClient): Promise<DrainResult> {
   const result: DrainResult = { submitted: 0, failed: 0, skipped: 0 }
 
-  const raw = process.env.MAX_GLOBAL_CONCURRENT_JOBS
-  const parsed = raw ? parseInt(raw, 10) : 10
-  const maxGlobal = (Number.isNaN(parsed) || parsed < 0) ? 10 : parsed
+  const maxGlobal = getMaxGlobalConcurrent()
 
   // 1. Count currently active jobs (processing + downloading)
   const { count: activeCount } = await client
@@ -43,7 +42,10 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
     return result
   }
 
-  // 2. Fetch oldest pending rows that haven't been submitted yet
+  // 2. Get per-account active counts for least-loaded selection
+  const accountCounts = await getAccountCounts(client)
+
+  // 3. Fetch oldest pending rows that haven't been submitted yet
   // external_task_id IS NULL = never sent to BytePlus (queued by us)
   const { data: pendingRows, error } = await client
     .from('ai_video_generations')
@@ -60,13 +62,22 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
 
   console.log(`[drain] ${pendingRows.length} pending, ${availableSlots} slots available`)
 
-  // 3. Submit each pending row
+  // 4. Submit each pending row with least-loaded account
   for (const row of pendingRows) {
-    // CAS guard: claim the row by transitioning pending → processing
+    // Pick least-loaded account — stop if all accounts are full
+    const accountIndex = pickLeastLoadedAccount(accountCounts)
+    if (accountIndex === null) {
+      console.log('[drain] All accounts at capacity, stopping drain')
+      break
+    }
+
+    const apiKey = getKeyForAccount(accountIndex)
+
+    // CAS guard: claim the row by transitioning pending → processing + set account_index
     // If another drain call already claimed it, this returns null
     const { data: claimed } = await client
       .from('ai_video_generations')
-      .update({ status: 'processing' })
+      .update({ status: 'processing', account_index: accountIndex })
       .eq('id', row.id)
       .eq('status', 'pending')
       .select('id')
@@ -86,7 +97,8 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
       const taskId = await submitSeedanceJob(
         row.prompt,
         seedanceOpts,
-        row.negative_prompt
+        row.negative_prompt,
+        apiKey
       )
 
       await client
@@ -94,22 +106,27 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         .update({ external_task_id: taskId })
         .eq('id', row.id)
 
+      // Update in-memory counts (avoid re-querying DB for each row)
+      accountCounts.set(accountIndex, (accountCounts.get(accountIndex) || 0) + 1)
+
       result.submitted++
-      console.log(`[drain] Submitted job ${row.id} → task ${taskId}`)
+      console.log(`[drain] Submitted job ${row.id} → task ${taskId} (account ${accountIndex})`)
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       const is429 = message.includes('429')
 
       if (is429) {
-        // BytePlus rate limited — revert to pending for next drain cycle
+        // BytePlus rate limited — revert to pending and clear account_index
+        // so next drain cycle can try a different account
         await client
           .from('ai_video_generations')
-          .update({ status: 'pending' })
+          .update({ status: 'pending', account_index: null })
           .eq('id', row.id)
+        // Mark this account as exhausted so pickLeastLoadedAccount skips it
+        accountCounts.set(accountIndex, Infinity)
         result.skipped++
-        console.warn(`[drain] 429 for job ${row.id}, reverted to pending`)
-        // Stop trying more — BytePlus is at capacity
-        break
+        console.warn(`[drain] 429 for job ${row.id} on account ${accountIndex}, trying other accounts`)
+        continue
       } else {
         // Non-retryable error — mark failed and refund
         await client
@@ -118,7 +135,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
           .eq('id', row.id)
         await refundVideoCredits(client, row.id, row.publisher_id, row.credit_cost, 'queue submission failed')
         result.failed++
-        console.error(`[drain] Failed job ${row.id}:`, message)
+        console.error(`[drain] Failed job ${row.id} on account ${accountIndex}:`, message)
       }
     }
   }

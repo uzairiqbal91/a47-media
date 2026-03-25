@@ -1,21 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import {
-  pollSeedanceJob,
-  isAllowedVideoUrl,
-} from '@/lib/ai/ai-video-providers'
+import { pollSeedanceJob } from '@/lib/ai/ai-video-providers'
+import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
-import { downloadAndUploadVideo, deleteVideoFromStorage, type StorageProvider } from '@/lib/storage/upload-video'
+import { deleteVideoFromStorage, type StorageProvider } from '@/lib/storage/upload-video'
+import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 
 function isStorageProvider(v: unknown): v is StorageProvider {
   return v === 'supabase' || v === 'tos'
 }
 
-// Allow up to 120s for download+reupload of large video files (Vercel serverless default is 10s)
-export const maxDuration = 120
+// No longer downloading/uploading in poll — just DB writes + external API poll. Keep 30s.
+export const maxDuration = 30
 
-// GET /api/ai-videos/[id] — poll status; triggers download+reupload on completion
+// GET /api/ai-videos/[id] — poll status; marks completed with CDN URL on success
 export async function GET(
   _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -35,6 +34,10 @@ export async function GET(
     .maybeSingle()            // returns null instead of throwing PGRST116
 
   if (error || !row) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+
+  // Save account_index for internal use, strip from all client responses
+  const rowAccountIndex: number | null = (row as Record<string, unknown>).account_index as number | null ?? null
+  delete (row as Record<string, unknown>).account_index
 
   // Terminal statuses — return immediately, no external API call needed
   if (['completed', 'failed', 'cancelled'].includes(row.status)) {
@@ -86,19 +89,10 @@ export async function GET(
         return NextResponse.json({ ...row, status: 'failed' })
       }
 
-      const result = await pollSeedanceJob(row.external_task_id)
+      const apiKey = getKeyForAccount(rowAccountIndex)
+      const result = await pollSeedanceJob(row.external_task_id, apiKey)
 
       if (result.status === 'succeeded' && result.videoUrl) {
-        // SSRF check: validate hostname before fetching from external URL
-        if (!isAllowedVideoUrl(result.videoUrl)) {
-          await serviceClient
-            .from('ai_video_generations')
-            .update({ status: 'failed', error_message: 'Invalid video URL from provider' })
-            .eq('id', row.id)
-          await refundVideoCredits(serviceClient, row.id, user.id, row.credit_cost, 'invalid video URL')
-          return NextResponse.json({ ...row, status: 'failed' })
-        }
-
         // Idempotency guard: CAS transition processing → downloading.
         // If webhook already set status to 'downloading', this returns null and we bail.
         const { data: claimed } = await serviceClient
@@ -114,49 +108,39 @@ export async function GET(
           return NextResponse.json(row)
         }
 
-        // Download, validate, and upload to storage (shared with webhook handler)
-        const dlResult = await downloadAndUploadVideo({
-          videoUrl: result.videoUrl,
-          publisherId: row.publisher_id,
-          rowId: row.id,
-          serviceClient,
-        })
+        const completionResult = await handleVideoCompletion(serviceClient, row, result.videoUrl, 'poll')
 
-        if (!dlResult.ok) {
-          await serviceClient
+        if (completionResult.success) {
+          // Slot opened — drain pending queue (fire-and-forget; cron is safety net)
+          drainPendingJobs(serviceClient).catch(err =>
+            console.error('[ai-videos] Background drain failed:', err)
+          )
+          // Re-fetch the completed row to return fresh data to client
+          const { data: completedRow } = await serviceClient
             .from('ai_video_generations')
-            .update({ status: 'failed', error_message: dlResult.reason })
+            .select('*')
             .eq('id', row.id)
-          await refundVideoCredits(serviceClient, row.id, user.id, row.credit_cost, dlResult.reason)
-          return NextResponse.json({ ...row, status: 'failed' })
+            .maybeSingle()
+          return NextResponse.json(completedRow ?? { ...row, status: 'completed', video_url: completionResult.videoUrl })
         }
 
-        const { data: completedRow } = await serviceClient
-          .from('ai_video_generations')
-          .update({
-            status: 'completed',
-            storage_path: dlResult.storagePath,
-            video_url: dlResult.videoUrl,
-            storage_provider: dlResult.storageProvider,
-            completed_at: new Date().toISOString(),
-          })
-          .eq('id', row.id)
-          .select()
-          .single()
-
-        // Slot opened — drain pending queue (fire-and-forget; cron is safety net)
-        drainPendingJobs(serviceClient).catch(err =>
-          console.error('[ai-videos] Background drain failed:', err)
-        )
-        return NextResponse.json(completedRow ?? { ...row, status: 'completed', video_url: dlResult.videoUrl })
+        if (completionResult.retryable) {
+          // Reset to processing so next poll can retry
+          await serviceClient
+            .from('ai_video_generations')
+            .update({ status: 'processing' })
+            .eq('id', row.id)
+        }
+        return NextResponse.json({ ...row, status: completionResult.retryable ? row.status : 'failed' })
       }
 
       if (result.status === 'failed') {
+        const errMsg = result.errorMessage || 'Model generation failed'
         await serviceClient
           .from('ai_video_generations')
-          .update({ status: 'failed', error_message: 'Model generation failed' })
+          .update({ status: 'failed', error_message: errMsg })
           .eq('id', row.id)
-        await refundVideoCredits(serviceClient, row.id, user.id, row.credit_cost, 'model generation failed')
+        await refundVideoCredits(serviceClient, row.id, user.id, row.credit_cost, errMsg)
         // Slot opened — drain pending queue (fire-and-forget; cron is safety net)
         drainPendingJobs(serviceClient).catch(err =>
           console.error('[ai-videos] Background drain failed:', err)
@@ -211,6 +195,10 @@ export async function DELETE(
       .update({ status: 'cancelled' })
       .eq('id', row.id)
     await refundVideoCredits(serviceClient, row.id, user.id, row.credit_cost, 'cancelled by user')
+    // Slot freed — drain pending queue so next job starts immediately
+    drainPendingJobs(serviceClient).catch(err =>
+      console.error('[ai-videos] Background drain after cancel failed:', err)
+    )
     return NextResponse.json({ success: true })
   }
 
@@ -229,7 +217,7 @@ export async function DELETE(
   if (row.options && typeof row.options === 'object') {
     const opts = row.options as Record<string, unknown>
     const framePaths: string[] = []
-    for (const key of ['firstFrameUrl', 'lastFrameUrl'] as const) {
+    for (const key of ['firstFrameUrl', 'lastFrameUrl', 'referenceImageUrl'] as const) {
       const url = opts[key]
       if (typeof url === 'string' && url.includes('/ai_videos/')) {
         const storagePath = url.split('/ai_videos/')[1]

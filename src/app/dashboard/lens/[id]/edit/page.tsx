@@ -3,12 +3,13 @@ import { notFound } from 'next/navigation'
 import { LensEditor } from '@/components/lens/LensEditor'
 
 interface LensEditPageProps {
-  params: {
+  params: Promise<{
     id: string
-  }
+  }>
 }
 
 export default async function LensEditPage({ params }: LensEditPageProps) {
+  const { id } = await params
   const supabase = await createClient()
 
   // Get current user
@@ -30,7 +31,7 @@ export default async function LensEditPage({ params }: LensEditPageProps) {
         json_payload
       )
     `)
-    .eq('id', params.id)
+    .eq('id', id)
     .eq('publisher_id', user?.id || '')
     .eq('lens_versions.is_current', true)
     .single()

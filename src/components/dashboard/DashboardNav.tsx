@@ -4,7 +4,11 @@ import { useState, useRef, useCallback } from 'react'
 import { cn } from '@/lib/utils'
 import { NavSheetContent } from '@/components/dashboard/NavSheetContent'
 
-export function DashboardNav() {
+interface DashboardNavProps {
+  isUnlocked?: boolean
+}
+
+export function DashboardNav({ isUnlocked = false }: DashboardNavProps) {
   const [expanded, setExpanded] = useState(false)
   const expandTimer = useRef<NodeJS.Timeout | null>(null)
   const collapseTimer = useRef<NodeJS.Timeout | null>(null)
@@ -30,7 +34,7 @@ export function DashboardNav() {
         expanded ? 'w-[280px]' : 'w-20'
       )}
     >
-      <NavSheetContent showLabels={expanded} />
+      <NavSheetContent showLabels={expanded} isUnlocked={isUnlocked} />
     </aside>
   )
 }

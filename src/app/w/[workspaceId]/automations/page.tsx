@@ -1,0 +1,293 @@
+'use client'
+
+import { useState, useEffect, useCallback } from 'react'
+import Link from 'next/link'
+import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from '@/components/ui/dialog'
+import type { AutomationWithRelations } from '@/types/database'
+import { AutomationCard } from '@/components/automations/AutomationCard'
+import { useWorkspace } from '@/components/workspace/WorkspaceProvider'
+import { Loader2, AlertCircle, CheckCircle, X, RefreshCw, Info, Plus, Trash2 } from 'lucide-react'
+
+const MAX_AUTOMATIONS = 4
+
+export default function WorkspaceAutomationsPage() {
+  const { workspace } = useWorkspace()
+  const [automations, setAutomations] = useState<AutomationWithRelations[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null)
+  const [isDeleting, setIsDeleting] = useState(false)
+  const [successMessage, setSuccessMessage] = useState<string | null>(null)
+  const [runningId, setRunningId] = useState<string | null>(null)
+
+  const fetchAutomations = useCallback(async () => {
+    try {
+      const response = await fetch(`/api/automations?workspace_id=${workspace.id}`)
+      const data = await response.json()
+
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to fetch automations')
+      }
+
+      setAutomations(data.automations || [])
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to fetch automations'
+      setError(message)
+    } finally {
+      setLoading(false)
+    }
+  }, [workspace.id])
+
+  useEffect(() => {
+    fetchAutomations()
+  }, [fetchAutomations])
+
+  const handleToggle = async (id: string) => {
+    try {
+      const response = await fetch(`/api/automations/${id}/toggle`, {
+        method: 'POST',
+      })
+      const data = await response.json()
+
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to toggle automation')
+      }
+
+      setAutomations(prev =>
+        prev.map(a => (a.id === id ? data.automation : a))
+      )
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to toggle automation'
+      setError(message)
+    }
+  }
+
+  const handleDeleteClick = (id: string) => {
+    setDeleteTargetId(id)
+  }
+
+  const handleDeleteConfirm = async () => {
+    if (!deleteTargetId) return
+    setIsDeleting(true)
+    try {
+      const response = await fetch(`/api/automations/${deleteTargetId}`, {
+        method: 'DELETE',
+      })
+
+      if (!response.ok) {
+        const data = await response.json()
+        throw new Error(data.error || 'Failed to delete automation')
+      }
+
+      setAutomations(prev => prev.filter(a => a.id !== deleteTargetId))
+      setDeleteTargetId(null)
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to delete automation'
+      setError(message)
+    } finally {
+      setIsDeleting(false)
+    }
+  }
+
+  const handleRunNow = async (id: string) => {
+    setRunningId(id)
+    setError(null)
+    setSuccessMessage(null)
+
+    try {
+      const response = await fetch(`/api/automations/${id}/run`, { method: 'POST' })
+      const result = await response.json()
+
+      if (result.success) {
+        setSuccessMessage('Content generated successfully! View in Library.')
+        fetchAutomations()
+      } else {
+        setError(result.error || 'Automation run failed')
+      }
+    } catch {
+      setError('Failed to run automation')
+    } finally {
+      setRunningId(null)
+    }
+  }
+
+  const activeCount = automations.filter(a => a.status === 'active').length
+  const totalRunCount = automations.reduce((sum, a) => sum + (a.run_count || 0), 0)
+
+  if (loading) {
+    return (
+      <div className="max-w-5xl mx-auto">
+        <div className="flex items-center justify-center h-64">
+          <Loader2 className="w-8 h-8 animate-spin text-primary" />
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="max-w-5xl mx-auto">
+      {/* Header */}
+      <div className="flex items-center justify-between mb-8">
+        <div>
+          <h1 className="text-3xl lg:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-1">Automations</h1>
+          <p className="text-sm text-muted-foreground">
+            Set up automatic content generation workflows
+          </p>
+        </div>
+        <Button
+          asChild
+          disabled={automations.length >= MAX_AUTOMATIONS}
+          className="gap-2"
+          onClick={(e) => {
+            if (automations.length >= MAX_AUTOMATIONS) {
+              e.preventDefault()
+              setError(`Maximum ${MAX_AUTOMATIONS} automations allowed. Please delete an existing automation first.`)
+            }
+          }}
+        >
+          <Link href={`/dashboard/automations/wizard?workspace_id=${workspace.id}`}>
+            <Plus className="w-4 h-4" />
+            Create Automation
+          </Link>
+        </Button>
+      </div>
+
+      {/* Success Message */}
+      {successMessage && (
+        <div className="mb-6 p-4 rounded-lg border border-primary/20 bg-primary/5 text-primary">
+          <div className="flex items-start gap-3">
+            <CheckCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
+            <p className="text-sm font-medium">{successMessage}</p>
+            <button onClick={() => setSuccessMessage(null)} className="ml-auto hover:opacity-70">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Error Message */}
+      {error && (
+        <div className="mb-6 p-4 rounded-lg border border-destructive/20 bg-destructive/5 text-destructive">
+          <div className="flex items-start gap-3">
+            <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
+            <p className="text-sm font-medium">{error}</p>
+            <button onClick={() => setError(null)} className="ml-auto hover:opacity-70">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Stats */}
+      <div className="grid grid-cols-3 gap-4 mb-8">
+        <div className="rounded-lg border bg-card p-4">
+          <p className="text-sm text-muted-foreground mb-1">Total Automations</p>
+          <p className="text-2xl font-bold text-foreground">{automations.length} / {MAX_AUTOMATIONS}</p>
+        </div>
+        <div className="rounded-lg border bg-card p-4">
+          <p className="text-sm text-muted-foreground mb-1">Active</p>
+          <p className="text-2xl font-bold text-primary">{activeCount}</p>
+        </div>
+        <div className="rounded-lg border bg-card p-4">
+          <p className="text-sm text-muted-foreground mb-1">Total Runs</p>
+          <p className="text-2xl font-bold text-foreground">{totalRunCount}</p>
+        </div>
+      </div>
+
+      {/* Automations Grid */}
+      {automations.length === 0 ? (
+        <div className="rounded-lg border bg-card p-12 text-center">
+          <div className="w-16 h-16 bg-muted rounded-full flex items-center justify-center mx-auto mb-4">
+            <RefreshCw className="w-8 h-8 text-muted-foreground/40" />
+          </div>
+          <p className="text-foreground text-lg font-semibold mb-2">No automations yet</p>
+          <p className="text-muted-foreground text-sm mb-6">Create your first automation to start generating content automatically</p>
+          <Button asChild className="gap-2">
+            <Link href={`/dashboard/automations/wizard?workspace_id=${workspace.id}`}>
+              <Plus className="w-4 h-4" />
+              Create Automation
+            </Link>
+          </Button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {automations.map((automation) => (
+            <AutomationCard
+              key={automation.id}
+              automation={automation}
+              onToggle={handleToggle}
+              onDelete={handleDeleteClick}
+              onRunNow={handleRunNow}
+              isRunning={runningId === automation.id}
+            />
+          ))}
+        </div>
+      )}
+
+      {/* Info Banner */}
+      {automations.length > 0 && automations.length < MAX_AUTOMATIONS && (
+        <div className="mt-8 p-4 rounded-lg border border-primary/20 bg-primary/5">
+          <div className="flex items-start gap-3">
+            <Info className="w-5 h-5 text-primary flex-shrink-0 mt-0.5" />
+            <div>
+              <p className="text-sm font-semibold text-foreground">How Automations Work</p>
+              <p className="text-sm text-muted-foreground mt-1">
+                Active automations run on schedule. The system selects matching articles, generates content using your House Lens, and notifies you when new content is ready for review.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete confirmation dialog */}
+      <Dialog open={!!deleteTargetId} onOpenChange={(open) => !open && !isDeleting && setDeleteTargetId(null)}>
+        <DialogContent className="sm:max-w-md bg-card border-border">
+          <DialogHeader>
+            <div className="flex justify-center mb-2">
+              <div className="w-12 h-12 rounded-full bg-destructive/10 flex items-center justify-center">
+                <Trash2 className="w-6 h-6 text-destructive" />
+              </div>
+            </div>
+            <DialogTitle className="text-center font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold text-foreground">
+              Delete this automation?
+            </DialogTitle>
+            <DialogDescription className="text-center font-['Montserrat',sans-serif] text-muted-foreground">
+              Are you sure you want to delete this automation? This action cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="flex gap-3 sm:justify-center">
+            <Button
+              variant="outline"
+              onClick={() => setDeleteTargetId(null)}
+              disabled={isDeleting}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={handleDeleteConfirm}
+              disabled={isDeleting}
+            >
+              {isDeleting ? (
+                <>
+                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                  Deleting...
+                </>
+              ) : (
+                'Delete'
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  )
+}

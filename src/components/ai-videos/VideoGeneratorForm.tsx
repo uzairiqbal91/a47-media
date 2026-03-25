@@ -15,10 +15,39 @@ interface VideoGeneratorFormProps {
   onSubmit: (data: SubmitFormData) => Promise<void>
   isSubmitting: boolean
   prefillData?: Partial<SubmitFormData> | null
+  availableSlots: number
 }
 
 export interface VideoGeneratorFormHandle {
   focusPrompt: () => void
+}
+
+// ── Image dimension validation (Seedance 1.5 Pro: 300–6000px) ──
+
+const MIN_IMAGE_PX = 300
+const MAX_IMAGE_PX = 6000
+
+function validateImageDimensions(file: File): Promise<{ valid: boolean; error?: string }> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file)
+    const img = new Image()
+    img.onload = () => {
+      URL.revokeObjectURL(url)
+      const { naturalWidth: w, naturalHeight: h } = img
+      if (w < MIN_IMAGE_PX || h < MIN_IMAGE_PX) {
+        resolve({ valid: false, error: `Image too small (${w}×${h}). Minimum ${MIN_IMAGE_PX}×${MIN_IMAGE_PX} pixels required.` })
+      } else if (w > MAX_IMAGE_PX || h > MAX_IMAGE_PX) {
+        resolve({ valid: false, error: `Image too large (${w}×${h}). Maximum ${MAX_IMAGE_PX}×${MAX_IMAGE_PX} pixels allowed.` })
+      } else {
+        resolve({ valid: true })
+      }
+    }
+    img.onerror = () => {
+      URL.revokeObjectURL(url)
+      resolve({ valid: false, error: 'Could not read image. Please use a JPEG or PNG file.' })
+    }
+    img.src = url
+  })
 }
 
 // ── Frame Upload Slot ────────────────────────────────────────
@@ -91,7 +120,6 @@ function FrameUploadSlot({ label, url, isUploading, onUpload, onClear }: FrameUp
 
 function RatioIcon({ ratio, className }: { ratio: string; className?: string }) {
   const dims: Record<string, { w: number; h: number }> = {
-    '21:9':     { w: 21, h: 9  },
     '16:9':     { w: 16, h: 9  },
     '4:3':      { w: 4,  h: 3  },
     '1:1':      { w: 1,  h: 1  },
@@ -125,18 +153,18 @@ function RatioIcon({ ratio, className }: { ratio: string; className?: string }) 
 // ── Main Component ───────────────────────────────────────────
 
 export const VideoGeneratorForm = forwardRef<VideoGeneratorFormHandle, VideoGeneratorFormProps>(
-function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }, ref) {
-  const model: ModelId = MODEL_ID
+function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlots }, ref) {
   const [prompt, setPrompt] = useState('')
   const [negativePrompt, setNegativePrompt] = useState('')
   const [options, setOptions] = useState<Record<string, unknown>>(getDefaultOptions(MODEL_ID))
-  const [showAdvanced, setShowAdvanced] = useState(false)
-  const [showSettings, setShowSettings] = useState(false)
+  const [isEnhancing, setIsEnhancing] = useState(false)
 
   const [firstFrameUrl, setFirstFrameUrl] = useState<string | null>(null)
   const [lastFrameUrl, setLastFrameUrl] = useState<string | null>(null)
+  const [referenceImageUrl, setReferenceImageUrl] = useState<string | null>(null)
   const [isUploadingFirst, setIsUploadingFirst] = useState(false)
   const [isUploadingLast, setIsUploadingLast] = useState(false)
+  const [isUploadingRef, setIsUploadingRef] = useState(false)
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
@@ -144,7 +172,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }, ref) {
     focusPrompt: () => textareaRef.current?.focus(),
   }))
 
-  const selectedModel = AI_VIDEO_MODELS[model]
+  const selectedModel = AI_VIDEO_MODELS[MODEL_ID]
   const maxPromptChars = selectedModel.maxPromptChars
   const maxNegativeChars = selectedModel.maxNegativePromptChars
   const promptLength = prompt.length
@@ -156,9 +184,10 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }, ref) {
       if (prefillData.prompt !== undefined) setPrompt(prefillData.prompt)
       if (prefillData.negativePrompt !== undefined) setNegativePrompt(prefillData.negativePrompt ?? '')
       if (prefillData.options) setOptions(prefillData.options)
-      if (prefillData.negativePrompt) setShowAdvanced(true)
+      // negativePrompt and referenceImageUrl are now always visible (no collapsible)
       if (prefillData.options?.firstFrameUrl) setFirstFrameUrl(prefillData.options.firstFrameUrl as string)
       if (prefillData.options?.lastFrameUrl) setLastFrameUrl(prefillData.options.lastFrameUrl as string)
+      if (prefillData.options?.referenceImageUrl) setReferenceImageUrl(prefillData.options.referenceImageUrl as string)
     }
   }, [prefillData])
 
@@ -166,8 +195,23 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }, ref) {
     setOptions(prev => ({ ...prev, [key]: value }))
   }
 
-  async function handleFrameUpload(slot: 'first' | 'last', file: File) {
-    const setUploading = slot === 'first' ? setIsUploadingFirst : setIsUploadingLast
+  async function handleFrameUpload(slot: 'first' | 'last' | 'reference', file: File) {
+    // Client-side file size check (4MB — Vercel body limit)
+    const MAX_FILE_SIZE_MB = 4
+    if (file.size > MAX_FILE_SIZE_MB * 1024 * 1024) {
+      const sizeMB = (file.size / (1024 * 1024)).toFixed(1)
+      toast.error(`Image is too large (${sizeMB} MB). Maximum file size is ${MAX_FILE_SIZE_MB} MB. Try compressing it or using a lower-resolution export.`)
+      return
+    }
+
+    // Client-side dimension validation (Seedance 1.5 Pro: 300–6000px)
+    const { valid, error: dimError } = await validateImageDimensions(file)
+    if (!valid) {
+      toast.error(dimError!)
+      return
+    }
+
+    const setUploading = slot === 'first' ? setIsUploadingFirst : slot === 'last' ? setIsUploadingLast : setIsUploadingRef
     setUploading(true)
     try {
       const formData = new FormData()
@@ -175,47 +219,83 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }, ref) {
       const res = await fetch('/api/ai-videos/upload-frame', { method: 'POST', body: formData })
       if (!res.ok) {
         const { error } = await res.json().catch(() => ({ error: 'Upload failed' }))
-        toast.error(error ?? 'Failed to upload frame image')
+        toast.error(error ?? 'Failed to upload image')
         return
       }
       const { url } = await res.json()
       if (slot === 'first') setFirstFrameUrl(url)
-      else setLastFrameUrl(url)
+      else if (slot === 'last') setLastFrameUrl(url)
+      else setReferenceImageUrl(url)
     } finally {
       setUploading(false)
+    }
+  }
+
+  async function handleEnhancePrompt() {
+    if (isEnhancing || prompt.trim().length === 0) return
+    setIsEnhancing(true)
+    try {
+      const res = await fetch('/api/ai-videos/enhance-prompt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: prompt.trim(),
+          generateAudio: Boolean(options.generateAudio),
+          duration: options.duration || 5,
+          firstFrameUrl: firstFrameUrl || undefined,
+          lastFrameUrl: lastFrameUrl || undefined,
+          referenceImageUrl: referenceImageUrl || undefined,
+        }),
+      })
+      if (!res.ok) {
+        const { error } = await res.json().catch(() => ({ error: 'Enhancement failed' }))
+        toast.error(error ?? 'Failed to enhance prompt')
+        return
+      }
+      const { enhancedPrompt } = await res.json()
+      if (enhancedPrompt) setPrompt(enhancedPrompt)
+    } catch {
+      toast.error('Failed to enhance prompt. Please try again.')
+    } finally {
+      setIsEnhancing(false)
     }
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     if (isSubmitting || promptLength === 0 || promptLength > maxPromptChars) return
-    if (isUploadingFirst || isUploadingLast) return
+    if (isUploadingFirst || isUploadingLast || isUploadingRef) return
 
     await onSubmit({
       prompt,
       negativePrompt: negativePrompt.trim() || undefined,
-      model,
+      model: MODEL_ID,
       options: {
         ...options,
         firstFrameUrl: firstFrameUrl ?? undefined,
         lastFrameUrl: lastFrameUrl ?? undefined,
+        referenceImageUrl: referenceImageUrl ?? undefined,
       },
     })
 
     setPrompt('')
     setNegativePrompt('')
-    setOptions(getDefaultOptions(model))
-    setShowAdvanced(false)
-    setShowSettings(false)
+    setOptions(getDefaultOptions(MODEL_ID))
     setFirstFrameUrl(null)
     setLastFrameUrl(null)
+    setReferenceImageUrl(null)
   }
 
   const durationSec = Number(options.duration ?? 5)
   const frames = Math.round(durationSec * 24)
-  const quantity = Number(options.quantity ?? 1)
+  const quantity = Math.min(Number(options.quantity ?? 2), 2)
   const resolution = String(options.resolution ?? '720p')
   const ratioValue = String(options.ratio ?? '16:9')
+
+  // Pre-compute model option arrays (avoids IIFEs in JSX)
+  const ratioChoices = selectedModel.options.ratio.choices as readonly string[]
+  const ratioLabels = selectedModel.options.ratio.labels as readonly string[]
+  const resolutionChoices = selectedModel.options.resolution.choices as readonly string[]
 
   // Credit cost preview
   const safeResolution: SeedanceResolution = isSeedanceResolution(resolution)
@@ -223,40 +303,11 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }, ref) {
     : '720p'
   const perVideoCost = calculateVideoCreditCost(durationSec, safeResolution)
   const totalCreditCost = perVideoCost * quantity
-  const ratioLabels = selectedModel.options.ratio.labels as readonly string[]
-  const ratioChoices = selectedModel.options.ratio.choices as readonly string[]
-  const ratioLabel = ratioLabels[ratioChoices.indexOf(ratioValue)] ?? ratioValue
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-5">
-      {/* Main card */}
-      <div className="rounded-xl border border-border bg-card p-4 shadow-sm focus-within:ring-2 focus-within:ring-primary/40 focus-within:border-primary transition-all">
-
-        {/* Frame upload slots */}
-        <div className="flex items-start gap-3 mb-3">
-          <FrameUploadSlot
-            label="First frame"
-            url={firstFrameUrl}
-            isUploading={isUploadingFirst}
-            onUpload={(file) => handleFrameUpload('first', file)}
-            onClear={() => setFirstFrameUrl(null)}
-          />
-          <FrameUploadSlot
-            label="Last frame"
-            url={lastFrameUrl}
-            isUploading={isUploadingLast}
-            onUpload={(file) => handleFrameUpload('last', file)}
-            onClear={() => setLastFrameUrl(null)}
-          />
-          <div className="flex-1 min-w-0">
-            <p className="text-xs text-muted-foreground leading-snug">
-              Upload a first and/or last frame to guide the motion.
-              Leave empty for text-to-video.
-            </p>
-          </div>
-        </div>
-
-        {/* Prompt */}
+    <form onSubmit={handleSubmit} className="flex flex-col h-full">
+      {/* ── ZONE 1: Fixed prompt top ── */}
+      <div className="px-6 py-5 border-b border-border">
         <div className="flex items-center justify-between mb-2">
           <label htmlFor="prompt" className="text-sm font-semibold text-foreground">
             Describe your video
@@ -275,52 +326,121 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }, ref) {
         <textarea
           ref={textareaRef}
           id="prompt"
-          rows={4}
+          rows={3}
           value={prompt}
           onChange={e => setPrompt(e.target.value)}
-          placeholder="A cinematic aerial shot of a newsroom at night, warm lights glowing through glass windows, city skyline in the background..."
+          placeholder="A cinematic aerial shot of a newsroom at night, warm lights glowing through glass windows..."
           className={cn(
-            'w-full bg-transparent text-sm resize-y border-0 p-0',
-            'text-foreground placeholder:text-muted-foreground/60',
-            'focus:outline-none focus:ring-0',
-            'leading-relaxed',
-            promptLength > maxPromptChars ? 'text-destructive' : ''
+            'w-full rounded-lg border px-3 py-2.5 text-sm resize-none',
+            'bg-background text-foreground placeholder:text-muted-foreground/60',
+            'focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary',
+            'transition-colors',
+            promptLength > maxPromptChars ? 'border-destructive' : 'border-input'
           )}
           maxLength={maxPromptChars + 100}
         />
 
-        {/* Inline chips row */}
-        <div className="flex items-center gap-2 mt-3 pt-3 border-t border-border/60 flex-wrap">
-          {/* Ratio chip */}
-          <button type="button" onClick={() => setShowSettings(true)}
-            className="flex items-center gap-1 rounded-md border border-border bg-background text-xs px-2 py-1 text-muted-foreground hover:border-primary/50 hover:text-foreground transition-colors"
-            title="Change aspect ratio">
-            <RatioIcon ratio={ratioValue} className="h-3 w-3" />
-            <span>{ratioLabel}</span>
-          </button>
+        {/* Enhance prompt button */}
+        {prompt.trim().length > 0 && (
+          <div className="flex justify-end mt-2">
+            <button
+              type="button"
+              onClick={handleEnhancePrompt}
+              disabled={isEnhancing || isSubmitting}
+              className={cn(
+                'flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
+                'border border-primary/30 text-primary hover:bg-primary/10',
+                (isEnhancing || isSubmitting) && 'opacity-50 cursor-not-allowed'
+              )}
+            >
+              {isEnhancing ? (
+                <>
+                  <Spinner className="h-3 w-3" />
+                  Enhancing...
+                </>
+              ) : (
+                <>
+                  <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                      d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z" />
+                  </svg>
+                  Enhance prompt
+                </>
+              )}
+            </button>
+          </div>
+        )}
+      </div>
 
-          {/* Resolution chip */}
-          <button type="button" onClick={() => setShowSettings(true)}
-            className="rounded-md border border-border bg-background text-xs px-2 py-1 text-muted-foreground hover:border-primary/50 hover:text-foreground transition-colors"
-            title="Change resolution">
-            {resolution}
-          </button>
+      {/* ── ZONE 2: Scrollable settings (all flat, no collapsibles) ── */}
+      <div className="flex-1 overflow-y-auto min-h-0 px-6 py-5 space-y-4">
+        {/* Frame guides */}
+        <div>
+          <label className="text-xs text-muted-foreground mb-2 block">Frame guides</label>
+          <div className="flex items-start gap-3">
+            <FrameUploadSlot
+              label="First frame"
+              url={firstFrameUrl}
+              isUploading={isUploadingFirst}
+              onUpload={(file) => handleFrameUpload('first', file)}
+              onClear={() => setFirstFrameUrl(null)}
+            />
+            <FrameUploadSlot
+              label="Last frame"
+              url={lastFrameUrl}
+              isUploading={isUploadingLast}
+              onUpload={(file) => handleFrameUpload('last', file)}
+              onClear={() => setLastFrameUrl(null)}
+            />
+            <div className="flex-1 min-w-0">
+              <p className="text-[11px] text-muted-foreground leading-snug">
+                Guide start and end motion.
+              </p>
+            </div>
+          </div>
+        </div>
 
-          {/* Duration chip */}
-          <button type="button" onClick={() => setShowSettings(true)}
-            className="rounded-md border border-border bg-background text-xs px-2 py-1 text-muted-foreground hover:border-primary/50 hover:text-foreground transition-colors whitespace-nowrap"
-            title="Change duration">
-            {durationSec}s <span className="text-muted-foreground/60">/ {frames}f</span>
-          </button>
+        {/* Aspect ratio pills */}
+        <div>
+          <label className="text-xs text-muted-foreground mb-2 block">Aspect ratio</label>
+          <div className="flex flex-wrap gap-1.5">
+            {ratioChoices.map((choice, i) => (
+              <button key={choice} type="button" onClick={() => handleOptionChange('ratio', choice)}
+                className={cn(
+                  'flex flex-col items-center gap-0.5 rounded-lg border px-2.5 py-2 text-[10px] font-medium transition-colors min-w-[40px]',
+                  ratioValue === choice
+                    ? 'border-primary bg-primary/10 text-primary'
+                    : 'border-border bg-background text-muted-foreground hover:border-primary/50'
+                )}>
+                <RatioIcon ratio={choice} className="h-4 w-4" />
+                <span>{ratioLabels[i]}</span>
+              </button>
+            ))}
+          </div>
+        </div>
 
-          {/* Quantity chip */}
-          <button type="button" onClick={() => setShowSettings(true)}
-            className="rounded-md border border-border bg-background text-xs px-2 py-1 text-muted-foreground hover:border-primary/50 hover:text-foreground transition-colors whitespace-nowrap"
-            title="Change number of videos">
-            {quantity} {quantity === 1 ? 'video' : 'videos'}
-          </button>
+        {/* Duration slider */}
+        <div>
+          <label className="text-xs text-muted-foreground mb-2 block">Duration</label>
+          <div className="flex items-center gap-3">
+            <input
+              type="range"
+              min={selectedModel.options.duration?.min as number ?? 5}
+              max={selectedModel.options.duration?.max as number ?? 10}
+              step={(selectedModel.options.duration?.step as number | undefined) ?? 1}
+              value={durationSec}
+              onChange={e => handleOptionChange('duration', Number(e.target.value))}
+              className="flex-1 accent-primary h-4"
+            />
+            <span className="text-xs font-medium text-foreground tabular-nums whitespace-nowrap">
+              {durationSec}s <span className="text-muted-foreground/60">/ {frames}f</span>
+            </span>
+          </div>
+        </div>
 
-          {/* Audio toggle */}
+        {/* Output sound toggle */}
+        <div className="flex items-center justify-between">
+          <label className="text-xs text-muted-foreground">Output sound</label>
           <button
             type="button"
             onClick={() => handleOptionChange('generateAudio', !options.generateAudio)}
@@ -337,215 +457,129 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData }, ref) {
               options.generateAudio ? 'translate-x-[18px]' : 'translate-x-[3px]'
             )} />
           </button>
-          <span
-            className="text-xs text-muted-foreground cursor-pointer whitespace-nowrap select-none"
-            onClick={() => handleOptionChange('generateAudio', !options.generateAudio)}
-          >
-            Sound
-          </span>
+        </div>
 
-          {/* Settings toggle */}
-          <button type="button" onClick={() => setShowSettings(v => !v)}
-            className={cn(
-              'flex items-center gap-1 text-xs transition-colors',
-              showSettings ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
-            )}>
-            <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-            </svg>
-          </button>
-
-          {/* Generate button */}
-          <div className="ml-auto">
-            <Button
-              type="submit"
-              disabled={
-                isSubmitting ||
-                promptLength === 0 ||
-                promptLength > maxPromptChars ||
-                negativePrompt.length > maxNegativeChars ||
-                isUploadingFirst ||
-                isUploadingLast
-              }
-              size="sm"
-              className="px-4 gap-1.5"
-            >
-              {isSubmitting ? (
-                <>
-                  <Spinner className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Generating...</span>
-                </>
-              ) : (
-                <>
-                  <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                      d="M13 10V3L4 14h7v7l9-11h-7z" />
-                  </svg>
-                  {quantity > 1 ? `Generate ×${quantity}` : 'Generate'}
-                  <span className="text-[10px] opacity-70">({totalCreditCost} cr)</span>
-                </>
-              )}
-            </Button>
+        {/* Resolution pills */}
+        <div>
+          <label className="text-xs text-muted-foreground mb-2 block">Resolution</label>
+          <div className="flex gap-1.5">
+            {resolutionChoices.map(choice => (
+              <button key={choice} type="button" onClick={() => handleOptionChange('resolution', choice)}
+                className={cn(
+                  'rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
+                  resolution === choice
+                    ? 'border-primary bg-primary/10 text-primary'
+                    : 'border-border bg-background text-muted-foreground hover:border-primary/50'
+                )}>
+                {choice}
+              </button>
+            ))}
           </div>
+        </div>
+
+        {/* Quantity */}
+        <div>
+          <label className="text-xs text-muted-foreground mb-2 block">Quantity</label>
+          <div className="flex gap-1.5">
+            {[1, 2].map(n => (
+              <button key={n} type="button" onClick={() => handleOptionChange('quantity', n)}
+                className={cn(
+                  'rounded-md border px-3 py-1.5 text-xs font-medium transition-colors',
+                  quantity === n
+                    ? 'border-primary bg-primary/10 text-primary'
+                    : 'border-border bg-background text-muted-foreground hover:border-primary/50'
+                )}>
+                {n}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Reference image */}
+        <div>
+          <label className="text-xs text-muted-foreground mb-2 block">Reference image</label>
+          <div className="flex items-start gap-3">
+            <FrameUploadSlot
+              label="Reference"
+              url={referenceImageUrl}
+              isUploading={isUploadingRef}
+              onUpload={(file) => handleFrameUpload('reference', file)}
+              onClear={() => setReferenceImageUrl(null)}
+            />
+            <p className="text-[11px] text-muted-foreground leading-snug flex-1">
+              Influences visual style without constraining frames.
+            </p>
+          </div>
+        </div>
+
+        {/* Negative prompt (last setting) */}
+        <div>
+          <div className="flex items-center justify-between mb-1.5">
+            <label htmlFor="negative-prompt" className="text-xs text-muted-foreground">
+              Negative prompt
+            </label>
+            {negativePrompt.length > 0 && (
+              <span className={cn(
+                'text-[10px] tabular-nums',
+                negativePrompt.length > maxNegativeChars ? 'text-destructive font-medium' : 'text-muted-foreground'
+              )}>
+                {negativePrompt.length} / {maxNegativeChars}
+              </span>
+            )}
+          </div>
+          <textarea
+            id="negative-prompt"
+            rows={2}
+            value={negativePrompt}
+            onChange={e => setNegativePrompt(e.target.value)}
+            placeholder="blurry, low quality, watermark..."
+            className={cn(
+              'w-full rounded-lg border px-3 py-2 text-sm resize-none',
+              'bg-background text-foreground placeholder:text-muted-foreground',
+              'focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary',
+              'transition-colors',
+              negativePrompt.length > maxNegativeChars ? 'border-destructive' : 'border-input'
+            )}
+            maxLength={maxNegativeChars + 100}
+          />
         </div>
       </div>
 
-      {/* Settings panel */}
-      {showSettings && (
-        <div className="rounded-xl border border-border bg-card p-4 space-y-4">
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-semibold text-foreground">Settings</span>
-            <button type="button" onClick={() => setShowSettings(false)}
-              className="p-1 rounded-md text-muted-foreground hover:text-foreground transition-colors">
-              <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
-          </div>
-
-          {(Object.entries(selectedModel.options) as [string, Record<string, unknown>][]).map(([key, opt]) => {
-            const currentValue = options[key] ?? opt.default
-
-            if (opt.type === 'icon-grid') {
-              const choices = opt.choices as readonly string[]
-              const labels = opt.labels as readonly string[]
-              return (
-                <div key={key}>
-                  <label className="text-xs text-muted-foreground mb-2 block">{opt.label as string}</label>
-                  <div className="flex flex-wrap gap-1.5">
-                    {choices.map((choice, i) => (
-                      <button key={choice} type="button" onClick={() => handleOptionChange(key, choice)}
-                        className={cn(
-                          'flex flex-col items-center gap-0.5 rounded-lg border px-2.5 py-2 text-[10px] font-medium transition-colors min-w-[40px]',
-                          currentValue === choice
-                            ? 'border-primary bg-primary/10 text-primary'
-                            : 'border-border bg-background text-muted-foreground hover:border-primary/50'
-                        )}>
-                        <RatioIcon ratio={choice} className="h-4 w-4" />
-                        <span>{labels[i]}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )
-            }
-
-            if (opt.type === 'pill-group') {
-              const choices = opt.choices as readonly string[]
-              return (
-                <div key={key} className="flex items-center gap-3">
-                  <label className="text-xs text-muted-foreground whitespace-nowrap w-20">{opt.label as string}</label>
-                  <div className="flex gap-1">
-                    {choices.map(choice => (
-                      <button key={choice} type="button" onClick={() => handleOptionChange(key, choice)}
-                        className={cn(
-                          'rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
-                          currentValue === choice
-                            ? 'border-primary bg-primary/10 text-primary'
-                            : 'border-border bg-background text-muted-foreground hover:border-primary/50'
-                        )}>
-                        {choice}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )
-            }
-
-            if (opt.type === 'range') {
-              return (
-                <div key={key} className="flex items-center gap-3">
-                  <label className="text-xs text-muted-foreground whitespace-nowrap w-20">{opt.label as string}</label>
-                  <input
-                    type="range"
-                    min={opt.min as number}
-                    max={opt.max as number}
-                    step={(opt.step as number | undefined) ?? 1}
-                    value={Number(currentValue)}
-                    onChange={e => handleOptionChange(key, Number(e.target.value))}
-                    className="flex-1 accent-primary h-4"
-                  />
-                  <span className="text-xs font-medium text-foreground tabular-nums w-16 text-right">
-                    {String(currentValue)}{opt.suffix as string}
-                    {key === 'duration' && (
-                      <span className="text-muted-foreground/60"> / {Math.round(Number(currentValue) * 24)}f</span>
-                    )}
-                  </span>
-                </div>
-              )
-            }
-
-            // boolean — skip generateAudio (shown inline in chips row)
-            if (opt.type === 'boolean' && key !== 'generateAudio') {
-              return (
-                <div key={key} className="flex items-center gap-3">
-                  <label className="text-xs text-muted-foreground whitespace-nowrap w-20">{opt.label as string}</label>
-                  <button type="button" onClick={() => handleOptionChange(key, !currentValue)}
-                    className={cn(
-                      'relative inline-flex h-5 w-9 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-primary/40',
-                      currentValue ? 'bg-primary' : 'bg-muted'
-                    )}
-                    role="switch" aria-checked={Boolean(currentValue)} aria-label={opt.label as string}>
-                    <span className={cn(
-                      'inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform',
-                      currentValue ? 'translate-x-[18px]' : 'translate-x-[3px]'
-                    )} />
-                  </button>
-                </div>
-              )
-            }
-
-            return null
-          })}
-        </div>
-      )}
-
-      {/* Advanced options (negative prompt) */}
-      <div>
-        <button type="button" onClick={() => setShowAdvanced(v => !v)}
-          className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors">
-          <svg className={cn('h-3 w-3 transition-transform', showAdvanced ? 'rotate-90' : '')}
-            fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-          </svg>
-          Advanced options
-        </button>
-
-        {showAdvanced && (
-          <div className="mt-3">
-            <div className="flex items-center justify-between mb-2">
-              <label htmlFor="negative-prompt" className="text-sm font-medium text-foreground">
-                Negative prompt
-                <span className="ml-1 text-xs text-muted-foreground font-normal">(optional)</span>
-              </label>
-              {negativePrompt.length > 0 && (
-                <span className={cn(
-                  'text-xs tabular-nums',
-                  negativePrompt.length > maxNegativeChars ? 'text-destructive font-medium' : 'text-muted-foreground'
-                )}>
-                  {negativePrompt.length} / {maxNegativeChars}
-                </span>
-              )}
-            </div>
-            <textarea
-              id="negative-prompt"
-              rows={2}
-              value={negativePrompt}
-              onChange={e => setNegativePrompt(e.target.value)}
-              placeholder="blurry, low quality, watermark, text overlay..."
-              className={cn(
-                'w-full rounded-lg border px-3 py-2.5 text-sm resize-y',
-                'bg-background text-foreground placeholder:text-muted-foreground',
-                'focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary',
-                'transition-colors',
-                negativePrompt.length > maxNegativeChars ? 'border-destructive' : 'border-input'
-              )}
-              maxLength={maxNegativeChars + 100}
-            />
-          </div>
+      {/* ── ZONE 3: Pinned generate button ── */}
+      <div className="px-6 py-4 border-t border-border">
+        {availableSlots === 0 && !isSubmitting && (
+          <p className="text-[11px] text-amber-500 mb-2 text-center">All slots in use — wait for a video to finish.</p>
         )}
+        <Button
+          type="submit"
+          disabled={
+            isSubmitting ||
+            promptLength === 0 ||
+            promptLength > maxPromptChars ||
+            negativePrompt.length > maxNegativeChars ||
+            isUploadingFirst ||
+            isUploadingLast ||
+            isUploadingRef ||
+            availableSlots === 0
+          }
+          className="w-full gap-1.5"
+        >
+          {isSubmitting ? (
+            <>
+              <Spinner className="h-4 w-4" />
+              Generating...
+            </>
+          ) : (
+            <>
+              <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                  d="M13 10V3L4 14h7v7l9-11h-7z" />
+              </svg>
+              Generate ×{quantity}
+              <span className="text-xs opacity-70">({totalCreditCost} cr)</span>
+            </>
+          )}
+        </Button>
       </div>
     </form>
   )

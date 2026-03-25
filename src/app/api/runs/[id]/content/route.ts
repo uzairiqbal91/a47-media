@@ -2,6 +2,7 @@ export const maxDuration = 120
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { getContentCreditCost } from '@/lib/credits/content-costs'
 import { callOpenRouter, callOpenRouterImageGen, parseAIResponse, GENERATE_CONTENT, GENERATE_CAROUSEL_STRUCTURE_DYNAMIC, GENERATE_CAROUSEL_COPY, GENERATE_INFOGRAPHIC_PROMPT, buildHeroImagePrompt, getTextFormatPrompt, getTextFormatMaxTokens, getAudioFormatPrompt, getAudioFormatMaxTokens } from '@/lib/ai'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { getOrCacheBrandContext } from '@/lib/rag/brand-context'
@@ -94,6 +95,8 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  let creditCost = 0
+  let publisherId = ''
   try {
     const { id: runId } = await params
     const body = await request.json().catch(() => ({}))
@@ -140,6 +143,8 @@ export async function POST(
         { status: 404 }
       )
     }
+
+    publisherId = run.publisher_id
 
     // Auth + ownership check
     const { data: { user } } = await supabase.auth.getUser()
@@ -226,19 +231,39 @@ export async function POST(
       )
     }
 
-    // Deduct 1 credit before generation (atomic — prevents race conditions)
-    const { data: deductResult, error: deductError } = await serviceClient.rpc('deduct_credit', {
+    // Deduct credits before generation (atomic — prevents race conditions)
+    // Cost varies by format: text=1, graphic=5, audio=10, video=30
+    creditCost = getContentCreditCost(format.format)
+
+    const { data: deductResult, error: deductError } = await serviceClient.rpc('deduct_credits', {
       p_publisher_id: run.publisher_id,
-      p_run_id: runId,
-      p_description: `Content generation: ${format.spec_name}`
+      p_amount: creditCost,
+      p_description: `Content generation: ${format.spec_name} (${creditCost} credits)`,
+      p_related_id: runId,
     })
 
     if (deductError) {
       console.error('[Content Route] Credit deduction failed:', deductError)
       return NextResponse.json(
-        { error: 'Insufficient credits. You need at least 1 credit to generate content.' },
+        { error: `Insufficient credits. You need ${creditCost} credits to generate ${format.spec_name}.` },
         { status: 402 }
       )
+    }
+
+    // Helper: refund credits on any failure path after deduction
+    const refundCredits = async (reason: string) => {
+      try {
+        await serviceClient.rpc('refund_credits', {
+          p_publisher_id: run.publisher_id,
+          p_amount: creditCost,
+          p_description: `Content generation failed: ${reason} (${creditCost} credits refunded)`,
+          p_related_id: runId,
+          p_video_gen_id: null,
+        })
+        console.log(`[Content Route] ${creditCost} credit(s) refunded: ${reason}`)
+      } catch (refundErr) {
+        console.error('[Content Route] Failed to refund credits:', refundErr)
+      }
     }
 
     // Build user prompt
@@ -264,6 +289,7 @@ export async function POST(
 
       const graphicStructure = storyboard.graphic_structure
       if (!graphicStructure) {
+        await refundCredits('missing graphic_structure in storyboard')
         return NextResponse.json(
           { error: 'Storyboard must have graphic_structure for infographic generation.' },
           { status: 400 }
@@ -315,6 +341,7 @@ export async function POST(
 
       if (uploadError) {
         console.error('Failed to upload infographic:', uploadError)
+        await refundCredits('infographic upload failed')
         return NextResponse.json(
           { error: 'Failed to upload infographic image. Please try again.' },
           { status: 500 }
@@ -364,6 +391,7 @@ export async function POST(
 
       if (contentError) {
         console.error('Failed to save infographic content:', contentError)
+        await refundCredits('infographic DB save failed')
         return NextResponse.json(
           { error: 'Failed to save infographic. Please try again.' },
           { status: 500 }
@@ -446,6 +474,7 @@ Generate the carousel content now.
 
       const carouselStructure = parseAIResponse(structureResponse)
       if (!carouselStructure) {
+        await refundCredits('carousel structure parse failed')
         return NextResponse.json(
           { error: 'Failed to parse carousel structure. Please try again.' },
           { status: 500 }
@@ -513,6 +542,7 @@ Generate the copy now.
 
       const carouselCopy = parseAIResponse(copyResponse)
       if (!carouselCopy) {
+        await refundCredits('carousel copy parse failed')
         return NextResponse.json(
           { error: 'Failed to parse carousel copy. Please try again.' },
           { status: 500 }
@@ -591,6 +621,7 @@ Generate the copy now.
 
       if (contentError) {
         console.error('Failed to save carousel content:', contentError)
+        await refundCredits('carousel DB save failed')
         return NextResponse.json(
           { error: 'Failed to save content. Please try again.' },
           { status: 500 }
@@ -620,6 +651,7 @@ Generate the copy now.
 
       const videoStructure = storyboard?.video_structure
       if (!videoStructure) {
+        await refundCredits('missing video storyboard')
         return NextResponse.json(
           { error: 'Video storyboard required. Please generate a video storyboard first.' },
           { status: 400 }
@@ -667,6 +699,7 @@ Generate the copy now.
 
       if (contentError || !output) {
         console.error('Failed to create video content_output:', contentError)
+        await refundCredits('video content_output creation failed')
         return NextResponse.json(
           { error: 'Failed to initialize video generation.' },
           { status: 500 }
@@ -1017,6 +1050,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
       // Parse the AI response
       const parsed = parseAIResponse(aiResponse)
       if (!parsed) {
+        await refundCredits('content parse failed')
         return NextResponse.json(
           { error: 'Failed to parse content. Please try again.' },
           { status: 500 }
@@ -1061,6 +1095,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
 
       if (contentError || !insertedOutput) {
         console.error('Failed to save content:', contentError)
+        await refundCredits('content DB save failed')
         return NextResponse.json(
           { error: 'Failed to save content. Please try again.' },
           { status: 500 }
@@ -1114,22 +1149,21 @@ Transform this storyboard into publish-ready content that matches the creator's 
   } catch (error) {
     console.error('Content generation error:', error)
 
-    // Refund the credit since generation failed
-    try {
-      const { id: runId } = await params
-      const supabaseForRefund = await createClient()
-      const { data: { user: refundUser } } = await supabaseForRefund.auth.getUser()
-      if (refundUser) {
+    // Refund credits since generation failed (uses hoisted creditCost & publisherId)
+    if (creditCost > 0 && publisherId) {
+      try {
         const refundClient = await createServiceClient()
-        await refundClient.rpc('refund_credit', {
-          p_publisher_id: refundUser.id,
-          p_run_id: runId,
-          p_description: 'Generation failed - refund'
+        await refundClient.rpc('refund_credits', {
+          p_publisher_id: publisherId,
+          p_amount: creditCost,
+          p_description: `Content generation failed: generation exception (${creditCost} credits refunded)`,
+          p_related_id: null,
+          p_video_gen_id: null,
         })
-        console.log('[Content Route] Credit refunded after generation failure')
+        console.log(`[Content Route] ${creditCost} credit(s) refunded after generation exception`)
+      } catch (refundError) {
+        console.error('[Content Route] Failed to refund credits:', refundError)
       }
-    } catch (refundError) {
-      console.error('[Content Route] Failed to refund credit:', refundError)
     }
 
     return NextResponse.json(

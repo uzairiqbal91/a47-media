@@ -6,10 +6,14 @@ export const VISION_MODEL = 'meta-llama/llama-4-maverick'
 export const YOUTUBE_VISION_MODEL = 'meta-llama/llama-3.2-90b-vision-instruct'
 // For web page URL analysis — Gemini 2.0 Flash (very affordable, fast, great at structured JSON)
 export const GEMINI_FLASH_MODEL = 'google/gemini-2.0-flash-001'
+// For Perplexity web search pre-pass (enhance prompt context)
+export const PERPLEXITY_SONAR_MODEL = 'perplexity/sonar'
+// For lightweight classification (topic classifier gate)
+export const HAIKU_MODEL = 'anthropic/claude-haiku-4.5'
 const MAX_RETRIES = 3
 const RETRY_DELAY = 1000 // 1 second
 
-interface OpenRouterMessage {
+export interface OpenRouterMessage {
   role: 'system' | 'user' | 'assistant'
   content: string
 }
@@ -49,11 +53,12 @@ function isNonRetryable(status: number): boolean {
 async function callOpenRouterBase(
   payload: object,
   timeout: number,
-  label: string
+  label: string,
+  maxRetries: number = MAX_RETRIES
 ): Promise<string> {
   let lastError: Error | null = null
 
-  for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+  for (let attempt = 0; attempt < maxRetries; attempt++) {
     try {
       const response = await fetch(OPENROUTER_API_URL, {
         method: 'POST',
@@ -90,15 +95,43 @@ async function callOpenRouterBase(
       if (lastError.message.includes('OpenRouter') && isNonRetryable(parseInt(lastError.message.match(/error: (\d+)/)?.[1] || '0'))) {
         break
       }
-      if (attempt < MAX_RETRIES - 1) {
+      if (attempt < maxRetries - 1) {
         await new Promise(resolve => setTimeout(resolve, RETRY_DELAY * (attempt + 1)))
       }
     }
   }
 
   throw new Error(
-    `Failed ${label} after ${MAX_RETRIES} attempts. ${lastError?.message || ''}`
+    `Failed ${label} after ${maxRetries} attempts. ${lastError?.message || ''}`
   )
+}
+
+/**
+ * Call OpenRouter API with a full messages array (multi-turn).
+ * Used by refine-prompt and help/chat routes.
+ */
+export async function callOpenRouterWithMessages(
+  messages: OpenRouterMessage[],
+  options: {
+    temperature?: number
+    maxTokens?: number
+    model?: string
+    timeout?: number
+    responseFormat?: { type: 'json_object' }
+  } = {}
+): Promise<string> {
+  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat } = options
+
+  const payload = {
+    model: model || MODEL,
+    messages,
+    temperature,
+    max_tokens: maxTokens,
+    stream: false,
+    ...(responseFormat && { response_format: responseFormat }),
+  }
+
+  return callOpenRouterBase(payload, timeout, 'Messages API')
 }
 
 /**
@@ -113,9 +146,10 @@ export async function callOpenRouter(
     model?: string
     timeout?: number
     responseFormat?: { type: 'json_object' }
+    maxRetries?: number
   } = {}
 ): Promise<string> {
-  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat } = options
+  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, maxRetries } = options
 
   const payload: OpenRouterRequest & { response_format?: { type: string } } = {
     model: model || MODEL,
@@ -129,7 +163,7 @@ export async function callOpenRouter(
     ...(responseFormat && { response_format: responseFormat }),
   }
 
-  return callOpenRouterBase(payload, timeout, 'API')
+  return callOpenRouterBase(payload, timeout, 'API', maxRetries)
 }
 
 /**

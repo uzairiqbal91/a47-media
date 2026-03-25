@@ -80,7 +80,7 @@ export interface DownloadAndUploadParams {
 }
 
 export type DownloadAndUploadResult =
-  | { ok: true; storagePath: string; videoUrl: string; storageProvider: StorageProvider }
+  | { ok: true; storagePath: string; videoUrl: string; storageProvider: StorageProvider; fileSizeBytes: number }
   | { ok: false; reason: string }
 
 /**
@@ -120,5 +120,5 @@ export async function downloadAndUploadVideo(
   }
 
   const result = await uploadVideoToStorage(videoBuffer, publisherId, rowId, serviceClient)
-  return { ok: true, ...result }
+  return { ok: true, ...result, fileSizeBytes: videoBuffer.byteLength }
 }

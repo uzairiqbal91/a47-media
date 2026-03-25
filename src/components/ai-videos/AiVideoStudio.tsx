@@ -1,9 +1,13 @@
 'use client'
 
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, useCallback } from 'react'
 import { toast } from 'sonner'
+
 import { VideoGeneratorForm, type VideoGeneratorFormHandle } from './VideoGeneratorForm'
 import { VideoHistoryList } from './VideoHistoryList'
+import { VideoRefinementChat } from './VideoRefinementChat'
+import { GalleryViewToggle, getInitialViewMode, persistViewMode, type GalleryViewMode } from '@/components/shared/GalleryViewToggle'
+import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcessingIndicator'
 import type { AiVideoGeneration, ModelId } from '@/lib/ai/ai-video-models'
 
 export interface SubmitFormData {
@@ -11,6 +15,10 @@ export interface SubmitFormData {
   negativePrompt?: string
   model: ModelId
   options: Record<string, unknown>
+}
+
+interface SubmitMetadata {
+  parentVideoId?: string
 }
 
 // Cancellable sleep — clears timer on AbortSignal abort
@@ -30,18 +38,31 @@ function cancellableSleep(ms: number, signal: AbortSignal): Promise<void> {
 
 interface AiVideoStudioProps {
   initialVideos: AiVideoGeneration[]
+  maxConcurrent: number
 }
 
-export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
+export function AiVideoStudio({ initialVideos, maxConcurrent }: AiVideoStudioProps) {
   const [videos, setVideos] = useState<AiVideoGeneration[]>(initialVideos)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [retryData, setRetryData] = useState<Partial<SubmitFormData> | null>(null)
-  const [expandedId, setExpandedId] = useState<string | null>(null)
+  const [isRefining, setIsRefining] = useState(false)
+  const [refinementVideo, setRefinementVideo] = useState<AiVideoGeneration | null>(null)
+  const [viewMode, setViewMode] = useState<GalleryViewMode>(getInitialViewMode)
+
+  // Derive available slots from local video state — always in sync
+  const activeJobCount = videos.filter(v => ['pending', 'processing', 'downloading'].includes(v.status)).length
+  const availableSlots = Math.max(0, maxConcurrent - activeJobCount)
 
   // Map of id → AbortController — supports multiple concurrent polling jobs
   const abortMapRef = useRef<Map<string, AbortController>>(new Map())
   // Ref to form handle for focusing prompt textarea on retry
   const formRef = useRef<VideoGeneratorFormHandle>(null)
+  const galleryRef = useRef<HTMLDivElement>(null)
+
+  const handleViewModeChange = useCallback((mode: GalleryViewMode) => {
+    setViewMode(mode)
+    persistViewMode(mode)
+  }, [])
 
   async function pollJob(id: string) {
     const controller = new AbortController()
@@ -65,11 +86,6 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
           if (res.ok) {
             const video: AiVideoGeneration = await res.json()
             setVideos(prev => prev.map(v => v.id === id ? video : v))
-
-            if (video.status === 'completed' && video.video_url) {
-              // Auto-expand only if no row is currently expanded (don't interrupt user)
-              setExpandedId(prev => prev === null ? id : prev)
-            }
 
             if (['completed', 'failed', 'cancelled'].includes(video.status)) break
           }
@@ -113,7 +129,7 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  async function handleSubmit(formData: SubmitFormData) {
+  async function handleSubmit(formData: SubmitFormData, meta?: SubmitMetadata) {
     if (isSubmitting) return
     setIsSubmitting(true)
     setRetryData(null)
@@ -122,7 +138,10 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
       const res = await fetch('/api/ai-videos', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData),
+        body: JSON.stringify({
+          ...formData,
+          ...(meta?.parentVideoId && { parentVideoId: meta.parentVideoId }),
+        }),
       })
 
       if (res.status === 402) {
@@ -136,7 +155,7 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
       if (res.status === 429) {
         const { error } = await res.json().catch(() => ({ error: 'Too many requests' }))
         toast.error(error ?? 'Too many requests', {
-          description: 'Check your active videos in the panel on the right.',
+          description: 'Check your active videos in the gallery above.',
         })
         return
       }
@@ -175,20 +194,30 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
   }
 
   async function handleDelete(id: string) {
+    const video = videos.find(v => v.id === id)
+    const wasInProgress = video && ['pending', 'processing', 'downloading'].includes(video.status)
+
     const res = await fetch(`/api/ai-videos/${id}`, { method: 'DELETE' })
     if (res.ok) {
       // Abort any ongoing polling for this job
       const controller = abortMapRef.current.get(id)
       if (controller) controller.abort()
-      setVideos(prev => prev.filter(v => v.id !== id))
-      // Clear expanded state if the deleted video was expanded
-      setExpandedId(prev => prev === id ? null : prev)
+
+      if (wasInProgress) {
+        // Soft-cancel: keep row visible with cancelled status
+        setVideos(prev => prev.map(v =>
+          v.id === id ? { ...v, status: 'cancelled', credits_refunded: true } : v
+        ))
+      } else {
+        // Hard-delete: remove from list
+        setVideos(prev => prev.filter(v => v.id !== id))
+      }
     } else {
       toast.error('Failed to delete video')
     }
   }
 
-  function handleRetry(video: AiVideoGeneration) {
+  const handleRetry = useCallback((video: AiVideoGeneration) => {
     setRetryData({
       prompt: video.prompt,
       negativePrompt: video.negative_prompt ?? undefined,
@@ -197,54 +226,102 @@ export function AiVideoStudio({ initialVideos }: AiVideoStudioProps) {
     })
     // Focus the prompt textarea in the left panel (no window.scrollTo in split layout)
     setTimeout(() => formRef.current?.focusPrompt(), 50)
+  }, [])
+
+  const handleRefine = useCallback((video: AiVideoGeneration) => {
+    setRefinementVideo(video)
+    setIsRefining(true)
+  }, [])
+
+  function handleSubmitRefined(video: AiVideoGeneration, prompt: string, options: Record<string, unknown>) {
+    setIsSubmitting(true)
+    handleSubmit(
+      { prompt, model: video.model, options },
+      { parentVideoId: video.id }
+    )
   }
 
-  function handleToggleExpand(id: string) {
-    setExpandedId(prev => prev === id ? null : id)
+  function handleRefineComplete(prompt: string, options: Record<string, unknown>, action: 'prefill' | 'generate') {
+    if (!refinementVideo) return
+
+    if (action === 'prefill') {
+      setRetryData({ prompt, options, model: refinementVideo.model })
+      setIsRefining(false)
+      setRefinementVideo(null)
+      setTimeout(() => formRef.current?.focusPrompt(), 50)
+    } else {
+      setIsSubmitting(true)
+      handleSubmit(
+        { prompt, model: refinementVideo.model, options },
+        { parentVideoId: refinementVideo.id }
+      )
+      setIsRefining(false)
+      setRefinementVideo(null)
+    }
   }
+
+  const handleRefineBack = useCallback(() => {
+    setIsRefining(false)
+    setRefinementVideo(null)
+  }, [])
 
   return (
-    // Bleed out of the layout's padding to reclaim full viewport height
-    // Pattern matches CarouselEditor: h-[calc(100vh-80px)] -mx-4 lg:-mx-8 -my-8
-    <div className="flex flex-col h-[calc(100vh-80px)] -mx-4 lg:-mx-8 -my-8">
-      {/* Two-panel row — min-h-0 is essential to prevent overflow */}
-      <div className="flex flex-1 min-h-0 flex-col md:flex-row">
+    <div className="flex h-[calc(100vh-80px)] bg-background text-foreground">
+      {/* ── LEFT PANEL ── */}
+      <div className="w-[340px] flex-shrink-0 border-r border-border flex flex-col bg-background">
+        {isRefining && refinementVideo ? (
+          <VideoRefinementChat
+            video={refinementVideo}
+            onComplete={handleRefineComplete}
+            onBack={handleRefineBack}
+            availableSlots={availableSlots}
+          />
+        ) : (
+          <VideoGeneratorForm
+            ref={formRef}
+            onSubmit={handleSubmit}
+            isSubmitting={isSubmitting}
+            prefillData={retryData}
+            availableSlots={availableSlots}
+          />
+        )}
+      </div>
 
-        {/* Left panel — form, independently scrollable */}
-        <div className="w-full md:w-[380px] md:shrink-0 border-b md:border-b-0 md:border-r border-border overflow-y-auto">
-          <div className="p-4">
-            <VideoGeneratorForm
-              ref={formRef}
-              onSubmit={handleSubmit}
-              isSubmitting={isSubmitting}
-              prefillData={retryData}
-            />
+      {/* ── RIGHT GALLERY ── */}
+      <div className="flex-1 flex flex-col min-w-0 relative">
+        {/* Gallery header */}
+        <div className="sticky top-0 z-10 px-6 py-3 border-b border-border bg-background/95 backdrop-blur-sm flex items-center gap-2">
+          <h2 className="text-sm font-semibold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
+            My Videos
+          </h2>
+          {videos.length > 0 && (
+            <span className="text-xs text-muted-foreground">
+              ({videos.length})
+            </span>
+          )}
+          <div className="ml-auto">
+            <GalleryViewToggle mode={viewMode} onChange={handleViewModeChange} />
           </div>
         </div>
 
-        {/* Right panel — scrollable history list */}
-        <div className="flex-1 overflow-y-auto">
-          {/* Right panel header */}
-          <div className="px-4 py-3 border-b border-border flex items-center gap-2 sticky top-0 bg-background/95 backdrop-blur z-10">
-            <h2 className="text-sm font-semibold text-foreground">
-              My Videos
-            </h2>
-            {videos.length > 0 && (
-              <span className="text-xs text-muted-foreground">
-                ({videos.length})
-              </span>
-            )}
-          </div>
-
+        {/* Scrollable gallery */}
+        <div ref={galleryRef} className="flex-1 overflow-y-auto px-6 py-4">
           <VideoHistoryList
             videos={videos}
             onDelete={handleDelete}
             onRetry={handleRetry}
-            expandedId={expandedId}
-            onToggleExpand={handleToggleExpand}
+            onRefine={handleRefine}
+            onSubmitRefined={handleSubmitRefined}
+            availableSlots={availableSlots}
+            viewMode={viewMode}
           />
         </div>
 
+        <FloatingProcessingIndicator
+          processingCount={activeJobCount}
+          galleryRef={galleryRef}
+          processingSelector="[data-processing]"
+        />
       </div>
     </div>
   )

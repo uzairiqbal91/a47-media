@@ -1,12 +1,12 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { TemplateCard } from '@/components/figma/TemplateCard'
-import { getTemplates } from '@/lib/figma/api'
-import type { BackendTemplateListItem } from '@/lib/figma/api'
+import { getTemplates, deleteTemplate } from '@/lib/figma/api'
+import type { TemplateListItem } from '@/lib/figma/api'
 import { BrandKitColors } from '@/components/brand-kit/BrandKitColors'
 import { BrandKitGuidelines } from '@/components/brand-kit/BrandKitGuidelines'
 import { BrandKitAvatar } from '@/components/brand-kit/BrandKitAvatar'
@@ -15,7 +15,7 @@ import { DEFAULT_BRAND_COLORS } from '@/types/brand-kit'
 import type { BrandKit, BrandColors, BrandKitTemplate } from '@/types/brand-kit'
 import { VoicesHub } from '@/components/voices/VoicesHub'
 import Link from 'next/link'
-import { Download, Upload, AlertCircle, LayoutGrid, Loader2, Palette } from 'lucide-react'
+import { Download, Upload, AlertCircle, LayoutGrid, Loader2, Trash2 } from 'lucide-react'
 
 export default function TemplatesPage() {
   const searchParams = useSearchParams()
@@ -23,9 +23,14 @@ export default function TemplatesPage() {
   const initialTab = tabParam === 'brand-kit' ? 'brand-kit' : tabParam === 'voices' ? 'voices' : 'design-templates'
 
   // Figma templates state
-  const [templates, setTemplates] = useState<BackendTemplateListItem[]>([])
+  const [templates, setTemplates] = useState<TemplateListItem[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+
+  // Delete state
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null)
+  const [showDeleteAll, setShowDeleteAll] = useState(false)
+  const [isDeleting, setIsDeleting] = useState(false)
 
   // Brand kit state
   const [brandKit, setBrandKit] = useState<BrandKit | null>(null)
@@ -77,6 +82,40 @@ export default function TemplatesPage() {
     }
   }
 
+  const handleDeleteOne = useCallback((id: string) => {
+    const t = templates.find(t => t.id === id)
+    setDeleteTarget({ id, name: t?.name || 'this template' })
+  }, [templates])
+
+  const confirmDeleteOne = async () => {
+    if (!deleteTarget) return
+    setIsDeleting(true)
+    try {
+      await deleteTemplate(deleteTarget.id)
+      setTemplates(prev => prev.filter(t => t.id !== deleteTarget.id))
+      setDeleteTarget(null)
+    } catch (err: any) {
+      setError(err.message || 'Failed to delete template')
+    } finally {
+      setIsDeleting(false)
+    }
+  }
+
+  const confirmDeleteAll = async () => {
+    setIsDeleting(true)
+    try {
+      await Promise.all(templates.map(t => deleteTemplate(t.id)))
+      setTemplates([])
+      setShowDeleteAll(false)
+    } catch (err: any) {
+      setError(err.message || 'Failed to delete templates')
+      // Reload to get actual state
+      loadTemplates()
+    } finally {
+      setIsDeleting(false)
+    }
+  }
+
   return (
     <div className="p-8">
       {/* Header */}
@@ -115,19 +154,34 @@ export default function TemplatesPage() {
         {/* Design Templates Tab */}
         <TabsContent value="design-templates" className="space-y-6">
           {/* Action Buttons */}
-          <div className="flex items-center justify-end gap-3">
-            <Link href="/dashboard/templates/plugin">
-              <Button variant="outline" size="sm" className="gap-2">
-                <Download className="w-4 h-4" />
-                Get Plugin
-              </Button>
-            </Link>
-            <Link href="/dashboard/templates/upload">
-              <Button size="sm" className="gap-2">
-                <Upload className="w-4 h-4" />
-                Upload Template
-              </Button>
-            </Link>
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              {templates.length > 0 && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="gap-2 text-destructive hover:text-destructive hover:bg-destructive/5 border-destructive/30"
+                  onClick={() => setShowDeleteAll(true)}
+                >
+                  <Trash2 className="w-4 h-4" />
+                  Delete All ({templates.length})
+                </Button>
+              )}
+            </div>
+            <div className="flex items-center gap-3">
+              <Link href="/dashboard/templates/plugin">
+                <Button variant="outline" size="sm" className="gap-2">
+                  <Download className="w-4 h-4" />
+                  Get Plugin
+                </Button>
+              </Link>
+              <Link href="/dashboard/templates/upload">
+                <Button size="sm" className="gap-2">
+                  <Upload className="w-4 h-4" />
+                  Upload Template
+                </Button>
+              </Link>
+            </div>
           </div>
 
           {/* Error State */}
@@ -138,7 +192,7 @@ export default function TemplatesPage() {
                 <div className="flex-1">
                   <p className="font-semibold text-foreground mb-1">Failed to load templates</p>
                   <p className="text-sm text-muted-foreground">{error}</p>
-                  <Button variant="outline" size="sm" onClick={loadTemplates} className="mt-3">
+                  <Button variant="outline" size="sm" onClick={() => { setError(null); loadTemplates() }} className="mt-3">
                     Try Again
                   </Button>
                 </div>
@@ -172,10 +226,13 @@ export default function TemplatesPage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
               {templates.map((template) => (
                 <TemplateCard
-                  key={template.template_id}
-                  id={template.template_id}
+                  key={template.id}
+                  id={template.id}
                   name={template.name}
-                  inputFieldCount={template.input_fields.length}
+                  inputFieldCount={template.input_field_count}
+                  previewUrl={template.preview_url}
+                  dimensions={`${template.width}x${template.height}`}
+                  onDelete={handleDeleteOne}
                 />
               ))}
             </div>
@@ -211,6 +268,75 @@ export default function TemplatesPage() {
           <VoicesHub />
         </TabsContent>
       </Tabs>
+
+      {/* Delete Single Confirmation Modal */}
+      {deleteTarget && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+          <div className="rounded-lg border bg-card p-6 max-w-md w-full mx-4 shadow-xl">
+            <h3 className="text-lg font-display font-bold text-foreground mb-2">Delete Template?</h3>
+            <p className="text-muted-foreground text-sm mb-6">
+              Are you sure you want to delete <span className="font-semibold text-foreground">{deleteTarget.name}</span>? This action cannot be undone.
+            </p>
+            <div className="flex gap-3">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setDeleteTarget(null)}
+                disabled={isDeleting}
+                className="flex-1"
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="destructive"
+                size="sm"
+                onClick={confirmDeleteOne}
+                disabled={isDeleting}
+                className="flex-1 gap-2"
+              >
+                {isDeleting && <Loader2 className="w-4 h-4 animate-spin" />}
+                {isDeleting ? 'Deleting...' : 'Delete'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete All Confirmation Modal */}
+      {showDeleteAll && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+          <div className="rounded-lg border bg-card p-6 max-w-md w-full mx-4 shadow-xl">
+            <h3 className="text-lg font-display font-bold text-foreground mb-2">Delete All Templates?</h3>
+            <p className="text-muted-foreground text-sm mb-2">
+              This will permanently delete all <span className="font-semibold text-foreground">{templates.length} template{templates.length !== 1 ? 's' : ''}</span> and their layers.
+            </p>
+            <p className="text-destructive text-sm font-medium mb-6">
+              This action cannot be undone.
+            </p>
+            <div className="flex gap-3">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setShowDeleteAll(false)}
+                disabled={isDeleting}
+                className="flex-1"
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="destructive"
+                size="sm"
+                onClick={confirmDeleteAll}
+                disabled={isDeleting}
+                className="flex-1 gap-2"
+              >
+                {isDeleting && <Loader2 className="w-4 h-4 animate-spin" />}
+                {isDeleting ? 'Deleting...' : `Delete All (${templates.length})`}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

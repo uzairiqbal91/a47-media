@@ -124,6 +124,6 @@ export const STEP_DOWNSTREAM_FIELDS: Record<string, (keyof WizardData)[]> = {
   article: ['lens', 'format', 'angles', 'storyboard', 'content', 'runId', 'generatedImages', 'videoType'],
   lens: ['format', 'angles', 'storyboard', 'content', 'runId', 'generatedImages', 'videoType'],
   format: ['angles', 'storyboard', 'content', 'runId', 'generatedImages', 'videoType', 'presenterConfig', 'additionalArticles', 'articleDiscoveryStatus'],
-  angles: ['storyboard', 'content', 'generatedImages'],
+  angles: ['selectedAngle', 'storyboard', 'content', 'generatedImages'],
   storyboard: ['content', 'generatedImages'],
 }

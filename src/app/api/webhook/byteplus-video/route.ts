@@ -3,16 +3,15 @@
  * BytePlus sends status updates (queued → running → succeeded/failed) to this endpoint.
  *
  * Auth: secret token embedded in callback_url query param (?token=...)
- * On succeeded: downloads video from BytePlus CDN → uploads to storage → updates DB.
+ * On succeeded: marks completed with CDN URL immediately → background cron reuploads to storage.
  * Idempotency: CAS transition processing→downloading so only one handler can claim.
  */
 
 import { timingSafeEqual } from 'crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
-import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
-import { downloadAndUploadVideo } from '@/lib/storage/upload-video'
+import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 
 function safeCompare(a: string, b: string): boolean {
@@ -20,8 +19,8 @@ function safeCompare(a: string, b: string): boolean {
   return timingSafeEqual(Buffer.from(a), Buffer.from(b))
 }
 
-// Allow up to 120s for video download + reupload (same as [id]/route.ts)
-export const maxDuration = 120
+// No longer downloading/uploading — just DB writes. Keep 30s for safety.
+export const maxDuration = 30
 
 export async function POST(req: NextRequest) {
   // 1. Auth — verify secret token in query param
@@ -77,12 +76,16 @@ export async function POST(req: NextRequest) {
 
   // 5. Handle failed / expired
   if (status === 'failed' || status === 'expired') {
+    // Extract error detail from BytePlus callback body
+    const errBody = body.error && typeof body.error === 'object' ? body.error as Record<string, unknown> : null
+    const reason = errBody?.message || errBody?.code || body.message || body.reason
+    const errMsg = reason ? String(reason).slice(0, 200) : `Generation ${status}`
     await serviceClient
       .from('ai_video_generations')
-      .update({ status: 'failed', error_message: `Generation ${status}` })
+      .update({ status: 'failed', error_message: errMsg })
       .eq('id', row.id)
       .eq('status', 'processing')
-    await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, `generation ${status}`)
+    await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, errMsg)
     // Slot opened — drain pending queue (fire-and-forget; cron is safety net)
     drainPendingJobs(serviceClient).catch(err =>
       console.error('[byteplus-webhook] Background drain failed:', err)
@@ -90,18 +93,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ received: true })
   }
 
-  // 6. Handle succeeded — download video and upload to permanent storage
+  // 6. Handle succeeded — mark completed with CDN URL immediately, reupload later via cron
   if (status === 'succeeded' && videoUrl) {
-    // SSRF check
-    if (!isAllowedVideoUrl(videoUrl)) {
-      await serviceClient
-        .from('ai_video_generations')
-        .update({ status: 'failed', error_message: 'Invalid video URL from provider' })
-        .eq('id', row.id)
-      await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, 'invalid video URL')
-      return NextResponse.json({ received: true })
-    }
-
     // Idempotency guard — CAS transition processing → downloading.
     // Only one handler (webhook or poll) can claim the row; the loser's
     // WHERE clause won't match and .maybeSingle() returns null.
@@ -118,56 +111,26 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ received: true, ignored: true })
     }
 
-    console.log('[byteplus-webhook] Claimed row, starting download:', { rowId: row.id, videoUrl: videoUrl.slice(0, 80) })
+    const result = await handleVideoCompletion(serviceClient, row, videoUrl, 'webhook')
 
-    try {
-      // Download, validate, and upload to storage (shared with poll handler)
-      const dlResult = await downloadAndUploadVideo({
-        videoUrl,
-        publisherId: row.publisher_id,
-        rowId: row.id,
-        serviceClient,
-      })
-
-      if (!dlResult.ok) {
-        console.error('[byteplus-webhook] Download/upload failed:', { rowId: row.id, reason: dlResult.reason })
-        await serviceClient
-          .from('ai_video_generations')
-          .update({ status: 'failed', error_message: dlResult.reason })
-          .eq('id', row.id)
-        await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, dlResult.reason)
-        return NextResponse.json({ received: true })
-      }
-
-      await serviceClient
-        .from('ai_video_generations')
-        .update({
-          status: 'completed',
-          storage_path: dlResult.storagePath,
-          video_url: dlResult.videoUrl,
-          storage_provider: dlResult.storageProvider,
-          completed_at: new Date().toISOString(),
-        })
-        .eq('id', row.id)
-
-      console.log('[byteplus-webhook] Video completed:', { rowId: row.id, publicUrl: dlResult.videoUrl })
+    if (result.success) {
+      console.log('[byteplus-webhook] Video completed with CDN URL:', { rowId: row.id, videoUrl: videoUrl.slice(0, 80) })
       // Slot opened — drain pending queue (fire-and-forget; cron is safety net)
       drainPendingJobs(serviceClient).catch(err =>
         console.error('[byteplus-webhook] Background drain failed:', err)
       )
-      return NextResponse.json({ received: true })
-    } catch (err) {
-      console.error('[byteplus-webhook] Unexpected error during download/upload:', {
-        rowId: row.id,
-        error: err instanceof Error ? err.message : err,
-      })
+    } else if (result.retryable) {
       // Reset to processing so polling fallback can retry
+      console.error('[byteplus-webhook] Completion failed (retryable):', { rowId: row.id, reason: result.reason })
       await serviceClient
         .from('ai_video_generations')
         .update({ status: 'processing' })
         .eq('id', row.id)
-      return NextResponse.json({ received: true })
+    } else {
+      console.error('[byteplus-webhook] Completion failed (non-retryable):', { rowId: row.id, reason: result.reason })
     }
+
+    return NextResponse.json({ received: true })
   }
 
   // Unknown status or succeeded without video_url

@@ -4,21 +4,21 @@ import { sairaSemiCondensed, montserrat } from './fonts'
 import './globals.css'
 
 export const metadata: Metadata = {
-  title: 'Publisher Lens - Transform News Into Your Content',
-  description: 'AI-powered platform that converts verified news into publish-ready content across video, audio, text, and graphics—all in your unique brand voice.',
-  keywords: 'AI content creation, news automation, multi-format publishing, brand voice, content generation',
-  authors: [{ name: 'Publisher Lens' }],
+  title: 'A47 Media - AI Video Studio',
+  description: 'Create stunning AI-generated videos in seconds. AI-powered platform for video, audio, text, and graphics content creation.',
+  keywords: 'AI video generation, AI content creation, text to video, multi-format publishing, content generation',
+  authors: [{ name: 'A47 Media' }],
   openGraph: {
-    title: 'Publisher Lens - Transform News Into Your Content',
-    description: 'AI-powered platform that converts verified news into publish-ready content across video, audio, text, and graphics—all in your unique brand voice.',
+    title: 'A47 Media - AI Video Studio',
+    description: 'Create stunning AI-generated videos in seconds. AI-powered platform for video, audio, text, and graphics content creation.',
     type: 'website',
     locale: 'en_US',
-    siteName: 'Publisher Lens',
+    siteName: 'A47 Media',
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'Publisher Lens - Transform News Into Your Content',
-    description: 'AI-powered platform that converts verified news into publish-ready content across video, audio, text, and graphics.',
+    title: 'A47 Media - AI Video Studio',
+    description: 'Create stunning AI-generated videos in seconds. AI-powered platform for video, audio, text, and graphics content creation.',
   },
   robots: {
     index: true,

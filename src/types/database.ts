@@ -11,6 +11,7 @@ export interface Publisher {
   default_lens_id: string | null
   default_format: string | null
   interests: string[]
+  full_platform_access: boolean
   created_at: string
   updated_at: string
 }
@@ -524,6 +525,7 @@ export interface SelectionCriteria {
 export interface Automation {
   id: string
   publisher_id: string
+  client_workspace_id: string | null
   name: string
   status: AutomationStatus
   schedule_type: ScheduleType

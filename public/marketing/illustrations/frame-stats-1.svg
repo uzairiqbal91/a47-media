@@ -1,0 +1,22 @@
+<svg preserveAspectRatio="none" width="100%" height="100%" overflow="visible" style="display: block;" viewBox="0 0 725 143" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="Frame 85" clip-path="url(#clip0_0_908)">
+<g id="base">
+<path d="M824 228C824 198.059 813.563 168.41 793.285 140.748C773.008 113.086 743.286 87.9514 705.818 66.7797C668.349 45.6079 623.868 28.8135 574.913 17.3555C525.958 5.89739 473.488 -1.30878e-06 420.5 0C367.512 1.30878e-06 315.042 5.8974 266.087 17.3555C217.132 28.8135 172.651 45.6079 135.182 66.7797C97.714 87.9514 67.9924 113.086 47.7146 140.748C27.4368 168.41 17 198.059 17 228L824 228Z" fill="var(--fill-0, #9A88FD)"/>
+<path d="M824 228C824 198.059 813.563 168.41 793.285 140.748C773.008 113.086 743.286 87.9514 705.818 66.7797C668.349 45.6079 623.868 28.8135 574.913 17.3555C525.958 5.89739 473.488 -1.30878e-06 420.5 0C367.512 1.30878e-06 315.042 5.8974 266.087 17.3555C217.132 28.8135 172.651 45.6079 135.182 66.7797C97.714 87.9514 67.9924 113.086 47.7146 140.748C27.4368 168.41 17 198.059 17 228L824 228Z" fill="url(#paint0_radial_0_908)" fill-opacity="0.2" style="mix-blend-mode:multiply"/>
+<path d="M824 228C824 198.059 813.563 168.41 793.285 140.748C773.008 113.086 743.286 87.9514 705.818 66.7797C668.349 45.6079 623.868 28.8135 574.913 17.3555C525.958 5.89739 473.488 -1.30878e-06 420.5 0C367.512 1.30878e-06 315.042 5.8974 266.087 17.3555C217.132 28.8135 172.651 45.6079 135.182 66.7797C97.714 87.9514 67.9924 113.086 47.7146 140.748C27.4368 168.41 17 198.059 17 228L824 228Z" fill="url(#paint1_radial_0_908)" fill-opacity="0.35"/>
+</g>
+</g>
+<defs>
+<radialGradient id="paint0_radial_0_908" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(449.5 448.5) rotate(-87.7017) scale(448.861 576.144)">
+<stop offset="0.874822" stop-color="#9A88FD"/>
+<stop offset="1"/>
+</radialGradient>
+<radialGradient id="paint1_radial_0_908" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(381.5 65.5) rotate(5.39224) scale(367.125 367.125)">
+<stop stop-color="#9A88FD"/>
+<stop offset="1"/>
+</radialGradient>
+<clipPath id="clip0_0_908">
+<rect width="725" height="143" fill="white"/>
+</clipPath>
+</defs>
+</svg>

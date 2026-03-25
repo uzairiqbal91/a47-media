@@ -4,8 +4,8 @@ import type { SelectionCriteria } from '@/types/database'
 
 const MAX_AUTOMATIONS = 4
 
-// GET - List user's automations
-export async function GET() {
+// GET - List user's automations (optionally filtered by workspace)
+export async function GET(request: NextRequest) {
   try {
     const supabase = await createClient()
     const { data: { user } } = await supabase.auth.getUser()
@@ -14,7 +14,24 @@ export async function GET() {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    const { data: automations, error } = await supabase
+    const { searchParams } = new URL(request.url)
+    const workspaceId = searchParams.get('workspace_id')
+
+    // If workspace_id provided, verify ownership
+    if (workspaceId) {
+      const { data: workspace } = await supabase
+        .from('client_workspaces')
+        .select('id')
+        .eq('id', workspaceId)
+        .eq('created_by', user.id)
+        .single()
+
+      if (!workspace) {
+        return NextResponse.json({ error: 'Workspace not found' }, { status: 404 })
+      }
+    }
+
+    let query = supabase
       .from('automations')
       .select(`
         *,
@@ -29,6 +46,13 @@ export async function GET() {
         )
       `)
       .eq('publisher_id', user.id)
+
+    // Filter by workspace if provided
+    if (workspaceId) {
+      query = query.eq('client_workspace_id', workspaceId)
+    }
+
+    const { data: automations, error } = await query
       .order('created_at', { ascending: false })
 
     if (error) {
@@ -158,11 +182,28 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Topic description must be 500 characters or less' }, { status: 400 })
     }
 
+    // If workspace_id provided, verify ownership
+    let clientWorkspaceId: string | null = null
+    if (body.client_workspace_id) {
+      const { data: workspace } = await supabase
+        .from('client_workspaces')
+        .select('id')
+        .eq('id', body.client_workspace_id)
+        .eq('created_by', user.id)
+        .single()
+
+      if (!workspace) {
+        return NextResponse.json({ error: 'Workspace not found' }, { status: 404 })
+      }
+      clientWorkspaceId = body.client_workspace_id
+    }
+
     // Create automation
     const { data: automation, error } = await supabase
       .from('automations')
       .insert({
         publisher_id: user.id,
+        client_workspace_id: clientWorkspaceId,
         name: body.name.trim(),
         status: 'active',
         schedule_type: body.schedule_type,

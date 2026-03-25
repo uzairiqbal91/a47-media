@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useRef, useEffect, useCallback } from 'react'
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { Layer } from '@/lib/figma/types'
 
 interface CanvasPreviewProps {
@@ -8,12 +8,89 @@ interface CanvasPreviewProps {
   height: number
   layers: Layer[]
   selectedLayerId: string | null
-  onSelectLayer: (id: string) => void
+  onSelectLayer: (id: string | null) => void
   onUpdateLayer?: (id: string, updates: Partial<Layer>) => void
+  previewUrl?: string
   background?: {
     type: string
     color?: string
     stops?: { position: number; color: string }[]
+  }
+  zoom?: number
+  /** Native template width — used for responsive layer repositioning */
+  nativeWidth?: number
+  /** Native template height — used for responsive layer repositioning */
+  nativeHeight?: number
+}
+
+/**
+ * Responsive layer adaptation rules:
+ *
+ * When rendering a template at a different aspect ratio (e.g. native 1080x1350
+ * displayed as 1350x1350 for 1:1), layers must be repositioned intelligently.
+ *
+ * Strategy: The HEIGHT stays the same (canvasH === nativeH when using our
+ * height-based sizing). Only the WIDTH changes. So:
+ *   - Y positions stay exactly the same
+ *   - Layer heights stay exactly the same
+ *   - X positions are re-centered: shift by half the width difference
+ *   - Layer widths stay the same (content doesn't stretch)
+ *   - Background/oversized images: fill the entire canvas with object-fit cover
+ *   - Font sizes stay the same (height unchanged)
+ */
+function adaptLayer(
+  layer: Layer,
+  canvasW: number,
+  canvasH: number,
+  nativeW: number,
+  nativeH: number,
+): { x: number; y: number; w: number; h: number; fontSize: number } {
+  // Check if this is an oversized background image (extends beyond frame boundaries
+  // or covers >50% of native area). These should fill the entire canvas.
+  const isOversizedBg =
+    layer.type !== 'text' &&
+    (layer.x < -10 || layer.y < -10 ||
+     layer.x + layer.width > nativeW + 10 ||
+     layer.y + layer.height > nativeH + 10 ||
+     (layer.width * layer.height > nativeW * nativeH * 0.5 && !layer.requiresInput))
+
+  if (isOversizedBg) {
+    return {
+      x: 0,
+      y: 0,
+      w: canvasW,
+      h: canvasH,
+      fontSize: layer.fontSize || 16,
+    }
+  }
+
+  const scaleX = canvasW / nativeW
+  const scaleY = canvasH / nativeH
+
+  // Full-width layers (spanning ~full native width) should span full new width
+  const isFullWidth = layer.width >= nativeW * 0.85
+
+  // Scale X positions and widths proportionally — works for both
+  // narrower canvases (9x16) and wider canvases (1x1).
+  // Y scales by scaleY (usually 1.0 for height-matched canvases).
+  const fontScale = Math.min(scaleX, scaleY)
+
+  if (isFullWidth) {
+    return {
+      x: 0,
+      y: Math.round(layer.y * scaleY),
+      w: canvasW,
+      h: Math.round(layer.height * scaleY),
+      fontSize: (layer.fontSize || 16) * fontScale,
+    }
+  }
+
+  return {
+    x: Math.round(layer.x * scaleX),
+    y: Math.round(layer.y * scaleY),
+    w: Math.round(layer.width * scaleX),
+    h: Math.round(layer.height * scaleY),
+    fontSize: (layer.fontSize || 16) * fontScale,
   }
 }
 
@@ -25,7 +102,17 @@ export function CanvasPreview({
   onSelectLayer,
   onUpdateLayer,
   background,
+  zoom: zoomProp,
+  nativeWidth,
+  nativeHeight,
 }: CanvasPreviewProps) {
+  const nw = nativeWidth || width
+  const nh = nativeHeight || height
+  const isAdapted = nw !== width || nh !== height
+
+  // Use zoom prop if provided, otherwise compute a fitted scale (legacy fallback)
+  const scale = zoomProp ?? Math.min(500 / width, 700 / height, 1)
+
   const normalizeFont = useCallback((name: string) => {
     return name.replace(/([a-z])([A-Z])/g, '$1 $2')
   }, [])
@@ -59,11 +146,19 @@ export function CanvasPreview({
     document.head.appendChild(link)
   }, [layers, normalizeFont])
 
-  const maxWidth = 800
-  const maxHeight = 600
-  const scale = Math.min(maxWidth / width, maxHeight / height, 1)
-  const scaledWidth = width * scale
-  const scaledHeight = height * scale
+  // When zoom prop is provided, render at 1:1 (viewport handles scaling)
+  const renderScale = zoomProp ? 1 : scale
+  const displayWidth = width * renderScale
+  const displayHeight = height * renderScale
+
+  // Pre-compute adapted positions for all layers
+  const adaptedLayers = useMemo(() => {
+    if (!isAdapted) return null
+    return layers.map(layer => ({
+      id: layer.id,
+      adapted: adaptLayer(layer, width, height, nw, nh),
+    }))
+  }, [layers, width, height, nw, nh, isAdapted])
 
   // Drag state
   const [isDragging, setIsDragging] = useState(false)
@@ -74,11 +169,12 @@ export function CanvasPreview({
   const getLayerColor = (layer: Layer) => {
     switch (layer.type) {
       case 'text':
-        return { fill: 'rgba(0, 115, 103, 0.12)', stroke: '#007367' }
+        return { stroke: '#007367' }
       case 'image':
-        return { fill: 'rgba(34, 197, 94, 0.12)', stroke: '#16a34a' }
+        return { stroke: '#16a34a' }
       case 'decorative':
-        return { fill: 'rgba(107, 114, 128, 0.1)', stroke: '#9CA3AF' }
+      default:
+        return { stroke: '#9CA3AF' }
     }
   }
 
@@ -93,8 +189,11 @@ export function CanvasPreview({
   }
 
   // Drag handlers
+  const effectiveZoom = zoomProp ?? scale
+
   const handleMouseDown = useCallback((e: React.MouseEvent, layer: Layer) => {
     if (!onUpdateLayer) return
+    if (layer.locked) return
     e.preventDefault()
     e.stopPropagation()
 
@@ -122,8 +221,8 @@ export function CanvasPreview({
 
       if (dragDistanceRef.current < 3) return
 
-      const newX = Math.round(dragStartRef.current.layerX + deltaX / scale)
-      const newY = Math.round(dragStartRef.current.layerY + deltaY / scale)
+      const newX = Math.round(dragStartRef.current.layerX + deltaX / effectiveZoom)
+      const newY = Math.round(dragStartRef.current.layerY + deltaY / effectiveZoom)
       onUpdateLayer(dragLayerIdRef.current, { x: newX, y: newY })
     }
 
@@ -140,105 +239,151 @@ export function CanvasPreview({
       document.removeEventListener('mousemove', handleMouseMove)
       document.removeEventListener('mouseup', handleMouseUp)
     }
-  }, [isDragging, scale, onUpdateLayer])
+  }, [isDragging, effectiveZoom, onUpdateLayer])
 
   return (
-    <div className="flex-1 flex items-center justify-center p-6 bg-muted rounded-xl border border">
-      <div
-        className="relative overflow-hidden rounded-lg border border transition-all duration-300"
-        style={{
-          width: scaledWidth,
-          height: scaledHeight,
-          ...bgStyle,
-        }}
-      >
-        {layers.map((layer) => {
-          const colors = getLayerColor(layer)
-          const isSelected = layer.id === selectedLayerId
-          const isBeingDragged = isDragging && dragLayerIdRef.current === layer.id
+    <div
+      className="relative overflow-hidden"
+      onClick={() => onSelectLayer(null)}
+      style={{
+        width: displayWidth,
+        height: displayHeight,
+        ...bgStyle,
+      }}
+    >
+      {layers.map((layer, layerIndex) => {
+        if (layer.visible === false) return null
 
-          return (
-            <div
-              key={layer.id}
-              onMouseDown={(e) => handleMouseDown(e, layer)}
-              onClick={() => {
-                if (!onUpdateLayer) onSelectLayer(layer.id)
-              }}
-              className="absolute transition-all duration-150"
-              style={{
-                left: layer.x * scale,
-                top: layer.y * scale,
-                width: layer.width * scale,
-                height: layer.height * scale,
-                backgroundColor: layer.assetUrl ? 'transparent' : colors.fill,
-                border: isSelected ? `2px solid ${colors.stroke}` : layer.assetUrl ? 'none' : `2px solid ${colors.stroke}`,
-                borderRadius: 4,
-                opacity: layer.opacity,
-                boxShadow: isSelected ? `0 0 0 2px ${colors.stroke}` : 'none',
-                transform: (layer.rotation && !layer.assetUrl) ? `rotate(${layer.rotation}deg)` : undefined,
-                zIndex: 'auto',
-                cursor: onUpdateLayer ? (isBeingDragged ? 'grabbing' : 'grab') : 'pointer',
-                transition: isBeingDragged ? 'none' : 'box-shadow 0.15s, border 0.15s',
-                userSelect: 'none',
-              }}
-            >
-              {layer.type === 'text' ? (
-                layer.textContent ? (
-                  <div
-                    style={{
-                      position: 'absolute',
-                      inset: 0,
-                      display: 'flex',
-                      alignItems: 'center',
-                      padding: `${2 * scale}px ${4 * scale}px`,
-                      fontFamily: normalizeFont(layer.fontFamily || 'Inter'),
-                      fontWeight: layer.fontWeight || 400,
-                      fontSize: `${(layer.fontSize || 16) * scale}px`,
-                      lineHeight: 1.2,
-                      color: layer.textColor || '#111827',
-                      overflow: 'hidden',
-                      pointerEvents: 'none',
-                      wordBreak: 'break-word',
-                    }}
-                  >
-                    {layer.textContent}
-                  </div>
-                ) : null
-              ) : layer.assetUrl ? (
-                <img
-                  src={layer.assetUrl}
-                  alt={layer.name}
-                  draggable={false}
-                  style={{
-                    width: '100%',
-                    height: '100%',
-                    objectFit: 'fill',
-                    pointerEvents: 'none',
-                  }}
-                />
-              ) : null}
-              {isSelected && (
-                <span
-                  className="absolute -top-5 left-0 text-[10px] font-medium px-1.5 py-0.5 rounded whitespace-nowrap text-white"
-                  style={{ backgroundColor: colors.stroke }}
-                >
-                  {layer.name}
-                </span>
-              )}
-              {layer.requiresInput && (
-                <span
-                  className="absolute -top-5 right-0 text-[10px] font-medium px-1.5 py-0.5 rounded whitespace-nowrap flex items-center gap-0.5 bg-primary text-white"
-                >
-                  <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
-                    <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
-                  </svg>
-                  {layer.inputName || 'input'}
-                </span>
-              )}
-            </div>
-          )
-        })}
-      </div>
+        // Get adapted or native positions
+        const adapted = adaptedLayers?.find(a => a.id === layer.id)?.adapted
+        const lx = adapted ? adapted.x : layer.x
+        const ly = adapted ? adapted.y : layer.y
+        const lw = adapted ? adapted.w : layer.width
+        const lh = adapted ? adapted.h : layer.height
+        const lFontSize = adapted ? adapted.fontSize : (layer.fontSize || 16)
+
+        const colors = getLayerColor(layer)
+        const isSelected = layer.id === selectedLayerId
+        const isBeingDragged = isDragging && dragLayerIdRef.current === layer.id
+        const isLocked = layer.locked === true
+
+        const nativeArea = (nativeWidth || width) * (nativeHeight || height)
+        const isLargeBackground = layer.type !== 'text' && !layer.requiresInput && (
+          layer.x < -10 || layer.y < -10 ||
+          layer.x + layer.width > (nativeWidth || width) + 10 ||
+          layer.y + layer.height > (nativeHeight || height) + 10 ||
+          layer.width * layer.height > nativeArea * 0.5
+        )
+
+        const cursor = isLocked
+          ? 'default'
+          : onUpdateLayer
+            ? (isBeingDragged ? 'grabbing' : 'grab')
+            : 'pointer'
+
+        return (
+          <div
+            key={layer.id}
+            onMouseDown={(e) => handleMouseDown(e, layer)}
+            onClick={(e) => {
+              e.stopPropagation()
+              if (!onUpdateLayer) onSelectLayer(layer.id)
+            }}
+            className="absolute"
+            style={{
+              left: lx * renderScale,
+              top: ly * renderScale,
+              width: lw * renderScale,
+              height: lh * renderScale,
+              border: isSelected ? `2px solid ${colors.stroke}` : 'none',
+              borderRadius: layer.borderRadius ? layer.borderRadius * renderScale : (isSelected ? 4 : 0),
+              opacity: layer.opacity,
+              boxShadow: isSelected ? `0 0 0 2px ${colors.stroke}` : 'none',
+              transform: layer.rotation ? `rotate(${layer.rotation}deg)` : undefined,
+              zIndex: isSelected && !isLargeBackground ? 1000 : layerIndex + 1,
+              cursor,
+              transition: isBeingDragged ? 'none' : 'box-shadow 0.15s',
+              userSelect: 'none',
+              pointerEvents: isLargeBackground ? 'none' : 'auto',
+              // Render gradient stops as CSS gradient for overlay layers
+              ...(layer.type === 'overlay' && layer.gradientStops && layer.gradientStops.length >= 2
+                ? {
+                    background: `linear-gradient(180deg, ${layer.gradientStops.map(s => `${s.color} ${s.position * 100}%`).join(', ')})`,
+                  }
+                : {
+                    backgroundColor: layer.fillColor || 'transparent',
+                  }),
+            }}
+          >
+            {layer.assetUrl && layer.type !== 'text' && (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={layer.assetUrl}
+                alt={layer.name}
+                draggable={false}
+                loading="lazy"
+                decoding="async"
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  width: '100%',
+                  height: '100%',
+                  objectFit: 'fill',
+                  pointerEvents: 'none',
+                }}
+              />
+            )}
+
+            {layer.type === 'text' && layer.textContent && (
+              <div
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  display: 'flex',
+                  alignItems: layer.textAlign === 'center' ? 'center' : 'flex-start',
+                  justifyContent: layer.textAlign === 'center' ? 'center' : layer.textAlign === 'right' ? 'flex-end' : 'flex-start',
+                  fontFamily: normalizeFont(layer.fontFamily || 'Inter'),
+                  fontWeight: layer.fontWeight || 400,
+                  fontSize: `${lFontSize * renderScale}px`,
+                  lineHeight: layer.lineHeight
+                    ? (layer.lineHeight > 5 ? `${layer.lineHeight * renderScale}px` : layer.lineHeight)
+                    : 1.2,
+                  letterSpacing: layer.letterSpacing ? `${layer.letterSpacing * renderScale}px` : undefined,
+                  textAlign: layer.textAlign || 'left',
+                  color: layer.textColor || '#111827',
+                  overflow: 'visible',
+                  pointerEvents: 'none',
+                  wordBreak: 'break-word',
+                  whiteSpace: 'pre-wrap',
+                }}
+              >
+                {layer.textContent}
+              </div>
+            )}
+
+            {isSelected && (
+              <span
+                className="absolute -top-5 left-0 text-[10px] font-medium px-1.5 py-0.5 rounded whitespace-nowrap text-white"
+                style={{ backgroundColor: colors.stroke }}
+              >
+                {layer.name?.slice(0, 20)}
+                {isLocked && ' (locked)'}
+              </span>
+            )}
+
+            {layer.requiresInput && isSelected && (
+              <span
+                className="absolute -top-5 right-0 text-[10px] font-medium px-1.5 py-0.5 rounded whitespace-nowrap flex items-center gap-0.5 bg-primary text-white"
+              >
+                <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
+                  <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+                </svg>
+                {layer.inputName || 'input'}
+              </span>
+            )}
+          </div>
+        )
+      })}
     </div>
   )
 }

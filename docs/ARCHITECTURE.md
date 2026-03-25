@@ -1,14 +1,43 @@
 # A47 Media Workbench - Technical Architecture
 
-**Last Updated: March 13, 2026**
+**Last Updated: March 18, 2026**
 
 ## Overview
 
-A47 Media Workbench is an AI-powered content automation platform that transforms verified news articles into publish-ready multi-format content (video, audio, text, graphic) while maintaining authentic brand voice through the "House Lens" system.
+A47 Media Workbench is an AI-powered content automation platform that transforms verified news articles into publish-ready multi-format content (video, audio, text, graphic) while maintaining authentic brand voice through the “House Lens” system.
 
 **Core Philosophy**: Human-in-the-loop AI assistance where AI augments creativity, humans maintain control, and brand voice is sacred.
 
-See also: [Social Posting](SOCIAL-POSTING.md) (Library “Publish” modal + normalized posting state via `content_output_posts`).
+See also: [Workspace Model](WORKSPACE-MODEL.md) | [Agent Architecture](AGENT-ARCHITECTURE.md) | [Social Posting](SOCIAL-POSTING.md) | [Video Pipeline](VIDEO-PIPELINE.md) | [Carousel Rendering](CAROUSEL.md)
+
+## Mission Control (added Mar 2026)
+
+Agent-centric agency operations platform. Operators manage 3-5 clients via per-client AI agents.
+
+**New Routes (coexist with `/dashboard/`)**:
+- `/mission-control` — cross-workspace dashboard (stat cards, attention queue, agent activity)
+- `/w/[workspaceId]` — workspace detail (Chat + Feed, Content Library, Brand, Automations, Config tabs)
+- `/w/[workspaceId]/video/[id]` — smart video assembly (scene strip, preview, reorder, re-render)
+
+**New API Routes**:
+- `/api/workspaces/*` — CRUD, migrate, cutover-status
+- `/api/agent/[workspaceId]/chat` — SSE streaming agent chat (maxDuration=300)
+- `/api/content-feed` — paginated feed with cursor pagination
+- `/api/content-feed/[id]/review` — approve/reject
+- `/api/content-feed/[id]/publish` — publish to social platforms
+- `/api/w/[workspaceId]/video/[id]/*` — assembly, reorder, render
+
+**New Libraries**:
+- `src/lib/workspace/` — types, scoped client, migration, verification, credits
+- `src/lib/agent/` — agent loop, tools, workspace context, confidence scorer
+- `src/lib/automation/orchestrator.ts` — extracted `prepareRun()` + `routeByFormat()`
+
+**New Components**:
+- `src/components/workspace/` — ChatPanel, ChatMessage, ContentFeed, ContentFeedItem, WorkspaceSidebar, WorkspaceTabs, WorkspaceProvider, CreateWorkspaceDialog, PublishDialog, RejectDialog, ConfidenceBadge
+- `src/components/mission-control/` — MissionControlDashboard, MissionControlHeader
+- `src/components/video-assembly/` — SmartAssembly, SceneCard
+
+---
 
 ---
 
@@ -751,13 +780,19 @@ $$ LANGUAGE plpgsql SECURITY DEFINER;
 | Automation | n8n | Graphic generation |
 | Figma Backend | Custom Python service | Template rendering |
 
-### Design System
+### Design System (Redesign Feb 2026)
 
-- **Brand Color**: Teal (#007367)
-- **Visual Style**: Glassmorphism effects with backdrop blur
-- **Typography**: Inter font family
-- **Accessibility**: WCAG AA compliant
-- **Animation**: GPU-accelerated, 60fps target
+- **Brand Colors**: Red (#FF3C51) + Navy (#12122E), mapped to shadcn semantic tokens
+- **Fonts**: Saira Semi Condensed (headings, 500/600/700 weights) + Montserrat (body, 400/500/600)
+- **Font classes**: Use `font-['Saira_Semi_Condensed',sans-serif]` for headings, `font-['Montserrat',sans-serif]` for body
+- **Components**: shadcn/ui (Button, Input, Tabs, Separator, Accordion, Badge, Switch, Label) — no more LegacyButton
+- **Color tokens**: Use `bg-primary`, `text-primary`, `bg-secondary`, `text-foreground`, `text-muted-foreground`, `bg-muted`, `bg-card`, `border` (no raw `bg-brand`/`text-brand`)
+- **NEVER use**: `text-neutral-*`, `bg-neutral-*`, `border-neutral-*` hardcoded colors — always use semantic tokens
+- **NEVER use**: Glassmorphism (`bg-white/40 backdrop-blur-xl`, `bg-white/60`, `bg-white/80`) — use `bg-card`, `bg-muted/50`, `bg-background`
+- **Dark surfaces**: Inside dark backgrounds (e.g. AudioPlayer), use `bg-white/10`, `bg-white/20` instead of `bg-muted`
+- **Error states**: `bg-destructive/5 border-destructive/20 text-destructive`
+- **Sidebar**: Navy with `--sidebar-*` tokens, 8 nav items + Help at bottom
+- **Card radius**: Dashboard/Sources cards `rounded-[4px]`, others `rounded-lg`
 
 ---
 
@@ -939,26 +974,46 @@ graph TB
 
 ## Environment Variables
 
-```bash
-# Supabase
-NEXT_PUBLIC_SUPABASE_URL=https://cfsktcwxalknmohpuocg.supabase.co
-NEXT_PUBLIC_SUPABASE_ANON_KEY=[configured]
-SUPABASE_SERVICE_ROLE_KEY=[configured]
-
-# AI Services
-OPENROUTER_API_KEY=[configured]                    # Claude + Grok
-NEXT_PUBLIC_GEMINI_API_KEY=[configured]           # Infographics
-
-# n8n Automation
-N8N_GRAPHIC_WEBHOOK_URL=[configured]              # Image generation
-N8N_CALLBACK_SECRET=[configured]                  # Webhook auth
-
-# Figma Integration
-FIGMA_API_URL=http://72.62.254.27:8200           # Template backend
-
-# App Config
-NEXT_PUBLIC_SITE_URL=https://a47.app             # Production URL
-```
+| Variable | Purpose |
+|----------|---------|
+| `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase anonymous key |
+| `SUPABASE_SERVICE_ROLE_KEY` | Supabase service role (RLS bypass) |
+| `OPENROUTER_API_KEY` | AI (Claude + Grok) |
+| `DASHSCOPE_API_KEY` | TTS synthesis + Wan 2.6 T2I |
+| `ELEVENLABS_API_KEY` | ElevenLabs TTS (optional) |
+| `FIGMA_API_URL` | `http://72.62.254.27:8200` |
+| `N8N_GRAPHIC_WEBHOOK_URL` | Image generation |
+| `N8N_CALLBACK_SECRET` | Webhook auth |
+| `VIDEO_WORKER_URL` | `http://72.62.254.27:3100` |
+| `VIDEO_WORKER_SECRET` | Worker auth |
+| `PEXELS_API_KEY` | B-roll search (optional) |
+| `YT_PROXY_URL` | `http://136.113.202.246:3200` |
+| `YT_PROXY_SECRET` | Proxy auth |
+| `BYTEPLUS_AK/SK` | OmniHuman 1.5 (VPS) |
+| `ARK_API_KEYS` | Comma-separated BytePlus API keys for multi-account load balancing (N keys = N×10 concurrent). Falls back to single-key env vars if unset. |
+| `BYTEPLUS_MODELARK_API_KEY` | Seedance 1.5 T2V + Seedream T2I (single-account fallback; read first, falls back to `BYTEPLUS_API_KEY`) |
+| `BYTEPLUS_WEBHOOK_SECRET` | BytePlus webhook auth token (optional — polling fallback if unset) |
+| `MAX_GLOBAL_CONCURRENT_JOBS` | Global BytePlus concurrent limit (default: 10). Queue buffers excess. |
+| `MAX_USER_CONCURRENT_IMAGES` | Per-user concurrent image gen limit (default: 4) |
+| `YOUTUBE_CLIENT_ID/SECRET/REDIRECT_URI` | YouTube OAuth |
+| `TIKTOK_CLIENT_KEY/SECRET/REDIRECT_URI` | TikTok OAuth |
+| `FACEBOOK_APP_ID/SECRET/REDIRECT_URI` | Facebook OAuth |
+| `INSTAGRAM_APP_ID/SECRET/REDIRECT_URI` | Instagram OAuth |
+| `LINKEDIN_CLIENT_ID/SECRET/REDIRECT_URI` | LinkedIn OAuth |
+| `X_CLIENT_ID/SECRET/REDIRECT_URI` | X/Twitter OAuth |
+| `META_APP_ID/SECRET` | Meta token debug (used alongside Facebook OAuth) |
+| `ENABLE_BUNDLE_CACHE` | Remotion bundle cache (default: true) (VPS) |
+| `SCENE_CONCURRENCY` | Parallel scene processing limit (default: 2) (VPS) |
+| `DASHSCOPE_CONCURRENCY` | DashScope API call limit (default: 4) (VPS) |
+| `STRIPE_SECRET_KEY` | Stripe API secret key |
+| `STRIPE_WEBHOOK_SECRET` | Stripe webhook signing secret |
+| `STRIPE_PRICE_STARTER` | Stripe Price ID for Starter tier |
+| `STRIPE_PRICE_BASIC` | Stripe Price ID for Basic tier |
+| `STRIPE_PRICE_STANDARD` | Stripe Price ID for Standard tier |
+| `STRIPE_PRICE_PRO` | Stripe Price ID for Pro tier |
+| `STRIPE_PRICE_ENTERPRISE` | Stripe Price ID for Enterprise tier |
+| `NEXT_PUBLIC_SITE_URL` | `https://a47.app` |
 
 ---
 
@@ -1118,4 +1173,89 @@ logger.warn('Slow response', { duration: 5000 })
 
 ---
 
-**Architecture Last Reviewed**: February 13, 2026
+## Component & File Path Index
+
+### Core Wizard (6-step flow, 40/60 split layout)
+- `/src/components/wizard/ContentWizard.tsx` — Main orchestrator (40% left controls, 60% right panel)
+- `/src/components/wizard/Step1SelectArticle.tsx` — Two-tile layout: Browse A47 Articles + Search the Web
+- `/src/components/wizard/Step6ReviewStoryboard.tsx` — TOC left, section detail right panel
+- `/src/components/wizard/Step7GenerateContent.tsx` — Controls left, ContentOutputView right panel
+- `/src/components/wizard/right-panels/RecipeCard.tsx` — Steps 1-3 context accumulator (article + lens + format)
+- `/src/components/wizard/right-panels/AngleDetailView.tsx` — Step 4 angle detail display
+- `/src/components/wizard/right-panels/StoryboardSectionView.tsx` — Step 5 section detail with inline editing
+- `/src/components/wizard/right-panels/ContentOutputView.tsx` — Step 6-7 content output display
+
+### AI System
+- `/src/lib/ai/index.ts` — Barrel re-exports all prompts + utilities
+- `/src/lib/ai/openrouter.ts` — callOpenRouter, callOpenRouterVision, callOpenRouterImageGen, parseAIResponse. Vision models: VISION_MODEL (Llama 4 Maverick), YOUTUBE_VISION_MODEL (Llama 3.2 90B, exported)
+
+### Template System
+- `/src/lib/templates/getTemplatesForCarousel.ts` — Runtime DB query with selection_criteria
+- `/src/lib/templates/formatTemplatesForPrompt.ts` — Format templates for AI (human-readable + JSON)
+- `/src/lib/templates/enforceTextLimits.ts` — Server-side text limit enforcement + `buildTemplateLimitsLookup()` helper
+
+### Keyword Search
+- `/src/app/api/search/keyword/route.ts` — Grok live search + URL verification
+- `/src/app/api/search/process/route.ts` — Scrape + deep research + summarize + INSERT into news
+- `/src/components/wizard/KeywordSearchPanel.tsx` — Search UI (input → results → processing)
+- `/src/components/wizard/SearchResultCard.tsx` — Expandable cards with executive summary
+
+### Figma Integration
+- `/src/lib/figma/` — types, api, template-storage, content-mapper, actions (Server Action for large uploads)
+- `/src/components/figma/` — UI components for template editing/rendering
+- `/src/app/api/figma/` — Proxy routes with ownership checks (to `http://72.62.254.27:8200`)
+
+### Video Pipeline (VPS Worker)
+- `/worker/server.ts` — Express server, job queue, FFmpeg pipeline
+- `/worker/script-expander.ts` — AI expands storyboard beats → scene instructions
+- `/worker/scene-processor.ts` — TTS + I2V/T2I per scene (presenter/voiceover/kinetic modes)
+- `/worker/concurrency.ts` — p-queue bounded concurrency + async-mutex render lock
+- `/worker/pipeline/clip-acquirer.ts` — B-roll acquisition (YouTube → Pexels → T2I+Ken Burns fallback)
+- `/worker/pipeline/smart-timestamp.ts` — AI timestamp selection cascade
+- `/worker/pipeline/clip-scorer.ts` — Claude Haiku vision scoring of B-roll candidates
+- `/worker/pipeline/visual-orchestrator.ts` — Claude Sonnet narrative-aware B-roll query generation
+- `/worker/types.ts` — VideoTypeConfig, SceneInstruction, OverlayIntent types
+- `/worker/remotion/` — Remotion compositions (captions, text cards, overlays)
+- `/worker/remotion/render.ts` — 3 render functions. Per-render UUID dirs for parallel safety.
+- `/worker/remotion/bundle-cache.ts` — Webpack bundle caching (saves 15-30s/render)
+- `/worker/timing-orchestrator.ts` — Master timeline: scene offsets, whisper word chunks, A/V sync
+- `/worker/pipeline/tts.ts` — TTS synthesis with multi-model routing
+- `/worker/pipeline/omnihuman.ts` — BytePlus OmniHuman 1.5 API client
+- `/worker/pipeline/byteplus-signer.ts` — HMAC-SHA256 request signing
+
+### Carousel Editor (Live Text Rendering)
+- `/src/components/carousel-editor/CarouselEditor.tsx` — Main editor orchestrator (text-free BG fetch, Konva canvas)
+- `/src/components/carousel-editor/KonvaCanvas.tsx` — Konva slide canvas (baked + live text mode). React.memo + RAF-batched fontSize.
+- `/src/components/carousel/SeedreamImageField.tsx` — 3-tab image selector: Current | AI Generate | Upload Your Own
+- `/src/lib/carousel/template-layers.ts` — Template layer definitions for Konva (1080x1350 coordinate space)
+- `/src/app/api/carousel/[runId]/render-slide/route.ts` — Per-slide re-render (VPS ComfyUI proxy)
+- `/src/app/api/carousel/[runId]/save-overrides/route.ts` — Save carousel copy edits
+- `/src/app/api/webhook/n8n-callback/route.ts` — n8n callback: persists `generated_image_urls` + injects `sourceImageUrls`
+
+### AI Image Studio
+- `/src/components/ai-images/AiImageStudio.tsx` — Gallery-first layout orchestrator
+- `/src/components/ai-images/ImagePromptBar.tsx` — Sticky prompt bar with `forwardRef` + `setPrompt()` handle
+- `/src/components/ai-images/ImageGrid.tsx` — CSS masonry grid
+- `/src/components/ai-images/ImageLightbox.tsx` — Full-screen viewer with keyboard nav
+- `/src/lib/ai/ai-image-models.ts` — Types, constants, SSRF guard
+- `/src/app/api/ai-images/route.ts` — GET (list) + POST (validate → billing → generate → download/reupload)
+- Per-user concurrency: max 4. Daily rate limit: 20/day. Storage: `ai-generated-images` bucket.
+
+### Key API Routes
+- `/src/app/api/runs/[id]/content/refine/route.ts` — Content refinement (6 presets)
+- `/src/app/api/runs/[id]/content/route.ts` — Content generation (carousel/infographic/video/text/audio)
+- `/src/app/api/runs/[id]/storyboard/route.ts` — Storyboard generation (video-aware)
+- `/src/app/api/webhook/n8n-images/route.ts` — n8n image generation proxy
+- `/src/app/api/saved-articles/route.ts` — GET saved list, POST save article
+- `/src/app/api/automations/[id]/run/route.ts` — Manual "Run Now" trigger
+- `/src/app/api/help/chat/route.ts` — FAQ chatbot (Claude via OpenRouter)
+
+### Automations
+- `/src/components/automations/ScheduleAutomationWizard.tsx` — 5-step wizard
+- `/src/lib/automation/executor.ts` — executeAutomation(), updateAutomationStats(), createNotification()
+- `/src/lib/automation/pipeline.ts` — generateAnglesForRun, generateStoryboardForRun, generateContentForRun
+- `/src/lib/automation/scheduler.ts` — getDueAutomations() for cron-like scheduling
+
+---
+
+**Architecture Last Reviewed**: March 18, 2026

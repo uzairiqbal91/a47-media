@@ -15,7 +15,10 @@ import {
   Wand2,
   HelpCircle,
   Sparkles,
+  ImageIcon,
+  Settings,
 } from 'lucide-react'
+import { ALLOWED_ROUTES_FOR_GATED_USERS } from '@/lib/constants/feature-gating'
 
 export const navItems = [
   { label: 'Dashboard', href: '/dashboard', icon: Home },
@@ -26,6 +29,8 @@ export const navItems = [
   { label: 'Templates', href: '/dashboard/templates', icon: LayoutTemplate },
   { label: 'Automations', href: '/dashboard/automations', icon: Wand2 },
   { label: 'AI Videos', href: '/dashboard/ai-videos', icon: Sparkles },
+  { label: 'AI Images', href: '/dashboard/ai-images', icon: ImageIcon },
+  { label: 'Settings', href: '/dashboard/settings', icon: Settings },
 ]
 
 function isRouteActive(pathname: string | null, href: string): boolean {
@@ -38,13 +43,22 @@ interface NavSheetContentProps {
   onClose?: () => void
   /** When true, shows labels. When false, shows icon-only (collapsed sidebar). */
   showLabels?: boolean
+  /** When true, shows all nav items. When false, shows only allowed routes for gated users. */
+  isUnlocked?: boolean
 }
 
 /**
  * Shared nav content used by both the desktop sidebar and mobile Sheet.
  */
-export function NavSheetContent({ onClose, showLabels = true }: NavSheetContentProps) {
+export function NavSheetContent({ onClose, showLabels = true, isUnlocked = false }: NavSheetContentProps) {
   const pathname = usePathname()
+
+  const visibleItems = isUnlocked
+    ? navItems
+    : navItems.filter(item => ALLOWED_ROUTES_FOR_GATED_USERS.includes(item.href))
+
+  // Logo links to ai-videos for gated users, dashboard for unlocked
+  const logoHref = isUnlocked ? '/dashboard' : '/dashboard/ai-videos'
 
   return (
     <nav
@@ -58,7 +72,7 @@ export function NavSheetContent({ onClose, showLabels = true }: NavSheetContentP
         showLabels ? 'px-6 py-5' : 'px-6 py-5'
       )}>
         {showLabels ? (
-          <Link href="/dashboard" className="flex items-center gap-3" onClick={onClose}>
+          <Link href={logoHref} className="flex items-center gap-3" onClick={onClose}>
             <A47Logo variant="icon" className="text-[#F5F6FC] flex-shrink-0" />
             <div className="overflow-hidden">
               <h1 className="text-[#F5F6FC] font-['Saira_Semi_Condensed',sans-serif] text-lg font-bold leading-tight whitespace-nowrap">
@@ -70,7 +84,7 @@ export function NavSheetContent({ onClose, showLabels = true }: NavSheetContentP
             </div>
           </Link>
         ) : (
-          <Link href="/dashboard" className="flex justify-center w-full">
+          <Link href={logoHref} className="flex justify-center w-full">
             <A47Logo variant="icon" className="text-[#F5F6FC]" />
           </Link>
         )}
@@ -78,7 +92,7 @@ export function NavSheetContent({ onClose, showLabels = true }: NavSheetContentP
 
       {/* Nav Items */}
       <div className="flex-1 px-4 py-6 space-y-2">
-        {navItems.map((item) => {
+        {visibleItems.map((item) => {
           const active = isRouteActive(pathname, item.href)
           const Icon = item.icon
           return (

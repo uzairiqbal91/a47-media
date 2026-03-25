@@ -59,13 +59,16 @@ export async function POST(req: Request) {
           break
         }
 
-        // payment_intent can be string or PaymentIntent object
+        // payment_intent can be string, PaymentIntent object, or null ($0 checkouts with 100% off coupons)
         const paymentIntentId = typeof session.payment_intent === 'string'
           ? session.payment_intent
           : session.payment_intent?.id
 
-        if (!paymentIntentId) {
-          console.error('[Stripe Webhook] Missing payment_intent on session:', session.id)
+        // Fall back to session ID for $0 checkouts (100% off coupons produce no payment_intent)
+        const stripePaymentId = paymentIntentId ?? `cs_${session.id}`
+
+        if (!stripePaymentId) {
+          console.error('[Stripe Webhook] Missing payment_intent and session id:', session.id)
           break
         }
 
@@ -75,7 +78,7 @@ export async function POST(req: Request) {
           p_publisher_id: publisherId,
           p_amount: credits,
           p_description: `Credit purchase: ${tierName}`,
-          p_stripe_payment_id: paymentIntentId,
+          p_stripe_payment_id: stripePaymentId,
         })
 
         if (error) {
@@ -85,13 +88,13 @@ export async function POST(req: Request) {
         }
 
         if (data === -1) {
-          console.log('[Stripe Webhook] Already processed payment:', paymentIntentId)
+          console.log('[Stripe Webhook] Already processed payment:', stripePaymentId)
         } else {
           console.log('[Stripe Webhook] Credits added:', {
             publisherId,
             credits,
             newBalance: data,
-            paymentIntent: paymentIntentId,
+            paymentId: stripePaymentId,
           })
         }
         break

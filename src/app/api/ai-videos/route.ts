@@ -5,6 +5,7 @@ import { AI_VIDEO_MODELS, isValidModelId, calculateVideoCreditCost, isSeedanceRe
 import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
+import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount, getMaxGlobalConcurrent } from '@/lib/ai/byteplus-accounts'
 
 // Allow up to 120s for multi-quantity parallel API submissions
 export const maxDuration = 120
@@ -74,21 +75,36 @@ async function cleanupStaleJobs(
   )
 }
 
-// GET /api/ai-videos — list user's videos (newest first)
+// GET /api/ai-videos — list user's videos (newest first) + available concurrent slots
 export async function GET() {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const { data, error } = await supabase
-    .from('ai_video_generations')
-    .select('*')
-    .eq('publisher_id', user.id)
-    .order('created_at', { ascending: false })
-    .limit(50)
+  const [{ data, error }, { count: activeCount }] = await Promise.all([
+    supabase
+      .from('ai_video_generations')
+      .select('*')
+      .eq('publisher_id', user.id)
+      .order('created_at', { ascending: false })
+      .limit(50),
+    supabase
+      .from('ai_video_generations')
+      .select('*', { count: 'exact', head: true })
+      .eq('publisher_id', user.id)
+      .in('status', ['pending', 'processing', 'downloading']),
+  ])
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-  return NextResponse.json({ videos: data })
+
+  const maxConcurrent = parseIntEnv('MAX_USER_CONCURRENT_JOBS', 2)
+  const availableSlots = Math.max(0, maxConcurrent - (activeCount ?? 0))
+
+  // Strip internal fields (account_index) from client response
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const videos = (data ?? []).map(({ account_index, ...rest }: Record<string, unknown>) => rest)
+
+  return NextResponse.json({ videos, availableSlots, maxConcurrent })
 }
 
 // POST /api/ai-videos — submit a new generation job
@@ -108,7 +124,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Invalid request body' }, { status: 400 })
   }
 
-  const { prompt, negativePrompt, model, options } = body as Record<string, unknown>
+  const { prompt, negativePrompt, model, options, parentVideoId } = body as Record<string, unknown>
 
   // Server-side validation
   if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
@@ -136,12 +152,35 @@ export async function POST(req: NextRequest) {
 
   const negativePromptStr = (typeof negativePrompt === 'string' ? negativePrompt : undefined)
 
-  // Validate frame URLs point to user's own Supabase uploads (#188)
+  // Validate frame/reference URLs point to user's own Supabase uploads (#188)
   const firstFrameUrl = (typeof safeOptions.firstFrameUrl === 'string' && safeOptions.firstFrameUrl) || undefined
   const lastFrameUrl = (typeof safeOptions.lastFrameUrl === 'string' && safeOptions.lastFrameUrl) || undefined
+  const referenceImageUrl = (typeof safeOptions.referenceImageUrl === 'string' && safeOptions.referenceImageUrl) || undefined
 
-  if (!isValidFrameUrl(firstFrameUrl, user.id) || !isValidFrameUrl(lastFrameUrl, user.id)) {
-    return NextResponse.json({ error: 'Frame URLs must be uploaded via the frame upload endpoint' }, { status: 400 })
+  if (!isValidFrameUrl(firstFrameUrl, user.id) || !isValidFrameUrl(lastFrameUrl, user.id) || !isValidFrameUrl(referenceImageUrl, user.id)) {
+    return NextResponse.json({ error: 'Image URLs must be uploaded through the upload endpoint' }, { status: 400 })
+  }
+
+  // last_frame requires first_frame — reject early with a clear message
+  if (lastFrameUrl && !firstFrameUrl) {
+    return NextResponse.json({ error: 'Last frame requires a first frame' }, { status: 400 })
+  }
+
+  // Validate optional parentVideoId — must be owned by this user
+  // Note: parent_video_id column requires migration 20260317_add_parent_video_id.sql
+  let validatedParentVideoId: string | null = null
+  if (parentVideoId && typeof parentVideoId === 'string') {
+    const { data: parentRow } = await supabase
+      .from('ai_video_generations')
+      .select('id')
+      .eq('id', parentVideoId)
+      .eq('publisher_id', user.id)
+      .single()
+
+    if (parentRow) {
+      validatedParentVideoId = parentRow.id
+    }
+    // Silently skip if parent not found — non-critical tracking field
   }
 
   const serviceClient = await createServiceClient()
@@ -200,8 +239,8 @@ export async function POST(req: NextRequest) {
     )
   }
 
-  // Global concurrent limit — queue if at capacity instead of rejecting
-  const maxGlobalConcurrent = parseIntEnv('MAX_GLOBAL_CONCURRENT_JOBS', 10)
+  // Global concurrent limit — auto-derives from account count (N accounts × 50 slots)
+  const maxGlobalConcurrent = getMaxGlobalConcurrent()
 
   const shouldQueue = globalActiveCount !== null && globalActiveCount >= maxGlobalConcurrent
 
@@ -237,15 +276,17 @@ export async function POST(req: NextRequest) {
 
   // Build provider options (quantity NOT included — provider receives one call per video)
   const seedanceOpts: SeedanceOptions = {
-    ratio: (['21:9', '16:9', '4:3', '1:1', '3:4', '9:16', 'adaptive'].includes(safeOptions.ratio as string)
+    ratio: (['16:9', '4:3', '1:1', '3:4', '9:16', 'adaptive'].includes(safeOptions.ratio as string)
       ? safeOptions.ratio as string
       : '16:9'),
     duration,
     resolution,
-    generate_audio: typeof safeOptions.generateAudio === 'boolean' ? safeOptions.generateAudio : true,
+    generate_audio: typeof safeOptions.generateAudio === 'boolean' ? safeOptions.generateAudio
+      : typeof safeOptions.generate_audio === 'boolean' ? safeOptions.generate_audio : true,
     watermark: false,
     firstFrameUrl,
     lastFrameUrl,
+    referenceImageUrl,
   }
 
   // Webhook callback URL — only if secret is configured (graceful degradation)
@@ -273,6 +314,7 @@ export async function POST(req: NextRequest) {
     options: seedanceOpts,
     status: 'pending' as const,
     credit_cost: perVideoCost,
+    // parent_video_id set via best-effort update after insert (avoids breaking if migration not yet applied)
   }))
 
   const { data: insertedRows, error: insertError } = await serviceClient
@@ -295,6 +337,15 @@ export async function POST(req: NextRequest) {
   }
   const rowIds = insertedRows.map(r => r.id)
 
+  // Best-effort: set parent_video_id if column exists (migration may not be applied yet)
+  if (validatedParentVideoId) {
+    await serviceClient
+      .from('ai_video_generations')
+      .update({ parent_video_id: validatedParentVideoId } as Record<string, unknown>)
+      .in('id', rowIds)
+      .then(() => {}, () => {}) // silently ignore if column doesn't exist
+  }
+
   // Phase 2: Submit to provider or queue for later
   if (shouldQueue) {
     // At global capacity — rows stay as 'pending' with no external_task_id.
@@ -304,21 +355,43 @@ export async function POST(req: NextRequest) {
   }
 
   // Fast path — under global limit, submit immediately in parallel
+  // Get per-account load for least-loaded selection
+  const accountCounts = await getAccountCounts(serviceClient)
+
+  // Pre-assign accounts synchronously to avoid race condition in parallel submissions
+  // (Promise.allSettled runs callbacks concurrently — reading shared Map across await boundaries is unsafe)
+  const assignments = rowIds.map((rowId) => {
+    const accountIndex = pickLeastLoadedAccount(accountCounts)
+    if (accountIndex !== null) {
+      accountCounts.set(accountIndex, (accountCounts.get(accountIndex) || 0) + 1)
+    }
+    return { rowId, accountIndex }
+  })
+
   await Promise.allSettled(
-    rowIds.map(async (rowId) => {
+    assignments.map(async ({ rowId, accountIndex }) => {
       try {
-        const taskId = await submitSeedanceJob(prompt.trim(), seedanceOpts, negativePromptStr)
+        if (accountIndex === null) {
+          // All accounts full — leave as pending for drain to handle
+          console.log(`[ai-videos] All accounts full, leaving ${rowId} as pending`)
+          return
+        }
+        const apiKey = getKeyForAccount(accountIndex)
+
+        const taskId = await submitSeedanceJob(prompt.trim(), seedanceOpts, negativePromptStr, apiKey)
         await serviceClient
           .from('ai_video_generations')
-          .update({ status: 'processing', external_task_id: taskId })
+          .update({ status: 'processing', external_task_id: taskId, account_index: accountIndex })
           .eq('id', rowId)
       } catch (err) {
         console.error('[ai-videos] model submission error for row', rowId, ':', err)
+        const errDetail = err instanceof Error ? err.message : 'Unknown error'
+        const errMsg = `Failed to submit: ${errDetail}`.slice(0, 200)
         await serviceClient
           .from('ai_video_generations')
-          .update({ status: 'failed', error_message: 'Failed to submit to model API' })
+          .update({ status: 'failed', error_message: errMsg })
           .eq('id', rowId)
-        await refundVideoCredits(serviceClient, rowId, user.id, perVideoCost, 'submission failed')
+        await refundVideoCredits(serviceClient, rowId, user.id, perVideoCost, errMsg)
       }
     })
   )

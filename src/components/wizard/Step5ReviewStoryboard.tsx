@@ -16,6 +16,8 @@ interface Step5Props {
   nextStep: () => void
   prevStep: () => void
   onRightPanelUpdate: (content: React.ReactNode, key: string) => void
+  isActive?: boolean
+  onGenerationStateChange?: (isGenerating: boolean) => void
 }
 
 // -- TOC Item Type --
@@ -185,7 +187,9 @@ export function Step5ReviewStoryboard({
   updateWizardData,
   nextStep,
   prevStep,
-  onRightPanelUpdate
+  onRightPanelUpdate,
+  isActive,
+  onGenerationStateChange,
 }: Step5Props) {
   const [isGenerating, setIsGenerating] = useState(false)
   const [loadingStep, setLoadingStep] = useState(0)
@@ -238,7 +242,9 @@ export function Step5ReviewStoryboard({
   useEffect(() => {
     return () => {
       if (progressIntervalRef.current) clearInterval(progressIntervalRef.current)
+      onGenerationStateChange?.(false)
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   // Auto-generate on mount
@@ -255,8 +261,9 @@ export function Step5ReviewStoryboard({
     }
   }, [wizardData.runId, isGenerating])
 
-  // Push ALL sections to right panel as continuous scroll
+  // Push ALL sections to right panel as continuous scroll — re-syncs when step becomes active again
   useEffect(() => {
+    if (!isActive) return
     if (!displayStoryboard || isGenerating) return
 
     const angleName = wizardData.angles?.[wizardData.selectedAngle!]?.angle_title || wizardData.angles?.[wizardData.selectedAngle!]?.title || ''
@@ -283,10 +290,11 @@ export function Step5ReviewStoryboard({
       />,
       `storyboard-full-v${currentVersionNumber}-${editingSectionId || 'view'}-img${Object.keys(storyboardImages).length}-${isImagePolling}`
     )
-  }, [displayStoryboard, formatType, editingSectionId, currentVersionNumber, isGenerating, onRightPanelUpdate, tocItems, storyboardImages, isImagePolling])
+  }, [isActive, displayStoryboard, formatType, editingSectionId, currentVersionNumber, isGenerating, onRightPanelUpdate, tocItems, storyboardImages, isImagePolling])
 
-  // Push loading skeleton during generation
+  // Push loading skeleton during generation — re-syncs when step becomes active again
   useEffect(() => {
+    if (!isActive) return
     if (isGenerating) {
       onRightPanelUpdate(
         <div className="p-6 space-y-4 animate-pulse">
@@ -299,7 +307,7 @@ export function Step5ReviewStoryboard({
         'storyboard-generating'
       )
     }
-  }, [isGenerating, onRightPanelUpdate])
+  }, [isActive, isGenerating, onRightPanelUpdate])
 
   // -- TOC click-to-scroll --
   const handleTocClick = useCallback((sectionId: string) => {
@@ -436,6 +444,7 @@ export function Step5ReviewStoryboard({
   // -- Generation --
   const generateStoryboard = async () => {
     setIsGenerating(true)
+    onGenerationStateChange?.(true)
     setError(null)
     setLoadingStep(0)
 
@@ -481,6 +490,7 @@ export function Step5ReviewStoryboard({
       }
       setLoadingStep(0)
       setIsGenerating(false)
+      onGenerationStateChange?.(false)
     }
   }
 

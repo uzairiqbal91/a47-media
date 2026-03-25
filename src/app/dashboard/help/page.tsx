@@ -15,77 +15,75 @@ export default async function HelpPage() {
 
   const faqs = [
     {
-      question: 'What is a House Lens?',
-      answer: 'A House Lens is your brand voice profile that guides all AI content generation. It captures your unique perspective, tone, audience focus, and editorial style across 6 key sections: Brand Voice & Personality, Target Audience, Topics Covered, Tone & Style, Editorial Perspective, and Content Goals.'
+      question: 'How do I generate an AI video?',
+      answer: 'Go to AI Videos from the sidebar. Enter a text prompt describing the video you want — be specific about the scene, lighting, camera angle, and subject. Choose your resolution (720p or 1080p), then click Generate. Videos take 1–3 minutes to process. You can generate up to 2 videos at a time.'
     },
     {
-      question: 'How does the content generation workflow work?',
-      answer: 'The workflow has 6 steps: (1) Select an article from our news database or search the web, (2) Choose your House Lens, (3) AI generates story angles for you to pick from, (4) Review and edit the storyboard blueprint, (5) Generate your final content, (6) Refine with presets (Shorter, Longer, Casual, Formal, Add Data, More Story).'
+      question: 'How do I generate an AI image?',
+      answer: 'Go to AI Images from the sidebar. Enter a text prompt and choose your image size. You can generate 1–4 images per batch. Use negative prompts to exclude unwanted elements, and upload a reference image to guide the style. Generated images can also be used as references for video generation.'
     },
     {
-      question: 'Can I edit the AI-generated storyboards?',
-      answer: 'Yes! In Step 6, you can click "Edit" on any section to modify timing, narration, visuals, or any other field. Changes are saved directly to the current version without creating duplicates.'
+      question: 'What are credits and how do they work?',
+      answer: 'Credits are the currency for all content generation on A47 Media Workbench. Every generation — videos, images, text, audio, and graphics — costs credits. Your credit balance is shown in the header. When you run low, you can purchase more from Settings → Billing.'
     },
     {
-      question: 'What are refinement presets?',
-      answer: 'Refinement presets in Step 7 allow you to quickly adjust your content (make it Shorter, Longer, More Casual, More Formal, Add Data, or More Story). Each refinement creates a new version that you can compare with previous versions.'
+      question: 'How much do videos and images cost?',
+      answer: 'AI Video: 1 credit per second at 720p, 2 credits per second at 1080p (e.g., a 5-second 720p video costs 5 credits). AI Image: 1 credit per image. Content workflow outputs: text = 1 credit, graphic = 5 credits, audio = 10 credits, video = 30 credits.'
     },
     {
-      question: 'How do I create multiple House Lenses?',
-      answer: 'Go to House Lens → Create New Lens from the sidebar. You can build lenses from Q&A or by uploading sample content. Each lens can serve different brands, audiences, or content strategies.'
+      question: 'How do I buy more credits?',
+      answer: 'Go to Settings → Billing tab. Choose from five credit packages: Starter (60 credits, $15), Basic (300 credits, $60), Standard (600 credits, $110), Pro (1,800 credits, $310), or Enterprise (3,600 credits, $600). Payment is via Stripe and credits are added instantly.'
     },
     {
-      question: 'Where can I find my completed content?',
-      answer: 'All completed content is saved in My Library. You can view full details including the article source, selected angle, storyboard, and final content with a copy-to-clipboard button.'
+      question: 'What happens if my video or image generation fails?',
+      answer: 'If a generation fails, your credits are automatically refunded. You\'ll see the refund in your transaction history under Settings → Billing. Simply try again with the same or a modified prompt.'
     },
     {
-      question: 'What output formats are supported?',
-      answer: 'A47 Media Workbench supports 4 format categories: Video (short-form/long-form with timing and shot descriptions), Audio (podcast/interview scripts with pacing cues), Text (blog posts, newsletters, Twitter threads with SEO), and Graphic (infographics, carousels with design specs).'
+      question: 'What video resolution and duration options are available?',
+      answer: 'Videos can be generated at 720p (1 credit/second) or 1080p (2 credits/second). Duration ranges from 4 to 12 seconds. You can generate 1–4 videos per batch to experiment with different results.'
     },
     {
-      question: 'How are versions handled?',
-      answer: 'Angles, styles, and storyboards use version tracking. Regenerating creates a new version with Previous/Next controls. Content refinements also create versions with comparison views. You can switch between versions and mark any as current.'
+      question: 'Can I use AI images as reference for video generation?',
+      answer: 'Yes! In AI Images, click on a completed image and select "Use as Reference". This sets it as the reference image for your next generation. You can also use reference images in AI Videos to guide the visual style.'
+    },
+    {
+      question: 'What are the Seedance hackathon competition categories?',
+      answer: 'There are three categories, each with an RM 2,000 prize: (1) AI News Anchor — create realistic AI-generated news anchors delivering headlines, (2) Social Media Brand Avatar — design AI avatars for TikTok or Instagram Reels, (3) AI Explainer — produce educational explainer videos using AI.'
+    },
+    {
+      question: 'Tips for creating great AI videos',
+      answer: 'Be specific in your prompt — describe the scene, subject, lighting, camera angle, and mood. Use short, clear sentences. Experiment with different prompts and compare results. Use AI Images to create reference visuals first, then use them to guide video generation. Generate multiple variations and pick the best one.'
     },
     {
       question: 'Is my data secure?',
-      answer: 'Yes. All data is stored in Supabase with Row Level Security (RLS) ensuring you can only access your own content. Authentication is handled securely through Supabase Auth. We never share your House Lens or content outputs with third parties.'
-    },
-    {
-      question: 'What should I do if content generation fails?',
-      answer: 'If generation fails (usually due to AI timeout or JSON parsing errors), simply click "Try Again" or "Regenerate". The system will retry with the same inputs. If issues persist, try with a different article or contact support.'
+      answer: 'Yes. All data is stored securely with Row Level Security (RLS) ensuring you can only access your own content. Authentication is handled securely through Supabase Auth. We never share your content or data with third parties.'
     },
   ]
 
   const gettingStarted = [
     {
       step: 1,
-      title: 'Create Your First House Lens',
-      description: 'Go to Dashboard → House Lens → Create New. Answer questions about your brand voice, audience, and editorial style, or upload 2-3 sample articles for AI to infer your style.',
-      link: '/dashboard/lens'
+      title: 'Generate Your First AI Video',
+      description: 'Go to AI Videos from the sidebar. Type a descriptive prompt for your video — include details about the scene, subject, lighting, and camera angle. Choose 720p or 1080p resolution and click Generate.',
+      link: '/dashboard/ai-videos'
     },
     {
       step: 2,
-      title: 'Browse Trending Sources',
-      description: 'Visit the Dashboard to explore curated news articles from trusted sources. Use filters to find stories relevant to your audience and topics, or search the web for any topic.',
-      link: '/dashboard'
+      title: 'Create AI Images',
+      description: 'Go to AI Images to generate reference visuals or standalone images. Use negative prompts to refine results and upload reference images to guide the style.',
+      link: '/dashboard/ai-images'
     },
     {
       step: 3,
-      title: 'Start Your First Content Run',
-      description: 'Click Dashboard → Create to launch the content wizard. Select an article, choose your lens and format, then let AI generate angles, styles, and storyboards.',
-      link: '/dashboard/create'
+      title: 'Experiment and Iterate',
+      description: 'Generate multiple variations with different prompts. Use the Refinement Chat on AI Videos to iterate on your best results. Compare outputs and refine until you\'re happy.',
+      link: '/dashboard/ai-videos'
     },
     {
       step: 4,
-      title: 'Review and Refine',
-      description: 'Review AI-generated angles and storyboards. Use the Edit button to customize any section. Generate content and use refinement presets (Shorter, Longer, Casual, Formal, Add Data, More Story) to polish it.',
-      link: '/dashboard/create'
-    },
-    {
-      step: 5,
-      title: 'Access Your Content',
-      description: 'Find all completed content in My Library. Copy final content to your clipboard and paste into your publishing platform (WordPress, TikTok, Twitter, etc.).',
-      link: '/dashboard/library'
+      title: 'Manage Your Credits',
+      description: 'Your credit balance is shown in the header. Track usage in Settings → Billing. Purchase more credits when you need them — packages start at $15 for 60 credits.',
+      link: '/dashboard/settings'
     },
   ]
 
@@ -124,7 +122,7 @@ export default async function HelpPage() {
                   href={item.link}
                   className="inline-flex items-center gap-2 text-primary hover:text-primary/80 font-semibold text-sm transition-colors"
                 >
-                  Go to {item.title.includes('Articles') ? 'Articles' : item.title.includes('Lens') ? 'House Lens' : item.title.includes('History') ? 'History' : 'Create'}
+                  Get Started
                   <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
                   </svg>
@@ -180,7 +178,7 @@ export default async function HelpPage() {
         </p>
         <div className="flex flex-col sm:flex-row gap-4">
           <a
-            href="mailto:support@publisherlens.com"
+            href="mailto:support@a47media.com"
             className="inline-flex items-center justify-center gap-2 px-6 py-3 bg-primary text-white rounded-xl font-semibold hover:bg-primary/90 transition-all"
           >
             <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
