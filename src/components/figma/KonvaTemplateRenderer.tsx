@@ -17,6 +17,7 @@ interface MaskedImage {
   visH: number
 }
 
+
 export interface KonvaTemplateRendererProps {
   width: number
   height: number
@@ -30,6 +31,8 @@ export interface KonvaTemplateRendererProps {
     color?: string
     stops?: { position: number; color: string }[]
   }
+  /** Figma composite preview — renders as base image for pixel-perfect static elements */
+  previewUrl?: string
   containerWidth: number
   containerHeight: number
   interactive?: boolean
