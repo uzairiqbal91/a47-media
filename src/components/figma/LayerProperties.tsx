@@ -56,6 +56,8 @@ export function LayerProperties({ layer, onUpdate, onClose }: LayerPropertiesPro
       case 'text': return 'bg-primary/10 text-primary'
       case 'image': return 'bg-green-50 text-green-700'
       case 'decorative': return 'bg-muted text-muted-foreground'
+      case 'overlay': return 'bg-purple-50 text-purple-700'
+      case 'shape': return 'bg-orange-50 text-orange-700'
     }
   }
 

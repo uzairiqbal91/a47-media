@@ -68,6 +68,8 @@ async function extractAndUploadImages(json: Record<string, unknown>): Promise<Re
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) throw new ApiError(401, 'Not authenticated')
 
+  const userId = user.id
+
   // Deep clone to avoid mutating the original
   const clone = JSON.parse(JSON.stringify(json))
 
@@ -86,7 +88,7 @@ async function extractAndUploadImages(json: Record<string, unknown>): Promise<Re
     // Extract known base64 fields
     for (const key of ['exportedImage', 'layerPreview', 'framePreview']) {
       if (typeof obj[key] === 'string' && obj[key].length > MIN_EXTRACT_LENGTH) {
-        const blobPath = `${user.id}/${stagingId}/${blobs.length}.png`
+        const blobPath = `${userId}/${stagingId}/${blobs.length}.png`
         blobs.push({ path: blobPath, base64: obj[key] })
         obj[key] = `__staged__:${blobPath}`
       }
@@ -96,7 +98,7 @@ async function extractAndUploadImages(json: Record<string, unknown>): Promise<Re
     if (Array.isArray(obj.fills)) {
       for (const fill of obj.fills) {
         if (fill && typeof fill.imageData === 'string' && fill.imageData.length > MIN_EXTRACT_LENGTH) {
-          const blobPath = `${user.id}/${stagingId}/${blobs.length}.png`
+          const blobPath = `${userId}/${stagingId}/${blobs.length}.png`
           blobs.push({ path: blobPath, base64: fill.imageData })
           fill.imageData = `__staged__:${blobPath}`
         }
@@ -138,6 +140,7 @@ async function extractAndUploadImages(json: Record<string, unknown>): Promise<Re
 
   return clone
 }
+
 
 // --- API functions ---
 

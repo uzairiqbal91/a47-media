@@ -9,48 +9,8 @@
  *   - "BREAKING NEWS" text moves to absolute position (70, 939)
  */
 
-interface PluginChild {
-  name: string
-  id: string
-  type: string
-  x: number
-  y: number
-  width: number
-  height: number
-  fills?: any[]
-  children?: PluginChild[]
-  [key: string]: any
-}
-
-interface PluginFrame {
-  name: string
-  id: string
-  type: string
-  width: number
-  height: number
-  background?: any[]
-  children: PluginChild[]
-  framePreview?: string
-  [key: string]: any
-}
-
-interface PluginJson {
-  plugin_version?: string
-  export_date?: string
-  source_file?: string
-  pages: {
-    name: string
-    id: string
-    frames: PluginFrame[]
-  }[]
-}
-
-function rgbaToHex(color: { r: number; g: number; b: number; a?: number }): string {
-  const r = Math.round(color.r * 255)
-  const g = Math.round(color.g * 255)
-  const b = Math.round(color.b * 255)
-  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`
-}
+import type { PluginChild, PluginJson } from './types'
+import { rgbaToHex } from './types'
 
 function flattenChildren(
   children: PluginChild[],
@@ -276,13 +236,7 @@ export function flattenPluginJson(pluginJson: PluginJson): FlattenResult {
       ...page,
       frames: page.frames.map(frame => {
         const flatChildren = flattenChildren(frame.children, 0, 0)
-        console.log(
-          `[flattenPluginJson] Frame "${frame.name}": ${frame.children.length} children → ${flatChildren.length} flattened layers`
-        )
         for (const child of flatChildren) {
-          console.log(
-            `  [flatten] "${child.name}" type=${child.type} pos=(${child.x}, ${child.y}) size=${child.width}x${child.height}${child._fillColor ? ` fillColor=${child._fillColor}` : ''}${child.cornerRadius ? ` cornerRadius=${child.cornerRadius}` : ''}${child._clipBounds ? ` clipBounds=(${child._clipBounds.x},${child._clipBounds.y},${child._clipBounds.width}x${child._clipBounds.height})` : ''}`
-          )
           if (child._fillColor) {
             fillColorMap[child.id] = child._fillColor
           }

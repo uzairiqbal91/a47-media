@@ -22,9 +22,19 @@ export async function POST(request: NextRequest) {
 
     // Handle client-side rendered image upload
     if (body.image_data_url && body.template_id) {
+      // Validate template_id is a UUID (prevent path traversal)
+      if (typeof body.template_id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.template_id)) {
+        return NextResponse.json({ error: 'Invalid template_id' }, { status: 400 })
+      }
+
       const base64 = body.image_data_url.split(',')[1]
       if (!base64) {
         return NextResponse.json({ error: 'Invalid image data URL' }, { status: 400 })
+      }
+
+      // Size check before decoding (5MB base64 ≈ 3.75MB decoded)
+      if (base64.length > 5 * 1024 * 1024) {
+        return NextResponse.json({ error: 'Image data too large' }, { status: 413 })
       }
 
       const buffer = Buffer.from(base64, 'base64')
@@ -41,6 +51,7 @@ export async function POST(request: NextRequest) {
         console.error('[Figma Render] Upload error:', uploadError)
         return NextResponse.json({ error: 'Failed to upload rendered image' }, { status: 500 })
       }
+
 
       const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || ''
       const imageUrl = `${supabaseUrl}/storage/v1/object/public/figma_templates/${filename}`

@@ -5,8 +5,18 @@ import { Stage, Layer as KonvaLayer, Group, Image as KonvaImage, Text, Rect } fr
 import KonvaLib from 'konva'
 import type Konva from 'konva'
 import type { Layer } from '@/lib/figma/types'
+import { computeClipArea } from '@/lib/figma/types'
 
 // --- Types ---
+
+interface MaskedImage {
+  canvas: HTMLCanvasElement
+  visX: number
+  visY: number
+  visW: number
+  visH: number
+}
+
 
 export interface KonvaTemplateRendererProps {
   width: number
@@ -246,8 +256,7 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
 
       for (const [key, url] of entries) {
         // Use proxy for external URLs to bypass CORS
-        const isUserInput = key.startsWith('input_')
-        const loadUrl = isUserInput ? proxyUrl(url) : proxyUrl(url)
+        const loadUrl = proxyUrl(url)
 
         // Check cache first (survives strict mode double-fire)
         const cached = imageCacheRef.current.get(loadUrl)
@@ -345,8 +354,11 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
     // (exported by Figma with mask/clip baked in), apply the asset's alpha channel as a mask
     // to the user image. This preserves clip shapes that Figma doesn't export as data.
     // Canvas is sized to the VISIBLE area (not full oversized layer) so cover-crop is correct.
+    // Per-layer caching: only recomputes when a specific layer's inputs change.
+    const maskedCacheRef = useRef<Map<string, { key: string; image: MaskedImage }>>(new Map())
+
     const maskedImages = useMemo(() => {
-      const result: Record<string, HTMLCanvasElement & { _visX: number; _visY: number; _visW: number; _visH: number }> = {}
+      const result: Record<string, MaskedImage> = {}
       for (const layer of layers) {
         if (layer.type !== 'image') continue
         const userImg = loadedImages[`input_${layer.id}`]
@@ -357,6 +369,14 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
         const ah = assetImg.naturalHeight || assetImg.height
         if (aw < 1 || ah < 1) continue
 
+        // Per-layer cache key
+        const cacheKey = `${layer.id}:${userImg.src}:${assetImg.src}:${width}:${height}`
+        const cached = maskedCacheRef.current.get(layer.id)
+        if (cached && cached.key === cacheKey) {
+          result[layer.id] = cached.image
+          continue
+        }
+
         // Compute adapted layer bounds
         const adapted = isAdapted ? adaptLayerToFormat(layer, width, height, nw, nh) : null
         const lx = adapted ? adapted.x : layer.x
@@ -364,27 +384,12 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
         const lw = adapted ? adapted.w : layer.width
         const lh = adapted ? adapted.h : layer.height
 
-        // Compute visible area (intersect layer bounds with clip/canvas bounds)
-        // ClipBounds always map proportionally — they're structural containers, not visual elements
-        const cb = layer.clipBounds
-        let clipX0 = 0, clipY0 = 0, clipX1 = width, clipY1 = height
-        if (cb && isAdapted) {
-          const cbScaleX = width / nw
-          const cbScaleY = height / nh
-          clipX0 = Math.round(cb.x * cbScaleX)
-          clipY0 = Math.round(cb.y * cbScaleY)
-          clipX1 = Math.round((cb.x + cb.width) * cbScaleX)
-          clipY1 = Math.round((cb.y + cb.height) * cbScaleY)
-        } else if (cb) {
-          clipX0 = cb.x
-          clipY0 = cb.y
-          clipX1 = cb.x + cb.width
-          clipY1 = cb.y + cb.height
-        }
-        const visX = Math.max(clipX0, lx)
-        const visY = Math.max(clipY0, ly)
-        const visW = Math.max(1, Math.min(clipX1, lx + lw) - visX)
-        const visH = Math.max(1, Math.min(clipY1, ly + lh) - visY)
+        // Compute visible area using shared helper
+        const clip = computeClipArea(layer.clipBounds, isAdapted, width, height, nw, nh)
+        const visX = Math.max(clip.x0, lx)
+        const visY = Math.max(clip.y0, ly)
+        const visW = Math.max(1, Math.min(clip.x1, lx + lw) - visX)
+        const visH = Math.max(1, Math.min(clip.y1, ly + lh) - visY)
 
         // Map visible area back to asset pixel coordinates
         const srcX = lw > 0 ? ((visX - lx) / lw) * aw : 0
@@ -392,12 +397,9 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
         const srcW = lw > 0 ? (visW / lw) * aw : aw
         const srcH = lh > 0 ? (visH / lh) * ah : ah
 
-        // Check if asset has meaningful transparency in the visible area.
-        // If mostly opaque (e.g. weather template with baked-in circle overlay),
-        // skip masking — the user image should just cover-crop to the visible area.
-        // If asset has significant transparency (e.g. D-shape mask), apply alpha mask.
+        // Check if asset has meaningful transparency in the visible area
         const checkCanvas = document.createElement('canvas')
-        const checkW = Math.min(Math.round(visW), 200) // sample at reduced res
+        const checkW = Math.min(Math.round(visW), 200)
         const checkH = Math.min(Math.round(visH), 200)
         checkCanvas.width = checkW
         checkCanvas.height = checkH
@@ -407,14 +409,18 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
         const checkData = checkCtx.getImageData(0, 0, checkW, checkH).data
         let transparentPixels = 0
         const totalPixels = checkW * checkH
-        for (let i = 3; i < checkData.length; i += 16) { // sample every 4th pixel
+        for (let i = 3; i < checkData.length; i += 16) {
           if (checkData[i] < 128) transparentPixels++
         }
         const transparentRatio = transparentPixels / Math.ceil(totalPixels / 4)
         const cW = Math.round(visW)
         const cH = Math.round(visH)
 
-        // Shared: user image cover-crop values
+        if (transparentRatio < 0.05) {
+          continue
+        }
+
+        // User image cover-crop values
         const natW = userImg.naturalWidth || userImg.width
         const natH = userImg.naturalHeight || userImg.height
         const coverScale = Math.max(visW / natW, visH / natH)
@@ -423,33 +429,20 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
         const drawX = Math.round((visW - drawW) / 2)
         const drawY = Math.round((visH - drawH) / 2)
 
-        if (transparentRatio < 0.05) {
-          // Asset is mostly opaque — overlay elements (circles, shapes) are baked into
-          // the background image and can't be cleanly separated. Skip masking so the
-          // user image renders cleanly via cover-crop fallback.
-          continue
-        }
-
-        // Create canvas at visible area dimensions (proper cover-crop proportions)
-        const canvas = document.createElement('canvas') as HTMLCanvasElement & { _visX: number; _visY: number; _visW: number; _visH: number }
+        // Create canvas at visible area dimensions
+        const canvas = document.createElement('canvas')
         canvas.width = cW
         canvas.height = cH
         const ctx = canvas.getContext('2d')
         if (!ctx) continue
 
-        // Draw user image cover-cropped to fill visible area
         ctx.drawImage(userImg, drawX, drawY, drawW, drawH)
-
-        // Apply the visible portion of the asset as alpha mask
         ctx.globalCompositeOperation = 'destination-in'
         ctx.drawImage(assetImg, srcX, srcY, srcW, srcH, 0, 0, visW, visH)
 
-        // Store position info so renderer knows where to place it
-        canvas._visX = visX
-        canvas._visY = visY
-        canvas._visW = visW
-        canvas._visH = visH
-        result[layer.id] = canvas
+        const masked: MaskedImage = { canvas, visX, visY, visW, visH }
+        maskedCacheRef.current.set(layer.id, { key: cacheKey, image: masked })
+        result[layer.id] = masked
       }
       return result
     }, [layers, loadedImages, width, height, nw, nh, isAdapted])
@@ -568,7 +561,7 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                 }
 
                 // Fallback: render as gradient/solid rect if no image available
-                const overlayProps: any = {
+                const overlayProps: Record<string, number | string | boolean | { x: number; y: number } | (number | string)[]> = {
                   x: lx,
                   y: ly,
                   width: lw,
@@ -654,29 +647,14 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                 const img = inputImg || assetImg
                 const isUserImage = !!inputImg
 
-                // Clip area: use clipBounds from parent FRAME if available, else clip to canvas bounds
-                // ClipBounds always map proportionally — structural containers, not visual elements
-                const cb = layer.clipBounds
-                let clipX0 = 0, clipY0 = 0, clipX1 = width, clipY1 = height
-                if (cb && isAdapted) {
-                  const cbScaleX = width / nw
-                  const cbScaleY = height / nh
-                  clipX0 = Math.round(cb.x * cbScaleX)
-                  clipY0 = Math.round(cb.y * cbScaleY)
-                  clipX1 = Math.round((cb.x + cb.width) * cbScaleX)
-                  clipY1 = Math.round((cb.y + cb.height) * cbScaleY)
-                } else if (cb) {
-                  clipX0 = cb.x
-                  clipY0 = cb.y
-                  clipX1 = cb.x + cb.width
-                  clipY1 = cb.y + cb.height
-                }
+                // Clip area using shared helper
+                const clip = computeClipArea(layer.clipBounds, isAdapted, width, height, nw, nh)
 
                 // Visible area: intersect layer bounds with clip area
-                const visX = Math.max(clipX0, lx)
-                const visY = Math.max(clipY0, ly)
-                const visRight = Math.min(clipX1, lx + lw)
-                const visBottom = Math.min(clipY1, ly + lh)
+                const visX = Math.max(clip.x0, lx)
+                const visY = Math.max(clip.y0, ly)
+                const visRight = Math.min(clip.x1, lx + lw)
+                const visBottom = Math.min(clip.y1, ly + lh)
                 const visW = Math.max(0, visRight - visX)
                 const visH = Math.max(0, visBottom - visY)
 
@@ -704,22 +682,16 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                 if (isUserImage) {
                   // Check for masked version (asset alpha applied to user image)
                   // This preserves clip/mask shapes from the Figma design
-                  const maskedCanvas = maskedImages[layer.id]
-                  if (maskedCanvas) {
-                    // Canvas is already sized to the visible area with mask applied.
-                    // Render directly at the visible-area position stored on the canvas.
-                    const mcX = (maskedCanvas as any)._visX ?? visX
-                    const mcY = (maskedCanvas as any)._visY ?? visY
-                    const mcW = (maskedCanvas as any)._visW ?? visW
-                    const mcH = (maskedCanvas as any)._visH ?? visH
+                  const masked = maskedImages[layer.id]
+                  if (masked) {
                     return (
                       <KonvaImage
                         key={layer.id}
-                        image={maskedCanvas}
-                        x={mcX}
-                        y={mcY}
-                        width={mcW}
-                        height={mcH}
+                        image={masked.canvas}
+                        x={masked.visX}
+                        y={masked.visY}
+                        width={masked.visW}
+                        height={masked.visH}
                         opacity={layer.opacity}
                         draggable={interactive}
                         onClick={() => onLayerSelect?.(layer.id)}

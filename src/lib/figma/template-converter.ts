@@ -6,31 +6,11 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import type { PluginJson, PluginFrame, FigmaFill } from './types'
+import { rgbaToHex } from './types'
 import { flattenPluginJson } from './flatten-plugin-json'
 import { detectLayers, type DetectedLayer, type DetectedAsset } from './layer-detector'
 
-interface PluginFrame {
-  name: string
-  id: string
-  type: string
-  width: number
-  height: number
-  background?: any[]
-  children: any[]
-  framePreview?: string
-  [key: string]: any
-}
-
-interface PluginJson {
-  plugin_version?: string
-  export_date?: string
-  source_file?: string
-  pages: {
-    name: string
-    id: string
-    frames: PluginFrame[]
-  }[]
-}
 
 interface ConvertedTemplate {
   id: string
@@ -50,13 +30,6 @@ function slugify(name: string): string {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 60) || 'template'
-}
-
-function rgbaToHex(color: { r: number; g: number; b: number; a?: number }): string {
-  const r = Math.round(color.r * 255)
-  const g = Math.round(color.g * 255)
-  const b = Math.round(color.b * 255)
-  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`
 }
 
 function extractBackground(frame: PluginFrame): {
@@ -114,6 +87,7 @@ async function resolveBase64(
   if (b64.includes(',')) b64 = b64.split(',')[1]
   return Buffer.from(b64, 'base64')
 }
+
 
 async function uploadAsset(
   serviceClient: SupabaseClient,
@@ -182,24 +156,6 @@ export async function convertFigmaToTemplate(
 ): Promise<ConvertResult> {
   const warnings: string[] = []
   const templates: ConvertedTemplate[] = []
-
-  // Debug: log raw children structure BEFORE flattening to see nesting + clipsContent
-  function logChildTree(children: any[], indent = 0) {
-    for (const c of children) {
-      const prefix = '  '.repeat(indent)
-      const hasClip = c.clipsContent ? ' [CLIPS]' : ''
-      const childCount = c.children?.length ? ` (${c.children.length} children)` : ''
-      const fills = c.fills?.map((f: any) => f.type).join(',') || ''
-      console.log(`${prefix}[raw-pre-flatten] "${c.name}" type=${c.type} pos=(${c.x},${c.y}) size=${c.width}x${c.height}${hasClip}${childCount} fills=[${fills}]`)
-      if (c.children?.length) logChildTree(c.children, indent + 1)
-    }
-  }
-  for (const page of pluginJson.pages) {
-    for (const frame of page.frames) {
-      console.log(`[raw-pre-flatten] Frame "${frame.name}" ${frame.width}x${frame.height} clipsContent=${frame.clipsContent}`)
-      logChildTree(frame.children)
-    }
-  }
 
   // Flatten nested frames
   const { pluginJson: flattened } = flattenPluginJson(pluginJson)

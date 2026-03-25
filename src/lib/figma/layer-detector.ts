@@ -6,39 +6,8 @@
  * Output: DetectedLayer[] + asset extraction list
  */
 
-import type { LayerType } from './types'
-
-// --- Types ---
-
-interface PluginChild {
-  name: string
-  id: string
-  type: string
-  x: number
-  y: number
-  width: number
-  height: number
-  fills?: any[]
-  opacity?: number
-  rotation?: number
-  visible?: boolean
-  children?: PluginChild[]
-  exportedImage?: string   // base64 PNG from Figma plugin
-  layerPreview?: string    // base64 preview
-  cornerRadius?: number
-  border_radius?: number
-  _flattenedFrame?: boolean
-  _fillColor?: string
-  fill_color?: string
-  _convertedLine?: boolean
-  _clipBounds?: { x: number; y: number; width: number; height: number }
-  relativeTransform?: number[][]
-  strokes?: any[]
-  strokeWeight?: number
-  style?: any
-  characters?: string
-  [key: string]: any
-}
+import type { LayerType, PluginChild } from './types'
+import { rgbaToHex, rgbaToColor } from './types'
 
 export interface DetectedLayer {
   layerKey: string
@@ -97,23 +66,6 @@ const NAME_PATTERNS: [RegExp, string][] = [
 ]
 
 // --- Helpers ---
-
-function rgbaToHex(color: { r: number; g: number; b: number; a?: number }): string {
-  const r = Math.round(color.r * 255)
-  const g = Math.round(color.g * 255)
-  const b = Math.round(color.b * 255)
-  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`
-}
-
-/** Like rgbaToHex but preserves alpha — returns rgba() when alpha < 1 */
-function rgbaToColor(color: { r: number; g: number; b: number; a?: number }): string {
-  const a = color.a ?? 1
-  if (a >= 1) return rgbaToHex(color)
-  const r = Math.round(color.r * 255)
-  const g = Math.round(color.g * 255)
-  const b = Math.round(color.b * 255)
-  return `rgba(${r},${g},${b},${parseFloat(a.toFixed(3))})`
-}
 
 function hasImageFill(node: PluginChild): boolean {
   return !!node.fills?.some((f: any) => f.type === 'IMAGE')

@@ -73,12 +73,16 @@ const scenarios = {
     maxDuration: '20m',
   },
   byteplus600: {
-    // BytePlus stress test — 600 videos, 200 VUs × 3 iterations each
-    // 200 users, each generates 3 videos sequentially. 50 concurrent on BytePlus.
-    executor: 'per-vu-iterations',
-    vus: 200,
-    iterations: 3,
-    maxDuration: '90m',
+    // BytePlus stress test — 600 videos, 600 VUs × 1 iteration each
+    // Ramps up VUs gradually to avoid overwhelming Supabase Auth.
+    // ~10 VUs/sec over 60s, then hold at 600 for 89 min to let all complete.
+    executor: 'ramping-vus',
+    startVUs: 0,
+    stages: [
+      { duration: '60s', target: 600 },   // ramp to 600 over 60s (~10/sec)
+      { duration: '89m', target: 600 },    // hold until all iterations complete
+    ],
+    gracefulRampDown: '0s',
   },
   byteplus300: {
     // BytePlus stress test — 300 videos, 1 API account, 720p 10s
@@ -134,14 +138,15 @@ export const options = {
 // Per-VU auth token
 let token = null
 let authHeaders = null
+let vuDone = false  // prevent re-execution in ramping-vus
 
 export function setup() {
   enforceNonProduction()
 
   if (SCENARIO === 'byteplus600') {
     logTestBanner('Video Generation — BytePlus 600 Video Test', 'Tier 3')
-    console.log('⚠️  600 REAL BytePlus videos — 720p, 10 seconds, 50 concurrent')
-    console.log('⚠️  50 VUs × 12 iterations. ~12 waves of 50. Est. ~60 min.')
+    console.log('⚠️  600 REAL BytePlus videos — 720p, 10 seconds, 100 concurrent slots')
+    console.log('⚠️  600 VUs × 1 iteration. Simulates 600 real users. Queue buffers beyond 100.')
   } else if (SCENARIO === 'byteplus300') {
     logTestBanner('Video Generation — BytePlus 300 Video Test', 'Tier 3')
     console.log('⚠️  300 REAL BytePlus videos — 720p, 10 seconds, 50 concurrent')
@@ -174,11 +179,17 @@ export function setup() {
 }
 
 export default function (data) {
+  // ramping-vus calls default repeatedly — only run once per VU
+  if (vuDone) {
+    sleep(30)  // idle until test ends
+    return
+  }
+
   // Per-VU auth: multi/real use different users per VU
   // Stagger logins to avoid Supabase Auth rate limits (max ~30/sec)
   if (!token) {
     if (SCENARIO === 'multi' || SCENARIO === 'real' || SCENARIO === 'byteplus50' || SCENARIO === 'byteplus300' || SCENARIO === 'byteplus600' || SCENARIO === 'byteplus60') {
-      sleep(Math.floor((__VU - 1) / 5))  // 5 logins per second (Supabase rate limit ~30/sec)
+      sleep(Math.floor((__VU - 1) / 3) + Math.random() * 2)  // 3 logins per second + 0-2s jitter (600 VUs over ~200s)
       const user = getTestUser(testUsers, __VU - 1)
       token = login(user.email, user.password)
     } else {
@@ -187,22 +198,37 @@ export default function (data) {
     authHeaders = getAuthHeaders(token)
   }
 
-  // 1. Submit video generation
-  const submitRes = http.post(
-    `${BASE_URL}/api/ai-videos`,
-    JSON.stringify({
-      prompt: `Stress test video ${__VU}-${__ITER}: a cat walking in a garden`,
-      model: 'seedance-1-5',
-      options: {
-        ratio: '16:9',
-        duration: SCENARIO === 'byteplus50' || SCENARIO === 'byteplus300' || SCENARIO === 'byteplus600' || SCENARIO === 'byteplus60' ? 10 : 5,
-        resolution: '720p',
-        generateAudio: false,
-        quantity: 1,
-      },
-    }),
-    { headers: authHeaders, tags: { name: 'video_submit' } }
-  )
+  // 1. Submit video generation (with retry on timeout)
+  let submitRes
+  const submitMaxRetries = 3
+  for (let attempt = 0; attempt < submitMaxRetries; attempt++) {
+    submitRes = http.post(
+      `${BASE_URL}/api/ai-videos`,
+      JSON.stringify({
+        prompt: `Stress test video ${__VU}-${__ITER}: a cat walking in a garden`,
+        model: 'seedance-1-5',
+        options: {
+          ratio: '16:9',
+          duration: SCENARIO === 'byteplus50' || SCENARIO === 'byteplus300' || SCENARIO === 'byteplus600' || SCENARIO === 'byteplus60' ? 10 : 5,
+          resolution: '720p',
+          generateAudio: false,
+          quantity: 1,
+        },
+      }),
+      { headers: authHeaders, tags: { name: 'video_submit' } }
+    )
+
+    if (submitRes.status === 202) break
+
+    // Retry on timeout (status 0) or 5xx
+    if ((submitRes.status === 0 || submitRes.status >= 500) && attempt < submitMaxRetries - 1) {
+      const backoff = (attempt + 1) * 3 + Math.random() * 3
+      console.warn(`[VU${__VU}] Submit attempt ${attempt + 1} failed (status ${submitRes.status}), retrying in ${backoff.toFixed(1)}s`)
+      sleep(backoff)
+      continue
+    }
+    break
+  }
 
   submitDuration.add(submitRes.timings.duration)
 
@@ -216,6 +242,7 @@ export default function (data) {
   if (!submitOk) {
     errorRate.add(1)
     console.error(`[VU${__VU}] Submit failed: ${submitRes.status} ${submitRes.body}`)
+    vuDone = true
     sleep(2)
     return
   }
@@ -259,6 +286,9 @@ export default function (data) {
       }
     } catch { /* parse error, retry */ }
   }
+
+  // Mark VU as done (prevents re-execution in ramping-vus)
+  vuDone = true
 
   // Brief pause between iterations
   sleep(1 + Math.random() * 2)

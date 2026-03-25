@@ -1,5 +1,130 @@
 export type LayerType = 'text' | 'image' | 'decorative' | 'overlay' | 'shape'
 
+// --- Shared Figma plugin JSON types (canonical definitions) ---
+
+export interface FigmaFill {
+  type: 'SOLID' | 'IMAGE' | 'GRADIENT_LINEAR' | 'GRADIENT_RADIAL' | 'GRADIENT_ANGULAR'
+  color?: { r: number; g: number; b: number; a?: number }
+  opacity?: number
+  gradientStops?: { position: number; color: { r: number; g: number; b: number; a?: number } }[]
+}
+
+export interface PluginChild {
+  name: string
+  id: string
+  type: string
+  x: number
+  y: number
+  width: number
+  height: number
+  fills?: FigmaFill[]
+  opacity?: number
+  rotation?: number
+  visible?: boolean
+  children?: PluginChild[]
+  exportedImage?: string
+  layerPreview?: string
+  cornerRadius?: number
+  border_radius?: number
+  clipsContent?: boolean
+  _flattenedFrame?: boolean
+  _fillColor?: string
+  fill_color?: string
+  _convertedLine?: boolean
+  _clipBounds?: { x: number; y: number; width: number; height: number }
+  relativeTransform?: number[][]
+  strokes?: FigmaFill[]
+  strokeWeight?: number
+  style?: {
+    fontFamily?: string
+    fontWeight?: number
+    fontSize?: number
+    lineHeightPx?: number
+    lineHeight?: number
+    letterSpacing?: number
+    textAlignHorizontal?: string
+  }
+  characters?: string
+  fontFamily?: string
+  fontWeight?: number
+  fontSize?: number
+  letterSpacing?: number
+  textAlignHorizontal?: string
+  [key: string]: any
+}
+
+export interface PluginFrame {
+  name: string
+  id: string
+  type: string
+  width: number
+  height: number
+  background?: FigmaFill[]
+  fills?: FigmaFill[]
+  children: PluginChild[]
+  framePreview?: string
+  clipsContent?: boolean
+  [key: string]: any
+}
+
+export interface PluginJson {
+  plugin_version?: string
+  export_date?: string
+  source_file?: string
+  pages: {
+    name: string
+    id: string
+    frames: PluginFrame[]
+  }[]
+}
+
+// --- Color utilities ---
+
+export function rgbaToHex(color: { r: number; g: number; b: number; a?: number } | undefined): string {
+  if (!color) return '#000000'
+  const r = Math.round(color.r * 255)
+  const g = Math.round(color.g * 255)
+  const b = Math.round(color.b * 255)
+  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`
+}
+
+export function rgbaToColor(color: { r: number; g: number; b: number; a?: number } | undefined): string {
+  if (!color) return '#000000'
+  const a = color.a ?? 1
+  if (a >= 1) return rgbaToHex(color)
+  const r = Math.round(color.r * 255)
+  const g = Math.round(color.g * 255)
+  const b = Math.round(color.b * 255)
+  return `rgba(${r},${g},${b},${parseFloat(a.toFixed(3))})`
+}
+
+// --- Clip bounds helper ---
+
+export function computeClipArea(
+  clipBounds: { x: number; y: number; width: number; height: number } | undefined,
+  isAdapted: boolean,
+  width: number,
+  height: number,
+  nw: number,
+  nh: number,
+): { x0: number; y0: number; x1: number; y1: number } {
+  let x0 = 0, y0 = 0, x1 = width, y1 = height
+  if (clipBounds && isAdapted) {
+    const cbScaleX = width / nw
+    const cbScaleY = height / nh
+    x0 = Math.round(clipBounds.x * cbScaleX)
+    y0 = Math.round(clipBounds.y * cbScaleY)
+    x1 = Math.round((clipBounds.x + clipBounds.width) * cbScaleX)
+    y1 = Math.round((clipBounds.y + clipBounds.height) * cbScaleY)
+  } else if (clipBounds) {
+    x0 = clipBounds.x
+    y0 = clipBounds.y
+    x1 = clipBounds.x + clipBounds.width
+    y1 = clipBounds.y + clipBounds.height
+  }
+  return { x0, y0, x1, y1 }
+}
+
 export interface Layer {
   id: string
   name: string
@@ -145,7 +270,7 @@ export function mapDbToTemplate(
     .map(lr => ({
       id: lr.layer_key,
       name: lr.name,
-      type: lr.layer_type as LayerType,
+      type: (['text', 'image', 'decorative', 'overlay', 'shape'].includes(lr.layer_type) ? lr.layer_type : 'decorative') as LayerType,
       x: lr.x,
       y: lr.y,
       width: lr.width,
