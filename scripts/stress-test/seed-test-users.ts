@@ -25,8 +25,10 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 // Parse args
 const args = process.argv.slice(2)
 const countIndex = args.indexOf('--count')
-const USER_COUNT = countIndex !== -1 ? parseInt(args[countIndex + 1]) : 50
-const CREDITS_PER_USER = 240
+const USER_COUNT = countIndex !== -1 ? parseInt(args[countIndex + 1]) : 600
+const CREDITS_PER_USER = 30
+const SIGNUP_BATCH_SIZE = 250  // Supabase rate limit: 300 signups per 5 min — stay under
+const BATCH_PAUSE_MS = 5 * 60 * 1000 + 10_000  // 5 min + 10s buffer between batches
 const PASSWORD = 'StressTest2026!'
 const EMAIL_PATTERN = (i: number) => `stress-test-${i}@a47-test.local`
 
@@ -64,12 +66,23 @@ async function main() {
   let created = 0
   let skipped = 0
 
+  let batchCreated = 0  // Track creations within current batch (for rate limit pausing)
+
   for (let i = 0; i < USER_COUNT; i++) {
     const email = EMAIL_PATTERN(i)
 
     if (existingEmails.has(email)) {
       skipped++
       continue
+    }
+
+    // Pause between batches to respect Supabase signup rate limit (300/5min)
+    if (batchCreated > 0 && batchCreated % SIGNUP_BATCH_SIZE === 0) {
+      console.log(`\n⏸️  Pausing ${BATCH_PAUSE_MS / 1000}s for Supabase rate limit (${batchCreated} created so far)...`)
+      // Save progress before pausing
+      writeFileSync(outputPath, JSON.stringify(allUsers, null, 2))
+      await new Promise(r => setTimeout(r, BATCH_PAUSE_MS))
+      console.log('▶️  Resuming...\n')
     }
 
     try {
@@ -83,7 +96,6 @@ async function main() {
 
       if (authError) {
         if (authError.message?.includes('already been registered')) {
-          console.log(`  ⏭️  ${email} — already exists, skipping`)
           skipped++
           continue
         }
@@ -106,9 +118,10 @@ async function main() {
 
       allUsers.push({ email, password: PASSWORD, userId })
       created++
+      batchCreated++
 
-      if (created % 10 === 0) {
-        console.log(`  ✅ Created ${created} users...`)
+      if (created % 50 === 0) {
+        console.log(`  ✅ Created ${created} users (batch ${Math.ceil(batchCreated / SIGNUP_BATCH_SIZE)})...`)
       }
     } catch (err) {
       console.error(`  ❌ Failed to create ${email}:`, err)

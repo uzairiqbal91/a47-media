@@ -28,9 +28,13 @@ interface VideoRow {
   account_index: number | null
   created_at: string
   updated_at: string
+  completed_at: string | null
   model: string
   options: Record<string, unknown>
   completed_via: string | null
+  processing_started_at: string | null
+  reupload_status: string | null
+  reupload_completed_at: string | null
 }
 
 interface ImageRow {
@@ -46,6 +50,8 @@ interface TimedRow {
   created_at: string
   updated_at: string
   status: string
+  completed_at?: string | null
+  processing_started_at?: string | null
 }
 
 export async function GET(req: Request) {
@@ -119,21 +125,49 @@ export async function GET(req: Request) {
     }
   }
 
-  // Helper: compute timing stats from rows with created_at/updated_at
+  // Helper: compute timing stats from rows with created_at/updated_at/completed_at
   function computeTiming(rows: TimedRow[]) {
     const completed = rows.filter(r => r.status === 'completed')
     if (completed.length === 0) return null
+
+    // Total time: created_at → completed_at (or updated_at fallback)
     const durations = completed.map(r => {
-      return (new Date(r.updated_at).getTime() - new Date(r.created_at).getTime()) / 1000
+      const end = r.completed_at
+        ? new Date(r.completed_at).getTime()
+        : new Date(r.updated_at).getTime()
+      return (end - new Date(r.created_at).getTime()) / 1000
     })
     durations.sort((a, b) => a - b)
+
+    const pct = (arr: number[], p: number) => Math.round(arr[Math.floor(arr.length * p)] * 10) / 10
+
+    const stats = (arr: number[]) => {
+      if (arr.length === 0) return null
+      const sorted = [...arr].sort((a, b) => a - b)
+      return {
+        avg_seconds: Math.round(sorted.reduce((a, b) => a + b, 0) / sorted.length * 10) / 10,
+        min_seconds: Math.round(sorted[0] * 10) / 10,
+        max_seconds: Math.round(sorted[sorted.length - 1] * 10) / 10,
+        p50_seconds: pct(sorted, 0.5),
+        p95_seconds: pct(sorted, 0.95),
+      }
+    }
+
+    // Queue wait: created_at → processing_started_at
+    const queueWaits = completed
+      .filter(r => r.processing_started_at)
+      .map(r => (new Date(r.processing_started_at!).getTime() - new Date(r.created_at).getTime()) / 1000)
+
+    // Generation time: processing_started_at → completed_at
+    const genTimes = completed
+      .filter(r => r.processing_started_at && r.completed_at)
+      .map(r => (new Date(r.completed_at!).getTime() - new Date(r.processing_started_at!).getTime()) / 1000)
+
     return {
       count: completed.length,
-      avg_seconds: Math.round(durations.reduce((a, b) => a + b, 0) / durations.length * 10) / 10,
-      min_seconds: Math.round(durations[0] * 10) / 10,
-      max_seconds: Math.round(durations[durations.length - 1] * 10) / 10,
-      p50_seconds: Math.round(durations[Math.floor(durations.length * 0.5)] * 10) / 10,
-      p95_seconds: Math.round(durations[Math.floor(durations.length * 0.95)] * 10) / 10,
+      total: stats(durations),
+      queue_wait: stats(queueWaits),
+      generation: stats(genTimes),
     }
   }
 
@@ -192,7 +226,7 @@ export async function GET(req: Request) {
   // ── VIDEO GENERATIONS ──
   const { data: videoRows, error: videoError } = await queryInChunks(
     'ai_video_generations',
-    'id, status, account_index, created_at, updated_at, model, options, completed_via',
+    'id, status, account_index, created_at, updated_at, completed_at, processing_started_at, model, options, completed_via, reupload_status, reupload_completed_at',
     testUserIds,
     sinceDate,
   )
@@ -226,6 +260,27 @@ export async function GET(req: Request) {
     }
   }
 
+  // Reupload status distribution
+  const byReupload: Record<string, number> = {}
+  for (const row of allVideoRows) {
+    if (row.reupload_status) {
+      byReupload[row.reupload_status] = (byReupload[row.reupload_status] || 0) + 1
+    }
+  }
+
+  // Reupload timing (completed_at → reupload_completed_at)
+  const reuploadDurations = allVideoRows
+    .filter(r => r.reupload_status === 'completed' && r.completed_at && r.reupload_completed_at)
+    .map(r => (new Date(r.reupload_completed_at!).getTime() - new Date(r.completed_at!).getTime()) / 1000)
+    .sort((a, b) => a - b)
+
+  const reuploadTiming = reuploadDurations.length > 0 ? {
+    count: reuploadDurations.length,
+    avg_seconds: Math.round(reuploadDurations.reduce((a, b) => a + b, 0) / reuploadDurations.length * 10) / 10,
+    p50_seconds: Math.round(reuploadDurations[Math.floor(reuploadDurations.length * 0.5)] * 10) / 10,
+    p95_seconds: Math.round(reuploadDurations[Math.floor(reuploadDurations.length * 0.95)] * 10) / 10,
+  } : null
+
   // Image-specific: concurrency over time (max concurrent processing at any point)
   let peakImageConcurrency = 0
   if (allImageRows.length > 0) {
@@ -252,6 +307,10 @@ export async function GET(req: Request) {
       ...videoStats,
       completed_via: byCompletedVia,
       account_distribution: byAccount,
+      reupload: {
+        by_status: byReupload,
+        timing: reuploadTiming,
+      },
     },
     images: {
       ...imageStats,
