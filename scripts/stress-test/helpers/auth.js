@@ -33,7 +33,7 @@ const PROJECT_REF = getProjectRef()
  * Returns { accessToken, refreshToken } for building cookies/headers.
  */
 export function login(email, password) {
-  const maxRetries = 5
+  const maxRetries = 10
   let res
 
   for (let attempt = 0; attempt < maxRetries; attempt++) {
@@ -51,9 +51,10 @@ export function login(email, password) {
 
     if (res.status === 200) break
 
-    // Retry on 429 rate limit
-    if (res.status === 429 && attempt < maxRetries - 1) {
-      const backoff = (attempt + 1) * 2 + Math.random() * 2  // 2-4s, 4-6s, 6-8s...
+    // Retry on 429 rate limit or network timeout (status 0)
+    if ((res.status === 429 || res.status === 0) && attempt < maxRetries - 1) {
+      const backoff = (attempt + 1) * 3 + Math.random() * 3  // 3-6s, 6-9s, 9-12s...
+      console.warn(`[auth] ${email} attempt ${attempt + 1} failed (status ${res.status}), retrying in ${backoff.toFixed(1)}s`)
       sleep(backoff)
       continue
     }

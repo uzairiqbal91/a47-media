@@ -54,109 +54,121 @@ export async function GET(request: NextRequest) {
     console.warn(`[reupload] expired: ${expiredRows.length} rows past ${MAX_REUPLOAD_AGE_MS / 3600000}h cutoff`)
   }
 
-  // Find ONE pending reupload (FIFO by completion time)
+  // Find pending reuploads (FIFO by completion time)
+  // Process up to BATCH_SIZE sequentially per cron cycle (memory-safe: one buffer at a time)
+  const BATCH_SIZE = parseInt(process.env.REUPLOAD_BATCH_SIZE || '3')
+
   const { data: rows } = await serviceClient
     .from('ai_video_generations')
     .select('id, publisher_id, provider_video_url, credit_cost, completed_at')
     .eq('reupload_status', 'pending')
     .order('completed_at', { ascending: true })
-    .limit(1)
+    .limit(BATCH_SIZE)
 
   if (!rows?.length) {
     return NextResponse.json({ ok: true, processed: 0 })
   }
 
-  const row = rows[0]
+  let processed = 0
+  let failed = 0
+  let skipped = 0
 
-  // Null guard on provider_video_url (broken data protection)
-  if (!row.provider_video_url) {
-    await serviceClient
-      .from('ai_video_generations')
-      .update({ reupload_status: 'failed' })
-      .eq('id', row.id)
-    return NextResponse.json({ ok: true, processed: 0, reason: 'null provider_video_url' })
-  }
-
-  // SSRF defense-in-depth: re-validate URL before server-side fetch
-  if (!isAllowedVideoUrl(row.provider_video_url)) {
-    await serviceClient
-      .from('ai_video_generations')
-      .update({ reupload_status: 'failed' })
-      .eq('id', row.id)
-    return NextResponse.json({ ok: true, processed: 0, reason: 'SSRF check failed' })
-  }
-
-  // CAS: pending → uploading
-  const { data: claimed, error: casError } = await serviceClient
-    .from('ai_video_generations')
-    .update({ reupload_status: REUPLOAD_UPLOADING })
-    .eq('id', row.id)
-    .eq('reupload_status', 'pending')
-    .select('id')
-    .maybeSingle()
-
-  if (casError) {
-    console.error('[reupload] CAS failed:', casError)
-    return NextResponse.json({ error: 'CAS transition failed' }, { status: 500 })
-  }
-  if (!claimed) {
-    return NextResponse.json({ ok: true, processed: 0, reason: 'claimed by another' })
-  }
-
-  // Download from CDN + upload to Supabase storage
-  try {
-    const t0 = Date.now()
-    const result = await downloadAndUploadVideo({
-      videoUrl: row.provider_video_url,
-      publisherId: row.publisher_id,
-      rowId: row.id,
-      serviceClient,
-    })
-    const elapsed = Date.now() - t0
-
-    if (!result.ok) {
-      throw new Error(result.reason || 'download+upload failed')
+  for (const row of rows) {
+    // Null guard on provider_video_url (broken data protection)
+    if (!row.provider_video_url) {
+      await serviceClient
+        .from('ai_video_generations')
+        .update({ reupload_status: 'failed' })
+        .eq('id', row.id)
+      skipped++
+      continue
     }
 
-    console.log(`[reupload] ${row.id}: ${elapsed}ms, ${result.fileSizeBytes}bytes`)
+    // SSRF defense-in-depth: re-validate URL before server-side fetch
+    if (!isAllowedVideoUrl(row.provider_video_url)) {
+      await serviceClient
+        .from('ai_video_generations')
+        .update({ reupload_status: 'failed' })
+        .eq('id', row.id)
+      skipped++
+      continue
+    }
 
-    // Success: swap video_url to permanent Supabase URL
-    await serviceClient
+    // CAS: pending → uploading
+    const { data: claimed, error: casError } = await serviceClient
       .from('ai_video_generations')
-      .update({
-        video_url: result.videoUrl,
-        storage_path: result.storagePath,
-        storage_provider: result.storageProvider,
-        reupload_status: 'completed',
-        reupload_completed_at: new Date().toISOString(),
-      })
+      .update({ reupload_status: REUPLOAD_UPLOADING })
       .eq('id', row.id)
-
-    // Verify row still exists (user may have deleted during upload)
-    const { data: stillExists } = await serviceClient
-      .from('ai_video_generations')
+      .eq('reupload_status', 'pending')
       .select('id')
-      .eq('id', row.id)
       .maybeSingle()
 
-    if (!stillExists) {
-      // Row deleted during reupload — clean up orphaned Supabase file
-      console.warn(`[reupload] row ${row.id} deleted during upload, cleaning orphan`)
-      await deleteVideoFromStorage(result.storagePath, result.storageProvider, serviceClient)
-      return NextResponse.json({ ok: true, processed: 0, reason: 'row deleted during reupload' })
+    if (casError) {
+      console.error('[reupload] CAS failed:', casError)
+      skipped++
+      continue
+    }
+    if (!claimed) {
+      skipped++
+      continue
     }
 
-    return NextResponse.json({ ok: true, processed: 1 })
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Unknown error'
-    console.error(`[reupload] failed ${row.id}:`, message)
+    // Download from CDN + upload to Supabase storage
+    try {
+      const t0 = Date.now()
+      const result = await downloadAndUploadVideo({
+        videoUrl: row.provider_video_url,
+        publisherId: row.publisher_id,
+        rowId: row.id,
+        serviceClient,
+      })
+      const elapsed = Date.now() - t0
 
-    // Reset to pending for retry (the 12h cutoff above prevents infinite loops)
-    await serviceClient
-      .from('ai_video_generations')
-      .update({ reupload_status: 'pending' })
-      .eq('id', row.id)
+      if (!result.ok) {
+        throw new Error(result.reason || 'download+upload failed')
+      }
 
-    return NextResponse.json({ ok: true, processed: 0, error: 'reupload_failed' })
+      console.log(`[reupload] ${row.id}: ${elapsed}ms, ${result.fileSizeBytes}bytes`)
+
+      // Success: swap video_url to permanent Supabase URL
+      await serviceClient
+        .from('ai_video_generations')
+        .update({
+          video_url: result.videoUrl,
+          storage_path: result.storagePath,
+          storage_provider: result.storageProvider,
+          reupload_status: 'completed',
+          reupload_completed_at: new Date().toISOString(),
+        })
+        .eq('id', row.id)
+
+      // Verify row still exists (user may have deleted during upload)
+      const { data: stillExists } = await serviceClient
+        .from('ai_video_generations')
+        .select('id')
+        .eq('id', row.id)
+        .maybeSingle()
+
+      if (!stillExists) {
+        console.warn(`[reupload] row ${row.id} deleted during upload, cleaning orphan`)
+        await deleteVideoFromStorage(result.storagePath, result.storageProvider, serviceClient)
+      } else {
+        processed++
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      console.error(`[reupload] failed ${row.id}:`, message)
+
+      // Reset to pending for retry (the 12h cutoff above prevents infinite loops)
+      await serviceClient
+        .from('ai_video_generations')
+        .update({ reupload_status: 'pending' })
+        .eq('id', row.id)
+
+      failed++
+    }
   }
+
+  console.log(`[reupload] batch: ${processed} processed, ${failed} failed, ${skipped} skipped`)
+  return NextResponse.json({ ok: true, processed, failed, skipped })
 }
