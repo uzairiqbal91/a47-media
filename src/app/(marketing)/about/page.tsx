@@ -8,10 +8,10 @@ export default function AboutPage() {
     <div className="bg-white">
       {/* ── Section 1: Hero ── */}
       <section className="overflow-clip py-[80px]">
-        <div className="mx-auto flex max-w-[1244px] flex-col items-center gap-[32px] px-6 md:px-[80px] lg:px-[160px]">
+        <div className="mx-auto flex max-w-6xl flex-col items-center gap-[32px] px-5 sm:px-8 md:px-12 lg:px-24">
           {/* Heading + subtitle */}
           <div className="flex flex-col items-center gap-[16px] text-center text-black">
-            <h1 className="font-['Saira_Semi_Condensed',sans-serif] text-[36px] md:text-[48px] lg:text-[64px] font-bold leading-[67px] tracking-[-1.7664px]">
+            <h1 className="font-['Saira_Semi_Condensed',sans-serif] text-3xl md:text-4xl lg:text-5xl xl:text-6xl font-bold leading-tight tracking-[-1.7664px]">
               About A47 Media
             </h1>
             <p className="max-w-[800px] w-full font-['Montserrat',sans-serif] text-[20px] font-medium leading-[28px]">
@@ -20,10 +20,10 @@ export default function AboutPage() {
           </div>
 
           {/* ── Section 2: Our Mission ── */}
-          <div className="flex w-full max-w-[1244px] flex-col gap-[40px] lg:flex-row lg:items-center lg:gap-[60px] py-[32px]">
+          <div className="flex w-full max-w-6xl flex-col gap-[40px] lg:flex-row lg:items-center lg:gap-[60px] py-[32px]">
             {/* Left: text */}
             <div className="flex flex-1 flex-col gap-[24px] text-black">
-              <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[36px] md:text-[48px] lg:text-[64px] font-bold leading-[67px] tracking-[-1.7664px]">
+              <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-3xl md:text-4xl lg:text-5xl xl:text-6xl font-bold leading-tight tracking-[-1.7664px]">
                 Our Mission
               </h2>
               <p className="font-['Montserrat',sans-serif] text-[16px] font-medium leading-[1.6]">
@@ -76,12 +76,12 @@ export default function AboutPage() {
 
             {/* Content */}
             <div className="relative flex flex-col items-center gap-[24px]">
-              <h2 className="text-center font-['Saira_Semi_Condensed',sans-serif] text-[36px] md:text-[48px] lg:text-[64px] font-bold leading-[67px] tracking-[-1.7664px] text-black">
+              <h2 className="text-center font-['Saira_Semi_Condensed',sans-serif] text-3xl md:text-4xl lg:text-5xl xl:text-6xl font-bold leading-tight tracking-[-1.7664px] text-black">
                 What We Do
               </h2>
 
               <div className="flex flex-col items-center gap-[24px]">
-                <p className="max-w-[774px] text-center font-['Montserrat',sans-serif] text-[18px] font-medium leading-[1.6] text-[#4E5068]">
+                <p className="max-w-[774px] text-center font-['Montserrat',sans-serif] text-[18px] font-medium leading-[1.6] text-marketing-text-secondary">
                   Our platform combines four core AI agents
                   <br />
                   Corecast, Imprint, Canvas, and Resonance to automate the
@@ -114,12 +114,12 @@ export default function AboutPage() {
           <div className="flex flex-col items-center gap-[40px] md:flex-row md:items-start md:gap-[64px] py-[80px]">
             {/* Shahab */}
             <div className="flex flex-1 flex-col items-center justify-center gap-[24px]">
-              <div className="relative h-[320px] w-[320px] overflow-hidden rounded-full shadow-[0px_1.758px_10.549px_1.758px_rgba(13,17,55,0.04)]">
+              <div className="relative h-48 w-48 md:h-64 md:w-64 lg:h-80 lg:w-80 overflow-hidden rounded-full shadow-[0px_1.758px_10.549px_1.758px_rgba(13,17,55,0.04)]">
                 <Image
                   src="/marketing/about/shahab.png"
                   alt="Shahab"
                   fill
-                  sizes="320px"
+                  sizes="(max-width: 768px) 192px, (max-width: 1024px) 256px, 320px"
                   className="object-cover"
                 />
               </div>
@@ -135,7 +135,7 @@ export default function AboutPage() {
 
             {/* Ali Rizvi */}
             <div className="flex flex-1 flex-col items-center justify-center gap-[24px]">
-              <div className="relative h-[320px] w-[320px] overflow-hidden rounded-full shadow-[0px_1.758px_10.549px_1.758px_rgba(13,17,55,0.04)]">
+              <div className="relative h-48 w-48 md:h-64 md:w-64 lg:h-80 lg:w-80 overflow-hidden rounded-full shadow-[0px_1.758px_10.549px_1.758px_rgba(13,17,55,0.04)]">
                 <Image
                   src="/marketing/about/ali-rizvi.png"
                   alt="Ali Rizvi"
@@ -157,21 +157,21 @@ export default function AboutPage() {
         </div>
 
         {/* ── Section 5: Built for the Middle East ── */}
-        <div className="mx-auto flex max-w-[1244px] flex-col gap-[40px] lg:flex-row lg:items-center lg:gap-[60px]">
+        <div className="mx-auto flex max-w-6xl flex-col gap-[40px] px-5 sm:px-8 md:px-12 lg:flex-row lg:items-center lg:gap-[60px] lg:px-24">
           {/* Left: Image */}
-          <div className="relative h-[400px] w-full md:h-[726px] lg:w-[592px] lg:shrink-0 overflow-hidden rounded-[10px] bg-[#0A0A1F]">
+          <div className="relative h-[400px] w-full md:h-[726px] lg:w-1/2 lg:shrink-0 overflow-hidden rounded-[10px] bg-[#0A0A1F]">
             <Image
               src="/marketing/about/dubai-skyline.png"
               alt="Dubai skyline"
               fill
-              sizes="(max-width: 1024px) 100vw, 592px"
+              sizes="(max-width: 1024px) 100vw, 50vw"
               className="object-cover"
             />
           </div>
 
           {/* Right: Text */}
           <div className="flex flex-1 flex-col gap-[24px] text-black">
-            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[36px] md:text-[48px] lg:text-[64px] font-bold leading-[67px] tracking-[-1.7664px]">
+            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-3xl md:text-4xl lg:text-5xl xl:text-6xl font-bold leading-tight tracking-[-1.7664px]">
               Built for the
               <br />
               Middle East

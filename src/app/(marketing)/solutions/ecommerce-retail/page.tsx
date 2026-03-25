@@ -6,12 +6,12 @@ export const metadata: Metadata = { title: 'E-Commerce & Retail' }
 
 export default function EcommerceRetailPage() {
   return (
-    <div className="min-h-screen bg-[#FAFAFC]">
+    <div className="min-h-screen bg-marketing-bg">
       {/* ============================================
           HERO
           ============================================ */}
       <section className="bg-[#FFE4B3]">
-        <div className="mx-auto flex max-w-[1371px] flex-col items-center gap-4 px-6 py-[80px] md:px-[100px] lg:flex-row">
+        <div className="mx-auto flex max-w-7xl flex-col items-center gap-4 px-5 py-[80px] sm:px-8 md:px-12 lg:flex-row lg:px-24">
           {/* Left text */}
           <div className="flex w-full flex-col gap-8 lg:w-[721px] lg:shrink-0">
             <div className="inline-flex self-start rounded-[20px] bg-white px-6 py-2">
@@ -20,7 +20,7 @@ export default function EcommerceRetailPage() {
               </span>
             </div>
 
-            <h1 className="font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-[67px] tracking-[-1.77px] text-black md:text-[48px] lg:text-[64px]">
+            <h1 className="font-['Saira_Semi_Condensed',sans-serif] text-3xl font-bold leading-tight tracking-[-1.77px] text-black md:text-4xl lg:text-5xl xl:text-6xl">
               Every product. Every channel. Automatically.
             </h1>
 
@@ -33,7 +33,7 @@ export default function EcommerceRetailPage() {
             <div>
               <Link
                 href="/contact"
-                className="inline-flex items-center justify-center rounded-[8px] border border-[#12122E] bg-[#F5F6FC] px-[80px] py-3 font-['Montserrat',sans-serif] text-[18px] font-bold leading-7 tracking-[0.24px] text-[#12122E] shadow-[0px_10px_15px_-3px_rgba(175,176,188,0.2),0px_4px_6px_-4px_rgba(175,176,188,0.2)] transition-opacity hover:opacity-90"
+                className="inline-flex w-full items-center justify-center rounded-[8px] border border-marketing-navy bg-marketing-surface-light px-8 py-3 font-['Montserrat',sans-serif] text-[18px] font-bold leading-7 tracking-[0.24px] text-marketing-navy shadow-[0px_10px_15px_-3px_rgba(175,176,188,0.2),0px_4px_6px_-4px_rgba(175,176,188,0.2)] transition-opacity hover:opacity-90 sm:w-auto md:px-12 lg:px-16"
               >
                 Get a Retail Roadmap
               </Link>
@@ -57,15 +57,15 @@ export default function EcommerceRetailPage() {
       {/* ============================================
           PROBLEM STATEMENT
           ============================================ */}
-      <section className="bg-[#FAFAFC] py-24">
-        <div className="mx-auto flex max-w-[960px] items-center justify-center bg-white px-12 py-[80px]">
+      <section className="bg-marketing-bg py-24">
+        <div className="mx-auto flex max-w-[960px] items-center justify-center bg-white px-6 py-[80px] sm:px-12">
           <div className="flex flex-1 flex-col gap-6 items-start">
-            <h2 className="w-full text-center font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.77px] text-black">
+            <h2 className="w-full text-center font-['Saira_Semi_Condensed',sans-serif] text-3xl font-bold leading-tight tracking-[-1.77px] text-black md:text-4xl lg:text-5xl xl:text-6xl">
               Your catalogue grows faster
               <br />
               than your content team.
             </h2>
-            <div className="flex w-full items-center justify-center px-10">
+            <div className="flex w-full items-center justify-center px-4 sm:px-10">
               <p className="text-center font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px] text-black">
                 New products drop weekly. Each one needs descriptions, social
                 posts, campaign visuals, email features, and marketplace
@@ -81,12 +81,12 @@ export default function EcommerceRetailPage() {
       {/* ============================================
           FEATURE SECTIONS
           ============================================ */}
-      <section className="bg-[#FAFAFC]">
-        <div className="mx-auto flex max-w-[1244px] flex-col gap-32 py-24">
+      <section className="bg-marketing-bg">
+        <div className="mx-auto flex max-w-6xl flex-col gap-32 px-6 py-24">
           {/* Canvas: text left, image right */}
-          <div className="flex flex-col items-center justify-center gap-[60px] py-8 lg:flex-row">
+          <div className="flex flex-col items-center justify-center gap-8 py-8 lg:flex-row lg:gap-16">
             <div className="flex flex-1 flex-col gap-6 text-black">
-              <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.77px]">
+              <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-3xl font-bold leading-tight tracking-[-1.77px] md:text-4xl lg:text-5xl xl:text-6xl">
                 Canvas: Product content at scale
               </h2>
               <p className="font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px]">
@@ -96,7 +96,7 @@ export default function EcommerceRetailPage() {
                 Automatically.
               </p>
             </div>
-            <div className="flex flex-1 h-[400px] items-center justify-center overflow-hidden rounded-[10px] bg-[#FFE4B3] pb-4">
+            <div className="flex flex-1 h-64 items-center justify-center overflow-hidden rounded-[10px] bg-[#FFE4B3] pb-4 md:h-80 lg:h-[400px]">
               <Image
                 src="/marketing/solutions/ecommerce-retail/canvas.png"
                 alt="Canvas product content"
@@ -107,8 +107,8 @@ export default function EcommerceRetailPage() {
           </div>
 
           {/* Imprint: image left, text right */}
-          <div className="flex flex-col items-center justify-center gap-[60px] py-8 lg:flex-row">
-            <div className="flex flex-1 h-[400px] items-center justify-center overflow-hidden rounded-[10px] bg-[#FFE4B3] pb-4">
+          <div className="flex flex-col items-center justify-center gap-8 py-8 lg:flex-row lg:gap-16">
+            <div className="flex flex-1 h-64 items-center justify-center overflow-hidden rounded-[10px] bg-[#FFE4B3] pb-4 md:h-80 lg:h-[400px]">
               <Image
                 src="/marketing/solutions/ecommerce-retail/imprint.png"
                 alt="Imprint brand consistency"
@@ -117,7 +117,7 @@ export default function EcommerceRetailPage() {
               />
             </div>
             <div className="flex flex-1 flex-col gap-6 text-black">
-              <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.77px]">
+              <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-3xl font-bold leading-tight tracking-[-1.77px] md:text-4xl lg:text-5xl xl:text-6xl">
                 Imprint: Brand consistency across every touchpoint
               </h2>
               <p className="font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px]">
@@ -129,9 +129,9 @@ export default function EcommerceRetailPage() {
           </div>
 
           {/* Resonance: text left, image right */}
-          <div className="flex flex-col items-center justify-center gap-[60px] py-8 lg:flex-row">
+          <div className="flex flex-col items-center justify-center gap-8 py-8 lg:flex-row lg:gap-16">
             <div className="flex flex-1 flex-col gap-6 text-black">
-              <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.77px]">
+              <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-3xl font-bold leading-tight tracking-[-1.77px] md:text-4xl lg:text-5xl xl:text-6xl">
                 Resonance: Every platform, correctly formatted
               </h2>
               <p className="font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px]">
@@ -140,7 +140,7 @@ export default function EcommerceRetailPage() {
                 right format, the right dimensions, the right copy length.
               </p>
             </div>
-            <div className="flex flex-1 h-[400px] items-center justify-center overflow-hidden rounded-[10px] bg-[#FFE4B3] pb-4">
+            <div className="flex flex-1 h-64 items-center justify-center overflow-hidden rounded-[10px] bg-[#FFE4B3] pb-4 md:h-80 lg:h-[400px]">
               <Image
                 src="/marketing/solutions/ecommerce-retail/resonance.png"
                 alt="Resonance multi-platform"
@@ -151,8 +151,8 @@ export default function EcommerceRetailPage() {
           </div>
 
           {/* Corecast: image left, text right */}
-          <div className="flex flex-col items-center justify-center gap-[60px] py-8 lg:flex-row">
-            <div className="flex flex-1 h-[400px] items-center justify-center overflow-hidden rounded-[10px] bg-[#FFE4B3] pb-4">
+          <div className="flex flex-col items-center justify-center gap-8 py-8 lg:flex-row lg:gap-16">
+            <div className="flex flex-1 h-64 items-center justify-center overflow-hidden rounded-[10px] bg-[#FFE4B3] pb-4 md:h-80 lg:h-[400px]">
               <Image
                 src="/marketing/solutions/ecommerce-retail/corecast.png"
                 alt="Corecast competitor monitoring"
@@ -161,7 +161,7 @@ export default function EcommerceRetailPage() {
               />
             </div>
             <div className="flex flex-1 flex-col gap-6 text-black">
-              <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.77px]">
+              <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-3xl font-bold leading-tight tracking-[-1.77px] md:text-4xl lg:text-5xl xl:text-6xl">
                 Corecast: Competitor and trend monitoring
               </h2>
               <p className="font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px]">
@@ -178,16 +178,16 @@ export default function EcommerceRetailPage() {
           STATS ROW
           ============================================ */}
       <section
-        className="py-[120px]"
+        className="px-5 py-[120px] sm:px-8 md:px-12 lg:px-24"
         style={{
           backgroundImage:
             'linear-gradient(180deg, rgba(255,228,179,0) 0%, #FFE4B3 20%, #FFE4B3 80%, rgba(255,228,179,0) 100%)',
         }}
       >
-        <div className="mx-auto flex max-w-[1244px] flex-col gap-6 md:flex-row">
+        <div className="mx-auto flex max-w-6xl flex-col gap-6 md:flex-row">
           <div className="flex flex-1 flex-col self-stretch overflow-hidden rounded-[10px] bg-white py-10 shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)]">
             <div className="flex flex-col gap-6 items-center justify-center px-4">
-              <h3 className="w-full font-['Montserrat',sans-serif] text-[20px] font-bold leading-5 tracking-[0.25px] text-[#12122E]">
+              <h3 className="w-full font-['Montserrat',sans-serif] text-[20px] font-bold leading-5 tracking-[0.25px] text-marketing-navy">
                 100+ product posts per month without a content team
               </h3>
               <p className="font-['Montserrat',sans-serif] text-[17px] font-normal leading-[27.6px] text-[#4A5565]">
@@ -200,7 +200,7 @@ export default function EcommerceRetailPage() {
 
           <div className="flex flex-1 flex-col self-stretch overflow-hidden rounded-[10px] bg-white py-10 shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)]">
             <div className="flex flex-col gap-6 items-center justify-center px-4">
-              <h3 className="w-full font-['Montserrat',sans-serif] text-[20px] font-bold leading-5 tracking-[0.25px] text-[#12122E]">
+              <h3 className="w-full font-['Montserrat',sans-serif] text-[20px] font-bold leading-5 tracking-[0.25px] text-marketing-navy">
                 Product launches across 6 channels in one click
               </h3>
               <p className="font-['Montserrat',sans-serif] text-[17px] font-normal leading-[27.6px] text-[#4A5565]">
@@ -213,7 +213,7 @@ export default function EcommerceRetailPage() {
 
           <div className="flex flex-1 flex-col self-stretch overflow-hidden rounded-[10px] bg-white py-10 shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)]">
             <div className="flex flex-col gap-6 items-center justify-center px-4">
-              <h3 className="w-full font-['Montserrat',sans-serif] text-[20px] font-bold leading-5 tracking-[0.25px] text-[#12122E]">
+              <h3 className="w-full font-['Montserrat',sans-serif] text-[20px] font-bold leading-5 tracking-[0.25px] text-marketing-navy">
                 Seasonal campaigns produced in hours, not weeks
               </h3>
               <p className="font-['Montserrat',sans-serif] text-[17px] font-normal leading-[27.6px] text-[#4A5565]">
@@ -229,7 +229,7 @@ export default function EcommerceRetailPage() {
       {/* ============================================
           CTA SECTION
           ============================================ */}
-      <section className="relative overflow-hidden px-6 py-[80px] md:px-[100px]">
+      <section className="relative overflow-hidden px-5 py-[80px] sm:px-8 md:px-12 lg:px-24">
         {/* Background */}
         <div className="pointer-events-none absolute inset-0" aria-hidden="true">
           <div className="absolute inset-0 bg-[#FFE4B3]" />
@@ -243,9 +243,9 @@ export default function EcommerceRetailPage() {
         </div>
 
         <div className="relative flex flex-col items-center gap-6">
-          <div className="flex w-[777px] flex-col items-center gap-6">
+          <div className="flex w-full max-w-3xl flex-col items-center gap-6">
             {/* Get Started pill */}
-            <div className="rounded-[20px] border border-black bg-[#12122E] px-6 py-2">
+            <div className="rounded-[20px] border border-black bg-marketing-navy px-6 py-2">
               <span className="font-['Montserrat',sans-serif] text-[18px] font-bold leading-7 text-white">
                 Get Started
               </span>
@@ -254,7 +254,7 @@ export default function EcommerceRetailPage() {
             {/* Heading + description on white */}
             <div className="flex flex-col items-center">
               <div className="bg-white px-[29px] py-2">
-                <h2 className="text-center font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.77px] text-black">
+                <h2 className="text-center font-['Saira_Semi_Condensed',sans-serif] text-3xl font-bold leading-tight tracking-[-1.77px] text-black md:text-4xl lg:text-5xl xl:text-6xl">
                   See how we can help you Brand
                 </h2>
               </div>
@@ -270,7 +270,7 @@ export default function EcommerceRetailPage() {
 
           <Link
             href="/contact"
-            className="rounded-[8px] bg-[#FF3C51] px-[80px] py-3 font-['Montserrat',sans-serif] text-[18px] font-bold leading-7 tracking-[0.24px] text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2),0px_4px_6px_0px_rgba(255,60,81,0.2)] transition-opacity hover:opacity-90"
+            className="w-full rounded-[8px] bg-marketing-red px-8 py-3 text-center font-['Montserrat',sans-serif] text-[18px] font-bold leading-7 tracking-[0.24px] text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2),0px_4px_6px_0px_rgba(255,60,81,0.2)] transition-opacity hover:opacity-90 sm:w-auto md:px-12 lg:px-16"
           >
             Get a Demo
           </Link>

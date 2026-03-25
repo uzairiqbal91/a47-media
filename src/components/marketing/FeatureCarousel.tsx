@@ -7,25 +7,33 @@ import Link from 'next/link'
 
 const cards = [
   {
-    title: 'Automate every format from a single source',
-    description: 'A monitoring and generation engine that turns one source into seven content formats.',
-    buttonText: 'Explore Content & Video',
-    buttonHref: '/platform/content-video',
+    title: 'Corecast',
+    description: 'Monitors thousands of sources in real time and surfaces the stories that matter to your brand.',
+    buttonText: 'Explore Corecast',
+    buttonHref: '/platform/content-video/corecast',
     imageSrc: '/marketing/illustrations/corecast-canvas-card.png',
     imageBg: '#F8F3FF',
   },
   {
-    title: 'Match your brand voice across every channel',
-    description: 'Brand intelligence that learns your tone, enforces guidelines, and adapts across formats automatically.',
-    buttonText: 'Explore Social & Branding',
-    buttonHref: '/platform/social-branding',
+    title: 'Canvas',
+    description: 'Turns a single source into seven content formats — video, articles, audio, carousels, and more.',
+    buttonText: 'Explore Canvas',
+    buttonHref: '/platform/content-video/canvas',
+    imageSrc: '/marketing/illustrations/corecast-canvas-card.png',
+    imageBg: '#F0F4FF',
+  },
+  {
+    title: 'Imprint',
+    description: 'Learns your brand voice and enforces tone, style, and guidelines across every piece of content.',
+    buttonText: 'Explore Imprint',
+    buttonHref: '/platform/social-branding/imprint',
     imageSrc: '/marketing/illustrations/imprint-resonance-card.png',
     imageBg: '#FFF0EF',
   },
   {
-    title: 'Publish everywhere, automatically',
-    description: 'Multi-channel distribution that posts to every platform with one click. No manual work.',
-    buttonText: 'Explore Distribution',
+    title: 'Resonance',
+    description: 'Publishes to every platform with one click — scheduling, formatting, and distribution on autopilot.',
+    buttonText: 'Explore Resonance',
     buttonHref: '/platform/social-branding/resonance',
     imageSrc: '/marketing/illustrations/imprint-resonance-card.png',
     imageBg: '#F0FBF4',
@@ -64,7 +72,7 @@ export function FeatureCarousel() {
                   </p>
                   <Link
                     href={card.buttonHref}
-                    className="flex items-center justify-center w-full rounded-[8px] border border-[#12122E] bg-[#F5F6FC] px-[30px] py-[12px] font-['Montserrat',sans-serif] text-[18px] font-bold leading-[28px] tracking-[0.2365px] text-[#12122E] transition-colors hover:bg-[#EAEBF2]"
+                    className="flex items-center justify-center w-full rounded-[8px] border border-marketing-navy bg-marketing-surface-light px-[30px] py-[12px] font-['Montserrat',sans-serif] text-[18px] font-bold leading-[28px] tracking-[0.2365px] text-marketing-navy transition-colors hover:bg-marketing-surface"
                   >
                     {card.buttonText}
                   </Link>
@@ -81,18 +89,20 @@ export function FeatureCarousel() {
       </div>
 
       {/* Pagination dots */}
-      <div className="flex items-center gap-[9px]">
+      <div className="flex items-center gap-[2px]">
         {cards.map((_, idx) => (
           <button
             key={idx}
             onClick={() => emblaApi?.scrollTo(idx)}
             aria-label={`Go to slide ${idx + 1}`}
-            className={`rounded-[11px] transition-all ${
+            className="flex items-center justify-center p-4"
+          >
+            <span className={`block rounded-[11px] transition-all ${
               idx === selectedIndex
                 ? 'h-[10px] w-[30px] bg-[#FF9DA8]'
                 : 'h-[10px] w-[10px] bg-white'
-            }`}
-          />
+            }`} />
+          </button>
         ))}
       </div>
     </div>

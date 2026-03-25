@@ -31,9 +31,9 @@ export function MarketingCTA({
           backgroundSize: `${gridSize} ${gridSize}`,
         }}
       />
-      <div className="relative mx-auto max-w-[1571px] px-6 py-[60px] md:px-[100px] md:py-[80px]">
+      <div className="relative mx-auto max-w-screen-2xl px-5 py-[60px] sm:px-8 md:px-12 md:py-[80px] lg:px-24">
         <div className="flex flex-col items-center gap-[24px] text-center">
-          <span className="inline-block rounded-[20px] bg-[#12122E] px-[24px] py-[8px] font-['Montserrat',sans-serif] text-[14px] font-bold text-white">
+          <span className="inline-block rounded-[20px] bg-marketing-navy px-[24px] py-[8px] font-['Montserrat',sans-serif] text-[14px] font-bold text-white">
             Get Started
           </span>
 
@@ -49,7 +49,7 @@ export function MarketingCTA({
 
           <Link
             href={buttonHref}
-            className="mt-[24px] inline-block rounded-[8px] bg-[#FF3C51] px-[48px] py-[12px] font-['Montserrat',sans-serif] text-[18px] font-bold text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2)] transition hover:opacity-90 md:px-[80px]"
+            className="mt-[24px] inline-block w-full rounded-[8px] bg-marketing-red px-8 py-[12px] text-center font-['Montserrat',sans-serif] text-[18px] font-bold text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2)] transition hover:opacity-90 sm:w-auto md:px-12 lg:px-16"
           >
             {buttonText}
           </Link>

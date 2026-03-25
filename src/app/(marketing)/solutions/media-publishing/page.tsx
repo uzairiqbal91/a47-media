@@ -6,12 +6,12 @@ export const metadata: Metadata = { title: 'Media & Publishing' }
 
 export default function MediaPublishingPage() {
   return (
-    <div className="min-h-screen bg-[#FAFAFC]">
+    <div className="min-h-screen bg-marketing-bg">
       {/* ============================================
           HERO
           ============================================ */}
       <section className="bg-[#FFD5C8]">
-        <div className="mx-auto flex max-w-[1371px] flex-col items-center gap-4 px-6 py-[80px] md:px-[100px] lg:flex-row">
+        <div className="mx-auto flex max-w-7xl flex-col items-center gap-4 px-5 py-[80px] sm:px-8 md:px-12 lg:flex-row lg:px-24">
           {/* Left text */}
           <div className="flex w-full flex-col gap-8 lg:w-[721px] lg:shrink-0">
             <div className="inline-flex self-start rounded-[20px] bg-white px-6 py-2">
@@ -20,7 +20,7 @@ export default function MediaPublishingPage() {
               </span>
             </div>
 
-            <h1 className="font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-[67px] tracking-[-1.77px] text-black md:text-[48px] lg:text-[64px]">
+            <h1 className="font-['Saira_Semi_Condensed',sans-serif] text-3xl font-bold leading-tight tracking-[-1.77px] text-black md:text-4xl lg:text-5xl xl:text-6xl">
               Your newsroom just got
               <br />
               10x faster.
@@ -36,7 +36,7 @@ export default function MediaPublishingPage() {
             <div>
               <Link
                 href="/contact"
-                className="inline-flex items-center justify-center rounded-[8px] border border-[#12122E] bg-[#F5F6FC] px-[80px] py-3 font-['Montserrat',sans-serif] text-[18px] font-bold leading-7 tracking-[0.24px] text-[#12122E] shadow-[0px_10px_15px_-3px_rgba(175,176,188,0.2),0px_4px_6px_-4px_rgba(175,176,188,0.2)] transition-opacity hover:opacity-90"
+                className="inline-flex w-full items-center justify-center rounded-[8px] border border-marketing-navy bg-marketing-surface-light px-8 py-3 font-['Montserrat',sans-serif] text-[18px] font-bold leading-7 tracking-[0.24px] text-marketing-navy shadow-[0px_10px_15px_-3px_rgba(175,176,188,0.2),0px_4px_6px_-4px_rgba(175,176,188,0.2)] transition-opacity hover:opacity-90 sm:w-auto md:px-12 lg:px-16"
               >
                 Get a Publishing Audit
               </Link>
@@ -45,7 +45,7 @@ export default function MediaPublishingPage() {
 
           {/* Right hero composition */}
           <div className="relative h-[300px] w-full md:h-[412px] lg:w-[621px] lg:shrink-0">
-            <div className="absolute left-[88px] top-0 h-[371px] w-[435px]">
+            <div className="absolute left-[88px] top-0 h-[371px] w-[435px] hidden md:block">
               <Image
                 src="/marketing/solutions/media-publishing/hero-main.png"
                 alt="News publishing illustration"
@@ -70,18 +70,28 @@ export default function MediaPublishingPage() {
                 className="absolute left-[298px] top-[264px]"
               />
             </div>
+            {/* Mobile: show only the main hero image in flow */}
+            <div className="flex h-full items-center justify-center md:hidden">
+              <Image
+                src="/marketing/solutions/media-publishing/hero-main.png"
+                alt="News publishing illustration"
+                width={321}
+                height={329}
+                priority
+              />
+            </div>
             <Image
               src="/marketing/solutions/media-publishing/hero-rectangle.png"
               alt=""
               width={208}
               height={208}
-              className="absolute left-[46px] top-[264px] mix-blend-color-burn"
+              className="absolute left-[46px] top-[264px] mix-blend-color-burn hidden md:block"
             />
           </div>
         </div>
 
         {/* Problem statement section with grid */}
-        <div className="relative h-[627px] overflow-hidden bg-[#FFEEED]">
+        <div className="relative h-auto overflow-hidden bg-[#FFEEED] py-12 md:py-16 lg:py-20">
           {/* Grid pattern */}
           <div
             className="absolute inset-0 opacity-10"
@@ -92,13 +102,13 @@ export default function MediaPublishingPage() {
           />
 
           {/* White card */}
-          <div className="absolute left-1/2 top-[162px] flex -translate-x-1/2 items-center justify-center">
+          <div className="relative flex items-center justify-center px-5 sm:px-8 md:px-12">
             <div className="flex items-center justify-center rounded-[10px] bg-white py-8 shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)]">
-              <div className="flex flex-col gap-6 items-center px-8">
-                <h2 className="w-[975px] text-center font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.77px] text-black">
+              <div className="flex flex-col gap-6 items-center px-6 sm:px-8">
+                <h2 className="w-full max-w-4xl text-center font-['Saira_Semi_Condensed',sans-serif] text-3xl font-bold leading-tight tracking-[-1.77px] text-black md:text-4xl lg:text-5xl xl:text-6xl">
                   The math doesn&apos;t work anymore.
                 </h2>
-                <p className="w-[875px] text-center font-['Montserrat',sans-serif] text-[17px] font-normal leading-[27.6px] text-[#4A5565]">
+                <p className="w-full max-w-3xl text-center font-['Montserrat',sans-serif] text-[17px] font-normal leading-[27.6px] text-[#4A5565]">
                   Newsroom costs keep climbing while audiences demand more
                   content, more formats, more platforms, faster. You&apos;re paying
                   for monitoring tools, production teams, video editors, social
@@ -111,19 +121,19 @@ export default function MediaPublishingPage() {
           </div>
 
           {/* Bottom fade */}
-          <div className="absolute bottom-0 left-1/2 h-[168px] w-full -translate-x-1/2 bg-gradient-to-b from-transparent from-50% to-[#FAFAFC]" />
+          <div className="absolute bottom-0 left-1/2 h-[168px] w-full -translate-x-1/2 bg-gradient-to-b from-transparent from-50% to-marketing-bg" />
         </div>
       </section>
 
       {/* ============================================
           FEATURE SECTIONS
           ============================================ */}
-      <section className="bg-[#FAFAFC] py-24">
-        <div className="mx-auto flex max-w-[1244px] flex-col gap-32">
+      <section className="bg-marketing-bg py-24">
+        <div className="mx-auto flex max-w-6xl flex-col gap-32 px-6">
           {/* Corecast: text left, image right */}
-          <div className="flex flex-col items-center justify-center gap-[60px] py-8 lg:flex-row">
+          <div className="flex flex-col items-center justify-center gap-8 py-8 lg:flex-row lg:gap-16">
             <div className="flex flex-1 flex-col gap-6 text-black">
-              <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.77px]">
+              <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-3xl font-bold leading-tight tracking-[-1.77px] md:text-4xl lg:text-5xl xl:text-6xl">
                 Corecast:
                 <br />
                 Source monitoring &amp; verification
@@ -134,7 +144,7 @@ export default function MediaPublishingPage() {
                 stories that matter.
               </p>
             </div>
-            <div className="flex flex-1 h-[400px] items-center justify-center overflow-hidden rounded-[10px] bg-[#FFEEED] pb-4">
+            <div className="flex flex-1 h-64 items-center justify-center overflow-hidden rounded-[10px] bg-[#FFEEED] pb-4 md:h-80 lg:h-[400px]">
               <Image
                 src="/marketing/solutions/media-publishing/corecast.png"
                 alt="Corecast source monitoring"
@@ -145,8 +155,8 @@ export default function MediaPublishingPage() {
           </div>
 
           {/* Canvas Articles: image left, text right */}
-          <div className="flex flex-col items-center justify-center gap-[60px] py-8 lg:flex-row">
-            <div className="flex flex-1 h-[400px] items-center justify-center overflow-hidden rounded-[10px] bg-[#FFEEED] pb-4">
+          <div className="flex flex-col items-center justify-center gap-8 py-8 lg:flex-row lg:gap-16">
+            <div className="flex flex-1 h-64 items-center justify-center overflow-hidden rounded-[10px] bg-[#FFEEED] pb-4 md:h-80 lg:h-[400px]">
               <Image
                 src="/marketing/solutions/media-publishing/canvas-articles.png"
                 alt="Canvas article generation"
@@ -155,7 +165,7 @@ export default function MediaPublishingPage() {
               />
             </div>
             <div className="flex flex-1 flex-col gap-6 text-black">
-              <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.77px]">
+              <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-3xl font-bold leading-tight tracking-[-1.77px] md:text-4xl lg:text-5xl xl:text-6xl">
                 Canvas: Article generation at scale
               </h2>
               <p className="font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px]">
@@ -167,9 +177,9 @@ export default function MediaPublishingPage() {
           </div>
 
           {/* Canvas Video: text left, image right */}
-          <div className="flex flex-col items-center justify-center gap-[60px] py-8 lg:flex-row">
+          <div className="flex flex-col items-center justify-center gap-8 py-8 lg:flex-row lg:gap-16">
             <div className="flex flex-1 flex-col gap-6 text-black">
-              <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.77px]">
+              <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-3xl font-bold leading-tight tracking-[-1.77px] md:text-4xl lg:text-5xl xl:text-6xl">
                 Canvas: Video and podcast from articles
               </h2>
               <p className="font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px]">
@@ -177,7 +187,7 @@ export default function MediaPublishingPage() {
                 newsletter, app. Correctly formatted for each. One click.
               </p>
             </div>
-            <div className="flex flex-1 h-[400px] items-center justify-center overflow-hidden rounded-[10px] bg-[#FFEEED] pb-4">
+            <div className="flex flex-1 h-64 items-center justify-center overflow-hidden rounded-[10px] bg-[#FFEEED] pb-4 md:h-80 lg:h-[400px]">
               <Image
                 src="/marketing/solutions/media-publishing/canvas-video.png"
                 alt="Canvas video and podcast"
@@ -188,8 +198,8 @@ export default function MediaPublishingPage() {
           </div>
 
           {/* Resonance: image left, text right */}
-          <div className="flex flex-col items-center justify-center gap-[60px] py-8 lg:flex-row">
-            <div className="flex flex-1 h-[400px] items-center justify-center overflow-hidden rounded-[10px] bg-[#FFEEED] pb-4">
+          <div className="flex flex-col items-center justify-center gap-8 py-8 lg:flex-row lg:gap-16">
+            <div className="flex flex-1 h-64 items-center justify-center overflow-hidden rounded-[10px] bg-[#FFEEED] pb-4 md:h-80 lg:h-[400px]">
               <Image
                 src="/marketing/solutions/media-publishing/resonance.png"
                 alt="Resonance multi-platform distribution"
@@ -198,7 +208,7 @@ export default function MediaPublishingPage() {
               />
             </div>
             <div className="flex flex-1 flex-col gap-6 text-black">
-              <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.77px]">
+              <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-3xl font-bold leading-tight tracking-[-1.77px] md:text-4xl lg:text-5xl xl:text-6xl">
                 Resonance: Multi-platform distribution
               </h2>
               <p className="font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px]">
@@ -213,14 +223,14 @@ export default function MediaPublishingPage() {
       {/* ============================================
           STATS ROW
           ============================================ */}
-      <section className="bg-[#FFEEED] px-6 py-[120px] md:px-[100px]">
-        <div className="mx-auto flex max-w-[1371px] flex-col gap-6 md:flex-row">
+      <section className="bg-[#FFEEED] px-5 py-[120px] sm:px-8 md:px-12 lg:px-24">
+        <div className="mx-auto flex max-w-7xl flex-col gap-6 md:flex-row">
           <div className="flex flex-1 flex-col overflow-hidden rounded-[10px] bg-white py-6 shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)]">
             <div className="flex flex-col gap-6 px-4">
-              <h3 className="font-['Montserrat',sans-serif] text-[20px] font-bold leading-5 tracking-[0.25px] text-[#12122E]">
+              <h3 className="font-['Montserrat',sans-serif] text-[20px] font-bold leading-5 tracking-[0.25px] text-marketing-navy">
                 50 articles a day with a team of 3
               </h3>
-              <p className="font-['Montserrat',sans-serif] text-[16px] font-medium leading-5 tracking-[0.2px] text-[#4E5068]">
+              <p className="font-['Montserrat',sans-serif] text-[16px] font-medium leading-5 tracking-[0.2px] text-marketing-text-secondary">
                 12 editors replaced by Corecast + Canvas + Resonance. Output up
                 5x. Headcount down 75%.
               </p>
@@ -229,10 +239,10 @@ export default function MediaPublishingPage() {
 
           <div className="flex flex-1 flex-col overflow-hidden rounded-[10px] bg-white py-6 shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)]">
             <div className="flex flex-col gap-6 px-4">
-              <h3 className="font-['Montserrat',sans-serif] text-[20px] font-bold leading-5 tracking-[0.25px] text-[#12122E]">
+              <h3 className="font-['Montserrat',sans-serif] text-[20px] font-bold leading-5 tracking-[0.25px] text-marketing-navy">
                 Daily video without a video team
               </h3>
-              <p className="font-['Montserrat',sans-serif] text-[16px] font-medium leading-5 tracking-[0.2px] text-[#4E5068]">
+              <p className="font-['Montserrat',sans-serif] text-[16px] font-medium leading-5 tracking-[0.2px] text-marketing-text-secondary">
                 Canvas generates branded video from articles. Zero to 10+
                 videos per day.
               </p>
@@ -241,10 +251,10 @@ export default function MediaPublishingPage() {
 
           <div className="flex flex-1 flex-col overflow-hidden rounded-[10px] bg-white py-6 shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)]">
             <div className="flex flex-col gap-6 px-4">
-              <h3 className="font-['Montserrat',sans-serif] text-[20px] font-bold leading-5 tracking-[0.25px] text-[#12122E]">
+              <h3 className="font-['Montserrat',sans-serif] text-[20px] font-bold leading-5 tracking-[0.25px] text-marketing-navy">
                 Every platform simultaneously
               </h3>
-              <p className="font-['Montserrat',sans-serif] text-[16px] font-medium leading-5 tracking-[0.2px] text-[#4E5068]">
+              <p className="font-['Montserrat',sans-serif] text-[16px] font-medium leading-5 tracking-[0.2px] text-marketing-text-secondary">
                 Breaking news on website, social, newsletter, and app. All at
                 once via Resonance.
               </p>
@@ -256,7 +266,7 @@ export default function MediaPublishingPage() {
       {/* ============================================
           CTA SECTION
           ============================================ */}
-      <section className="relative overflow-hidden px-6 py-[80px] md:px-[100px]">
+      <section className="relative overflow-hidden px-5 py-[80px] sm:px-8 md:px-12 lg:px-24">
         {/* Background */}
         <div className="pointer-events-none absolute inset-0" aria-hidden="true">
           <div className="absolute inset-0 bg-[#FFBFC6]" />
@@ -270,9 +280,9 @@ export default function MediaPublishingPage() {
         </div>
 
         <div className="relative flex flex-col items-center gap-6">
-          <div className="flex w-[777px] flex-col items-center gap-6">
+          <div className="flex w-full max-w-3xl flex-col items-center gap-6">
             {/* Get Started pill */}
-            <div className="rounded-[20px] border border-black bg-[#12122E] px-6 py-2">
+            <div className="rounded-[20px] border border-black bg-marketing-navy px-6 py-2">
               <span className="font-['Montserrat',sans-serif] text-[18px] font-bold leading-7 text-white">
                 Get Started
               </span>
@@ -281,7 +291,7 @@ export default function MediaPublishingPage() {
             {/* Heading + description on white */}
             <div className="flex flex-col items-center">
               <div className="bg-white px-[29px] py-2">
-                <h2 className="text-center font-['Saira_Semi_Condensed',sans-serif] text-[64px] font-bold leading-[67px] tracking-[-1.77px] text-black">
+                <h2 className="text-center font-['Saira_Semi_Condensed',sans-serif] text-3xl font-bold leading-tight tracking-[-1.77px] text-black md:text-4xl lg:text-5xl xl:text-6xl">
                   See how Resonance
                   <br />
                   distributes your content.
@@ -298,7 +308,7 @@ export default function MediaPublishingPage() {
 
           <Link
             href="/contact"
-            className="rounded-[8px] bg-[#FF3C51] px-[80px] py-3 font-['Montserrat',sans-serif] text-[18px] font-bold leading-7 tracking-[0.24px] text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2),0px_4px_6px_0px_rgba(255,60,81,0.2)] transition-opacity hover:opacity-90"
+            className="w-full rounded-[8px] bg-marketing-red px-8 py-3 text-center font-['Montserrat',sans-serif] text-[18px] font-bold leading-7 tracking-[0.24px] text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2),0px_4px_6px_0px_rgba(255,60,81,0.2)] transition-opacity hover:opacity-90 sm:w-auto md:px-12 lg:px-16"
           >
             Get a Demo
           </Link>

@@ -2,17 +2,17 @@ import Link from "next/link";
 
 export function MarketingFooter() {
   return (
-    <footer className="bg-[#EAEBF2]">
-      <div className="px-6 py-10 md:px-[100px] md:py-[60px]">
+    <footer className="bg-marketing-surface">
+      <div className="px-5 py-10 sm:px-8 md:px-12 md:py-[60px] lg:px-24">
         {/* Three-column layout */}
-        <div className="flex flex-col gap-10 md:flex-row md:gap-[98px]">
+        <div className="flex flex-col gap-10 md:flex-row md:gap-12 lg:gap-16">
           {/* Left column */}
           <div className="flex flex-1 flex-col gap-4">
             {/* Logo */}
             <div className="flex items-center gap-[7px] py-[8px]">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src="/marketing/logos/a47-vector.svg" alt="A47" className="h-[21px] w-[55px]" />
-              <span className="font-['Montserrat',sans-serif] text-[30px] font-semibold leading-[20px] tracking-[0.372px] text-[#12122E]">
+              <span className="font-['Montserrat',sans-serif] text-[30px] font-semibold leading-[20px] tracking-[0.372px] text-marketing-navy">
                 Media
               </span>
             </div>
@@ -30,6 +30,7 @@ export function MarketingFooter() {
                 target="_blank"
                 rel="noopener noreferrer"
                 aria-label="Instagram"
+                className="rounded p-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red"
               >
                 <svg
                   width="20"
@@ -58,6 +59,7 @@ export function MarketingFooter() {
                 target="_blank"
                 rel="noopener noreferrer"
                 aria-label="LinkedIn"
+                className="rounded p-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red"
               >
                 <svg
                   width="20"
@@ -91,6 +93,7 @@ export function MarketingFooter() {
                 target="_blank"
                 rel="noopener noreferrer"
                 aria-label="WhatsApp"
+                className="rounded p-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red"
               >
                 <svg
                   width="20"
@@ -115,14 +118,14 @@ export function MarketingFooter() {
             {/* Email */}
             <a
               href="mailto:ali@a47.ae"
-              className="font-['Montserrat',sans-serif] text-[16px] font-bold tracking-[-0.4416px] text-black underline"
+              className="rounded font-['Montserrat',sans-serif] text-[16px] font-bold tracking-[-0.4416px] text-black underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red"
             >
               ali@a47.ae
             </a>
           </div>
 
           {/* Middle column */}
-          <div className="flex w-full gap-10 md:w-[463px] md:gap-[63px]">
+          <div className="flex w-full gap-10 md:flex-1 md:gap-[63px]">
             {/* Solutions sub-column */}
             <div className="flex flex-col">
               <h4 className="mb-2 font-['Montserrat',sans-serif] text-[16px] font-bold text-black">
@@ -169,7 +172,7 @@ export function MarketingFooter() {
           </div>
 
           {/* Right column */}
-          <div className="flex w-full flex-col md:w-[136px]">
+          <div className="flex w-full flex-col md:w-auto md:shrink-0">
             <h4 className="mb-2 font-['Montserrat',sans-serif] text-[16px] font-bold text-black">
               Company
             </h4>

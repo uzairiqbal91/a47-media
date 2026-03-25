@@ -8,17 +8,17 @@ export const metadata: Metadata = { title: 'Corecast' }
 
 export default function CorecastPage() {
   return (
-    <div className="bg-[#FAFAFC]">
+    <div className="bg-marketing-bg">
       {/* ── Hero ── */}
       <section className="bg-[#F4EDFF]">
-        <div className="mx-auto max-w-[1571px] px-6 pt-[81px] pb-[80px] md:px-[100px]">
-          <div className="flex flex-col items-start gap-[40px] lg:flex-row lg:gap-[116px]">
-            <div className="w-full lg:w-[721px] lg:shrink-0">
-              <span className="inline-block rounded-full bg-[#D5BAFF] px-[24px] py-[8px] font-['Montserrat',sans-serif] text-[14px] font-bold text-[#12122E]">
+        <div className="mx-auto max-w-screen-2xl px-5 sm:px-8 md:px-12 lg:px-24 pt-[81px] pb-[80px]">
+          <div className="flex flex-col items-start gap-[40px] lg:flex-row lg:gap-16 xl:gap-24">
+            <div className="w-full lg:flex-1 lg:shrink-0">
+              <span className="inline-block rounded-full bg-[#D5BAFF] px-[24px] py-[8px] font-['Montserrat',sans-serif] text-[14px] font-bold text-marketing-navy">
                 Corecast
               </span>
 
-              <h1 className="mt-[32px] font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-[1.1] tracking-[-1.7664px] text-black md:text-[48px] lg:text-[64px] lg:leading-[67px]">
+              <h1 className="mt-[32px] font-['Saira_Semi_Condensed',sans-serif] text-3xl md:text-4xl lg:text-5xl xl:text-6xl font-bold leading-tight tracking-[-1.7664px] text-black">
                 Know everything.
                 <br />
                 Monitor nothing.
@@ -34,7 +34,7 @@ export default function CorecastPage() {
                 href="https://a47news.ai/"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="mt-[32px] inline-block rounded-[8px] bg-[#FF3C51] px-[48px] py-[12px] font-['Montserrat',sans-serif] text-[18px] font-bold text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2)] transition hover:opacity-90"
+                className="mt-[32px] inline-block rounded-[8px] bg-marketing-red w-full sm:w-auto px-8 md:px-12 lg:px-16 py-[12px] font-['Montserrat',sans-serif] text-[18px] font-bold text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2)] transition hover:opacity-90"
               >
                 See it Live
               </a>
@@ -55,7 +55,7 @@ export default function CorecastPage() {
       </section>
 
       {/* ── 3-Step Process ── */}
-      <section className="mx-auto max-w-[1571px] px-6 py-[90px] md:px-[100px]">
+      <section className="mx-auto max-w-screen-2xl px-5 sm:px-8 md:px-12 lg:px-24 py-[90px]">
         <div className="grid grid-cols-1 gap-[24px] md:grid-cols-3">
           {[
             {
@@ -81,10 +81,10 @@ export default function CorecastPage() {
               <span className="font-['Saira_Semi_Condensed',sans-serif] text-[48px] font-bold leading-none text-[#7C3AED]">
                 {card.step}
               </span>
-              <h3 className="mt-[24px] font-['Saira_Semi_Condensed',sans-serif] text-[20px] font-bold text-[#12122E]">
+              <h3 className="mt-[24px] font-['Saira_Semi_Condensed',sans-serif] text-[20px] font-bold text-marketing-navy">
                 {card.title}
               </h3>
-              <p className="mt-[12px] font-['Montserrat',sans-serif] text-[14px] font-medium leading-[20px] text-[#4E5068]">
+              <p className="mt-[12px] font-['Montserrat',sans-serif] text-[14px] font-medium leading-[20px] text-marketing-text-secondary">
                 {card.desc}
               </p>
             </div>
@@ -121,13 +121,13 @@ export default function CorecastPage() {
       />
 
       {/* ── Stats with animated counters ── */}
-      <section className="mx-auto max-w-[1571px] px-6 py-[90px] md:px-[100px]">
+      <section className="mx-auto max-w-screen-2xl px-5 sm:px-8 md:px-12 lg:px-24 py-[90px]">
         <div className="grid grid-cols-1 gap-[24px] md:grid-cols-3">
           <div className="rounded-[10px] bg-[#F4EDFF] px-[32px] py-[40px] text-center">
             <p className="font-['Saira_Semi_Condensed',sans-serif] text-[48px] font-bold text-[#7C3AED]">
               <AnimatedCounter target={1000} suffix="+" />
             </p>
-            <p className="mt-[8px] font-['Montserrat',sans-serif] text-[16px] font-medium text-[#12122E]">
+            <p className="mt-[8px] font-['Montserrat',sans-serif] text-[16px] font-medium text-marketing-navy">
               Sources monitored
             </p>
           </div>
@@ -135,7 +135,7 @@ export default function CorecastPage() {
             <p className="font-['Saira_Semi_Condensed',sans-serif] text-[48px] font-bold text-[#7C3AED]">
               <AnimatedCounter target={50000} suffix="+" />
             </p>
-            <p className="mt-[8px] font-['Montserrat',sans-serif] text-[16px] font-medium text-[#12122E]">
+            <p className="mt-[8px] font-['Montserrat',sans-serif] text-[16px] font-medium text-marketing-navy">
               Articles processed daily
             </p>
           </div>
@@ -143,7 +143,7 @@ export default function CorecastPage() {
             <p className="font-['Saira_Semi_Condensed',sans-serif] text-[48px] font-bold text-[#7C3AED]">
               <AnimatedCounter prefix="<" target={1} suffix=" min" />
             </p>
-            <p className="mt-[8px] font-['Montserrat',sans-serif] text-[16px] font-medium text-[#12122E]">
+            <p className="mt-[8px] font-['Montserrat',sans-serif] text-[16px] font-medium text-marketing-navy">
               Source to Intelligence
             </p>
           </div>
