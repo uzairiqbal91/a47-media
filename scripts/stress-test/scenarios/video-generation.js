@@ -73,11 +73,12 @@ const scenarios = {
     maxDuration: '20m',
   },
   byteplus600: {
-    // BytePlus stress test — 600 videos, 200 VUs × 3 iterations each
-    // 200 users, each generates 3 videos sequentially. 50 concurrent on BytePlus.
+    // BytePlus stress test — 600 videos, 600 VUs × 1 iteration each
+    // Simulates 600 real users each generating 1 video simultaneously.
+    // Queue: 100 concurrent slots (MAX_GLOBAL_CONCURRENT_JOBS=100), rest queue as pending.
     executor: 'per-vu-iterations',
-    vus: 200,
-    iterations: 3,
+    vus: 600,
+    iterations: 1,
     maxDuration: '90m',
   },
   byteplus300: {
@@ -140,8 +141,8 @@ export function setup() {
 
   if (SCENARIO === 'byteplus600') {
     logTestBanner('Video Generation — BytePlus 600 Video Test', 'Tier 3')
-    console.log('⚠️  600 REAL BytePlus videos — 720p, 10 seconds, 50 concurrent')
-    console.log('⚠️  50 VUs × 12 iterations. ~12 waves of 50. Est. ~60 min.')
+    console.log('⚠️  600 REAL BytePlus videos — 720p, 10 seconds, 100 concurrent slots')
+    console.log('⚠️  600 VUs × 1 iteration. Simulates 600 real users. Queue buffers beyond 100.')
   } else if (SCENARIO === 'byteplus300') {
     logTestBanner('Video Generation — BytePlus 300 Video Test', 'Tier 3')
     console.log('⚠️  300 REAL BytePlus videos — 720p, 10 seconds, 50 concurrent')
@@ -178,7 +179,7 @@ export default function (data) {
   // Stagger logins to avoid Supabase Auth rate limits (max ~30/sec)
   if (!token) {
     if (SCENARIO === 'multi' || SCENARIO === 'real' || SCENARIO === 'byteplus50' || SCENARIO === 'byteplus300' || SCENARIO === 'byteplus600' || SCENARIO === 'byteplus60') {
-      sleep(Math.floor((__VU - 1) / 5))  // 5 logins per second (Supabase rate limit ~30/sec)
+      sleep(Math.floor((__VU - 1) / 5) + Math.random())  // 5 logins per second + jitter (Supabase rate limit ~30/sec)
       const user = getTestUser(testUsers, __VU - 1)
       token = login(user.email, user.password)
     } else {

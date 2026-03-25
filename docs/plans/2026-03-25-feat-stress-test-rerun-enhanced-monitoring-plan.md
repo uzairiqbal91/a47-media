@@ -15,8 +15,9 @@ Re-run the BytePlus 600-video stress test against production with enhanced monit
 ## Motivation
 
 - BytePlus increased Andre's concurrency from 50 → 100 (potentially 200) and wants a retest
-- Previous test (Mar 19): 50 slots, 546 submitted, 533 completed, ~32min wall time
-- New capabilities since last test: immediate CDN serve (0s completion overhead), 100 concurrent slots
+- Previous test (Run #1, Mar 19): 200 VUs × 3 iter, 50 slots, 546 submitted, 533 completed, ~32min wall time
+- This test (Run #2): 600 VUs × 1 iter (realistic — 600 unique users), 100 concurrent slots
+- New capabilities since Run #1: immediate CDN serve (0s completion overhead), 100 concurrent slots
 - Previous monitoring only showed aggregate averages — no per-video timing or queue/generation breakdown
 
 ## Implementation Plan
@@ -150,26 +151,30 @@ async function queryInChunks(testUserIds: string[]) {
 - [ ] Show `In-flight: 95/100 (95%)` instead of just count
 - [ ] Read `MAX_GLOBAL_CONCURRENT_JOBS` from env or hardcode 100
 
-### Phase 3: Re-Seed Test Users
+### Phase 3: Re-Seed Test Users (600 Users)
+
+#### Task 3.0: Bump Supabase auth rate limits
+- [ ] In Supabase Dashboard → Authentication → Rate Limits:
+  - Sign-ups: 300/5min (already bumped — sufficient, seed script batches at 250)
+  - Token refresh: **1000/5min** (600 VUs login within ~2 min, need headroom)
+- [ ] Alternatively, via Project Settings → Auth
 
 #### Task 3.1: Pre-flight check
-- [ ] Run SQL to verify no leftover test data:
-  ```sql
-  SELECT count(*) FROM auth.users WHERE email LIKE 'stress-test-%@a47-test.local';
-  ```
-- [ ] If any exist, run `cleanup-safe.ts` first
+- [ ] Run `cleanup-safe.ts` to remove existing 50 test users from Run #1
+- [ ] Reset test-users.json: `echo '[]' > scripts/stress-test/test-users.json`
 
-#### Task 3.2: Seed 50 test users
-- [ ] `npx tsx scripts/stress-test/seed-test-users.ts`
-- [ ] Verify output: 50 users created, each with 240 credits
-- [ ] Verify `test-users.json` has 50 entries
+#### Task 3.2: Seed 600 test users
+- [ ] `npx tsx scripts/stress-test/seed-test-users.ts --count 600`
+- [ ] Script auto-pauses 5 min between batches of 250 (Supabase signup rate limit)
+- [ ] Verify output: 600 users created, each with 30 credits
+- [ ] Verify `test-users.json` has 600 entries
 - [ ] Spot-check: log in as `stress-test-0@a47-test.local` / `StressTest2026!` on production
 
-**Note**: 50 users × 240 credits = 12,000 credits total. Each user submits 12 videos (600/50), needs 12 credits. 240 is more than enough.
+**Note**: 600 users × 30 credits = 18,000 credits total. Each user submits 1 video = 1 credit. 30 credits gives plenty of buffer for retries.
 
 #### Task 3.3: Verify Vercel env vars
-- [ ] `MAX_GLOBAL_CONCURRENT_JOBS=100` (or 200 if BytePlus confirmed)
-- [ ] `ARK_API_KEYS` set with Andre's key(s)
+- [ ] `MAX_GLOBAL_CONCURRENT_JOBS=100`
+- [ ] `ARK_API_KEYS` set with Andre's key (1 key, 100 concurrent)
 - [ ] `BYTEPLUS_WEBHOOK_SECRET` set
 - [ ] `USE_MOCK_PROVIDER` is **NOT** set (must use real BytePlus)
 - [ ] `VIDEO_STORAGE_PROVIDER=supabase`
@@ -324,7 +329,7 @@ Then Ctrl+C k6, run cleanup when all processing jobs finish.
 | Risk | Mitigation |
 |------|------------|
 | **Token in URL query param** — `?token=byteplus-stress-2026` appears in Vercel logs, browser history, proxy logs | Instruct BytePlus to use `Authorization: Bearer` header instead. Rotate token after test. Acceptable risk for a short test window. |
-| **test-users.json has plaintext passwords** — `StressTest2026!` for all 50 accounts | File is `.gitignore`d. NOT bundled in Vercel deploy (status endpoint falls back to `listUsers` API). Delete local file after test. |
+| **test-users.json has plaintext passwords** — `StressTest2026!` for all 600 accounts | File is `.gitignore`d. NOT bundled in Vercel deploy (status endpoint falls back to `listUsers` API). Delete local file after test. |
 
 ### MEDIUM Risk
 
@@ -362,7 +367,7 @@ Then Ctrl+C k6, run cleanup when all processing jobs finish.
 - [ ] Monitor shows per-video completion events with timing breakdown
 - [ ] Monitor shows rolling P50/P95 for total, queue wait, and generation time
 - [ ] Monitor shows reupload status distribution
-- [ ] 50 test users seeded with credits
+- [ ] 600 test users seeded with credits (1 video per user)
 - [ ] k6 `byteplus600` runs successfully against production
 - [ ] Post-test comparison table filled in (vs Mar 19)
 - [ ] All test data cleaned up after test
