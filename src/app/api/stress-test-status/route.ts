@@ -50,11 +50,8 @@ interface TimedRow {
 
 export async function GET(req: Request) {
   try {
-  // Production guard — this endpoint is for stress testing only
-  if (process.env.VERCEL_ENV === 'production') {
-    return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  }
-
+  // Gate: endpoint is disabled unless STRESS_TEST_STATUS_TOKEN is set in env.
+  // Enable via Vercel dashboard when running stress tests, remove after.
   const expectedToken = process.env.STRESS_TEST_STATUS_TOKEN
   if (!expectedToken) {
     return NextResponse.json({ error: 'Stress test monitoring not enabled' }, { status: 404 })

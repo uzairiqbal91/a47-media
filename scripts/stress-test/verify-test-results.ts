@@ -72,14 +72,37 @@ function skip(name: string, detail: string, t: number) {
   results.push({ name, status: 'SKIP', detail, tier: t })
 }
 
-// Helper: get test user IDs
+// Helper: get test user IDs (paginated to handle 300+ users)
 async function getTestUserIds(): Promise<string[]> {
-  const { data } = await supabase.auth.admin.listUsers({ perPage: 1000 })
-  if (!data?.users) return []
-  return data.users
-    .filter(u => u.email?.match(/^stress-(test|signup|hackathon)-.*@a47-test\.local$/))
-    .map(u => u.id)
+  // Try test-users.json first (fast, avoids slow pagination)
+  try {
+    const { readFileSync, existsSync } = await import('fs')
+    const { join, dirname } = await import('path')
+    const { fileURLToPath } = await import('url')
+    const __dirname = dirname(fileURLToPath(import.meta.url))
+    const usersPath = join(__dirname, 'test-users.json')
+    if (existsSync(usersPath)) {
+      const jsonUsers = JSON.parse(readFileSync(usersPath, 'utf8')) as Array<{ userId: string }>
+      if (jsonUsers.length > 0) return jsonUsers.map(u => u.userId)
+    }
+  } catch { /* fall through to API */ }
+
+  // Fallback: paginate auth API (100 per page)
+  const all: string[] = []
+  let page = 1
+  while (true) {
+    const { data } = await supabase.auth.admin.listUsers({ page, perPage: 100 })
+    const users = data?.users || []
+    if (users.length === 0) break
+    const testUsers = users.filter(u => u.email?.match(/^stress-(test|signup|hackathon)-.*@a47-test\.local$/))
+    all.push(...testUsers.map(u => u.id))
+    if (users.length < 100) break
+    page++
+  }
+  return all
 }
+
+const BATCH_SIZE = 50
 
 async function main() {
   console.log('\n' + '='.repeat(60))
@@ -255,19 +278,28 @@ async function main() {
     }
 
     // 7. Signup test users created (if mass-signup was run)
-    const { data: signupUsers } = await supabase.auth.admin.listUsers({ perPage: 1000 })
-    const signupCount = signupUsers?.users?.filter(u =>
-      u.email?.startsWith('stress-signup-') || u.email?.startsWith('stress-hackathon-')
-    ).length || 0
+    // Paginate to find signup users
+    let signupCount = 0
+    const signupIds: string[] = []
+    let signupPage = 1
+    while (true) {
+      const { data: signupPageData } = await supabase.auth.admin.listUsers({ page: signupPage, perPage: 100 })
+      const signupPageUsers = signupPageData?.users || []
+      if (signupPageUsers.length === 0) break
+      for (const u of signupPageUsers) {
+        if (u.email?.startsWith('stress-signup-') || u.email?.startsWith('stress-hackathon-')) {
+          signupCount++
+          signupIds.push(u.id)
+        }
+      }
+      if (signupPageUsers.length < 100) break
+      signupPage++
+    }
 
     if (signupCount > 0) {
       pass('Mass signup', `${signupCount} signup test accounts created`, 2)
 
       // Check credit rows for signup users
-      const signupIds = signupUsers?.users
-        ?.filter(u => u.email?.startsWith('stress-signup-') || u.email?.startsWith('stress-hackathon-'))
-        .map(u => u.id) || []
-
       if (signupIds.length > 0) {
         const { count: creditsForSignups } = await supabase
           .from('credits')
