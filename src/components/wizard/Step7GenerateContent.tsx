@@ -5,8 +5,6 @@ import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import { triggerGraphicGenerationWebhook } from '@/lib/webhooks/n8n'
-import { getTemplate as getFigmaTemplate } from '@/lib/figma/api'
-import { mapSlideToTemplateInputs, mapContentToTemplateInputs } from '@/lib/figma/content-mapper'
 import { FinalContentDisplay } from '@/components/history/FinalContentDisplay'
 import { FormatContentDisplay } from '@/components/content-display'
 import { isStructuredTextContent } from '@/types/text-content'
@@ -55,8 +53,10 @@ export function Step7GenerateContent({
   const pollingRef = useRef<NodeJS.Timeout | null>(null)
   const elapsedRef = useRef<NodeJS.Timeout | null>(null)
 
+
   const isCarouselFormat = CAROUSEL_FORMATS.includes(wizardData.format?.spec_name || '')
   const isInfographicFormat = wizardData.format?.spec_name === 'Infographic'
+  const isFigmaTemplateMode = !!content?.carousel_copy?.figma_template_mode || !!content?.carousel_structure?.figma_template_mode
   const expectedSlideCount = content?.carousel_structure?.total_slides
     || content?.carousel_copy?.slides?.length
     || 0
@@ -189,6 +189,20 @@ export function Step7GenerateContent({
 
       // Fetch all versions
       await fetchAllVersions()
+
+      // Figma template mode: trigger VPS rendering (not n8n/ComfyUI)
+      const isFigmaMode = contentData?.carousel_copy?.figma_template_mode || contentData?.carousel_structure?.figma_template_mode
+      if (isFigmaMode && isCarouselFormat) {
+        console.log('[Step7] Figma template mode — triggering VPS rendering')
+        fetch(`/api/runs/${runId}/render-figma-slides`, { method: 'POST' })
+          .then(res => {
+            if (!res.ok) console.error('[Step7] Figma render trigger failed:', res.status)
+            else console.log('[Step7] Figma render trigger succeeded')
+          })
+          .catch(err => console.error('[Step7] Figma render trigger error:', err))
+        setImagePollingState('polling')
+        return
+      }
 
       // Check if images already exist in DB (handles: returning to Step 7, n8n callback already succeeded, etc.)
       if (isCarouselFormat) {
@@ -1112,6 +1126,8 @@ export function Step7GenerateContent({
           </div>
         </>
       )}
+
+      {/* Figma rendering handled by VPS endpoint */}
     </div>
   )
 }

@@ -20,6 +20,8 @@ interface KonvaCanvasProps {
   selectedLayer: string | null
   isLiveTextMode: boolean
   onThumbnailUpdate?: (dataUrl: string) => void
+  /** Override layers from Figma DB (bypasses hardcoded TEMPLATE_LAYERS) */
+  figmaTemplateLayers?: TemplateLayerDef[]
 }
 
 /** Map CSS font-weight strings to Konva fontStyle values.
@@ -144,6 +146,7 @@ export const KonvaCanvas = React.memo(function KonvaCanvas({
   selectedLayer,
   isLiveTextMode,
   onThumbnailUpdate,
+  figmaTemplateLayers,
 }: KonvaCanvasProps) {
   const stageRef = useRef<Konva.Stage>(null)
   const transformerRef = useRef<Konva.Transformer>(null)
@@ -203,7 +206,7 @@ export const KonvaCanvas = React.memo(function KonvaCanvas({
   const [inputImage] = useImage(inputImageUrl)
   const hoveredLayerRef = useRef<string | null>(null)
   const chromeRefs = useRef<Map<string, { outline: Konva.Rect; label: Konva.Label; tag: Konva.Tag }>>(new Map())
-  const layers = getTemplateLayers(templateId)
+  const layers = figmaTemplateLayers ?? getTemplateLayers(templateId)
 
   // Load static asset images (e.g. logo PNG) so they render visually and move with drag
   const logoLayer = layers.find(l => l.name === 'logo' && l.staticAssetUrl)

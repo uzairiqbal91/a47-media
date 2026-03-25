@@ -422,7 +422,7 @@ export function FinalContentDisplay({
     )
   }
 
-  // ===== C) CAROUSEL WITHOUT IMAGES =====
+  // Carousel without images — VPS rendering may still be in progress
   if (carouselStructure || carouselCopy) {
     return null
   }

@@ -92,6 +92,7 @@ export function ContentWizard({
     videoType: null,
     presenterConfig: null,
     articleDiscoveryStatus: null,
+    slideTemplateAssignments: null,
   })
 
   // Right panel state

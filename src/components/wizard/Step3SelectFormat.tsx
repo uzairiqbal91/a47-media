@@ -7,8 +7,20 @@ import { Button } from '@/components/ui/button'
 import { FormatPreviewCard } from './right-panels/FormatPreviewCard'
 import { CardSlider } from './right-panels/CardSlider'
 import { RightPanelLayout } from './right-panels/RightPanelLayout'
+import { TemplateAssigner } from './TemplateAssigner'
+import type { SlideTemplateAssignment } from './TemplateAssigner'
 import type { WizardData, WizardArticle, WizardFormatSpec, VideoType, PresenterConfig } from '@/types/wizard'
 import type { Presenter, PresenterBackground, PresenterComposite, TtsVoice } from '@/types/database'
+
+const CAROUSEL_SLIDE_COUNTS: Record<string, number> = {
+  'Carousel 5': 5,
+  'Carousel 7': 7,
+  'Carousel 10': 10,
+  'Quote Card': 1,
+  'Single-page carousel': 1,
+}
+
+const CAROUSEL_FORMAT_NAMES = Object.keys(CAROUSEL_SLIDE_COUNTS)
 
 interface Step3Props {
   wizardData: WizardData
@@ -93,6 +105,13 @@ export function Step3SelectFormat({
   const [isCreatingRun, setIsCreatingRun] = useState(false)
   const isCreatingRunRef = useRef(false)
   const discoveryAbortRef = useRef<AbortController | null>(null)
+
+  // Figma template assignment state (for carousel formats)
+  const [slideTemplateAssignments, setSlideTemplateAssignments] = useState<SlideTemplateAssignment[]>(
+    wizardData.slideTemplateAssignments || []
+  )
+  // Track if user has Figma templates (null = not yet checked)
+  const [hasFigmaTemplates, setHasFigmaTemplates] = useState<boolean | null>(null)
 
   // Presenter customization state
   const [presenters, setPresenters] = useState<Presenter[]>([])
@@ -209,6 +228,13 @@ export function Step3SelectFormat({
   const isVideoCategory = selectedCategory === 'video'
   const videoFormatSpec = isVideoCategory ? categoryFormats[0] : null // Video has one format spec
 
+  // Carousel format detection for Figma template assignment
+  const selectedFormat = selectedFormatId ? formats.find(f => f.id === selectedFormatId) : null
+  const isCarouselFormat = selectedFormat ? CAROUSEL_FORMAT_NAMES.includes(selectedFormat.spec_name) : false
+  const carouselSlideCount = selectedFormat ? (CAROUSEL_SLIDE_COUNTS[selectedFormat.spec_name] || 0) : 0
+  const showTemplateAssigner = isCarouselFormat && hasFigmaTemplates === true && carouselSlideCount > 0
+  const figmaAssignmentsComplete = showTemplateAssigner ? slideTemplateAssignments.length === carouselSlideCount : true
+
   // Active card index in the carousel
   const activeCardIndex = useMemo(() => {
     if (isVideoCategory) {
@@ -231,7 +257,7 @@ export function Step3SelectFormat({
 
   const canContinue = isVideoCategory
     ? (videoFormatSpec && selectedVideoTypeId && (!showCustomization || presenterConfig))
-    : selectedFormatId
+    : selectedFormatId && figmaAssignmentsComplete
 
   // Push cards to right panel when category or selection changes
   useEffect(() => {
@@ -335,11 +361,37 @@ export function Step3SelectFormat({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedCategory, selectedFormatId, selectedVideoTypeId, activeCardIndex, onRightPanelUpdate])
 
+  // Check if user has Figma templates when graphic category is selected
+  useEffect(() => {
+    if (selectedCategory !== 'graphic') {
+      setHasFigmaTemplates(null)
+      return
+    }
+    let cancelled = false
+    async function check() {
+      try {
+        const { getTemplates: fetchTemplates } = await import('@/lib/figma/api')
+        const templates = await fetchTemplates()
+        if (!cancelled) setHasFigmaTemplates(templates.length > 0)
+      } catch {
+        if (!cancelled) setHasFigmaTemplates(false)
+      }
+    }
+    check()
+    return () => { cancelled = true }
+  }, [selectedCategory])
+
+  // Reset template assignments when format changes
+  useEffect(() => {
+    setSlideTemplateAssignments([])
+  }, [selectedFormatId])
+
   const handleSelectCategory = (key: string) => {
     if (key === selectedCategory) return
     setSelectedCategory(key)
     setSelectedFormatId(null)
     setSelectedVideoTypeId(null)
+    setSlideTemplateAssignments([])
   }
 
   const handleContinue = async () => {
@@ -363,6 +415,11 @@ export function Step3SelectFormat({
         ? videoTypes.find((vt) => vt.id === selectedVideoTypeId) ?? null
         : null
 
+      // Build metadata with Figma template assignments if present
+      const figmaAssignments = showTemplateAssigner && slideTemplateAssignments.length > 0
+        ? slideTemplateAssignments
+        : null
+
       const { data: run, error: runError } = await supabase
         .from('runs')
         .insert({
@@ -375,6 +432,7 @@ export function Step3SelectFormat({
           ...(presenterConfig?.presenterId ? { presenter_id: presenterConfig.presenterId } : {}),
           ...(presenterConfig?.backgroundId ? { background_id: presenterConfig.backgroundId } : {}),
           ...(presenterConfig?.voiceName ? { voice_name: presenterConfig.voiceName } : {}),
+          ...(figmaAssignments ? { metadata: { slideTemplateAssignments: figmaAssignments } } : {}),
         })
         .select()
         .single()
@@ -395,6 +453,7 @@ export function Step3SelectFormat({
         videoType,
         runId: run.id,
         presenterConfig,
+        slideTemplateAssignments: figmaAssignments,
         ...(isMultiArticle ? { articleDiscoveryStatus: 'discovering' as const } : {}),
       })
       nextStep()
@@ -596,6 +655,15 @@ export function Step3SelectFormat({
             </div>
           )}
         </div>
+      )}
+
+      {/* Figma Template Assignment (for carousel formats) */}
+      {showTemplateAssigner && (
+        <TemplateAssigner
+          slideCount={carouselSlideCount}
+          assignments={slideTemplateAssignments}
+          onChange={setSlideTemplateAssignments}
+        />
       )}
 
       {/* Navigation Buttons */}

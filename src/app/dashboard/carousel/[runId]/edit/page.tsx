@@ -1,6 +1,8 @@
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { redirect, notFound } from 'next/navigation'
 import { CarouselEditor } from '@/components/carousel-editor/CarouselEditor'
+import { figmaLayersToTemplateLayers } from '@/lib/carousel/template-layers'
+import type { TemplateLayerDef } from '@/lib/carousel/template-layers'
 import type { CarouselStructure, CarouselCopy } from '@/types/database'
 
 interface PageProps {
@@ -71,14 +73,53 @@ export default async function CarouselEditPage({ params }: PageProps) {
     }
   }
 
+  // For Figma template mode: fetch template layers from DB and convert to editor format
+  const carouselStructure = contentOutput.carousel_structure as CarouselStructure
+  const isFigmaMode = !!(carouselStructure as any)?.figma_template_mode
+  let figmaTemplateLayers: Record<string, TemplateLayerDef[]> | undefined
+
+  if (isFigmaMode) {
+    figmaTemplateLayers = {}
+    const figmaTemplateIds = Array.from(new Set(
+      carouselCopy.slides.map(s => s.template_id).filter(Boolean)
+    ))
+
+    for (const tplId of figmaTemplateIds) {
+      const { data: layers } = await serviceClient
+        .from('figma_template_layers')
+        .select('*')
+        .eq('template_id', tplId)
+        .order('layer_order')
+
+      if (layers && layers.length > 0) {
+        figmaTemplateLayers[tplId] = figmaLayersToTemplateLayers(layers)
+
+        // Also build template limits from Figma layers if not already present
+        if (!templateLimits[tplId]) {
+          templateLimits[tplId] = {}
+          for (const layer of layers) {
+            if (layer.layer_type !== 'text' || !layer.requires_input) continue
+            const fieldName = layer.input_name || layer.layer_key
+            templateLimits[tplId][fieldName] = {
+              min_words: layer.min_words || 1,
+              max_words: layer.max_words || 100,
+              ...(layer.max_characters ? { max_characters: layer.max_characters } : {}),
+            }
+          }
+        }
+      }
+    }
+  }
+
   return (
     <CarouselEditor
       runId={runId}
       contentOutputId={contentOutput.id}
-      carouselStructure={contentOutput.carousel_structure as CarouselStructure}
+      carouselStructure={carouselStructure}
       carouselCopy={carouselCopy}
       generatedImageUrls={contentOutput.generated_image_urls as string[]}
       templateLimits={templateLimits}
+      figmaTemplateLayers={figmaTemplateLayers}
     />
   )
 }

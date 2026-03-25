@@ -34,7 +34,7 @@ function hasDisplayableContent(version: ContentOutput | null): boolean {
   if (!version) return false
   const isCarouselFormat = !!(version.carousel_structure || version.carousel_copy)
   if (version.infographic_image) return true
-  if (isCarouselFormat && !!version.generated_image_urls?.length) return true
+  if (isCarouselFormat) return true // Show carousel structure/copy even without rendered images
   return !isCarouselFormat && !!version.content && version.video_status !== 'completed'
 }
 

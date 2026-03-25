@@ -8,6 +8,7 @@ import { EditorCanvas } from './EditorCanvas'
 import { PropertiesPanel } from './PropertiesPanel'
 import { EditorToolbar } from './EditorToolbar'
 import { getTemplateLayers } from '@/lib/carousel/template-layers'
+import type { TemplateLayerDef } from '@/lib/carousel/template-layers'
 import type { CarouselStructure, CarouselCopy, CarouselSlideCopy, SlideLayerOverride } from '@/types/database'
 
 /** Fonts used by carousel templates — self-hosted from VPS to match ComfyUI exactly.
@@ -35,6 +36,8 @@ interface CarouselEditorProps {
   carouselCopy: CarouselCopy
   generatedImageUrls: string[]
   templateLimits: Record<string, Record<string, FieldLimits>>
+  /** Layer definitions for Figma templates (overrides hardcoded TEMPLATE_LAYERS) */
+  figmaTemplateLayers?: Record<string, TemplateLayerDef[]>
 }
 
 export function CarouselEditor({
@@ -44,7 +47,13 @@ export function CarouselEditor({
   carouselCopy: initialCopy,
   generatedImageUrls: initialUrls,
   templateLimits,
+  figmaTemplateLayers,
 }: CarouselEditorProps) {
+  // Resolve template layers: prefer Figma DB layers, fall back to hardcoded
+  const resolveTemplateLayers = useCallback((templateId: string) => {
+    if (figmaTemplateLayers?.[templateId]) return figmaTemplateLayers[templateId]
+    return getTemplateLayers(templateId)
+  }, [figmaTemplateLayers])
   const [selectedSlideIndex, setSelectedSlideIndex] = useState(0)
   // Inject default banner_text for breaking_news templates that don't have it
   const [carouselCopy, setCarouselCopy] = useState<CarouselCopy>(() => ({
@@ -114,7 +123,7 @@ export function CarouselEditor({
     // (VPS workflow builder rejects templates with base_image layer when no image_url is provided)
     const needsImage = structure?.requires_image === true
       || structure?.requires_image === 'True' as unknown
-      || getTemplateLayers(slide.template_id).some(l => l.type === 'image' && l.imageSource === 'input')
+      || resolveTemplateLayers(slide.template_id).some(l => l.type === 'image' && l.imageSource === 'input')
     const slideImageUrl = slide.image_url || slide.content?.image_url
     if (!slideImageUrl && needsImage) {
       console.log('[CarouselEditor] Skipping text-free fetch for slide', slideIndex, '— no image_url (generate one first)')
@@ -222,7 +231,7 @@ export function CarouselEditor({
 
         // Skip slides with no text layers
         const templateId = slides[i]?.template_id
-        if (templateId && getTemplateLayers(templateId).filter(l => l.type === 'text').length === 0) continue
+        if (templateId && resolveTemplateLayers(templateId).filter(l => l.type === 'text').length === 0) continue
 
         await fetchTextFreeBgRef.current(i)
       }
@@ -264,7 +273,7 @@ export function CarouselEditor({
 
   // Loading state: fonts ready but text-free BG not yet available, OR stale (re-fetching after image change)
   const hasTextLayers = currentSlide?.template_id
-    ? getTemplateLayers(currentSlide.template_id).some(l => l.type === 'text')
+    ? resolveTemplateLayers(currentSlide.template_id).some(l => l.type === 'text')
     : false
   const isCurrentSlideStale = staleTextFreeSlides.has(selectedSlideIndex)
   const isLoadingTextFree = fontsReady && (!currentTextFreeUrl || isCurrentSlideStale) && !isEndSlide && hasTextLayers
@@ -412,7 +421,7 @@ export function CarouselEditor({
     // Copy style from the template's headline layer (first text layer)
     const templateId = currentSlide?.template_id
     const templateTextLayer = templateId
-      ? getTemplateLayers(templateId).find(l => l.type === 'text' && l.contentKey === 'headline')
+      ? resolveTemplateLayers(templateId).find(l => l.type === 'text' && l.contentKey === 'headline')
       : null
 
     setCarouselCopy(prev => ({
@@ -518,6 +527,7 @@ export function CarouselEditor({
             isLiveTextMode={isLiveTextMode}
             isLoadingTextFree={isLoadingTextFree}
             onThumbnailUpdate={handleThumbnailUpdate}
+            figmaTemplateLayers={currentSlide?.template_id ? figmaTemplateLayers?.[currentSlide.template_id] : undefined}
           />
 
           {/* Bottom toolbar */}

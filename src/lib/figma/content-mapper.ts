@@ -21,7 +21,8 @@ export function mapContentToTemplateInputs(
     // Try direct match from content fields
     const directValue = findValueByKey(content, varName)
     if (directValue) {
-      inputs[layer.inputName || layer.id] = directValue
+      // Store under layer.id — that's the key KonvaTemplateRenderer uses for lookup
+      inputs[layer.id] = directValue
       continue
     }
 
@@ -30,7 +31,7 @@ export function mapContentToTemplateInputs(
     for (const alias of aliases) {
       const aliasValue = findValueByKey(content, alias)
       if (aliasValue) {
-        inputs[layer.inputName || layer.id] = aliasValue
+        inputs[layer.id] = aliasValue
         break
       }
     }

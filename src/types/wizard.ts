@@ -109,6 +109,8 @@ export interface WizardData {
   presenterConfig: PresenterConfig | null
   /** Status of article discovery for News Roundup format */
   articleDiscoveryStatus: 'idle' | 'discovering' | 'complete' | 'failed' | null
+  /** Per-slide Figma template assignments for carousel creation */
+  slideTemplateAssignments: { slideIndex: number; templateId: string }[] | null
 }
 
 /** Shared props for all step components */
@@ -123,7 +125,7 @@ export interface WizardStepProps {
 export const STEP_DOWNSTREAM_FIELDS: Record<string, (keyof WizardData)[]> = {
   article: ['lens', 'format', 'angles', 'storyboard', 'content', 'runId', 'generatedImages', 'videoType'],
   lens: ['format', 'angles', 'storyboard', 'content', 'runId', 'generatedImages', 'videoType'],
-  format: ['angles', 'storyboard', 'content', 'runId', 'generatedImages', 'videoType', 'presenterConfig', 'additionalArticles', 'articleDiscoveryStatus'],
+  format: ['angles', 'storyboard', 'content', 'runId', 'generatedImages', 'videoType', 'presenterConfig', 'additionalArticles', 'articleDiscoveryStatus', 'slideTemplateAssignments'],
   angles: ['selectedAngle', 'storyboard', 'content', 'generatedImages'],
   storyboard: ['content', 'generatedImages'],
 }
