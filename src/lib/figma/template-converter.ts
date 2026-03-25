@@ -7,7 +7,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { PluginJson, PluginFrame, FigmaFill } from './types'
-import { rgbaToHex } from './types'
+import { rgbaToHex, STAGED_PREFIX } from './types'
 import { flattenPluginJson } from './flatten-plugin-json'
 import { detectLayers, type DetectedLayer, type DetectedAsset } from './layer-detector'
 
@@ -66,10 +66,17 @@ function extractBackground(frame: PluginFrame): {
 async function resolveBase64(
   serviceClient: SupabaseClient,
   base64OrStaged: string,
+  expectedUserId?: string,
 ): Promise<Buffer> {
   // If the client pre-uploaded to staging, download from storage
-  if (base64OrStaged.startsWith('__staged__:')) {
-    const storagePath = base64OrStaged.replace('__staged__:', '')
+  if (base64OrStaged.startsWith(STAGED_PREFIX)) {
+    const storagePath = base64OrStaged.slice(STAGED_PREFIX.length)
+
+    // Validate the path belongs to the expected user to prevent cross-tenant reads
+    if (expectedUserId && !storagePath.startsWith(`${expectedUserId}/`)) {
+      throw new Error(`Access denied: staged path does not belong to user ${expectedUserId}`)
+    }
+
     const { data, error } = await serviceClient.storage
       .from('figma_templates')
       .download(storagePath)
@@ -96,7 +103,7 @@ async function uploadAsset(
   asset: DetectedAsset,
 ): Promise<string | null> {
   try {
-    const buffer = await resolveBase64(serviceClient, asset.base64)
+    const buffer = await resolveBase64(serviceClient, asset.base64, userId)
     const filePath = `${userId}/${templateId}/assets/${asset.layerKey}.png`
 
     const { error } = await serviceClient.storage
@@ -126,7 +133,7 @@ async function uploadPreview(
   base64Preview: string,
 ): Promise<string | null> {
   try {
-    const buffer = await resolveBase64(serviceClient, base64Preview)
+    const buffer = await resolveBase64(serviceClient, base64Preview, userId)
     const filePath = `${userId}/${templateId}/preview.png`
 
     const { error } = await serviceClient.storage
@@ -232,7 +239,7 @@ export async function convertFigmaToTemplate(
           // Also upload as composite.png — the full Figma composite used for rendering base.
           // This survives editor auto-capture which overwrites preview.png.
           try {
-            const compBuffer = await resolveBase64(serviceClient, frame.framePreview)
+            const compBuffer = await resolveBase64(serviceClient, frame.framePreview, userId)
             const compPath = `${userId}/${templateId}/composite.png`
             await serviceClient.storage
               .from('figma_templates')

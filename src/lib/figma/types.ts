@@ -1,5 +1,8 @@
 export type LayerType = 'text' | 'image' | 'decorative' | 'overlay' | 'shape'
 
+/** Protocol prefix used by client-side image extraction → server-side resolution */
+export const STAGED_PREFIX = '__staged__:'
+
 // --- Shared Figma plugin JSON types (canonical definitions) ---
 
 export interface FigmaFill {
@@ -50,7 +53,6 @@ export interface PluginChild {
   fontSize?: number
   letterSpacing?: number
   textAlignHorizontal?: string
-  [key: string]: any
 }
 
 export interface PluginFrame {
@@ -64,7 +66,6 @@ export interface PluginFrame {
   children: PluginChild[]
   framePreview?: string
   clipsContent?: boolean
-  [key: string]: any
 }
 
 export interface PluginJson {

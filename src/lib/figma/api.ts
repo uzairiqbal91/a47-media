@@ -1,4 +1,4 @@
-import { FigmaCanvasTemplate, Layer, LayerType, DbFigmaTemplate, DbFigmaTemplateLayer, mapDbToTemplate } from './types'
+import { FigmaCanvasTemplate, Layer, LayerType, DbFigmaTemplate, DbFigmaTemplateLayer, mapDbToTemplate, STAGED_PREFIX } from './types'
 import { createClient } from '@/lib/supabase/client'
 
 // --- API response types ---
@@ -77,11 +77,11 @@ async function extractAndUploadImages(json: Record<string, unknown>): Promise<Re
   const stagingId = `staging-${Date.now()}`
 
   // Recursively find and collect base64 strings
-  function walk(obj: any, path: string) {
+  function walk(obj: any) {
     if (!obj || typeof obj !== 'object') return
 
     if (Array.isArray(obj)) {
-      for (let i = 0; i < obj.length; i++) walk(obj[i], `${path}[${i}]`)
+      for (let i = 0; i < obj.length; i++) walk(obj[i])
       return
     }
 
@@ -90,7 +90,7 @@ async function extractAndUploadImages(json: Record<string, unknown>): Promise<Re
       if (typeof obj[key] === 'string' && obj[key].length > MIN_EXTRACT_LENGTH) {
         const blobPath = `${userId}/${stagingId}/${blobs.length}.png`
         blobs.push({ path: blobPath, base64: obj[key] })
-        obj[key] = `__staged__:${blobPath}`
+        obj[key] = `${STAGED_PREFIX}${blobPath}`
       }
     }
 
@@ -100,7 +100,7 @@ async function extractAndUploadImages(json: Record<string, unknown>): Promise<Re
         if (fill && typeof fill.imageData === 'string' && fill.imageData.length > MIN_EXTRACT_LENGTH) {
           const blobPath = `${userId}/${stagingId}/${blobs.length}.png`
           blobs.push({ path: blobPath, base64: fill.imageData })
-          fill.imageData = `__staged__:${blobPath}`
+          fill.imageData = `${STAGED_PREFIX}${blobPath}`
         }
       }
     }
@@ -108,32 +108,45 @@ async function extractAndUploadImages(json: Record<string, unknown>): Promise<Re
     // Recurse into children
     for (const key of Object.keys(obj)) {
       if (typeof obj[key] === 'object' && obj[key] !== null) {
-        walk(obj[key], `${path}.${key}`)
+        walk(obj[key])
       }
     }
   }
 
-  walk(clone, 'root')
+  walk(clone)
 
   // Upload blobs in parallel (batches of 5 to avoid overwhelming the browser)
   if (blobs.length > 0) {
     const BATCH_SIZE = 5
+    const failures: string[] = []
+
     for (let i = 0; i < blobs.length; i += BATCH_SIZE) {
       const batch = blobs.slice(i, i + BATCH_SIZE)
       await Promise.all(
         batch.map(async (blob) => {
-          let b64 = blob.base64
-          if (b64.includes(',')) b64 = b64.split(',')[1]
-          const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0))
+          try {
+            let b64 = blob.base64
+            if (b64.includes(',')) b64 = b64.split(',')[1]
+            const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0))
 
-          const { error } = await supabase.storage
-            .from('figma_templates')
-            .upload(blob.path, bytes, { contentType: 'image/png', upsert: true })
+            const { error } = await supabase.storage
+              .from('figma_templates')
+              .upload(blob.path, bytes, { contentType: 'image/png', upsert: true })
 
-          if (error) {
-            console.warn(`[image-extract] Failed to upload ${blob.path}:`, error.message)
+            if (error) {
+              failures.push(blob.path)
+            }
+          } catch {
+            failures.push(blob.path)
           }
         })
+      )
+    }
+
+    if (failures.length > 0) {
+      throw new ApiError(
+        500,
+        `Failed to upload ${failures.length} image(s) to storage. Please try again.`,
       )
     }
   }
@@ -146,18 +159,21 @@ async function extractAndUploadImages(json: Record<string, unknown>): Promise<Re
 
 export async function convertTemplate(json: Record<string, unknown>): Promise<ConvertResponse> {
   // Check if the raw JSON is likely too large for Vercel (>4MB)
-  const rawSize = JSON.stringify(json).length
-  let payload = json
+  const rawBody = JSON.stringify(json)
 
-  if (rawSize > 4 * 1024 * 1024) {
+  let body: string
+  if (rawBody.length > 4 * 1024 * 1024) {
     // Extract large base64 images → upload to Supabase storage → replace with URLs
-    payload = await extractAndUploadImages(json)
+    const payload = await extractAndUploadImages(json)
+    body = JSON.stringify(payload)
+  } else {
+    body = rawBody
   }
 
   const response = await fetch('/api/figma/convert', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    body,
   })
   return handleResponse<ConvertResponse>(response)
 }
