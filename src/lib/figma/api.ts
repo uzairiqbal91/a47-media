@@ -35,7 +35,12 @@ async function handleResponse<T>(response: Response): Promise<T> {
     try {
       const body = await response.json()
       message = body.detail || body.message || body.error || message
-    } catch {}
+    } catch {
+      // Response body wasn't JSON (e.g. Vercel infrastructure error page)
+      if (response.status === 413) {
+        message = 'File is too large to upload. Try exporting fewer frames from Figma, or reduce the number/size of embedded images in your design.'
+      }
+    }
     throw new ApiError(response.status, message)
   }
   return response.json()
