@@ -1,4 +1,5 @@
 import { FigmaCanvasTemplate, Layer, LayerType, DbFigmaTemplate, DbFigmaTemplateLayer, mapDbToTemplate } from './types'
+import { createClient } from '@/lib/supabase/client'
 
 // --- API response types ---
 
@@ -46,13 +47,114 @@ async function handleResponse<T>(response: Response): Promise<T> {
   return response.json()
 }
 
+// --- Client-side image extraction ---
+
+/** Minimum base64 string length to extract (~1KB). Smaller strings are left inline. */
+const MIN_EXTRACT_LENGTH = 1000
+
+interface ExtractedBlob {
+  path: string
+  base64: string
+}
+
+/**
+ * Walk the plugin JSON tree, extract large base64 strings (exportedImage, layerPreview,
+ * imageData in fills, framePreview), upload them to Supabase storage staging area,
+ * and replace inline data with storage URLs. This keeps the API payload small enough
+ * for Vercel's body size limit.
+ */
+async function extractAndUploadImages(json: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const supabase = createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) throw new ApiError(401, 'Not authenticated')
+
+  // Deep clone to avoid mutating the original
+  const clone = JSON.parse(JSON.stringify(json))
+
+  const blobs: ExtractedBlob[] = []
+  const stagingId = `staging-${Date.now()}`
+
+  // Recursively find and collect base64 strings
+  function walk(obj: any, path: string) {
+    if (!obj || typeof obj !== 'object') return
+
+    if (Array.isArray(obj)) {
+      for (let i = 0; i < obj.length; i++) walk(obj[i], `${path}[${i}]`)
+      return
+    }
+
+    // Extract known base64 fields
+    for (const key of ['exportedImage', 'layerPreview', 'framePreview']) {
+      if (typeof obj[key] === 'string' && obj[key].length > MIN_EXTRACT_LENGTH) {
+        const blobPath = `${user.id}/${stagingId}/${blobs.length}.png`
+        blobs.push({ path: blobPath, base64: obj[key] })
+        obj[key] = `__staged__:${blobPath}`
+      }
+    }
+
+    // Extract imageData inside fills array
+    if (Array.isArray(obj.fills)) {
+      for (const fill of obj.fills) {
+        if (fill && typeof fill.imageData === 'string' && fill.imageData.length > MIN_EXTRACT_LENGTH) {
+          const blobPath = `${user.id}/${stagingId}/${blobs.length}.png`
+          blobs.push({ path: blobPath, base64: fill.imageData })
+          fill.imageData = `__staged__:${blobPath}`
+        }
+      }
+    }
+
+    // Recurse into children
+    for (const key of Object.keys(obj)) {
+      if (typeof obj[key] === 'object' && obj[key] !== null) {
+        walk(obj[key], `${path}.${key}`)
+      }
+    }
+  }
+
+  walk(clone, 'root')
+
+  // Upload blobs in parallel (batches of 5 to avoid overwhelming the browser)
+  if (blobs.length > 0) {
+    const BATCH_SIZE = 5
+    for (let i = 0; i < blobs.length; i += BATCH_SIZE) {
+      const batch = blobs.slice(i, i + BATCH_SIZE)
+      await Promise.all(
+        batch.map(async (blob) => {
+          let b64 = blob.base64
+          if (b64.includes(',')) b64 = b64.split(',')[1]
+          const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0))
+
+          const { error } = await supabase.storage
+            .from('figma_templates')
+            .upload(blob.path, bytes, { contentType: 'image/png', upsert: true })
+
+          if (error) {
+            console.warn(`[image-extract] Failed to upload ${blob.path}:`, error.message)
+          }
+        })
+      )
+    }
+  }
+
+  return clone
+}
+
 // --- API functions ---
 
 export async function convertTemplate(json: Record<string, unknown>): Promise<ConvertResponse> {
+  // Check if the raw JSON is likely too large for Vercel (>4MB)
+  const rawSize = JSON.stringify(json).length
+  let payload = json
+
+  if (rawSize > 4 * 1024 * 1024) {
+    // Extract large base64 images → upload to Supabase storage → replace with URLs
+    payload = await extractAndUploadImages(json)
+  }
+
   const response = await fetch('/api/figma/convert', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(json),
+    body: JSON.stringify(payload),
   })
   return handleResponse<ConvertResponse>(response)
 }

@@ -90,6 +90,31 @@ function extractBackground(frame: PluginFrame): {
   return { type: 'none' }
 }
 
+async function resolveBase64(
+  serviceClient: SupabaseClient,
+  base64OrStaged: string,
+): Promise<Buffer> {
+  // If the client pre-uploaded to staging, download from storage
+  if (base64OrStaged.startsWith('__staged__:')) {
+    const storagePath = base64OrStaged.replace('__staged__:', '')
+    const { data, error } = await serviceClient.storage
+      .from('figma_templates')
+      .download(storagePath)
+
+    if (error || !data) {
+      throw new Error(`Failed to download staged file ${storagePath}: ${error?.message}`)
+    }
+
+    const arrayBuffer = await data.arrayBuffer()
+    return Buffer.from(arrayBuffer)
+  }
+
+  // Otherwise it's inline base64
+  let b64 = base64OrStaged
+  if (b64.includes(',')) b64 = b64.split(',')[1]
+  return Buffer.from(b64, 'base64')
+}
+
 async function uploadAsset(
   serviceClient: SupabaseClient,
   userId: string,
@@ -97,13 +122,7 @@ async function uploadAsset(
   asset: DetectedAsset,
 ): Promise<string | null> {
   try {
-    // Strip base64 prefix if present
-    let base64Data = asset.base64
-    if (base64Data.includes(',')) {
-      base64Data = base64Data.split(',')[1]
-    }
-
-    const buffer = Buffer.from(base64Data, 'base64')
+    const buffer = await resolveBase64(serviceClient, asset.base64)
     const filePath = `${userId}/${templateId}/assets/${asset.layerKey}.png`
 
     const { error } = await serviceClient.storage
@@ -133,12 +152,7 @@ async function uploadPreview(
   base64Preview: string,
 ): Promise<string | null> {
   try {
-    let base64Data = base64Preview
-    if (base64Data.includes(',')) {
-      base64Data = base64Data.split(',')[1]
-    }
-
-    const buffer = Buffer.from(base64Data, 'base64')
+    const buffer = await resolveBase64(serviceClient, base64Preview)
     const filePath = `${userId}/${templateId}/preview.png`
 
     const { error } = await serviceClient.storage
@@ -262,9 +276,7 @@ export async function convertFigmaToTemplate(
           // Also upload as composite.png — the full Figma composite used for rendering base.
           // This survives editor auto-capture which overwrites preview.png.
           try {
-            let compBase64 = frame.framePreview
-            if (compBase64.includes(',')) compBase64 = compBase64.split(',')[1]
-            const compBuffer = Buffer.from(compBase64, 'base64')
+            const compBuffer = await resolveBase64(serviceClient, frame.framePreview)
             const compPath = `${userId}/${templateId}/composite.png`
             await serviceClient.storage
               .from('figma_templates')
