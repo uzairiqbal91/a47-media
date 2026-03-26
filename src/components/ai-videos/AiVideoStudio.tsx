@@ -2,6 +2,7 @@
 
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { toast } from 'sonner'
+import { Zap } from 'lucide-react'
 
 import { VideoGeneratorForm, type VideoGeneratorFormHandle } from './VideoGeneratorForm'
 import { VideoHistoryList } from './VideoHistoryList'
@@ -261,7 +262,7 @@ export function AiVideoStudio({ initialVideos, maxConcurrent, creditBalance }: A
   return (
     <div className="flex h-[calc(100vh-80px)] bg-background text-foreground">
       {/* ── LEFT PANEL ── */}
-      <div className="w-[340px] flex-shrink-0 border-r border-border flex flex-col bg-background">
+      <div className="w-[380px] flex-shrink-0 border-r border-border flex flex-col bg-card">
         {isRefining && refinementVideo ? (
           <VideoRefinementChat
             video={refinementVideo}
@@ -283,19 +284,30 @@ export function AiVideoStudio({ initialVideos, maxConcurrent, creditBalance }: A
       {/* ── RIGHT GALLERY ── */}
       <div className="flex-1 flex flex-col min-w-0 relative">
         {/* Gallery header */}
-        <div className="sticky top-0 z-10 px-6 py-3 border-b border-border bg-background/95 backdrop-blur-sm flex items-center gap-2">
-          <h2 className="text-sm font-semibold text-foreground font-display">
-            My Videos
-          </h2>
-          {videos.length > 0 && (
-            <span className="text-xs text-muted-foreground">
-              ({videos.length})
-            </span>
-          )}
+        <div className="sticky top-0 z-10 px-6 py-4 border-b border-border bg-background/95 backdrop-blur-sm">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <h2 className="text-lg font-semibold text-foreground font-display">
+                My videos
+              </h2>
+              {videos.length > 0 && (
+                <span className="text-xs text-muted-foreground bg-muted px-2 py-0.5 rounded-full">
+                  {videos.length}
+                </span>
+              )}
+            </div>
+            {creditBalance !== null && (
+              <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
+                <Zap className="h-4 w-4 text-primary" />
+                <span className="font-medium text-foreground">{creditBalance}</span>
+                <span>credits</span>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Scrollable gallery */}
-        <div ref={galleryRef} className="flex-1 overflow-y-auto px-6 py-4">
+        <div ref={galleryRef} className="flex-1 overflow-y-auto px-6 py-5">
           <VideoHistoryList
             videos={videos}
             onDelete={handleDelete}
