@@ -5,7 +5,6 @@ import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import { triggerGraphicGenerationWebhook } from '@/lib/webhooks/n8n'
-// Figma rendering happens on VPS via /api/runs/[id]/render-figma-slides
 import { Spinner } from '@/components/ui/spinner'
 import { isStructuredTextContent } from '@/types/text-content'
 import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
@@ -13,7 +12,6 @@ import { HARDCODED_HOST_VOICE, HARDCODED_GUEST_VOICE } from '@/lib/audio/synthes
 import { downloadFile, downloadText, downloadAsZip } from '@/lib/downloads'
 import type { AudioFileMetadata, HeroImageMetadata } from '@/types/database'
 import { ContentOutputView } from './right-panels/ContentOutputView'
-// FigmaSlideRenderer removed — rendering now happens on VPS
 import { Check } from 'lucide-react'
 import type { WizardData, WizardContent } from '@/types/wizard'
 import { CAROUSEL_FORMATS, getRefinementPresets, type RefinementPreset } from '@/lib/wizard/format-config'
@@ -82,8 +80,6 @@ export function Step6GenerateContent({
     || content?.carousel_copy?.slides?.length
     || 0
 
-  // Figma rendering handled by VPS endpoint
-
   // Hardcoded Ali (HOST) + Aisha (GUEST) voice configs for all audio formats
   const hostVoiceConfig = HARDCODED_HOST_VOICE
   const guestVoiceConfig = HARDCODED_GUEST_VOICE
@@ -147,9 +143,11 @@ export function Step6GenerateContent({
     setGeneratingStatus,
   })
 
-  // Abort all in-flight operations on unmount
+  // Dismiss stale loading toast on mount (from previous generation) + cleanup on unmount
   useEffect(() => {
+    if (wizardData.runId) toast.dismiss(`gen-${wizardData.runId}`)
     return () => {
+      if (wizardData.runId) toast.dismiss(`gen-${wizardData.runId}`)
       silentStoryboard.abortRef.current?.abort()
       generationAbortRef.current?.abort()
       audioGen.stopVoicePreview()
@@ -411,51 +409,57 @@ export function Step6GenerateContent({
         }
       }
 
-      // Figma template mode: trigger VPS Pillow rendering (not n8n/ComfyUI)
-      const isFigmaMode = contentData?.carousel_copy?.figma_template_mode || contentData?.carousel_structure?.figma_template_mode
-      if (isFigmaMode && isCarouselFormat) {
-        console.log('[Step6] Figma template mode — triggering VPS rendering')
-        // Fire and forget — polling will detect when images arrive
-        fetch(`/api/runs/${runId}/render-figma-slides`, { method: 'POST' })
-          .then(res => {
-            if (!res.ok) console.error('[Step6] Figma render trigger failed:', res.status)
-            else console.log('[Step6] Figma render trigger succeeded')
-          })
-          .catch(err => console.error('[Step6] Figma render trigger error:', err))
-        imagePolling.startPolling()
-      }
-
-      // Trigger n8n webhook for image generation (standard carousels only, not Figma)
-      // Note: n8n queries content_outputs directly by runId — graphic_structure is optional context only
-      if (isCarouselFormat && !isFigmaMode) {
-        console.log('[Step6] Triggering n8n webhook for runId:', runId)
-        const webhookResult = await triggerGraphicGenerationWebhook({
-          runId: runId,
-          newsId: wizardData.article?.news_id || '',
-          newsTitle: wizardData.article?.title || '',
-          formatSpecName: wizardData.format?.spec_name || '',
-          storyboard: wizardData.storyboard?.graphic_structure,
-          narrativeStrategy: wizardData.storyboard?.narrative_strategy || [],
-          triggeredAt: new Date().toISOString(),
-          lensVersion: {
-            id: wizardData.lens?.lens_versions?.[0]?.id || '',
-            versionNumber: wizardData.lens?.lens_versions?.[0]?.version_number || 1,
-            jsonPayload: wizardData.lens?.lens_versions?.[0]?.json_payload,
-            lensName: wizardData.lens?.name || ''
-          }
-        })
-
-        if (webhookResult.success) {
-          console.log('[Step6] n8n webhook triggered successfully — starting image polling')
-          imagePolling.startPolling()
-        } else if (webhookResult.error) {
-          console.error('[Step6] Webhook error:', webhookResult.error)
-        }
-      }
-
-      // Release spinner before Figma rendering (non-blocking)
+      // Show content immediately + dismiss loading toast
       setIsGenerating(false)
       onGenerationStateChange?.(false)
+      toast.dismiss(`gen-${runId}`)
+
+      // Trigger image generation for carousel formats
+      if (isCarouselFormat) {
+        const isFigmaMode = !!(wizardData.slideTemplateAssignments && wizardData.slideTemplateAssignments.length > 0)
+
+        if (isFigmaMode) {
+          // FIGMA TEMPLATES: Trigger render-figma-slides directly.
+          // It generates unique Seedream images per slide (no VPS, no n8n).
+          console.log('[Step6] Figma mode — triggering render-figma-slides directly')
+
+          fetch(`/api/runs/${runId}/render-figma-slides`, { method: 'POST' })
+            .then(res => {
+              if (res.ok) console.log('[Step6] render-figma-slides triggered successfully')
+              else res.text().then(t => console.error('[Step6] render-figma-slides failed:', res.status, t.slice(0, 200)))
+            })
+            .catch(err => console.error('[Step6] render-figma-slides error:', err))
+
+          imagePolling.startPolling()
+        } else {
+          // STANDARD A47 TEMPLATES: n8n renders everything
+          console.log('[Step6] Standard mode — triggering n8n webhook for runId:', runId)
+          triggerGraphicGenerationWebhook({
+            runId: runId,
+            newsId: wizardData.article?.news_id || '',
+            newsTitle: wizardData.article?.title || '',
+            formatSpecName: wizardData.format?.spec_name || '',
+            storyboard: wizardData.storyboard?.graphic_structure,
+            narrativeStrategy: wizardData.storyboard?.narrative_strategy || [],
+            triggeredAt: new Date().toISOString(),
+            lensVersion: {
+              id: wizardData.lens?.lens_versions?.[0]?.id || '',
+              versionNumber: wizardData.lens?.lens_versions?.[0]?.version_number || 1,
+              jsonPayload: wizardData.lens?.lens_versions?.[0]?.json_payload,
+              lensName: wizardData.lens?.name || ''
+            }
+          }).then(result => {
+            if (result.success) {
+              console.log('[Step6] n8n webhook triggered successfully — starting image polling')
+              imagePolling.startPolling()
+            } else if (result.error) {
+              console.error('[Step6] Webhook error:', result.error)
+            }
+          })
+
+          imagePolling.startPolling()
+        }
+      }
 
       // Update background job status (poller handles toast resolution)
       if (runId) {
@@ -465,7 +469,6 @@ export function Step6GenerateContent({
       // Bail if aborted during post-generation work
       if (abortController.signal.aborted) return
 
-      // Figma auto-rendering now happens via VPS (triggered above for figma mode)
     } catch (error: unknown) {
       if (error instanceof DOMException && error.name === 'AbortError') return // deliberate cancellation
       console.error('Error generating content:', error)
@@ -635,11 +638,8 @@ export function Step6GenerateContent({
     videoPolling.setVideoPollingState('idle')
     videoPolling.setVideoUrl(null)
     videoPolling.setVideoPollingElapsed(0)
-    // Reset image state
     generateContent()
   }
-
-  // Figma render callbacks removed — VPS handles rendering
 
   const handleCheckAgain = async () => {
     try {
@@ -668,16 +668,17 @@ export function Step6GenerateContent({
       console.error('[Step6] Check Again error:', err)
     }
 
-    // Zero images — retrigger generation
+    // Zero images — retrigger rendering
     if (isCarouselFormat) {
-      // Check if Figma template mode
-      const isFigmaMode = content?.carousel_copy?.figma_template_mode || content?.carousel_structure?.figma_template_mode
+      const isFigmaMode = !!(wizardData.slideTemplateAssignments && wizardData.slideTemplateAssignments.length > 0)
+
       if (isFigmaMode) {
-        console.log('[Step6] Check Again: Figma mode — retriggering VPS rendering for runId:', wizardData.runId)
+        // Figma mode: retrigger Seedream image generation directly
+        console.log('[Step6] Check Again: Figma mode — retriggering render-figma-slides for runId:', wizardData.runId)
         fetch(`/api/runs/${wizardData.runId}/render-figma-slides`, { method: 'POST' })
-          .catch(err => console.error('[Step6] Check Again: Figma render retrigger error:', err))
+          .catch(err => console.error('[Step6] Check Again: render-figma-slides error:', err))
       } else {
-        // Standard carousel — retrigger n8n webhook
+        // Standard mode: retrigger n8n webhook
         console.log('[Step6] Check Again: no images found, retriggering webhook for runId:', wizardData.runId)
         const webhookResult = await triggerGraphicGenerationWebhook({
           runId: wizardData.runId || '',
@@ -1295,7 +1296,6 @@ export function Step6GenerateContent({
         </>
       )}
 
-      {/* Figma carousel rendering happens on library/history page, not here */}
     </div>
   )
 }

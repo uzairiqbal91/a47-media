@@ -274,6 +274,7 @@ export const ContentOutputView = React.memo(function ContentOutputView({
               </div>
             )}
 
+            {/* Figma slide composition progress */}
             {/* Slideshow when images ready, structured preview otherwise */}
             {imagePollingState === 'ready' && generatedImageUrls ? (
               <FinalContentDisplay

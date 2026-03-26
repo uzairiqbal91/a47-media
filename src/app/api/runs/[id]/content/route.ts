@@ -543,6 +543,16 @@ IMPORTANT: Use the EXACT template IDs from the assignments. Field names must mat
           )
         }
 
+        // Enforce correct template IDs from user assignments (AI may hallucinate or duplicate IDs)
+        if (carouselCopy.slides && Array.isArray(carouselCopy.slides)) {
+          for (let i = 0; i < carouselCopy.slides.length; i++) {
+            if (figmaAssignments[i]) {
+              carouselCopy.slides[i].template_id = figmaAssignments[i].templateId
+              carouselCopy.slides[i].position = i + 1
+            }
+          }
+        }
+
         // Inject source IDs
         carouselCopy.news_id = news.id
         carouselCopy.artifact_id = storyboardArtifact?.id

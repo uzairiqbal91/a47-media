@@ -56,7 +56,6 @@ export function Step7GenerateContent({
 
   const isCarouselFormat = CAROUSEL_FORMATS.includes(wizardData.format?.spec_name || '')
   const isInfographicFormat = wizardData.format?.spec_name === 'Infographic'
-  const isFigmaTemplateMode = !!content?.carousel_copy?.figma_template_mode || !!content?.carousel_structure?.figma_template_mode
   const expectedSlideCount = content?.carousel_structure?.total_slides
     || content?.carousel_copy?.slides?.length
     || 0
@@ -190,20 +189,6 @@ export function Step7GenerateContent({
       // Fetch all versions
       await fetchAllVersions()
 
-      // Figma template mode: trigger VPS rendering (not n8n/ComfyUI)
-      const isFigmaMode = contentData?.carousel_copy?.figma_template_mode || contentData?.carousel_structure?.figma_template_mode
-      if (isFigmaMode && isCarouselFormat) {
-        console.log('[Step7] Figma template mode — triggering VPS rendering')
-        fetch(`/api/runs/${runId}/render-figma-slides`, { method: 'POST' })
-          .then(res => {
-            if (!res.ok) console.error('[Step7] Figma render trigger failed:', res.status)
-            else console.log('[Step7] Figma render trigger succeeded')
-          })
-          .catch(err => console.error('[Step7] Figma render trigger error:', err))
-        setImagePollingState('polling')
-        return
-      }
-
       // Check if images already exist in DB (handles: returning to Step 7, n8n callback already succeeded, etc.)
       if (isCarouselFormat) {
         const supabase = createClient()
@@ -265,35 +250,6 @@ export function Step7GenerateContent({
         }
       }
 
-      // Figma auto-rendering: check for linked templates in Brand Kit
-      try {
-        const supabase = createClient()
-        const { data: { user } } = await supabase.auth.getUser()
-        if (!user) return
-
-        const { data: brandKit, error: bkError } = await supabase
-          .from('brand_kits')
-          .select('templates')
-          .eq('publisher_id', user.id)
-          .single()
-
-        if (bkError && bkError.code !== 'PGRST116') throw bkError
-
-        if (brandKit?.templates) {
-          const linkedTemplates = (brandKit.templates as any[]).filter(
-            (t: any) => t.figma_template_id
-          )
-
-          if (linkedTemplates.length > 0) {
-            // TODO: Figma template rendering moved to client-side Konva.
-            // Server-side auto-rendering will be re-implemented with headless canvas.
-            console.log('[Step7] Figma template auto-render skipped (client-side only)')
-          }
-        }
-      } catch (figmaErr) {
-        console.error('[Step7] Figma auto-render error:', figmaErr)
-        // Non-blocking — n8n images (if any) are already saved
-      }
     } catch (error: any) {
       console.error('Error generating content:', error)
       setError(error.message || 'Failed to generate content. Please try again.')
@@ -1127,7 +1083,6 @@ export function Step7GenerateContent({
         </>
       )}
 
-      {/* Figma rendering handled by VPS endpoint */}
     </div>
   )
 }

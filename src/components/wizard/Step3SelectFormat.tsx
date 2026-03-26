@@ -112,6 +112,10 @@ export function Step3SelectFormat({
   )
   // Track if user has Figma templates (null = not yet checked)
   const [hasFigmaTemplates, setHasFigmaTemplates] = useState<boolean | null>(null)
+  // Template mode: 'standard' uses A47 templates via n8n, 'custom' uses user's Figma templates
+  const [templateMode, setTemplateMode] = useState<'standard' | 'custom'>(
+    wizardData.slideTemplateAssignments?.length ? 'custom' : 'standard'
+  )
 
   // Presenter customization state
   const [presenters, setPresenters] = useState<Presenter[]>([])
@@ -232,7 +236,7 @@ export function Step3SelectFormat({
   const selectedFormat = selectedFormatId ? formats.find(f => f.id === selectedFormatId) : null
   const isCarouselFormat = selectedFormat ? CAROUSEL_FORMAT_NAMES.includes(selectedFormat.spec_name) : false
   const carouselSlideCount = selectedFormat ? (CAROUSEL_SLIDE_COUNTS[selectedFormat.spec_name] || 0) : 0
-  const showTemplateAssigner = isCarouselFormat && hasFigmaTemplates === true && carouselSlideCount > 0
+  const showTemplateAssigner = isCarouselFormat && hasFigmaTemplates === true && templateMode === 'custom' && carouselSlideCount > 0
   const figmaAssignmentsComplete = showTemplateAssigner ? slideTemplateAssignments.length === carouselSlideCount : true
 
   // Active card index in the carousel
@@ -381,9 +385,10 @@ export function Step3SelectFormat({
     return () => { cancelled = true }
   }, [selectedCategory])
 
-  // Reset template assignments when format changes
+  // Reset template assignments and mode when format changes
   useEffect(() => {
     setSlideTemplateAssignments([])
+    setTemplateMode('standard')
   }, [selectedFormatId])
 
   const handleSelectCategory = (key: string) => {
@@ -392,6 +397,7 @@ export function Step3SelectFormat({
     setSelectedFormatId(null)
     setSelectedVideoTypeId(null)
     setSlideTemplateAssignments([])
+    setTemplateMode('standard')
   }
 
   const handleContinue = async () => {
@@ -415,8 +421,8 @@ export function Step3SelectFormat({
         ? videoTypes.find((vt) => vt.id === selectedVideoTypeId) ?? null
         : null
 
-      // Build metadata with Figma template assignments if present
-      const figmaAssignments = showTemplateAssigner && slideTemplateAssignments.length > 0
+      // Build metadata with Figma template assignments if present (only in custom template mode)
+      const figmaAssignments = templateMode === 'custom' && slideTemplateAssignments.length > 0
         ? slideTemplateAssignments
         : null
 
@@ -657,7 +663,52 @@ export function Step3SelectFormat({
         </div>
       )}
 
-      {/* Figma Template Assignment (for carousel formats) */}
+      {/* Template Mode Toggle (for carousel formats when user has custom templates) */}
+      {isCarouselFormat && hasFigmaTemplates === true && carouselSlideCount > 0 && (
+        <div className="mb-6">
+          <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3 font-['Montserrat',sans-serif]">
+            Template Style
+          </p>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              onClick={() => { setTemplateMode('standard'); setSlideTemplateAssignments([]) }}
+              className={`px-4 py-3 rounded-xl text-left transition-all ${
+                templateMode === 'standard'
+                  ? 'bg-primary/5 border-2 border-primary'
+                  : 'bg-background/60 border border-border hover:bg-muted/50'
+              }`}
+            >
+              <p className={`text-sm font-bold font-['Saira_Semi_Condensed',sans-serif] ${
+                templateMode === 'standard' ? 'text-primary' : 'text-foreground'
+              }`}>
+                A47 Standard
+              </p>
+              <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif] mt-0.5">
+                Default templates with AI images
+              </p>
+            </button>
+            <button
+              onClick={() => setTemplateMode('custom')}
+              className={`px-4 py-3 rounded-xl text-left transition-all ${
+                templateMode === 'custom'
+                  ? 'bg-primary/5 border-2 border-primary'
+                  : 'bg-background/60 border border-border hover:bg-muted/50'
+              }`}
+            >
+              <p className={`text-sm font-bold font-['Saira_Semi_Condensed',sans-serif] ${
+                templateMode === 'custom' ? 'text-primary' : 'text-foreground'
+              }`}>
+                My Templates
+              </p>
+              <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif] mt-0.5">
+                Your Figma designs with AI images
+              </p>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Figma Template Assignment (for carousel formats in custom mode) */}
       {showTemplateAssigner && (
         <TemplateAssigner
           slideCount={carouselSlideCount}

@@ -61,7 +61,9 @@ export function FinalContentDisplay({
   const [isDownloadingZip, setIsDownloadingZip] = useState(false)
   const [editingSlide, setEditingSlide] = useState<number | null>(null)
 
-  const totalSlides = generatedImageUrls?.length || 0
+  // Filter out empty/falsy URLs so broken images don't show
+  const validImageUrls = generatedImageUrls?.filter(u => !!u) || null
+  const totalSlides = validImageUrls?.length || 0
 
   // Keyboard navigation — suppressed when edit modal is open
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
@@ -106,13 +108,13 @@ export function FinalContentDisplay({
   }
 
   const handleDownloadZip = async () => {
-    if (!generatedImageUrls || generatedImageUrls.length === 0) return
+    if (!validImageUrls || validImageUrls.length === 0) return
     setIsDownloadingZip(true)
     try {
       const JSZip = (await import('jszip')).default
       const zip = new JSZip()
-      for (let i = 0; i < generatedImageUrls.length; i++) {
-        const response = await fetch(generatedImageUrls[i])
+      for (let i = 0; i < validImageUrls.length; i++) {
+        const response = await fetch(validImageUrls[i])
         const blob = await response.blob()
         const ext = blob.type === 'image/jpeg' ? 'jpg' : 'png'
         zip.file(`slide-${i + 1}.${ext}`, blob)
@@ -224,7 +226,7 @@ export function FinalContentDisplay({
   }
 
   // ===== B) CAROUSEL WITH IMAGES =====
-  if (generatedImageUrls && generatedImageUrls.length > 0) {
+  if (validImageUrls && validImageUrls.length > 0) {
     return (
       <>
         <div className="bg-gradient-to-br from-primary/5 to-primary/10 rounded-xl p-4 border border-primary/20 mb-4">
@@ -267,7 +269,7 @@ export function FinalContentDisplay({
               onClick={() => openModal(currentSlide)}
             >
               <img
-                src={generatedImageUrls[currentSlide]}
+                src={validImageUrls[currentSlide]}
                 alt={`Slide ${currentSlide + 1}`}
                 className="w-full h-auto"
               />
@@ -306,7 +308,7 @@ export function FinalContentDisplay({
           {/* Thumbnail strip */}
           {totalSlides > 1 && (
             <div className="mt-3 flex gap-2 overflow-x-auto pb-2 max-w-full">
-              {generatedImageUrls.map((url, i) => (
+              {validImageUrls.map((url, i) => (
                 <div key={i} className="relative flex-shrink-0">
                   <button
                     onClick={() => setCurrentSlide(i)}
@@ -352,7 +354,7 @@ export function FinalContentDisplay({
             <div onClick={(e) => e.stopPropagation()} className="flex flex-col items-center gap-4 max-w-[90vw]">
               <div className="relative">
                 <img
-                  src={generatedImageUrls[modalImageIndex]}
+                  src={validImageUrls[modalImageIndex]}
                   alt={`Slide ${modalImageIndex + 1} full size`}
                   className="max-h-[85vh] max-w-[90vw] object-contain rounded-lg"
                 />
@@ -384,7 +386,7 @@ export function FinalContentDisplay({
                 </span>
                 <button
                   onClick={() => handleDownloadSingle(
-                    generatedImageUrls[modalImageIndex],
+                    validImageUrls[modalImageIndex],
                     `slide-${modalImageIndex + 1}.png`
                   )}
                   className="px-4 py-2 bg-white text-foreground rounded-lg text-sm font-semibold hover:bg-muted transition-colors flex items-center gap-2"
@@ -407,7 +409,7 @@ export function FinalContentDisplay({
             slidePosition={editingSlide}
             slideStructure={carouselStructure.slides[editingSlide] as CarouselSlideStructure}
             slideCopy={carouselCopy.slides[editingSlide] as CarouselSlideCopy}
-            currentImageUrl={generatedImageUrls[editingSlide]}
+            currentImageUrl={validImageUrls[editingSlide]}
             templateLimits={
               templateLimitsLookup?.[carouselCopy.slides[editingSlide].template_id] ?? null
             }

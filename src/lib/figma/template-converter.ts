@@ -274,7 +274,7 @@ export async function convertFigmaToTemplate(
           requires_input: layer.requiresInput,
           input_name: layer.inputName || null,
           asset_url: assetUrlMap.get(layer.layerKey) || null,
-          clip_mask_url: null,
+          clip_mask_url: (layer.requiresInput && layer.type === 'image') ? (assetUrlMap.get(layer.layerKey) || null) : null,
           clip_bounds: layer.clipBounds || null,
           fill_color: layer.fillColor || null,
           border_radius: layer.borderRadius || null,
