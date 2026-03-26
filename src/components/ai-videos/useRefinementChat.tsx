@@ -1,7 +1,8 @@
 'use client'
 
 import { useState, useCallback, useRef, useEffect } from 'react'
-import { Loader2, X } from 'lucide-react'
+import { Loader2, X, Pencil, Play, Send } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import type { ChatMessage } from './utils'
 import { renderMarkdown } from '@/lib/render-markdown'
@@ -330,36 +331,34 @@ export function RefinementChatMessages({
               {msg.role === 'assistant' && msg.refinedPrompt && (
                 <div className="space-y-2">
                   <div className="bg-muted/50 border border-border rounded-lg px-3 py-2">
-                    <p className="text-[10px] font-medium text-muted-foreground uppercase tracking-wide mb-1">Refined prompt</p>
+                    <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-1">Refined prompt</p>
                     <p className="text-xs text-foreground leading-relaxed">{msg.refinedPrompt}</p>
                   </div>
                   <div className="flex items-center gap-2">
-                    <button
+                    <Button
                       type="button"
+                      variant="outline"
+                      size="sm"
                       onClick={() => onUsePrompt(msg.refinedPrompt!)}
-                      className="inline-flex items-center gap-1 rounded-md border border-input bg-background px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-accent transition-colors"
+                      className="gap-1 text-xs"
                     >
-                      <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-                      </svg>
+                      <Pencil className="h-3 w-3" />
                       Use this prompt
-                    </button>
-                    <button
+                    </Button>
+                    <Button
                       type="button"
+                      size="sm"
                       onClick={() => onGenerateNow(msg.refinedPrompt!)}
                       disabled={availableSlots <= 0}
-                      className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-[11px] font-medium text-white hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                      className="gap-1 text-xs"
                       title={availableSlots <= 0 ? 'No available slots — wait for a video to finish' : undefined}
                     >
-                      <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                      </svg>
+                      <Play className="h-3 w-3" />
                       Generate now
-                    </button>
+                    </Button>
                   </div>
                   {availableSlots <= 0 && (
-                    <p className="text-[10px] text-amber-400 mt-1">Max concurrent videos reached — wait for a video to finish before generating.</p>
+                    <p className="text-xs text-amber-500 mt-1">Max concurrent videos reached — wait for a video to finish before generating.</p>
                   )}
                 </div>
               )}
@@ -406,14 +405,9 @@ export function RefinementChatMessages({
               className="shrink-0 h-9 w-9 rounded-lg bg-primary text-white flex items-center justify-center hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {isTyping ? (
-                <svg className="h-4 w-4 animate-spin" fill="none" viewBox="0 0 24 24">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                </svg>
+                <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
-                <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
-                </svg>
+                <Send className="h-4 w-4" />
               )}
             </button>
           </div>
