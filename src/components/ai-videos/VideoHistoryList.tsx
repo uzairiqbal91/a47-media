@@ -4,8 +4,6 @@ import { useState } from 'react'
 import { VideoCard } from './VideoCard'
 import { VideoLightbox } from './VideoLightbox'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
-import type { GalleryViewMode } from '@/components/shared/GalleryViewToggle'
-
 interface VideoHistoryListProps {
   videos: AiVideoGeneration[]
   onDelete: (id: string) => Promise<void>
@@ -13,10 +11,9 @@ interface VideoHistoryListProps {
   onRefine: (video: AiVideoGeneration) => void
   onSubmitRefined: (video: AiVideoGeneration, prompt: string, options: Record<string, unknown>) => void
   availableSlots: number
-  viewMode?: GalleryViewMode
 }
 
-export function VideoHistoryList({ videos, onDelete, onRetry, onRefine, onSubmitRefined, availableSlots, viewMode = 'detailed' }: VideoHistoryListProps) {
+export function VideoHistoryList({ videos, onDelete, onRetry, onRefine, onSubmitRefined, availableSlots }: VideoHistoryListProps) {
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
 
   if (videos.length === 0) {
@@ -47,7 +44,6 @@ export function VideoHistoryList({ videos, onDelete, onRetry, onRefine, onSubmit
             <VideoCard
               video={video}
               onClick={() => setLightboxIndex(i)}
-              compact={viewMode === 'compact'}
             />
           </div>
         ))}

@@ -6,7 +6,6 @@ import { toast } from 'sonner'
 import { VideoGeneratorForm, type VideoGeneratorFormHandle } from './VideoGeneratorForm'
 import { VideoHistoryList } from './VideoHistoryList'
 import { VideoRefinementChat } from './VideoRefinementChat'
-import { GalleryViewToggle, getInitialViewMode, persistViewMode, type GalleryViewMode } from '@/components/shared/GalleryViewToggle'
 import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcessingIndicator'
 import type { AiVideoGeneration, ModelId } from '@/lib/ai/ai-video-models'
 
@@ -48,8 +47,6 @@ export function AiVideoStudio({ initialVideos, maxConcurrent, creditBalance }: A
   const [retryData, setRetryData] = useState<Partial<SubmitFormData> | null>(null)
   const [isRefining, setIsRefining] = useState(false)
   const [refinementVideo, setRefinementVideo] = useState<AiVideoGeneration | null>(null)
-  const [viewMode, setViewMode] = useState<GalleryViewMode>(getInitialViewMode)
-
   // Derive available slots from local video state — always in sync
   const activeJobCount = videos.filter(v => ['pending', 'processing', 'downloading'].includes(v.status)).length
   const availableSlots = Math.max(0, maxConcurrent - activeJobCount)
@@ -59,11 +56,6 @@ export function AiVideoStudio({ initialVideos, maxConcurrent, creditBalance }: A
   // Ref to form handle for focusing prompt textarea on retry
   const formRef = useRef<VideoGeneratorFormHandle>(null)
   const galleryRef = useRef<HTMLDivElement>(null)
-
-  const handleViewModeChange = useCallback((mode: GalleryViewMode) => {
-    setViewMode(mode)
-    persistViewMode(mode)
-  }, [])
 
   async function pollJob(id: string) {
     const controller = new AbortController()
@@ -300,9 +292,6 @@ export function AiVideoStudio({ initialVideos, maxConcurrent, creditBalance }: A
               ({videos.length})
             </span>
           )}
-          <div className="ml-auto">
-            <GalleryViewToggle mode={viewMode} onChange={handleViewModeChange} />
-          </div>
         </div>
 
         {/* Scrollable gallery */}
@@ -314,7 +303,6 @@ export function AiVideoStudio({ initialVideos, maxConcurrent, creditBalance }: A
             onRefine={handleRefine}
             onSubmitRefined={handleSubmitRefined}
             availableSlots={availableSlots}
-            viewMode={viewMode}
           />
         </div>
 

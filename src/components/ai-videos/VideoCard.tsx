@@ -9,32 +9,31 @@ import { timeAgo, formatElapsed } from './utils'
 interface Props {
   video: AiVideoGeneration
   onClick: () => void
-  compact?: boolean
 }
 
-export function VideoCard({ video, onClick, compact = false }: Props) {
+export function VideoCard({ video, onClick }: Props) {
   // Processing state — shimmer card with spinner
   if (video.status === 'pending' || video.status === 'processing' || video.status === 'downloading') {
-    return <ProcessingCard video={video} onClick={onClick} compact={compact} />
+    return <ProcessingCard video={video} onClick={onClick} />
   }
 
   // Failed state
   if (video.status === 'failed') {
-    return <FailedCard video={video} onClick={onClick} compact={compact} />
+    return <FailedCard video={video} onClick={onClick} />
   }
 
   // Cancelled state
   if (video.status === 'cancelled') {
-    return <CancelledCard video={video} onClick={onClick} compact={compact} />
+    return <CancelledCard video={video} onClick={onClick} />
   }
 
   // Completed state
-  return <CompletedCard video={video} onClick={onClick} compact={compact} />
+  return <CompletedCard video={video} onClick={onClick} />
 }
 
 // ── Processing Card ──────────────────────────────────────────
 
-function ProcessingCard({ video, onClick, compact }: { video: AiVideoGeneration; onClick: () => void; compact?: boolean }) {
+function ProcessingCard({ video, onClick }: { video: AiVideoGeneration; onClick: () => void }) {
   const [elapsed, setElapsed] = useState('')
 
   useEffect(() => {
@@ -64,18 +63,16 @@ function ProcessingCard({ video, onClick, compact }: { video: AiVideoGeneration;
           )}
         </div>
       </div>
-      {!compact && (
-        <div className="p-2">
-          <p className="text-xs text-foreground line-clamp-2">{video.prompt}</p>
-        </div>
-      )}
+      <div className="p-2">
+        <p className="text-xs text-foreground line-clamp-2">{video.prompt}</p>
+      </div>
     </div>
   )
 }
 
 // ── Failed Card ──────────────────────────────────────────────
 
-function FailedCard({ video, onClick, compact }: { video: AiVideoGeneration; onClick: () => void; compact?: boolean }) {
+function FailedCard({ video, onClick }: { video: AiVideoGeneration; onClick: () => void }) {
   const { label } = categorizeVideoError(video.error_message)
 
   return (
@@ -87,24 +84,22 @@ function FailedCard({ video, onClick, compact }: { video: AiVideoGeneration; onC
         <AlertCircle className="h-6 w-6 text-destructive" />
         <p className="text-[10px] text-destructive text-center line-clamp-2">{label}</p>
       </div>
-      {!compact && (
-        <div className="p-2">
-          <p className="text-xs text-foreground line-clamp-2">{video.prompt}</p>
-          <div className="flex items-center gap-2 mt-1">
-            {video.credits_refunded && (
-              <span className="text-[10px] text-green-600">Credits refunded</span>
-            )}
-            <span className="text-[10px] text-muted-foreground">{timeAgo(video.created_at)}</span>
-          </div>
+      <div className="p-2">
+        <p className="text-xs text-foreground line-clamp-2">{video.prompt}</p>
+        <div className="flex items-center gap-2 mt-1">
+          {video.credits_refunded && (
+            <span className="text-[10px] text-green-600">Credits refunded</span>
+          )}
+          <span className="text-[10px] text-muted-foreground">{timeAgo(video.created_at)}</span>
         </div>
-      )}
+      </div>
     </div>
   )
 }
 
 // ── Cancelled Card ───────────────────────────────────────────
 
-function CancelledCard({ video, onClick, compact }: { video: AiVideoGeneration; onClick: () => void; compact?: boolean }) {
+function CancelledCard({ video, onClick }: { video: AiVideoGeneration; onClick: () => void }) {
   return (
     <div
       className="rounded-lg overflow-hidden bg-muted/50 cursor-pointer opacity-60"
@@ -115,24 +110,22 @@ function CancelledCard({ video, onClick, compact }: { video: AiVideoGeneration; 
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M6 18L18 6M6 6l12 12" />
         </svg>
       </div>
-      {!compact && (
-        <div className="p-2">
-          <p className="text-xs text-foreground line-clamp-2">{video.prompt}</p>
-          <div className="flex items-center gap-2 mt-1">
-            <span className="text-[10px] text-muted-foreground bg-muted px-1.5 py-0.5 rounded-full">Cancelled</span>
-            {video.credits_refunded && (
-              <span className="text-[10px] text-green-600">Credits refunded</span>
-            )}
-          </div>
+      <div className="p-2">
+        <p className="text-xs text-foreground line-clamp-2">{video.prompt}</p>
+        <div className="flex items-center gap-2 mt-1">
+          <span className="text-[10px] text-muted-foreground bg-muted px-1.5 py-0.5 rounded-full">Cancelled</span>
+          {video.credits_refunded && (
+            <span className="text-[10px] text-green-600">Credits refunded</span>
+          )}
         </div>
-      )}
+      </div>
     </div>
   )
 }
 
 // ── Completed Card ───────────────────────────────────────────
 
-function CompletedCard({ video, onClick, compact }: { video: AiVideoGeneration; onClick: () => void; compact?: boolean }) {
+function CompletedCard({ video, onClick }: { video: AiVideoGeneration; onClick: () => void }) {
   const thumbRef = useRef<HTMLVideoElement>(null)
   // Pin URL on mount so background reupload URL swap doesn't restart playback
   const [pinnedUrl] = useState(() => video.video_url)
@@ -171,12 +164,10 @@ function CompletedCard({ video, onClick, compact }: { video: AiVideoGeneration; 
           </svg>
         </div>
       </div>
-      {!compact && (
-        <div className="p-2">
-          <p className="text-xs text-foreground line-clamp-2">{video.prompt}</p>
-          <span className="text-[10px] text-muted-foreground">{timeAgo(video.created_at)}</span>
-        </div>
-      )}
+      <div className="p-2">
+        <p className="text-xs text-foreground line-clamp-2">{video.prompt}</p>
+        <span className="text-[10px] text-muted-foreground">{timeAgo(video.created_at)}</span>
+      </div>
     </div>
   )
 }
