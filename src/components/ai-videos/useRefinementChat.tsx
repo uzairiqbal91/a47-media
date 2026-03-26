@@ -47,12 +47,97 @@ export function useRefinementChat({ video, enableAnalysis = false }: UseRefineme
 
     const controller = new AbortController()
 
+    /** Capture 3-4 frames from a video URL using an offscreen video+canvas */
+    async function captureFrames(url: string): Promise<string[]> {
+      return new Promise((resolve, reject) => {
+        const vid = document.createElement('video')
+        vid.crossOrigin = 'anonymous'
+        vid.muted = true
+        vid.preload = 'auto'
+        let settled = false
+
+        function cleanup() {
+          vid.onseeked = null
+          vid.onloadedmetadata = null
+          vid.onerror = null
+          vid.src = ''
+          vid.load()
+        }
+
+        vid.onloadedmetadata = () => {
+          const duration = vid.duration
+          if (!isFinite(duration) || duration <= 0 || vid.videoWidth === 0) {
+            settled = true
+            clearTimeout(timer)
+            cleanup()
+            reject(new Error('Video has invalid duration or dimensions'))
+            return
+          }
+          const pcts = duration < 6 ? [0.25, 0.5, 0.75] : [0.25, 0.4, 0.6, 0.8]
+          const timestamps = pcts.map(p => Math.max(0.1, p * duration))
+          const frames: string[] = []
+          let idx = 0
+
+          const canvas = document.createElement('canvas')
+          const ctx = canvas.getContext('2d')!
+          // Scale down to 720px wide
+          const scale = Math.min(1, 720 / vid.videoWidth)
+          canvas.width = vid.videoWidth * scale
+          canvas.height = vid.videoHeight * scale
+
+          vid.onseeked = () => {
+            if (settled) return
+            ctx.drawImage(vid, 0, 0, canvas.width, canvas.height)
+            const dataUrl = canvas.toDataURL('image/jpeg', 0.8)
+            frames.push(dataUrl.split(',')[1]) // strip data:image/jpeg;base64,
+            idx++
+            if (idx < timestamps.length) {
+              vid.currentTime = timestamps[idx]
+            } else {
+              settled = true
+              clearTimeout(timer)
+              cleanup()
+              resolve(frames)
+            }
+          }
+
+          vid.currentTime = timestamps[0]
+        }
+
+        vid.onerror = () => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          cleanup()
+          reject(new Error('Failed to load video for frame capture'))
+        }
+        const timer = setTimeout(() => {
+          if (settled) return
+          settled = true
+          cleanup()
+          reject(new Error('Frame capture timeout'))
+        }, 15000)
+        vid.src = url
+      })
+    }
+
     async function analyzeVideo() {
       try {
+        // Try client-side frame capture first (no server ffmpeg needed)
+        let frames: string[] | null = null
+        try {
+          frames = await captureFrames(video.video_url!)
+        } catch (err) {
+          console.warn('[Video Analysis] Client-side frame capture failed, falling back to server:', err)
+        }
+
         const res = await fetch('/api/ai-videos/analyze-video', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ video_url: video.video_url }),
+          body: JSON.stringify({
+            video_url: video.video_url,
+            ...(frames && frames.length > 0 && { frames }),
+          }),
           signal: controller.signal,
         })
 
