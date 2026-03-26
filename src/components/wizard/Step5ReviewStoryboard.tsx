@@ -501,10 +501,10 @@ export function Step5ReviewStoryboard({
   return (
     <div className="p-8">
       <div className="mb-6">
-        <h3 className="text-lg font-bold text-foreground mb-2 font-['Saira_Semi_Condensed',sans-serif]">
+        <h3 className="text-lg font-bold text-foreground mb-2 font-display">
           Review Content Storyboard
         </h3>
-        <p className="text-muted-foreground font-['Montserrat',sans-serif]">
+        <p className="text-muted-foreground font-sans">
           Preview the production blueprint before generating final content
         </p>
       </div>
@@ -573,7 +573,7 @@ export function Step5ReviewStoryboard({
                   `}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate font-['Montserrat',sans-serif]">{item.label}</span>
+                    <span className="truncate font-sans">{item.label}</span>
                     {item.badge && (
                       <span className="flex-shrink-0 text-[10px] font-medium bg-muted px-1.5 py-0.5 rounded text-muted-foreground">
                         {item.badge}

@@ -36,7 +36,7 @@ export function ContentFeedFilters({
       <select
         value={formatFilter}
         onChange={(e) => onFormatChange(e.target.value)}
-        className="px-3 py-1.5 border border-black/10 rounded text-[11px] font-['Montserrat',sans-serif] bg-white text-muted-foreground outline-none focus:ring-1 focus:ring-primary/20"
+        className="px-3 py-1.5 border border-black/10 rounded text-[11px] font-sans bg-card text-muted-foreground outline-none focus:ring-1 focus:ring-primary/20"
       >
         {FORMAT_OPTIONS.map((opt) => (
           <option key={opt.value} value={opt.value}>
@@ -47,7 +47,7 @@ export function ContentFeedFilters({
       <select
         value={statusFilter}
         onChange={(e) => onStatusChange(e.target.value)}
-        className="px-3 py-1.5 border border-black/10 rounded text-[11px] font-['Montserrat',sans-serif] bg-white text-muted-foreground outline-none focus:ring-1 focus:ring-primary/20"
+        className="px-3 py-1.5 border border-black/10 rounded text-[11px] font-sans bg-card text-muted-foreground outline-none focus:ring-1 focus:ring-primary/20"
       >
         {STATUS_OPTIONS.map((opt) => (
           <option key={opt.value} value={opt.value}>

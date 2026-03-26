@@ -149,7 +149,7 @@ export function MissionControlDashboard({
         {/* Needs Attention */}
         <div className="lg:col-span-3 bg-card rounded-2xl border border-black/10 shadow-sm">
           <div className="px-5 py-4 border-b border-black/10 flex items-center justify-between">
-            <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-sm font-semibold flex items-center gap-2">
+            <h3 className="font-display text-sm font-semibold flex items-center gap-2">
               <AlertTriangle className="h-4 w-4 text-amber-500" />
               Needs Attention
               {attentionItems.length > 0 && (
@@ -202,7 +202,7 @@ export function MissionControlDashboard({
         {/* Agent Activity — workspace quick links */}
         <div className="lg:col-span-2 bg-card rounded-2xl border border-black/10 shadow-sm">
           <div className="px-5 py-4 border-b border-black/10 flex items-center justify-between">
-            <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-sm font-semibold flex items-center gap-2">
+            <h3 className="font-display text-sm font-semibold flex items-center gap-2">
               <Bot className="h-4 w-4" />
               Workspaces
             </h3>
@@ -233,7 +233,7 @@ export function MissionControlDashboard({
       {/* Workspace Cards */}
       {workspaces.length > 0 && (
         <div>
-          <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-sm font-semibold mb-3">
+          <h3 className="font-display text-sm font-semibold mb-3">
             All Workspaces
           </h3>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -266,23 +266,23 @@ export function MissionControlDashboard({
                   </div>
                   <div className="grid grid-cols-4 gap-2 text-center">
                     <div>
-                      <div className="text-lg font-bold font-['Saira_Semi_Condensed',sans-serif]">{total}</div>
+                      <div className="text-lg font-bold font-display">{total}</div>
                       <div className="text-[10px] text-muted-foreground">Total</div>
                     </div>
                     <div>
-                      <div className="text-lg font-bold font-['Saira_Semi_Condensed',sans-serif] text-amber-600">
+                      <div className="text-lg font-bold font-display text-amber-600">
                         {s.pending_review_count}
                       </div>
                       <div className="text-[10px] text-muted-foreground">Review</div>
                     </div>
                     <div>
-                      <div className="text-lg font-bold font-['Saira_Semi_Condensed',sans-serif] text-teal-600">
+                      <div className="text-lg font-bold font-display text-teal-600">
                         {s.approved_count}
                       </div>
                       <div className="text-[10px] text-muted-foreground">Approved</div>
                     </div>
                     <div>
-                      <div className="text-lg font-bold font-['Saira_Semi_Condensed',sans-serif] text-primary">
+                      <div className="text-lg font-bold font-display text-primary">
                         {s.published_count}
                       </div>
                       <div className="text-[10px] text-muted-foreground">Published</div>

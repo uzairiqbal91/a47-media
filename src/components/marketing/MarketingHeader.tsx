@@ -153,16 +153,16 @@ export function MarketingHeader() {
     >
       <div className="mx-auto flex h-[79px] items-center justify-between px-5 sm:px-8 md:px-12 lg:px-24">
         {/* ---- Logo ---- */}
-        <Link href="/" className="flex items-center gap-[7px] p-[8px] shrink-0">
+        <Link href="/" className="flex items-center gap-2 p-2 shrink-0">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src="/marketing/logos/a47-vector.svg" alt="A47" className="h-[21px] w-[55px]" />
-          <span className="font-['Montserrat',sans-serif] text-[30px] font-semibold leading-[20px] tracking-[0.372px] text-marketing-navy">
+          <span className="font-sans text-[30px] font-semibold leading-[20px] tracking-[0.372px] text-marketing-navy">
             Media
           </span>
         </Link>
 
         {/* ---- Desktop Nav ---- */}
-        <nav className="hidden lg:flex items-center gap-[45px]">
+        <nav className="hidden lg:flex items-center gap-12">
           {/* Platform dropdown trigger */}
           <div
             className="relative"
@@ -170,7 +170,7 @@ export function MarketingHeader() {
             onMouseLeave={handleMouseLeave}
           >
             <button
-              className={`flex items-center gap-1 rounded font-['Montserrat',sans-serif] text-[16px] font-semibold tracking-[0.1984px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red ${
+              className={`flex items-center gap-1 rounded font-sans text-[16px] font-semibold tracking-[0.1984px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red ${
                 pathname.startsWith('/platform')
                   ? 'text-marketing-red'
                   : 'text-[#65677C] hover:text-marketing-navy'
@@ -191,7 +191,7 @@ export function MarketingHeader() {
             onMouseLeave={handleMouseLeave}
           >
             <button
-              className={`flex items-center gap-1 rounded font-['Montserrat',sans-serif] text-[16px] font-semibold tracking-[0.1984px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red ${
+              className={`flex items-center gap-1 rounded font-sans text-[16px] font-semibold tracking-[0.1984px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red ${
                 pathname.startsWith('/solutions')
                   ? 'text-marketing-red'
                   : 'text-[#65677C] hover:text-marketing-navy'
@@ -208,7 +208,7 @@ export function MarketingHeader() {
           {/* About */}
           <Link
             href="/about"
-            className={`rounded font-['Montserrat',sans-serif] text-[16px] font-semibold tracking-[0.1984px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red ${
+            className={`rounded font-sans text-[16px] font-semibold tracking-[0.1984px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red ${
               isActive('/about')
                 ? 'text-marketing-red'
                 : 'text-[#65677C] hover:text-marketing-navy'
@@ -220,7 +220,7 @@ export function MarketingHeader() {
           {/* Contact */}
           <Link
             href="/contact"
-            className={`rounded font-['Montserrat',sans-serif] text-[16px] font-semibold tracking-[0.1984px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red ${
+            className={`rounded font-sans text-[16px] font-semibold tracking-[0.1984px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red ${
               isActive('/contact')
                 ? 'text-marketing-red'
                 : 'text-[#65677C] hover:text-marketing-navy'
@@ -232,7 +232,7 @@ export function MarketingHeader() {
           {/* Sign In */}
           <Link
             href="/auth/login"
-            className="flex w-[96px] items-center justify-center rounded-[8px] border border-[rgba(18,18,46,0.05)] py-[6px] font-['Montserrat',sans-serif] text-[14px] font-bold leading-[28px] tracking-[0.184px] text-[rgba(101,103,124,0.5)] transition-colors hover:border-[rgba(18,18,46,0.15)] hover:text-[#65677C] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red"
+            className="flex w-[96px] items-center justify-center rounded-[8px] border border-[rgba(18,18,46,0.05)] py-1.5 font-sans text-[14px] font-bold leading-[28px] tracking-[0.184px] text-[rgba(101,103,124,0.5)] transition-colors hover:border-[rgba(18,18,46,0.15)] hover:text-[#65677C] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red"
             style={{ backgroundImage: 'linear-gradient(90deg, rgba(18,18,46,0.022) 0%, rgba(18,18,46,0.022) 100%), linear-gradient(90deg, rgba(255,255,255,0.2) 0%, rgba(255,255,255,0.2) 100%)' }}
           >
             Sign In
@@ -256,18 +256,18 @@ export function MarketingHeader() {
           onMouseEnter={() => handleMouseEnter('platform')}
           onMouseLeave={handleMouseLeave}
         >
-          <div className="flex items-start overflow-hidden rounded-[20px] bg-white p-[16px] shadow-[0px_15px_30px_0px_rgba(10,10,31,0.05)]">
+          <div className="flex items-start overflow-hidden rounded-[20px] bg-card p-4 shadow-[0px_15px_30px_0px_rgba(10,10,31,0.05)]">
             {platformColumns.map((col, colIdx) => (
               <div key={col.card.href} className="flex items-start">
                 {/* Vertical divider between columns */}
                 {colIdx > 0 && (
                   <div className="mx-0 w-px self-stretch bg-[#E8E8ED]" />
                 )}
-                <div className="flex w-[353px] flex-col gap-[25px] bg-white p-[24px]">
+                <div className="flex w-[353px] flex-col gap-6 bg-card p-6">
                   {/* Navigation Card */}
                   <Link
                     href={col.card.href}
-                    className="group flex flex-col gap-[16px] overflow-hidden rounded-[10px] bg-marketing-bg pb-[16px] transition-shadow hover:shadow-md"
+                    className="group flex flex-col gap-4 overflow-hidden rounded-[10px] bg-marketing-bg pb-4 transition-shadow hover:shadow-md"
                   >
                     <div
                       className="relative h-[169px] w-full overflow-hidden"
@@ -280,9 +280,9 @@ export function MarketingHeader() {
                         className="absolute inset-0 h-full w-full object-contain object-center"
                       />
                     </div>
-                    <div className="flex flex-col gap-[7px] px-[16px]">
-                      <div className="flex items-center gap-[5px]">
-                        <span className="font-['Montserrat',sans-serif] text-[16px] font-semibold leading-[20px] tracking-[0.1984px] text-marketing-navy">
+                    <div className="flex flex-col gap-2 px-4">
+                      <div className="flex items-center gap-1">
+                        <span className="font-sans text-[16px] font-semibold leading-[20px] tracking-[0.1984px] text-marketing-navy">
                           {col.card.title}
                         </span>
                         <ArrowRight
@@ -290,22 +290,22 @@ export function MarketingHeader() {
                           className="text-marketing-red transition-transform group-hover:translate-x-0.5"
                         />
                       </div>
-                      <p className="font-['Montserrat',sans-serif] text-[14px] font-medium leading-[20px] tracking-[0.1736px] text-marketing-text-secondary">
+                      <p className="font-sans text-[14px] font-medium leading-[20px] tracking-[0.1736px] text-marketing-text-secondary">
                         {col.card.description}
                       </p>
                     </div>
                   </Link>
 
                   {/* Sub-links */}
-                  <div className="flex flex-col gap-[24px]">
+                  <div className="flex flex-col gap-6">
                     {col.links.map((link) => (
                       <Link
                         key={link.href}
                         href={link.href}
-                        className="group flex flex-col gap-[7px] px-[16px]"
+                        className="group flex flex-col gap-2 px-4"
                       >
-                        <div className="flex items-center gap-[5px]">
-                          <span className="font-['Montserrat',sans-serif] text-[16px] font-semibold leading-[20px] tracking-[0.1984px] text-marketing-navy">
+                        <div className="flex items-center gap-1">
+                          <span className="font-sans text-[16px] font-semibold leading-[20px] tracking-[0.1984px] text-marketing-navy">
                             {link.title}
                           </span>
                           <ArrowRight
@@ -313,7 +313,7 @@ export function MarketingHeader() {
                             className="text-marketing-red transition-transform group-hover:translate-x-0.5"
                           />
                         </div>
-                        <p className="font-['Montserrat',sans-serif] text-[14px] font-medium leading-[20px] tracking-[0.1736px] text-marketing-text-secondary">
+                        <p className="font-sans text-[14px] font-medium leading-[20px] tracking-[0.1736px] text-marketing-text-secondary">
                           {link.description}
                         </p>
                       </Link>
@@ -333,17 +333,17 @@ export function MarketingHeader() {
           onMouseEnter={() => handleMouseEnter('solutions')}
           onMouseLeave={handleMouseLeave}
         >
-          <div className="flex items-start overflow-hidden rounded-[20px] bg-white p-[16px] shadow-[0px_15px_30px_0px_rgba(10,10,31,0.05)]">
+          <div className="flex items-start overflow-hidden rounded-[20px] bg-card p-4 shadow-[0px_15px_30px_0px_rgba(10,10,31,0.05)]">
             {solutionsCards.map((card, idx) => (
               <div key={card.href} className="flex items-start">
                 {/* Vertical divider between columns */}
                 {idx > 0 && (
                   <div className="mx-0 w-px self-stretch bg-[#E8E8ED]" />
                 )}
-                <div className="flex w-[320px] flex-col bg-white p-[24px]">
+                <div className="flex w-[320px] flex-col bg-card p-6">
                   <Link
                     href={card.href}
-                    className="group flex flex-col gap-[16px] overflow-hidden rounded-[10px] bg-marketing-bg pb-[16px] transition-shadow hover:shadow-md"
+                    className="group flex flex-col gap-4 overflow-hidden rounded-[10px] bg-marketing-bg pb-4 transition-shadow hover:shadow-md"
                   >
                     <div
                       className="relative h-[169px] w-full overflow-hidden"
@@ -356,9 +356,9 @@ export function MarketingHeader() {
                         className="absolute inset-0 h-full w-full object-contain object-center"
                       />
                     </div>
-                    <div className="flex flex-col gap-[7px] px-[16px]">
-                      <div className="flex items-center gap-[5px]">
-                        <span className="font-['Montserrat',sans-serif] text-[16px] font-semibold leading-[20px] tracking-[0.1984px] text-marketing-navy">
+                    <div className="flex flex-col gap-2 px-4">
+                      <div className="flex items-center gap-1">
+                        <span className="font-sans text-[16px] font-semibold leading-[20px] tracking-[0.1984px] text-marketing-navy">
                           {card.title}
                         </span>
                         <ArrowRight
@@ -366,7 +366,7 @@ export function MarketingHeader() {
                           className="text-marketing-red transition-transform group-hover:translate-x-0.5"
                         />
                       </div>
-                      <p className="font-['Montserrat',sans-serif] text-[14px] font-medium leading-[20px] tracking-[0.1736px] text-marketing-text-secondary">
+                      <p className="font-sans text-[14px] font-medium leading-[20px] tracking-[0.1736px] text-marketing-text-secondary">
                         {card.description}
                       </p>
                     </div>

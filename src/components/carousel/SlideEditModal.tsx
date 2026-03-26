@@ -52,7 +52,7 @@ function getFieldStatus(value: string, limits: FieldLimits | undefined): 'ok' | 
 const statusColors = {
   ok: 'text-green-600',
   warning: 'text-amber-600',
-  error: 'text-red-600',
+  error: 'text-destructive',
 }
 
 export function SlideEditModal({
@@ -230,7 +230,7 @@ export function SlideEditModal({
                       value={value}
                       onChange={e => handleFieldChange(key, e.target.value)}
                       className={`w-full mt-1 px-3 py-2 text-sm rounded-lg border bg-background resize-none focus:outline-none focus:ring-2 focus:ring-primary/50 ${
-                        status === 'error' ? 'border-red-300 focus:ring-red-200' : ''
+                        status === 'error' ? 'border-destructive/20 focus:ring-ring' : ''
                       }`}
                       rows={3}
                       disabled={isRendering}
@@ -241,7 +241,7 @@ export function SlideEditModal({
                       value={value}
                       onChange={e => handleFieldChange(key, e.target.value)}
                       className={`w-full mt-1 px-3 py-2 text-sm rounded-lg border bg-background focus:outline-none focus:ring-2 focus:ring-primary/50 ${
-                        status === 'error' ? 'border-red-300 focus:ring-red-200' : ''
+                        status === 'error' ? 'border-destructive/20 focus:ring-ring' : ''
                       }`}
                       disabled={isRendering}
                     />
@@ -267,8 +267,8 @@ export function SlideEditModal({
 
         {/* Error message */}
         {renderError && (
-          <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2">
-            <p className="text-sm text-red-700">{renderError}</p>
+          <div className="rounded-lg bg-destructive/5 border border-destructive/20 px-3 py-2">
+            <p className="text-sm text-destructive">{renderError}</p>
           </div>
         )}
 

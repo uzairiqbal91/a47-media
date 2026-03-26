@@ -3,6 +3,7 @@
 > **Audience**: AI coding agents. This document is purely prescriptive — use these values for all new UI work.
 > **North star**: The homepage (`src/app/(marketing)/page.tsx`) is the visual benchmark. Every page should match its level of polish.
 > **Stack**: shadcn/ui (new-york) + Tailwind CSS + Radix primitives. Class merging: `cn()` from `@/lib/utils`.
+> **Theme**: Light mode only. Dark mode CSS variables exist in `globals.css` but are not actively used. Do not add `dark:` variants unless explicitly requested.
 
 ---
 
@@ -35,6 +36,17 @@
 | Warning | `bg-amber-50` | `text-amber-700` | `border-amber-200` | Caution states |
 | Info | `bg-blue-50` | `text-blue-700` | `border-blue-200` | Informational banners |
 
+### Status Indicator Dots
+
+For small inline status indicators:
+
+| State | Classes |
+|-------|---------|
+| Processing | `w-2 h-2 rounded-full bg-primary animate-pulse` |
+| Success | `w-2 h-2 rounded-full bg-emerald-500` |
+| Error | `w-2 h-2 rounded-full bg-destructive` |
+| Idle | `w-2 h-2 rounded-full bg-muted-foreground` |
+
 ### Sidebar Tokens
 
 | Token | HSL | Tailwind | Usage |
@@ -43,6 +55,7 @@
 | `--sidebar-foreground` | `0 0% 100%` | `text-sidebar-foreground` | White text on sidebar |
 | `--sidebar-primary` | `353 100% 62%` | `text-sidebar-primary` | Active nav item (red) |
 | `--sidebar-accent` | `240 50% 19%` | `bg-sidebar-accent` | Hover state on nav items |
+| `--sidebar-border` | `240 20% 28%` | `border-[#393B54]` | Sidebar border |
 
 ### Dark Surfaces Rule
 
@@ -65,6 +78,8 @@ Red `#FF3C51` on white has ~3.9:1 contrast ratio — **fails WCAG AA for body te
 
 All `<h1>`–`<h6>` inherit Saira via a base CSS rule. Never mix families on the same element.
 
+**Always use `font-display` and `font-sans` tokens.** Never write `font-['Saira_Semi_Condensed',sans-serif]` or `font-['Montserrat',sans-serif]` — these raw declarations bypass the token system.
+
 ### Type Scale
 
 | Role | Mobile | Desktop (lg+) | Weight | Line Height | Font |
@@ -82,11 +97,13 @@ All `<h1>`–`<h6>` inherit Saira via a base CSS rule. Never mix families on the
 
 Letter spacing: headings use tight tracking (`tracking-tight`). Body uses default. Overlines use `tracking-wide` or `uppercase tracking-wider`.
 
+**Rule**: Use only Tailwind size classes (`text-sm`, `text-base`, `text-lg`, etc.). Never use arbitrary sizes like `text-[13px]`, `text-[18px]`, or `text-[9px]`.
+
 ---
 
 ## 3. Spacing
 
-4px base grid. Use Tailwind's spacing scale directly.
+4px base grid. Use Tailwind's spacing scale directly — never arbitrary pixel values.
 
 | Value | Tailwind | Usage |
 |-------|----------|-------|
@@ -96,11 +113,15 @@ Letter spacing: headings use tight tracking (`tracking-tight`). Body uses defaul
 | 16px | `p-4`, `gap-4` | Default component padding, form field gaps |
 | 24px | `p-6`, `gap-6` | Card padding, section sub-spacing |
 | 32px | `p-8`, `gap-8` | Section sub-spacing, card gaps |
+| 40px | `p-10`, `gap-10` | Large card gaps |
 | 48px | `py-12` | Section vertical padding |
 | 64px | `py-16` | Large section spacing |
 | 80px | `py-20` | Major section dividers |
+| 96px | `py-24` | Hero/feature section spacing |
 
 **Rule**: Internal padding must always be less than external gap. Card with `p-6` → gap between cards ≥ `gap-8`.
+
+**Rule**: Use Tailwind scale classes (`p-6`, `gap-10`, `py-24`), not arbitrary values (`px-[81px]`, `py-[90px]`, `gap-[40px]`).
 
 ### Container Widths
 
@@ -127,6 +148,7 @@ This is the canonical horizontal padding scale for page sections.
 | Cards, modals, dropdowns, inputs | `rounded-lg` | 10px (`var(--radius)`) |
 | Buttons | `rounded-[8px]` | 8px |
 | Badges, pills | `rounded-full` | 9999px |
+| Badge overlays on images | `rounded-[16px]` | 16px (more pill-like) |
 
 ---
 
@@ -147,7 +169,72 @@ Homepage shadows are the canonical system.
 
 ---
 
-## 6. Components
+## 6. Z-Index System
+
+Layered z-index tiers. Always use these values — do not introduce arbitrary z-indices.
+
+| Layer | Z-Index | Usage | Examples |
+|-------|---------|-------|----------|
+| Base content | `z-10` | Relative positioning, image layers | Hero sections, overlapping elements |
+| Interactive panels | `z-20` | Panel shadows, carousel controls | Template editor sidebars, sliders |
+| Floating elements | `z-[25]` | Floating indicators that follow scroll | Processing status badges |
+| Sticky headers | `z-30` | Sticky navigation headers | `DashboardHeader` |
+| Sidebar | `z-40` | Fixed sidebar navigation | `DashboardNav` (desktop) |
+| Modal system | `z-50` | Modals, dropdowns, popovers, sheets | `Dialog`, `Sheet`, `Select`, `DropdownMenu` |
+| Mobile overlays | `z-[60]` | Mobile drawer overlays | `MobileMenu` |
+| Accessibility | `z-[100]` | Skip-to-content link (focus only) | Marketing layout skip link |
+
+---
+
+## 7. Layout & Navigation
+
+### Dashboard Layout Structure
+
+```
+Layout (h-screen, flex, bg-[#F9FAFB])
+├─ Sidebar (fixed, left-0, z-40, bg-secondary)
+│  ├─ Collapsed: w-20 (icon-only)
+│  ├─ Expanded: w-[280px] (hover-triggered)
+│  ├─ Expand delay: 250ms, Collapse delay: 150ms
+│  ├─ Transition: transition-[width] duration-300
+│  └─ Desktop only: hidden lg:flex
+├─ Main (flex-1, flex flex-col, lg:pl-20)
+│  ├─ Header (sticky, top-0, z-30)
+│  │  ├─ Mobile: bg-secondary, compact (hamburger + title + avatar)
+│  │  └─ Desktop: bg-white border-b, full (title + metrics + avatar)
+│  └─ Content (flex-1, overflow-y-auto, px-4 lg:px-8 py-8)
+```
+
+### Sidebar Navigation
+
+**Active state**: `text-sidebar-primary` (red text) on the current route.
+
+**Hover state**: `bg-sidebar-accent` (lighter navy layer).
+
+**Border**: `border-r border-[#393B54]`.
+
+**Mobile navigation**: Sheet-based drawer triggered by hamburger icon. Sheet content: `w-[280px] bg-secondary border-none p-0`. Auto-closes on route change.
+
+### Marketing Layout Structure
+
+```
+Layout (min-h-screen, flex flex-col, bg-marketing-bg)
+├─ Header (sticky, top-0, z-50, backdrop-blur-[10px] bg-white/90)
+├─ Main (flex-1)
+└─ Footer (bg-marketing-surface)
+```
+
+### Page Content Patterns
+
+| Page Type | Container | Padding | Usage |
+|-----------|-----------|---------|-------|
+| Marketing section | `mx-auto max-w-screen-2xl` | `px-5 sm:px-8 md:px-12 lg:px-24` | All marketing pages |
+| Dashboard page | None (inherits from layout) | `px-4 lg:px-8 py-8` (from layout) | All dashboard pages |
+| Narrow form | `max-w-3xl mx-auto` | Default | Settings, single-column forms |
+
+---
+
+## 8. Components
 
 ### Button
 
@@ -171,7 +258,7 @@ focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-ring
 
 **Sizes**: `default` (h-9 px-4), `sm` (h-8 px-3), `lg` (h-10 px-8), `icon` (h-9 w-9)
 
-**States**: Disabled → `opacity-50 cursor-not-allowed`. Loading → replace label with `<Loader2 className="h-4 w-4 animate-spin" />`, maintain button width.
+**States**: Disabled → `opacity-50 cursor-not-allowed`. Loading → replace label with `<Loader2 className="h-4 w-4 animate-spin" />`, maintain button width with `min-w-[original]`.
 
 ### Card
 
@@ -205,6 +292,7 @@ disabled:cursor-not-allowed disabled:opacity-50
 | Default | `bg-primary text-white rounded-full px-3 py-1 text-xs font-semibold` | Status, counts |
 | Secondary | `bg-secondary text-white rounded-full px-3 py-1 text-xs font-semibold` | Categories |
 | Outline | `border text-foreground rounded-full px-3 py-1 text-xs font-semibold` | Filters, tags |
+| Image overlay | `bg-white/20 backdrop-blur-sm text-white rounded-[16px] text-[10px] font-semibold` | Badges overlaid on card images |
 
 ### Dialog / Modal
 
@@ -217,6 +305,8 @@ Close: absolute right-4 top-4 (X icon)
 ```
 
 Mobile: full-screen (`inset-0 rounded-none`).
+
+**Overlay colors**: `bg-black/50` (standard) or `bg-black/80` (darker, for emphasis). Add `backdrop-blur-sm` for softer effect.
 
 ### Tabs
 
@@ -232,7 +322,83 @@ Use shadcn defaults. Dropdown content: `rounded-lg bg-popover shadow-[0px_15px_3
 
 ### Sheet (Sidebar)
 
-Navy background with red active states. See Sidebar Tokens above.
+Navy background with red active states. See Sidebar Tokens in §1.
+
+Mobile sidebar sheet: `w-[280px] bg-secondary border-none p-0`.
+
+### Avatar
+
+```tsx
+import { Avatar, AvatarImage, AvatarFallback } from '@/components/ui/avatar'
+
+<Avatar className="h-10 w-10">
+  <AvatarImage src="..." alt="User name" />
+  <AvatarFallback className="bg-secondary text-white text-xs font-bold">
+    {initials}
+  </AvatarFallback>
+</Avatar>
+```
+
+| Size | Class | Usage |
+|------|-------|-------|
+| Default | `h-10 w-10` | Profile displays |
+| Small | `h-8 w-8` | Compact lists |
+| Header | `h-9 w-9` | Dashboard header |
+
+Fallback: always `bg-secondary text-white text-xs font-bold` with 2-letter initials.
+
+### Tooltip
+
+Use Radix `<Tooltip>` via shadcn. Wrap interactive elements that need explanation:
+
+```tsx
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+
+<TooltipProvider>
+  <Tooltip>
+    <TooltipTrigger asChild>{children}</TooltipTrigger>
+    <TooltipContent>
+      <p>Tooltip text</p>
+    </TooltipContent>
+  </Tooltip>
+</TooltipProvider>
+```
+
+Content styling: `rounded-lg bg-popover text-popover-foreground border shadow-md px-3 py-1.5 text-sm`.
+
+### Links
+
+**Internal navigation** — use Next.js `<Link>`:
+
+```tsx
+<Link href="/dashboard/articles" className="text-primary hover:text-primary/80 transition-colors">
+  View articles
+</Link>
+```
+
+**External links** — always include security attributes and visual indicator:
+
+```tsx
+<a
+  href="https://example.com"
+  target="_blank"
+  rel="noopener noreferrer"
+  className="text-primary hover:text-primary/80 underline font-medium transition-colors inline-flex items-center gap-1"
+>
+  External site
+  <ExternalLink className="w-3 h-3" />
+</a>
+```
+
+### CopyButton
+
+```tsx
+import { CopyButton } from '@/components/ui/CopyButton'
+
+<CopyButton text={valueToCopy} />
+```
+
+Displays "Copy" → "Copied!" with 2-second feedback. Styling: `bg-primary text-primary-foreground rounded-[8px]`.
 
 ### Separator
 
@@ -266,9 +432,210 @@ Use `toast.success()`, `toast.error()`, `toast.info()` from `sonner`. Sonner han
 
 Import `Loader2` from `lucide-react`.
 
+### Accordion
+
+Two accordion variants exist:
+
+| Variant | Component | Usage |
+|---------|-----------|-------|
+| Standard | `src/components/ui/accordion.tsx` | FAQ sections, collapsible content |
+| Wizard | `src/components/ui/wizard-accordion.tsx` | Multi-step workflows (see §10) |
+
 ---
 
-## 7. Icons
+## 9. Data Display
+
+### Card Grid Pattern
+
+Primary data display pattern — no HTML tables in the codebase. All data uses responsive card grids.
+
+```tsx
+<div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+  {items.map(item => (
+    <Link href={`/dashboard/items/${item.id}`} key={item.id}>
+      <div className="group flex flex-col rounded-lg border bg-card overflow-hidden
+        hover:shadow-xl transition-all duration-300">
+        {/* Image with aspect ratio */}
+        <div className="relative aspect-[16/9] bg-muted overflow-hidden">
+          <Image src={item.image} alt={item.title} fill className="object-cover" />
+          {/* Badges overlaid on image */}
+          <div className="absolute bottom-4 left-4 right-4 flex flex-wrap gap-2">
+            <span className="bg-white/20 backdrop-blur-sm text-white rounded-[16px]
+              text-[10px] font-semibold px-2 py-0.5">
+              {status}
+            </span>
+          </div>
+        </div>
+        {/* Content area */}
+        <div className="p-4 flex flex-col flex-1">
+          <h3 className="font-display font-bold text-base line-clamp-2">{title}</h3>
+          <p className="text-sm text-muted-foreground mt-2 flex-1">{description}</p>
+          <div className="mt-4 flex items-center justify-between text-xs text-muted-foreground">
+            <span>{meta}</span>
+          </div>
+        </div>
+      </div>
+    </Link>
+  ))}
+</div>
+```
+
+### Grid Column Patterns
+
+| Content | Mobile | Tablet | Desktop |
+|---------|--------|--------|---------|
+| Articles, library | 1 col | 2 col | 3 col |
+| Templates | 1 col | 2 col | 3-4 col |
+| Settings cards | 1 col | 1-2 col | 2 col |
+
+---
+
+## 10. Form & Wizard Patterns
+
+### Field Groups
+
+```tsx
+<div className="space-y-4">
+  <div>
+    <Label htmlFor="name">Name</Label>
+    <Input id="name" placeholder="Enter name" className="mt-1.5" />
+  </div>
+  <div>
+    <Label htmlFor="desc">Description</Label>
+    <Textarea id="desc" placeholder="Enter description" className="mt-1.5" />
+  </div>
+</div>
+```
+
+Always pair `<Label>` with inputs using matching `htmlFor`/`id`. Gap between field groups: `space-y-4`.
+
+### Filter Dropdowns
+
+```tsx
+<label className="block text-xs font-medium text-muted-foreground uppercase tracking-wide mb-2">
+  Category
+</label>
+<select className="w-full rounded-lg border bg-background px-3 py-2 text-sm
+  focus:outline-none focus:ring-2 focus:ring-ring">
+  <option value="">All</option>
+</select>
+```
+
+### Wizard Accordion (Multi-Step Forms)
+
+Custom accordion for complex workflows with step state tracking:
+
+```tsx
+<WizardAccordion
+  steps={steps}
+  currentStepIndex={current}
+  maxStepReached={furthest}
+  onStepClick={handleNavigate}
+  renderContent={(stepId) => <StepContent />}
+  onChangeClick={handleChange}
+/>
+```
+
+**Step states:**
+
+| State | Circle | Title | Behavior |
+|-------|--------|-------|----------|
+| Active | `bg-primary text-white` | `text-sm font-bold font-display` | Open, full width |
+| Completed | `bg-secondary text-white` (checkmark) | Normal + summary text | Closed, "Change" button visible |
+| Pending | `bg-muted text-muted-foreground` (number) | `opacity-60` | Disabled |
+
+Change button: `border text-xs px-2.5 py-1 rounded-full hover:border-primary hover:text-primary`.
+
+### Progress Bars
+
+For long-running operations:
+
+```
+Container: h-2 bg-muted rounded-full overflow-hidden
+Fill: bg-primary rounded-full transition-all duration-500 ease-out
+```
+
+Item-level status icons:
+
+| State | Icon |
+|-------|------|
+| Done | `w-6 h-6 rounded-full bg-emerald-500` + checkmark |
+| Failed | `w-6 h-6 rounded-full bg-destructive` + X icon |
+| Processing | `Loader2 h-5 w-5 text-primary animate-spin` |
+| Queued | `w-6 h-6 rounded-full bg-muted text-muted-foreground` + number |
+
+---
+
+## 11. Images & Media
+
+### Next.js Image Component
+
+Use `next/image` for all image display. Add `priority` for above-the-fold hero images.
+
+### Aspect Ratios
+
+| Context | Class | Usage |
+|---------|-------|-------|
+| Hero / article | `aspect-video` or `aspect-[16/9]` | Article hero images, video thumbnails |
+| Card images | `aspect-[16/9]` | Grid card images |
+| Square | `aspect-square` | Avatars, icons |
+| Thumbnail | `aspect-[4/3]` | Compact previews |
+
+### Image Container Pattern
+
+```tsx
+<div className="relative aspect-[16/9] bg-muted overflow-hidden rounded-lg">
+  <Image src="..." alt="..." fill className="object-cover" />
+</div>
+```
+
+Always include `bg-muted` as fallback background while loading. Use `overflow-hidden` on the container to clip.
+
+### Image Overlays
+
+Dark gradient for text over images:
+
+```
+bg-gradient-to-t from-black/90 via-black/50 to-transparent
+```
+
+Position: `absolute bottom-0 left-0 right-0 p-6 pt-24`.
+
+---
+
+## 12. Gradients & Overlays
+
+### Predefined Gradients
+
+| Context | Classes | Usage |
+|---------|---------|-------|
+| Image overlay (dark) | `bg-gradient-to-t from-black/90 via-black/50 to-transparent` | Text over images |
+| Auth page bg | `bg-gradient-to-b from-gray-50 to-gray-100` | Auth layouts |
+| Subtle background | `bg-gradient-to-br from-primary/5 to-primary/10` | Info/help section highlight |
+| None | Use solid `bg-card` or `bg-muted` | Standard containers |
+
+### Backdrop Blur
+
+| Level | Class | Usage |
+|-------|-------|-------|
+| Light | `backdrop-blur-sm` (2px) | Popovers, badge overlays on images |
+| Header | `backdrop-blur-[10px]` | Marketing header (`bg-white/90`) |
+
+**Rule**: Avoid heavy blur (`backdrop-blur-xl`). Use solid backgrounds (`bg-card`, `bg-muted/50`) instead.
+
+### Shimmer Effect
+
+CSS utility in `globals.css` for hover shimmer sweep:
+
+```
+.wizard-card-shimmer — gradient sweep left→right on hover, 0.6s ease-out
+```
+
+Apply to selectable cards in wizards/pickers.
+
+---
+
+## 13. Icons
 
 **Lucide React only.** No custom icons, no other libraries.
 
@@ -283,9 +650,11 @@ Default stroke width: 2 (Lucide default).
 
 ---
 
-## 8. Motion
+## 14. Motion
 
 ### Duration Tokens
+
+Only use these three durations:
 
 | Token | Value | Tailwind | Usage |
 |-------|-------|----------|-------|
@@ -293,11 +662,15 @@ Default stroke width: 2 (Lucide default).
 | Normal | 300ms | `duration-300` | Standard: hover, dropdown, panel transitions |
 | Slow | 500ms | `duration-500` | Page transitions, modals, entrance animations |
 
+Do NOT use `duration-200`, `duration-700`, or `duration-1000`.
+
 ### Default Transition
 
 ```
 transition-all duration-300 ease-out
 ```
+
+Also available as `.transition-smooth` utility class in `globals.css`.
 
 ### Rules
 
@@ -308,9 +681,92 @@ transition-all duration-300 ease-out
 - Hover lift: `hover:-translate-y-1` with shadow increase
 - Do NOT animate: layout shifts, color changes on static elements, background images
 
+### Custom Animations
+
+Defined in `tailwind.config.ts`. All respect `prefers-reduced-motion` automatically.
+
+| Animation | Class | Duration | Effect | Usage |
+|-----------|-------|----------|--------|-------|
+| Float | `animate-float` | 6s loop | Vertical float ±20px | Floating decorations, hero elements |
+| Float subtle | `animate-float-subtle` | 5s loop | Subtle float ±4px | Gentle card motion |
+| Pulse soft | `animate-pulse-soft` | 4s loop | Opacity 0.4→0.7 | Status badges, processing indicators |
+| Reveal | `animate-reveal` | 0.8s once | Fade + slide up 20px | Section entrance animations |
+| Premium reveal | `animate-premium-reveal` | 1.2s once | Fade + slide + scale + blur | Hero reveals, premium transitions |
+| Shimmer | `animate-shimmer` | 2s loop | Gradient sweep L→R | Skeleton loading shimmer |
+| Ticker | `animate-ticker` | 20s loop | Horizontal scroll -50% | Marquee (brand logos) |
+
+### Custom Utility Classes
+
+| Class | Effect | Defined in |
+|-------|--------|------------|
+| `.transition-smooth` | `transition-all duration-300 ease-out` | `globals.css` |
+| `.border-glow-hover` | Subtle primary glow on hover | `globals.css` |
+| `.wizard-card-shimmer` | Gradient sweep on hover (0.6s) | `globals.css` |
+
 ---
 
-## 9. Loading, Empty, and Error States
+## 15. Scrollbars
+
+Custom scrollbars configured globally in `globals.css`. No per-element styling needed.
+
+| Property | Value |
+|----------|-------|
+| Width | 6px (`scrollbar-width: thin`) |
+| Thumb color | `#1C1C47` (navy light) |
+| Thumb hover | `#FF3C51` (brand red) |
+| Track | Transparent |
+| Thumb radius | Fully rounded (9999px) |
+
+---
+
+## 16. Accessibility
+
+### Focus Management
+
+All interactive elements must have visible focus indicators:
+
+```
+focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-ring
+```
+
+Use `focus-visible` (not `focus`) to avoid showing focus rings on mouse click.
+
+### Skip Links
+
+Marketing layout includes a skip link. Dashboard should too:
+
+```tsx
+<a href="#main-content" className="sr-only focus:not-sr-only focus:absolute focus:z-[100]
+  focus:bg-primary focus:px-4 focus:py-2 focus:text-white focus:rounded-md focus:m-2">
+  Skip to main content
+</a>
+```
+
+### Reduced Motion
+
+Handled globally in `globals.css` — all animations and transitions are disabled for users with `prefers-reduced-motion: reduce`. No manual checking needed per component.
+
+### Color & Contrast
+
+- Never use color alone to convey meaning — always pair with text labels or icons
+- Red `#FF3C51` on white: use only for text ≥16px bold or ≥18px regular (see §1)
+- For smaller red text: use `#DA1241` (destructive) which passes WCAG AA
+- Status colors always combine background + text + border (see §1 Status Colors)
+
+### Touch Targets
+
+All interactive elements: `min-h-[44px] min-w-[44px]`. Minimum gap between adjacent targets: 8px.
+
+### Semantic HTML
+
+- Use `<button>` for actions, `<a>`/`<Link>` for navigation — never `<div onClick>`
+- Decorative images: `alt="" aria-hidden="true"`
+- Icon-only buttons: always include `aria-label`
+- Form inputs: always pair with `<Label htmlFor="...">`
+
+---
+
+## 17. Loading, Empty, and Error States
 
 ### Skeleton Loading
 
@@ -341,13 +797,15 @@ Structure: `[Icon h-12 w-12 text-muted-foreground]` → `[Heading font-display t
 | Page | Centered error with icon + heading + description + retry button |
 | Toast | `toast.error("message")` via Sonner |
 
+**Rule**: Always use semantic tokens for errors — `text-destructive`, `bg-destructive/5`, `border-destructive/20`. Never use `text-red-800`, `bg-red-50`, or `border-red-200`.
+
 ### Loading Buttons
 
 Replace label with `<Loader2 className="h-4 w-4 animate-spin" />`. Maintain button width with `min-w-[original]`.
 
 ---
 
-## 10. Data Visualization
+## 18. Data Visualization
 
 ### Chart Color Palette
 
@@ -368,7 +826,7 @@ Replace label with `<Loader2 className="h-4 w-4 animate-spin" />`. Maintain butt
 
 ---
 
-## 11. Copy & Content
+## 19. Copy & Content
 
 - **Sentence case everywhere** — headings, buttons, nav, labels. Never ALL CAPS except overline/eyebrow text
 - **Button labels**: verb or verb + noun, max 3 words. "Create video", "Save", "Delete workspace" — not "Click here" or "Submit"
@@ -381,7 +839,7 @@ Replace label with `<Loader2 className="h-4 w-4 animate-spin" />`. Maintain butt
 
 ---
 
-## 12. Mobile
+## 20. Mobile
 
 ### Touch Targets
 
@@ -391,7 +849,7 @@ All interactive elements: `min-h-[44px] min-w-[44px]`. Minimum gap between targe
 
 | Component | Mobile (< md) | Desktop (lg+) |
 |-----------|--------------|---------------|
-| Navigation | Bottom tabs or hamburger | Sidebar or top nav |
+| Navigation | Hamburger → Sheet drawer | Hover-expand sidebar |
 | Grid | 1 column, full-width cards | 2-4 columns with gaps |
 | Tables | Card view or horizontal scroll | Full table |
 | Modals | Full screen (`inset-0`) | Centered, `max-w-lg` |
@@ -424,28 +882,39 @@ Test at: 320px, 768px, 1024px, 1440px, 2560px.
 
 ---
 
-## 13. Anti-Patterns
+## 21. Anti-Patterns
 
 | DO NOT | DO INSTEAD | WHY |
 |--------|-----------|-----|
 | `bg-red-500`, `bg-blue-600` | `bg-primary`, `bg-destructive` | Raw Tailwind colors bypass the theme |
 | `text-neutral-700`, `bg-neutral-100` | `text-muted-foreground`, `bg-muted` | Neutral scale not in this system |
-| `text-gray-500` | `text-muted-foreground` | Use semantic tokens only |
+| `text-gray-500`, `text-gray-700` | `text-muted-foreground` | Use semantic tokens only |
+| `bg-white` | `bg-card` or `bg-background` | Hardcoded white breaks dark mode readiness |
+| `text-black` | `text-foreground` | Use semantic tokens for text |
+| `text-red-800`, `bg-red-50` | `text-destructive`, `bg-destructive/5` | Use semantic error tokens |
 | `bg-white/40 backdrop-blur-xl` | `bg-card` or `bg-muted/50` | No glassmorphism |
 | `bg-white` on dark surfaces | `bg-white/10` or `bg-white/20` | Preserves dark surface hierarchy |
 | `font-sans` on headings | `font-display` | Headings use Saira, not Montserrat |
-| `text-[13px]` | `text-sm` (14px) or `text-xs` (12px) | Non-standard sizes break the scale |
-| `rounded-xl` or `rounded-[4px]` on cards | `rounded-lg` | Single radius for containers |
+| `font-['Saira_Semi_Condensed']` | `font-display` | Raw font-family bypasses token system |
+| `font-['Montserrat']` | `font-sans` | Raw font-family bypasses token system |
+| `text-[13px]`, `text-[9px]` | `text-sm` (14px) or `text-xs` (12px) | Non-standard sizes break the scale |
+| `text-[18px]`, `text-[16px]` | `text-lg` (18px), `text-base` (16px) | Use Tailwind classes, not arbitrary values |
+| `px-[81px]`, `py-[90px]` | `px-20`, `py-24` | Use Tailwind spacing scale |
+| `gap-[40px]` | `gap-10` | Use Tailwind spacing scale |
+| `rounded-xl` on cards | `rounded-lg` | Single radius for containers (10px) |
 | `rounded-md` on buttons | `rounded-[8px]` | Button radius is 8px |
 | `shadow-2xl` on cards | Use card shadow from §5 | Homepage shadows are canonical |
+| `duration-200`, `duration-700` | `duration-150`, `duration-300`, `duration-500` | Only three duration tokens allowed |
 | `"Loading..."` text | Skeleton with `animate-pulse bg-muted` | Silent loading via skeletons |
 | `next/dynamic` with `{ ssr: false }` | Direct import of `'use client'` component | Breaks in Server Components |
-| Copy classes from existing component files when they differ from this doc | Follow DESIGN.md | This document is the source of truth |
+| Copy classes from existing files | Follow DESIGN.md | This document is the source of truth |
 | `marketing-*` tokens in new code | `bg-primary`, `bg-background`, `text-foreground` | One unified token system |
+| `<div onClick>` for actions | `<button>` or `<Button>` | Semantic HTML for accessibility |
+| Arbitrary z-index values | Use tiers from §6 | Predictable stacking order |
 
 ---
 
-## 14. Quick Reference
+## 22. Quick Reference
 
 | What | Value |
 |------|-------|
@@ -469,3 +938,10 @@ Test at: 320px, 768px, 1024px, 1440px, 2560px.
 | Icon lib | Lucide React only |
 | Toast | Sonner: `position="bottom-right" richColors closeButton` |
 | Class merge | `cn()` from `@/lib/utils` |
+| Z-index modal | `z-50` |
+| Z-index sidebar | `z-40` |
+| Z-index header | `z-30` |
+| Focus ring | `focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-ring` |
+| Scrollbar thumb | `#1C1C47` → hover `#FF3C51`, 6px wide |
+| Grid (3-col) | `grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5` |
+| Image aspect | `aspect-[16/9] bg-muted overflow-hidden` |

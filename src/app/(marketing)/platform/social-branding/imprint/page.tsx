@@ -11,18 +11,18 @@ export default function ImprintPage() {
     <div className="bg-marketing-bg">
       {/* ── Hero ── */}
       <section className="bg-[#FFEEED]">
-        <div className="mx-auto max-w-screen-2xl px-5 sm:px-8 md:px-12 lg:px-24 pt-[81px] pb-[80px]">
-          <div className="flex flex-col lg:flex-row items-start gap-[40px] lg:gap-16 xl:gap-24">
+        <div className="mx-auto max-w-screen-2xl px-5 sm:px-8 md:px-12 lg:px-24 pt-20 pb-20">
+          <div className="flex flex-col lg:flex-row items-start gap-10 lg:gap-16 xl:gap-24">
             <div className="w-full lg:flex-1 lg:shrink-0">
-              <span className="inline-block rounded-full bg-[#FFB3B0] px-[24px] py-[8px] font-['Montserrat',sans-serif] text-[14px] font-bold text-marketing-navy">
+              <span className="inline-block rounded-full bg-[#FFB3B0] px-6 py-2 font-sans text-[14px] font-bold text-marketing-navy">
                 Imprint
               </span>
 
-              <h1 className="mt-[32px] font-['Saira_Semi_Condensed',sans-serif] text-3xl md:text-4xl lg:text-5xl xl:text-6xl font-bold leading-tight tracking-[-1.7664px] text-black">
+              <h1 className="mt-8 font-display text-3xl md:text-4xl lg:text-5xl xl:text-6xl font-bold leading-tight tracking-[-1.7664px] text-foreground">
                 Your voice. Learned. Applied. Everywhere.
               </h1>
 
-              <p className="mt-[32px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[28px] text-black">
+              <p className="mt-8 font-sans text-[16px] font-medium leading-[28px] text-foreground">
                 Imprint analyzes your existing content and extracts your brand
                 voice, tone, vocabulary, style, personality. Then it applies that
                 voice to everything A47 generates.
@@ -30,7 +30,7 @@ export default function ImprintPage() {
 
               <Link
                 href="/contact"
-                className="mt-[32px] inline-block rounded-[8px] bg-marketing-red w-full sm:w-auto px-8 md:px-12 lg:px-16 py-[12px] font-['Montserrat',sans-serif] text-[18px] font-bold text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2)] transition hover:opacity-90"
+                className="mt-8 inline-block rounded-[8px] bg-marketing-red w-full sm:w-auto px-8 md:px-12 lg:px-16 py-3 font-sans text-[18px] font-bold text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2)] transition hover:opacity-90"
               >
                 Get a Demo
               </Link>
@@ -51,8 +51,8 @@ export default function ImprintPage() {
       </section>
 
       {/* ── 3-Step Process ── */}
-      <section className="mx-auto max-w-screen-2xl px-5 sm:px-8 md:px-12 lg:px-24 py-[90px]">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-[24px]">
+      <section className="mx-auto max-w-screen-2xl px-5 sm:px-8 md:px-12 lg:px-24 py-24">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           {[
             {
               step: '1',
@@ -72,15 +72,15 @@ export default function ImprintPage() {
           ].map((card) => (
             <div
               key={card.step}
-              className="rounded-[10px] border-t-[3px] border-marketing-red bg-white p-[32px] shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)]"
+              className="rounded-[10px] border-t-[3px] border-marketing-red bg-card p-8 shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)]"
             >
-              <span className="font-['Saira_Semi_Condensed',sans-serif] text-[48px] font-bold leading-none text-marketing-red">
+              <span className="font-display text-[48px] font-bold leading-none text-marketing-red">
                 {card.step}
               </span>
-              <h3 className="mt-[24px] font-['Saira_Semi_Condensed',sans-serif] text-[20px] font-bold text-marketing-navy">
+              <h3 className="mt-6 font-display text-[20px] font-bold text-marketing-navy">
                 {card.title}
               </h3>
-              <p className="mt-[12px] font-['Montserrat',sans-serif] text-[14px] font-medium leading-[20px] text-[#3D3D56]">
+              <p className="mt-3 font-sans text-[14px] font-medium leading-[20px] text-[#3D3D56]">
                 {card.desc}
               </p>
             </div>

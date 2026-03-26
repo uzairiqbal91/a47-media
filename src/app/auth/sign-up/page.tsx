@@ -103,9 +103,9 @@ export default function SignUpPage() {
       <div className="min-h-screen w-full flex flex-col items-center justify-center bg-background p-4">
         <Link href="/" className="mb-8 flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded bg-primary">
-            <span className="font-['Saira_Semi_Condensed',sans-serif] text-base font-bold text-primary-foreground">A47</span>
+            <span className="font-display text-base font-bold text-primary-foreground">A47</span>
           </div>
-          <span className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold text-foreground">Media Workbench</span>
+          <span className="font-display text-xl font-bold text-foreground">Media Workbench</span>
         </Link>
 
         <div className="w-full max-w-[440px] rounded-lg bg-card p-8 shadow-[0_2px_8px_rgba(0,0,0,0.04)] border border-border sm:p-10 text-center">
@@ -114,7 +114,7 @@ export default function SignUpPage() {
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
             </svg>
           </div>
-          <h1 className="font-['Saira_Semi_Condensed',sans-serif] text-2xl font-semibold mb-2">Account created</h1>
+          <h1 className="font-display text-2xl font-semibold mb-2">Account created</h1>
           <p className="text-muted-foreground text-sm mb-6">
             Check your email to confirm your account, or you&apos;ll be redirected to the dashboard shortly.
           </p>
@@ -133,9 +133,9 @@ export default function SignUpPage() {
       {/* Logo */}
       <Link href="/" className="mb-8 flex items-center gap-3 hover:opacity-80 transition-opacity">
         <div className="flex h-10 w-10 items-center justify-center rounded bg-primary">
-          <span className="font-['Saira_Semi_Condensed',sans-serif] text-base font-bold text-primary-foreground">A47</span>
+          <span className="font-display text-base font-bold text-primary-foreground">A47</span>
         </div>
-        <span className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold text-foreground">
+        <span className="font-display text-xl font-bold text-foreground">
           Media Workbench
         </span>
       </Link>
@@ -143,7 +143,7 @@ export default function SignUpPage() {
       {/* Sign Up Card */}
       <div className="w-full max-w-[440px] rounded-lg bg-card p-8 shadow-[0_2px_8px_rgba(0,0,0,0.04)] border border-border sm:p-10">
         <div className="mb-8 text-center space-y-2">
-          <h1 className="font-['Saira_Semi_Condensed',sans-serif] text-2xl font-semibold text-foreground">
+          <h1 className="font-display text-2xl font-semibold text-foreground">
             Create an account
           </h1>
           <p className="text-sm text-muted-foreground">
@@ -157,7 +157,7 @@ export default function SignUpPage() {
           variant="outline"
           disabled={loading}
           onClick={handleGoogleSignIn}
-          className="w-full h-11 font-semibold flex items-center justify-center gap-2 bg-white text-gray-700 border-gray-200 hover:bg-gray-50 hover:text-gray-900 mb-6"
+          className="w-full h-11 font-semibold flex items-center justify-center gap-2 bg-card text-gray-700 border-border hover:bg-gray-50 hover:text-gray-900 mb-6"
         >
           <svg className="h-5 w-5" viewBox="0 0 24 24">
             <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4" />

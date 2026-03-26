@@ -57,27 +57,27 @@ export function FeatureCarousel() {
   }, [emblaApi, onSelect])
 
   return (
-    <div className="flex flex-col items-center gap-[16px]">
+    <div className="flex flex-col items-center gap-4">
       <div className="w-full overflow-hidden" ref={emblaRef}>
         <div className="flex">
           {cards.map((card, idx) => (
             <div key={idx} className="min-w-0 flex-[0_0_100%] px-4">
-              <div className="bg-white rounded-[10px] shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)] px-[32px] py-[48px]">
-                <div className="flex flex-col gap-[24px]">
-                  <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-[32px] font-bold leading-[32px] tracking-[-0.8832px] text-black">
+              <div className="bg-card rounded-[10px] shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)] px-8 py-12">
+                <div className="flex flex-col gap-6">
+                  <h3 className="font-display text-[32px] font-bold leading-[32px] tracking-[-0.8832px] text-foreground">
                     {card.title}
                   </h3>
-                  <p className="font-['Montserrat',sans-serif] text-[16px] font-medium leading-[23px] text-black">
+                  <p className="font-sans text-[16px] font-medium leading-[23px] text-foreground">
                     {card.description}
                   </p>
                   <Link
                     href={card.buttonHref}
-                    className="flex items-center justify-center w-full rounded-[8px] border border-marketing-navy bg-marketing-surface-light px-[30px] py-[12px] font-['Montserrat',sans-serif] text-[18px] font-bold leading-[28px] tracking-[0.2365px] text-marketing-navy transition-colors hover:bg-marketing-surface"
+                    className="flex items-center justify-center w-full rounded-[8px] border border-marketing-navy bg-marketing-surface-light px-8 py-3 font-sans text-[18px] font-bold leading-[28px] tracking-[0.2365px] text-marketing-navy transition-colors hover:bg-marketing-surface"
                   >
                     {card.buttonText}
                   </Link>
                 </div>
-                <div className="mt-[32px] h-[202px] w-full overflow-hidden rounded-[10px]" style={{ backgroundColor: card.imageBg }}>
+                <div className="mt-8 h-[202px] w-full overflow-hidden rounded-[10px]" style={{ backgroundColor: card.imageBg }}>
                   <div className="relative h-full w-full">
                     <Image src={card.imageSrc} alt={card.title} fill className="object-contain" sizes="300px" />
                   </div>
@@ -89,7 +89,7 @@ export function FeatureCarousel() {
       </div>
 
       {/* Pagination dots */}
-      <div className="flex items-center gap-[2px]">
+      <div className="flex items-center gap-0.5">
         {cards.map((_, idx) => (
           <button
             key={idx}

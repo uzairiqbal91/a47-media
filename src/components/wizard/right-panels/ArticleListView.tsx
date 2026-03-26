@@ -67,10 +67,10 @@ export const ArticleListView = React.memo(function ArticleListView({
     <RightPanelLayout label={label}>
       {/* Header */}
       <motion.div variants={sectionCardItem}>
-        <h3 className="text-base font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif] mb-1">
+        <h3 className="text-base font-bold text-foreground font-display mb-1">
           {mode === 'browse' ? 'Trending News Feed' : `Results for "${searchQuery}"`}
         </h3>
-        <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+        <p className="text-xs text-muted-foreground font-sans">
           {mode === 'browse'
             ? `${articles.length} articles · Click to view details`
             : `${articles.length} articles found · Select one to process`}
@@ -127,7 +127,7 @@ export const ArticleListView = React.memo(function ArticleListView({
 
               {/* Content */}
               <div className="flex-1 min-w-0">
-                <p className="text-sm font-semibold text-foreground line-clamp-2 font-['Saira_Semi_Condensed',sans-serif]">
+                <p className="text-sm font-semibold text-foreground line-clamp-2 font-display">
                   {article.title}
                 </p>
                 <div className="flex items-center gap-2 mt-1 text-xs text-muted-foreground">

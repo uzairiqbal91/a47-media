@@ -3,22 +3,22 @@ import Link from "next/link";
 export function MarketingFooter() {
   return (
     <footer className="bg-marketing-surface">
-      <div className="px-5 py-10 sm:px-8 md:px-12 md:py-[60px] lg:px-24">
+      <div className="px-5 py-10 sm:px-8 md:px-12 md:py-16 lg:px-24">
         {/* Three-column layout */}
         <div className="flex flex-col gap-10 md:flex-row md:gap-12 lg:gap-16">
           {/* Left column */}
           <div className="flex flex-1 flex-col gap-4">
             {/* Logo */}
-            <div className="flex items-center gap-[7px] py-[8px]">
+            <div className="flex items-center gap-2 py-2">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src="/marketing/logos/a47-vector.svg" alt="A47" className="h-[21px] w-[55px]" />
-              <span className="font-['Montserrat',sans-serif] text-[30px] font-semibold leading-[20px] tracking-[0.372px] text-marketing-navy">
+              <span className="font-sans text-[30px] font-semibold leading-[20px] tracking-[0.372px] text-marketing-navy">
                 Media
               </span>
             </div>
 
             {/* Tagline */}
-            <p className="font-['Montserrat',sans-serif] text-[14px] font-normal leading-normal tracking-[-0.3864px] text-black">
+            <p className="font-sans text-[14px] font-normal leading-normal tracking-[-0.3864px] text-foreground">
               Content, automation, and intelligence. Powered by AI.
             </p>
 
@@ -118,34 +118,34 @@ export function MarketingFooter() {
             {/* Email */}
             <a
               href="mailto:ali@a47.ae"
-              className="rounded font-['Montserrat',sans-serif] text-[16px] font-bold tracking-[-0.4416px] text-black underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red"
+              className="rounded font-sans text-[16px] font-bold tracking-[-0.4416px] text-foreground underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red"
             >
               ali@a47.ae
             </a>
           </div>
 
           {/* Middle column */}
-          <div className="flex w-full gap-10 md:flex-1 md:gap-[63px]">
+          <div className="flex w-full gap-10 md:flex-1 md:gap-16">
             {/* Solutions sub-column */}
             <div className="flex flex-col">
-              <h4 className="mb-2 font-['Montserrat',sans-serif] text-[16px] font-bold text-black">
+              <h4 className="mb-2 font-sans text-[16px] font-bold text-foreground">
                 Solutions
               </h4>
               <Link
                 href="/solutions/media-publishing"
-                className="font-['Montserrat',sans-serif] text-[14px] font-medium leading-[49px] tracking-[-0.3864px] text-black"
+                className="font-sans text-[14px] font-medium leading-[49px] tracking-[-0.3864px] text-foreground"
               >
                 Media &amp; Publishing
               </Link>
               <Link
                 href="/solutions/ecommerce-retail"
-                className="font-['Montserrat',sans-serif] text-[14px] font-medium leading-[49px] tracking-[-0.3864px] text-black"
+                className="font-sans text-[14px] font-medium leading-[49px] tracking-[-0.3864px] text-foreground"
               >
                 E-commerce &amp; Retail
               </Link>
               <Link
                 href="/solutions/corporate-enterprise"
-                className="font-['Montserrat',sans-serif] text-[14px] font-medium leading-[49px] tracking-[-0.3864px] text-black"
+                className="font-sans text-[14px] font-medium leading-[49px] tracking-[-0.3864px] text-foreground"
               >
                 Corporate &amp; Enterprise
               </Link>
@@ -153,18 +153,18 @@ export function MarketingFooter() {
 
             {/* Platform sub-column */}
             <div className="flex flex-col">
-              <h4 className="mb-2 font-['Montserrat',sans-serif] text-[16px] font-bold text-black">
+              <h4 className="mb-2 font-sans text-[16px] font-bold text-foreground">
                 Platform
               </h4>
               <Link
                 href="/platform/content-video"
-                className="font-['Montserrat',sans-serif] text-[14px] font-medium leading-[49px] tracking-[-0.3864px] text-black"
+                className="font-sans text-[14px] font-medium leading-[49px] tracking-[-0.3864px] text-foreground"
               >
                 Content &amp; Video
               </Link>
               <Link
                 href="/platform/social-branding"
-                className="font-['Montserrat',sans-serif] text-[14px] font-medium leading-[49px] tracking-[-0.3864px] text-black"
+                className="font-sans text-[14px] font-medium leading-[49px] tracking-[-0.3864px] text-foreground"
               >
                 Social &amp; Branding
               </Link>
@@ -173,30 +173,30 @@ export function MarketingFooter() {
 
           {/* Right column */}
           <div className="flex w-full flex-col md:w-auto md:shrink-0">
-            <h4 className="mb-2 font-['Montserrat',sans-serif] text-[16px] font-bold text-black">
+            <h4 className="mb-2 font-sans text-[16px] font-bold text-foreground">
               Company
             </h4>
             <Link
               href="/about"
-              className="font-['Montserrat',sans-serif] text-[14px] font-medium leading-[49px] tracking-[-0.3864px] text-black"
+              className="font-sans text-[14px] font-medium leading-[49px] tracking-[-0.3864px] text-foreground"
             >
               About
             </Link>
             <Link
               href="/contact"
-              className="font-['Montserrat',sans-serif] text-[14px] font-medium leading-[49px] tracking-[-0.3864px] text-black"
+              className="font-sans text-[14px] font-medium leading-[49px] tracking-[-0.3864px] text-foreground"
             >
               Contact
             </Link>
             <Link
               href="/privacy-policy"
-              className="font-['Montserrat',sans-serif] text-[14px] font-medium leading-[49px] tracking-[-0.3864px] text-black"
+              className="font-sans text-[14px] font-medium leading-[49px] tracking-[-0.3864px] text-foreground"
             >
               Privacy Policy
             </Link>
             <Link
               href="/terms-of-service"
-              className="font-['Montserrat',sans-serif] text-[14px] font-medium leading-[49px] tracking-[-0.3864px] text-black"
+              className="font-sans text-[14px] font-medium leading-[49px] tracking-[-0.3864px] text-foreground"
             >
               Terms of Service
             </Link>
@@ -205,7 +205,7 @@ export function MarketingFooter() {
 
         {/* Bottom bar */}
         <div className="mt-10 border-t border-[rgba(149,151,166,0.4)] pt-6">
-          <p className="font-['Montserrat',sans-serif] text-[12px] font-normal tracking-[-0.3312px] text-black">
+          <p className="font-sans text-[12px] font-normal tracking-[-0.3312px] text-foreground">
             &copy; 2026 A47 Media
           </p>
         </div>

@@ -301,19 +301,19 @@ export function ContentWizard({
           className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground transition-colors"
         >
           <ChevronLeft className="w-4 h-4" />
-          <span className="font-['Montserrat',sans-serif] font-medium">Back</span>
+          <span className="font-sans font-medium">Back</span>
         </button>
-        <h1 className="text-lg font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground">
+        <h1 className="text-lg font-display font-bold text-foreground">
           Content Creation Wizard
         </h1>
         <div className="flex items-center gap-3">
           {activeJobs.length > 0 && (
-            <span className="flex items-center gap-1.5 text-xs font-['Montserrat',sans-serif] font-semibold bg-primary/10 text-primary px-3 py-1.5 rounded-full">
+            <span className="flex items-center gap-1.5 text-xs font-sans font-semibold bg-primary/10 text-primary px-3 py-1.5 rounded-full">
               <Spinner className="w-3 h-3" />
               Generating {activeJobs[0].formatName}...
             </span>
           )}
-          <span className="text-xs font-['Montserrat',sans-serif] font-semibold bg-muted px-3 py-1.5 rounded-full text-muted-foreground">
+          <span className="text-xs font-sans font-semibold bg-muted px-3 py-1.5 rounded-full text-muted-foreground">
             Step {currentStepIndex + 1} of {steps.length}
           </span>
         </div>

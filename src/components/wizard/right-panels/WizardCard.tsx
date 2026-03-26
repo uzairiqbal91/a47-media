@@ -59,20 +59,20 @@ export function WizardCard({
       )}
 
       {/* Title */}
-      <h4 className="text-base font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif] leading-tight">
+      <h4 className="text-base font-bold text-foreground font-display leading-tight">
         {title}
       </h4>
 
       {/* Subtitle */}
       {subtitle && (
-        <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif] mt-0.5">
+        <p className="text-sm text-muted-foreground font-sans mt-0.5">
           {subtitle}
         </p>
       )}
 
       {/* Description */}
       {description && (
-        <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif] mt-2 line-clamp-3 leading-relaxed">
+        <p className="text-sm text-muted-foreground font-sans mt-2 line-clamp-3 leading-relaxed">
           {description}
         </p>
       )}

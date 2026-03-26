@@ -20,20 +20,20 @@ export default function ResonancePage() {
     <div className="bg-marketing-bg">
       {/* ── Hero ── */}
       <section className="bg-[#FFEEED]">
-        <div className="mx-auto max-w-screen-2xl px-5 sm:px-8 md:px-12 lg:px-24 pt-[81px] pb-[80px]">
-          <div className="flex flex-col items-start gap-[40px] lg:flex-row lg:gap-16 xl:gap-24">
+        <div className="mx-auto max-w-screen-2xl px-5 sm:px-8 md:px-12 lg:px-24 pt-20 pb-20">
+          <div className="flex flex-col items-start gap-10 lg:flex-row lg:gap-16 xl:gap-24">
             <div className="w-full lg:flex-1 lg:shrink-0">
-              <span className="inline-block rounded-full bg-[#FFB3B0] px-[24px] py-[8px] font-['Montserrat',sans-serif] text-[14px] font-bold text-marketing-navy">
+              <span className="inline-block rounded-full bg-[#FFB3B0] px-6 py-2 font-sans text-[14px] font-bold text-marketing-navy">
                 Resonance
               </span>
 
-              <h1 className="mt-[32px] font-['Saira_Semi_Condensed',sans-serif] text-3xl md:text-4xl lg:text-5xl xl:text-6xl font-bold leading-tight tracking-[-1.7664px] text-black">
+              <h1 className="mt-8 font-display text-3xl md:text-4xl lg:text-5xl xl:text-6xl font-bold leading-tight tracking-[-1.7664px] text-foreground">
                 Publish everywhere.
                 <br />
                 Touch nothing.
               </h1>
 
-              <p className="mt-[32px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[28px] text-black">
+              <p className="mt-8 font-sans text-[16px] font-medium leading-[28px] text-foreground">
                 Resonance takes content from Canvas and distributes it across
                 every channel. Correctly formatted, correctly sized, on
                 schedule. One click. Every platform.
@@ -41,7 +41,7 @@ export default function ResonancePage() {
 
               <a
                 href="/contact"
-                className="mt-[32px] inline-block rounded-[8px] bg-marketing-red w-full sm:w-auto px-8 md:px-12 lg:px-16 py-[12px] font-['Montserrat',sans-serif] text-[18px] font-bold text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2)] transition hover:opacity-90"
+                className="mt-8 inline-block rounded-[8px] bg-marketing-red w-full sm:w-auto px-8 md:px-12 lg:px-16 py-3 font-sans text-[18px] font-bold text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2)] transition hover:opacity-90"
               >
                 Get a Demo
               </a>
@@ -62,15 +62,15 @@ export default function ResonancePage() {
       </section>
 
       {/* ── Platform Icons ── */}
-      <section className="mx-auto max-w-screen-2xl px-5 sm:px-8 md:px-12 lg:px-24 py-[90px]">
-        <h2 className="text-center font-['Saira_Semi_Condensed',sans-serif] text-3xl md:text-4xl lg:text-5xl xl:text-6xl font-bold leading-tight text-black">
+      <section className="mx-auto max-w-screen-2xl px-5 sm:px-8 md:px-12 lg:px-24 py-24">
+        <h2 className="text-center font-display text-3xl md:text-4xl lg:text-5xl xl:text-6xl font-bold leading-tight text-foreground">
           Every channel. One click.
         </h2>
 
-        <div className="mt-[48px] flex flex-wrap items-start justify-center gap-[24px] md:gap-[48px]">
+        <div className="mt-12 flex flex-wrap items-start justify-center gap-6 md:gap-12">
           {platforms.map((p) => (
-            <div key={p.name} className="flex flex-col items-center gap-[12px]">
-              <div className="flex h-[56px] w-[56px] items-center justify-center rounded-full bg-[#FFEEED] p-[8px]">
+            <div key={p.name} className="flex flex-col items-center gap-3">
+              <div className="flex h-[56px] w-[56px] items-center justify-center rounded-full bg-[#FFEEED] p-2">
                 <Image
                   src={p.icon}
                   alt={p.name}
@@ -79,7 +79,7 @@ export default function ResonancePage() {
                   className="h-[40px] w-[40px]"
                 />
               </div>
-              <span className="font-['Montserrat',sans-serif] text-[14px] font-medium text-marketing-navy">
+              <span className="font-sans text-[14px] font-medium text-marketing-navy">
                 {p.name}
               </span>
             </div>
@@ -125,29 +125,29 @@ export default function ResonancePage() {
             backgroundSize: '24px 24px',
           }}
         />
-        <div className="relative mx-auto max-w-screen-2xl px-5 sm:px-8 md:px-12 lg:px-24 py-[90px]">
-          <div className="grid grid-cols-1 gap-[24px] md:grid-cols-3">
-            <div className="rounded-[10px] bg-white px-[32px] py-[40px] text-center shadow-[0px_4px_20px_0px_rgba(0,0,0,0.04)]">
-              <p className="font-['Saira_Semi_Condensed',sans-serif] text-[48px] font-bold text-marketing-red">
+        <div className="relative mx-auto max-w-screen-2xl px-5 sm:px-8 md:px-12 lg:px-24 py-24">
+          <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
+            <div className="rounded-[10px] bg-card px-8 py-10 text-center shadow-[0px_4px_20px_0px_rgba(0,0,0,0.04)]">
+              <p className="font-display text-[48px] font-bold text-marketing-red">
                 <AnimatedCounter target={6} />
               </p>
-              <p className="mt-[8px] font-['Montserrat',sans-serif] text-[16px] font-medium text-marketing-navy">
+              <p className="mt-2 font-sans text-[16px] font-medium text-marketing-navy">
                 Platforms supported natively
               </p>
             </div>
-            <div className="rounded-[10px] bg-white px-[32px] py-[40px] text-center shadow-[0px_4px_20px_0px_rgba(0,0,0,0.04)]">
-              <p className="font-['Saira_Semi_Condensed',sans-serif] text-[48px] font-bold text-marketing-red">
+            <div className="rounded-[10px] bg-card px-8 py-10 text-center shadow-[0px_4px_20px_0px_rgba(0,0,0,0.04)]">
+              <p className="font-display text-[48px] font-bold text-marketing-red">
                 <AnimatedCounter target={1} suffix=" click" />
               </p>
-              <p className="mt-[8px] font-['Montserrat',sans-serif] text-[16px] font-medium text-marketing-navy">
+              <p className="mt-2 font-sans text-[16px] font-medium text-marketing-navy">
                 To publish everywhere
               </p>
             </div>
-            <div className="rounded-[10px] bg-white px-[32px] py-[40px] text-center shadow-[0px_4px_20px_0px_rgba(0,0,0,0.04)]">
-              <p className="font-['Saira_Semi_Condensed',sans-serif] text-[48px] font-bold text-marketing-red">
+            <div className="rounded-[10px] bg-card px-8 py-10 text-center shadow-[0px_4px_20px_0px_rgba(0,0,0,0.04)]">
+              <p className="font-display text-[48px] font-bold text-marketing-red">
                 <AnimatedCounter target={0} />
               </p>
-              <p className="mt-[8px] font-['Montserrat',sans-serif] text-[16px] font-medium text-marketing-navy">
+              <p className="mt-2 font-sans text-[16px] font-medium text-marketing-navy">
                 Manual formatting required
               </p>
             </div>

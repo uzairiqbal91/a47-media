@@ -28,8 +28,8 @@ export function VideoHistoryList({ videos, onDelete, onRetry, onRefine, onSubmit
               d="M15 10l4.553-2.069A1 1 0 0121 8.82v6.36a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
           </svg>
         </div>
-        <h3 className="text-lg font-semibold text-foreground font-['Saira_Semi_Condensed',sans-serif] mb-1">Create your first video</h3>
-        <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif] max-w-sm">
+        <h3 className="text-lg font-semibold text-foreground font-display mb-1">Create your first video</h3>
+        <p className="text-sm text-muted-foreground font-sans max-w-sm">
           Describe a scene below to generate AI videos
         </p>
       </div>

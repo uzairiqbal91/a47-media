@@ -69,10 +69,10 @@ export default function LinkedInCallbackPage() {
 
         {status === 'loading' && (
           <>
-            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold text-foreground">
+            <h2 className="font-display text-xl font-bold text-foreground">
               Connecting LinkedIn...
             </h2>
-            <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+            <p className="text-sm text-muted-foreground font-sans">
               Please wait while we connect your LinkedIn account.
             </p>
             <Loader2 className="w-6 h-6 animate-spin mx-auto text-primary" />
@@ -81,13 +81,13 @@ export default function LinkedInCallbackPage() {
 
         {status === 'success' && (
           <>
-            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold text-foreground">
+            <h2 className="font-display text-xl font-bold text-foreground">
               LinkedIn Connected!
             </h2>
             <div className="flex justify-center">
               <CheckCircle className="w-10 h-10 text-emerald-500" />
             </div>
-            <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+            <p className="text-sm text-muted-foreground font-sans">
               Redirecting you back to Settings...
             </p>
           </>
@@ -95,20 +95,20 @@ export default function LinkedInCallbackPage() {
 
         {status === 'error' && (
           <>
-            <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold text-foreground">
+            <h2 className="font-display text-xl font-bold text-foreground">
               Connection Failed
             </h2>
             <div className="flex justify-center">
               <AlertCircle className="w-10 h-10 text-destructive" />
             </div>
-            <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+            <p className="text-sm text-muted-foreground font-sans">
               {errorMessage}
             </p>
             <div className="flex justify-center gap-3 pt-2">
               <Button
                 variant="outline"
                 onClick={() => router.push('/dashboard/settings?tab=integrations')}
-                className="font-['Montserrat',sans-serif] font-semibold"
+                className="font-sans font-semibold"
               >
                 Back to Settings
               </Button>
@@ -130,7 +130,7 @@ export default function LinkedInCallbackPage() {
                       setErrorMessage('Network error. Please try again.')
                     })
                 }}
-                className="bg-primary hover:bg-primary/85 text-white font-['Montserrat',sans-serif] font-semibold"
+                className="bg-primary hover:bg-primary/85 text-white font-sans font-semibold"
               >
                 Try Again
               </Button>

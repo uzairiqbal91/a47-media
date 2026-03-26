@@ -113,6 +113,15 @@ npm run build              # Production build
 
 **All visual decisions**: Follow [DESIGN.md](DESIGN.md) — colors, typography, spacing, components, shadows, motion, mobile patterns, anti-patterns. DESIGN.md is the single source of truth for all UI work.
 
+### Design Context
+
+- **Users**: Internal A47 operators running AI-powered content workflows. Interface should feel efficient, powerful, in control.
+- **Brand personality**: Dynamic, intelligent, sleek. Red (#FF3C51) = energy/confidence. Navy (#12122E) = authority/structure.
+- **Aesthetic**: Clean, modern, high-contrast. Generous whitespace, purposeful density for data. Motion is functional, not decorative.
+- **References**: Notion (organized workspace), Figma (collaborative polish), Jasper AI (AI-forward surfaces), Clay.com (modern SaaS with personality).
+- **Anti-references**: Generic blue SaaS dashboards. Enterprise legacy (cluttered, grey, tiny text).
+- **Principles**: (1) Clarity over cleverness. (2) Systematic tokens, not ad-hoc. (3) Motion with purpose. (4) AI-native confidence. (5) Red is the spark, navy is the anchor.
+
 ---
 
 ## Deployment

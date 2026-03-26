@@ -31,25 +31,25 @@ export function MarketingCTA({
           backgroundSize: `${gridSize} ${gridSize}`,
         }}
       />
-      <div className="relative mx-auto max-w-screen-2xl px-5 py-[60px] sm:px-8 md:px-12 md:py-[80px] lg:px-24">
-        <div className="flex flex-col items-center gap-[24px] text-center">
-          <span className="inline-block rounded-[20px] bg-marketing-navy px-[24px] py-[8px] font-['Montserrat',sans-serif] text-[14px] font-bold text-white">
+      <div className="relative mx-auto max-w-screen-2xl px-5 py-16 sm:px-8 md:px-12 md:py-20 lg:px-24">
+        <div className="flex flex-col items-center gap-6 text-center">
+          <span className="inline-block rounded-[20px] bg-marketing-navy px-6 py-2 font-sans text-[14px] font-bold text-white">
             Get Started
           </span>
 
-          <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-[1.4] text-black md:text-[48px] lg:text-[64px]">
-            <span className="box-decoration-clone bg-white px-[16px] py-[8px] md:px-[29px]" style={{ WebkitBoxDecorationBreak: 'clone' }}>
+          <h2 className="font-display text-[36px] font-bold leading-[1.4] text-foreground md:text-[48px] lg:text-[64px]">
+            <span className="box-decoration-clone bg-white px-4 py-2 md:px-[29px]" style={{ WebkitBoxDecorationBreak: 'clone' }}>
               {heading}
             </span>
           </h2>
 
-          <p className="inline-block bg-white px-[16px] py-[9px] font-['Montserrat',sans-serif] text-[14px] font-medium leading-[23px] text-black md:px-[22px] md:text-[16px]">
+          <p className="inline-block bg-white px-4 py-2 font-sans text-[14px] font-medium leading-[23px] text-foreground md:px-[22px] md:text-[16px]">
             {description}
           </p>
 
           <Link
             href={buttonHref}
-            className="mt-[24px] inline-block w-full rounded-[8px] bg-marketing-red px-8 py-[12px] text-center font-['Montserrat',sans-serif] text-[18px] font-bold text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2)] transition hover:opacity-90 sm:w-auto md:px-12 lg:px-16"
+            className="mt-6 inline-block w-full rounded-[8px] bg-marketing-red px-8 py-3 text-center font-sans text-[18px] font-bold text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2)] transition hover:opacity-90 sm:w-auto md:px-12 lg:px-16"
           >
             {buttonText}
           </Link>

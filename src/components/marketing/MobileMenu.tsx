@@ -70,21 +70,21 @@ export function MobileMenu({ isOpen, onClose }: MobileMenuProps) {
   const isActive = (href: string) => pathname === href
 
   return (
-    <div ref={menuRef} className="lg:hidden fixed inset-0 top-[79px] z-[60] bg-[#FEFEFF] font-['Montserrat',sans-serif] overflow-y-auto">
+    <div ref={menuRef} className="lg:hidden fixed inset-0 top-[79px] z-[60] bg-[#FEFEFF] font-sans overflow-y-auto">
       <div className="flex flex-col h-full">
         {/* Scrollable nav content */}
         <div className="flex-1 overflow-y-auto">
           {/* Platform: Content & Video */}
-          <div className="border-t border-[#F5F6FC] bg-white p-[24px]">
-            <div className="flex flex-col gap-[25px]">
+          <div className="border-t border-[#F5F6FC] bg-card p-6">
+            <div className="flex flex-col gap-6">
               {/* Nav card */}
               <Link
                 href="/platform/content-video"
                 onClick={onClose}
-                className="group flex flex-col gap-[16px] overflow-hidden rounded-[10px] bg-marketing-bg py-[16px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red"
+                className="group flex flex-col gap-4 overflow-hidden rounded-[10px] bg-marketing-bg py-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red"
               >
-                <div className="flex flex-col gap-[7px] px-[16px]">
-                  <div className="flex items-center gap-[5px]">
+                <div className="flex flex-col gap-2 px-4">
+                  <div className="flex items-center gap-1">
                     <span className="text-[16px] font-semibold leading-[20px] tracking-[0.1984px] text-marketing-navy">
                       Content &amp; Video
                     </span>
@@ -97,16 +97,16 @@ export function MobileMenu({ isOpen, onClose }: MobileMenuProps) {
               </Link>
 
               {/* Sub-links */}
-              <div className="flex flex-col gap-[24px] px-[25px]">
-                <Link href="/platform/content-video/corecast" onClick={onClose} className="group flex min-h-[44px] flex-col gap-[7px] px-[16px] rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red">
-                  <div className="flex items-center gap-[5px]">
+              <div className="flex flex-col gap-6 px-6">
+                <Link href="/platform/content-video/corecast" onClick={onClose} className="group flex min-h-[44px] flex-col gap-2 px-4 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red">
+                  <div className="flex items-center gap-1">
                     <span className="text-[16px] font-semibold leading-[20px] tracking-[0.1984px] text-marketing-navy">Corecast</span>
                     <ArrowRight size={16} className="text-marketing-red" />
                   </div>
                   <p className="text-[14px] font-medium leading-[20px] tracking-[0.1736px] text-marketing-text-secondary">Source monitoring</p>
                 </Link>
-                <Link href="/platform/content-video/canvas" onClick={onClose} className="group flex min-h-[44px] flex-col gap-[7px] px-[16px] rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red">
-                  <div className="flex items-center gap-[5px]">
+                <Link href="/platform/content-video/canvas" onClick={onClose} className="group flex min-h-[44px] flex-col gap-2 px-4 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red">
+                  <div className="flex items-center gap-1">
                     <span className="text-[16px] font-semibold leading-[20px] tracking-[0.1984px] text-marketing-navy">Canvas</span>
                     <ArrowRight size={16} className="text-marketing-red" />
                   </div>
@@ -117,15 +117,15 @@ export function MobileMenu({ isOpen, onClose }: MobileMenuProps) {
           </div>
 
           {/* Platform: Social Branding */}
-          <div className="border-t border-[#F5F6FC] bg-white p-[24px]">
-            <div className="flex flex-col gap-[25px]">
+          <div className="border-t border-[#F5F6FC] bg-card p-6">
+            <div className="flex flex-col gap-6">
               <Link
                 href="/platform/social-branding"
                 onClick={onClose}
-                className="group flex flex-col gap-[16px] overflow-hidden rounded-[10px] bg-marketing-bg py-[16px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red"
+                className="group flex flex-col gap-4 overflow-hidden rounded-[10px] bg-marketing-bg py-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red"
               >
-                <div className="flex flex-col gap-[7px] px-[16px]">
-                  <div className="flex items-center gap-[5px]">
+                <div className="flex flex-col gap-2 px-4">
+                  <div className="flex items-center gap-1">
                     <span className="text-[16px] font-semibold leading-[20px] tracking-[0.1984px] text-marketing-navy">
                       Social Branding
                     </span>
@@ -137,16 +137,16 @@ export function MobileMenu({ isOpen, onClose }: MobileMenuProps) {
                 </div>
               </Link>
 
-              <div className="flex flex-col gap-[24px] px-[25px]">
-                <Link href="/platform/social-branding/imprint" onClick={onClose} className="group flex min-h-[44px] flex-col gap-[7px] px-[16px] rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red">
-                  <div className="flex items-center gap-[5px]">
+              <div className="flex flex-col gap-6 px-6">
+                <Link href="/platform/social-branding/imprint" onClick={onClose} className="group flex min-h-[44px] flex-col gap-2 px-4 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red">
+                  <div className="flex items-center gap-1">
                     <span className="text-[16px] font-semibold leading-[20px] tracking-[0.1984px] text-marketing-navy">Imprint</span>
                     <ArrowRight size={16} className="text-marketing-red" />
                   </div>
                   <p className="text-[14px] font-medium leading-[20px] tracking-[0.1736px] text-marketing-text-secondary">Brand voice learning</p>
                 </Link>
-                <Link href="/platform/social-branding/resonance" onClick={onClose} className="group flex min-h-[44px] flex-col gap-[7px] px-[16px] rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red">
-                  <div className="flex items-center gap-[5px]">
+                <Link href="/platform/social-branding/resonance" onClick={onClose} className="group flex min-h-[44px] flex-col gap-2 px-4 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red">
+                  <div className="flex items-center gap-1">
                     <span className="text-[16px] font-semibold leading-[20px] tracking-[0.1984px] text-marketing-navy">Resonance</span>
                     <ArrowRight size={16} className="text-marketing-red" />
                   </div>
@@ -157,18 +157,18 @@ export function MobileMenu({ isOpen, onClose }: MobileMenuProps) {
           </div>
 
           {/* Solutions */}
-          <div className="border-t border-[#F5F6FC] bg-white p-[24px]">
-            <div className="flex flex-col gap-[16px]">
+          <div className="border-t border-[#F5F6FC] bg-card p-6">
+            <div className="flex flex-col gap-4">
               <span className="text-[13px] font-semibold uppercase tracking-[1px] text-[rgba(101,103,124,0.5)]">Solutions</span>
-              <Link href="/solutions/media-publishing" onClick={onClose} className="group flex min-h-[44px] items-center gap-[5px] px-[16px] rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red">
+              <Link href="/solutions/media-publishing" onClick={onClose} className="group flex min-h-[44px] items-center gap-1 px-4 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red">
                 <span className="text-[16px] font-semibold leading-[20px] tracking-[0.1984px] text-marketing-navy">Media Publishing</span>
                 <ArrowRight size={16} className="text-marketing-red" />
               </Link>
-              <Link href="/solutions/ecommerce-retail" onClick={onClose} className="group flex min-h-[44px] items-center gap-[5px] px-[16px] rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red">
+              <Link href="/solutions/ecommerce-retail" onClick={onClose} className="group flex min-h-[44px] items-center gap-1 px-4 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red">
                 <span className="text-[16px] font-semibold leading-[20px] tracking-[0.1984px] text-marketing-navy">E-commerce &amp; Retail</span>
                 <ArrowRight size={16} className="text-marketing-red" />
               </Link>
-              <Link href="/solutions/corporate-enterprise" onClick={onClose} className="group flex min-h-[44px] items-center gap-[5px] px-[16px] rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red">
+              <Link href="/solutions/corporate-enterprise" onClick={onClose} className="group flex min-h-[44px] items-center gap-1 px-4 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red">
                 <span className="text-[16px] font-semibold leading-[20px] tracking-[0.1984px] text-marketing-navy">Corporate &amp; Enterprise</span>
                 <ArrowRight size={16} className="text-marketing-red" />
               </Link>
@@ -176,12 +176,12 @@ export function MobileMenu({ isOpen, onClose }: MobileMenuProps) {
           </div>
 
           {/* About & Contact */}
-          <div className="border-t border-[#F5F6FC] bg-white p-[24px]">
-            <div className="flex flex-col gap-[16px]">
+          <div className="border-t border-[#F5F6FC] bg-card p-6">
+            <div className="flex flex-col gap-4">
               <Link
                 href="/about"
                 onClick={onClose}
-                className={`flex min-h-[44px] items-center gap-[5px] rounded px-[16px] text-[16px] font-semibold leading-[20px] tracking-[0.1984px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red ${isActive('/about') ? 'text-marketing-red' : 'text-marketing-navy'}`}
+                className={`flex min-h-[44px] items-center gap-1 rounded px-4 text-[16px] font-semibold leading-[20px] tracking-[0.1984px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red ${isActive('/about') ? 'text-marketing-red' : 'text-marketing-navy'}`}
               >
                 About
                 <ArrowRight size={16} className="text-marketing-red" />
@@ -189,7 +189,7 @@ export function MobileMenu({ isOpen, onClose }: MobileMenuProps) {
               <Link
                 href="/contact"
                 onClick={onClose}
-                className={`flex min-h-[44px] items-center gap-[5px] rounded px-[16px] text-[16px] font-semibold leading-[20px] tracking-[0.1984px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red ${isActive('/contact') ? 'text-marketing-red' : 'text-marketing-navy'}`}
+                className={`flex min-h-[44px] items-center gap-1 rounded px-4 text-[16px] font-semibold leading-[20px] tracking-[0.1984px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red ${isActive('/contact') ? 'text-marketing-red' : 'text-marketing-navy'}`}
               >
                 Contact
                 <ArrowRight size={16} className="text-marketing-red" />
@@ -199,11 +199,11 @@ export function MobileMenu({ isOpen, onClose }: MobileMenuProps) {
         </div>
 
         {/* Sign In button — pinned to bottom */}
-        <div className="p-[24px] bg-white">
+        <div className="p-6 bg-card">
           <Link
             href="/auth/login"
             onClick={onClose}
-            className="flex w-full items-center justify-center rounded-[8px] bg-[#E5E6EF] border border-[rgba(18,18,46,0.05)] py-[12px] text-[14px] font-bold leading-[28px] tracking-[0.184px] text-marketing-navy transition-colors hover:bg-[#DADBE5] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red"
+            className="flex w-full items-center justify-center rounded-[8px] bg-[#E5E6EF] border border-[rgba(18,18,46,0.05)] py-3 text-[14px] font-bold leading-[28px] tracking-[0.184px] text-marketing-navy transition-colors hover:bg-[#DADBE5] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red"
           >
             Sign In
           </Link>

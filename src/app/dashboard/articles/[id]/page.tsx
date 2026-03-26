@@ -173,10 +173,10 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
                       {article.category || 'Uncategorized'}
                     </Badge>
                   </div>
-                  <h1 className="text-2xl md:text-3xl lg:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-white leading-tight mb-3">
+                  <h1 className="text-2xl md:text-3xl lg:text-4xl font-display font-bold text-white leading-tight mb-3">
                     {displayTitle}
                   </h1>
-                  <div className="flex flex-wrap items-center gap-4 text-white/90 text-sm font-['Montserrat',sans-serif]">
+                  <div className="flex flex-wrap items-center gap-4 text-white/90 text-sm font-sans">
                     <span className="flex items-center gap-1.5">
                       <Clock className="h-4 w-4" />
                       {relativeTime}
@@ -208,7 +208,7 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
                     </Badge>
                   )}
                 </div>
-                <h1 className="text-2xl md:text-3xl lg:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground leading-tight">
+                <h1 className="text-2xl md:text-3xl lg:text-4xl font-display font-bold text-foreground leading-tight">
                   {displayTitle}
                 </h1>
                 <div className="flex items-center gap-4 mt-3 text-sm text-muted-foreground">
@@ -223,14 +223,14 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
             {/* Article Body */}
             <div className="bg-card p-6 md:p-8">
               {/* Summary */}
-              <p className="text-lg md:text-xl font-['Montserrat',sans-serif] font-medium leading-relaxed text-foreground/75 mb-6">
+              <p className="text-lg md:text-xl font-sans font-medium leading-relaxed text-foreground/75 mb-6">
                 {article.summary}
               </p>
 
               {/* Relevance Signals Strip */}
               <div className="space-y-3 mb-6">
                 {/* Top row: badges + metadata */}
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm font-['Montserrat',sans-serif]">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm font-sans">
                   {isTopicArticle && (
                     <Badge variant="outline" className="border-primary text-primary bg-primary/5">
                       AI-synthesized from topic
@@ -304,10 +304,10 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
               <div className="absolute top-0 right-0 p-2 opacity-10">
                 <Zap className="w-24 h-24 text-primary" />
               </div>
-              <h3 className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-xl mb-2 relative z-10">
+              <h3 className="font-display font-bold text-xl mb-2 relative z-10">
                 Ready to Create?
               </h3>
-              <p className="text-sm text-muted-foreground mb-6 font-['Montserrat',sans-serif] relative z-10">
+              <p className="text-sm text-muted-foreground mb-6 font-sans relative z-10">
                 Transform this article into engaging content for your audience.
               </p>
               <Link href={`/dashboard/create?article=${article.news_id}`}>
@@ -326,7 +326,7 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
                 {/* Trending */}
                 {trendingLabel && (
                   <div className="flex justify-between items-center text-sm">
-                    <span className="text-muted-foreground font-['Montserrat',sans-serif] flex items-center gap-1.5">
+                    <span className="text-muted-foreground font-sans flex items-center gap-1.5">
                       <TrendingUp className="h-3.5 w-3.5" />
                       Trending
                     </span>
@@ -348,7 +348,7 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
                 {/* Origin — hidden for synthesized topic articles */}
                 {!isTopicArticle && (cleanedOrigin || article.original_url) && (
                   <div className="flex justify-between items-center text-sm">
-                    <span className="text-muted-foreground font-['Montserrat',sans-serif] flex items-center gap-1.5">
+                    <span className="text-muted-foreground font-sans flex items-center gap-1.5">
                       <Building2 className="h-3.5 w-3.5" />
                       Origin
                     </span>
@@ -360,7 +360,7 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
 
                 {/* Reading Time */}
                 <div className="flex justify-between items-center text-sm">
-                  <span className="text-muted-foreground font-['Montserrat',sans-serif] flex items-center gap-1.5">
+                  <span className="text-muted-foreground font-sans flex items-center gap-1.5">
                     <BookOpen className="h-3.5 w-3.5" />
                     Reading Time
                   </span>
@@ -372,12 +372,12 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
             {/* Source Link — hidden for synthesized topic articles */}
             {article.original_url && !isTopicArticle && (
               <Card className="p-4 border-border bg-card">
-                <h4 className="text-sm font-bold font-['Montserrat',sans-serif] text-foreground mb-3">Original Source</h4>
+                <h4 className="text-sm font-bold font-sans text-foreground mb-3">Original Source</h4>
                 <a
                   href={article.original_url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-xs text-primary hover:underline font-['Montserrat',sans-serif] flex items-center gap-1.5 break-all"
+                  className="text-xs text-primary hover:underline font-sans flex items-center gap-1.5 break-all"
                 >
                   <ExternalLink className="h-3 w-3 flex-shrink-0" />
                   {article.original_url.substring(0, 60)}

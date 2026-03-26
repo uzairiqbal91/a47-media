@@ -120,10 +120,10 @@ export function BrandSynthesisPanel({ hasDocuments }: BrandSynthesisPanelProps) 
               <Brain className="w-5 h-5 text-primary" />
             </div>
             <div>
-              <h3 className="text-lg font-semibold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
+              <h3 className="text-lg font-semibold text-foreground font-display">
                 Brand Knowledge Summary
               </h3>
-              <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+              <p className="text-sm text-muted-foreground font-sans">
                 See what the AI has learned about your brand
               </p>
             </div>
@@ -132,14 +132,14 @@ export function BrandSynthesisPanel({ hasDocuments }: BrandSynthesisPanelProps) 
 
         <div className="mt-5 text-center py-6">
           <Sparkles className="w-10 h-10 text-muted-foreground/30 mx-auto mb-3" />
-          <p className="text-sm text-muted-foreground mb-4 max-w-md mx-auto font-['Montserrat',sans-serif]">
+          <p className="text-sm text-muted-foreground mb-4 max-w-md mx-auto font-sans">
             Generate an AI summary of your uploaded brand documents to see what the system
             knows about your brand identity, voice, and content strategy.
           </p>
           <button
             onClick={handleGenerate}
             disabled={generating}
-            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-xl bg-primary text-white hover:bg-primary/90 disabled:opacity-50 transition-colors font-['Montserrat',sans-serif]"
+            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-xl bg-primary text-white hover:bg-primary/90 disabled:opacity-50 transition-colors font-sans"
           >
             {generating ? (
               <>
@@ -175,10 +175,10 @@ export function BrandSynthesisPanel({ hasDocuments }: BrandSynthesisPanelProps) 
             <Brain className="w-5 h-5 text-primary" />
           </div>
           <div>
-            <h3 className="text-lg font-semibold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
+            <h3 className="text-lg font-semibold text-foreground font-display">
               Brand Knowledge Summary
             </h3>
-            <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+            <p className="text-sm text-muted-foreground font-sans">
               What the AI knows about your brand
               {generated_at && (
                 <span className="ml-1.5 text-xs text-muted-foreground/60">
@@ -314,7 +314,7 @@ export function BrandSynthesisPanel({ hasDocuments }: BrandSynthesisPanelProps) 
 
         {/* Coverage note */}
         {document_coverage && (
-          <p className="text-xs text-muted-foreground/60 pt-2 border-t border-border font-['Montserrat',sans-serif]">
+          <p className="text-xs text-muted-foreground/60 pt-2 border-t border-border font-sans">
             {document_coverage}
           </p>
         )}
@@ -328,7 +328,7 @@ function SynthesisSection({ icon, title, children }: { icon: React.ReactNode; ti
     <div>
       <div className="flex items-center gap-2 mb-2">
         <span className="text-primary">{icon}</span>
-        <h4 className="text-sm font-semibold text-foreground font-['Saira_Semi_Condensed',sans-serif]">{title}</h4>
+        <h4 className="text-sm font-semibold text-foreground font-display">{title}</h4>
       </div>
       {children}
     </div>

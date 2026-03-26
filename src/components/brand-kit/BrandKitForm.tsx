@@ -250,7 +250,7 @@ export function BrandKitForm({ initialData }: BrandKitFormProps) {
           'mx-6 mt-6 p-4 rounded-xl',
           message.type === 'success'
             ? 'bg-green-50 border border-green-200 text-green-800'
-            : 'bg-red-50 border border-red-200 text-red-800'
+            : 'bg-destructive/5 border border-destructive/20 text-destructive'
         )}>
           <div className="flex items-start gap-3">
             {message.type === 'success' ? (
@@ -268,7 +268,7 @@ export function BrandKitForm({ initialData }: BrandKitFormProps) {
       )}
 
       {/* Tab Navigation */}
-      <div className="border-b border-neutral-200 bg-white/60">
+      <div className="border-b border-border bg-white/60">
         <div className="flex">
           {tabs.map((tab) => (
             <button
@@ -278,7 +278,7 @@ export function BrandKitForm({ initialData }: BrandKitFormProps) {
                 'flex-1 flex items-center justify-center gap-2 px-6 py-4 text-sm font-semibold transition-all',
                 activeTab === tab.id
                   ? 'text-brand border-b-2 border-brand bg-white/80'
-                  : 'text-neutral-600 hover:text-brand hover:bg-white/40'
+                  : 'text-muted-foreground hover:text-brand hover:bg-white/40'
               )}
             >
               {tab.icon}
@@ -293,14 +293,14 @@ export function BrandKitForm({ initialData }: BrandKitFormProps) {
         {/* Colors Tab */}
         {activeTab === 'colors' && (
           <div className="space-y-6">
-            <p className="text-neutral-600 text-sm mb-6">
+            <p className="text-muted-foreground text-sm mb-6">
               Define your brand color palette. These colors will be referenced when generating visual content.
             </p>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
               {(['primary', 'secondary', 'accent', 'background', 'text'] as const).map((colorKey) => (
                 <div key={colorKey} className="space-y-2">
-                  <label className="block text-sm font-semibold text-neutral-700 capitalize">
+                  <label className="block text-sm font-semibold text-muted-foreground capitalize">
                     {colorKey}
                   </label>
                   <div className="flex gap-3">
@@ -308,14 +308,14 @@ export function BrandKitForm({ initialData }: BrandKitFormProps) {
                       type="color"
                       value={colors[colorKey]}
                       onChange={(e) => handleColorChange(colorKey, e.target.value)}
-                      className="w-12 h-12 rounded-lg border border-neutral-300 cursor-pointer"
+                      className="w-12 h-12 rounded-lg border border-border cursor-pointer"
                     />
                     <input
                       type="text"
                       value={colors[colorKey]}
                       onChange={(e) => handleColorChange(colorKey, e.target.value)}
                       placeholder="#000000"
-                      className="flex-1 px-4 py-3 border border-neutral-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent font-mono text-sm"
+                      className="flex-1 px-4 py-3 border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent font-mono text-sm"
                     />
                   </div>
                 </div>
@@ -325,7 +325,7 @@ export function BrandKitForm({ initialData }: BrandKitFormProps) {
             <button
               type="button"
               onClick={() => setColors(DEFAULT_BRAND_COLORS)}
-              className="text-sm text-neutral-500 hover:text-brand transition-colors"
+              className="text-sm text-muted-foreground hover:text-brand transition-colors"
             >
               Reset to defaults
             </button>
@@ -336,7 +336,7 @@ export function BrandKitForm({ initialData }: BrandKitFormProps) {
         {activeTab === 'templates' && (
           <div className="space-y-6">
             <div className="flex items-center justify-between">
-              <p className="text-neutral-600 text-sm">
+              <p className="text-muted-foreground text-sm">
                 Add Figma links to your design templates. Currently for manual reference.
               </p>
               <button
@@ -355,24 +355,24 @@ export function BrandKitForm({ initialData }: BrandKitFormProps) {
 
             {/* Template Form */}
             {showTemplateForm && (
-              <div className="bg-neutral-50 rounded-xl p-4 space-y-4">
+              <div className="bg-muted rounded-xl p-4 space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-sm font-semibold text-neutral-700 mb-2">Name</label>
+                    <label className="block text-sm font-semibold text-muted-foreground mb-2">Name</label>
                     <input
                       type="text"
                       value={templateForm.name}
                       onChange={(e) => setTemplateForm(prev => ({ ...prev, name: e.target.value }))}
                       placeholder="e.g., Instagram Carousel v2"
-                      className="w-full px-4 py-3 border border-neutral-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
+                      className="w-full px-4 py-3 border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-semibold text-neutral-700 mb-2">Category</label>
+                    <label className="block text-sm font-semibold text-muted-foreground mb-2">Category</label>
                     <select
                       value={templateForm.category}
                       onChange={(e) => setTemplateForm(prev => ({ ...prev, category: e.target.value as TemplateCategory }))}
-                      className="w-full px-4 py-3 border border-neutral-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
+                      className="w-full px-4 py-3 border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
                     >
                       {TEMPLATE_CATEGORIES.map(cat => (
                         <option key={cat.value} value={cat.value}>{cat.label}</option>
@@ -381,23 +381,23 @@ export function BrandKitForm({ initialData }: BrandKitFormProps) {
                   </div>
                 </div>
                 <div>
-                  <label className="block text-sm font-semibold text-neutral-700 mb-2">Figma URL</label>
+                  <label className="block text-sm font-semibold text-muted-foreground mb-2">Figma URL</label>
                   <input
                     type="url"
                     value={templateForm.figma_url}
                     onChange={(e) => setTemplateForm(prev => ({ ...prev, figma_url: e.target.value }))}
                     placeholder="https://www.figma.com/file/..."
-                    className="w-full px-4 py-3 border border-neutral-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
+                    className="w-full px-4 py-3 border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-semibold text-neutral-700 mb-2">Thumbnail URL (optional)</label>
+                  <label className="block text-sm font-semibold text-muted-foreground mb-2">Thumbnail URL (optional)</label>
                   <input
                     type="url"
                     value={templateForm.thumbnail_url}
                     onChange={(e) => setTemplateForm(prev => ({ ...prev, thumbnail_url: e.target.value }))}
                     placeholder="https://example.com/thumbnail.png"
-                    className="w-full px-4 py-3 border border-neutral-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
+                    className="w-full px-4 py-3 border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
                   />
                 </div>
                 <div className="flex gap-3">
@@ -414,7 +414,7 @@ export function BrandKitForm({ initialData }: BrandKitFormProps) {
                       setShowTemplateForm(false)
                       setEditingTemplate(null)
                     }}
-                    className="px-4 py-2 bg-neutral-200 text-neutral-700 rounded-xl text-sm font-semibold hover:bg-neutral-300 transition-colors"
+                    className="px-4 py-2 bg-muted text-muted-foreground rounded-xl text-sm font-semibold hover:bg-muted/80 transition-colors"
                   >
                     Cancel
                   </button>
@@ -424,8 +424,8 @@ export function BrandKitForm({ initialData }: BrandKitFormProps) {
 
             {/* Templates List */}
             {templates.length === 0 ? (
-              <div className="text-center py-12 text-neutral-500">
-                <svg className="w-12 h-12 mx-auto mb-4 text-neutral-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <div className="text-center py-12 text-muted-foreground">
+                <svg className="w-12 h-12 mx-auto mb-4 text-muted-foreground/50" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 5a1 1 0 011-1h14a1 1 0 011 1v2a1 1 0 01-1 1H5a1 1 0 01-1-1V5zM4 13a1 1 0 011-1h6a1 1 0 011 1v6a1 1 0 01-1 1H5a1 1 0 01-1-1v-6zM16 13a1 1 0 011-1h2a1 1 0 011 1v6a1 1 0 01-1 1h-2a1 1 0 01-1-1v-6z" />
                 </svg>
                 <p>No templates added yet</p>
@@ -434,11 +434,11 @@ export function BrandKitForm({ initialData }: BrandKitFormProps) {
             ) : (
               <div className="space-y-3">
                 {templates.map((template) => (
-                  <div key={template.id} className="p-4 bg-white rounded-xl border border-neutral-200 space-y-3">
+                  <div key={template.id} className="p-4 bg-card rounded-xl border border-border space-y-3">
                     <div className="flex items-center justify-between">
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2">
-                          <h4 className="font-semibold text-neutral-900 truncate">{template.name}</h4>
+                          <h4 className="font-semibold text-foreground truncate">{template.name}</h4>
                           <span className="px-2 py-0.5 bg-brand/10 text-brand text-xs font-semibold rounded-full capitalize">
                             {template.category}
                           </span>
@@ -461,7 +461,7 @@ export function BrandKitForm({ initialData }: BrandKitFormProps) {
                         <button
                           type="button"
                           onClick={() => handleEditTemplate(template)}
-                          className="p-2 text-neutral-500 hover:text-brand transition-colors"
+                          className="p-2 text-muted-foreground hover:text-brand transition-colors"
                         >
                           <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
@@ -470,7 +470,7 @@ export function BrandKitForm({ initialData }: BrandKitFormProps) {
                         <button
                           type="button"
                           onClick={() => handleDeleteTemplate(template.id)}
-                          className="p-2 text-neutral-500 hover:text-red-500 transition-colors"
+                          className="p-2 text-muted-foreground hover:text-destructive transition-colors"
                         >
                           <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
@@ -480,14 +480,14 @@ export function BrandKitForm({ initialData }: BrandKitFormProps) {
                     </div>
                     {/* Figma Template Linking */}
                     {figmaTemplates.length > 0 && (
-                      <div className="flex items-center gap-3 pt-2 border-t border-neutral-100">
-                        <label className="text-xs font-semibold text-neutral-500 whitespace-nowrap">
+                      <div className="flex items-center gap-3 pt-2 border-t border-border">
+                        <label className="text-xs font-semibold text-muted-foreground whitespace-nowrap">
                           Auto-render:
                         </label>
                         <select
                           value={template.figma_template_id || ''}
                           onChange={(e) => handleLinkFigma(template.id, e.target.value)}
-                          className="flex-1 px-3 py-2 border border-neutral-200 rounded-lg text-xs text-neutral-700 focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
+                          className="flex-1 px-3 py-2 border border-border rounded-lg text-xs text-muted-foreground focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent"
                         >
                           <option value="">No Figma template linked</option>
                           {figmaTemplates.map(ft => (
@@ -508,12 +508,12 @@ export function BrandKitForm({ initialData }: BrandKitFormProps) {
         {/* Guidelines Tab */}
         {activeTab === 'guidelines' && (
           <div className="space-y-6">
-            <p className="text-neutral-600 text-sm">
+            <p className="text-muted-foreground text-sm">
               Add your brand guidelines here. This is optional - if left empty or not useful, it will be ignored during content generation.
             </p>
 
             <div>
-              <label className="block text-sm font-semibold text-neutral-700 mb-2">
+              <label className="block text-sm font-semibold text-muted-foreground mb-2">
                 Brand Guidelines
               </label>
               <textarea
@@ -528,9 +528,9 @@ export function BrandKitForm({ initialData }: BrandKitFormProps) {
 - Visual style (photography style, illustration style)
 - Do's and don'ts for brand representation
 - Any specific design requirements"
-                className="w-full px-4 py-3 border border-neutral-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent resize-none"
+                className="w-full px-4 py-3 border border-border rounded-xl focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent resize-none"
               />
-              <p className="text-sm text-neutral-500 mt-2">
+              <p className="text-sm text-muted-foreground mt-2">
                 {guidelines.length} / {MAX_GUIDELINES_LENGTH} characters
               </p>
             </div>
@@ -540,13 +540,13 @@ export function BrandKitForm({ initialData }: BrandKitFormProps) {
         {/* Avatar Tab */}
         {activeTab === 'avatar' && (
           <div className="space-y-6">
-            <p className="text-neutral-600 text-sm">
+            <p className="text-muted-foreground text-sm">
               Upload a reference image for your AI avatar. This will be used when generating video content with an AI host.
             </p>
 
             <div className="flex flex-col items-center">
               {/* Avatar Preview */}
-              <div className="w-48 h-48 rounded-full bg-neutral-100 border-2 border-dashed border-neutral-300 flex items-center justify-center overflow-hidden mb-6">
+              <div className="w-48 h-48 rounded-full bg-muted border-2 border-dashed border-border flex items-center justify-center overflow-hidden mb-6">
                 {avatarUrl ? (
                   <img
                     src={avatarUrl}
@@ -554,7 +554,7 @@ export function BrandKitForm({ initialData }: BrandKitFormProps) {
                     className="w-full h-full object-cover"
                   />
                 ) : (
-                  <svg className="w-16 h-16 text-neutral-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <svg className="w-16 h-16 text-muted-foreground/50" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
                   </svg>
                 )}
@@ -582,14 +582,14 @@ export function BrandKitForm({ initialData }: BrandKitFormProps) {
                     type="button"
                     onClick={handleRemoveAvatar}
                     disabled={isUploadingAvatar}
-                    className="px-6 py-3 bg-red-50 text-red-600 rounded-xl text-sm font-semibold hover:bg-red-100 transition-colors disabled:opacity-50"
+                    className="px-6 py-3 bg-destructive/5 text-destructive rounded-xl text-sm font-semibold hover:bg-destructive/10 transition-colors disabled:opacity-50"
                   >
                     Remove
                   </button>
                 )}
               </div>
 
-              <p className="text-sm text-neutral-500 mt-4 text-center">
+              <p className="text-sm text-muted-foreground mt-4 text-center">
                 Supported formats: PNG, JPEG, WebP, GIF<br />
                 Maximum size: 10MB
               </p>
@@ -599,12 +599,12 @@ export function BrandKitForm({ initialData }: BrandKitFormProps) {
       </div>
 
       {/* Save Button */}
-      <div className="px-6 py-4 bg-neutral-50 border-t border-neutral-200 flex justify-end">
+      <div className="px-6 py-4 bg-muted border-t border-border flex justify-end">
         <button
           type="button"
           onClick={handleSave}
           disabled={isLoading}
-          className="px-6 py-3 bg-neutral-900 text-white rounded-xl text-sm font-semibold hover:bg-neutral-800 transition-colors disabled:opacity-50"
+          className="px-6 py-3 bg-secondary text-white rounded-xl text-sm font-semibold hover:bg-secondary/90 transition-colors disabled:opacity-50"
         >
           {isLoading ? 'Saving...' : 'Save Brand Kit'}
         </button>
