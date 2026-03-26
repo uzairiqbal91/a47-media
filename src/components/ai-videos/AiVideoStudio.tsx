@@ -39,9 +39,10 @@ function cancellableSleep(ms: number, signal: AbortSignal): Promise<void> {
 interface AiVideoStudioProps {
   initialVideos: AiVideoGeneration[]
   maxConcurrent: number
+  creditBalance: number | null
 }
 
-export function AiVideoStudio({ initialVideos, maxConcurrent }: AiVideoStudioProps) {
+export function AiVideoStudio({ initialVideos, maxConcurrent, creditBalance }: AiVideoStudioProps) {
   const [videos, setVideos] = useState<AiVideoGeneration[]>(initialVideos)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [retryData, setRetryData] = useState<Partial<SubmitFormData> | null>(null)
