@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import { Video } from 'lucide-react'
 import { VideoCard } from './VideoCard'
 import { VideoLightbox } from './VideoLightbox'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
@@ -18,16 +19,13 @@ export function VideoHistoryList({ videos, onDelete, onRetry, onRefine, onSubmit
 
   if (videos.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center py-24 text-center px-6">
-        <div className="w-16 h-16 rounded-full bg-muted flex items-center justify-center mb-4">
-          <svg className="h-8 w-8 text-muted-foreground/50" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5}
-              d="M15 10l4.553-2.069A1 1 0 0121 8.82v6.36a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
-          </svg>
+      <div className="flex flex-col items-center justify-center text-center max-w-[400px] mx-auto py-24">
+        <div className="w-16 h-16 rounded-full bg-primary/10 flex items-center justify-center mb-4">
+          <Video className="h-8 w-8 text-primary" />
         </div>
         <h3 className="text-lg font-semibold text-foreground font-display mb-1">Create your first video</h3>
         <p className="text-sm text-muted-foreground font-sans max-w-sm">
-          Describe a scene below to generate AI videos
+          Describe a scene in the panel on the left to generate AI videos. Your creations will appear here.
         </p>
       </div>
     )
@@ -35,7 +33,7 @@ export function VideoHistoryList({ videos, onDelete, onRetry, onRefine, onSubmit
 
   return (
     <>
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
         {videos.map((video, i) => (
           <div
             key={video.id}
