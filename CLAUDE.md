@@ -4,7 +4,7 @@ AI-powered content automation platform. News articles into multi-format content 
 
 **Stack**: Next.js 14 + React 19 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
 
-> **Reference docs**: [Architecture & File Paths](docs/ARCHITECTURE.md) | [Workspace Model](docs/WORKSPACE-MODEL.md) | [Agent Architecture](docs/AGENT-ARCHITECTURE.md) | [Video Pipeline](docs/VIDEO-PIPELINE.md) | [Carousel Rendering](docs/CAROUSEL.md) | [AI Videos](docs/AI-VIDEOS.md) | [Social Posting](docs/SOCIAL-POSTING.md) | [History](docs/HISTORY.md)
+> **Reference docs**: [Design System](DESIGN.md) | [Architecture & File Paths](docs/ARCHITECTURE.md) | [Workspace Model](docs/WORKSPACE-MODEL.md) | [Agent Architecture](docs/AGENT-ARCHITECTURE.md) | [Video Pipeline](docs/VIDEO-PIPELINE.md) | [Carousel Rendering](docs/CAROUSEL.md) | [AI Videos](docs/AI-VIDEOS.md) | [Social Posting](docs/SOCIAL-POSTING.md) | [History](docs/HISTORY.md)
 
 ## Quick Start
 
@@ -109,19 +109,9 @@ npm run build              # Production build
 
 ---
 
-## Design System (Redesign Feb 2026)
+## Design System
 
-- **Brand Colors**: Red (#FF3C51) + Navy (#12122E), mapped to shadcn semantic tokens
-- **Fonts**: Saira Semi Condensed (headings, 500/600/700) + Montserrat (body, 400/500/600)
-- **Font classes**: `font-['Saira_Semi_Condensed',sans-serif]` for headings, `font-['Montserrat',sans-serif]` for body
-- **Components**: shadcn/ui (Button, Input, Tabs, Separator, Accordion, Badge, Switch, Label)
-- **Color tokens**: Use `bg-primary`, `text-primary`, `bg-secondary`, `text-foreground`, `text-muted-foreground`, `bg-muted`, `bg-card`, `border`
-- **NEVER use**: `text-neutral-*`, `bg-neutral-*`, `border-neutral-*` hardcoded colors — always use semantic tokens
-- **NEVER use**: Glassmorphism (`bg-white/40 backdrop-blur-xl`, `bg-white/60`, `bg-white/80`) — use `bg-card`, `bg-muted/50`, `bg-background`
-- **Dark surfaces**: Inside dark backgrounds, use `bg-white/10`, `bg-white/20` instead of `bg-muted`
-- **Error states**: `bg-destructive/5 border-destructive/20 text-destructive`
-- **Sidebar**: Navy with `--sidebar-*` tokens, 8 nav items + Help at bottom
-- **Card radius**: Dashboard/Sources cards `rounded-[4px]`, others `rounded-lg`
+**All visual decisions**: Follow [DESIGN.md](DESIGN.md) — colors, typography, spacing, components, shadows, motion, mobile patterns, anti-patterns. DESIGN.md is the single source of truth for all UI work.
 
 ---
 
