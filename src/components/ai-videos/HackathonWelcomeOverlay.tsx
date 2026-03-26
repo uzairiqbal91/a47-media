@@ -94,7 +94,7 @@ export function HackathonWelcomeOverlay() {
           </p>
           <Button
             onClick={handleDismiss}
-            className="w-full bg-primary hover:bg-primary/85 text-white font-semibold h-11"
+            className="w-full bg-primary hover:bg-primary/85 text-white font-semibold h-11 shadow-[0px_10px_15px_rgba(255,60,81,0.2),0px_4px_6px_rgba(255,60,81,0.2)] hover:shadow-[0px_14px_20px_rgba(255,60,81,0.3),0px_6px_8px_rgba(255,60,81,0.3)] transition-all duration-300"
           >
             Start Creating
           </Button>
