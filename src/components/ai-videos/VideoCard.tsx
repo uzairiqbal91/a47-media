@@ -156,7 +156,16 @@ function CompletedCard({ video, onClick }: { video: AiVideoGeneration; onClick: 
 
   return (
     <CardShell onClick={onClick} className="group">
-      <div className="aspect-video relative">
+      <div
+        className="aspect-video relative"
+        onMouseEnter={() => { thumbRef.current?.play().catch(() => {}) }}
+        onMouseLeave={() => {
+          if (thumbRef.current) {
+            thumbRef.current.pause()
+            thumbRef.current.currentTime = 0
+          }
+        }}
+      >
         <video
           ref={thumbRef}
           src={pinnedUrl}
@@ -164,16 +173,9 @@ function CompletedCard({ video, onClick }: { video: AiVideoGeneration; onClick: 
           playsInline
           preload="metadata"
           className="w-full h-full object-cover"
-          onMouseEnter={() => { thumbRef.current?.play().catch(() => {}) }}
-          onMouseLeave={() => {
-            if (thumbRef.current) {
-              thumbRef.current.pause()
-              thumbRef.current.currentTime = 0
-            }
-          }}
         />
         {/* Hover overlay with play icon */}
-        <div className="absolute inset-0 bg-black/0 group-hover:bg-black/40 transition-colors duration-300 flex items-center justify-center">
+        <div className="absolute inset-0 bg-black/0 group-hover:bg-black/40 transition-all duration-300 flex items-center justify-center pointer-events-none">
           <svg
             className="h-8 w-8 text-white opacity-0 group-hover:opacity-100 transition-opacity duration-300"
             fill="currentColor"

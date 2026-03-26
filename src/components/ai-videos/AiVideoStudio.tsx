@@ -9,6 +9,7 @@ import { VideoHistoryList } from './VideoHistoryList'
 import { VideoRefinementChat } from './VideoRefinementChat'
 import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcessingIndicator'
 import type { AiVideoGeneration, ModelId } from '@/lib/ai/ai-video-models'
+import { calculateVideoCreditCost, isSeedanceResolution } from '@/lib/ai/ai-video-models'
 
 export interface SubmitFormData {
   prompt: string
@@ -44,6 +45,7 @@ interface AiVideoStudioProps {
 
 export function AiVideoStudio({ initialVideos, maxConcurrent, creditBalance }: AiVideoStudioProps) {
   const [videos, setVideos] = useState<AiVideoGeneration[]>(initialVideos)
+  const [displayCredits, setDisplayCredits] = useState<number | null>(creditBalance)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [retryData, setRetryData] = useState<Partial<SubmitFormData> | null>(null)
   const [isRefining, setIsRefining] = useState(false)
@@ -182,6 +184,14 @@ export function AiVideoStudio({ initialVideos, maxConcurrent, creditBalance }: A
       }))
       setVideos(prev => [...optimisticVideos, ...prev])
       ids.forEach(id => pollJob(id))
+
+      // Optimistically update displayed credit balance
+      if (displayCredits !== null) {
+        const durationSec = Number(formData.options?.duration ?? 5)
+        const resolution = String(formData.options?.resolution ?? '720p')
+        const perVideoCost = calculateVideoCreditCost(durationSec, isSeedanceResolution(resolution) ? resolution : '720p')
+        setDisplayCredits(prev => prev !== null ? Math.max(0, prev - (ids.length * perVideoCost)) : null)
+      }
     } finally {
       setIsSubmitting(false)
     }
@@ -296,10 +306,10 @@ export function AiVideoStudio({ initialVideos, maxConcurrent, creditBalance }: A
                 </span>
               )}
             </div>
-            {creditBalance !== null && (
+            {displayCredits !== null && (
               <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
                 <Zap className="h-4 w-4 text-primary" />
-                <span className="font-medium text-foreground">{creditBalance}</span>
+                <span className="font-medium text-foreground">{displayCredits}</span>
                 <span>credits</span>
               </div>
             )}

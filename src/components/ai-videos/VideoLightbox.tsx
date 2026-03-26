@@ -17,7 +17,6 @@ import { Button } from '@/components/ui/button'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import { categorizeVideoError } from '@/lib/ai/video-error-categories'
 import { isIOS, copyToClipboard, downloadFile, timeAgo, formatElapsed } from './utils'
-import type { ChatMessage } from './utils'
 import { useRefinementChat, RefinementChatMessages } from './useRefinementChat'
 
 interface Props {

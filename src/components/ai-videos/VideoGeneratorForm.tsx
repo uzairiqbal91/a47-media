@@ -204,7 +204,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     // Client-side dimension validation (Seedance 1.5 Pro: 300–6000px)
     const { valid, error: dimError } = await validateImageDimensions(file)
     if (!valid) {
-      toast.error(dimError!)
+      toast.error(dimError ?? 'Invalid image dimensions')
       return
     }
 
