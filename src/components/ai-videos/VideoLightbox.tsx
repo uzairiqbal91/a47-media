@@ -203,12 +203,10 @@ export function VideoLightbox({
               <FailedView video={video} />
             ) : isCancelled ? (
               <div className="w-80 h-52 bg-white/5 border border-white/10 rounded-lg flex flex-col items-center justify-center gap-3 text-center p-6">
-                <svg className="h-10 w-10 text-white/40" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M6 18L18 6M6 6l12 12" />
-                </svg>
+                <X className="h-10 w-10 text-white/40" />
                 <p className="text-sm text-white/70">Video cancelled</p>
                 {video.credits_refunded && (
-                  <p className="text-xs text-green-400">Credits refunded</p>
+                  <p className="text-xs text-emerald-400">Credits refunded</p>
                 )}
               </div>
             ) : isCompleted && pinnedUrl ? (
@@ -334,7 +332,7 @@ function FailedView({ video }: { video: AiVideoGeneration }) {
       <p className="text-sm text-destructive font-medium">{label}</p>
       <p className="text-xs text-white/50">{suggestion}</p>
       {video.credits_refunded && (
-        <p className="text-xs text-green-400">Credits refunded</p>
+        <p className="text-xs text-emerald-400">Credits refunded</p>
       )}
     </div>
   )
@@ -370,7 +368,7 @@ function RefinementPanel({
         </button>
         <div className="flex-1 min-w-0">
           <h3 className="text-sm font-semibold text-foreground">Refine Prompt</h3>
-          <p className="text-[10px] text-muted-foreground truncate">{video.prompt}</p>
+          <p className="text-xs text-muted-foreground truncate">{video.prompt}</p>
         </div>
       </div>
 
