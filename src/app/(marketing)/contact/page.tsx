@@ -20,7 +20,7 @@ export default function ContactPage() {
 
       {/* Section 2: Cal.com Embed */}
       <section className="px-4 md:px-6 py-20">
-        <div className="bg-white rounded-[10px] shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)] max-w-3xl mx-auto -mt-8 relative z-10 p-4 md:p-8">
+        <div className="bg-white rounded-[10px] shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)] max-w-5xl mx-auto -mt-8 relative z-10 p-4 md:p-8">
           <CalEmbed />
         </div>
       </section>

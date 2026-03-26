@@ -19,6 +19,19 @@ export default function AboutPage() {
             </p>
           </div>
 
+          {/* ── Video ── */}
+          <div className="w-full max-w-4xl">
+            <div className="relative w-full" style={{ paddingBottom: '56.25%' }}>
+              <iframe
+                src="https://www.youtube.com/embed/kne2lykKGLw"
+                title="About A47 Media"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                allowFullScreen
+                className="absolute inset-0 h-full w-full rounded-[10px]"
+              />
+            </div>
+          </div>
+
           {/* ── Section 2: Our Mission ── */}
           <div className="flex w-full max-w-6xl flex-col gap-[40px] lg:flex-row lg:items-center lg:gap-[60px] py-[32px]">
             {/* Left: text */}

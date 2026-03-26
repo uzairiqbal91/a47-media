@@ -559,8 +559,16 @@ export default function HomePage() {
               <img src="/marketing/icons/right-chevron.svg" alt="" className="h-[24px] w-[24px] transition-transform duration-300 group-hover:translate-x-1" aria-hidden="true" />
             </Link>
           </div>
-          <div className="w-full h-64 md:h-80 lg:min-h-[477px] lg:h-auto lg:flex-1 overflow-hidden rounded-[10px] bg-marketing-text-tertiary">
-            <Image src="/marketing/photos/team-photo.png" alt="A47 Media team" width={859} height={537} className="h-full w-full object-cover" />
+          <div className="w-full lg:flex-1 overflow-hidden rounded-[10px]">
+            <div className="relative w-full" style={{ paddingBottom: '56.25%' }}>
+              <iframe
+                src="https://www.youtube.com/embed/kne2lykKGLw"
+                title="About A47 Media"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                allowFullScreen
+                className="absolute inset-0 h-full w-full rounded-[10px]"
+              />
+            </div>
           </div>
         </div>
       </section>
