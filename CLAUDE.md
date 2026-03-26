@@ -40,7 +40,7 @@ npm run build              # Production build
 - **Cursor pagination**: Content feed uses composite key `(created_at DESC, id DESC)`. Cursor values MUST be validated as ISO timestamp + UUID before interpolation into PostgREST filters (injection prevention).
 - **`.in()` URL length limit**: Supabase `.in('col', ids)` encodes as URL query params. Use `queryInChunks()` pattern (batch at 50 IDs) for large ID sets.
 - **`listUsers()` at scale**: Admin `listUsers({ perPage: N })` returns "Database error" beyond ~800 users (pagination bug). Never use for bulk queries — use SQL Editor (`SELECT FROM auth.users`) instead.
-- **Stress test cleanup**: `scripts/stress-test/cleanup-safe.ts` — regex-validated cascading delete for test data (use `--dry-run` to verify first).
+- **Stress test cleanup**: `scripts/stress-test/cleanup-safe.ts` — regex-validated cascading delete for test data (use `--dry-run` to verify first). **Last run: 2026-03-26** — removed 600 test users (`stress-*@a47-test.local`), 1,596 test videos, 600 credits, 1,132 credit transactions, 600 publishers, and storage files. 389 real videos + 48 real images from 27+ real users preserved. Post-cleanup verified: 0 test artifacts remaining.
 
 ### TypeScript
 - Use `Array.from(new Set())` instead of `[...new Set()]`.

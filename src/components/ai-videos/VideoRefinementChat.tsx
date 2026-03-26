@@ -6,7 +6,7 @@ import { useRefinementChat, RefinementChatMessages } from './useRefinementChat'
 
 interface VideoRefinementChatProps {
   video: AiVideoGeneration
-  onComplete: (prompt: string, options: Record<string, unknown>, action: 'prefill' | 'generate') => void
+  onComplete: (prompt: string, options: Record<string, unknown>, action: 'prefill' | 'generate', frameBase64?: string) => void
   onBack: () => void
   availableSlots: number
 }
@@ -41,10 +41,13 @@ export function VideoRefinementChat({ video, onComplete, onBack, availableSlots 
         messagesEndRef={chat.messagesEndRef}
         textareaRef={chat.textareaRef}
         availableSlots={availableSlots}
+        capturedFrames={chat.capturedFrames}
+        selectedFrameIndex={chat.selectedFrameIndex}
+        onSelectFrame={chat.setSelectedFrameIndex}
         onSend={chat.sendMessage}
         onInputChange={chat.handleInputChange}
         onUsePrompt={(prompt) => onComplete(prompt, video.options, 'prefill')}
-        onGenerateNow={(prompt) => onComplete(prompt, video.options, 'generate')}
+        onGenerateNow={(prompt, frameBase64) => onComplete(prompt, video.options, 'generate', frameBase64)}
       />
     </div>
   )

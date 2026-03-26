@@ -1,0 +1,99 @@
+/**
+ * Client-side video frame capture utilities.
+ *
+ * Captures frames from a video URL using an offscreen <video> + <canvas>
+ * (no server-side ffmpeg needed — Vercel serverless has no ffmpeg binaries).
+ *
+ * See: docs/solutions/integration-issues/analyze-video-client-side-frame-capture.md
+ */
+
+/**
+ * Captures 3–4 frames from a video URL using an offscreen video + canvas.
+ * Returns array of raw base64 JPEG strings (no data-URL prefix).
+ * Requires the video source to support CORS (crossOrigin = 'anonymous').
+ */
+export async function captureFrames(videoUrl: string): Promise<string[]> {
+  return new Promise((resolve, reject) => {
+    const vid = document.createElement('video')
+    vid.crossOrigin = 'anonymous'
+    vid.muted = true
+    vid.preload = 'auto'
+    let settled = false
+
+    function cleanup() {
+      vid.onseeked = null
+      vid.onloadedmetadata = null
+      vid.onerror = null
+      vid.src = ''
+      vid.load()
+    }
+
+    vid.onloadedmetadata = () => {
+      const duration = vid.duration
+      if (!isFinite(duration) || duration <= 0 || vid.videoWidth === 0) {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        cleanup()
+        reject(new Error('Video has invalid duration or dimensions'))
+        return
+      }
+      const pcts = duration < 6 ? [0.25, 0.5, 0.75] : [0.25, 0.4, 0.6, 0.8]
+      const timestamps = pcts.map(p => Math.max(0.1, p * duration))
+      const frames: string[] = []
+      let idx = 0
+
+      const canvas = document.createElement('canvas')
+      const ctx = canvas.getContext('2d')!
+      const scale = Math.min(1, 720 / vid.videoWidth)
+      canvas.width = vid.videoWidth * scale
+      canvas.height = vid.videoHeight * scale
+
+      vid.onseeked = () => {
+        if (settled) return
+        ctx.drawImage(vid, 0, 0, canvas.width, canvas.height)
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.8)
+        frames.push(dataUrl.split(',')[1]) // strip data:image/jpeg;base64,
+        idx++
+        if (idx < timestamps.length) {
+          vid.currentTime = timestamps[idx]
+        } else {
+          settled = true
+          clearTimeout(timer)
+          cleanup()
+          resolve(frames)
+        }
+      }
+
+      vid.currentTime = timestamps[0]
+    }
+
+    vid.onerror = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      cleanup()
+      reject(new Error('Failed to load video for frame capture'))
+    }
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(new Error('Frame capture timeout'))
+    }, 15000)
+    vid.src = videoUrl
+  })
+}
+
+/**
+ * Converts a raw base64 string (no data-URL prefix) to a File object
+ * suitable for multipart/form-data upload.
+ */
+export function base64ToFile(base64: string, filename: string, mimeType = 'image/jpeg'): File {
+  const byteString = atob(base64)
+  const arr = new Uint8Array(byteString.length)
+  for (let i = 0; i < byteString.length; i++) {
+    arr[i] = byteString.charCodeAt(i)
+  }
+  return new File([arr], filename, { type: mimeType })
+}

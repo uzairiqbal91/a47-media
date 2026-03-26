@@ -26,7 +26,7 @@ interface Props {
   onDelete: (id: string) => Promise<void>
   onRetry: (video: AiVideoGeneration) => void
   onRefine: (video: AiVideoGeneration) => void
-  onSubmitRefined: (video: AiVideoGeneration, prompt: string, options: Record<string, unknown>) => void
+  onSubmitRefined: (video: AiVideoGeneration, prompt: string, options: Record<string, unknown>, frameBase64?: string) => void
   availableSlots: number
 }
 
@@ -310,8 +310,8 @@ export function VideoLightbox({
             onUsePrompt={(prompt) => {
               onRetry({ ...video, prompt } as AiVideoGeneration)
             }}
-            onGenerateNow={(prompt, options) => {
-              onSubmitRefined(video, prompt, options)
+            onGenerateNow={(prompt, options, frameBase64) => {
+              onSubmitRefined(video, prompt, options, frameBase64)
             }}
           />
         )}
@@ -350,7 +350,7 @@ function RefinementPanel({
   availableSlots: number
   onClose: () => void
   onUsePrompt: (prompt: string) => void
-  onGenerateNow: (prompt: string, options: Record<string, unknown>) => void
+  onGenerateNow: (prompt: string, options: Record<string, unknown>, frameBase64?: string) => void
 }) {
   const chat = useRefinementChat({ video, enableAnalysis: true })
 
@@ -380,10 +380,13 @@ function RefinementPanel({
         messagesEndRef={chat.messagesEndRef}
         textareaRef={chat.textareaRef}
         availableSlots={availableSlots}
+        capturedFrames={chat.capturedFrames}
+        selectedFrameIndex={chat.selectedFrameIndex}
+        onSelectFrame={chat.setSelectedFrameIndex}
         onSend={chat.sendMessage}
         onInputChange={chat.handleInputChange}
         onUsePrompt={onUsePrompt}
-        onGenerateNow={(prompt) => onGenerateNow(prompt, video.options)}
+        onGenerateNow={(prompt, frameBase64) => onGenerateNow(prompt, video.options, frameBase64)}
         onKeyDown={(e) => {
           if (e.key === 'Escape') { e.stopPropagation(); onClose() }
         }}

@@ -48,7 +48,6 @@ function sleepWithJitter(ms: number): Promise<void> {
 
 async function generateSingleImage(
   prompt: string,
-  size: string,
   watermark: boolean,
   negativePrompt?: string,
   referenceImageUrl?: string,
@@ -63,7 +62,7 @@ async function generateSingleImage(
       body: JSON.stringify({
         model: SEEDREAM_MODEL,
         prompt: prompt.trim(),
-        size,
+        size: '2K',
         response_format: 'url',
         sequential_image_generation: 'disabled',
         stream: false,
@@ -75,8 +74,10 @@ async function generateSingleImage(
 
     if (!res.ok) {
       const errText = await res.text().catch(() => 'Unknown error')
+      console.error(`[AI Images] Seedream error ${res.status} (attempt ${attempt + 1}): ${errText.slice(0, 500)}`)
+      console.error(`[AI Images] Request params: size=2K, model=${SEEDREAM_MODEL}`)
       if (isRetryableStatus(res.status) && attempt < MAX_RETRIES) {
-        console.warn(`[AI Images] Seedream ${res.status} on attempt ${attempt + 1}, retrying...`)
+        console.warn(`[AI Images] Retrying...`)
         await sleepWithJitter(1000 * Math.pow(2, attempt))
         continue
       }
@@ -262,7 +263,6 @@ export async function POST(request: NextRequest) {
 
           const { tempUrl } = await generateSingleImage(
             prompt.trim(),
-            size,
             watermark,
             negative_prompt?.trim(),
             reference_image_url || undefined,
