@@ -1,5 +1,6 @@
 'use client'
 
+import { ChevronLeft } from 'lucide-react'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import { useRefinementChat, RefinementChatMessages } from './useRefinementChat'
 
@@ -23,13 +24,11 @@ export function VideoRefinementChat({ video, onComplete, onBack, availableSlots 
           className="p-1 rounded hover:bg-muted transition-colors text-muted-foreground hover:text-foreground"
           aria-label="Back to form"
         >
-          <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-          </svg>
+          <ChevronLeft className="h-4 w-4" />
         </button>
         <div className="flex-1 min-w-0">
           <h3 className="text-sm font-semibold text-foreground">Refine Prompt</h3>
-          <p className="text-[10px] text-muted-foreground truncate">{video.prompt}</p>
+          <p className="text-xs text-muted-foreground truncate">{video.prompt}</p>
         </div>
       </div>
 
