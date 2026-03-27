@@ -312,12 +312,6 @@ export function AiVideoStudio({ initialVideos, maxConcurrent }: AiVideoStudioPro
             onRetry={handleRetry}
             onRefine={handleRefine}
             onSubmitRefined={handleSubmitRefined}
-            onSubmitSwapped={(formData) => {
-              handleSubmit(
-                { prompt: formData.prompt, model: formData.model as ModelId, options: formData.options },
-                { parentVideoId: formData.parentVideoId }
-              )
-            }}
             availableSlots={availableSlots}
             viewMode={viewMode}
           />

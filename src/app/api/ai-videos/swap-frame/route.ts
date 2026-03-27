@@ -23,10 +23,9 @@ export const maxDuration = 60
 
 const ARK_API_KEY = process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
 
-// In-memory rate limiter: 10 swap-frame calls per user per hour
-// Resets on deploy — acceptable for v1
+// In-memory rate limiter — resets on deploy, acceptable for v1
 const swapFrameRateLimit = new Map<string, number[]>()
-const MAX_SWAP_PER_HOUR = 10
+const MAX_SWAP_PER_HOUR = parseInt(process.env.MAX_SWAP_FRAME_PER_HOUR || '30', 10)
 
 function checkRateLimit(userId: string): boolean {
   const now = Date.now()
@@ -54,6 +53,23 @@ function sleepWithJitter(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, jitter))
 }
 
+// Known Seedream error codes mapped to user-friendly messages
+const SEEDREAM_USER_ERRORS: Record<string, string> = {
+  OutputImageSensitiveContentDetected: 'The generated image was flagged by the content safety filter. Try describing the scene differently — avoid specific character names or copyrighted references.',
+  InputImageSensitiveContentDetected: 'The input was flagged by the content safety filter. Try a different description.',
+  InvalidParameter: 'The prompt could not be processed. Try simplifying or shortening it.',
+}
+
+function parseSeedreamError(errText: string): { code: string; userMessage: string } | null {
+  try {
+    const parsed = JSON.parse(errText)
+    const code = parsed?.error?.code || ''
+    const userMsg = SEEDREAM_USER_ERRORS[code]
+    if (userMsg) return { code, userMessage: userMsg }
+  } catch { /* not JSON */ }
+  return null
+}
+
 async function generateCorrectedFrame(prompt: string): Promise<string> {
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     const res = await fetch(SEEDREAM_ENDPOINT, {
@@ -76,17 +92,24 @@ async function generateCorrectedFrame(prompt: string): Promise<string> {
     if (!res.ok) {
       const errText = await res.text().catch(() => 'Unknown error')
       console.error(`[Swap Frame] Seedream error ${res.status} (attempt ${attempt + 1}): ${errText.slice(0, 500)}`)
+
+      // Check for known content safety errors — surface user-friendly message
+      const knownError = parseSeedreamError(errText)
+      if (knownError) {
+        throw new Error(knownError.userMessage)
+      }
+
       if (isRetryableStatus(res.status) && attempt < MAX_RETRIES) {
         await sleepWithJitter(1000 * Math.pow(2, attempt))
         continue
       }
-      throw new Error(`Seedream API error ${res.status}: ${errText.slice(0, 200)}`)
+      throw new Error('Image generation failed. Please try again with a different description.')
     }
 
     const data = await res.json()
     const tempUrl = data?.data?.[0]?.url
     if (!tempUrl) {
-      throw new Error('No URL in Seedream response')
+      throw new Error('Image generation returned no result. Please try again.')
     }
 
     if (!isAllowedImageHost(tempUrl)) {
@@ -96,7 +119,7 @@ async function generateCorrectedFrame(prompt: string): Promise<string> {
     return tempUrl
   }
 
-  throw new Error('Seedream API: max retries exceeded')
+  throw new Error('Image generation timed out. Please try again.')
 }
 
 const SWAP_FRAME_SYSTEM_PROMPT = `You are a video generation QA specialist. Analyze these frames from an AI-generated video and compare against the original intended prompt.
@@ -139,15 +162,19 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid request body' }, { status: 400 })
     }
 
-    const { videoId, frames, retryCount, previousMismatch } = body as Record<string, unknown>
+    const { videoId, refinedPrompt, frames, retryCount, previousMismatch } = body as Record<string, unknown>
 
     if (!videoId || typeof videoId !== 'string') {
       return NextResponse.json({ error: 'videoId is required' }, { status: 400 })
     }
 
+    // Direct mode: refinedPrompt provided → skip Gemini analysis, generate image directly
+    const hasRefinedPrompt = typeof refinedPrompt === 'string' && refinedPrompt.trim().length > 0
+
+    // Frames only required when no refined prompt (standalone Gemini analysis mode)
     const filteredFrames = Array.isArray(frames) ? frames.filter((f): f is string => typeof f === 'string') : []
-    if (filteredFrames.length === 0) {
-      return NextResponse.json({ error: 'At least one frame is required' }, { status: 400 })
+    if (!hasRefinedPrompt && filteredFrames.length === 0) {
+      return NextResponse.json({ error: 'Either refinedPrompt or frames must be provided' }, { status: 400 })
     }
 
     // 3. Rate limit
@@ -185,69 +212,75 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // 6. Validate frames (base64, JPEG SOI marker, max 667KB each)
-    const MAX_FRAME_B64_LENGTH = 667_000
-    for (const b64 of filteredFrames) {
-      if (b64.length > MAX_FRAME_B64_LENGTH) {
-        return NextResponse.json({ error: 'Frame too large (max 500KB per frame)' }, { status: 400 })
-      }
-      if (!b64.startsWith('/9j/')) {
-        return NextResponse.json({ error: 'Invalid frame format (JPEG required)' }, { status: 400 })
-      }
-    }
-
     // Record the rate limit attempt
     recordAttempt(user.id)
 
-    // 7. Call Gemini Flash vision to analyze mismatch
-    const retryNum = typeof retryCount === 'number' ? retryCount : 0
-    const prevMismatch = typeof previousMismatch === 'string' ? previousMismatch : ''
-
-    let userMessage = `Original intended prompt: "${video.prompt}"\n\nAnalyze these frames and identify what went wrong.`
-
-    if (retryNum > 0 && prevMismatch) {
-      userMessage += `\n\nPrevious attempt identified: "${prevMismatch}" — but the user rejected that correction. Try a DIFFERENT interpretation of what went wrong.`
-    }
-
-    const imagesToAnalyze = filteredFrames.slice(0, 4).map(b64 => ({
-      base64: b64,
-      mimeType: 'image/jpeg' as const,
-    }))
-
-    const analysisRaw = await callOpenRouterVision(
-      SWAP_FRAME_SYSTEM_PROMPT,
-      imagesToAnalyze,
-      userMessage,
-      {
-        model: GEMINI_FLASH_MODEL,
-        temperature: 0.4,
-        maxTokens: 1024,
-        timeout: 30_000,
-      }
-    )
-
-    // 8. Parse Gemini response
-    let mismatchSummary: string
+    let mismatchSummary = ''
     let correctedPrompt: string
 
-    try {
-      // Strip markdown code fences if present
-      const cleaned = analysisRaw.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim()
-      const parsed = JSON.parse(cleaned)
-      mismatchSummary = parsed.mismatchSummary || 'Visual mismatch detected'
-      correctedPrompt = parsed.correctedPrompt
-      if (!correctedPrompt) {
-        throw new Error('Missing correctedPrompt in response')
+    if (hasRefinedPrompt) {
+      // ── Direct mode: use refined prompt from chat as-is ──
+      // Convert video prompt to image prompt (strip motion/camera/audio directions)
+      correctedPrompt = (refinedPrompt as string).trim()
+    } else {
+      // ── Analysis mode: capture frames → Gemini analysis → corrected prompt ──
+
+      // Validate frames (base64, JPEG SOI marker, max 667KB each)
+      const MAX_FRAME_B64_LENGTH = 667_000
+      for (const b64 of filteredFrames) {
+        if (b64.length > MAX_FRAME_B64_LENGTH) {
+          return NextResponse.json({ error: 'Frame too large (max 500KB per frame)' }, { status: 400 })
+        }
+        if (!b64.startsWith('/9j/')) {
+          return NextResponse.json({ error: 'Invalid frame format (JPEG required)' }, { status: 400 })
+        }
       }
-    } catch (parseErr) {
-      console.error('[Swap Frame] Failed to parse Gemini response:', analysisRaw.slice(0, 500))
-      return NextResponse.json(
-        { error: 'Failed to analyze the video. Please try again.' },
-        { status: 500 }
+
+      const retryNum = typeof retryCount === 'number' ? retryCount : 0
+      const prevMismatch = typeof previousMismatch === 'string' ? previousMismatch : ''
+
+      let userMessage = `Original intended prompt: "${video.prompt}"\n\nAnalyze these frames and identify what went wrong.`
+
+      if (retryNum > 0 && prevMismatch) {
+        userMessage += `\n\nPrevious attempt identified: "${prevMismatch}" — but the user rejected that correction. Try a DIFFERENT interpretation of what went wrong.`
+      }
+
+      const imagesToAnalyze = filteredFrames.slice(0, 4).map(b64 => ({
+        base64: b64,
+        mimeType: 'image/jpeg' as const,
+      }))
+
+      const analysisRaw = await callOpenRouterVision(
+        SWAP_FRAME_SYSTEM_PROMPT,
+        imagesToAnalyze,
+        userMessage,
+        {
+          model: GEMINI_FLASH_MODEL,
+          temperature: 0.4,
+          maxTokens: 1024,
+          timeout: 30_000,
+        }
       )
+
+      try {
+        const cleaned = analysisRaw.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim()
+        const parsed = JSON.parse(cleaned)
+        mismatchSummary = parsed.mismatchSummary || 'Visual mismatch detected'
+        correctedPrompt = parsed.correctedPrompt
+        if (!correctedPrompt) {
+          throw new Error('Missing correctedPrompt in response')
+        }
+      } catch {
+        console.error('[Swap Frame] Failed to parse Gemini response:', analysisRaw.slice(0, 500))
+        return NextResponse.json(
+          { error: 'Failed to analyze the video. Please try again.' },
+          { status: 500 }
+        )
+      }
     }
 
-    // 9. Generate corrected frame via Seedream 5.0
+    // Generate corrected frame via Seedream 5.0
+    console.log(`[Swap Frame] Generating image for video ${videoId}. Prompt (${correctedPrompt.length} chars): ${correctedPrompt.slice(0, 300)}`)
     const tempUrl = await generateCorrectedFrame(correctedPrompt)
 
     // 10. Download + upload to ai_videos bucket

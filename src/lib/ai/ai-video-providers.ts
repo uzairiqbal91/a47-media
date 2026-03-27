@@ -89,7 +89,7 @@ export async function submitSeedanceJob(
   })
 
   const requestBody = JSON.stringify({
-    model: 'seedance-1-5-pro-251215',
+    model: 'ep-20260327151345-cgh2r',
     content,
     ratio: options.ratio,
     duration: options.duration,

@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useCallback, useRef, useEffect } from 'react'
-import { Loader2, X } from 'lucide-react'
+import { Loader2, X, ImageIcon, RotateCcw, Check, AlertTriangle, ChevronDown, ChevronRight, Sparkles, Upload, Video, Pencil } from 'lucide-react'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import type { ChatMessage } from './utils'
 import { renderMarkdown } from '@/lib/render-markdown'
@@ -173,6 +173,14 @@ export function useRefinementChat({ video, enableAnalysis = false }: UseRefineme
 
 // ── Shared message list + input UI ───────────────────────────
 
+interface SwapFrameConfig {
+  videoUrl: string
+  videoId: string
+  isEligible: boolean // true if seedance + supabase URL + completed
+}
+
+type SwapFlowState = 'idle' | 'capturing' | 'analyzing' | 'generating' | 'reviewing' | 'approved' | 'error'
+
 interface RefinementChatMessagesProps {
   messages: ChatMessage[]
   isTyping: boolean
@@ -186,7 +194,482 @@ interface RefinementChatMessagesProps {
   onInputChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => void
   onUsePrompt: (prompt: string) => void
   onGenerateNow: (prompt: string) => void
+  onSwapFrameGenerate?: (prompt: string, frameUrl: string) => void
+  swapFrameConfig?: SwapFrameConfig
   onKeyDown?: (e: React.KeyboardEvent) => void
+}
+
+// ── Fun rotating messages during image generation ───────────────────
+
+const IMAGE_GEN_MESSAGES = [
+  'Interpreting the scene...',
+  'Laying out composition...',
+  'Rendering the subject...',
+  'Painting light and shadow...',
+  'Blending colors and tones...',
+  'Crafting fine details...',
+  'Texturing surfaces...',
+  'Adjusting depth of field...',
+  'Balancing the palette...',
+  'Adding atmosphere...',
+  'Sharpening edges...',
+  'Simulating materials...',
+  'Applying finishing touches...',
+  'Polishing reflections...',
+  'Breathing life into pixels...',
+  'Almost ready...',
+]
+
+function useRotatingMessage(active: boolean, intervalMs = 3000) {
+  const [index, setIndex] = useState(() => Math.floor(Math.random() * IMAGE_GEN_MESSAGES.length))
+  const usedRef = useRef<Set<number>>(new Set())
+
+  useEffect(() => {
+    if (!active) {
+      usedRef.current.clear()
+      return
+    }
+    usedRef.current.add(index)
+    const id = setInterval(() => {
+      if (usedRef.current.size >= IMAGE_GEN_MESSAGES.length) usedRef.current.clear()
+      let next: number
+      do { next = Math.floor(Math.random() * IMAGE_GEN_MESSAGES.length) } while (usedRef.current.has(next))
+      usedRef.current.add(next)
+      setIndex(next)
+    }, intervalMs)
+    return () => clearInterval(id)
+  }, [active, intervalMs, index])
+
+  return IMAGE_GEN_MESSAGES[index]
+}
+
+// ── Step progress indicator (Lovable/Claude-style) ──────────────────
+
+type StepStatus = 'done' | 'active' | 'pending' | 'error'
+
+function StepIndicator({ label, status }: { label: string; status: StepStatus }) {
+  return (
+    <div className="flex items-center gap-2 py-0.5">
+      {status === 'done' && <Check className="h-3 w-3 text-emerald-500 shrink-0" />}
+      {status === 'active' && <Loader2 className="h-3 w-3 animate-spin text-primary shrink-0" />}
+      {status === 'pending' && <div className="h-3 w-3 rounded-full border border-muted-foreground/30 shrink-0" />}
+      {status === 'error' && <AlertTriangle className="h-3 w-3 text-destructive shrink-0" />}
+      <span className={`text-[11px] ${
+        status === 'active' ? 'text-foreground font-medium' :
+        status === 'done' ? 'text-muted-foreground' :
+        status === 'error' ? 'text-destructive' :
+        'text-muted-foreground/50'
+      }`}>
+        {label}
+      </span>
+    </div>
+  )
+}
+
+// ── Refined prompt card with collapsible prompt + step progress ──────
+
+function RefinedPromptCard({
+  refinedPrompt,
+  availableSlots,
+  showSwapFrame,
+  isLatest,
+  isSwapLoading,
+  swapState,
+  swapFrameUrl,
+  swapError,
+  swapMismatch,
+  cachedFrameUrl,
+  onGenerateNow,
+  onUsePrompt,
+  onSwapFrame,
+  onSwapApprove,
+  onSwapRetry,
+  onSwapCancel,
+}: {
+  refinedPrompt: string
+  availableSlots: number
+  showSwapFrame: boolean
+  isLatest: boolean
+  isSwapLoading: boolean
+  swapState: SwapFlowState
+  swapFrameUrl: string | null
+  swapError: string
+  swapMismatch: string
+  onGenerateNow: (prompt: string) => void
+  onUsePrompt: (prompt: string) => void
+  onSwapFrame: (prompt: string) => void
+  cachedFrameUrl: string | null
+  onSwapApprove: () => void
+  onSwapRetry: () => void
+  onSwapCancel: () => void
+}) {
+  const [promptExpanded, setPromptExpanded] = useState(false)
+  const [isEditing, setIsEditing] = useState(false)
+  const [editedPrompt, setEditedPrompt] = useState(refinedPrompt)
+  const editTextareaRef = useRef<HTMLTextAreaElement>(null)
+  const isActive = isLatest && swapState !== 'idle' && swapState !== 'approved'
+  const rotatingMsg = useRotatingMessage(isLatest && isSwapLoading)
+
+  // The prompt to use for all actions (edited or original)
+  const activePrompt = isEditing ? editedPrompt : (editedPrompt !== refinedPrompt ? editedPrompt : refinedPrompt)
+
+  // Truncate to "Refined prompt · first few words..."
+  const promptPreview = activePrompt.split(/\s+/).slice(0, 4).join(' ') + '...'
+
+  // Determine step statuses
+  const getStepStatuses = (): { refine: StepStatus; image: StepStatus; video: StepStatus } => {
+    if (swapState === 'idle') return { refine: 'done', image: 'pending', video: 'pending' }
+    if (swapState === 'generating') return { refine: 'done', image: 'active', video: 'pending' }
+    if (swapState === 'reviewing') return { refine: 'done', image: 'done', video: 'pending' }
+    if (swapState === 'approved') return { refine: 'done', image: 'done', video: 'active' }
+    if (swapState === 'error') return { refine: 'done', image: 'error', video: 'pending' }
+    return { refine: 'done', image: 'active', video: 'pending' }
+  }
+
+  const steps = getStepStatuses()
+
+  return (
+    <div className="space-y-2">
+      {/* Compact collapsible refined prompt — single line */}
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          onClick={() => { setPromptExpanded(prev => !prev); setIsEditing(false) }}
+          className="flex-1 min-w-0 flex items-center gap-1.5 bg-muted/50 border border-border rounded-lg px-2.5 py-1.5 text-left hover:bg-muted/80 transition-colors"
+        >
+          <ChevronRight className={`h-3 w-3 text-muted-foreground shrink-0 transition-transform ${promptExpanded ? 'rotate-90' : ''}`} />
+          <span className="text-[10px] font-medium text-muted-foreground uppercase tracking-wide shrink-0">Prompt</span>
+          <span className="text-[11px] text-foreground/70 truncate">{promptPreview}</span>
+        </button>
+        {isLatest && (
+          <button
+            type="button"
+            onClick={() => { setPromptExpanded(true); setIsEditing(true); setTimeout(() => editTextareaRef.current?.focus(), 50) }}
+            className="shrink-0 p-1.5 rounded-md border border-border hover:bg-muted transition-colors text-muted-foreground hover:text-foreground"
+            title="Edit prompt"
+          >
+            <Pencil className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
+      {promptExpanded && (
+        <div className="bg-muted/30 border border-border rounded-lg px-3 py-2">
+          {isEditing && isLatest ? (
+            <div className="space-y-1.5">
+              <textarea
+                ref={editTextareaRef}
+                value={editedPrompt}
+                onChange={(e) => setEditedPrompt(e.target.value)}
+                className="w-full text-xs text-foreground leading-relaxed bg-transparent border-none outline-none resize-none min-h-[60px]"
+                rows={4}
+                maxLength={1500}
+              />
+              <div className="flex items-center gap-1.5 justify-end">
+                <span className="text-[9px] text-muted-foreground mr-auto">{editedPrompt.length}/1500</span>
+                <button
+                  type="button"
+                  onClick={() => { setEditedPrompt(refinedPrompt); setIsEditing(false) }}
+                  className="text-[10px] text-muted-foreground hover:text-foreground transition-colors px-1.5 py-0.5"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setIsEditing(false) }}
+                  className="text-[10px] font-medium text-primary hover:text-primary/80 transition-colors px-1.5 py-0.5"
+                >
+                  Save
+                </button>
+              </div>
+            </div>
+          ) : (
+            <p className="text-xs text-foreground leading-relaxed">{activePrompt}</p>
+          )}
+        </div>
+      )}
+
+      {/* Step progress — shown when swap flow is active */}
+      {showSwapFrame && isActive && (
+        <div className="rounded-lg border border-border bg-card px-3 py-2.5 space-y-1">
+          <StepIndicator label="Prompt refined" status={steps.refine} />
+          <StepIndicator
+            label={
+              steps.image === 'error' ? 'Image generation failed'
+              : steps.image === 'active' ? rotatingMsg
+              : steps.image === 'done' ? 'First frame ready'
+              : 'Generate first frame'
+            }
+            status={steps.image}
+          />
+          <StepIndicator label="Generate video" status={steps.video} />
+
+          {isSwapLoading && (
+            <button
+              type="button"
+              onClick={onSwapCancel}
+              className="mt-1 text-[10px] text-muted-foreground hover:text-foreground transition-colors"
+            >
+              Cancel
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Cached frame for previous (non-latest) refined prompts */}
+      {!isLatest && cachedFrameUrl && (
+        <div className="rounded-lg overflow-hidden border border-border opacity-70">
+          <img
+            src={cachedFrameUrl}
+            alt="Previously generated frame"
+            className="w-full aspect-video object-cover"
+          />
+          <div className="px-2 py-1 bg-muted/50 text-[10px] text-muted-foreground flex items-center gap-1">
+            <ImageIcon className="h-2.5 w-2.5" />
+            Previous frame
+          </div>
+        </div>
+      )}
+
+      {/* Frame preview on review — only on latest */}
+      {isLatest && swapState === 'reviewing' && swapFrameUrl && (
+        <div className="space-y-2">
+          <div className="rounded-lg overflow-hidden border border-border">
+            <img
+              src={swapFrameUrl}
+              alt="Generated first frame"
+              className="w-full aspect-video object-cover"
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onSwapRetry}
+              className="inline-flex items-center gap-1 rounded-md border border-input bg-background px-2 py-1 text-[10px] font-medium text-foreground hover:bg-accent transition-colors"
+            >
+              <RotateCcw className="h-2.5 w-2.5" />
+              Regenerate
+            </button>
+            <button
+              type="button"
+              onClick={onSwapApprove}
+              className="inline-flex items-center gap-1 rounded-md bg-primary px-2 py-1 text-[10px] font-medium text-white hover:bg-primary/90 transition-colors"
+            >
+              <Check className="h-2.5 w-2.5" />
+              Use frame & generate video
+            </button>
+            <button
+              type="button"
+              onClick={onSwapCancel}
+              className="ml-auto text-[10px] text-muted-foreground hover:text-foreground transition-colors"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Error state — only on latest */}
+      {isLatest && swapState === 'error' && (
+        <div className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 space-y-2">
+          <p className="text-[11px] text-destructive">{swapError}</p>
+
+          {/* Collapsible prompt used for this generation */}
+          <div className="space-y-1.5">
+            <button
+              type="button"
+              onClick={() => setPromptExpanded(prev => !prev)}
+              className="flex items-center gap-1 text-[10px] text-muted-foreground hover:text-foreground transition-colors"
+            >
+              <ChevronRight className={`h-2.5 w-2.5 transition-transform ${promptExpanded ? 'rotate-90' : ''}`} />
+              View prompt used
+            </button>
+            {promptExpanded && (
+              <div className="bg-background/60 border border-border rounded-md px-2.5 py-2">
+                {isEditing ? (
+                  <div className="space-y-1.5">
+                    <textarea
+                      ref={editTextareaRef}
+                      value={editedPrompt}
+                      onChange={(e) => setEditedPrompt(e.target.value)}
+                      className="w-full text-xs text-foreground leading-relaxed bg-transparent border-none outline-none resize-none min-h-[60px]"
+                      rows={4}
+                      maxLength={1500}
+                    />
+                    <div className="flex items-center gap-1.5 justify-end">
+                      <span className="text-[9px] text-muted-foreground mr-auto">{editedPrompt.length}/1500</span>
+                      <button type="button" onClick={() => { setEditedPrompt(refinedPrompt); setIsEditing(false) }}
+                        className="text-[10px] text-muted-foreground hover:text-foreground transition-colors px-1.5 py-0.5">Cancel</button>
+                      <button type="button" onClick={() => setIsEditing(false)}
+                        className="text-[10px] font-medium text-primary hover:text-primary/80 transition-colors px-1.5 py-0.5">Save</button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-start gap-1.5">
+                    <p className="text-xs text-foreground/80 leading-relaxed flex-1">{activePrompt}</p>
+                    <button
+                      type="button"
+                      onClick={() => { setIsEditing(true); setTimeout(() => editTextareaRef.current?.focus(), 50) }}
+                      className="shrink-0 p-1 rounded hover:bg-muted transition-colors text-muted-foreground hover:text-foreground"
+                      title="Edit prompt"
+                    >
+                      <Pencil className="h-3 w-3" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onSwapFrame(activePrompt)}
+              className="inline-flex items-center gap-1 rounded-md border border-input bg-background px-2 py-1 text-[10px] font-medium text-foreground hover:bg-accent transition-colors"
+            >
+              <RotateCcw className="h-2.5 w-2.5" />
+              {editedPrompt !== refinedPrompt ? 'Retry with edited prompt' : 'Try Again'}
+            </button>
+            <button
+              type="button"
+              onClick={onSwapCancel}
+              className="text-[10px] text-muted-foreground hover:text-foreground transition-colors"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Action buttons — hidden during active swap flow */}
+      {isLatest && !isActive && (
+        <>
+          <GenerateButtonGroup
+            refinedPrompt={activePrompt}
+            availableSlots={availableSlots}
+            showSwapFrame={showSwapFrame}
+            isSwapLoading={isSwapLoading}
+            onGenerateNow={onGenerateNow}
+            onUsePrompt={onUsePrompt}
+            onSwapFrame={onSwapFrame}
+          />
+          {availableSlots <= 0 && (
+            <p className="text-[10px] text-amber-400 mt-1">Max concurrent videos reached — wait for a video to finish before generating.</p>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
+// ── Split button: "Generate now" with dropdown for secondary options ──
+
+function GenerateButtonGroup({
+  refinedPrompt,
+  availableSlots,
+  showSwapFrame,
+  isSwapLoading,
+  onGenerateNow,
+  onUsePrompt,
+  onSwapFrame,
+}: {
+  refinedPrompt: string
+  availableSlots: number
+  showSwapFrame: boolean
+  isSwapLoading: boolean
+  onGenerateNow: (prompt: string) => void
+  onUsePrompt: (prompt: string) => void
+  onSwapFrame: (prompt: string) => void
+}) {
+  const [dropdownOpen, setDropdownOpen] = useState(false)
+  const dropdownRef = useRef<HTMLDivElement>(null)
+
+  // Close dropdown on outside click
+  useEffect(() => {
+    if (!dropdownOpen) return
+    function handleClick(e: MouseEvent) {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+        setDropdownOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', handleClick)
+    return () => document.removeEventListener('mousedown', handleClick)
+  }, [dropdownOpen])
+
+  const disabled = availableSlots <= 0
+
+  // Primary action: if swap-eligible → swap frame + generate, else → generate directly
+  function handlePrimary() {
+    if (showSwapFrame) {
+      onSwapFrame(refinedPrompt)
+    } else {
+      onGenerateNow(refinedPrompt)
+    }
+  }
+
+  return (
+    <div className="flex items-center gap-2 flex-wrap">
+      {/* Split button */}
+      <div className="relative inline-flex" ref={dropdownRef}>
+        <button
+          type="button"
+          onClick={handlePrimary}
+          disabled={disabled || isSwapLoading}
+          className="inline-flex items-center gap-1 rounded-l-md bg-primary px-2.5 py-1 text-[11px] font-medium text-white hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          title={disabled ? 'No available slots — wait for a video to finish' : showSwapFrame ? 'Generate corrected frame, then create video' : 'Generate video with this prompt'}
+        >
+          <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+          </svg>
+          Generate now
+        </button>
+        <button
+          type="button"
+          onClick={() => setDropdownOpen(prev => !prev)}
+          disabled={disabled}
+          className="inline-flex items-center rounded-r-md border-l border-white/20 bg-primary px-1 py-1 text-white hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          aria-label="More generate options"
+        >
+          <ChevronDown className="h-3 w-3" />
+        </button>
+
+        {/* Dropdown menu */}
+        {dropdownOpen && (
+          <div className="absolute right-0 top-full mt-1 z-50 min-w-[160px] rounded-md border border-border bg-popover shadow-md py-1">
+            <button
+              type="button"
+              onClick={() => {
+                setDropdownOpen(false)
+                onUsePrompt(refinedPrompt)
+              }}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-[11px] text-foreground hover:bg-accent transition-colors"
+            >
+              <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+              </svg>
+              Use this prompt
+            </button>
+            {showSwapFrame && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDropdownOpen(false)
+                  onGenerateNow(refinedPrompt)
+                }}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-[11px] text-foreground hover:bg-accent transition-colors"
+              >
+                <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+                Generate without frame
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  )
 }
 
 export function RefinementChatMessages({
@@ -202,8 +685,124 @@ export function RefinementChatMessages({
   onInputChange,
   onUsePrompt,
   onGenerateNow,
+  onSwapFrameGenerate,
+  swapFrameConfig,
   onKeyDown,
 }: RefinementChatMessagesProps) {
+  const [swapState, setSwapState] = useState<SwapFlowState>('idle')
+  const [swapFrameUrl, setSwapFrameUrl] = useState<string | null>(null)
+  const [swapError, setSwapError] = useState('')
+  const [swapMismatch, setSwapMismatch] = useState('')
+  const [swapPromptForGenerate, setSwapPromptForGenerate] = useState('')
+  const swapAbortRef = useRef<AbortController | null>(null)
+  const autoSwapTriggeredRef = useRef<string | null>(null)
+  // Per-prompt frame cache: maps refinedPrompt text → generated frame URL
+  const [frameCache, setFrameCache] = useState<Record<string, string>>({})
+
+  // Cleanup on unmount
+  useEffect(() => {
+    return () => { swapAbortRef.current?.abort() }
+  }, [])
+
+  const isSwapEligible = swapFrameConfig?.isEligible && !!onSwapFrameGenerate
+
+  // Auto-start image generation when a new refined prompt appears (swap-eligible videos only)
+  const latestRefinedPrompt = messages.filter(m => m.role === 'assistant' && (m as { refinedPrompt?: string }).refinedPrompt).pop()
+  const latestRefinedPromptText = (latestRefinedPrompt as { refinedPrompt?: string } | undefined)?.refinedPrompt
+  // Reset swap state when a NEW refined prompt arrives (user refined again)
+  useEffect(() => {
+    if (latestRefinedPromptText && latestRefinedPromptText !== autoSwapTriggeredRef.current) {
+      // Abort any in-flight request and reset state for the new prompt
+      swapAbortRef.current?.abort()
+      setSwapState('idle')
+      setSwapFrameUrl(null)
+      setSwapError('')
+      setSwapMismatch('')
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [latestRefinedPromptText])
+
+  // Auto-start image generation for the latest refined prompt
+  useEffect(() => {
+    if (
+      isSwapEligible &&
+      latestRefinedPromptText &&
+      latestRefinedPromptText !== autoSwapTriggeredRef.current &&
+      swapState === 'idle' &&
+      availableSlots > 0
+    ) {
+      autoSwapTriggeredRef.current = latestRefinedPromptText
+      handleSwapFrame(latestRefinedPromptText)
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [latestRefinedPromptText, isSwapEligible, swapState])
+
+  async function handleSwapFrame(refinedPrompt: string) {
+    if (!swapFrameConfig?.videoId) return
+
+    const controller = new AbortController()
+    swapAbortRef.current = controller
+    setSwapState('generating')
+    setSwapError('')
+    setSwapFrameUrl(null)
+    setSwapPromptForGenerate(refinedPrompt)
+
+    try {
+      // Direct mode: pass refined prompt → Seedream generates image → upload
+      // No frame capture or Gemini analysis needed — the user already told us what to change
+      const res = await fetch('/api/ai-videos/swap-frame', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          videoId: swapFrameConfig.videoId,
+          refinedPrompt,
+        }),
+        signal: controller.signal,
+      })
+
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({ error: 'Something went wrong' }))
+        throw new Error(data.error || 'Failed to generate frame')
+      }
+
+      const data = await res.json()
+      if (controller.signal.aborted) return
+
+      setSwapFrameUrl(data.frameUrl)
+      setSwapMismatch(data.mismatchSummary || '')
+      setSwapState('reviewing')
+      // Cache the frame URL for this prompt so it persists across re-refinements
+      setFrameCache(prev => ({ ...prev, [refinedPrompt]: data.frameUrl }))
+    } catch (err) {
+      if ((err as Error).name === 'AbortError') return
+      setSwapError((err as Error).message || 'Something went wrong')
+      setSwapState('error')
+    }
+  }
+
+  function handleSwapApprove() {
+    if (swapFrameUrl && swapPromptForGenerate && onSwapFrameGenerate) {
+      setSwapState('approved')
+      onSwapFrameGenerate(swapPromptForGenerate, swapFrameUrl)
+    }
+  }
+
+  function handleSwapRetry() {
+    if (swapPromptForGenerate) {
+      handleSwapFrame(swapPromptForGenerate)
+    }
+  }
+
+  function handleSwapCancel() {
+    swapAbortRef.current?.abort()
+    setSwapState('idle')
+    setSwapFrameUrl(null)
+    setSwapError('')
+  }
+
+  const isSwapLoading = swapState === 'capturing' || swapState === 'analyzing' || swapState === 'generating'
+  const showSwapFrame = isSwapEligible
+
   function handleKeyDown(e: React.KeyboardEvent) {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
@@ -216,7 +815,16 @@ export function RefinementChatMessages({
     <>
       {/* Messages */}
       <div className="flex-1 overflow-y-auto p-4 space-y-3">
-        {messages.map((msg, i) => (
+        {(() => {
+          // Find index of the last message with a refined prompt
+          let lastRefinedIdx = -1
+          for (let j = messages.length - 1; j >= 0; j--) {
+            if (messages[j].role === 'assistant' && (messages[j] as { refinedPrompt?: string }).refinedPrompt) {
+              lastRefinedIdx = j
+              break
+            }
+          }
+          return messages.map((msg, i) => (
           <div key={i} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
             <div className="max-w-[90%] space-y-2">
               <div
@@ -243,44 +851,28 @@ export function RefinementChatMessages({
               </div>
 
               {msg.role === 'assistant' && msg.refinedPrompt && (
-                <div className="space-y-2">
-                  <div className="bg-muted/50 border border-border rounded-lg px-3 py-2">
-                    <p className="text-[10px] font-medium text-muted-foreground uppercase tracking-wide mb-1">Refined prompt</p>
-                    <p className="text-xs text-foreground leading-relaxed">{msg.refinedPrompt}</p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onUsePrompt(msg.refinedPrompt!)}
-                      className="inline-flex items-center gap-1 rounded-md border border-input bg-background px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-accent transition-colors"
-                    >
-                      <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-                      </svg>
-                      Use this prompt
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onGenerateNow(msg.refinedPrompt!)}
-                      disabled={availableSlots <= 0}
-                      className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-[11px] font-medium text-white hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                      title={availableSlots <= 0 ? 'No available slots — wait for a video to finish' : undefined}
-                    >
-                      <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                      </svg>
-                      Generate now
-                    </button>
-                  </div>
-                  {availableSlots <= 0 && (
-                    <p className="text-[10px] text-amber-400 mt-1">Max concurrent videos reached — wait for a video to finish before generating.</p>
-                  )}
-                </div>
+                <RefinedPromptCard
+                  refinedPrompt={msg.refinedPrompt}
+                  availableSlots={availableSlots}
+                  showSwapFrame={!!showSwapFrame}
+                  isLatest={i === lastRefinedIdx}
+                  isSwapLoading={isSwapLoading}
+                  swapState={swapState}
+                  swapFrameUrl={swapFrameUrl}
+                  swapError={swapError}
+                  swapMismatch={swapMismatch}
+                  cachedFrameUrl={frameCache[msg.refinedPrompt] || null}
+                  onGenerateNow={onGenerateNow}
+                  onUsePrompt={onUsePrompt}
+                  onSwapFrame={handleSwapFrame}
+                  onSwapApprove={handleSwapApprove}
+                  onSwapRetry={handleSwapRetry}
+                  onSwapCancel={handleSwapCancel}
+                />
               )}
             </div>
           </div>
-        ))}
+        ))})()}
 
         {isTyping && (
           <div className="flex justify-start">
