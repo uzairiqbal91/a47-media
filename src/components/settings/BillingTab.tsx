@@ -32,40 +32,50 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
   const zapRef = useRef<HTMLDivElement>(null)
   const previousBalanceRef = useRef(initialBalance ?? 0)
 
+  // Poll for updated balance after Stripe purchase (webhook can take 3-15s)
+  const pollForBalance = useCallback(async () => {
+    const maxAttempts = 5
+    const intervalMs = 3000
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      await new Promise(r => setTimeout(r, intervalMs))
+      try {
+        const res = await fetch('/api/credits')
+        if (res.ok) {
+          const data = await res.json()
+          const newBalance = data.balance
+          if (newBalance !== previousBalanceRef.current) {
+            const added = newBalance - previousBalanceRef.current
+            setCelebrationCredits(added > 0 ? added : null)
+            setShouldAnimateCounter(true)
+            setBalance(newBalance)
+            fetchTransactions()
+            return
+          }
+        }
+      } catch {
+        // Continue polling
+      }
+    }
+
+    // Webhook didn't arrive in time — show toast as fallback
+    toast.success('Payment received! Your credits will appear shortly.')
+    fetchTransactions()
+  }, [])
+
   // Handle success/cancel redirect from Stripe
   useEffect(() => {
     const success = searchParams.get('success')
     const cancelled = searchParams.get('cancelled')
 
     if (success === 'true') {
-      // Clean up URL params
       router.replace('/dashboard/settings?tab=billing')
-      // Re-fetch balance after short delay (webhook race condition)
-      setTimeout(async () => {
-        try {
-          const res = await fetch('/api/credits')
-          if (res.ok) {
-            const data = await res.json()
-            const newBalance = data.balance
-            if (newBalance !== previousBalanceRef.current) {
-              const added = newBalance - previousBalanceRef.current
-              setCelebrationCredits(added > 0 ? added : null)
-              setShouldAnimateCounter(true)
-            } else {
-              toast.success('Payment received! Your credits will appear shortly.')
-            }
-            setBalance(newBalance)
-          }
-        } catch {
-          toast.success('Payment received! Your credits will appear shortly.')
-        }
-        fetchTransactions()
-      }, 3000)
+      pollForBalance()
     } else if (cancelled === 'true') {
       toast('Purchase cancelled. No charges were made.')
       router.replace('/dashboard/settings?tab=billing')
     }
-  }, [searchParams, router])
+  }, [searchParams, router, pollForBalance])
 
   useEffect(() => {
     fetchTransactions()

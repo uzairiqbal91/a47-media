@@ -29,6 +29,8 @@ export function AnimatedCreditCounter({
   const [isAnimating, setIsAnimating] = useState(false)
   const completedDigits = useRef(0)
   const totalChangedDigits = useRef(0)
+  const onCompleteRef = useRef(onAnimationComplete)
+  onCompleteRef.current = onAnimationComplete
 
   useEffect(() => {
     if (animate && value !== prevValueRef.current) {
@@ -37,23 +39,22 @@ export function AnimatedCreditCounter({
       completedDigits.current = 0
 
       if (reducedMotion) {
-        // Skip animation, just update
         prevValueRef.current = value
         setIsAnimating(false)
-        onAnimationComplete?.()
+        onCompleteRef.current?.()
       }
     } else {
       setDisplayValue(value)
       prevValueRef.current = value
     }
-  }, [value, animate, reducedMotion, onAnimationComplete])
+  }, [value, animate, reducedMotion])
 
   const handleDigitComplete = () => {
     completedDigits.current += 1
     if (completedDigits.current >= totalChangedDigits.current) {
       setIsAnimating(false)
       prevValueRef.current = displayValue
-      onAnimationComplete?.()
+      onCompleteRef.current?.()
     }
   }
 
