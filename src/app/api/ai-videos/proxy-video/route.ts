@@ -14,6 +14,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
 
+export const maxDuration = 30
+
 // Only fetch first 2MB — enough for metadata + first keyframe
 const MAX_BYTES = 2 * 1024 * 1024
 
@@ -31,13 +33,35 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'URL not allowed' }, { status: 403 })
     }
 
-    // Fetch with Range header to limit bandwidth
-    const res = await fetch(url, {
-      headers: { Range: `bytes=0-${MAX_BYTES - 1}` },
-    })
+    // Fetch with Range header to limit bandwidth; reject redirects to prevent SSRF bypass
+    const fetchController = new AbortController()
+    const fetchTimeout = setTimeout(() => fetchController.abort(), 20_000)
+    let res: Response
+    try {
+      res = await fetch(url, {
+        headers: { Range: `bytes=0-${MAX_BYTES - 1}` },
+        redirect: 'error',
+        signal: fetchController.signal,
+      })
+    } catch (fetchErr) {
+      clearTimeout(fetchTimeout)
+      if ((fetchErr as Error).name === 'AbortError') {
+        return NextResponse.json({ error: 'CDN request timed out' }, { status: 504 })
+      }
+      // redirect: 'error' throws TypeError on redirect responses
+      return NextResponse.json({ error: 'Failed to fetch video' }, { status: 502 })
+    } finally {
+      clearTimeout(fetchTimeout)
+    }
 
     if (!res.ok && res.status !== 206) {
       return NextResponse.json({ error: 'Failed to fetch video' }, { status: 502 })
+    }
+
+    // Guard against CDN ignoring Range header and returning full video
+    const contentLength = parseInt(res.headers.get('content-length') || '0', 10)
+    if (contentLength > MAX_BYTES * 2) {
+      return NextResponse.json({ error: 'Response too large' }, { status: 502 })
     }
 
     const contentType = res.headers.get('content-type') || 'video/mp4'
@@ -47,13 +71,11 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Empty response from CDN' }, { status: 502 })
     }
 
-    // Stream back with permissive CORS (same-origin anyway, but explicit for clarity)
     return new NextResponse(body, {
       status: 200,
       headers: {
         'Content-Type': contentType,
-        'Access-Control-Allow-Origin': '*',
-        'Cache-Control': 'private, max-age=300', // 5 min cache
+        'Cache-Control': 'private, max-age=300',
       },
     })
   } catch (error) {
