@@ -1,12 +1,15 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { useSearchParams, useRouter } from 'next/navigation'
+import { motion } from 'motion/react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card'
 import { Zap, ArrowUpRight, ArrowDownRight, Receipt, Sparkles, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
+import { AnimatedCreditCounter } from './AnimatedCreditCounter'
+import { useReducedMotion } from '@/hooks/useReducedMotion'
 import type { CreditTransaction } from '@/types/database'
 import { PRICING_TIERS } from '@/lib/credits/constants'
 
@@ -19,8 +22,15 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
   const [transactions, setTransactions] = useState<CreditTransaction[]>([])
   const [isLoadingTransactions, setIsLoadingTransactions] = useState(false)
   const [loadingTier, setLoadingTier] = useState<string | null>(null)
+  const [shouldAnimateCounter, setShouldAnimateCounter] = useState(false)
+  const [celebrationCredits, setCelebrationCredits] = useState<number | null>(null)
+  const [showPoweredUp, setShowPoweredUp] = useState(false)
+  const [zapBurst, setZapBurst] = useState(false)
   const searchParams = useSearchParams()
   const router = useRouter()
+  const reducedMotion = useReducedMotion()
+  const zapRef = useRef<HTMLDivElement>(null)
+  const previousBalanceRef = useRef(initialBalance ?? 0)
 
   // Handle success/cancel redirect from Stripe
   useEffect(() => {
@@ -28,7 +38,6 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
     const cancelled = searchParams.get('cancelled')
 
     if (success === 'true') {
-      toast.success('Payment received! Your credits will appear shortly.')
       // Clean up URL params
       router.replace('/dashboard/settings?tab=billing')
       // Re-fetch balance after short delay (webhook race condition)
@@ -37,9 +46,19 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
           const res = await fetch('/api/credits')
           if (res.ok) {
             const data = await res.json()
-            setBalance(data.balance)
+            const newBalance = data.balance
+            if (newBalance !== previousBalanceRef.current) {
+              const added = newBalance - previousBalanceRef.current
+              setCelebrationCredits(added > 0 ? added : null)
+              setShouldAnimateCounter(true)
+            } else {
+              toast.success('Payment received! Your credits will appear shortly.')
+            }
+            setBalance(newBalance)
           }
-        } catch { /* silent */ }
+        } catch {
+          toast.success('Payment received! Your credits will appear shortly.')
+        }
         fetchTransactions()
       }, 3000)
     } else if (cancelled === 'true') {
@@ -51,6 +70,37 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
   useEffect(() => {
     fetchTransactions()
   }, [])
+
+  const handleCounterComplete = useCallback(() => {
+    setShouldAnimateCounter(false)
+    previousBalanceRef.current = balance
+
+    // Fire celebration effects
+    setZapBurst(true)
+    setShowPoweredUp(true)
+
+    // Confetti burst
+    if (!reducedMotion) {
+      try {
+        import('canvas-confetti').then(({ default: confetti }) => {
+          confetti({
+            particleCount: 60,
+            spread: 70,
+            origin: { x: 0.5, y: 0.3 },
+            colors: ['#FF3C51', '#FFD600', '#FFFFFF'],
+            disableForReducedMotion: true,
+          })
+        })
+      } catch {
+        // Confetti is enhancement-only, fail silently
+      }
+    }
+
+    // Reset burst after animation
+    setTimeout(() => setZapBurst(false), 500)
+    // Dismiss powered up message after 3s
+    setTimeout(() => setShowPoweredUp(false), 3000)
+  }, [balance, reducedMotion])
 
   const handleBuyCredits = useCallback(async (tierName: string) => {
     setLoadingTier(tierName)
@@ -106,16 +156,39 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
       {/* Credit Balance Hero */}
       <Card className="hover:shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)] hover:translate-y-0">
         <CardContent className="p-8 text-center">
-        <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-primary/10 mb-4">
+        <div
+          ref={zapRef}
+          className={`inline-flex items-center justify-center w-16 h-16 rounded-full bg-primary/10 mb-4 billing-zap-glow ${zapBurst ? 'billing-zap-burst' : ''}`}
+        >
           <Zap className="h-8 w-8 text-primary" />
         </div>
-        <h3 className="font-display text-5xl font-bold text-foreground mb-1">
-          {balance}
-        </h3>
+        <div className="mb-1">
+          <AnimatedCreditCounter
+            value={balance}
+            animate={shouldAnimateCounter}
+            onAnimationComplete={handleCounterComplete}
+          />
+        </div>
         <p className="text-muted-foreground font-sans mb-2">
           Credits Available
         </p>
-        <p className="text-xs text-muted-foreground">Credits never expire</p>
+
+        {/* Powered Up message */}
+        {showPoweredUp && celebrationCredits && (
+          <motion.p
+            className="text-sm font-bold text-primary font-sans"
+            initial={reducedMotion ? { opacity: 1 } : { opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.5, ease: [0.23, 1, 0.32, 1] }}
+          >
+            Powered up! +{celebrationCredits.toLocaleString()} credits
+          </motion.p>
+        )}
+
+        {!showPoweredUp && (
+          <p className="text-xs text-muted-foreground">Credits never expire</p>
+        )}
         </CardContent>
       </Card>
 
@@ -142,7 +215,7 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
                 key={tier.name}
                 className={`relative rounded-lg border p-4 text-center transition-colors ${
                   isPopular
-                    ? 'border-primary bg-primary/5 ring-1 ring-primary/20'
+                    ? 'border-primary bg-primary/5 ring-1 ring-primary/20 billing-shimmer-border'
                     : 'border-border bg-background'
                 }`}
               >
@@ -164,21 +237,26 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
                 <p className="text-xs text-muted-foreground mb-3">
                   ${tier.perCredit.toFixed(tier.perCredit < 0.2 ? 3 : 2)}/credit
                 </p>
-                <Button
-                  variant={isPopular ? 'default' : 'outline'}
-                  size="sm"
-                  disabled={loadingTier !== null || balance + tier.credits > 100000}
-                  onClick={() => handleBuyCredits(tier.name)}
-                  className="w-full font-sans font-semibold"
+                <motion.div
+                  whileTap={reducedMotion ? undefined : { scale: 0.95 }}
+                  transition={{ duration: 0.15 }}
                 >
-                  {loadingTier === tier.name ? (
-                    <><Loader2 className="h-3 w-3 animate-spin mr-1" /> Processing...</>
-                  ) : balance + tier.credits > 100000 ? (
-                    'Exceeds Limit'
-                  ) : (
-                    'Buy Credits'
-                  )}
-                </Button>
+                  <Button
+                    variant={isPopular ? 'default' : 'outline'}
+                    size="sm"
+                    disabled={loadingTier !== null || balance + tier.credits > 100000}
+                    onClick={() => handleBuyCredits(tier.name)}
+                    className="w-full font-sans font-semibold"
+                  >
+                    {loadingTier === tier.name ? (
+                      <><Loader2 className="h-3 w-3 animate-spin mr-1" /> Processing...</>
+                    ) : balance + tier.credits > 100000 ? (
+                      'Exceeds Limit'
+                    ) : (
+                      'Buy Credits'
+                    )}
+                  </Button>
+                </motion.div>
               </div>
             )
           })}
