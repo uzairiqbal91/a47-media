@@ -22,7 +22,9 @@ export default function ForgotPasswordPage() {
 
     try {
       const supabase = createClient()
-      const redirectUrl = `${window.location.origin}/auth/callback?next=/auth/reset-password`
+
+      // Path-only URL so Supabase redirect allowlist matches (query strings often fall back to Site URL).
+      const redirectUrl = `${window.location.origin}/auth/recovery-callback`
 
       const { error: resetError } = await supabase.auth.resetPasswordForEmail(email, {
         redirectTo: redirectUrl,
