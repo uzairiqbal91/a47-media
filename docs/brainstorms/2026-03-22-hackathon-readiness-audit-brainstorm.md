@@ -51,15 +51,15 @@
 | 4 | **Set `BYTEPLUS_WEBHOOK_SECRET` on Vercel** | Andre | CHECK — Webhook won't work without this | Falls back to 60s polling = slower UX |
 | 5 | **Set `CRON_SECRET` on Vercel** | Andre | CHECK — Queue drain cron needs this | Queue stops draining on missed webhooks |
 | 6 | **Disable Supabase spend cap** | Andre | PENDING — If storage/egress hits limit, ALL routes return 500 | Entire platform goes down mid-event |
-| 7 | **Auto-credit on signup** | Ken/Andre | PENDING — Users sign up themselves. Need auto-credit trigger (240 credits on signup) | Users sign up but have 0 credits |
+| 7 | **Auto-credit on signup** | Ken/Andre | ✅ RESOLVED — Default 30 credits on signup. Hackathon users claim 240 credits via redemption code on event day. | Users sign up but have 0 credits |
 
 ### P1 — Should Fix (Significant Impact)
 
 | # | Item | Owner | Effort | Risk if Skipped |
 |---|------|-------|--------|-----------------|
-| 8 | **Basic prompt blocklist** | Ken | 2-3 hrs | NSFW content → BytePlus TOS violation → $20K account suspended |
-| 9 | **`/api/health` endpoint** | Ken | 30 min | Can't diagnose issues during live event |
-| 10 | **Clean up stress test data** | Ken | 1 hr | 2.18 GB of test data cluttering storage + 997 test rows (plan exists) |
+| 8 | **~~Basic prompt blocklist~~** | ~~Ken~~ | ~~2-3 hrs~~ | SKIPPED — Accepted risk for 4hr event |
+| 9 | **~~`/api/health` endpoint~~** | ~~Ken~~ | ~~30 min~~ | SKIPPED — Monitoring via Vercel + Supabase dashboards directly |
+| 10 | **Clean up stress test data** | Ken | 1 hr | ✅ DONE (Mar 24) — All test data removed, verified clean |
 
 ### P2 — Nice to Have
 

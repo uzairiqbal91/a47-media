@@ -1,11 +1,12 @@
 'use client'
 
+import { ChevronLeft } from 'lucide-react'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import { useRefinementChat, RefinementChatMessages } from './useRefinementChat'
 
 interface VideoRefinementChatProps {
   video: AiVideoGeneration
-  onComplete: (prompt: string, options: Record<string, unknown>, action: 'prefill' | 'generate') => void
+  onComplete: (prompt: string, options: Record<string, unknown>, action: 'prefill' | 'generate', frameBase64?: string) => void
   onBack: () => void
   availableSlots: number
 }
@@ -26,13 +27,11 @@ export function VideoRefinementChat({ video, onComplete, onBack, availableSlots 
           className="p-1 rounded hover:bg-muted transition-colors text-muted-foreground hover:text-foreground"
           aria-label="Back to form"
         >
-          <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-          </svg>
+          <ChevronLeft className="h-4 w-4" />
         </button>
         <div className="flex-1 min-w-0">
           <h3 className="text-sm font-semibold text-foreground">Refine Prompt</h3>
-          <p className="text-[10px] text-muted-foreground truncate">{video.prompt}</p>
+          <p className="text-xs text-muted-foreground truncate">{video.prompt}</p>
         </div>
       </div>
 
@@ -45,13 +44,13 @@ export function VideoRefinementChat({ video, onComplete, onBack, availableSlots 
         messagesEndRef={chat.messagesEndRef}
         textareaRef={chat.textareaRef}
         availableSlots={availableSlots}
+        capturedFrames={chat.capturedFrames}
+        selectedFrameIndex={chat.selectedFrameIndex}
+        onSelectFrame={chat.setSelectedFrameIndex}
         onSend={chat.sendMessage}
         onInputChange={chat.handleInputChange}
         onUsePrompt={(prompt) => onComplete(prompt, video.options, 'prefill')}
-        onGenerateNow={(prompt) => {
-          const { firstFrameUrl: _old, ...optionsWithoutFrame } = video.options as Record<string, unknown>
-          onComplete(prompt, optionsWithoutFrame, 'generate')
-        }}
+        onGenerateNow={(prompt, frameBase64) => onComplete(prompt, video.options, 'generate', frameBase64)}
         swapFrameConfig={isSwapEligible ? {
           videoUrl: video.video_url || '',
           videoId: video.id,

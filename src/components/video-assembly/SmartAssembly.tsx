@@ -108,7 +108,7 @@ export function SmartAssembly({
   return (
     <div className="flex flex-col h-full">
       {/* Top bar */}
-      <div className="px-6 py-3 bg-white border-b border-black/10 flex items-center gap-4 flex-shrink-0">
+      <div className="px-6 py-3 bg-card border-b border-black/10 flex items-center gap-4 flex-shrink-0">
         <div className="flex-1">
           <span className="text-[13px] font-semibold">
             🎬 {scenes.length} scenes · {formatDuration(totalDuration)} duration
@@ -182,8 +182,8 @@ export function SmartAssembly({
         </div>
 
         {/* Detail panel */}
-        <div className="w-[320px] bg-white border-l border-black/10 overflow-y-auto p-5 flex-shrink-0">
-          <h3 className="font-['Saira_Semi_Condensed',sans-serif] font-semibold text-base mb-4">
+        <div className="w-[320px] bg-card border-l border-black/10 overflow-y-auto p-5 flex-shrink-0">
+          <h3 className="font-display font-semibold text-base mb-4">
             Scene {(selectedScene?.index ?? 0) + 1}: {selectedScene?.title}
           </h3>
 
@@ -226,7 +226,7 @@ export function SmartAssembly({
               <textarea
                 value={selectedScene?.caption ?? ''}
                 readOnly
-                className="w-full border border-black/10 rounded-lg p-3 text-[12px] font-['Montserrat',sans-serif] resize-none h-20 bg-muted/30"
+                className="w-full border border-black/10 rounded-lg p-3 text-[12px] font-sans resize-none h-20 bg-muted/30"
               />
             </div>
 

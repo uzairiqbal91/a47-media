@@ -212,7 +212,7 @@ export function InstagramPostModal({
     <Dialog open={open} onOpenChange={handleClose}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold flex items-center gap-2">
+          <DialogTitle className="font-display text-xl font-bold flex items-center gap-2">
             <Instagram className="h-5 w-5 text-[#E4405F]" />
             {postType === 'single_image'
               ? 'Post image to Instagram'
@@ -226,10 +226,10 @@ export function InstagramPostModal({
           <div className="py-4 space-y-4">
             <div className="flex flex-col items-center gap-3">
               <CheckCircle className="w-12 h-12 text-emerald-500" />
-              <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-lg font-bold text-foreground">
+              <h3 className="font-display text-lg font-bold text-foreground">
                 {permalink ? 'Reel Published!' : 'Publishing in Progress'}
               </h3>
-              <p className="text-sm text-muted-foreground text-center font-['Montserrat',sans-serif]">
+              <p className="text-sm text-muted-foreground text-center font-sans">
                 {permalink
                   ? 'Your Reel has been published to Instagram.'
                   : 'Your Reel is being published. It may take a few minutes to appear.'}
@@ -240,7 +240,7 @@ export function InstagramPostModal({
                 href={permalink}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="flex items-center justify-center gap-2 text-sm text-primary hover:text-primary/80 font-semibold font-['Montserrat',sans-serif]"
+                className="flex items-center justify-center gap-2 text-sm text-primary hover:text-primary/80 font-semibold font-sans"
               >
                 <ExternalLink className="w-4 h-4" />
                 View on Instagram
@@ -257,14 +257,14 @@ export function InstagramPostModal({
         {modalState !== 'success' && (
           <form onSubmit={handleSubmit} className="space-y-4">
             {modalState === 'error' && (
-              <div className="bg-destructive/5 border border-destructive/20 rounded-lg p-3 text-sm text-destructive font-['Montserrat',sans-serif] flex items-start gap-2">
+              <div className="bg-destructive/5 border border-destructive/20 rounded-lg p-3 text-sm text-destructive font-sans flex items-start gap-2">
                 <AlertCircle className="w-4 h-4 mt-0.5" />
                 <span>{errorMessage}</span>
               </div>
             )}
 
             <div className="space-y-2">
-              <label className="text-sm font-semibold font-['Montserrat',sans-serif]">
+              <label className="text-sm font-semibold font-sans">
                 Instagram account
               </label>
               <Select
@@ -284,7 +284,7 @@ export function InstagramPostModal({
                 </SelectContent>
               </Select>
               {accounts.length === 0 && !loadingAccounts && (
-                <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                <p className="text-xs text-muted-foreground font-sans">
                   No connected Instagram business accounts found.
                 </p>
               )}
@@ -292,19 +292,19 @@ export function InstagramPostModal({
 
             {(postType === 'single_image' || postType === 'carousel') && (
               <div className="space-y-2">
-                <label className="text-sm font-semibold font-['Montserrat',sans-serif]">
+                <label className="text-sm font-semibold font-sans">
                   Images to include {imageUrls.length ? `(${imageUrls.length})` : ''}
                 </label>
-                <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                <p className="text-xs text-muted-foreground font-sans">
                   Images will be published as high-quality JPEGs for Instagram.
                 </p>
                 {loadingImages && (
-                  <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                  <p className="text-xs text-muted-foreground font-sans">
                     Loading images from this output...
                   </p>
                 )}
                 {!loadingImages && imageUrls.length === 0 && (
-                  <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                  <p className="text-xs text-muted-foreground font-sans">
                     No images were found on this content output.
                   </p>
                 )}
@@ -322,7 +322,7 @@ export function InstagramPostModal({
             )}
 
             <div className="space-y-2">
-              <label className="text-sm font-semibold font-['Montserrat',sans-serif]">
+              <label className="text-sm font-semibold font-sans">
                 Caption
               </label>
               <Textarea

@@ -52,6 +52,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'Failed to upload rendered image' }, { status: 500 })
       }
 
+
       const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || ''
       const imageUrl = `${supabaseUrl}/storage/v1/object/public/figma_templates/${filename}`
 

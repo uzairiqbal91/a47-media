@@ -39,22 +39,22 @@ export class ErrorBoundary extends Component<Props, State> {
       // Default fallback UI with error details in dev mode
       return (
         <div className="min-h-[400px] flex items-center justify-center p-8">
-          <div className="max-w-md bg-red-50 border border-red-200 rounded-lg p-6">
-            <h3 className="text-red-800 font-semibold mb-2">Something went wrong</h3>
-            <p className="text-red-700 text-sm mb-4">
+          <div className="max-w-md bg-destructive/5 border border-destructive/20 rounded-lg p-6">
+            <h3 className="text-destructive font-semibold mb-2">Something went wrong</h3>
+            <p className="text-destructive/80 text-sm mb-4">
               An unexpected error occurred. Please refresh the page.
             </p>
             {process.env.NODE_ENV === 'development' && this.state.error && (
-              <details className="text-xs text-red-600 mb-3">
+              <details className="text-xs text-destructive/70 mb-3">
                 <summary className="cursor-pointer hover:underline">Error Details (dev only)</summary>
-                <pre className="bg-red-100 p-2 rounded overflow-auto max-h-40 mt-2">
+                <pre className="bg-destructive/10 p-2 rounded overflow-auto max-h-40 mt-2">
                   {this.state.error.stack}
                 </pre>
               </details>
             )}
             <button
               onClick={() => window.location.reload()}
-              className="px-4 py-2 bg-red-600 text-white rounded-lg text-sm hover:bg-red-700 transition-colors"
+              className="px-4 py-2 bg-destructive text-destructive-foreground rounded-[8px] text-sm hover:bg-destructive/90 transition-all duration-300"
             >
               Reload Page
             </button>

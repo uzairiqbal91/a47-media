@@ -309,7 +309,7 @@ export default function LibraryPage() {
     <div className="max-w-7xl mx-auto space-y-6">
       {/* Header */}
       <div>
-        <h1 className="text-3xl lg:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-1">
+        <h1 className="text-3xl lg:text-4xl font-display font-bold text-foreground mb-1">
           My Library
         </h1>
         <p className="text-sm text-muted-foreground">
@@ -375,7 +375,7 @@ export default function LibraryPage() {
           {runs.length === 0 && (
             <div className="py-16 text-center">
               <Clock className="w-12 h-12 text-muted-foreground/40 mx-auto mb-3" />
-              <h3 className="text-lg font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-2">
+              <h3 className="text-lg font-display font-bold text-foreground mb-2">
                 No completed content yet
               </h3>
               <p className="text-sm text-muted-foreground mb-6">
@@ -394,7 +394,7 @@ export default function LibraryPage() {
           {runs.length > 0 && filteredRuns.length === 0 && (
             <div className="py-16 text-center">
               <Search className="w-12 h-12 text-muted-foreground/40 mx-auto mb-3" />
-              <h3 className="text-lg font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-2">
+              <h3 className="text-lg font-display font-bold text-foreground mb-2">
                 No results match your filters
               </h3>
               <p className="text-sm text-muted-foreground mb-6">
@@ -464,7 +464,7 @@ export default function LibraryPage() {
 
                       {/* Card Body */}
                       <div className="p-4 flex-1 flex flex-col gap-2">
-                        <h3 className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground text-lg leading-tight line-clamp-2 group-hover:text-primary transition-colors">
+                        <h3 className="font-display font-bold text-foreground text-lg leading-tight line-clamp-2 group-hover:text-primary transition-colors">
                           {article?.title || 'Untitled Article'}
                         </h3>
 
@@ -560,7 +560,7 @@ export default function LibraryPage() {
           {filteredSaved.length === 0 ? (
             <div className="py-16 text-center">
               <Bookmark className="w-12 h-12 text-muted-foreground/40 mx-auto mb-3" />
-              <h3 className="text-lg font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-2">
+              <h3 className="text-lg font-display font-bold text-foreground mb-2">
                 No saved articles yet
               </h3>
               <p className="text-sm text-muted-foreground mb-6">
@@ -616,7 +616,7 @@ export default function LibraryPage() {
 
                       <div className="flex-1 p-4 flex flex-col gap-2">
                         <Link href={`/dashboard/articles/${article.news_id}`}>
-                          <h3 className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground text-lg leading-tight line-clamp-2 group-hover:text-primary transition-colors">
+                          <h3 className="font-display font-bold text-foreground text-lg leading-tight line-clamp-2 group-hover:text-primary transition-colors">
                             {article.title}
                           </h3>
                         </Link>

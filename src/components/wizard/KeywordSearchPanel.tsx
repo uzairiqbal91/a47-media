@@ -286,7 +286,7 @@ export function KeywordSearchPanel({
               onKeyDown={e => e.key === 'Enter' && handleSearch()}
               placeholder="e.g. restaurant trends Dubai"
               disabled={panelState === 'searching'}
-              className="flex-1 px-4 py-2.5 rounded-xl border border bg-white text-sm placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all disabled:opacity-50"
+              className="flex-1 px-4 py-2.5 rounded-xl border border bg-card text-sm placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all disabled:opacity-50"
             />
             <button
               onClick={handleSearch}

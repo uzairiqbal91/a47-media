@@ -123,7 +123,7 @@ function ToolCallMessage({
           )}
         </div>
         {expanded && metadata?.args != null && (
-          <pre className="mt-2 text-[10px] text-muted-foreground bg-white rounded p-2 overflow-x-auto">
+          <pre className="mt-2 text-[10px] text-muted-foreground bg-card rounded p-2 overflow-x-auto">
             {JSON.stringify(metadata.args, null, 2)}
           </pre>
         )}

@@ -1,10 +1,12 @@
 'use client'
 
 import { useState, useCallback, useRef, useEffect } from 'react'
-import { Loader2, X, ImageIcon, RotateCcw, Check, AlertTriangle, ChevronDown, ChevronRight, Sparkles, Upload, Video, Pencil } from 'lucide-react'
+import { Loader2, Pencil, Play, Send, ChevronDown, ChevronUp, ImageIcon, RotateCcw, Check, AlertTriangle, ChevronRight } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import type { ChatMessage } from './utils'
 import { renderMarkdown } from '@/lib/render-markdown'
+import { captureFrames } from './capture-frame'
 
 // ── Shared hook for refinement chat logic ────────────────────
 
@@ -28,6 +30,8 @@ export function useRefinementChat({ video, enableAnalysis = false }: UseRefineme
   const [isTyping, setIsTyping] = useState(false)
   const [videoAnalysis, setVideoAnalysis] = useState<string | null>(null)
   const [isAnalyzing, setIsAnalyzing] = useState(enableAnalysis && video.status === 'completed')
+  const [capturedFrames, setCapturedFrames] = useState<string[]>([])
+  const [selectedFrameIndex, setSelectedFrameIndex] = useState<number | null>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
@@ -49,10 +53,21 @@ export function useRefinementChat({ video, enableAnalysis = false }: UseRefineme
 
     async function analyzeVideo() {
       try {
+        // Try client-side frame capture first (no server ffmpeg needed)
+        let frames: string[] | null = null
+        try {
+          frames = await captureFrames(video.video_url!)
+        } catch (err) {
+          console.warn('[Video Analysis] Client-side frame capture failed, falling back to server:', err)
+        }
+
         const res = await fetch('/api/ai-videos/analyze-video', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ video_url: video.video_url }),
+          body: JSON.stringify({
+            video_url: video.video_url,
+            ...(frames && frames.length > 0 && { frames }),
+          }),
           signal: controller.signal,
         })
 
@@ -138,6 +153,14 @@ export function useRefinementChat({ video, enableAnalysis = false }: UseRefineme
           content: data.explanation || 'Here\'s your refined prompt:',
           refinedPrompt: data.refinedPrompt,
         }])
+        // Capture frames eagerly so thumbnails are ready before user clicks Generate
+        if (video.video_url) {
+          setCapturedFrames([])
+          setSelectedFrameIndex(null)
+          captureFrames(video.video_url)
+            .then(frames => setCapturedFrames(frames))
+            .catch(() => {})
+        }
       } else if (data.message) {
         setMessages(prev => [...prev, { role: 'assistant', content: data.message }])
       }
@@ -163,6 +186,9 @@ export function useRefinementChat({ video, enableAnalysis = false }: UseRefineme
     isTyping,
     isAnalyzing,
     turnCount,
+    capturedFrames,
+    selectedFrameIndex,
+    setSelectedFrameIndex,
     messagesEndRef,
     textareaRef,
     sendMessage,
@@ -190,10 +216,13 @@ interface RefinementChatMessagesProps {
   messagesEndRef: React.RefObject<HTMLDivElement | null>
   textareaRef: React.RefObject<HTMLTextAreaElement | null>
   availableSlots: number
+  capturedFrames: string[]
+  selectedFrameIndex: number | null
+  onSelectFrame: (idx: number | null) => void
   onSend: (text: string) => void
   onInputChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => void
   onUsePrompt: (prompt: string) => void
-  onGenerateNow: (prompt: string) => void
+  onGenerateNow: (prompt: string, frameBase64?: string) => void
   onSwapFrameGenerate?: (prompt: string, frameUrl: string) => void
   swapFrameConfig?: SwapFrameConfig
   onKeyDown?: (e: React.KeyboardEvent) => void
@@ -680,6 +709,9 @@ export function RefinementChatMessages({
   messagesEndRef,
   textareaRef,
   availableSlots,
+  capturedFrames,
+  selectedFrameIndex,
+  onSelectFrame,
   onSend,
   onInputChange,
   onUsePrompt,
@@ -695,8 +727,16 @@ export function RefinementChatMessages({
   const [swapPromptForGenerate, setSwapPromptForGenerate] = useState('')
   const swapAbortRef = useRef<AbortController | null>(null)
   const autoSwapTriggeredRef = useRef<string | null>(null)
-  // Per-prompt frame cache: maps refinedPrompt text → generated frame URL
   const [frameCache, setFrameCache] = useState<Record<string, string>>({})
+  const [expandedPrompts, setExpandedPrompts] = useState<Set<number>>(new Set())
+
+  function toggleExpand(idx: number) {
+    setExpandedPrompts(prev => {
+      const next = new Set(prev)
+      next.has(idx) ? next.delete(idx) : next.add(idx)
+      return next
+    })
+  }
 
   // Cleanup on unmount
   useEffect(() => {
@@ -711,7 +751,6 @@ export function RefinementChatMessages({
   // Reset swap state when a NEW refined prompt arrives (user refined again)
   useEffect(() => {
     if (latestRefinedPromptText && latestRefinedPromptText !== autoSwapTriggeredRef.current) {
-      // Abort any in-flight request and reset state for the new prompt
       swapAbortRef.current?.abort()
       setSwapState('idle')
       setSwapFrameUrl(null)
@@ -747,8 +786,6 @@ export function RefinementChatMessages({
     setSwapPromptForGenerate(refinedPrompt)
 
     try {
-      // Direct mode: pass refined prompt → Seedream generates image → upload
-      // No frame capture or Gemini analysis needed — the user already told us what to change
       const res = await fetch('/api/ai-videos/swap-frame', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -770,7 +807,6 @@ export function RefinementChatMessages({
       setSwapFrameUrl(data.frameUrl)
       setSwapMismatch(data.mismatchSummary || '')
       setSwapState('reviewing')
-      // Cache the frame URL for this prompt so it persists across re-refinements
       setFrameCache(prev => ({ ...prev, [refinedPrompt]: data.frameUrl }))
     } catch (err) {
       if ((err as Error).name === 'AbortError') return
@@ -801,6 +837,7 @@ export function RefinementChatMessages({
 
   const isSwapLoading = swapState === 'generating'
   const showSwapFrame = isSwapEligible
+
 
   function handleKeyDown(e: React.KeyboardEvent) {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -850,24 +887,117 @@ export function RefinementChatMessages({
               </div>
 
               {msg.role === 'assistant' && msg.refinedPrompt && (
-                <RefinedPromptCard
-                  refinedPrompt={msg.refinedPrompt}
-                  availableSlots={availableSlots}
-                  showSwapFrame={!!showSwapFrame}
-                  isLatest={i === lastRefinedIdx}
-                  isSwapLoading={isSwapLoading}
-                  swapState={swapState}
-                  swapFrameUrl={swapFrameUrl}
-                  swapError={swapError}
-                  swapMismatch={swapMismatch}
-                  cachedFrameUrl={frameCache[msg.refinedPrompt] || null}
-                  onGenerateNow={onGenerateNow}
-                  onUsePrompt={onUsePrompt}
-                  onSwapFrame={handleSwapFrame}
-                  onSwapApprove={handleSwapApprove}
-                  onSwapRetry={handleSwapRetry}
-                  onSwapCancel={handleSwapCancel}
-                />
+                <div className="space-y-2">
+                  {/* Step 1: Frame picker — shown only for latest message while no frame selected */}
+                  {capturedFrames.length > 0 && i === messages.length - 1 && selectedFrameIndex === null && (
+                    <div className="bg-muted/50 border border-border rounded-lg px-3 py-2.5 space-y-2">
+                      <p className="text-xs text-foreground">Which frame best represents the visual style you want to keep?</p>
+                      <div className="flex flex-col gap-2">
+                        {capturedFrames.map((frame, idx) => (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => onSelectFrame(idx)}
+                            className="relative w-full rounded-md overflow-hidden border-2 border-transparent hover:border-primary/60 transition-colors aspect-video"
+                            title={`Frame ${idx + 1}`}
+                          >
+                            <img
+                              src={`data:image/jpeg;base64,${frame}`}
+                              alt={`Frame ${idx + 1}`}
+                              className="w-full h-full object-cover"
+                            />
+                            <span className="absolute bottom-1 left-1 bg-black/50 text-white text-[9px] px-1 rounded">
+                              {idx + 1}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onGenerateNow(msg.refinedPrompt!)}
+                        className="text-[10px] text-muted-foreground hover:text-foreground transition-colors underline underline-offset-2"
+                      >
+                        Skip — generate without a reference frame
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Step 2: After frame selected (or no frames available) — show refined prompt + actions */}
+                  {(selectedFrameIndex !== null || capturedFrames.length === 0 || i !== messages.length - 1) && (
+                    <>
+                      {/* Collapsed reference badge */}
+                      {selectedFrameIndex !== null && i === messages.length - 1 && capturedFrames[selectedFrameIndex] && (
+                        <div className="flex items-center gap-2">
+                          <img
+                            src={`data:image/jpeg;base64,${capturedFrames[selectedFrameIndex]}`}
+                            alt="Selected reference frame"
+                            className="w-10 h-6 rounded object-cover flex-shrink-0"
+                          />
+                          <span className="text-[10px] text-muted-foreground">Visual reference selected</span>
+                          <button
+                            type="button"
+                            onClick={() => onSelectFrame(null)}
+                            className="text-[10px] text-muted-foreground hover:text-foreground transition-colors underline underline-offset-2 ml-auto"
+                          >
+                            Change
+                          </button>
+                        </div>
+                      )}
+
+                      <div className="bg-muted/50 border border-border rounded-lg px-3 py-2 space-y-1.5">
+                        <p className="text-xs text-foreground leading-relaxed">{msg.content}</p>
+                        <button
+                          type="button"
+                          onClick={() => toggleExpand(i)}
+                          className="flex items-center gap-1 text-[10px] text-muted-foreground hover:text-foreground transition-colors"
+                        >
+                          {expandedPrompts.has(i) ? (
+                            <>Hide full prompt <ChevronUp className="h-3 w-3" /></>
+                          ) : (
+                            <>View full prompt <ChevronDown className="h-3 w-3" /></>
+                          )}
+                        </button>
+                        {expandedPrompts.has(i) && (
+                          <div className="border-t border-border pt-1.5">
+                            <p className="text-[10px] text-muted-foreground leading-relaxed max-h-32 overflow-y-auto">
+                              {msg.refinedPrompt}
+                            </p>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => onUsePrompt(msg.refinedPrompt!)}
+                          className="gap-1 text-xs"
+                        >
+                          <Pencil className="h-3 w-3" />
+                          Use this prompt
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() => {
+                            const frameBase64 = selectedFrameIndex !== null ? capturedFrames[selectedFrameIndex] : undefined
+                            onGenerateNow(msg.refinedPrompt!, frameBase64)
+                          }}
+                          disabled={availableSlots <= 0}
+                          className="gap-1 text-xs"
+                          title={availableSlots <= 0 ? 'No available slots — wait for a video to finish' : undefined}
+                        >
+                          <Play className="h-3 w-3" />
+                          Generate now
+                        </Button>
+                      </div>
+                      {availableSlots <= 0 && (
+                        <p className="text-xs text-muted-foreground mt-1">Max concurrent videos reached — wait for a video to finish before generating.</p>
+                      )}
+                    </>
+                  )}
+                </div>
               )}
             </div>
           </div>
@@ -912,14 +1042,9 @@ export function RefinementChatMessages({
               className="shrink-0 h-9 w-9 rounded-lg bg-primary text-white flex items-center justify-center hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {isTyping ? (
-                <svg className="h-4 w-4 animate-spin" fill="none" viewBox="0 0 24 24">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                </svg>
+                <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
-                <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
-                </svg>
+                <Send className="h-4 w-4" />
               )}
             </button>
           </div>

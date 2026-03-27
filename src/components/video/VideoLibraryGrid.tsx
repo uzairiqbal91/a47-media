@@ -28,7 +28,7 @@ const SHARE_PLATFORMS = [
     id: 'youtube',
     name: 'YouTube',
     color: '#FF0000',
-    hoverBg: 'hover:bg-red-50',
+    hoverBg: 'hover:bg-[#FF0000]/5',
     icon: (
       <svg className="w-5 h-5 text-[#FF0000] flex-shrink-0" viewBox="0 0 24 24" fill="currentColor">
         <path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z" />
@@ -190,7 +190,7 @@ export function VideoLibraryGrid({
         {filteredVideos.length === 0 ? (
           <div className="py-16 text-center">
             <Video className="w-12 h-12 text-muted-foreground/40 mx-auto mb-3" />
-            <h3 className="text-lg font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-2">
+            <h3 className="text-lg font-display font-bold text-foreground mb-2">
               {searchQuery ? 'No videos match your search' : 'No videos yet'}
             </h3>
             <p className="text-sm text-muted-foreground">
@@ -250,7 +250,7 @@ export function VideoLibraryGrid({
 
                   {/* Body */}
                   <div className="flex-1 p-4 flex flex-col gap-2">
-                    <h3 className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground text-base leading-tight line-clamp-2">
+                    <h3 className="font-display font-bold text-foreground text-base leading-tight line-clamp-2">
                       {video.title}
                     </h3>
                     <div className="flex items-center gap-2">
@@ -392,7 +392,7 @@ export function VideoLibraryGrid({
                 <div className="scale-125">{connectPrompt.icon}</div>
               </div>
 
-              <h3 className="text-lg font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-2">
+              <h3 className="text-lg font-display font-bold text-foreground mb-2">
                 Connect {connectPrompt.platformName}
               </h3>
               <p className="text-sm text-muted-foreground mb-6">

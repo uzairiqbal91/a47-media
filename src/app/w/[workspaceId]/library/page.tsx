@@ -15,7 +15,7 @@ export default function WorkspaceLibraryPage() {
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
       <div className="px-5 py-4 border-b border-black/10 bg-card flex items-center gap-3 flex-shrink-0">
-        <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-sm font-semibold mr-auto">
+        <h3 className="font-display text-sm font-semibold mr-auto">
           Content Library
         </h3>
         <ContentFeedFilters

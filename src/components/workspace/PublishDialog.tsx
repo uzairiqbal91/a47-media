@@ -79,7 +79,7 @@ export function PublishDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[400px]">
         <DialogHeader>
-          <DialogTitle className="font-['Saira_Semi_Condensed',sans-serif] text-lg">
+          <DialogTitle className="font-display text-lg">
             Publish Content
           </DialogTitle>
           <DialogDescription className="text-[13px]">

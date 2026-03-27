@@ -55,7 +55,7 @@ export function LanguageStep({
   return (
     <div className="space-y-4">
       <div>
-        <h3 className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-lg text-foreground mb-1">
+        <h3 className="font-display font-bold text-lg text-foreground mb-1">
           Select Language
         </h3>
         <p className="text-sm text-muted-foreground">

@@ -3,17 +3,14 @@
  * Shared between frontend (form options) and backend (validation + API calls).
  */
 
-export type ImageSize = '1024x1024' | '1440x720' | '720x1440' | '2K'
+export type ImageSize = '2K'
 export type ImageStatus = 'pending' | 'processing' | 'completed' | 'failed'
 
 export const IMAGE_SIZE_LABELS: Record<ImageSize, string> = {
-  '1024x1024': 'Square',
-  '1440x720': 'Landscape',
-  '720x1440': 'Portrait',
   '2K': '2K',
 }
 
-export const IMAGE_SIZES: ImageSize[] = ['1024x1024', '1440x720', '720x1440', '2K']
+export const IMAGE_SIZES: ImageSize[] = ['2K']
 
 export const VALID_SIZES = new Set<string>(IMAGE_SIZES)
 
@@ -35,7 +32,6 @@ export interface AiImageGeneration {
 
 export const SEEDREAM_MODEL = 'ep-20260327150625-hdf7h'
 export const SEEDREAM_ENDPOINT = 'https://ark.ap-southeast.bytepluses.com/api/v3/images/generations'
-export const MAX_DAILY_GENERATIONS = parseInt(process.env.MAX_DAILY_GENERATIONS || '20', 10)
 export const MAX_PROMPT_LENGTH = 1000
 export const MAX_NEGATIVE_PROMPT_LENGTH = 500
 export const MAX_BATCH_SIZE = 4

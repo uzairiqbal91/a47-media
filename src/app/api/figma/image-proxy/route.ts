@@ -39,6 +39,7 @@ function isPrivateIP(ip: string): boolean {
   return false
 }
 
+
 export async function GET(request: NextRequest) {
   try {
     // Auth check

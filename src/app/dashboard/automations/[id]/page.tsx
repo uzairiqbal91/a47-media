@@ -184,7 +184,7 @@ export default function AutomationDetailPage() {
         </Link>
         <div className="flex items-center gap-3">
           <div className={`w-3 h-3 rounded-full ${isActive ? 'bg-primary' : 'bg-muted-foreground/30'}`} />
-          <h1 className="text-3xl font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">{automation.name}</h1>
+          <h1 className="text-3xl font-bold text-foreground font-display">{automation.name}</h1>
           <span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${
             isActive ? 'bg-primary/10 text-primary' : 'bg-muted text-muted-foreground'
           }`}>

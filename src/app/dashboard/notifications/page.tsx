@@ -21,8 +21,8 @@ function getNotificationIcon(type: string) {
       )
     case 'automation_failed':
       return (
-        <div className="w-10 h-10 bg-red-100 rounded-full flex items-center justify-center flex-shrink-0">
-          <svg className="w-5 h-5 text-red-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+        <div className="w-10 h-10 bg-destructive/10 rounded-full flex items-center justify-center flex-shrink-0">
+          <svg className="w-5 h-5 text-destructive" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
           </svg>
         </div>
@@ -58,7 +58,7 @@ function getTypeBadge(type: string) {
     case 'automation_complete':
       return <Badge className="bg-emerald-100 text-emerald-700 hover:bg-emerald-100 text-[10px]">Completed</Badge>
     case 'automation_failed':
-      return <Badge className="bg-red-100 text-red-700 hover:bg-red-100 text-[10px]">Failed</Badge>
+      return <Badge className="bg-destructive/10 text-destructive hover:bg-destructive/10 text-[10px]">Failed</Badge>
     default:
       return <Badge className="bg-blue-100 text-blue-700 hover:bg-blue-100 text-[10px]">System</Badge>
   }
@@ -148,7 +148,7 @@ export default function NotificationsPage() {
       {/* Header */}
       <div className="flex items-start justify-between">
         <div>
-          <h1 className="text-3xl lg:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-1">
+          <h1 className="text-3xl lg:text-4xl font-display font-bold text-foreground mb-1">
             Notifications
           </h1>
           <p className="text-sm text-muted-foreground">
@@ -209,7 +209,7 @@ export default function NotificationsPage() {
         /* Empty state */
         <div className="py-16 text-center">
           <Bell className="w-12 h-12 text-muted-foreground/40 mx-auto mb-3" />
-          <h3 className="text-lg font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-2">
+          <h3 className="text-lg font-display font-bold text-foreground mb-2">
             {filter === 'unread' ? 'No unread notifications' : 'No notifications yet'}
           </h3>
           <p className="text-sm text-muted-foreground mb-6">

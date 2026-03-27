@@ -114,7 +114,7 @@ export function CreateWorkspaceDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[480px]">
         <DialogHeader>
-          <DialogTitle className="font-['Saira_Semi_Condensed',sans-serif] text-lg">
+          <DialogTitle className="font-display text-lg">
             Add Client Workspace
           </DialogTitle>
           <DialogDescription className="text-[13px]">

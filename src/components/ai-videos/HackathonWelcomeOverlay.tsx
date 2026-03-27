@@ -53,10 +53,10 @@ export function HackathonWelcomeOverlay() {
             <Sparkles className="h-4 w-4" />
             SEEDANCE
           </div>
-          <h2 className="text-2xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-sidebar-foreground mb-2">
+          <h2 className="text-2xl font-display font-bold text-sidebar-foreground mb-2">
             Welcome to the Hackathon
           </h2>
-          <p className="text-sidebar-muted-foreground text-sm font-['Montserrat',sans-serif]">
+          <p className="text-sidebar-muted-foreground text-sm font-sans">
             Your mission: Create a short AI video in one of three categories.
           </p>
         </div>
@@ -94,7 +94,7 @@ export function HackathonWelcomeOverlay() {
           </p>
           <Button
             onClick={handleDismiss}
-            className="w-full bg-primary hover:bg-primary/85 text-white font-semibold h-11"
+            className="w-full bg-primary hover:bg-primary/85 text-white font-semibold h-11 shadow-[0px_10px_15px_rgba(255,60,81,0.2),0px_4px_6px_rgba(255,60,81,0.2)] hover:shadow-[0px_14px_20px_rgba(255,60,81,0.3),0px_6px_8px_rgba(255,60,81,0.3)] transition-all duration-300"
           >
             Start Creating
           </Button>

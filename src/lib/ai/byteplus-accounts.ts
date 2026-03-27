@@ -2,8 +2,8 @@
  * BytePlus Multi-Account Key Management
  *
  * Manages multiple BytePlus API keys for load-balanced video generation.
- * Each account has a 50-concurrent-task limit; distributing across N accounts
- * gives N×50 total concurrent capacity.
+ * Each account has a 200-concurrent-task limit; distributing across N accounts
+ * gives N×200 total concurrent capacity.
  *
  * Key resolution:
  * - ARK_API_KEYS (comma-separated) → multiple accounts
@@ -12,7 +12,7 @@
 
 import { SupabaseClient } from '@supabase/supabase-js'
 
-const MAX_PER_ACCOUNT = 50
+const DEFAULT_MAX_PER_ACCOUNT = 200
 
 /**
  * Parse and validate API keys from environment.
@@ -25,7 +25,7 @@ function parseKeys(): string[] {
     if (keys.length === 0) {
       throw new Error('ARK_API_KEYS is set but contains no valid keys after parsing')
     }
-    console.log(`[byteplus-accounts] Loaded ${keys.length} accounts (max ${keys.length * MAX_PER_ACCOUNT} concurrent)`)
+    console.log(`[byteplus-accounts] Loaded ${keys.length} accounts (max ${keys.length * DEFAULT_MAX_PER_ACCOUNT} concurrent)`)
     return keys
   }
 
@@ -109,10 +109,13 @@ export async function getAccountCounts(client: SupabaseClient): Promise<Map<numb
  * Pick the account with the fewest active jobs that hasn't hit the per-account limit.
  * Returns null if ALL accounts are at capacity.
  * Tie-breaking: random among tied accounts (prevents load concentration on account 0).
+ *
+ * Per-account limit = MAX_GLOBAL_CONCURRENT_JOBS / num_accounts.
+ * This ensures one env var controls everything.
  */
 export function pickLeastLoadedAccount(
   counts: Map<number, number>,
-  maxPerAccount: number = MAX_PER_ACCOUNT
+  maxPerAccount: number = getMaxPerAccount()
 ): number | null {
   let minCount = Infinity
   let candidates: number[] = []
@@ -134,11 +137,25 @@ export function pickLeastLoadedAccount(
   return candidates[Math.floor(Math.random() * candidates.length)]
 }
 
-/** Global max concurrent jobs — N accounts × 50 slots each. Overridable via MAX_GLOBAL_CONCURRENT_JOBS env var. */
+/**
+ * Global max concurrent jobs. Single source of truth.
+ * Set MAX_GLOBAL_CONCURRENT_JOBS on Vercel to control everything.
+ * Default: num_accounts × 200.
+ */
 export function getMaxGlobalConcurrent(): number {
-  const defaultMax = keys.length * MAX_PER_ACCOUNT
+  const defaultMax = keys.length * DEFAULT_MAX_PER_ACCOUNT
   const raw = process.env.MAX_GLOBAL_CONCURRENT_JOBS
   if (!raw) return defaultMax
   const parsed = parseInt(raw, 10)
   return (Number.isNaN(parsed) || parsed < 0) ? defaultMax : parsed
+}
+
+/**
+ * Per-account limit derived from global limit.
+ * With 1 key and MAX_GLOBAL_CONCURRENT_JOBS=200 → per-account = 200.
+ * With 2 keys and MAX_GLOBAL_CONCURRENT_JOBS=200 → per-account = 100.
+ */
+function getMaxPerAccount(): number {
+  const numAccounts = keys.length || 1
+  return Math.ceil(getMaxGlobalConcurrent() / numAccounts)
 }

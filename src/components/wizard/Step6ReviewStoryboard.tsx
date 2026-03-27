@@ -30,15 +30,15 @@ function CollapsibleSection({
   const [isOpen, setIsOpen] = useState(defaultOpen)
 
   return (
-    <div className={`border rounded-xl mb-4 overflow-hidden ${isEditing ? 'border-brand ring-2 ring-brand/20' : 'border-neutral-200'}`}>
-      <div className="w-full flex items-center justify-between p-4 bg-neutral-50">
+    <div className={`border rounded-xl mb-4 overflow-hidden ${isEditing ? 'border-brand ring-2 ring-brand/20' : 'border-border'}`}>
+      <div className="w-full flex items-center justify-between p-4 bg-muted">
         <button
           onClick={() => setIsOpen(!isOpen)}
-          className="flex-1 flex items-center gap-2 hover:bg-neutral-100 -m-4 p-4 transition-colors"
+          className="flex-1 flex items-center gap-2 hover:bg-muted -m-4 p-4 transition-colors"
         >
-          <h4 className="text-sm font-bold text-neutral-900">{title}</h4>
+          <h4 className="text-sm font-bold text-foreground">{title}</h4>
           <svg
-            className={`w-5 h-5 text-neutral-600 transition-transform ${isOpen ? 'rotate-180' : ''}`}
+            className={`w-5 h-5 text-muted-foreground transition-transform ${isOpen ? 'rotate-180' : ''}`}
             fill="none"
             viewBox="0 0 24 24"
             stroke="currentColor"
@@ -56,7 +56,7 @@ function CollapsibleSection({
             className={`ml-2 px-3 py-1.5 text-xs font-semibold rounded transition-colors ${
               isEditing
                 ? 'bg-brand text-white'
-                : 'bg-white border border-neutral-300 text-neutral-700 hover:bg-neutral-50'
+                : 'bg-white border border-border text-muted-foreground hover:bg-muted'
             }`}
           >
             {isEditing ? (
@@ -117,7 +117,7 @@ function VideoStoryboardDisplay({
 
                 <div className="space-y-2 text-sm">
                   <div>
-                    <span className="font-semibold text-neutral-600">Shot: </span>
+                    <span className="font-semibold text-muted-foreground">Shot: </span>
                     {editingActIndex === actIndex ? (
                       <select
                         value={beat.shot_type}
@@ -131,12 +131,12 @@ function VideoStoryboardDisplay({
                         <option value="establishing">Establishing</option>
                       </select>
                     ) : (
-                      <span className="text-neutral-800 capitalize">{beat.shot_type}</span>
+                      <span className="text-foreground capitalize">{beat.shot_type}</span>
                     )}
                   </div>
 
                   <div>
-                    <span className="font-semibold text-neutral-600">Visual: </span>
+                    <span className="font-semibold text-muted-foreground">Visual: </span>
                     {editingActIndex === actIndex ? (
                       <textarea
                         value={beat.visual_description}
@@ -145,12 +145,12 @@ function VideoStoryboardDisplay({
                         rows={2}
                       />
                     ) : (
-                      <span className="text-neutral-800">{beat.visual_description}</span>
+                      <span className="text-foreground">{beat.visual_description}</span>
                     )}
                   </div>
 
                   <div>
-                    <span className="font-semibold text-neutral-600">Narration: </span>
+                    <span className="font-semibold text-muted-foreground">Narration: </span>
                     {editingActIndex === actIndex ? (
                       <textarea
                         value={beat.narration}
@@ -159,13 +159,13 @@ function VideoStoryboardDisplay({
                         rows={2}
                       />
                     ) : (
-                      <span className="text-neutral-800 italic">"{beat.narration}"</span>
+                      <span className="text-foreground italic">"{beat.narration}"</span>
                     )}
                   </div>
 
                   {(beat.audio_notes || editingActIndex === actIndex) && (
                     <div>
-                      <span className="font-semibold text-neutral-600">Audio: </span>
+                      <span className="font-semibold text-muted-foreground">Audio: </span>
                       {editingActIndex === actIndex ? (
                         <input
                           type="text"
@@ -175,14 +175,14 @@ function VideoStoryboardDisplay({
                           placeholder="Music/SFX cues (optional)"
                         />
                       ) : (
-                        <span className="text-neutral-800">{beat.audio_notes}</span>
+                        <span className="text-foreground">{beat.audio_notes}</span>
                       )}
                     </div>
                   )}
 
                   {(beat.on_screen_text || editingActIndex === actIndex) && (
                     <div>
-                      <span className="font-semibold text-neutral-600">On-Screen Text: </span>
+                      <span className="font-semibold text-muted-foreground">On-Screen Text: </span>
                       {editingActIndex === actIndex ? (
                         <input
                           type="text"
@@ -192,14 +192,14 @@ function VideoStoryboardDisplay({
                           placeholder="Graphics, captions (optional)"
                         />
                       ) : (
-                        <span className="text-neutral-800 font-bold">"{beat.on_screen_text}"</span>
+                        <span className="text-foreground font-bold">"{beat.on_screen_text}"</span>
                       )}
                     </div>
                   )}
 
                   {(beat.article_anchor || editingActIndex === actIndex) && (
                     <div>
-                      <span className="font-semibold text-neutral-600 text-xs">Source: </span>
+                      <span className="font-semibold text-muted-foreground text-xs">Source: </span>
                       {editingActIndex === actIndex ? (
                         <input
                           type="text"
@@ -221,7 +221,7 @@ function VideoStoryboardDisplay({
 
             {/* Save/Cancel Buttons for Editing Act */}
             {editingActIndex === actIndex && (
-              <div className="flex items-center gap-3 pt-4 border-t border-neutral-200">
+              <div className="flex items-center gap-3 pt-4 border-t border-border">
                 <Button variant="default" size="sm" onClick={onSaveEdit}>
                   Save Changes
                 </Button>
@@ -293,7 +293,7 @@ function AudioStoryboardDisplay({
         >
           <div className="space-y-4">
             <div>
-              <h5 className="font-semibold text-neutral-700 mb-2 text-sm">Segment Name:</h5>
+              <h5 className="font-semibold text-muted-foreground mb-2 text-sm">Segment Name:</h5>
               {editingSegmentIndex === index ? (
                 <input
                   type="text"
@@ -302,12 +302,12 @@ function AudioStoryboardDisplay({
                   className="w-full px-2 py-1 border border-brand/30 rounded focus:outline-brand text-sm"
                 />
               ) : (
-                <span className="text-neutral-800">{segment.segment_name}</span>
+                <span className="text-foreground">{segment.segment_name}</span>
               )}
             </div>
 
             <div>
-              <h5 className="font-semibold text-neutral-700 mb-2 text-sm">Timing & Duration:</h5>
+              <h5 className="font-semibold text-muted-foreground mb-2 text-sm">Timing & Duration:</h5>
               {editingSegmentIndex === index ? (
                 <div className="flex gap-2">
                   <input
@@ -326,12 +326,12 @@ function AudioStoryboardDisplay({
                   />
                 </div>
               ) : (
-                <span className="text-neutral-800">{segment.timing} / ~{segment.duration_minutes} min</span>
+                <span className="text-foreground">{segment.timing} / ~{segment.duration_minutes} min</span>
               )}
             </div>
 
             <div>
-              <h5 className="font-semibold text-neutral-700 mb-2 text-sm">Content:</h5>
+              <h5 className="font-semibold text-muted-foreground mb-2 text-sm">Content:</h5>
               {editingSegmentIndex === index ? (
                 <textarea
                   value={Array.isArray(segment.script_or_points) ? segment.script_or_points.join('\n') : segment.script_or_points}
@@ -345,14 +345,14 @@ function AudioStoryboardDisplay({
                   {Array.isArray(segment.script_or_points) ? (
                     <ul className="space-y-1">
                       {segment.script_or_points.map((point, i) => (
-                        <li key={i} className="flex items-start gap-2 text-sm text-neutral-800">
+                        <li key={i} className="flex items-start gap-2 text-sm text-foreground">
                           <span className="text-brand mt-1">•</span>
                           <span>{point}</span>
                         </li>
                       ))}
                     </ul>
                   ) : (
-                    <p className="text-sm text-neutral-800 whitespace-pre-wrap italic">{segment.script_or_points}</p>
+                    <p className="text-sm text-foreground whitespace-pre-wrap italic">{segment.script_or_points}</p>
                   )}
                 </>
               )}
@@ -371,7 +371,7 @@ function AudioStoryboardDisplay({
 
             {(segment.article_anchor || editingSegmentIndex === index) && (
               <div>
-                <h5 className="font-semibold text-neutral-700 mb-2 text-xs">Source:</h5>
+                <h5 className="font-semibold text-muted-foreground mb-2 text-xs">Source:</h5>
                 {editingSegmentIndex === index ? (
                   <input
                     type="text"
@@ -390,7 +390,7 @@ function AudioStoryboardDisplay({
 
             {/* Save/Cancel Buttons */}
             {editingSegmentIndex === index && (
-              <div className="flex items-center gap-3 pt-4 border-t border-neutral-200">
+              <div className="flex items-center gap-3 pt-4 border-t border-border">
                 <Button variant="default" size="sm" onClick={onSaveEdit}>
                   Save Changes
                 </Button>
@@ -457,8 +457,8 @@ function TextStoryboardDisplay({
       <div className="bg-brand/5 rounded-lg p-4 border border-brand/20">
         <div className="flex items-start justify-between">
           <div className="flex-1">
-            <h4 className="text-xl font-bold text-neutral-900 mb-1">{text.title.text}</h4>
-            <div className="flex items-center gap-3 text-xs text-neutral-600">
+            <h4 className="text-xl font-bold text-foreground mb-1">{text.title.text}</h4>
+            <div className="flex items-center gap-3 text-xs text-muted-foreground">
               <span>{text.title.character_count} characters</span>
               {text.title.seo_keyword && (
                 <span className="bg-green-100 text-green-700 px-2 py-0.5 rounded">SEO: {text.title.seo_keyword}</span>
@@ -475,7 +475,7 @@ function TextStoryboardDisplay({
       >
         <div className="space-y-3 text-sm">
           <div>
-            <span className="font-semibold text-neutral-600">Hook: </span>
+            <span className="font-semibold text-muted-foreground">Hook: </span>
             {isEditingIntro ? (
               <textarea
                 value={text.introduction.hook}
@@ -484,11 +484,11 @@ function TextStoryboardDisplay({
                 rows={2}
               />
             ) : (
-              <span className="text-neutral-800">{text.introduction.hook}</span>
+              <span className="text-foreground">{text.introduction.hook}</span>
             )}
           </div>
           <div>
-            <span className="font-semibold text-neutral-600">Stakes: </span>
+            <span className="font-semibold text-muted-foreground">Stakes: </span>
             {isEditingIntro ? (
               <textarea
                 value={text.introduction.stakes}
@@ -497,11 +497,11 @@ function TextStoryboardDisplay({
                 rows={2}
               />
             ) : (
-              <span className="text-neutral-800">{text.introduction.stakes}</span>
+              <span className="text-foreground">{text.introduction.stakes}</span>
             )}
           </div>
           <div>
-            <span className="font-semibold text-neutral-600">Preview: </span>
+            <span className="font-semibold text-muted-foreground">Preview: </span>
             {isEditingIntro ? (
               <textarea
                 value={text.introduction.preview}
@@ -510,12 +510,12 @@ function TextStoryboardDisplay({
                 rows={2}
               />
             ) : (
-              <span className="text-neutral-800">{text.introduction.preview}</span>
+              <span className="text-foreground">{text.introduction.preview}</span>
             )}
           </div>
 
           {isEditingIntro && (
-            <div className="flex items-center gap-3 pt-4 border-t border-neutral-200">
+            <div className="flex items-center gap-3 pt-4 border-t border-border">
               <Button variant="default" size="sm" onClick={onSaveEdit}>
                 Save Changes
               </Button>
@@ -536,7 +536,7 @@ function TextStoryboardDisplay({
         >
           <div className="space-y-4">
             <div>
-              <span className="font-semibold text-neutral-600 text-sm">Section Title: </span>
+              <span className="font-semibold text-muted-foreground text-sm">Section Title: </span>
               {editingSectionIndex === index ? (
                 <input
                   type="text"
@@ -549,7 +549,7 @@ function TextStoryboardDisplay({
 
             {section.content_outline && (
               <div>
-                <span className="font-semibold text-neutral-600 text-sm">Content Outline: </span>
+                <span className="font-semibold text-muted-foreground text-sm">Content Outline: </span>
                 {editingSectionIndex === index ? (
                   <textarea
                     value={section.content_outline.join('\n')}
@@ -561,7 +561,7 @@ function TextStoryboardDisplay({
                 ) : (
                   <ul className="space-y-1 mt-1">
                     {section.content_outline.map((point, i) => (
-                      <li key={i} className="flex items-start gap-2 text-sm text-neutral-700">
+                      <li key={i} className="flex items-start gap-2 text-sm text-muted-foreground">
                         <span className="text-brand mt-1">•</span>
                         <span>{point}</span>
                       </li>
@@ -573,7 +573,7 @@ function TextStoryboardDisplay({
 
             {(section.article_anchor || editingSectionIndex === index) && (
               <div>
-                <span className="font-semibold text-neutral-600 text-xs">Source: </span>
+                <span className="font-semibold text-muted-foreground text-xs">Source: </span>
                 {editingSectionIndex === index ? (
                   <input
                     type="text"
@@ -591,7 +591,7 @@ function TextStoryboardDisplay({
             )}
 
             {editingSectionIndex === index && (
-              <div className="flex items-center gap-3 pt-4 border-t border-neutral-200">
+              <div className="flex items-center gap-3 pt-4 border-t border-border">
                 <Button variant="default" size="sm" onClick={onSaveEdit}>
                   Save Changes
                 </Button>
@@ -611,7 +611,7 @@ function TextStoryboardDisplay({
       >
         <div className="space-y-3 text-sm">
           <div>
-            <span className="font-semibold text-neutral-600">Summary: </span>
+            <span className="font-semibold text-muted-foreground">Summary: </span>
             {isEditingConclusion ? (
               <textarea
                 value={text.conclusion.summary}
@@ -620,11 +620,11 @@ function TextStoryboardDisplay({
                 rows={2}
               />
             ) : (
-              <span className="text-neutral-800">{text.conclusion.summary}</span>
+              <span className="text-foreground">{text.conclusion.summary}</span>
             )}
           </div>
           <div>
-            <span className="font-semibold text-neutral-600">CTA: </span>
+            <span className="font-semibold text-muted-foreground">CTA: </span>
             {isEditingConclusion ? (
               <textarea
                 value={text.conclusion.cta}
@@ -633,12 +633,12 @@ function TextStoryboardDisplay({
                 rows={2}
               />
             ) : (
-              <span className="text-neutral-800">{text.conclusion.cta}</span>
+              <span className="text-foreground">{text.conclusion.cta}</span>
             )}
           </div>
 
           {isEditingConclusion && (
-            <div className="flex items-center gap-3 pt-4 border-t border-neutral-200">
+            <div className="flex items-center gap-3 pt-4 border-t border-border">
               <Button variant="default" size="sm" onClick={onSaveEdit}>
                 Save Changes
               </Button>
@@ -711,7 +711,7 @@ function GraphicStoryboardDisplay({
           <div className="space-y-3">
             <div className="space-y-3 text-sm">
               <div>
-                <span className="font-semibold text-neutral-600">Headline: </span>
+                <span className="font-semibold text-muted-foreground">Headline: </span>
                 {editingSlideIndex === index ? (
                   <input
                     type="text"
@@ -720,12 +720,12 @@ function GraphicStoryboardDisplay({
                     className="w-full mt-1 px-2 py-1 border border-brand/30 rounded focus:outline-brand text-sm font-bold"
                   />
                 ) : (
-                  <h5 className="text-lg font-bold text-neutral-900 mt-1">{slide.headline}</h5>
+                  <h5 className="text-lg font-bold text-foreground mt-1">{slide.headline}</h5>
                 )}
               </div>
 
               <div>
-                <span className="font-semibold text-neutral-600">Body Text: </span>
+                <span className="font-semibold text-muted-foreground">Body Text: </span>
                 {editingSlideIndex === index ? (
                   <textarea
                     value={slide.body_text}
@@ -735,12 +735,12 @@ function GraphicStoryboardDisplay({
                     placeholder="Max 20 words for slides"
                   />
                 ) : (
-                  <p className="text-sm text-neutral-700 mt-1">{slide.body_text}</p>
+                  <p className="text-sm text-muted-foreground mt-1">{slide.body_text}</p>
                 )}
               </div>
 
               <div>
-                <span className="font-semibold text-neutral-600">Visual: </span>
+                <span className="font-semibold text-muted-foreground">Visual: </span>
                 {editingSlideIndex === index ? (
                   <textarea
                     value={slide.visual_description}
@@ -749,13 +749,13 @@ function GraphicStoryboardDisplay({
                     rows={2}
                   />
                 ) : (
-                  <span className="text-neutral-800">{slide.visual_description}</span>
+                  <span className="text-foreground">{slide.visual_description}</span>
                 )}
               </div>
 
               {(slide.layout_notes || editingSlideIndex === index) && (
                 <div>
-                  <span className="font-semibold text-neutral-600">Layout: </span>
+                  <span className="font-semibold text-muted-foreground">Layout: </span>
                   {editingSlideIndex === index ? (
                     <input
                       type="text"
@@ -765,14 +765,14 @@ function GraphicStoryboardDisplay({
                       placeholder="Layout notes (optional)"
                     />
                   ) : (
-                    <span className="text-neutral-800">{slide.layout_notes}</span>
+                    <span className="text-foreground">{slide.layout_notes}</span>
                   )}
                 </div>
               )}
 
               {(slide.article_anchor || editingSlideIndex === index) && (
                 <div>
-                  <span className="font-semibold text-neutral-600 text-xs">Source: </span>
+                  <span className="font-semibold text-muted-foreground text-xs">Source: </span>
                   {editingSlideIndex === index ? (
                     <input
                       type="text"
@@ -791,7 +791,7 @@ function GraphicStoryboardDisplay({
             </div>
 
             {editingSlideIndex === index && (
-              <div className="flex items-center gap-3 pt-4 border-t border-neutral-200">
+              <div className="flex items-center gap-3 pt-4 border-t border-border">
                 <Button variant="default" size="sm" onClick={onSaveEdit}>
                   Save Changes
                 </Button>
@@ -812,7 +812,7 @@ function GraphicStoryboardDisplay({
             <div className="flex items-center gap-2 mt-1">
               {graphic.design_specs.color_palette.map((color, i) => (
                 <div key={i} className="flex items-center gap-1">
-                  <div className="w-6 h-6 rounded border border-neutral-300" style={{ backgroundColor: color }} />
+                  <div className="w-6 h-6 rounded border border-border" style={{ backgroundColor: color }} />
                   <span className="text-xs text-teal-900">{color}</span>
                 </div>
               ))}
@@ -1144,24 +1144,24 @@ export function Step6ReviewStoryboard({
   return (
     <div className="p-8">
       <div className="mb-6">
-        <h3 className="text-lg font-bold text-neutral-900 mb-2">
+        <h3 className="text-lg font-bold text-foreground mb-2">
           Review Content Storyboard
         </h3>
-        <p className="text-neutral-600">
+        <p className="text-muted-foreground">
           Preview the production blueprint before generating final content
         </p>
       </div>
 
       {/* Error State */}
       {error && (
-        <div className="bg-red-50 border border-red-200 rounded-xl p-6 mb-6">
+        <div className="bg-destructive/5 border border-destructive/20 rounded-xl p-6 mb-6">
           <div className="flex items-start gap-3">
-            <svg className="w-6 h-6 text-red-600 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <svg className="w-6 h-6 text-destructive flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
             </svg>
             <div className="flex-1">
-              <p className="font-semibold text-red-900 mb-1">Generation Failed</p>
-              <p className="text-sm text-red-700">{error}</p>
+              <p className="font-semibold text-destructive mb-1">Generation Failed</p>
+              <p className="text-sm text-destructive">{error}</p>
               <Button
                 variant="outline"
                 size="sm"
@@ -1189,29 +1189,29 @@ export function Step6ReviewStoryboard({
               <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 1 ? 'bg-green-500 text-white' : 'bg-brand text-white'}`}>
                 {loadingStep > 1 ? '✓' : '1'}
               </div>
-              <p className="text-sm font-medium text-neutral-800">Designing narrative approach</p>
+              <p className="text-sm font-medium text-foreground">Designing narrative approach</p>
             </div>
             <div className={`flex items-center gap-3 ${loadingStep >= 2 ? 'opacity-100' : 'opacity-30'}`}>
-              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 2 ? 'bg-green-500 text-white' : loadingStep === 2 ? 'bg-brand text-white' : 'bg-neutral-300 text-neutral-600'}`}>
+              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 2 ? 'bg-green-500 text-white' : loadingStep === 2 ? 'bg-brand text-white' : 'bg-muted text-muted-foreground'}`}>
                 {loadingStep > 2 ? '✓' : '2'}
               </div>
-              <p className="text-sm font-medium text-neutral-800">Structuring narrative beats</p>
+              <p className="text-sm font-medium text-foreground">Structuring narrative beats</p>
             </div>
             <div className={`flex items-center gap-3 ${loadingStep >= 3 ? 'opacity-100' : 'opacity-30'}`}>
-              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 3 ? 'bg-green-500 text-white' : loadingStep === 3 ? 'bg-brand text-white' : 'bg-neutral-300 text-neutral-600'}`}>
+              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep > 3 ? 'bg-green-500 text-white' : loadingStep === 3 ? 'bg-brand text-white' : 'bg-muted text-muted-foreground'}`}>
                 {loadingStep > 3 ? '✓' : '3'}
               </div>
-              <p className="text-sm font-medium text-neutral-800">Anchoring to article facts</p>
+              <p className="text-sm font-medium text-foreground">Anchoring to article facts</p>
             </div>
             <div className={`flex items-center gap-3 ${loadingStep >= 4 ? 'opacity-100' : 'opacity-30'}`}>
-              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep === 4 ? 'bg-brand text-white' : 'bg-neutral-300 text-neutral-600'}`}>
+              <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${loadingStep === 4 ? 'bg-brand text-white' : 'bg-muted text-muted-foreground'}`}>
                 4
               </div>
-              <p className="text-sm font-medium text-neutral-800">Generating {formatType || 'format'}-specific blueprint</p>
+              <p className="text-sm font-medium text-foreground">Generating {formatType || 'format'}-specific blueprint</p>
             </div>
           </div>
 
-          <p className="text-sm text-neutral-500 mt-4">
+          <p className="text-sm text-muted-foreground mt-4">
             This usually takes 30-45 seconds
           </p>
         </div>
@@ -1225,25 +1225,25 @@ export function Step6ReviewStoryboard({
             <div className="grid grid-cols-2 md:grid-cols-4 gap-6 text-sm">
               <div>
                 <p className="text-xs font-semibold text-brand mb-2">Angle:</p>
-                <p className="font-bold text-neutral-900">
+                <p className="font-bold text-foreground">
                   {wizardData.angles?.[wizardData.selectedAngle!]?.angle_title || wizardData.angles?.[wizardData.selectedAngle!]?.title}
                 </p>
               </div>
               <div>
                 <p className="text-xs font-semibold text-brand mb-2">Narrative Framework:</p>
-                <p className="font-bold text-neutral-900">
+                <p className="font-bold text-foreground">
                   {storyboard?.narrative_framework?.name || 'Auto-selected'}
                 </p>
               </div>
               <div>
                 <p className="text-xs font-semibold text-brand mb-2">Format:</p>
-                <p className="font-bold text-neutral-900">
+                <p className="font-bold text-foreground">
                   {wizardData.format?.spec_name}
                 </p>
               </div>
               <div>
                 <p className="text-xs font-semibold text-brand mb-2">Type:</p>
-                <p className="font-bold text-neutral-900 uppercase">
+                <p className="font-bold text-foreground uppercase">
                   {formatType}
                 </p>
               </div>
@@ -1262,7 +1262,7 @@ export function Step6ReviewStoryboard({
           <CollapsibleSection title="Narrative Strategy" defaultOpen={false}>
             <ul className="space-y-2">
               {displayStoryboard?.narrative_strategy?.map((strategy, i) => (
-                <li key={i} className="flex items-start gap-2 text-sm text-neutral-800">
+                <li key={i} className="flex items-start gap-2 text-sm text-foreground">
                   <span className="text-brand mt-1">•</span>
                   <span>{strategy}</span>
                 </li>
@@ -1273,7 +1273,7 @@ export function Step6ReviewStoryboard({
           <CollapsibleSection title="Audience Starting Point" defaultOpen={false}>
             <ul className="space-y-2">
               {displayStoryboard?.audience_starting_point?.map((point, i) => (
-                <li key={i} className="flex items-start gap-2 text-sm text-neutral-800">
+                <li key={i} className="flex items-start gap-2 text-sm text-foreground">
                   <span className="text-brand mt-1">•</span>
                   <span>{point}</span>
                 </li>
@@ -1283,7 +1283,7 @@ export function Step6ReviewStoryboard({
 
           {/* Format-Specific Display */}
           <div className="my-6">
-            <h4 className="text-lg font-bold text-neutral-900 mb-4">Production Blueprint</h4>
+            <h4 className="text-lg font-bold text-foreground mb-4">Production Blueprint</h4>
 
             {formatType === 'video' && displayStoryboard?.video_structure && (
               <VideoStoryboardDisplay
@@ -1331,9 +1331,9 @@ export function Step6ReviewStoryboard({
 
             {/* Fallback for old generic storyboard format */}
             {displayStoryboard && !displayStoryboard.video_structure && !displayStoryboard.audio_structure && !displayStoryboard.text_structure && !displayStoryboard.graphic_structure && (displayStoryboard as any).storyboard_outline && (
-              <div className="bg-white/60 rounded-xl p-8 border border-neutral-200">
+              <div className="bg-white/60 rounded-xl p-8 border border-border">
                 <div className="prose prose-neutral max-w-none">
-                  <div className="whitespace-pre-wrap text-neutral-700 leading-relaxed">
+                  <div className="whitespace-pre-wrap text-muted-foreground leading-relaxed">
                     {(displayStoryboard as any).storyboard_outline}
                   </div>
                 </div>
@@ -1368,20 +1368,20 @@ export function Step6ReviewStoryboard({
           <button
             onClick={handlePreviousVersion}
             disabled={currentVersionNumber === 1}
-            className="flex items-center gap-1 px-3 py-2 rounded-lg text-sm font-medium text-neutral-600 hover:bg-neutral-100 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+            className="flex items-center gap-1 px-3 py-2 rounded-lg text-sm font-medium text-muted-foreground hover:bg-muted disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
           >
             <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
             </svg>
             Previous
           </button>
-          <span className="text-sm font-semibold text-neutral-900">
+          <span className="text-sm font-semibold text-foreground">
             Version {currentVersionNumber} of {totalVersions}
           </span>
           <button
             onClick={handleNextVersion}
             disabled={currentVersionNumber === totalVersions}
-            className="flex items-center gap-1 px-3 py-2 rounded-lg text-sm font-medium text-neutral-600 hover:bg-neutral-100 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+            className="flex items-center gap-1 px-3 py-2 rounded-lg text-sm font-medium text-muted-foreground hover:bg-muted disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
           >
             Next
             <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -1392,7 +1392,7 @@ export function Step6ReviewStoryboard({
       )}
 
       {/* Navigation Buttons */}
-      <div className="flex items-center justify-between pt-6 border-t border-neutral-200">
+      <div className="flex items-center justify-between pt-6 border-t border-border">
         <Button variant="ghost" size="lg" onClick={prevStep}>
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
