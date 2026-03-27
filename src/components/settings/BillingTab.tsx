@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { useSearchParams, useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
+import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card'
 import { Zap, ArrowUpRight, ArrowDownRight, Receipt, Sparkles, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 import type { CreditTransaction } from '@/types/database'
@@ -103,7 +104,8 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
   return (
     <div className="space-y-6">
       {/* Credit Balance Hero */}
-      <div className="rounded-lg border bg-card p-8 text-center">
+      <Card className="hover:shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)] hover:translate-y-0">
+        <CardContent className="p-8 text-center">
         <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-primary/10 mb-4">
           <Zap className="h-8 w-8 text-primary" />
         </div>
@@ -114,19 +116,23 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
           Credits Available
         </p>
         <p className="text-xs text-muted-foreground">Credits never expire</p>
-      </div>
+        </CardContent>
+      </Card>
 
       {/* Pricing Grid */}
-      <div className="rounded-lg border bg-card p-6">
-        <div className="flex items-center gap-3 mb-2">
-          <Sparkles className="h-5 w-5 text-primary" />
-          <h3 className="font-display text-lg font-bold text-foreground">
-            Buy Credits
-          </h3>
-        </div>
-        <p className="text-sm text-muted-foreground font-sans mb-5">
-          1 credit = 1 second of 720p video. 1080p uses 2 credits per second.
-        </p>
+      <Card className="hover:shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)] hover:translate-y-0">
+        <CardHeader>
+          <div className="flex items-center gap-3">
+            <Sparkles className="h-5 w-5 text-primary" />
+            <CardTitle className="font-display text-lg font-bold text-foreground">
+              Buy Credits
+            </CardTitle>
+          </div>
+          <CardDescription>
+            1 credit = 1 second of 720p video. 1080p uses 2 credits per second.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3">
           {PRICING_TIERS.map(tier => {
@@ -141,7 +147,7 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
                 }`}
               >
                 {isPopular && (
-                  <Badge className="absolute -top-2.5 left-1/2 -translate-x-1/2 bg-primary text-white text-[10px] px-2 py-0.5">
+                  <Badge className="absolute -top-2.5 left-1/2 -translate-x-1/2 bg-primary text-white text-xs px-2 py-0.5">
                     Most Popular
                   </Badge>
                 )}
@@ -155,7 +161,7 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
                 <p className="font-sans text-lg font-bold text-foreground">
                   ${tier.price}
                 </p>
-                <p className="text-[10px] text-muted-foreground mb-3">
+                <p className="text-xs text-muted-foreground mb-3">
                   ${tier.perCredit.toFixed(tier.perCredit < 0.2 ? 3 : 2)}/credit
                 </p>
                 <Button
@@ -181,13 +187,17 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
         <p className="text-xs text-muted-foreground text-center mt-4 font-sans">
           Secure payments via Stripe. Volume discounts from $0.25 to $0.17 per credit.
         </p>
-      </div>
+        </CardContent>
+      </Card>
 
       {/* Transaction History */}
-      <div className="rounded-lg border bg-card p-6">
-        <h3 className="font-display text-lg font-bold text-foreground mb-4">
-          Transaction History
-        </h3>
+      <Card className="hover:shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)] hover:translate-y-0">
+        <CardHeader>
+          <CardTitle className="font-display text-lg font-bold text-foreground">
+            Transaction History
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
 
         {isLoadingTransactions ? (
           <div className="py-8 text-center text-sm text-muted-foreground">Loading transactions...</div>
@@ -229,7 +239,8 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
             ))}
           </div>
         )}
-      </div>
+        </CardContent>
+      </Card>
     </div>
   )
 }

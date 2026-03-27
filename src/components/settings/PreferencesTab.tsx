@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card'
 import type { User } from '@supabase/supabase-js'
 import type { Publisher, UserPreferences } from '@/types/database'
 
@@ -101,16 +102,16 @@ export function PreferencesTab({ user, preferences, publisher, lenses, formats }
   return (
     <div className="space-y-6">
       {/* Notification Preferences */}
-      <div className="rounded-lg border bg-card p-6 space-y-6">
-        <div>
-          <h3 className="font-display text-xl font-bold text-foreground">
+      <Card className="hover:shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)] hover:translate-y-0">
+        <CardHeader>
+          <CardTitle className="font-display text-xl font-bold text-foreground">
             Notification Preferences
-          </h3>
+          </CardTitle>
           {prefSaving && (
-            <p className="text-xs text-primary font-sans mt-1">Saving...</p>
+            <p className="text-xs text-primary font-sans">Saving...</p>
           )}
-        </div>
-
+        </CardHeader>
+        <CardContent>
         <div className="space-y-0">
           {/* Automation Rules */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 py-4 border-b">
@@ -185,18 +186,20 @@ export function PreferencesTab({ user, preferences, publisher, lenses, formats }
             />
           </div>
         </div>
-      </div>
+        </CardContent>
+      </Card>
 
       {/* Content Defaults */}
-      <div className="rounded-lg border bg-card p-6 space-y-6">
-        <div>
-          <h3 className="font-display text-xl font-bold text-foreground">
+      <Card className="hover:shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)] hover:translate-y-0">
+        <CardHeader>
+          <CardTitle className="font-display text-xl font-bold text-foreground">
             Content Defaults
-          </h3>
-          <p className="text-sm text-muted-foreground font-sans">
+          </CardTitle>
+          <CardDescription>
             Set defaults to speed up your content creation workflow.
-          </p>
-        </div>
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
 
         <div className="grid md:grid-cols-2 gap-6">
           {/* Default Lens */}
@@ -257,7 +260,8 @@ export function PreferencesTab({ user, preferences, publisher, lenses, formats }
             </p>
           </div>
         </div>
-      </div>
+        </CardContent>
+      </Card>
     </div>
   )
 }

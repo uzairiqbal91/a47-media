@@ -73,7 +73,7 @@ export function ChangePasswordModal({ open, onOpenChange }: ChangePasswordModalP
         {message && (
           <div className={`p-3 rounded-lg text-sm flex items-center gap-2 ${
             message.type === 'success'
-              ? 'bg-emerald-50 border border-emerald-200 text-emerald-800'
+              ? 'bg-emerald-50 border border-emerald-200 text-emerald-700'
               : 'bg-destructive/5 border border-destructive/20 text-destructive'
           }`} role="alert">
             {message.type === 'success' ? <CheckCircle className="w-4 h-4" /> : <AlertCircle className="w-4 h-4" />}

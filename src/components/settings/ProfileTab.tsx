@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
+import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card'
 import { HybridInterestsSelector } from './HybridInterestsSelector'
 import { ChangePasswordModal } from './ChangePasswordModal'
 import type { User } from '@supabase/supabase-js'
@@ -190,7 +191,8 @@ export function ProfileTab({ user, publisher }: ProfileTabProps) {
         {/* Left Column */}
         <div className="lg:col-span-1 space-y-6">
           {/* Avatar */}
-          <div className="rounded-lg border bg-card p-6 flex flex-col items-center">
+          <Card className="hover:shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)] hover:translate-y-0">
+            <CardContent className="p-6 flex flex-col items-center">
             <div className="relative mb-4">
               {avatarUrl ? (
                 <div className="h-32 w-32 rounded-full border-4 border-card shadow-xl overflow-hidden">
@@ -261,28 +263,34 @@ export function ProfileTab({ user, publisher }: ProfileTabProps) {
                 </Button>
               )}
             </div>
-          </div>
+          </CardContent>
+          </Card>
 
           {/* Interests */}
-          <div className="rounded-lg border bg-card p-6">
-            <label className="font-display font-bold text-lg text-foreground block mb-3">
-              Interests
-            </label>
-            <HybridInterestsSelector
-              interests={interests}
-              onInterestsChange={setInterests}
-            />
-          </div>
+          <Card className="hover:shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)] hover:translate-y-0">
+            <CardContent className="p-6">
+              <label className="font-display font-bold text-lg text-foreground block mb-3">
+                Interests
+              </label>
+              <HybridInterestsSelector
+                interests={interests}
+                onInterestsChange={setInterests}
+              />
+            </CardContent>
+          </Card>
         </div>
 
         {/* Right Column */}
         <div className="lg:col-span-2 space-y-6">
           {/* Personal Info */}
-          <div className="rounded-lg border bg-card p-6">
-            <h3 className="font-display text-xl font-bold text-foreground mb-1">
-              Personal Information
-            </h3>
-            <p className="text-sm text-muted-foreground mb-6">Update your public profile details and contact information.</p>
+          <Card className="hover:shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)] hover:translate-y-0">
+            <CardHeader>
+              <CardTitle className="font-display text-xl font-bold text-foreground">
+                Personal Information
+              </CardTitle>
+              <CardDescription>Update your public profile details and contact information.</CardDescription>
+            </CardHeader>
+            <CardContent>
             <form onSubmit={handleUpdateProfile} className="space-y-4">
               <div className="grid md:grid-cols-2 gap-4">
                 <div className="space-y-2">
@@ -363,13 +371,14 @@ export function ProfileTab({ user, publisher }: ProfileTabProps) {
                 <Button
                   type="submit"
                   disabled={profileLoading}
-                  className="bg-primary hover:bg-primary/85 text-white font-sans font-bold px-8"
+                  className="bg-primary hover:brightness-110 text-white font-sans font-bold px-8 shadow-[0px_10px_15px_rgba(255,60,81,0.2),0px_4px_6px_rgba(255,60,81,0.2)] hover:shadow-[0px_14px_20px_rgba(255,60,81,0.3),0px_6px_8px_rgba(255,60,81,0.3)] transition-all duration-300"
                 >
                   {profileLoading ? 'Saving...' : 'Save Profile Changes'}
                 </Button>
               </div>
             </form>
-          </div>
+          </CardContent>
+          </Card>
 
           {/* Security Card */}
           {user.identities?.some((i) => i.provider === 'email') && (

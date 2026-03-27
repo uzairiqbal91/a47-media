@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
+import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card'
 import { SocialConnectModal } from './SocialConnectModal'
 import type { User } from '@supabase/supabase-js'
 import type { SocialConnection } from '@/types/database'
@@ -158,16 +159,16 @@ export function IntegrationsTab({ user, publisher_id, socialConnections }: Integ
 
   return (
     <div className="space-y-6">
-      <div className="rounded-lg border bg-card p-6 space-y-6">
-        <div>
-          <h3 className="font-display text-xl font-bold text-foreground">
+      <Card className="hover:shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)] hover:translate-y-0">
+        <CardHeader>
+          <CardTitle className="font-display text-xl font-bold text-foreground">
             Social Media Integrations
-          </h3>
-          <p className="text-sm text-muted-foreground font-sans">
+          </CardTitle>
+          <CardDescription>
             Connect your social media accounts to publish content directly from Media Workbench.
-          </p>
-        </div>
-
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
         <div className="grid md:grid-cols-2 gap-4">
           {SOCIAL_PLATFORMS.map(platform => {
             const connection = localConnections.find(c => c.platform === platform.id)
@@ -229,7 +230,8 @@ export function IntegrationsTab({ user, publisher_id, socialConnections }: Integ
             )
           })}
         </div>
-      </div>
+        </CardContent>
+      </Card>
 
       {/* Social Connect Modal */}
       {connectModal.platform && (
