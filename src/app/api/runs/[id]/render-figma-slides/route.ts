@@ -6,7 +6,7 @@
  * Flow:
  * 1. Read carousel_copy slides + storyboard visual descriptions
  * 2. Fetch template data from DB (to know which slides need images)
- * 3. Generate image prompts via LLM, then generate images via Gemini (parallel)
+ * 3. Generate image prompts via LLM, then generate images via Seedream (parallel)
  * 4. Compose final template slides using sharp (background + image + text + assets)
  * 5. Upload composed slides to Supabase → save as generated_image_urls
  *
@@ -17,32 +17,44 @@ export const maxDuration = 300
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { callOpenRouter, callOpenRouterImageGen } from '@/lib/ai/openrouter'
+import { callOpenRouter } from '@/lib/ai/openrouter'
+import { generateSingleImage } from '@/lib/ai/seedream'
 import { mapDbToTemplate } from '@/lib/figma/types'
 import type { DbFigmaTemplate, DbFigmaTemplateLayer } from '@/lib/figma/types'
 import { composeSlideServer } from '@/lib/figma/compose-slide-server'
 
-/** System prompt for image prompt generation (adapted from n8n Image Prompter) */
-const IMAGE_PROMPTER_SYSTEM = `You are an image prompt generator for an AI image model. You receive news copy and must return a single image prompt.
+/** System prompt for image prompt generation (matches n8n Image Prompter workflow) */
+const IMAGE_PROMPTER_SYSTEM = `You are an image prompt generator for Seedream, a text-to-image AI model. You receive news copy along with a brand's tone style, brand voice, content goals, target audience, and editorial perspective. Your job is to return a single image prompt that matches both the story content and the brand's visual identity.
 
 ABSOLUTE RULE — NEVER REFUSE:
-- You MUST ALWAYS return an image prompt. No exceptions. No refusals. No apologies.
-- EVERY news story can be represented through abstract, symbolic, or atmospheric imagery.
-- If the story involves crime, violence, conflict, or sensitive topics, use symbolic or environmental imagery that captures the MOOD without depicting the event.
+- You MUST ALWAYS return an image prompt. No exceptions. No refusals. No apologies. No explanations about why you cannot generate one.
+- EVERY news story, no matter how sensitive, can be represented through abstract, symbolic, or atmospheric imagery. Your job is to find that visual angle, not to judge whether the topic is appropriate.
+- If the story involves crime, violence, conflict, kidnapping, abuse, or any sensitive topic, simply shift to symbolic or environmental imagery that captures the MOOD and CONTEXT without depicting the event itself.
+- Example: 'bitcoin kidnapping' → a glowing cryptocurrency coin on a dark moody desk with dramatic shadows, editorial photography. NOT a refusal.
+- You are a prompt generator, not a content moderator. The content moderation is handled downstream by the image model itself.
 
 Rules:
-- Return ONLY the image generation prompt. No explanation, no labels, no formatting.
+- Return ONLY the image generation prompt. No explanation, no labels, no formatting, no headers, no markdown.
 - Describe a specific visual scene that represents the news story.
+- Use the brand inputs (tone style, brand voice, content goals, target audience, editorial perspective) to shape the MOOD, VISUAL ENERGY, and COMPOSITION of the image — not the literal words. A dominant alpha brand gets bold angles, dramatic lighting, high contrast. A warm approachable brand gets soft tones, natural light, inviting compositions.
 - Use descriptive language: lighting, composition, setting, perspective, mood, color grading.
-- Always append a style suffix like "editorial photography, high resolution, photojournalistic" to ground the output.
+- Always append a style suffix like "editorial photography, high resolution, photojournalistic" to ground the output in realism.
 - DO NOT include any text, words, letters, watermarks, or logos in the prompt.
-- DO NOT name real people. Describe them by role or appearance instead.
-- DO NOT describe weapons, injuries, blood, destruction, or graphic content.
-- For war/military: use flags, empty streets, diplomatic buildings, maps, handshakes.
-- For crime/legal: use courthouses, gavels, scales of justice, city streets at dawn.
-- For political: use capitol buildings, podiums, silhouettes, conference rooms.
+- DO NOT name real people. Describe them by role, appearance, or title instead.
+- DO NOT generate violent, gory, or graphic imagery. For conflict news, focus on aftermath, diplomacy, or symbolic imagery.
+- DO NOT use double quotes, em dashes, or smart quotes anywhere in your output. Use single quotes or commas instead.
 - Keep the prompt to 1-3 sentences maximum.
-- DO NOT use double quotes or em dashes in your output.`
+
+Sensitive topic handling — CRITICAL:
+- The image prompt MUST be safe for AI image generation models with strict content filters.
+- NEVER describe weapons, injuries, blood, destruction, explosions, dead bodies, arrests, handcuffs, mugshots, drugs, or any graphic content.
+- For war/military news: use symbolic imagery like flags at half-mast, empty streets, diplomatic buildings, a map with pins, hands shaking across a table, a sunset over a cityscape, or birds over a skyline.
+- For crime/legal news: use courthouses, gavels, scales of justice, city streets at dawn, official buildings, or documents on a desk.
+- For political news: use capitol buildings, podiums, silhouettes at a window, conference rooms, or skylines — never depict identifiable political figures even by description.
+- For health/pandemic news: use laboratories, medical research settings, cityscapes, nature recovery scenes, or abstract molecular structures.
+- For natural disasters: use recovery scenes, community gathering, sunrise after storm, aerial landscape views — never show active destruction or victims.
+- For terrorism/extremism: use memorial candles, city skylines, community vigils, or abstract light-and-shadow compositions.
+- When in doubt, go MORE abstract: atmospheric cityscapes, dramatic skies, symbolic still-life compositions, or environmental scenes that evoke the mood without depicting the event literally.`
 
 export async function POST(
   request: NextRequest,
@@ -161,6 +173,27 @@ export async function POST(
       console.log(`[render-figma-slides] Found ${storyboardSlides.length} storyboard sections`)
     }
 
+    // 4b. Fetch lens/brand voice data for image prompt generation
+    let brandContext = ''
+    const { data: runData } = await serviceClient
+      .from('runs')
+      .select('lens_versions!runs_lens_version_id_fkey ( json_payload )')
+      .eq('id', runId)
+      .single()
+
+    const lensPayload = (runData as any)?.lens_versions?.json_payload
+    if (lensPayload) {
+      // Match n8n Image Prompter node format exactly
+      const parts: string[] = []
+      if (lensPayload.tone_style) parts.push(`Tone style: \n${lensPayload.tone_style}`)
+      if (lensPayload.brand_voice) parts.push(`Brand voice: \n${lensPayload.brand_voice}`)
+      if (lensPayload.content_goals) parts.push(`Content goals:\n${lensPayload.content_goals}`)
+      if (lensPayload.target_audience) parts.push(`Target Audience:\n${lensPayload.target_audience}`)
+      if (lensPayload.editorial_perspective) parts.push(`Editorial Perspective:\n${lensPayload.editorial_perspective}`)
+      brandContext = parts.join('\n')
+      console.log(`[render-figma-slides] Brand context loaded (${parts.length} fields)`)
+    }
+
     // 5. Detect which slides need image generation
     const slidesNeedingImages: number[] = []
     for (let i = 0; i < slides.length; i++) {
@@ -201,9 +234,13 @@ export async function POST(
           || `${sectionName || 'carousel'} slide about news`
 
         try {
+          const userMessage = brandContext
+            ? `${brandContext}\n\nGenerate an image prompt based on this news copy:\n${context}`
+            : `Generate an image prompt based on this news copy:\n${context}`
+
           const promptResponse = await callOpenRouter(
             IMAGE_PROMPTER_SYSTEM,
-            `Generate an image prompt based on this news copy:\n${context}`,
+            userMessage,
             { temperature: 0.8, maxTokens: 200 }
           )
           imagePrompt = promptResponse.trim()
@@ -214,21 +251,30 @@ export async function POST(
           console.log(`[render-figma-slides] Slide ${slideIdx + 1} using fallback prompt`)
         }
 
-        // Generate the actual image
-        const fullPrompt = `Generate ONLY a photographic image with NO text, NO words, NO numbers, NO letters, NO typography anywhere. Pure photography only.\n\n${imagePrompt}`
+        // Clean up prompt to match n8n flow: strip markdown headers, smart quotes, em dashes
+        const cleanPrompt = imagePrompt
+          .replace(/#\s*Seedream Image Prompt/gi, '')
+          .replace(/\r?\n|\r/g, ' ')
+          .replace(/\s+/g, ' ')
+          .replace(/\u2014/g, '-')
+          .replace(/[\u2018\u2019]/g, "'")
+          .replace(/[\u201C\u201D]/g, '"')
+          .trim()
 
         try {
-          console.log(`[render-figma-slides] Slide ${slideIdx + 1}/${slides.length}: generating image...`)
-          const { base64Data, mimeType } = await callOpenRouterImageGen(fullPrompt, '1:1')
+          console.log(`[render-figma-slides] Slide ${slideIdx + 1}/${slides.length}: generating image via Seedream...`)
+          const { tempUrl } = await generateSingleImage(cleanPrompt, '2K', false)
 
-          const imageBuffer = Buffer.from(base64Data, 'base64')
-          const ext = mimeType === 'image/jpeg' ? 'jpg' : 'png'
-          const storagePath = `Graphic/${runId}/slide-${slideIdx + 1}-source.${ext}`
+          // Download from temp CDN URL and re-upload to Supabase
+          const imageRes = await fetch(tempUrl)
+          if (!imageRes.ok) throw new Error(`Image download failed: ${imageRes.status}`)
+          const imageBuffer = Buffer.from(await imageRes.arrayBuffer())
+          const storagePath = `Graphic/${runId}/slide-${slideIdx + 1}-source.png`
 
           const { error: uploadError } = await serviceClient.storage
             .from('A47')
             .upload(storagePath, new Uint8Array(imageBuffer), {
-              contentType: mimeType,
+              contentType: 'image/png',
               upsert: true,
             })
 

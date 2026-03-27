@@ -28,14 +28,20 @@ export function isSeedreamConfigured(): boolean {
   return !!ARK_API_KEY
 }
 
-/** Generate a single image via BytePlus Seedream 5.0 with retry logic */
+/** Generate a single image via BytePlus Seedream with retry logic.
+ *  Defaults to Seedream 5.0 (SEEDREAM_MODEL). Pass `model` to override (e.g. 'seedream-4-5-251128'). */
 export async function generateSingleImage(
   prompt: string,
   size: string,
   watermark: boolean,
   negativePrompt?: string,
   referenceImageUrl?: string,
+  model?: string,
 ): Promise<{ tempUrl: string }> {
+  const effectiveModel = model || SEEDREAM_MODEL
+  // output_format only supported by seedream-5-0-lite; 4.5/4.0 default to jpeg
+  const is50 = effectiveModel.includes('5-0')
+
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     const res = await fetch(SEEDREAM_ENDPOINT, {
       method: 'POST',
@@ -44,10 +50,11 @@ export async function generateSingleImage(
         'Authorization': `Bearer ${ARK_API_KEY}`,
       },
       body: JSON.stringify({
-        model: SEEDREAM_MODEL,
+        model: effectiveModel,
         prompt: prompt.trim(),
         size,
         response_format: 'url',
+        ...(is50 ? { output_format: 'png' } : {}),
         sequential_image_generation: 'disabled',
         stream: false,
         watermark,

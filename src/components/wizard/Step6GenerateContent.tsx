@@ -189,6 +189,37 @@ export function Step6GenerateContent({
       .catch(err => console.error('[Step6] Failed to fetch template limits:', err))
   }, [isCarouselFormat, imagePolling.imagePollingState, wizardData.runId, templateLimitsLookup])
 
+  // Figma mode: refresh carousel_copy from DB when images arrive.
+  // render-figma-slides writes AI-generated source image URLs into carousel_copy.slides[i].content.image_url,
+  // but the local state still has the old article image. Refresh so FigmaSlideDisplay renders the correct images.
+  const figmaCopyRefreshed = useRef(false)
+  useEffect(() => {
+    const isFigmaMode = !!(wizardData.slideTemplateAssignments && wizardData.slideTemplateAssignments.length > 0)
+    if (!isFigmaMode || imagePolling.imagePollingState !== 'ready' || !wizardData.runId) return
+    if (figmaCopyRefreshed.current) return
+
+    figmaCopyRefreshed.current = true
+    ;(async () => {
+      try {
+        const supabase = createClient()
+        const { data } = await supabase
+          .from('content_outputs')
+          .select('carousel_copy')
+          .eq('run_id', wizardData.runId!)
+          .eq('is_current', true)
+          .limit(1)
+          .maybeSingle()
+
+        if (data?.carousel_copy) {
+          console.log('[Step6] Refreshed carousel_copy with AI-generated source images')
+          setContent(prev => prev ? { ...prev, carousel_copy: data.carousel_copy } : prev)
+        }
+      } catch (err) {
+        console.error('[Step6] Failed to refresh carousel_copy:', err)
+      }
+    })()
+  }, [imagePolling.imagePollingState, wizardData.runId, wizardData.slideTemplateAssignments])
+
   const handleSlideUpdated = useCallback((position: number, newImageUrl: string, newCopy: any) => {
     // Update local generatedImageUrls
     const currentUrls = imagePolling.generatedImageUrls
@@ -423,12 +454,18 @@ export function Step6GenerateContent({
           // It generates unique Seedream images per slide (no VPS, no n8n).
           console.log('[Step6] Figma mode — triggering render-figma-slides directly')
 
-          fetch(`/api/runs/${runId}/render-figma-slides`, { method: 'POST' })
-            .then(res => {
-              if (res.ok) console.log('[Step6] render-figma-slides triggered successfully')
-              else res.text().then(t => console.error('[Step6] render-figma-slides failed:', res.status, t.slice(0, 200)))
+          // Delay slightly to ensure content_output is committed to DB before the route queries it
+          setTimeout(() => {
+            fetch(`/api/runs/${runId}/render-figma-slides`, {
+              method: 'POST',
+              credentials: 'include',
             })
-            .catch(err => console.error('[Step6] render-figma-slides error:', err))
+              .then(async res => {
+                if (res.ok) console.log('[Step6] render-figma-slides triggered successfully')
+                else console.error('[Step6] render-figma-slides failed:', res.status, await res.text().catch(() => ''))
+              })
+              .catch(err => console.error('[Step6] render-figma-slides error:', err))
+          }, 1500)
 
           imagePolling.startPolling()
         } else {
@@ -632,6 +669,7 @@ export function Step6GenerateContent({
     setError(null)
     setInsufficientCredits(false)
     setGeneratingStatus(null)
+    figmaCopyRefreshed.current = false
     imagePolling.setGeneratedImageUrls(null)
     imagePolling.setImagePollingState('idle')
     imagePolling.setPollingElapsed(0)

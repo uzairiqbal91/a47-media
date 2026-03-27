@@ -1,4 +1,4 @@
-import type { FigmaCanvasTemplate } from './types'
+import type { FigmaCanvasTemplate, DbFigmaTemplateLayer } from './types'
 
 /**
  * Maps wizard-generated content fields to Figma template input variables.
@@ -85,4 +85,73 @@ function getAliases(varName: string): string[] {
   }
 
   return aliasMap[varName] || []
+}
+
+/**
+ * Normalizes AI-generated slide content field names to match template layer input_name values.
+ *
+ * Two-pass matching:
+ * 1. Exact match (case-insensitive, underscore/space/dash-tolerant)
+ * 2. Alias matching using the shared getAliases() system
+ *
+ * Non-text fields (like image_url) are preserved as-is.
+ */
+export function normalizeFigmaSlideContent(
+  slideContent: Record<string, string>,
+  templateLayers: DbFigmaTemplateLayer[]
+): Record<string, string> {
+  const expectedNames = templateLayers
+    .filter(l => l.requires_input && l.input_name)
+    .map(l => l.input_name!)
+
+  const normalized: Record<string, string> = {}
+  const usedKeys = new Set<string>()
+
+  // First pass: exact matches (case-insensitive, separator-tolerant)
+  for (const [key, value] of Object.entries(slideContent)) {
+    const keyNorm = key.toLowerCase().replace(/[_\s-]/g, '')
+    const match = expectedNames.find(name =>
+      name.toLowerCase().replace(/[_\s-]/g, '') === keyNorm
+    )
+    if (match) {
+      normalized[match] = value
+      usedKeys.add(key)
+    }
+  }
+
+  // Second pass: alias matching for unmatched template fields
+  for (const expectedName of expectedNames) {
+    if (normalized[expectedName]) continue
+    const aliases = getAliases(expectedName.toLowerCase())
+
+    for (const [key, value] of Object.entries(slideContent)) {
+      if (usedKeys.has(key)) continue
+      const keyNorm = key.toLowerCase().replace(/[_\s-]/g, '')
+
+      // Check if content key matches an alias of the expected template field
+      if (aliases.some(a => a.replace(/[_\s-]/g, '') === keyNorm)) {
+        normalized[expectedName] = value
+        usedKeys.add(key)
+        break
+      }
+
+      // Reverse: content key's aliases might match the expected template field
+      const keyAliases = getAliases(keyNorm)
+      const expectedNorm = expectedName.toLowerCase().replace(/[_\s-]/g, '')
+      if (keyAliases.some(a => a.replace(/[_\s-]/g, '') === expectedNorm)) {
+        normalized[expectedName] = value
+        usedKeys.add(key)
+        break
+      }
+    }
+  }
+
+  // Preserve unmatched fields (e.g. image_url, position, template_id)
+  for (const [key, value] of Object.entries(slideContent)) {
+    if (!usedKeys.has(key) && !normalized[key]) {
+      normalized[key] = value
+    }
+  }
+
+  return normalized
 }

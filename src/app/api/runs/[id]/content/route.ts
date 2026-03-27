@@ -10,6 +10,7 @@ import { parseDurationSeconds } from '@/lib/ai/duration-parser'
 import { getTemplatesForCarousel, formatTemplatesForPrompt, buildTemplateLimitsLookup, enforceTextLimits } from '@/lib/templates'
 import { CAROUSEL_FORMATS, isStoryboardExempt, ASPECT_RATIO_DIMENSIONS, VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
 import { formatFigmaTemplatesForPrompt, buildFigmaTemplateLimitsLookup } from '@/lib/figma/format-for-prompt'
+import { normalizeFigmaSlideContent } from '@/lib/figma/content-mapper'
 import type { DbFigmaTemplateLayer } from '@/lib/figma/types'
 
 /**
@@ -543,14 +544,33 @@ IMPORTANT: Use the EXACT template IDs from the assignments. Field names must mat
           )
         }
 
-        // Enforce correct template IDs from user assignments (AI may hallucinate or duplicate IDs)
+        // Enforce correct template IDs and normalize field names
         if (carouselCopy.slides && Array.isArray(carouselCopy.slides)) {
           for (let i = 0; i < carouselCopy.slides.length; i++) {
-            if (figmaAssignments[i]) {
-              carouselCopy.slides[i].template_id = figmaAssignments[i].templateId
+            const assignment = figmaAssignments[i]
+            if (assignment) {
+              carouselCopy.slides[i].template_id = assignment.templateId
               carouselCopy.slides[i].position = i + 1
+
+              // Normalize content field names to match template layer input_names
+              const tpl = templatesWithLayers.get(assignment.templateId)
+              if (tpl && carouselCopy.slides[i].content) {
+                carouselCopy.slides[i].content = normalizeFigmaSlideContent(
+                  carouselCopy.slides[i].content,
+                  tpl.layers
+                )
+              }
             }
           }
+        }
+
+        // Enforce text limits server-side (AI may exceed character/word limits)
+        if (carouselCopy.slides) {
+          const { slides: enforcedSlides, violations } = enforceTextLimits(carouselCopy, figmaTemplateLimits)
+          if (violations.length > 0) {
+            console.log(`[content] Figma text limit violations enforced: ${violations.length}`)
+          }
+          carouselCopy.slides = enforcedSlides
         }
 
         // Inject source IDs

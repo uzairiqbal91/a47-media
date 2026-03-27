@@ -7,6 +7,7 @@ import { SlideStrip } from './SlideStrip'
 import { EditorCanvas } from './EditorCanvas'
 import { PropertiesPanel } from './PropertiesPanel'
 import { EditorToolbar } from './EditorToolbar'
+import { FigmaSlideDisplay } from '@/components/figma/FigmaSlideDisplay'
 import { getTemplateLayers } from '@/lib/carousel/template-layers'
 import type { TemplateLayerDef } from '@/lib/carousel/template-layers'
 import type { CarouselStructure, CarouselCopy, CarouselSlideCopy, SlideLayerOverride } from '@/types/database'
@@ -100,10 +101,16 @@ export function CarouselEditor({
       .catch(() => setFontsReady(true)) // proceed even if some fail
   }, [])
 
+  // Detect Figma template mode (VPS doesn't know about Figma UUID templates)
+  const isFigmaMode = !!(carouselStructure as any)?.figma_template_mode
+
   // Phase 5: Fetch text-free background for current slide
   const fetchTextFreeBg = useCallback(async (slideIndex: number) => {
     const slide = carouselCopy.slides[slideIndex]
     if (!slide) return
+
+    // Skip Figma mode — VPS doesn't render Figma templates; composed images are used directly
+    if (isFigmaMode) return
 
     // Skip end slides (not editable)
     const structure = carouselStructure.slides[slideIndex]
@@ -189,7 +196,7 @@ export function CarouselEditor({
       abortControllersRef.current.delete(slideIndex)
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [carouselCopy.slides, carouselStructure.slides, runId])
+  }, [carouselCopy.slides, carouselStructure.slides, runId, isFigmaMode])
 
   // Trigger text-free BG fetch when selecting a slide
   useEffect(() => {
@@ -515,20 +522,31 @@ export function CarouselEditor({
 
         {/* Center: Canvas */}
         <div className="flex-1 flex flex-col min-w-0">
-          <EditorCanvas
-            imageUrl={isLiveTextMode ? currentTextFreeUrl! : imageUrls[selectedSlideIndex]}
-            slideIndex={selectedSlideIndex}
-            templateId={currentSlide?.template_id ?? ''}
-            slideContent={currentSlide?.content ?? {}}
-            layerOverrides={currentSlide?.layer_overrides}
-            selectedLayer={selectedLayer}
-            onLayerChange={handleLayerChange}
-            onLayerSelect={setSelectedLayer}
-            isLiveTextMode={isLiveTextMode}
-            isLoadingTextFree={isLoadingTextFree}
-            onThumbnailUpdate={handleThumbnailUpdate}
-            figmaTemplateLayers={currentSlide?.template_id ? figmaTemplateLayers?.[currentSlide.template_id] : undefined}
-          />
+          {isFigmaMode && currentSlide ? (
+            <div className="relative flex-1 flex items-center justify-center bg-muted/20 p-4 min-h-0 overflow-hidden">
+              <FigmaSlideDisplay
+                templateId={currentSlide.template_id}
+                slideContent={currentSlide.content || {}}
+                sourceImageUrl={currentSlide.content?.image_url}
+                containerWidth={500}
+              />
+            </div>
+          ) : (
+            <EditorCanvas
+              imageUrl={isLiveTextMode ? currentTextFreeUrl! : imageUrls[selectedSlideIndex]}
+              slideIndex={selectedSlideIndex}
+              templateId={currentSlide?.template_id ?? ''}
+              slideContent={currentSlide?.content ?? {}}
+              layerOverrides={currentSlide?.layer_overrides}
+              selectedLayer={selectedLayer}
+              onLayerChange={handleLayerChange}
+              onLayerSelect={setSelectedLayer}
+              isLiveTextMode={isLiveTextMode}
+              isLoadingTextFree={isLoadingTextFree}
+              onThumbnailUpdate={handleThumbnailUpdate}
+              figmaTemplateLayers={currentSlide?.template_id ? figmaTemplateLayers?.[currentSlide.template_id] : undefined}
+            />
+          )}
 
           {/* Bottom toolbar */}
           <EditorToolbar
