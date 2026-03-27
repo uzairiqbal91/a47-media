@@ -10,7 +10,7 @@ interface VideoHistoryListProps {
   onDelete: (id: string) => Promise<void>
   onRetry: (video: AiVideoGeneration) => void
   onRefine: (video: AiVideoGeneration) => void
-  onSubmitRefined: (video: AiVideoGeneration, prompt: string, options: Record<string, unknown>, frameBase64?: string) => void
+  onSubmitRefined: (video: AiVideoGeneration, prompt: string, options: Record<string, unknown>) => void
   availableSlots: number
 }
 
@@ -61,9 +61,9 @@ export function VideoHistoryList({ videos, onDelete, onRetry, onRefine, onSubmit
             onRetry(video)
           }}
           onRefine={onRefine}
-          onSubmitRefined={(video, prompt, options, frameBase64) => {
+          onSubmitRefined={(video, prompt, options) => {
             setLightboxIndex(null)
-            onSubmitRefined(video, prompt, options, frameBase64)
+            onSubmitRefined(video, prompt, options)
           }}
           availableSlots={availableSlots}
         />

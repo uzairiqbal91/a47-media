@@ -62,6 +62,7 @@ const SEEDREAM_USER_ERRORS: Record<string, string> = {
   OutputImageSensitiveContentDetected: 'The generated image was flagged by the content safety filter. Try describing the scene differently — avoid specific character names or copyrighted references.',
   InputImageSensitiveContentDetected: 'The input was flagged by the content safety filter. Try a different description.',
   InvalidParameter: 'The prompt could not be processed. Try simplifying or shortening it.',
+  OversizeImage: 'The reference image is too large for the content safety filter. The image will be generated without a reference.',
 }
 
 function parseSeedreamError(errText: string): { code: string; userMessage: string } | null {
@@ -343,6 +344,12 @@ export async function POST(request: NextRequest) {
     // If text was stripped, skip reference image — it likely contains the text we're removing
     const stripped = stripTextFromPrompt(correctedPrompt)
     correctedPrompt = stripped.cleaned
+    if (correctedPrompt.length < 10) {
+      return NextResponse.json(
+        { error: 'Prompt is too short after removing text instructions. Please provide more visual description.' },
+        { status: 400 }
+      )
+    }
     const effectiveRef = stripped.hadText ? undefined : refUrl
     if (stripped.hadText && refUrl) {
       console.log('[Swap Frame] Text detected in prompt — skipping reference image to avoid text reproduction')

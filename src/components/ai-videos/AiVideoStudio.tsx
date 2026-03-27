@@ -7,7 +7,6 @@ import { Zap } from 'lucide-react'
 import { VideoGeneratorForm, type VideoGeneratorFormHandle } from './VideoGeneratorForm'
 import { VideoHistoryList } from './VideoHistoryList'
 import { VideoRefinementChat } from './VideoRefinementChat'
-import { base64ToFile } from './capture-frame'
 import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcessingIndicator'
 import type { AiVideoGeneration, ModelId } from '@/lib/ai/ai-video-models'
 import { calculateVideoCreditCost, isSeedanceResolution } from '@/lib/ai/ai-video-models'
@@ -238,29 +237,14 @@ export function AiVideoStudio({ initialVideos, maxConcurrent, creditBalance }: A
     setIsRefining(true)
   }, [])
 
-  async function uploadFrameBase64(frameBase64: string): Promise<string | undefined> {
-    try {
-      const file = base64ToFile(frameBase64, `ref-${Date.now()}.jpg`)
-      const fd = new FormData()
-      fd.append('file', file)
-      const res = await fetch('/api/ai-videos/upload-frame', { method: 'POST', body: fd })
-      if (res.ok) {
-        const data = await res.json() as { url?: string }
-        return data.url
-      }
-    } catch { /* silent fail — generate without reference */ }
-    return undefined
-  }
-
-  async function handleSubmitRefined(video: AiVideoGeneration, prompt: string, options: Record<string, unknown>, frameBase64?: string) {
-    const referenceImageUrl = frameBase64 ? await uploadFrameBase64(frameBase64) : undefined
+  function handleSubmitRefined(video: AiVideoGeneration, prompt: string, options: Record<string, unknown>) {
     handleSubmit(
-      { prompt, model: video.model, options: { ...options, ...(referenceImageUrl ? { referenceImageUrl } : {}) } },
+      { prompt, model: video.model, options },
       { parentVideoId: video.id }
     )
   }
 
-  async function handleRefineComplete(prompt: string, options: Record<string, unknown>, action: 'prefill' | 'generate', frameBase64?: string) {
+  function handleRefineComplete(prompt: string, options: Record<string, unknown>, action: 'prefill' | 'generate') {
     if (!refinementVideo) return
 
     if (action === 'prefill') {
@@ -269,9 +253,8 @@ export function AiVideoStudio({ initialVideos, maxConcurrent, creditBalance }: A
       setRefinementVideo(null)
       setTimeout(() => formRef.current?.focusPrompt(), 50)
     } else {
-      const referenceImageUrl = frameBase64 ? await uploadFrameBase64(frameBase64) : undefined
       handleSubmit(
-        { prompt, model: refinementVideo.model, options: { ...options, ...(referenceImageUrl ? { referenceImageUrl } : {}) } },
+        { prompt, model: refinementVideo.model, options },
         { parentVideoId: refinementVideo.id }
       )
       setIsRefining(false)

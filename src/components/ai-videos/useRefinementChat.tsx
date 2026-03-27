@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useCallback, useRef, useEffect } from 'react'
-import { Loader2, X, ImageIcon, RotateCcw, Check, AlertTriangle, ChevronDown, ChevronRight, Sparkles, Upload, Video, Pencil } from 'lucide-react'
+import { Loader2, ImageIcon, RotateCcw, Check, AlertTriangle, ChevronDown, ChevronRight, Pencil, PlayCircle, Send, PenSquare } from 'lucide-react'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import type { ChatMessage } from './utils'
 import { renderMarkdown } from '@/lib/render-markdown'
@@ -180,7 +180,7 @@ interface SwapFrameConfig {
   isEligible: boolean // true if seedance + supabase URL + completed
 }
 
-type SwapFlowState = 'idle' | 'capturing' | 'analyzing' | 'generating' | 'reviewing' | 'approved' | 'error'
+type SwapFlowState = 'idle' | 'generating' | 'reviewing' | 'approved' | 'error'
 
 interface RefinementChatMessagesProps {
   messages: ChatMessage[]
@@ -230,7 +230,6 @@ function useRotatingMessage(active: boolean, intervalMs = 3000) {
       usedRef.current.clear()
       return
     }
-    usedRef.current.add(index)
     const id = setInterval(() => {
       if (usedRef.current.size >= IMAGE_GEN_MESSAGES.length) usedRef.current.clear()
       let next: number
@@ -239,7 +238,7 @@ function useRotatingMessage(active: boolean, intervalMs = 3000) {
       setIndex(next)
     }, intervalMs)
     return () => clearInterval(id)
-  }, [active, intervalMs, index])
+  }, [active, intervalMs])
 
   return IMAGE_GEN_MESSAGES[index]
 }
@@ -312,7 +311,7 @@ function RefinedPromptCard({
   const rotatingMsg = useRotatingMessage(isLatest && isSwapLoading)
 
   // The prompt to use for all actions (edited or original)
-  const activePrompt = isEditing ? editedPrompt : (editedPrompt !== refinedPrompt ? editedPrompt : refinedPrompt)
+  const activePrompt = editedPrompt
 
   // Truncate to "Refined prompt · first few words..."
   const promptPreview = activePrompt.split(/\s+/).slice(0, 4).join(' ') + '...'
@@ -618,10 +617,7 @@ function GenerateButtonGroup({
           className="inline-flex items-center gap-1 rounded-l-md bg-primary px-2.5 py-1 text-[11px] font-medium text-white hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           title={disabled ? 'No available slots — wait for a video to finish' : showSwapFrame ? 'Generate corrected frame, then create video' : 'Generate video with this prompt'}
         >
-          <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>
+          <PlayCircle className="h-3 w-3" />
           Generate now
         </button>
         <button
@@ -645,9 +641,7 @@ function GenerateButtonGroup({
               }}
               className="flex w-full items-center gap-2 px-3 py-1.5 text-[11px] text-foreground hover:bg-accent transition-colors"
             >
-              <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-              </svg>
+              <PenSquare className="h-3 w-3" />
               Use this prompt
             </button>
             {showSwapFrame && (
@@ -659,10 +653,7 @@ function GenerateButtonGroup({
                 }}
                 className="flex w-full items-center gap-2 px-3 py-1.5 text-[11px] text-foreground hover:bg-accent transition-colors"
               >
-                <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                </svg>
+                <PlayCircle className="h-3 w-3" />
                 Generate without frame
               </button>
             )}
@@ -751,9 +742,11 @@ export function RefinementChatMessages({
     try {
       // Capture first frame from original video → upload to Supabase → use as reference for Seedream img2img
       // This preserves scene composition (background, lighting, objects) while applying prompt changes
+      // Timeout: if capture/upload takes >20s, proceed without reference image
       let referenceFrameUrl: string | undefined
       if (swapFrameConfig.videoUrl) {
-        referenceFrameUrl = (await captureAndUploadFrame(swapFrameConfig.videoUrl)) ?? undefined
+        const captureTimeout = new Promise<null>(resolve => setTimeout(() => resolve(null), 20_000))
+        referenceFrameUrl = (await Promise.race([captureAndUploadFrame(swapFrameConfig.videoUrl), captureTimeout])) ?? undefined
       }
 
       const res = await fetch('/api/ai-videos/swap-frame', {
@@ -807,7 +800,7 @@ export function RefinementChatMessages({
     setSwapError('')
   }
 
-  const isSwapLoading = swapState === 'capturing' || swapState === 'analyzing' || swapState === 'generating'
+  const isSwapLoading = swapState === 'generating'
   const showSwapFrame = isSwapEligible
 
   function handleKeyDown(e: React.KeyboardEvent) {
@@ -920,14 +913,9 @@ export function RefinementChatMessages({
               className="shrink-0 h-9 w-9 rounded-lg bg-primary text-white flex items-center justify-center hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {isTyping ? (
-                <svg className="h-4 w-4 animate-spin" fill="none" viewBox="0 0 24 24">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                </svg>
+                <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
-                <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
-                </svg>
+                <Send className="h-4 w-4" />
               )}
             </button>
           </div>

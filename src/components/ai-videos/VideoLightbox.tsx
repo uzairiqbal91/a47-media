@@ -203,9 +203,7 @@ export function VideoLightbox({
               <FailedView video={video} />
             ) : isCancelled ? (
               <div className="w-80 h-52 bg-white/5 border border-white/10 rounded-lg flex flex-col items-center justify-center gap-3 text-center p-6">
-                <svg className="h-10 w-10 text-white/40" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M6 18L18 6M6 6l12 12" />
-                </svg>
+                <X className="h-10 w-10 text-white/40" strokeWidth={1.5} />
                 <p className="text-sm text-white/70">Video cancelled</p>
                 {video.credits_refunded && (
                   <p className="text-xs text-green-400">Credits refunded</p>
