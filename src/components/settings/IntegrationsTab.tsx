@@ -150,8 +150,8 @@ export function IntegrationsTab({ user, publisher_id, socialConnections }: Integ
         prev.map(c => c.platform === platformId ? { ...c, connected: false, connected_at: null } : c)
       )
       toast.success(`${platformId.charAt(0).toUpperCase() + platformId.slice(1)} disconnected`)
-    } catch (err) {
-      toast.error((err as Error).message)
+    } catch (error: unknown) {
+      toast.error(error instanceof Error ? error.message : 'Disconnect failed')
     } finally {
       setDisconnectingPlatform(null)
     }

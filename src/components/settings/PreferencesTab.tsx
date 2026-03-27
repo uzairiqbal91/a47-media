@@ -107,9 +107,9 @@ export function PreferencesTab({ user, preferences, publisher, lenses, formats }
           <CardTitle className="font-display text-xl font-bold text-foreground">
             Notification Preferences
           </CardTitle>
-          {prefSaving && (
-            <p className="text-xs text-primary font-sans">Saving...</p>
-          )}
+          <p className="text-xs text-primary font-sans" aria-live="polite">
+            {prefSaving ? 'Saving...' : ''}
+          </p>
         </CardHeader>
         <CardContent>
         <div className="space-y-0">
@@ -204,7 +204,7 @@ export function PreferencesTab({ user, preferences, publisher, lenses, formats }
         <div className="grid md:grid-cols-2 gap-6">
           {/* Default Lens */}
           <div className="space-y-2">
-            <Label className="font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
+            <Label htmlFor="settings-default-lens" className="font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
               Default House Lens
             </Label>
             {lenses.length === 0 ? (
@@ -241,7 +241,7 @@ export function PreferencesTab({ user, preferences, publisher, lenses, formats }
 
           {/* Default Format */}
           <div className="space-y-2">
-            <Label className="font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
+            <Label htmlFor="settings-default-format" className="font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
               Default Content Format
             </Label>
             <Select value={defaultFormat} onValueChange={handleDefaultFormatChange}>

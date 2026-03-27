@@ -294,29 +294,30 @@ export function ProfileTab({ user, publisher }: ProfileTabProps) {
             <form onSubmit={handleUpdateProfile} className="space-y-4">
               <div className="grid md:grid-cols-2 gap-4">
                 <div className="space-y-2">
-                  <Label className="font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
+                  <Label htmlFor="settings-name" className="font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
                     Full Name
                   </Label>
-                  <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Your name" className="h-11" />
+                  <Input id="settings-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Your name" className="h-11" />
                 </div>
                 <div className="space-y-2">
-                  <Label className="font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
+                  <Label htmlFor="settings-email" className="font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
                     Email
                   </Label>
-                  <Input type="email" value={user.email || ''} disabled className="h-11 bg-muted text-muted-foreground cursor-not-allowed" />
+                  <Input id="settings-email" type="email" value={user.email || ''} disabled className="h-11 bg-muted text-muted-foreground cursor-not-allowed" />
                 </div>
                 <div className="space-y-2">
-                  <Label className="font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
+                  <Label htmlFor="settings-phone" className="font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
                     Phone Number
                   </Label>
-                  <Input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+1 (555) 000-0000" className="h-11" />
+                  <Input id="settings-phone" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+1 (555) 000-0000" className="h-11" />
                 </div>
                 <div className="space-y-2" ref={timezoneRef}>
-                  <Label className="font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
+                  <Label htmlFor="settings-timezone" className="font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
                     Timezone
                   </Label>
                   <div className="relative">
                     <Input
+                      id="settings-timezone"
                       value={showTimezoneDropdown ? timezoneSearch : timezone}
                       onChange={(e) => {
                         setTimezoneSearch(e.target.value)
@@ -328,13 +329,19 @@ export function ProfileTab({ user, publisher }: ProfileTabProps) {
                       }}
                       placeholder="Search timezone..."
                       className="h-11"
+                      role="combobox"
+                      aria-expanded={showTimezoneDropdown}
+                      aria-controls="timezone-listbox"
+                      aria-autocomplete="list"
                     />
                     {showTimezoneDropdown && (
-                      <div className="absolute z-50 w-full mt-1 bg-card border rounded-md shadow-lg max-h-48 overflow-y-auto">
+                      <div id="timezone-listbox" role="listbox" className="absolute z-50 w-full mt-1 bg-card border rounded-md shadow-[0px_15px_30px_0px_rgba(10,10,31,0.05)] max-h-48 overflow-y-auto">
                         {filteredTimezones.slice(0, 50).map(tz => (
                           <button
                             key={tz}
                             type="button"
+                            role="option"
+                            aria-selected={timezone === tz}
                             onClick={() => {
                               setTimezone(tz)
                               setShowTimezoneDropdown(false)
@@ -356,10 +363,11 @@ export function ProfileTab({ user, publisher }: ProfileTabProps) {
                 </div>
               </div>
               <div className="space-y-2">
-                <Label className="font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
+                <Label htmlFor="settings-bio" className="font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
                   Short Bio
                 </Label>
                 <Textarea
+                  id="settings-bio"
                   value={bio}
                   onChange={(e) => setBio(e.target.value)}
                   placeholder="Tell us about yourself..."
