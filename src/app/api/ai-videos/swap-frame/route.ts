@@ -363,50 +363,33 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // 10. Download + upload to ai_videos bucket (with 15s timeout)
-    const downloadController = new AbortController()
-    const downloadTimeout = setTimeout(() => downloadController.abort(), 15_000)
-    let imageRes: Response
-    try {
-      imageRes = await fetch(tempUrl, { signal: downloadController.signal })
-    } catch {
-      clearTimeout(downloadTimeout)
-      throw new Error('Failed to download generated image. Please try again.')
-    } finally {
-      clearTimeout(downloadTimeout)
-    }
-    if (!imageRes.ok) {
-      throw new Error('Failed to download generated image. Please try again.')
-    }
-
-    const buffer = Buffer.from(await imageRes.arrayBuffer())
-    const contentType = imageRes.headers.get('content-type') || 'image/jpeg'
-    const ext = contentType.includes('png') ? 'png' : 'jpg'
-
-    const serviceClient = await createServiceClient()
-    const storagePath = `${user.id}/uploads/swap-${Date.now()}.${ext}`
-
-    const { error: uploadError } = await serviceClient.storage
-      .from('ai_videos')
-      .upload(storagePath, buffer, {
-        contentType,
-        upsert: false,
-      })
-
-    if (uploadError) {
-      console.error('[Swap Frame] Upload failed:', uploadError.message)
-      return NextResponse.json({ error: 'Failed to upload corrected frame' }, { status: 500 })
-    }
-
-    const { data: publicUrlData } = serviceClient.storage
-      .from('ai_videos')
-      .getPublicUrl(storagePath)
-
-    // Record rate limit only on success (don't penalize users for server errors)
+    // 10. Serve Seedream CDN URL immediately — reupload to Supabase in background
+    // (Same pattern as video CDN immediate serve: user sees frame instantly,
+    //  background reupload ensures long-term availability)
     recordAttempt(user.id)
 
+    // Fire-and-forget: download + reupload to Supabase storage
+    const userId = user.id
+    const cdnUrl = tempUrl
+    void (async () => {
+      try {
+        const res = await fetch(cdnUrl, { signal: AbortSignal.timeout(15_000) })
+        if (!res.ok) throw new Error(`Download failed: ${res.status}`)
+        const buf = Buffer.from(await res.arrayBuffer())
+        const ct = res.headers.get('content-type') || 'image/jpeg'
+        const ext = ct.includes('png') ? 'png' : 'jpg'
+        const svc = await createServiceClient()
+        const path = `${userId}/uploads/swap-${Date.now()}.${ext}`
+        const { error } = await svc.storage.from('ai_videos').upload(path, buf, { contentType: ct, upsert: false })
+        if (error) console.error('[Swap Frame] Background reupload failed:', error.message)
+        else console.log(`[Swap Frame] Background reupload complete: ${path}`)
+      } catch (err) {
+        console.error('[Swap Frame] Background reupload error:', (err as Error).message)
+      }
+    })()
+
     return NextResponse.json({
-      frameUrl: publicUrlData.publicUrl,
+      frameUrl: tempUrl,
       mismatchSummary,
       correctedPrompt,
     })

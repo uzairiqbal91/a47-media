@@ -5,6 +5,7 @@ import { AI_VIDEO_MODELS, isValidModelId, calculateVideoCreditCost, isSeedanceRe
 import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
+import { isAllowedImageHost } from '@/lib/ai/ai-image-models'
 import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount, getMaxGlobalConcurrent } from '@/lib/ai/byteplus-accounts'
 
 // Allow up to 120s for multi-quantity parallel API submissions
@@ -26,7 +27,8 @@ const FRAME_URL_PREFIX = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/obj
 
 function isValidFrameUrl(url: string | undefined, userId: string): boolean {
   if (!url) return true
-  return url.startsWith(`${FRAME_URL_PREFIX}${userId}/uploads/`)
+  // Allow Supabase uploads (normal path) OR BytePlus CDN URLs (swap-frame CDN immediate serve)
+  return url.startsWith(`${FRAME_URL_PREFIX}${userId}/uploads/`) || isAllowedImageHost(url)
 }
 
 // Auto-fail rows stuck in processing for >30 min (orphaned by crashes/timeouts)
