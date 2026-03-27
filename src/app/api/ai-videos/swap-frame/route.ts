@@ -1,0 +1,383 @@
+/**
+ * Swap Frame API — AI-driven visual correction for generated videos
+ *
+ * POST: Analyzes video frames vs original prompt via Gemini Flash vision,
+ *       generates a corrected first frame via Seedream 5.0, uploads to storage.
+ *
+ * Flow: Validate → Rate limit → Gemini analysis → Seedream generation → Upload → Return URL
+ *
+ * No credits charged (bundled with video regeneration).
+ * Bypasses AI image concurrency limits (utility step, not standalone image gen).
+ */
+
+import { NextRequest, NextResponse } from 'next/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { callOpenRouterVision, GEMINI_FLASH_MODEL } from '@/lib/ai/openrouter'
+import {
+  SEEDREAM_MODEL,
+  SEEDREAM_ENDPOINT,
+  isAllowedImageHost,
+} from '@/lib/ai/ai-image-models'
+
+export const maxDuration = 60
+
+const ARK_API_KEY = process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
+
+// In-memory rate limiter — resets on deploy, acceptable for v1
+const swapFrameRateLimit = new Map<string, number[]>()
+const MAX_SWAP_PER_HOUR = parseInt(process.env.MAX_SWAP_FRAME_PER_HOUR || '30', 10)
+
+function checkRateLimit(userId: string): boolean {
+  const now = Date.now()
+  const hourAgo = now - 3_600_000
+  const attempts = (swapFrameRateLimit.get(userId) || []).filter(t => t > hourAgo)
+  if (attempts.length === 0) {
+    swapFrameRateLimit.delete(userId)
+    return true
+  }
+  swapFrameRateLimit.set(userId, attempts)
+  return attempts.length < MAX_SWAP_PER_HOUR
+}
+
+function recordAttempt(userId: string): void {
+  const attempts = swapFrameRateLimit.get(userId) || []
+  attempts.push(Date.now())
+  swapFrameRateLimit.set(userId, attempts)
+}
+
+// Retry logic for Seedream (reused from ai-images route)
+const MAX_RETRIES = 3
+
+function isRetryableStatus(status: number): boolean {
+  return status === 429 || status >= 500
+}
+
+function sleepWithJitter(ms: number): Promise<void> {
+  const jitter = ms * (0.5 + Math.random())
+  return new Promise(resolve => setTimeout(resolve, jitter))
+}
+
+// Known Seedream error codes mapped to user-friendly messages
+const SEEDREAM_USER_ERRORS: Record<string, string> = {
+  OutputImageSensitiveContentDetected: 'The generated image was flagged by the content safety filter. Try describing the scene differently — avoid specific character names or copyrighted references.',
+  InputImageSensitiveContentDetected: 'The input was flagged by the content safety filter. Try a different description.',
+  InvalidParameter: 'The prompt could not be processed. Try simplifying or shortening it.',
+}
+
+function parseSeedreamError(errText: string): { code: string; userMessage: string } | null {
+  try {
+    const parsed = JSON.parse(errText)
+    const code = parsed?.error?.code || ''
+    const userMsg = SEEDREAM_USER_ERRORS[code]
+    if (userMsg) return { code, userMessage: userMsg }
+  } catch { /* not JSON */ }
+  return null
+}
+
+async function generateCorrectedFrame(prompt: string, startTime: number): Promise<string> {
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    // Bail out gracefully before Vercel kills the function
+    if (Date.now() - startTime > 45_000) {
+      throw new Error('Request is taking too long. Please try again.')
+    }
+
+    const fetchController = new AbortController()
+    const fetchTimeout = setTimeout(() => fetchController.abort(), 20_000)
+    let res: Response
+    try {
+      res = await fetch(SEEDREAM_ENDPOINT, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${ARK_API_KEY}`,
+        },
+        body: JSON.stringify({
+          model: SEEDREAM_MODEL,
+          prompt: prompt.trim(),
+          size: '2K',
+          response_format: 'url',
+          sequential_image_generation: 'disabled',
+          stream: false,
+          watermark: false,
+        }),
+        signal: fetchController.signal,
+      })
+    } catch (fetchErr) {
+      clearTimeout(fetchTimeout)
+      if ((fetchErr as Error).name === 'AbortError' && attempt < MAX_RETRIES) {
+        console.warn(`[Swap Frame] Seedream timeout (attempt ${attempt + 1})`)
+        await sleepWithJitter(1000 * Math.pow(2, attempt))
+        continue
+      }
+      throw new Error('Image generation timed out. Please try again.')
+    } finally {
+      clearTimeout(fetchTimeout)
+    }
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => 'Unknown error')
+      console.error(`[Swap Frame] Seedream error ${res.status} (attempt ${attempt + 1}): ${errText.slice(0, 500)}`)
+
+      // Check for known content safety errors — surface user-friendly message
+      const knownError = parseSeedreamError(errText)
+      if (knownError) {
+        throw new Error(knownError.userMessage)
+      }
+
+      if (isRetryableStatus(res.status) && attempt < MAX_RETRIES) {
+        await sleepWithJitter(1000 * Math.pow(2, attempt))
+        continue
+      }
+      throw new Error('Image generation failed. Please try again with a different description.')
+    }
+
+    const data = await res.json()
+    const tempUrl = data?.data?.[0]?.url
+    if (!tempUrl) {
+      throw new Error('Image generation returned no result. Please try again.')
+    }
+
+    if (!isAllowedImageHost(tempUrl)) {
+      throw new Error('SSRF blocked: unexpected host in Seedream response URL')
+    }
+
+    return tempUrl
+  }
+
+  throw new Error('Image generation timed out. Please try again.')
+}
+
+const SWAP_FRAME_SYSTEM_PROMPT = `You are a video generation QA specialist. Analyze these frames from an AI-generated video and compare against the original intended prompt.
+
+Your task:
+1. Identify the PRIMARY visual mismatch between what was generated and what was intended
+2. Generate a corrected Seedream 5.0 image generation prompt that fixes ONLY the mismatch while preserving everything else (composition, lighting, style, background, camera angle)
+
+The corrected prompt should describe a single still image (not a video) that matches the original intent.
+
+Respond ONLY in valid JSON (no markdown, no backticks):
+{
+  "mismatchSummary": "Brief 1-sentence description of what went wrong",
+  "correctedPrompt": "Full detailed Seedream image generation prompt that fixes the mismatch",
+  "confidence": 0.85
+}`
+
+export async function POST(request: NextRequest) {
+  try {
+    // 1. Auth
+    const supabase = await createClient()
+    const { data: { user }, error: authError } = await supabase.auth.getUser()
+    if (authError || !user) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+
+    if (!ARK_API_KEY) {
+      return NextResponse.json({ error: 'Image generation not configured' }, { status: 503 })
+    }
+
+    // 2. Parse body
+    let body: unknown
+    try {
+      body = await request.json()
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
+    }
+
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json({ error: 'Invalid request body' }, { status: 400 })
+    }
+
+    const { videoId, refinedPrompt, frames, retryCount, previousMismatch } = body as Record<string, unknown>
+
+    if (!videoId || typeof videoId !== 'string') {
+      return NextResponse.json({ error: 'videoId is required' }, { status: 400 })
+    }
+
+    // Direct mode: refinedPrompt provided → skip Gemini analysis, generate image directly
+    const hasRefinedPrompt = typeof refinedPrompt === 'string' && refinedPrompt.trim().length > 0
+
+    // Validate refinedPrompt length (client textarea has maxLength=1500, enforce server-side)
+    if (hasRefinedPrompt && (refinedPrompt as string).trim().length > 1500) {
+      return NextResponse.json({ error: 'Prompt too long (max 1500 characters)' }, { status: 400 })
+    }
+
+    // Frames only required when no refined prompt (standalone Gemini analysis mode)
+    const filteredFrames = Array.isArray(frames) ? frames.filter((f): f is string => typeof f === 'string') : []
+    if (!hasRefinedPrompt && filteredFrames.length === 0) {
+      return NextResponse.json({ error: 'Either refinedPrompt or frames must be provided' }, { status: 400 })
+    }
+
+    if (filteredFrames.length > 4) {
+      return NextResponse.json({ error: 'Maximum 4 frames allowed' }, { status: 400 })
+    }
+
+    // 3. Rate limit
+    if (!checkRateLimit(user.id)) {
+      return NextResponse.json(
+        { error: 'Too many swap frame attempts. Please wait before trying again.' },
+        { status: 429 }
+      )
+    }
+
+    // 4. Fetch video + verify ownership
+    const { data: video, error: fetchError } = await supabase
+      .from('ai_video_generations')
+      .select('id, publisher_id, prompt, model, options, status')
+      .eq('id', videoId)
+      .single()
+
+    if (fetchError || !video) {
+      return NextResponse.json({ error: 'Video not found' }, { status: 404 })
+    }
+
+    if (video.publisher_id !== user.id) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
+
+    if (video.status !== 'completed') {
+      return NextResponse.json({ error: 'Can only swap frames on completed videos' }, { status: 400 })
+    }
+
+    // 5. Validate model is Seedance (Wan 2.6 doesn't support firstFrameUrl)
+    if (!video.model?.includes('seedance')) {
+      return NextResponse.json(
+        { error: 'Frame swap is only available for Seedance videos' },
+        { status: 400 }
+      )
+    }
+
+    const requestStartTime = Date.now()
+    let mismatchSummary = ''
+    let correctedPrompt: string
+
+    if (hasRefinedPrompt) {
+      // ── Direct mode: use refined prompt from chat as-is ──
+      // Convert video prompt to image prompt (strip motion/camera/audio directions)
+      correctedPrompt = (refinedPrompt as string).trim()
+    } else {
+      // ── Analysis mode: capture frames → Gemini analysis → corrected prompt ──
+
+      // Validate frames (base64, JPEG SOI marker, max 667KB each)
+      const MAX_FRAME_B64_LENGTH = 667_000
+      for (const b64 of filteredFrames) {
+        if (b64.length > MAX_FRAME_B64_LENGTH) {
+          return NextResponse.json({ error: 'Frame too large (max 500KB per frame)' }, { status: 400 })
+        }
+        if (!b64.startsWith('/9j/')) {
+          return NextResponse.json({ error: 'Invalid frame format (JPEG required)' }, { status: 400 })
+        }
+      }
+
+      const retryNum = typeof retryCount === 'number' ? retryCount : 0
+      const prevMismatch = typeof previousMismatch === 'string' ? previousMismatch : ''
+
+      let userMessage = `Original intended prompt: "${video.prompt}"\n\nAnalyze these frames and identify what went wrong.`
+
+      if (retryNum > 0 && prevMismatch) {
+        userMessage += `\n\nPrevious attempt identified: "${prevMismatch}" — but the user rejected that correction. Try a DIFFERENT interpretation of what went wrong.`
+      }
+
+      const imagesToAnalyze = filteredFrames.slice(0, 4).map(b64 => ({
+        base64: b64,
+        mimeType: 'image/jpeg' as const,
+      }))
+
+      const analysisRaw = await callOpenRouterVision(
+        SWAP_FRAME_SYSTEM_PROMPT,
+        imagesToAnalyze,
+        userMessage,
+        {
+          model: GEMINI_FLASH_MODEL,
+          temperature: 0.4,
+          maxTokens: 1024,
+          timeout: 30_000,
+        }
+      )
+
+      try {
+        const cleaned = analysisRaw.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim()
+        const parsed = JSON.parse(cleaned)
+        mismatchSummary = parsed.mismatchSummary || 'Visual mismatch detected'
+        correctedPrompt = parsed.correctedPrompt
+        if (!correctedPrompt) {
+          throw new Error('Missing correctedPrompt in response')
+        }
+      } catch {
+        console.error('[Swap Frame] Failed to parse Gemini response:', analysisRaw.slice(0, 500))
+        return NextResponse.json(
+          { error: 'Failed to analyze the video. Please try again.' },
+          { status: 500 }
+        )
+      }
+    }
+
+    // Generate corrected frame via Seedream 5.0
+    console.log(`[Swap Frame] Generating image for video ${videoId}. Prompt (${correctedPrompt.length} chars): ${correctedPrompt.slice(0, 300)}`)
+    const tempUrl = await generateCorrectedFrame(correctedPrompt, requestStartTime)
+
+    // 10. Download + upload to ai_videos bucket (with 15s timeout)
+    const downloadController = new AbortController()
+    const downloadTimeout = setTimeout(() => downloadController.abort(), 15_000)
+    let imageRes: Response
+    try {
+      imageRes = await fetch(tempUrl, { signal: downloadController.signal })
+    } catch {
+      clearTimeout(downloadTimeout)
+      throw new Error('Failed to download generated image. Please try again.')
+    } finally {
+      clearTimeout(downloadTimeout)
+    }
+    if (!imageRes.ok) {
+      throw new Error('Failed to download generated image. Please try again.')
+    }
+
+    const buffer = Buffer.from(await imageRes.arrayBuffer())
+    const contentType = imageRes.headers.get('content-type') || 'image/jpeg'
+    const ext = contentType.includes('png') ? 'png' : 'jpg'
+
+    const serviceClient = await createServiceClient()
+    const storagePath = `${user.id}/uploads/swap-${Date.now()}.${ext}`
+
+    const { error: uploadError } = await serviceClient.storage
+      .from('ai_videos')
+      .upload(storagePath, buffer, {
+        contentType,
+        upsert: false,
+      })
+
+    if (uploadError) {
+      console.error('[Swap Frame] Upload failed:', uploadError.message)
+      return NextResponse.json({ error: 'Failed to upload corrected frame' }, { status: 500 })
+    }
+
+    const { data: publicUrlData } = serviceClient.storage
+      .from('ai_videos')
+      .getPublicUrl(storagePath)
+
+    // Record rate limit only on success (don't penalize users for server errors)
+    recordAttempt(user.id)
+
+    return NextResponse.json({
+      frameUrl: publicUrlData.publicUrl,
+      mismatchSummary,
+      correctedPrompt,
+    })
+  } catch (error) {
+    console.error('[Swap Frame] Error:', error)
+    const message = error instanceof Error ? error.message : 'Internal server error'
+    // Only surface known user-friendly messages; sanitize internal errors
+    const isSafeMessage = message.startsWith('The generated image was flagged') ||
+      message.startsWith('The input was flagged') ||
+      message.startsWith('The prompt could not') ||
+      message.startsWith('Image generation') ||
+      message.startsWith('Failed to analyze') ||
+      message.startsWith('Request is taking too long') ||
+      message.startsWith('Prompt too long') ||
+      message.startsWith('Failed to download generated image. Please') ||
+      message.startsWith('Failed to upload')
+    return NextResponse.json(
+      { error: isSafeMessage ? message : 'Something went wrong. Please try again.' },
+      { status: 500 }
+    )
+  }
+}

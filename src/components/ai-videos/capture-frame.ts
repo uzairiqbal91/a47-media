@@ -44,7 +44,15 @@ export async function captureFrames(videoUrl: string): Promise<string[]> {
       let idx = 0
 
       const canvas = document.createElement('canvas')
-      const ctx = canvas.getContext('2d')!
+      const ctx = canvas.getContext('2d')
+      if (!ctx) {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        cleanup()
+        reject(new Error('Canvas 2D context unavailable'))
+        return
+      }
       const scale = Math.min(1, 720 / vid.videoWidth)
       canvas.width = vid.videoWidth * scale
       canvas.height = vid.videoHeight * scale
@@ -96,4 +104,34 @@ export function base64ToFile(base64: string, filename: string, mimeType = 'image
     arr[i] = byteString.charCodeAt(i)
   }
   return new File([arr], filename, { type: mimeType })
+}
+
+/**
+ * Captures the first available frame from a video URL, uploads it via
+ * POST /api/ai-videos/upload-frame, and returns the Supabase public URL.
+ *
+ * Returns null on any error — callers should fail silently and generate
+ * without a reference image if this returns null.
+ */
+export async function captureAndUploadFrame(videoUrl: string): Promise<string | null> {
+  try {
+    const frames = await captureFrames(videoUrl)
+    if (!frames.length) return null
+
+    const file = base64ToFile(frames[0], `ref-${Date.now()}.jpg`)
+    const formData = new FormData()
+    formData.append('file', file)
+
+    const res = await fetch('/api/ai-videos/upload-frame', {
+      method: 'POST',
+      body: formData,
+    })
+
+    if (!res.ok) return null
+
+    const data = await res.json() as { url?: string }
+    return data.url ?? null
+  } catch {
+    return null
+  }
 }

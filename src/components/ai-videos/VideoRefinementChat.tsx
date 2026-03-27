@@ -14,6 +14,9 @@ interface VideoRefinementChatProps {
 export function VideoRefinementChat({ video, onComplete, onBack, availableSlots }: VideoRefinementChatProps) {
   const chat = useRefinementChat({ video, enableAnalysis: false })
 
+  const isSwapEligible = video.status === 'completed'
+    && !!video.model?.includes('seedance')
+
   return (
     <div className="flex flex-col h-full">
       {/* Header */}
@@ -48,6 +51,14 @@ export function VideoRefinementChat({ video, onComplete, onBack, availableSlots 
         onInputChange={chat.handleInputChange}
         onUsePrompt={(prompt) => onComplete(prompt, video.options, 'prefill')}
         onGenerateNow={(prompt, frameBase64) => onComplete(prompt, video.options, 'generate', frameBase64)}
+        swapFrameConfig={isSwapEligible ? {
+          videoUrl: video.video_url || '',
+          videoId: video.id,
+          isEligible: true,
+        } : undefined}
+        onSwapFrameGenerate={isSwapEligible ? (prompt, frameUrl) => {
+          onComplete(prompt, { ...video.options, firstFrameUrl: frameUrl }, 'generate')
+        } : undefined}
       />
     </div>
   )

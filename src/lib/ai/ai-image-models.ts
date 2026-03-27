@@ -30,7 +30,7 @@ export interface AiImageGeneration {
   updated_at: string
 }
 
-export const SEEDREAM_MODEL = 'seedream-5-0-260128'
+export const SEEDREAM_MODEL = 'ep-20260327150625-hdf7h'
 export const SEEDREAM_ENDPOINT = 'https://ark.ap-southeast.bytepluses.com/api/v3/images/generations'
 export const MAX_PROMPT_LENGTH = 1000
 export const MAX_NEGATIVE_PROMPT_LENGTH = 500

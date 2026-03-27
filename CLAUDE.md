@@ -101,8 +101,8 @@ npm run build              # Production build
 | TTS (custom) | Qwen3-TTS-VD-2026-01-26 (Ali/Aisha) |
 | TTS (ElevenLabs) | eleven_multilingual_v2 |
 | I2V | BytePlus OmniHuman 1.5 |
-| T2V (Seedance) | BytePlus Seedance 1.5 via ModelArk |
-| T2I (Seedream) | BytePlus Seedream 5.0 Lite (`seedream-5-0-260128`) |
+| T2V (Seedance) | BytePlus Seedance 1.5 via ModelArk (`ep-20260327151345-cgh2r`) |
+| T2I (Seedream) | BytePlus Seedream 5.0 Lite (`ep-20260327150625-hdf7h`) |
 | Vision (enhance-prompt) | Gemini 2.0 Flash via OpenRouter |
 | Topic classifier | Claude Haiku 4.5 via OpenRouter |
 | Web search (enhance-prompt) | Perplexity Sonar via OpenRouter |
