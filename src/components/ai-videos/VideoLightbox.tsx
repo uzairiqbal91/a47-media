@@ -12,6 +12,7 @@ import {
   Loader2,
   AlertCircle,
   MessageSquare,
+  ImageIcon,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
@@ -19,6 +20,7 @@ import { categorizeVideoError } from '@/lib/ai/video-error-categories'
 import { isIOS, copyToClipboard, downloadFile, timeAgo, formatElapsed } from './utils'
 import type { ChatMessage } from './utils'
 import { useRefinementChat, RefinementChatMessages } from './useRefinementChat'
+import { SwapFrameModal } from './SwapFrameModal'
 
 interface Props {
   videos: AiVideoGeneration[]
@@ -28,6 +30,7 @@ interface Props {
   onRetry: (video: AiVideoGeneration) => void
   onRefine: (video: AiVideoGeneration) => void
   onSubmitRefined: (video: AiVideoGeneration, prompt: string, options: Record<string, unknown>) => void
+  onSubmitSwapped?: (formData: { prompt: string; model: string; options: Record<string, unknown>; parentVideoId?: string }) => void
   availableSlots: number
 }
 
@@ -39,6 +42,7 @@ export function VideoLightbox({
   onRetry,
   onRefine,
   onSubmitRefined,
+  onSubmitSwapped,
   availableSlots,
 }: Props) {
   const [index, setIndex] = useState(currentIndex)
@@ -47,6 +51,7 @@ export function VideoLightbox({
   const [elapsed, setElapsed] = useState('')
   const [isRefining, setIsRefining] = useState(false)
   const [isPromptExpanded, setIsPromptExpanded] = useState(false)
+  const [showSwapFrame, setShowSwapFrame] = useState(false)
 
   const video = videos[index]
   const hasPrev = index > 0
@@ -227,6 +232,30 @@ export function VideoLightbox({
 
           {/* Info + Actions below video */}
           <div className={`mt-4 space-y-3 ${isRefining ? 'px-2' : 'max-w-2xl w-full px-4'}`}>
+            {/* Used frame thumbnail */}
+            {(() => {
+              const opts = video.options as Record<string, unknown> | undefined
+              const frameUrl = (opts?.firstFrameUrl || opts?.referenceImageUrl) as string | undefined
+              if (!frameUrl) return null
+              return (
+                <div className="flex items-center gap-3">
+                  <a href={frameUrl} target="_blank" rel="noopener noreferrer" className="shrink-0">
+                    <img
+                      src={frameUrl}
+                      alt="Input frame"
+                      className="w-12 h-[80px] object-cover rounded border border-white/20 hover:border-white/40 transition-colors"
+                    />
+                  </a>
+                  <div>
+                    <p className="text-[10px] text-white/40 uppercase tracking-wider">Used as input</p>
+                    <p className="text-xs text-white/60">
+                      {opts?.firstFrameUrl ? 'First frame' : 'Reference image'}
+                    </p>
+                  </div>
+                </div>
+              )
+            })()}
+
             <p
               className={`text-sm text-white/80 cursor-pointer ${isPromptExpanded ? '' : 'line-clamp-3'}`}
               onClick={() => setIsPromptExpanded(prev => !prev)}
@@ -274,6 +303,17 @@ export function VideoLightbox({
                 <RotateCcw className="h-3.5 w-3.5 mr-1.5" />
                 Reuse Prompt
               </Button>
+              {isCompleted && video.model?.includes('seedance') && video.video_url?.includes('supabase') && onSubmitSwapped && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setShowSwapFrame(true)}
+                  className="text-xs text-white hover:text-white hover:bg-white/10"
+                >
+                  <ImageIcon className="h-3.5 w-3.5 mr-1.5" />
+                  Swap Frame
+                </Button>
+              )}
               {(isCompleted || isFailed) && (
                 <Button
                   size="sm"
@@ -319,6 +359,25 @@ export function VideoLightbox({
           />
         )}
       </div>
+
+      {/* Swap Frame Modal */}
+      {showSwapFrame && onSubmitSwapped && (
+        <SwapFrameModal
+          video={video}
+          isOpen={showSwapFrame}
+          onClose={() => setShowSwapFrame(false)}
+          onApprove={(frameUrl, originalPrompt) => {
+            setShowSwapFrame(false)
+            onClose()
+            onSubmitSwapped({
+              prompt: originalPrompt,
+              model: video.model,
+              options: { ...video.options, firstFrameUrl: frameUrl },
+              parentVideoId: video.id,
+            })
+          }}
+        />
+      )}
     </div>
   )
 }

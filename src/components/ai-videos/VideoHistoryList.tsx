@@ -12,11 +12,12 @@ interface VideoHistoryListProps {
   onRetry: (video: AiVideoGeneration) => void
   onRefine: (video: AiVideoGeneration) => void
   onSubmitRefined: (video: AiVideoGeneration, prompt: string, options: Record<string, unknown>) => void
+  onSubmitSwapped?: (formData: { prompt: string; model: string; options: Record<string, unknown>; parentVideoId?: string }) => void
   availableSlots: number
   viewMode?: GalleryViewMode
 }
 
-export function VideoHistoryList({ videos, onDelete, onRetry, onRefine, onSubmitRefined, availableSlots, viewMode = 'detailed' }: VideoHistoryListProps) {
+export function VideoHistoryList({ videos, onDelete, onRetry, onRefine, onSubmitRefined, onSubmitSwapped, availableSlots, viewMode = 'detailed' }: VideoHistoryListProps) {
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
 
   if (videos.length === 0) {
@@ -71,6 +72,10 @@ export function VideoHistoryList({ videos, onDelete, onRetry, onRefine, onSubmit
             setLightboxIndex(null)
             onSubmitRefined(video, prompt, options)
           }}
+          onSubmitSwapped={onSubmitSwapped ? (formData) => {
+            setLightboxIndex(null)
+            onSubmitSwapped(formData)
+          } : undefined}
           availableSlots={availableSlots}
         />
       )}

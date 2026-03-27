@@ -1,0 +1,97 @@
+/**
+ * Client-side video frame capture utilities.
+ *
+ * Captures frames from a video URL using an offscreen <video> + <canvas>
+ * (no server-side ffmpeg needed — Vercel serverless has no ffmpeg binaries).
+ *
+ * See: docs/solutions/integration-issues/analyze-video-client-side-frame-capture.md
+ */
+
+/**
+ * Captures 3–4 frames from a video URL using an offscreen video + canvas.
+ * Returns array of raw base64 JPEG strings (no data-URL prefix).
+ * Requires the video source to support CORS (crossOrigin = 'anonymous').
+ */
+export async function captureFrames(videoUrl: string): Promise<string[]> {
+  return new Promise((resolve, reject) => {
+    const vid = document.createElement('video')
+    vid.crossOrigin = 'anonymous'
+    vid.muted = true
+    vid.preload = 'auto'
+
+    vid.onloadedmetadata = () => {
+      const duration = vid.duration
+      const pcts = duration < 6 ? [0.25, 0.5, 0.75] : [0.25, 0.4, 0.6, 0.8]
+      const timestamps = pcts.map(p => Math.max(0.1, p * duration))
+      const frames: string[] = []
+      let idx = 0
+
+      const canvas = document.createElement('canvas')
+      const ctx = canvas.getContext('2d')!
+      const scale = Math.min(1, 720 / vid.videoWidth)
+      canvas.width = vid.videoWidth * scale
+      canvas.height = vid.videoHeight * scale
+
+      vid.onseeked = () => {
+        ctx.drawImage(vid, 0, 0, canvas.width, canvas.height)
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.8)
+        frames.push(dataUrl.split(',')[1]) // strip data:image/jpeg;base64,
+        idx++
+        if (idx < timestamps.length) {
+          vid.currentTime = timestamps[idx]
+        } else {
+          resolve(frames)
+        }
+      }
+
+      vid.currentTime = timestamps[0]
+    }
+
+    vid.onerror = () => reject(new Error('Failed to load video for frame capture'))
+    setTimeout(() => reject(new Error('Frame capture timeout')), 15000)
+    vid.src = videoUrl
+  })
+}
+
+/**
+ * Converts a raw base64 string (no data-URL prefix) to a File object
+ * suitable for multipart/form-data upload.
+ */
+export function base64ToFile(base64: string, filename: string, mimeType = 'image/jpeg'): File {
+  const byteString = atob(base64)
+  const arr = new Uint8Array(byteString.length)
+  for (let i = 0; i < byteString.length; i++) {
+    arr[i] = byteString.charCodeAt(i)
+  }
+  return new File([arr], filename, { type: mimeType })
+}
+
+/**
+ * Captures the first available frame from a video URL, uploads it via
+ * POST /api/ai-videos/upload-frame, and returns the Supabase public URL.
+ *
+ * Returns null on any error — callers should fail silently and generate
+ * without a reference image if this returns null.
+ */
+export async function captureAndUploadFrame(videoUrl: string): Promise<string | null> {
+  try {
+    const frames = await captureFrames(videoUrl)
+    if (!frames.length) return null
+
+    const file = base64ToFile(frames[0], `ref-${Date.now()}.jpg`)
+    const formData = new FormData()
+    formData.append('file', file)
+
+    const res = await fetch('/api/ai-videos/upload-frame', {
+      method: 'POST',
+      body: formData,
+    })
+
+    if (!res.ok) return null
+
+    const data = await res.json() as { url?: string }
+    return data.url ?? null
+  } catch {
+    return null
+  }
+}
