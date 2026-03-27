@@ -6,7 +6,7 @@ import { useRefinementChat, RefinementChatMessages } from './useRefinementChat'
 
 interface VideoRefinementChatProps {
   video: AiVideoGeneration
-  onComplete: (prompt: string, options: Record<string, unknown>, action: 'prefill' | 'generate', frameBase64?: string) => void
+  onComplete: (prompt: string, options: Record<string, unknown>, action: 'prefill' | 'generate') => void
   onBack: () => void
   availableSlots: number
 }
@@ -31,7 +31,7 @@ export function VideoRefinementChat({ video, onComplete, onBack, availableSlots 
         </button>
         <div className="flex-1 min-w-0">
           <h3 className="text-sm font-semibold text-foreground">Refine Prompt</h3>
-          <p className="text-xs text-muted-foreground truncate">{video.prompt}</p>
+          <p className="text-[10px] text-muted-foreground truncate">{video.prompt}</p>
         </div>
       </div>
 
@@ -44,13 +44,13 @@ export function VideoRefinementChat({ video, onComplete, onBack, availableSlots 
         messagesEndRef={chat.messagesEndRef}
         textareaRef={chat.textareaRef}
         availableSlots={availableSlots}
-        capturedFrames={chat.capturedFrames}
-        selectedFrameIndex={chat.selectedFrameIndex}
-        onSelectFrame={chat.setSelectedFrameIndex}
         onSend={chat.sendMessage}
         onInputChange={chat.handleInputChange}
         onUsePrompt={(prompt) => onComplete(prompt, video.options, 'prefill')}
-        onGenerateNow={(prompt, frameBase64) => onComplete(prompt, video.options, 'generate', frameBase64)}
+        onGenerateNow={(prompt) => {
+          const { firstFrameUrl: _old, ...optionsWithoutFrame } = video.options as Record<string, unknown>
+          onComplete(prompt, optionsWithoutFrame, 'generate')
+        }}
         swapFrameConfig={isSwapEligible ? {
           videoUrl: video.video_url || '',
           videoId: video.id,

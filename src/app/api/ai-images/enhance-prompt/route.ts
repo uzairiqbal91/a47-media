@@ -7,7 +7,7 @@ import { searchTopicContext } from '@/lib/ai/search-topic-context'
 export const maxDuration = 60
 
 // Validate reference URLs point to the user's own Supabase uploads
-const IMAGE_URL_PREFIX = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/ai_images/`
+const IMAGE_URL_PREFIX = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/ai-generated-images/`
 
 function isValidImageUrl(url: string | undefined, userId: string): boolean {
   if (!url) return true

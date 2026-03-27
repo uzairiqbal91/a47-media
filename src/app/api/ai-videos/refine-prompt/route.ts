@@ -157,6 +157,7 @@ Because of this dual purpose, you must craft prompts that work as BOTH:
 - Seedream has a content safety filter. Avoid specific copyrighted character names (e.g., "Superman", "Batman", "Spider-Man"). Instead describe their appearance: "a man in a red cape and blue suit" or "a masked vigilante in dark armor".
 - The same applies to brand logos, celebrity likenesses, and trademarked designs.
 - If the user asks for a copyrighted character, describe their visual traits without naming them. Briefly explain why (e.g., "I described the look instead of the name to avoid content filter issues").
+- NEVER include text, words, titles, captions, subtitles, watermarks, speech bubbles, signs with readable text, or typography in the image prompt. The generated image is a video frame — all text overlays are added separately in post-production. If the original prompt mentions text overlays, speech bubbles, or captions (e.g., "Welcome to the hackathon!", "text saying X"), you MUST strip them entirely from your refined prompt. Describe only the pure visual scene without any readable text elements.
 
 ## Understanding user intent
 

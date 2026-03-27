@@ -19,7 +19,7 @@ import {
   isAllowedImageHost,
 } from '@/lib/ai/ai-image-models'
 
-export const maxDuration = 60
+export const maxDuration = 120
 
 const ARK_API_KEY = process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
 
@@ -62,6 +62,7 @@ const SEEDREAM_USER_ERRORS: Record<string, string> = {
   OutputImageSensitiveContentDetected: 'The generated image was flagged by the content safety filter. Try describing the scene differently — avoid specific character names or copyrighted references.',
   InputImageSensitiveContentDetected: 'The input was flagged by the content safety filter. Try a different description.',
   InvalidParameter: 'The prompt could not be processed. Try simplifying or shortening it.',
+  OversizeImage: 'The reference image is too large for the content safety filter. The image will be generated without a reference.',
 }
 
 function parseSeedreamError(errText: string): { code: string; userMessage: string } | null {
@@ -74,15 +75,33 @@ function parseSeedreamError(errText: string): { code: string; userMessage: strin
   return null
 }
 
-async function generateCorrectedFrame(prompt: string, startTime: number): Promise<string> {
+/** Strip text/caption/speech-bubble instructions from prompt before sending to Seedream.
+ *  Returns { cleaned, hadText } so caller can skip reference image if text was stripped. */
+function stripTextFromPrompt(prompt: string): { cleaned: string; hadText: boolean } {
+  const cleaned = prompt
+    // Remove quoted text instructions: "Welcome to the hackathon!", 'text saying X', etc.
+    .replace(/(?:with\s+)?(?:a\s+)?(?:speech\s+bubble|text\s+(?:overlay|bubble|saying|reading|that\s+(?:says|reads)))\s*[:\-]?\s*["'][^"']*["']/gi, '')
+    .replace(/(?:caption|subtitle|title|heading|banner)\s*[:\-]?\s*["'][^"']*["']/gi, '')
+    // Remove "with text 'X'" or "saying 'X'" patterns
+    .replace(/\b(?:saying|reading|displaying|showing)\s+["'][^"']*["']/gi, '')
+    // Remove "Welcome to X!" style standalone text references
+    .replace(/["'][^"']{0,100}["']\s*(?:text|caption|written|displayed)/gi, '')
+    // Clean up double spaces and trailing commas
+    .replace(/,\s*,/g, ',')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+  return { cleaned, hadText: cleaned !== prompt.trim() }
+}
+
+async function generateCorrectedFrame(prompt: string, startTime: number, refImageUrl?: string): Promise<string> {
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     // Bail out gracefully before Vercel kills the function
-    if (Date.now() - startTime > 45_000) {
+    if (Date.now() - startTime > 90_000) {
       throw new Error('Request is taking too long. Please try again.')
     }
 
     const fetchController = new AbortController()
-    const fetchTimeout = setTimeout(() => fetchController.abort(), 20_000)
+    const fetchTimeout = setTimeout(() => fetchController.abort(), 30_000)
     let res: Response
     try {
       res = await fetch(SEEDREAM_ENDPOINT, {
@@ -93,8 +112,10 @@ async function generateCorrectedFrame(prompt: string, startTime: number): Promis
         },
         body: JSON.stringify({
           model: SEEDREAM_MODEL,
-          prompt: prompt.trim(),
+          prompt: `${prompt.trim()}. No text, no words, no letters, no captions, no speech bubbles, no watermarks, no typography anywhere in the image.`,
+          negative_prompt: 'text, words, letters, numbers, captions, subtitles, titles, watermark, logo, typography, writing, signage, speech bubble, comic bubble, text overlay, banner text, dialogue box',
           size: '2K',
+          ...(refImageUrl ? { image: refImageUrl } : {}),
           response_format: 'url',
           sequential_image_generation: 'disabled',
           stream: false,
@@ -155,6 +176,8 @@ Your task:
 
 The corrected prompt should describe a single still image (not a video) that matches the original intent.
 
+CRITICAL: The generated image will be used as a video first frame. NEVER include any text, words, titles, captions, watermarks, subtitles, speech bubbles, signs with readable text, or typography in the prompt. If the original prompt mentions text like "Welcome to..." or "text saying...", STRIP IT completely. The image must be purely visual with no rendered text of any kind.
+
 Respond ONLY in valid JSON (no markdown, no backticks):
 {
   "mismatchSummary": "Brief 1-sentence description of what went wrong",
@@ -187,7 +210,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid request body' }, { status: 400 })
     }
 
-    const { videoId, refinedPrompt, frames, retryCount, previousMismatch } = body as Record<string, unknown>
+    const { videoId, refinedPrompt, referenceFrameUrl, frames, retryCount, previousMismatch } = body as Record<string, unknown>
 
     if (!videoId || typeof videoId !== 'string') {
       return NextResponse.json({ error: 'videoId is required' }, { status: 400 })
@@ -311,9 +334,41 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Generate corrected frame via Seedream 5.0
-    console.log(`[Swap Frame] Generating image for video ${videoId}. Prompt (${correctedPrompt.length} chars): ${correctedPrompt.slice(0, 300)}`)
-    const tempUrl = await generateCorrectedFrame(correctedPrompt, requestStartTime)
+    // Validate reference frame URL if provided (SSRF: must be Supabase or BytePlus CDN)
+    const refUrl = typeof referenceFrameUrl === 'string' && referenceFrameUrl.trim() ? referenceFrameUrl.trim() : undefined
+    if (refUrl && !isAllowedImageHost(refUrl)) {
+      return NextResponse.json({ error: 'Invalid reference frame URL' }, { status: 400 })
+    }
+
+    // Strip any text/caption/speech-bubble references from prompt before image generation
+    // If text was stripped, skip reference image — it likely contains the text we're removing
+    const stripped = stripTextFromPrompt(correctedPrompt)
+    correctedPrompt = stripped.cleaned
+    if (correctedPrompt.length < 10) {
+      return NextResponse.json(
+        { error: 'Prompt is too short after removing text instructions. Please provide more visual description.' },
+        { status: 400 }
+      )
+    }
+    const effectiveRef = stripped.hadText ? undefined : refUrl
+    if (stripped.hadText && refUrl) {
+      console.log('[Swap Frame] Text detected in prompt — skipping reference image to avoid text reproduction')
+    }
+
+    // Generate corrected frame via Seedream 5.0 (with reference image for scene preservation)
+    console.log(`[Swap Frame] Generating image for video ${videoId}. Reference: ${effectiveRef ? 'yes' : 'no'}. Prompt (${correctedPrompt.length} chars): ${correctedPrompt.slice(0, 300)}`)
+    let tempUrl: string
+    try {
+      tempUrl = await generateCorrectedFrame(correctedPrompt, requestStartTime, effectiveRef)
+    } catch (imgErr) {
+      // Auto-fallback: if reference image caused content filter or oversize error, retry without it
+      if (effectiveRef && ((imgErr as Error).message.includes('content safety filter') || (imgErr as Error).message.includes('OversizeImage'))) {
+        console.warn('[Swap Frame] Reference image rejected, falling back to text-only generation')
+        tempUrl = await generateCorrectedFrame(correctedPrompt, requestStartTime)
+      } else {
+        throw imgErr
+      }
+    }
 
     // 10. Download + upload to ai_videos bucket (with 15s timeout)
     const downloadController = new AbortController()

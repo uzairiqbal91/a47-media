@@ -46,6 +46,10 @@ export const ALLOWED_IMAGE_HOSTS = [
   'volces.com',
   'byteimg.com',
   'bytetos.com',
+  // Project-specific Supabase hostname — extracted at startup
+  ...(process.env.NEXT_PUBLIC_SUPABASE_URL
+    ? [new URL(process.env.NEXT_PUBLIC_SUPABASE_URL).hostname]
+    : []),
 ]
 
 export function isAllowedImageHost(url: string): boolean {
