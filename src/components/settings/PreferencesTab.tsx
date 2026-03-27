@@ -1,0 +1,263 @@
+'use client'
+
+import { useState, useCallback, useRef } from 'react'
+import { useRouter } from 'next/navigation'
+import { createClient } from '@/lib/supabase/client'
+import { Button } from '@/components/ui/button'
+import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import type { User } from '@supabase/supabase-js'
+import type { Publisher, UserPreferences } from '@/types/database'
+
+interface PreferencesTabProps {
+  user: User
+  preferences: UserPreferences | null
+  publisher: Publisher | null
+  lenses: { id: string; name: string; publisher_id: string; created_at: string }[]
+  formats: { id: string; format: string; spec_name: string; is_active: boolean }[]
+}
+
+export function PreferencesTab({ user, preferences, publisher, lenses, formats }: PreferencesTabProps) {
+  const router = useRouter()
+
+  // Preferences state
+  const [emailNotifications, setEmailNotifications] = useState(preferences?.email_notifications ?? true)
+  const [contentAlerts, setContentAlerts] = useState(preferences?.content_alerts ?? true)
+  const [weeklyDigest, setWeeklyDigest] = useState(preferences?.weekly_digest ?? false)
+  const [automationRule, setAutomationRule] = useState(preferences?.automation_rule || 'ask_everytime')
+  const [defaultLensId, setDefaultLensId] = useState(publisher?.default_lens_id || 'none')
+  const [defaultFormat, setDefaultFormat] = useState(publisher?.default_format || 'none')
+  const [prefSaving, setPrefSaving] = useState(false)
+  const prefDebounce = useRef<NodeJS.Timeout | null>(null)
+
+  const savePreferences = useCallback(async (updates: Partial<{
+    email_notifications: boolean
+    content_alerts: boolean
+    weekly_digest: boolean
+    automation_rule: string
+  }>) => {
+    setPrefSaving(true)
+    try {
+      const supabase = createClient()
+      const prefData = {
+        publisher_id: user.id,
+        email_notifications: updates.email_notifications ?? emailNotifications,
+        content_alerts: updates.content_alerts ?? contentAlerts,
+        weekly_digest: updates.weekly_digest ?? weeklyDigest,
+        automation_rule: updates.automation_rule ?? automationRule,
+        updated_at: new Date().toISOString(),
+      }
+
+      const { error } = await supabase
+        .from('user_preferences')
+        .upsert(prefData, { onConflict: 'publisher_id' })
+
+      if (error) throw error
+    } catch (error) {
+      console.error('[PreferencesTab] Preferences save error:', error)
+    } finally {
+      setPrefSaving(false)
+    }
+  }, [user.id, emailNotifications, contentAlerts, weeklyDigest, automationRule])
+
+  const debouncedSavePreferences = useCallback((updates: Parameters<typeof savePreferences>[0]) => {
+    if (prefDebounce.current) clearTimeout(prefDebounce.current)
+    prefDebounce.current = setTimeout(() => savePreferences(updates), 500)
+  }, [savePreferences])
+
+  const handleDefaultLensChange = async (value: string) => {
+    setDefaultLensId(value)
+    try {
+      const supabase = createClient()
+      await supabase
+        .from('publishers')
+        .update({
+          default_lens_id: value === 'none' ? null : value,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', user.id)
+    } catch (error) {
+      console.error('[PreferencesTab] Default lens save error:', error)
+    }
+  }
+
+  const handleDefaultFormatChange = async (value: string) => {
+    setDefaultFormat(value)
+    try {
+      const supabase = createClient()
+      await supabase
+        .from('publishers')
+        .update({
+          default_format: value === 'none' ? null : value,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', user.id)
+    } catch (error) {
+      console.error('[PreferencesTab] Default format save error:', error)
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Notification Preferences */}
+      <div className="rounded-lg border bg-card p-6 space-y-6">
+        <div>
+          <h3 className="font-display text-xl font-bold text-foreground">
+            Notification Preferences
+          </h3>
+          {prefSaving && (
+            <p className="text-xs text-primary font-sans mt-1">Saving...</p>
+          )}
+        </div>
+
+        <div className="space-y-0">
+          {/* Automation Rules */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 py-4 border-b">
+            <div className="max-w-md">
+              <h4 className="font-sans font-bold text-foreground">Automation Rules</h4>
+              <p className="text-sm text-muted-foreground font-sans">
+                Define how the AI handles automated content generation.
+              </p>
+            </div>
+            <Select
+              value={automationRule}
+              onValueChange={(value: 'ask_everytime' | 'notify_everytime' | 'dont_ask') => {
+                setAutomationRule(value)
+                debouncedSavePreferences({ automation_rule: value })
+              }}
+            >
+              <SelectTrigger className="w-[180px] font-sans font-semibold">
+                <SelectValue placeholder="Select rule" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="ask_everytime">Ask Every-time</SelectItem>
+                <SelectItem value="notify_everytime">Notify Every-time</SelectItem>
+                <SelectItem value="dont_ask">Don&apos;t Ask</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="flex items-center justify-between py-4 border-b">
+            <div>
+              <p className="text-sm font-semibold text-foreground font-sans">Email Notifications</p>
+              <p className="text-xs text-muted-foreground font-sans">
+                Receive email updates about your content
+              </p>
+              <p className="text-xs text-primary/70 font-sans mt-0.5">
+                Email delivery coming soon — in-app notifications are active now
+              </p>
+            </div>
+            <Switch
+              checked={emailNotifications}
+              onCheckedChange={(checked) => {
+                setEmailNotifications(checked)
+                debouncedSavePreferences({ email_notifications: checked })
+              }}
+            />
+          </div>
+
+          <div className="flex items-center justify-between py-4 border-b">
+            <div>
+              <p className="text-sm font-semibold text-foreground font-sans">Content Alerts</p>
+              <p className="text-xs text-muted-foreground font-sans">Get notified when automated content is ready</p>
+            </div>
+            <Switch
+              checked={contentAlerts}
+              onCheckedChange={(checked) => {
+                setContentAlerts(checked)
+                debouncedSavePreferences({ content_alerts: checked })
+              }}
+            />
+          </div>
+
+          <div className="flex items-center justify-between py-4">
+            <div>
+              <p className="text-sm font-semibold text-foreground font-sans">Weekly Digest</p>
+              <p className="text-xs text-muted-foreground font-sans">Weekly summary of trending topics and content performance</p>
+            </div>
+            <Switch
+              checked={weeklyDigest}
+              onCheckedChange={(checked) => {
+                setWeeklyDigest(checked)
+                debouncedSavePreferences({ weekly_digest: checked })
+              }}
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Content Defaults */}
+      <div className="rounded-lg border bg-card p-6 space-y-6">
+        <div>
+          <h3 className="font-display text-xl font-bold text-foreground">
+            Content Defaults
+          </h3>
+          <p className="text-sm text-muted-foreground font-sans">
+            Set defaults to speed up your content creation workflow.
+          </p>
+        </div>
+
+        <div className="grid md:grid-cols-2 gap-6">
+          {/* Default Lens */}
+          <div className="space-y-2">
+            <Label className="font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
+              Default House Lens
+            </Label>
+            {lenses.length === 0 ? (
+              <div className="bg-muted/50 rounded-lg p-4 text-center">
+                <p className="text-xs text-muted-foreground font-sans mb-2">
+                  No lenses created yet
+                </p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => router.push('/dashboard/lens')}
+                  className="text-xs"
+                >
+                  Create Your First Lens
+                </Button>
+              </div>
+            ) : (
+              <Select value={defaultLensId} onValueChange={handleDefaultLensChange}>
+                <SelectTrigger className="font-sans">
+                  <SelectValue placeholder="No default (select each time)" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">No default</SelectItem>
+                  {lenses.map(lens => (
+                    <SelectItem key={lens.id} value={lens.id}>{lens.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+            <p className="text-xs text-muted-foreground font-sans">
+              Auto-selects this lens when creating new content
+            </p>
+          </div>
+
+          {/* Default Format */}
+          <div className="space-y-2">
+            <Label className="font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
+              Default Content Format
+            </Label>
+            <Select value={defaultFormat} onValueChange={handleDefaultFormatChange}>
+              <SelectTrigger className="font-sans">
+                <SelectValue placeholder="No default (select each time)" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none">No default</SelectItem>
+                {formats.map(f => (
+                  <SelectItem key={f.id} value={f.spec_name}>{f.spec_name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground font-sans">
+              Auto-selects this format when creating new content
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
