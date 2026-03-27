@@ -194,31 +194,40 @@ export async function POST(
       console.log(`[render-figma-slides] Brand context loaded (${parts.length} fields)`)
     }
 
-    // 5. Detect which slides need image generation
-    const slidesNeedingImages: number[] = []
+    // 5. Build per-layer image tasks (one task per image layer that needs generation)
+    interface ImageTask { slideIdx: number; layerId: string; inputName: string; layerIndex: number }
+    const imageTasks: ImageTask[] = []
+
     for (let i = 0; i < slides.length; i++) {
       const template = templateMap.get(slides[i].template_id)
       if (!template) {
-        slidesNeedingImages.push(i) // No template data — generate image anyway
+        // No template data — generate one image anyway with generic inputName
+        imageTasks.push({ slideIdx: i, layerId: '__fallback__', inputName: 'image', layerIndex: 0 })
         continue
       }
-      const hasImageLayer = template.layers.some(l => l.type === 'image' && l.requiresInput)
-      if (hasImageLayer) {
-        slidesNeedingImages.push(i)
-      }
+      const imageLayers = template.layers.filter(l => l.type === 'image' && l.requiresInput)
+      imageLayers.forEach((layer, idx) => {
+        const baseName = layer.inputName || 'image'
+        const inputName = idx === 0 ? baseName : `${baseName}_${idx + 1}`
+        imageTasks.push({ slideIdx: i, layerId: layer.id, inputName, layerIndex: idx })
+      })
     }
-    console.log(`[render-figma-slides] ${slidesNeedingImages.length}/${slides.length} slides need image generation`)
 
-    // 6. Generate images in parallel (only for slides with image layers)
-    const sourceImageUrls: string[] = new Array(slides.length).fill('')
+    const totalImageLayers = imageTasks.length
+    const slidesWithImages = new Set(imageTasks.map(t => t.slideIdx)).size
+    console.log(`[render-figma-slides] ${totalImageLayers} image layers across ${slidesWithImages}/${slides.length} slides need generation`)
 
-    if (slidesNeedingImages.length > 0) {
-      async function generateSlideImage(slideIdx: number): Promise<{ index: number; url: string }> {
-        const slide = slides[slideIdx]
+    // 6. Generate images in parallel (one per image layer)
+    // slideIndex → layerId → { inputName, url }
+    const slideImageMap = new Map<number, Map<string, { inputName: string; url: string }>>()
+
+    if (imageTasks.length > 0) {
+      async function generateLayerImage(task: ImageTask): Promise<{ slideIdx: number; layerId: string; inputName: string; url: string }> {
+        const slide = slides[task.slideIdx]
         const slideContent = slide.content as Record<string, any> | undefined
 
         // Build context for image prompt generation
-        const storyboardSlide = storyboardSlides[slideIdx]
+        const storyboardSlide = storyboardSlides[task.slideIdx]
         const visualDesc = storyboardSlide?.visual_description
         const storyHeadline = storyboardSlide?.headline
         const slideHeadline = slideContent?.headline || slideContent?.title || slideContent?.heading
@@ -233,22 +242,27 @@ export async function POST(
           || slideBody?.slice(0, 300)
           || `${sectionName || 'carousel'} slide about news`
 
+        // For 2nd+ image layers on the same slide, add variation hint
+        const variationHint = task.layerIndex > 0
+          ? `\n\nIMPORTANT: This is a DIFFERENT image for the same slide. Create a visually distinct variation — different angle, composition, or focus — while keeping the same theme and mood.`
+          : ''
+
         try {
           const userMessage = brandContext
-            ? `${brandContext}\n\nGenerate an image prompt based on this news copy:\n${context}`
-            : `Generate an image prompt based on this news copy:\n${context}`
+            ? `${brandContext}\n\nGenerate an image prompt based on this news copy:\n${context}${variationHint}`
+            : `Generate an image prompt based on this news copy:\n${context}${variationHint}`
 
           const promptResponse = await callOpenRouter(
             IMAGE_PROMPTER_SYSTEM,
             userMessage,
-            { temperature: 0.8, maxTokens: 200 }
+            { temperature: task.layerIndex > 0 ? 0.95 : 0.8, maxTokens: 200 }
           )
           imagePrompt = promptResponse.trim()
-          console.log(`[render-figma-slides] Slide ${slideIdx + 1} LLM prompt: "${imagePrompt.slice(0, 100)}"`)
+          console.log(`[render-figma-slides] Slide ${task.slideIdx + 1} layer "${task.inputName}" LLM prompt: "${imagePrompt.slice(0, 100)}"`)
         } catch {
           // Fallback: use visual description directly
           imagePrompt = `${context}. Editorial photography, high resolution, photojournalistic, cinematic composition.`
-          console.log(`[render-figma-slides] Slide ${slideIdx + 1} using fallback prompt`)
+          console.log(`[render-figma-slides] Slide ${task.slideIdx + 1} layer "${task.inputName}" using fallback prompt`)
         }
 
         // Clean up prompt to match n8n flow: strip markdown headers, smart quotes, em dashes
@@ -262,14 +276,14 @@ export async function POST(
           .trim()
 
         try {
-          console.log(`[render-figma-slides] Slide ${slideIdx + 1}/${slides.length}: generating image via Seedream...`)
+          console.log(`[render-figma-slides] Slide ${task.slideIdx + 1} layer "${task.inputName}": generating image via Seedream...`)
           const { tempUrl } = await generateSingleImage(cleanPrompt, '2K', false)
 
           // Download from temp CDN URL and re-upload to Supabase
           const imageRes = await fetch(tempUrl)
           if (!imageRes.ok) throw new Error(`Image download failed: ${imageRes.status}`)
           const imageBuffer = Buffer.from(await imageRes.arrayBuffer())
-          const storagePath = `Graphic/${runId}/slide-${slideIdx + 1}-source.png`
+          const storagePath = `Graphic/${runId}/slide-${task.slideIdx + 1}-${task.inputName}.png`
 
           const { error: uploadError } = await serviceClient.storage
             .from('A47')
@@ -279,37 +293,46 @@ export async function POST(
             })
 
           if (uploadError) {
-            console.error(`[render-figma-slides] Upload failed slide ${slideIdx + 1}:`, uploadError.message)
-            return { index: slideIdx, url: '' }
+            console.error(`[render-figma-slides] Upload failed slide ${task.slideIdx + 1} layer "${task.inputName}":`, uploadError.message)
+            return { slideIdx: task.slideIdx, layerId: task.layerId, inputName: task.inputName, url: '' }
           }
 
           const { data: publicUrlData } = serviceClient.storage
             .from('A47')
             .getPublicUrl(storagePath)
 
-          console.log(`[render-figma-slides] Slide ${slideIdx + 1} image done`)
-          return { index: slideIdx, url: publicUrlData.publicUrl }
+          console.log(`[render-figma-slides] Slide ${task.slideIdx + 1} layer "${task.inputName}" image done`)
+          return { slideIdx: task.slideIdx, layerId: task.layerId, inputName: task.inputName, url: publicUrlData.publicUrl }
         } catch (err) {
-          console.error(`[render-figma-slides] Slide ${slideIdx + 1} FAILED:`, err instanceof Error ? err.message : err)
-          return { index: slideIdx, url: '' }
+          console.error(`[render-figma-slides] Slide ${task.slideIdx + 1} layer "${task.inputName}" FAILED:`, err instanceof Error ? err.message : err)
+          return { slideIdx: task.slideIdx, layerId: task.layerId, inputName: task.inputName, url: '' }
         }
       }
 
       // Run in batches of 3 concurrent
       const batchSize = 3
-      for (let batchStart = 0; batchStart < slidesNeedingImages.length; batchStart += batchSize) {
-        const batchEnd = Math.min(batchStart + batchSize, slidesNeedingImages.length)
-        const batchIndices = slidesNeedingImages.slice(batchStart, batchEnd)
-        const results = await Promise.allSettled(batchIndices.map(idx => generateSlideImage(idx)))
+      for (let batchStart = 0; batchStart < imageTasks.length; batchStart += batchSize) {
+        const batchEnd = Math.min(batchStart + batchSize, imageTasks.length)
+        const batchTasks = imageTasks.slice(batchStart, batchEnd)
+        const results = await Promise.allSettled(batchTasks.map(task => generateLayerImage(task)))
         for (const result of results) {
-          if (result.status === 'fulfilled') {
-            sourceImageUrls[result.value.index] = result.value.url
+          if (result.status === 'fulfilled' && result.value.url) {
+            const { slideIdx, layerId, inputName, url } = result.value
+            if (!slideImageMap.has(slideIdx)) {
+              slideImageMap.set(slideIdx, new Map())
+            }
+            slideImageMap.get(slideIdx)!.set(layerId, { inputName, url })
           }
         }
       }
 
-      const imgSuccessCount = sourceImageUrls.filter(u => u).length
-      console.log(`[render-figma-slides] ${imgSuccessCount}/${slidesNeedingImages.length} images generated`)
+      let imgSuccessCount = 0
+      for (const layerMap of slideImageMap.values()) {
+        for (const { url } of layerMap.values()) {
+          if (url) imgSuccessCount++
+        }
+      }
+      console.log(`[render-figma-slides] ${imgSuccessCount}/${imageTasks.length} layer images generated`)
     }
 
     // 7. Compose final template slides using sharp (server-side)
@@ -322,7 +345,8 @@ export async function POST(
 
       if (!template) {
         console.warn(`[render-figma-slides] Slide ${i + 1}: no template found, using source image`)
-        composedUrls.push(sourceImageUrls[i] || '')
+        const fallbackUrl = slideImageMap.get(i)?.get('__fallback__')?.url || ''
+        composedUrls.push(fallbackUrl)
         continue
       }
 
@@ -336,7 +360,9 @@ export async function POST(
           if (value) values[layer.id] = value
         }
         if (layer.type === 'image' && layer.requiresInput) {
-          const sourceUrl = sourceImageUrls[i] || slideContent.image_url || ''
+          const layerImages = slideImageMap.get(i)
+          const layerUrl = layerImages?.get(layer.id)?.url
+          const sourceUrl = layerUrl || slideContent[layer.inputName || 'image'] || slideContent.image_url || ''
           if (sourceUrl) values[layer.id] = sourceUrl
         }
       }
@@ -363,7 +389,8 @@ export async function POST(
 
         if (uploadError) {
           console.error(`[render-figma-slides] Compose upload failed slide ${i + 1}:`, uploadError.message)
-          composedUrls.push(sourceImageUrls[i] || '')
+          const firstLayerUrl = slideImageMap.get(i)?.values().next().value?.url || ''
+          composedUrls.push(firstLayerUrl)
           continue
         }
 
@@ -375,21 +402,28 @@ export async function POST(
         console.log(`[render-figma-slides] Slide ${i + 1} composed OK: ${publicUrlData.publicUrl.slice(-60)}`)
       } catch (err) {
         console.error(`[render-figma-slides] Slide ${i + 1} compose failed:`, err instanceof Error ? err.message : err)
-        composedUrls.push(sourceImageUrls[i] || '')
+        const firstLayerUrl = slideImageMap.get(i)?.values().next().value?.url || ''
+        composedUrls.push(firstLayerUrl)
       }
     }
 
     const composeSuccessCount = composedUrls.filter(u => u).length
     console.log(`[render-figma-slides] ${composeSuccessCount}/${slides.length} slides composed successfully`)
 
-    // 8. Save source image URLs into carousel_copy for editor
+    // 8. Save per-layer source image URLs into carousel_copy for editor
     let carouselUpdated = false
     for (let i = 0; i < slides.length; i++) {
-      if (sourceImageUrls[i]) {
+      const layerImages = slideImageMap.get(i)
+      if (layerImages && layerImages.size > 0) {
         if (!carouselCopy.slides[i].content) {
           carouselCopy.slides[i].content = {}
         }
-        carouselCopy.slides[i].content.image_url = sourceImageUrls[i]
+        for (const [, { inputName, url }] of layerImages) {
+          if (url) carouselCopy.slides[i].content[inputName] = url
+        }
+        // Backward compat: first image also saved as image_url
+        const firstUrl = Array.from(layerImages.values())[0]?.url
+        if (firstUrl) carouselCopy.slides[i].content.image_url = firstUrl
         carouselUpdated = true
       }
     }

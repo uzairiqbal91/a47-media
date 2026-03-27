@@ -37,12 +37,21 @@ export const SlideStrip = React.memo(function SlideStrip({
                 : 'border-transparent hover:border-foreground/20'
             }`}
           >
-            <img
-              src={thumbnailOverrides?.[i] ?? url}
-              alt={`Slide ${i + 1}`}
-              className="w-full h-auto"
-              style={{ aspectRatio: '4/5' }}
-            />
+            {(thumbnailOverrides?.[i] || url) ? (
+              <img
+                src={thumbnailOverrides?.[i] ?? url}
+                alt={`Slide ${i + 1}`}
+                className="w-full h-auto"
+                style={{ aspectRatio: '4/5' }}
+              />
+            ) : (
+              <div
+                className="w-full bg-muted/50 flex items-center justify-center text-muted-foreground text-[10px]"
+                style={{ aspectRatio: '4/5' }}
+              >
+                No image
+              </div>
+            )}
 
             {/* Slide number badge */}
             <span className={`absolute top-1 left-1 text-[10px] font-bold rounded px-1 ${

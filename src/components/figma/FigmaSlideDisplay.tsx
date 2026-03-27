@@ -150,7 +150,8 @@ export const FigmaSlideDisplay = forwardRef<FigmaSlideDisplayHandle, FigmaSlideD
       if (value) values[layer.id] = value
     }
     if (layer.type === 'image' && layer.requiresInput) {
-      const url = sourceImageUrl || normalizedContent.image_url || ''
+      const layerSpecificUrl = layer.inputName ? normalizedContent[layer.inputName] : undefined
+      const url = layerSpecificUrl || sourceImageUrl || normalizedContent.image_url || ''
       if (url) values[layer.id] = url
     }
   }

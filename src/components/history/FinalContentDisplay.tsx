@@ -384,8 +384,12 @@ export function FinalContentDisplay({
                           containerWidth={60}
                         />
                       </div>
+                    ) : typeof item === 'string' && item ? (
+                      <img src={item} alt={`Slide ${i + 1}`} className="w-full h-full object-cover" />
                     ) : (
-                      <img src={typeof item === 'string' ? item : ''} alt={`Slide ${i + 1}`} className="w-full h-full object-cover" />
+                      <div className="w-full h-full bg-muted/50 flex items-center justify-center text-muted-foreground text-[10px]">
+                        No image
+                      </div>
                     )}
                   </button>
                 </div>
