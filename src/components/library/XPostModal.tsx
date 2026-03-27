@@ -179,7 +179,7 @@ export function XPostModal({ open, onOpenChange, contentOutputId, defaultText, o
     <Dialog open={open} onOpenChange={handleClose}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold flex items-center gap-2">
+          <DialogTitle className="font-display text-xl font-bold flex items-center gap-2">
             <Twitter className="h-5 w-5 text-foreground" />
             Post to X
           </DialogTitle>
@@ -189,10 +189,10 @@ export function XPostModal({ open, onOpenChange, contentOutputId, defaultText, o
           <div className="py-4 space-y-4">
             <div className="flex flex-col items-center gap-3">
               <CheckCircle className="w-12 h-12 text-emerald-500" />
-              <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-lg font-bold text-foreground">
+              <h3 className="font-display text-lg font-bold text-foreground">
                 {tweetUrl ? 'Posted!' : 'Posting in Progress'}
               </h3>
-              <p className="text-sm text-muted-foreground text-center font-['Montserrat',sans-serif]">
+              <p className="text-sm text-muted-foreground text-center font-sans">
                 {tweetUrl
                   ? 'Your video has been posted to X.'
                   : 'Your tweet is being posted. It may take a moment to appear.'}
@@ -203,7 +203,7 @@ export function XPostModal({ open, onOpenChange, contentOutputId, defaultText, o
                 href={tweetUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="flex items-center justify-center gap-2 text-sm text-primary hover:text-primary/80 font-semibold font-['Montserrat',sans-serif]"
+                className="flex items-center justify-center gap-2 text-sm text-primary hover:text-primary/80 font-semibold font-sans"
               >
                 <ExternalLink className="w-4 h-4" />
                 View on X
@@ -220,7 +220,7 @@ export function XPostModal({ open, onOpenChange, contentOutputId, defaultText, o
         {modalState !== 'success' && (
           <form onSubmit={handleSubmit} className="space-y-4">
             {modalState === 'error' && (
-              <div className="bg-destructive/5 border border-destructive/20 rounded-lg p-3 text-sm text-destructive font-['Montserrat',sans-serif] flex items-start gap-2">
+              <div className="bg-destructive/5 border border-destructive/20 rounded-lg p-3 text-sm text-destructive font-sans flex items-start gap-2">
                 <AlertCircle className="w-4 h-4 mt-0.5" />
                 <span>{errorMessage}</span>
               </div>
@@ -228,10 +228,10 @@ export function XPostModal({ open, onOpenChange, contentOutputId, defaultText, o
 
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <label className="text-sm font-semibold font-['Montserrat',sans-serif]">
+                <label className="text-sm font-semibold font-sans">
                   Tweet text
                 </label>
-                <span className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                <span className="text-xs text-muted-foreground font-sans">
                   {text.length}/{TWEET_MAX}
                 </span>
               </div>

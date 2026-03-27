@@ -102,7 +102,7 @@ export default function AutomationWizardPage() {
           <ArrowLeft className="w-4 h-4" />
           Back to Automations
         </Link>
-        <h1 className="text-3xl lg:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-2">
+        <h1 className="text-3xl lg:text-4xl font-display font-bold text-foreground mb-2">
           Create Automation
         </h1>
         <p className="text-sm text-muted-foreground">

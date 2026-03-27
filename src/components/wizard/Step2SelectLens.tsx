@@ -96,10 +96,10 @@ export function Step2SelectLens({
   return (
     <div className="p-8">
       <div className="mb-6">
-        <h3 className="text-lg font-bold text-foreground mb-2 font-['Saira_Semi_Condensed',sans-serif]">
+        <h3 className="text-lg font-bold text-foreground mb-2 font-display">
           Select Your House Lens
         </h3>
-        <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+        <p className="text-sm text-muted-foreground font-sans">
           Choose the brand voice and style to apply to this content
         </p>
       </div>
@@ -108,10 +108,10 @@ export function Step2SelectLens({
       {validLenses.length === 0 && (
         <div className="bg-muted/50 border rounded-xl p-8 mb-6 text-center">
           <Dna className="w-12 h-12 text-muted-foreground mx-auto mb-4" />
-          <h3 className="text-lg font-bold text-foreground mb-2 font-['Saira_Semi_Condensed',sans-serif]">
+          <h3 className="text-lg font-bold text-foreground mb-2 font-display">
             No Complete Lenses Found
           </h3>
-          <p className="text-sm text-muted-foreground mb-4 font-['Montserrat',sans-serif]">
+          <p className="text-sm text-muted-foreground mb-4 font-sans">
             You need to create a complete lens before generating content. A lens should have at least 3 sections filled with meaningful content.
           </p>
           <Link href="/dashboard/lens/create/qa">
@@ -145,7 +145,7 @@ export function Step2SelectLens({
                 >
                   <Dna className="w-4 h-4" style={{ color }} />
                 </div>
-                <span className="flex-1 text-sm font-semibold text-foreground font-['Saira_Semi_Condensed',sans-serif] truncate">
+                <span className="flex-1 text-sm font-semibold text-foreground font-display truncate">
                   {lens.name}
                 </span>
                 {isSelected && (

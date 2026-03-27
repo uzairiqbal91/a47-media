@@ -276,6 +276,7 @@ export default function TemplateRenderPage() {
               layers={template.layers}
               values={values}
               background={template.background}
+              previewUrl={template.previewUrl}
               containerWidth={containerSize.w}
               containerHeight={containerSize.h}
             />

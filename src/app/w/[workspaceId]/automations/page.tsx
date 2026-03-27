@@ -137,7 +137,7 @@ export default function WorkspaceAutomationsPage() {
       {/* Header */}
       <div className="flex items-center justify-between mb-8">
         <div>
-          <h1 className="text-3xl lg:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-1">Automations</h1>
+          <h1 className="text-3xl lg:text-4xl font-display font-bold text-foreground mb-1">Automations</h1>
           <p className="text-sm text-muted-foreground">
             Set up automatic content generation workflows
           </p>
@@ -256,10 +256,10 @@ export default function WorkspaceAutomationsPage() {
                 <Trash2 className="w-6 h-6 text-destructive" />
               </div>
             </div>
-            <DialogTitle className="text-center font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold text-foreground">
+            <DialogTitle className="text-center font-display text-xl font-bold text-foreground">
               Delete this automation?
             </DialogTitle>
-            <DialogDescription className="text-center font-['Montserrat',sans-serif] text-muted-foreground">
+            <DialogDescription className="text-center font-sans text-muted-foreground">
               Are you sure you want to delete this automation? This action cannot be undone.
             </DialogDescription>
           </DialogHeader>

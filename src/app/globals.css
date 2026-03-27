@@ -68,6 +68,16 @@
     --a47-purple: #7B3FF2;
     --a47-yellow: #FFD600;
 
+    /* Marketing page tokens (exact Figma hex values) */
+    --marketing-red: #FF3C51;
+    --marketing-navy: #12122E;
+    --marketing-bg: #FAFAFC;
+    --marketing-surface: #EAEBF2;
+    --marketing-surface-light: #F5F6FC;
+    --marketing-text-secondary: #4E5068;
+    --marketing-text-tertiary: #7D7F91;
+    --marketing-border: #DADBE5;
+
     /* shadcn semantic tokens */
     --background: 210 20% 98%;
     --foreground: 0 0% 4%;

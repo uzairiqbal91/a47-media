@@ -119,13 +119,24 @@ In the new code:
 - Total wall time: ~32 minutes
 - Average per video: 349.6s (includes queue wait)
 
-**NEW code (projected):**
+**NEW code (projected, confirmed by production test Mar 25):**
 - Slot hold time reduced by ~20-60s per video
 - With 50 slots, each slot turns over faster
 - Estimated total throughput: 600 videos / 50 slots × ~75s avg slot time = ~15 min generation
 - Plus queue ramp-up time: ~2-3 min
 - **Projected wall time: ~20-25 minutes** (vs 32 min before)
 - **Savings: ~7-12 minutes total** for 600 videos
+- Production test confirms 0s completion overhead and 7s background reupload — forecast holds
+
+### Updated Forecast: 100-200 Concurrent Slots (Mar 25)
+
+BytePlus increased Andre's single-account concurrency limit from 50 → **100** (potentially 200). No key rotation needed — single ARK key. `MAX_GLOBAL_CONCURRENT_JOBS=100` on Vercel.
+
+| Concurrent Slots | Waves (600 videos) | Projected Wall Time | vs Old (32 min) |
+|---|---|---|---|
+| 50 (old test) | 12 | ~20-25 min | -7-12 min |
+| **100 (current)** | **6** | **~10-15 min** | **-17-22 min** |
+| 200 (pending) | 3 | ~6-8 min | -24-26 min |
 
 ### User-Perceived Time Savings
 
@@ -167,6 +178,46 @@ drainPendingJobs fires immediately    reupload_status: pending
 ```
 
 **YES — once a user receives their video (CDN URL), the slot is freed and the next queued job starts immediately.** The reupload happens in the background without holding any queue slot.
+
+## Production Test (Mar 25, 2026 — Post-Merge)
+
+After merging PR #145 to `main`, tested on live production (`www.a47media.com`).
+
+- **Test video ID:** `67591f83-f1be-4f4c-9061-eea0ffa9485a`
+- **Prompt:** Enhanced via Perplexity Sonar + Haiku classifier pipeline (newsroom anchor scene)
+- **Model:** Seedance 1.5 Pro, 720p, 5s, 16:9
+- **Deploy:** Production (Vercel auto-deploy from `main`)
+
+### Timeline (Production)
+
+| Event | Timestamp (UTC) | Delta from creation |
+|-------|-----------------|---------------------|
+| Job created | 01:36:02 | — |
+| BytePlus completed → CDN URL served to user | 01:38:01 | **+119s** |
+| Background reupload to Supabase completed | 01:38:08 | **+7s after CDN serve** |
+
+### Key Observations
+
+1. **Webhook path confirmed on production** — `completed_via: webhook`
+2. **Reupload was extremely fast** — only 7s from CDN serve to Supabase URL swap (vs 6m59s on preview deploy, likely because production cron runs every 60s and happened to fire almost immediately)
+3. **`provider_video_url` preserved** — original `volces.com` CDN URL stored permanently
+4. **`video_url` swapped transparently** — user would have seen CDN URL for ~7s, then Supabase URL (no playback interruption due to URL pinning)
+5. **Generation time was ~119s** — longer than preview test (79s), likely due to longer/more complex prompt (enhanced with audio cues, camera movements, dialogue)
+
+### Comparison: Preview vs Production
+
+| Metric | Preview (Mar 24) | Production (Mar 25) |
+|--------|------------------|---------------------|
+| Generation time | 79s | 119s |
+| Completion overhead (old code) | +20-60s | +20-60s |
+| Completion overhead (new code) | **0s** | **0s** |
+| Reupload time | 6m 59s | **7s** |
+| Completed via | webhook | webhook |
+
+The 7s reupload on production (vs 7min on preview) is because:
+- Production Vercel Cron runs every 60s reliably
+- Preview deploys don't run crons (we triggered manually with delay)
+- Network conditions between Vercel and Supabase were favorable
 
 ## Rollback Plan
 

@@ -48,7 +48,7 @@ function getFieldStatus(value: string, limits: FieldLimits | undefined): 'ok' | 
 const statusColors = {
   ok: 'text-green-600',
   warning: 'text-amber-600',
-  error: 'text-red-600',
+  error: 'text-destructive',
 }
 
 export const PropertiesPanel = React.memo(function PropertiesPanel({
@@ -288,7 +288,7 @@ export const PropertiesPanel = React.memo(function PropertiesPanel({
                         value={value}
                         onChange={e => onFieldChange(key, e.target.value)}
                         className={`w-full px-2.5 py-1.5 text-xs rounded-md border bg-background resize-none focus:outline-none focus:ring-2 focus:ring-primary/50 ${
-                          status === 'error' ? 'border-red-300 focus:ring-red-200' : ''
+                          status === 'error' ? 'border-destructive/20 focus:ring-destructive/20' : ''
                         }`}
                         rows={3}
                         disabled={isRendering}
@@ -299,7 +299,7 @@ export const PropertiesPanel = React.memo(function PropertiesPanel({
                         value={value}
                         onChange={e => onFieldChange(key, e.target.value)}
                         className={`w-full px-2.5 py-1.5 text-xs rounded-md border bg-background focus:outline-none focus:ring-2 focus:ring-primary/50 ${
-                          status === 'error' ? 'border-red-300 focus:ring-red-200' : ''
+                          status === 'error' ? 'border-destructive/20 focus:ring-destructive/20' : ''
                         }`}
                         disabled={isRendering}
                       />
@@ -365,7 +365,7 @@ export const PropertiesPanel = React.memo(function PropertiesPanel({
                 )}
               </button>
               {renderError && (
-                <p className="text-xs text-red-600 mt-1.5">{renderError}</p>
+                <p className="text-xs text-destructive mt-1.5">{renderError}</p>
               )}
             </div>
           </>

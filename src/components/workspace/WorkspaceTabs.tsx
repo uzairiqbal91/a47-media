@@ -21,7 +21,7 @@ export function WorkspaceTabs({ workspaceId }: WorkspaceTabsProps) {
   const basePath = `/w/${workspaceId}`
 
   return (
-    <div className="flex gap-0 border-b border-black/10 bg-white px-8 flex-shrink-0">
+    <div className="flex gap-0 border-b border-black/10 bg-card px-8 flex-shrink-0">
       {TABS.map((tab) => {
         const tabHref = `${basePath}${tab.href}`
         const isActive =

@@ -239,7 +239,7 @@ export async function POST(req: NextRequest) {
     )
   }
 
-  // Global concurrent limit — auto-derives from account count (N accounts × 50 slots)
+  // Global concurrent limit — auto-derives from account count (N accounts × 200 slots)
   const maxGlobalConcurrent = getMaxGlobalConcurrent()
 
   const shouldQueue = globalActiveCount !== null && globalActiveCount >= maxGlobalConcurrent
@@ -381,7 +381,7 @@ export async function POST(req: NextRequest) {
         const taskId = await submitSeedanceJob(prompt.trim(), seedanceOpts, negativePromptStr, apiKey)
         await serviceClient
           .from('ai_video_generations')
-          .update({ status: 'processing', external_task_id: taskId, account_index: accountIndex })
+          .update({ status: 'processing', external_task_id: taskId, account_index: accountIndex, processing_started_at: new Date().toISOString() })
           .eq('id', rowId)
       } catch (err) {
         console.error('[ai-videos] model submission error for row', rowId, ':', err)

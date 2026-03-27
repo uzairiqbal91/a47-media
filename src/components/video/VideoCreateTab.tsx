@@ -71,7 +71,7 @@ export function VideoCreateTab({ articles, onGenerateVideo }: VideoCreateTabProp
       {filteredArticles.length === 0 ? (
         <div className="py-16 text-center">
           <Frown className="w-12 h-12 text-muted-foreground/40 mx-auto mb-3" />
-          <h3 className="text-lg font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-2">
+          <h3 className="text-lg font-display font-bold text-foreground mb-2">
             No articles found
           </h3>
           <p className="text-sm text-muted-foreground">
@@ -115,7 +115,7 @@ export function VideoCreateTab({ articles, onGenerateVideo }: VideoCreateTabProp
 
                 {/* Card Body */}
                 <div className="flex-1 p-4 flex flex-col gap-2">
-                  <h3 className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground text-lg leading-tight line-clamp-2 group-hover:text-primary transition-colors">
+                  <h3 className="font-display font-bold text-foreground text-lg leading-tight line-clamp-2 group-hover:text-primary transition-colors">
                     {article.title}
                   </h3>
                   {article.summary && (

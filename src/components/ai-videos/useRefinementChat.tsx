@@ -5,6 +5,7 @@ import { Loader2, X, ImageIcon, RotateCcw, Check, AlertTriangle, ChevronDown, Ch
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import type { ChatMessage } from './utils'
 import { renderMarkdown } from '@/lib/render-markdown'
+import { captureAndUploadFrame } from './capture-frame'
 
 // ── Shared hook for refinement chat logic ────────────────────
 
@@ -748,14 +749,20 @@ export function RefinementChatMessages({
     setSwapPromptForGenerate(refinedPrompt)
 
     try {
-      // Direct mode: pass refined prompt → Seedream generates image → upload
-      // No frame capture or Gemini analysis needed — the user already told us what to change
+      // Capture first frame from original video → upload to Supabase → use as reference for Seedream img2img
+      // This preserves scene composition (background, lighting, objects) while applying prompt changes
+      let referenceFrameUrl: string | undefined
+      if (swapFrameConfig.videoUrl) {
+        referenceFrameUrl = (await captureAndUploadFrame(swapFrameConfig.videoUrl)) ?? undefined
+      }
+
       const res = await fetch('/api/ai-videos/swap-frame', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           videoId: swapFrameConfig.videoId,
           refinedPrompt,
+          ...(referenceFrameUrl ? { referenceFrameUrl } : {}),
         }),
         signal: controller.signal,
       })

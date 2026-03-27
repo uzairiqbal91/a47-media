@@ -4,7 +4,7 @@ AI-powered content automation platform. News articles into multi-format content 
 
 **Stack**: Next.js 14 + React 19 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
 
-> **Reference docs**: [Architecture & File Paths](docs/ARCHITECTURE.md) | [Workspace Model](docs/WORKSPACE-MODEL.md) | [Agent Architecture](docs/AGENT-ARCHITECTURE.md) | [Video Pipeline](docs/VIDEO-PIPELINE.md) | [Carousel Rendering](docs/CAROUSEL.md) | [AI Videos](docs/AI-VIDEOS.md) | [Social Posting](docs/SOCIAL-POSTING.md) | [History](docs/HISTORY.md)
+> **Reference docs**: [Design System](DESIGN.md) | [Architecture & File Paths](docs/ARCHITECTURE.md) | [Workspace Model](docs/WORKSPACE-MODEL.md) | [Agent Architecture](docs/AGENT-ARCHITECTURE.md) | [Video Pipeline](docs/VIDEO-PIPELINE.md) | [Carousel Rendering](docs/CAROUSEL.md) | [AI Videos](docs/AI-VIDEOS.md) | [Social Posting](docs/SOCIAL-POSTING.md) | [History](docs/HISTORY.md)
 
 ## Quick Start
 
@@ -40,7 +40,7 @@ npm run build              # Production build
 - **Cursor pagination**: Content feed uses composite key `(created_at DESC, id DESC)`. Cursor values MUST be validated as ISO timestamp + UUID before interpolation into PostgREST filters (injection prevention).
 - **`.in()` URL length limit**: Supabase `.in('col', ids)` encodes as URL query params. Use `queryInChunks()` pattern (batch at 50 IDs) for large ID sets.
 - **`listUsers()` at scale**: Admin `listUsers({ perPage: N })` returns "Database error" beyond ~800 users (pagination bug). Never use for bulk queries — use SQL Editor (`SELECT FROM auth.users`) instead.
-- **Stress test cleanup**: `scripts/stress-test/cleanup-safe.ts` — regex-validated cascading delete for test data (use `--dry-run` to verify first).
+- **Stress test cleanup**: `scripts/stress-test/cleanup-safe.ts` — regex-validated cascading delete for test data (use `--dry-run` to verify first). **Last run: 2026-03-26** — removed 600 test users (`stress-*@a47-test.local`), 1,596 test videos, 600 credits, 1,132 credit transactions, 600 publishers, and storage files. 389 real videos + 48 real images from 27+ real users preserved. Post-cleanup verified: 0 test artifacts remaining.
 
 ### TypeScript
 - Use `Array.from(new Set())` instead of `[...new Set()]`.
@@ -66,10 +66,17 @@ npm run build              # Production build
 - **Frame URL validation**: `firstFrameUrl`/`lastFrameUrl` MUST be validated against Supabase storage origin before forwarding to provider.
 - **Credit billing**: Upfront `deduct_credits` RPC → refund on failure. 402 response for insufficient credits.
 - **Idempotency guard**: Both webhook and polling use CAS transition `processing → downloading` to claim the row. Only one handler proceeds.
+- **Swap-frame timeouts**: `maxDuration=120`, bail-out at 90s, per-fetch 30s. Img2img with reference frame is slower than text-only — old 45s/20s values caused "Request is taking too long" errors.
+- **Swap-frame no-text safeguard**: Generated frames must not contain text/captions. Enforced via: (1) positive prompt suffix "No text, no words, no letters..." appended to every Seedream request (most effective — Seedream responds better to positive prompt than negative_prompt), (2) `negative_prompt` field, (3) system prompt in `swap-frame/route.ts`, (4) system prompt in `refine-prompt/route.ts`, (5) `stripTextFromPrompt()` regex that removes quoted text references. If text was stripped from prompt, reference image is skipped (it likely contains the text being removed).
 - **Immediate CDN serve (Mar 24, 2026)**: On completion, `video_url` is set to BytePlus CDN URL immediately (user sees video instantly). Background cron (`/api/cron/ai-video-reupload`) reuploads to Supabase every 60s. `provider_video_url` stores original CDN URL permanently. `reupload_status`: NULL → pending → uploading → completed/failed. CDN URL TTL: 24h. Queue slot freed instantly (old code held slot 20-60s during download+upload). URL pinning in `VideoCard`/`VideoLightbox` prevents playback restart during URL swap. Emergency rollback: `scripts/emergency-reupload.ts`. Test results: [cdn-immediate-serve-test-results.md](docs/solutions/performance-issues/cdn-immediate-serve-test-results.md).
+- **Concurrency control (single env var)**: `MAX_GLOBAL_CONCURRENT_JOBS` on Vercel controls BOTH global limit and per-account limit. Per-account = global / num_accounts. With 1 key and env=200 → 200 concurrent. No code change needed to scale — just update the env var. Default: 100 per account. Code: `byteplus-accounts.ts` (`getMaxGlobalConcurrent()`, `getMaxPerAccount()`). **Bug history**: per-account was hardcoded to 50, blocking at 50 even with env=100. Fixed in PR #150.
+- **Reupload cron batching**: `/api/cron/ai-video-reupload` processes `REUPLOAD_BATCH_SIZE` videos per 60s cycle (default 3, set to 10 on Vercel env). Sequential processing = one video buffer in memory at a time, safe on 512MB. For 1080p 12s (~30MB), max safe batch ~5-6 within 120s `maxDuration`. CDN URLs valid 24h, 12h safety cutoff. Vercel crons only run on production deployment.
+- **Stress test status endpoint**: `/api/stress-test-status` — env-var gated (no production guard). Set `STRESS_TEST_STATUS_TOKEN` on Vercel to enable, remove to disable (returns 404). Access: `?token=<value>` or `Authorization: Bearer <value>`. Shows video/image stats, timing P50/P95, account distribution, webhook vs poll split. Reads test user IDs from `test-users.json` (fast) or falls back to paginated `listUsers`. Queries batched at 50 IDs via `queryInChunks()`.
+- **Enhanced monitor-queue.ts (Mar 25, 2026)**: Per-video completion events with timing breakdown (queue wait vs generation), rolling P50/P95, reupload status tracking, slot utilization %. Reads from `test-users.json` first, paginated auth API fallback. All `.in()` queries batched at 50.
 
 ### AI Images (safety-critical only — full details in [ARCHITECTURE.md](docs/ARCHITECTURE.md))
 - **Seedream `image` parameter**: Reference image URL passed as `image` field in API body.
+- **Enhance prompt SSRF**: `IMAGE_URL_PREFIX` in `enhance-prompt/route.ts` must use bucket name `ai-generated-images` (not `ai_images`).
 - **Per-user concurrency**: Max 4 active images. `MAX_USER_CONCURRENT_IMAGES` env var (default 4).
 - **Credit cost**: 1 credit per image. Credits are the natural rate limiter (daily rate limit removed).
 - **SSRF guard**: `isAllowedImageHost()` in `ai-image-models.ts`.
@@ -97,27 +104,26 @@ npm run build              # Production build
 | TTS (custom) | Qwen3-TTS-VD-2026-01-26 (Ali/Aisha) |
 | TTS (ElevenLabs) | eleven_multilingual_v2 |
 | I2V | BytePlus OmniHuman 1.5 |
-| T2V (Seedance) | BytePlus Seedance 1.5 via ModelArk |
-| T2I (Seedream) | BytePlus Seedream 5.0 Lite (`seedream-5-0-260128`) |
+| T2V (Seedance) | BytePlus Seedance 1.5 via ModelArk (`ep-20260327151345-cgh2r`) |
+| T2I (Seedream) | BytePlus Seedream 5.0 Lite (`ep-20260327150625-hdf7h`) |
 | Vision (enhance-prompt) | Gemini 2.0 Flash via OpenRouter |
 | Topic classifier | Claude Haiku 4.5 via OpenRouter |
 | Web search (enhance-prompt) | Perplexity Sonar via OpenRouter |
 
 ---
 
-## Design System (Redesign Feb 2026)
+## Design System
 
-- **Brand Colors**: Red (#FF3C51) + Navy (#12122E), mapped to shadcn semantic tokens
-- **Fonts**: Saira Semi Condensed (headings, 500/600/700) + Montserrat (body, 400/500/600)
-- **Font classes**: `font-['Saira_Semi_Condensed',sans-serif]` for headings, `font-['Montserrat',sans-serif]` for body
-- **Components**: shadcn/ui (Button, Input, Tabs, Separator, Accordion, Badge, Switch, Label)
-- **Color tokens**: Use `bg-primary`, `text-primary`, `bg-secondary`, `text-foreground`, `text-muted-foreground`, `bg-muted`, `bg-card`, `border`
-- **NEVER use**: `text-neutral-*`, `bg-neutral-*`, `border-neutral-*` hardcoded colors — always use semantic tokens
-- **NEVER use**: Glassmorphism (`bg-white/40 backdrop-blur-xl`, `bg-white/60`, `bg-white/80`) — use `bg-card`, `bg-muted/50`, `bg-background`
-- **Dark surfaces**: Inside dark backgrounds, use `bg-white/10`, `bg-white/20` instead of `bg-muted`
-- **Error states**: `bg-destructive/5 border-destructive/20 text-destructive`
-- **Sidebar**: Navy with `--sidebar-*` tokens, 8 nav items + Help at bottom
-- **Card radius**: Dashboard/Sources cards `rounded-[4px]`, others `rounded-lg`
+**All visual decisions**: Follow [DESIGN.md](DESIGN.md) — colors, typography, spacing, components, shadows, motion, mobile patterns, anti-patterns. DESIGN.md is the single source of truth for all UI work.
+
+### Design Context
+
+- **Users**: Internal A47 operators running AI-powered content workflows. Interface should feel efficient, powerful, in control.
+- **Brand personality**: Dynamic, intelligent, sleek. Red (#FF3C51) = energy/confidence. Navy (#12122E) = authority/structure.
+- **Aesthetic**: Clean, modern, high-contrast. Generous whitespace, purposeful density for data. Motion is functional, not decorative.
+- **References**: Notion (organized workspace), Figma (collaborative polish), Jasper AI (AI-forward surfaces), Clay.com (modern SaaS with personality).
+- **Anti-references**: Generic blue SaaS dashboards. Enterprise legacy (cluttered, grey, tiny text).
+- **Principles**: (1) Clarity over cleverness. (2) Systematic tokens, not ad-hoc. (3) Motion with purpose. (4) AI-native confidence. (5) Red is the spark, navy is the anchor.
 
 ---
 

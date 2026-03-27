@@ -52,7 +52,7 @@ export function ContentPipeline({ inProgressRuns, completedRuns }: ContentPipeli
   return (
     <div className="glass-card rounded-2xl p-6 shadow-sm h-full">
       <div className="flex items-center justify-between mb-4">
-        <h2 className="text-lg font-semibold text-neutral-900">Your Pipeline</h2>
+        <h2 className="text-lg font-semibold text-foreground">Your Pipeline</h2>
         {completedRuns.length > 3 && (
           <Link
             href="/dashboard/library?tab=generated"
@@ -65,20 +65,20 @@ export function ContentPipeline({ inProgressRuns, completedRuns }: ContentPipeli
 
       {!hasContent ? (
         <div className="py-12 text-center">
-          <div className="w-12 h-12 bg-neutral-100 rounded-full flex items-center justify-center mx-auto mb-3">
-            <svg className="w-6 h-6 text-neutral-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <div className="w-12 h-12 bg-muted rounded-full flex items-center justify-center mx-auto mb-3">
+            <svg className="w-6 h-6 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6v6m0 0v6m0-6h6m-6 0H6" />
             </svg>
           </div>
-          <p className="text-neutral-600 text-sm mb-1">No content in progress</p>
-          <p className="text-neutral-400 text-xs">Select an article to start creating</p>
+          <p className="text-muted-foreground text-sm mb-1">No content in progress</p>
+          <p className="text-muted-foreground text-xs">Select an article to start creating</p>
         </div>
       ) : (
         <div className="space-y-4">
           {/* In Progress Section */}
           {inProgressRuns.length > 0 && (
             <div>
-              <p className="text-xs font-medium text-neutral-500 uppercase tracking-wide mb-2">In Progress</p>
+              <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-2">In Progress</p>
               <div className="space-y-2">
                 {inProgressRuns.map((run) => (
                   <Link
@@ -93,17 +93,17 @@ export function ContentPipeline({ inProgressRuns, completedRuns }: ContentPipeli
 
                     {/* Content */}
                     <div className="flex-1 min-w-0">
-                      <p className="font-medium text-neutral-900 text-sm truncate group-hover:text-brand transition-colors">
+                      <p className="font-medium text-foreground text-sm truncate group-hover:text-brand transition-colors">
                         {run.news?.title || 'Untitled'}
                       </p>
-                      <p className="text-xs text-neutral-500 mt-0.5">
+                      <p className="text-xs text-muted-foreground mt-0.5">
                         {getStatusLabel(run.status)}
                       </p>
                     </div>
 
                     {/* Time & Action */}
                     <div className="flex items-center gap-2 flex-shrink-0">
-                      <span className="text-xs text-neutral-400">{getTimeAgo(run.created_at)}</span>
+                      <span className="text-xs text-muted-foreground">{getTimeAgo(run.created_at)}</span>
                       <span className="text-xs text-brand font-medium opacity-0 group-hover:opacity-100 transition-opacity">
                         Continue
                       </span>
@@ -117,7 +117,7 @@ export function ContentPipeline({ inProgressRuns, completedRuns }: ContentPipeli
           {/* Completed Section */}
           {recentCompleted.length > 0 && (
             <div>
-              <p className="text-xs font-medium text-neutral-500 uppercase tracking-wide mb-2">Recently Completed</p>
+              <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-2">Recently Completed</p>
               <div className="space-y-2">
                 {recentCompleted.map((run) => (
                   <Link
@@ -136,16 +136,16 @@ export function ContentPipeline({ inProgressRuns, completedRuns }: ContentPipeli
 
                     {/* Content */}
                     <div className="flex-1 min-w-0">
-                      <p className="font-medium text-neutral-900 text-sm truncate group-hover:text-brand transition-colors">
+                      <p className="font-medium text-foreground text-sm truncate group-hover:text-brand transition-colors">
                         {run.news?.title || 'Untitled'}
                       </p>
-                      <p className="text-xs text-neutral-500 mt-0.5">
+                      <p className="text-xs text-muted-foreground mt-0.5">
                         {run.format_specs?.spec_name || 'Content'}
                       </p>
                     </div>
 
                     {/* Time */}
-                    <span className="text-xs text-neutral-400 flex-shrink-0">
+                    <span className="text-xs text-muted-foreground flex-shrink-0">
                       {getTimeAgo(run.completed_at || run.created_at)}
                     </span>
                   </Link>

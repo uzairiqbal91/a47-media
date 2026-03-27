@@ -10,7 +10,7 @@ interface TweetThreadDisplayProps {
 function charCountColor(count: number): string {
   if (count <= 240) return 'bg-emerald-100 text-emerald-700'
   if (count <= 270) return 'bg-amber-100 text-amber-700'
-  return 'bg-red-100 text-red-700'
+  return 'bg-destructive/10 text-destructive'
 }
 
 const TWEET_TYPE_LABELS: Record<string, { label: string; color: string }> = {
@@ -71,12 +71,12 @@ export function TweetThreadDisplay({ data }: TweetThreadDisplayProps) {
           return (
             <div key={idx} className="relative pl-12 pb-4 last:pb-0">
               {/* Position badge */}
-              <div className="absolute left-2 top-0 w-7 h-7 rounded-full bg-white border-2 border flex items-center justify-center text-xs font-bold text-muted-foreground z-10">
+              <div className="absolute left-2 top-0 w-7 h-7 rounded-full bg-card border-2 border flex items-center justify-center text-xs font-bold text-muted-foreground z-10">
                 {tweet.position}
               </div>
 
               {/* Tweet card */}
-              <div className="bg-white rounded-xl border border p-4 hover:border transition-colors">
+              <div className="bg-card rounded-xl border border p-4 hover:border transition-colors">
                 {/* Meta row */}
                 <div className="flex items-center justify-between mb-2">
                   <div className="flex items-center gap-2">

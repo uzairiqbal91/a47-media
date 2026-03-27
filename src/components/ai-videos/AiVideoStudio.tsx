@@ -2,13 +2,15 @@
 
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { toast } from 'sonner'
+import { Zap } from 'lucide-react'
 
 import { VideoGeneratorForm, type VideoGeneratorFormHandle } from './VideoGeneratorForm'
 import { VideoHistoryList } from './VideoHistoryList'
 import { VideoRefinementChat } from './VideoRefinementChat'
-import { GalleryViewToggle, getInitialViewMode, persistViewMode, type GalleryViewMode } from '@/components/shared/GalleryViewToggle'
+import { base64ToFile } from './capture-frame'
 import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcessingIndicator'
 import type { AiVideoGeneration, ModelId } from '@/lib/ai/ai-video-models'
+import { calculateVideoCreditCost, isSeedanceResolution } from '@/lib/ai/ai-video-models'
 
 export interface SubmitFormData {
   prompt: string
@@ -39,16 +41,16 @@ function cancellableSleep(ms: number, signal: AbortSignal): Promise<void> {
 interface AiVideoStudioProps {
   initialVideos: AiVideoGeneration[]
   maxConcurrent: number
+  creditBalance: number | null
 }
 
-export function AiVideoStudio({ initialVideos, maxConcurrent }: AiVideoStudioProps) {
+export function AiVideoStudio({ initialVideos, maxConcurrent, creditBalance }: AiVideoStudioProps) {
   const [videos, setVideos] = useState<AiVideoGeneration[]>(initialVideos)
+  const [displayCredits, setDisplayCredits] = useState<number | null>(creditBalance)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [retryData, setRetryData] = useState<Partial<SubmitFormData> | null>(null)
   const [isRefining, setIsRefining] = useState(false)
   const [refinementVideo, setRefinementVideo] = useState<AiVideoGeneration | null>(null)
-  const [viewMode, setViewMode] = useState<GalleryViewMode>(getInitialViewMode)
-
   // Derive available slots from local video state — always in sync
   const activeJobCount = videos.filter(v => ['pending', 'processing', 'downloading'].includes(v.status)).length
   const availableSlots = Math.max(0, maxConcurrent - activeJobCount)
@@ -58,11 +60,6 @@ export function AiVideoStudio({ initialVideos, maxConcurrent }: AiVideoStudioPro
   // Ref to form handle for focusing prompt textarea on retry
   const formRef = useRef<VideoGeneratorFormHandle>(null)
   const galleryRef = useRef<HTMLDivElement>(null)
-
-  const handleViewModeChange = useCallback((mode: GalleryViewMode) => {
-    setViewMode(mode)
-    persistViewMode(mode)
-  }, [])
 
   async function pollJob(id: string) {
     const controller = new AbortController()
@@ -188,6 +185,14 @@ export function AiVideoStudio({ initialVideos, maxConcurrent }: AiVideoStudioPro
       }))
       setVideos(prev => [...optimisticVideos, ...prev])
       ids.forEach(id => pollJob(id))
+
+      // Optimistically update displayed credit balance
+      if (displayCredits !== null) {
+        const durationSec = Number(formData.options?.duration ?? 5)
+        const resolution = String(formData.options?.resolution ?? '720p')
+        const perVideoCost = calculateVideoCreditCost(durationSec, isSeedanceResolution(resolution) ? resolution : '720p')
+        setDisplayCredits(prev => prev !== null ? Math.max(0, prev - (ids.length * perVideoCost)) : null)
+      }
     } finally {
       setIsSubmitting(false)
     }
@@ -233,15 +238,29 @@ export function AiVideoStudio({ initialVideos, maxConcurrent }: AiVideoStudioPro
     setIsRefining(true)
   }, [])
 
-  function handleSubmitRefined(video: AiVideoGeneration, prompt: string, options: Record<string, unknown>) {
-    setIsSubmitting(true)
+  async function uploadFrameBase64(frameBase64: string): Promise<string | undefined> {
+    try {
+      const file = base64ToFile(frameBase64, `ref-${Date.now()}.jpg`)
+      const fd = new FormData()
+      fd.append('file', file)
+      const res = await fetch('/api/ai-videos/upload-frame', { method: 'POST', body: fd })
+      if (res.ok) {
+        const data = await res.json() as { url?: string }
+        return data.url
+      }
+    } catch { /* silent fail — generate without reference */ }
+    return undefined
+  }
+
+  async function handleSubmitRefined(video: AiVideoGeneration, prompt: string, options: Record<string, unknown>, frameBase64?: string) {
+    const referenceImageUrl = frameBase64 ? await uploadFrameBase64(frameBase64) : undefined
     handleSubmit(
-      { prompt, model: video.model, options },
+      { prompt, model: video.model, options: { ...options, ...(referenceImageUrl ? { referenceImageUrl } : {}) } },
       { parentVideoId: video.id }
     )
   }
 
-  function handleRefineComplete(prompt: string, options: Record<string, unknown>, action: 'prefill' | 'generate') {
+  async function handleRefineComplete(prompt: string, options: Record<string, unknown>, action: 'prefill' | 'generate', frameBase64?: string) {
     if (!refinementVideo) return
 
     if (action === 'prefill') {
@@ -250,9 +269,9 @@ export function AiVideoStudio({ initialVideos, maxConcurrent }: AiVideoStudioPro
       setRefinementVideo(null)
       setTimeout(() => formRef.current?.focusPrompt(), 50)
     } else {
-      setIsSubmitting(true)
+      const referenceImageUrl = frameBase64 ? await uploadFrameBase64(frameBase64) : undefined
       handleSubmit(
-        { prompt, model: refinementVideo.model, options },
+        { prompt, model: refinementVideo.model, options: { ...options, ...(referenceImageUrl ? { referenceImageUrl } : {}) } },
         { parentVideoId: refinementVideo.id }
       )
       setIsRefining(false)
@@ -268,7 +287,7 @@ export function AiVideoStudio({ initialVideos, maxConcurrent }: AiVideoStudioPro
   return (
     <div className="flex h-[calc(100vh-80px)] bg-background text-foreground">
       {/* ── LEFT PANEL ── */}
-      <div className="w-[340px] flex-shrink-0 border-r border-border flex flex-col bg-background">
+      <div className="w-[380px] flex-shrink-0 border-r border-border flex flex-col bg-card">
         {isRefining && refinementVideo ? (
           <VideoRefinementChat
             video={refinementVideo}
@@ -290,22 +309,30 @@ export function AiVideoStudio({ initialVideos, maxConcurrent }: AiVideoStudioPro
       {/* ── RIGHT GALLERY ── */}
       <div className="flex-1 flex flex-col min-w-0 relative">
         {/* Gallery header */}
-        <div className="sticky top-0 z-10 px-6 py-3 border-b border-border bg-background/95 backdrop-blur-sm flex items-center gap-2">
-          <h2 className="text-sm font-semibold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
-            My Videos
-          </h2>
-          {videos.length > 0 && (
-            <span className="text-xs text-muted-foreground">
-              ({videos.length})
-            </span>
-          )}
-          <div className="ml-auto">
-            <GalleryViewToggle mode={viewMode} onChange={handleViewModeChange} />
+        <div className="sticky top-0 z-10 px-6 py-4 border-b border-border bg-background/95 backdrop-blur-sm">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <h2 className="text-lg font-semibold text-foreground font-display">
+                My videos
+              </h2>
+              {videos.length > 0 && (
+                <span className="text-xs text-muted-foreground bg-muted px-2 py-0.5 rounded-full">
+                  {videos.length}
+                </span>
+              )}
+            </div>
+            {displayCredits !== null && (
+              <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
+                <Zap className="h-4 w-4 text-primary" />
+                <span className="font-medium text-foreground">{displayCredits}</span>
+                <span>credits</span>
+              </div>
+            )}
           </div>
         </div>
 
         {/* Scrollable gallery */}
-        <div ref={galleryRef} className="flex-1 overflow-y-auto px-6 py-4">
+        <div ref={galleryRef} className="flex-1 overflow-y-auto px-6 py-5">
           <VideoHistoryList
             videos={videos}
             onDelete={handleDelete}
@@ -313,7 +340,6 @@ export function AiVideoStudio({ initialVideos, maxConcurrent }: AiVideoStudioPro
             onRefine={handleRefine}
             onSubmitRefined={handleSubmitRefined}
             availableSlots={availableSlots}
-            viewMode={viewMode}
           />
         </div>
 

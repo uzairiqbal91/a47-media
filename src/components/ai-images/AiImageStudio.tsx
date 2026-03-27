@@ -153,7 +153,7 @@ export function AiImageStudio({ initialImages }: Props) {
       <div className="flex-1 flex flex-col min-w-0 relative">
         {/* Gallery header */}
         <div className="sticky top-0 z-10 px-6 py-3 border-b border-border bg-background/95 backdrop-blur-sm flex items-center gap-2">
-          <h2 className="text-sm font-semibold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
+          <h2 className="text-sm font-semibold text-foreground font-display">
             My Images
           </h2>
           {images.length > 0 && (

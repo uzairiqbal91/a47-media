@@ -2,7 +2,9 @@
 
 import { useState, useEffect, useRef, forwardRef, useImperativeHandle } from 'react'
 import { toast } from 'sonner'
+import { Sparkles, Zap, ImagePlus, X as XIcon, Volume2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Switch } from '@/components/ui/switch'
 import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
 import { AI_VIDEO_MODELS, getDefaultOptions, calculateVideoCreditCost, isSeedanceResolution, type ModelId, type SeedanceResolution } from '@/lib/ai/ai-video-models'
@@ -73,7 +75,7 @@ function FrameUploadSlot({ label, url, isUploading, onUpload, onClear }: FrameUp
   return (
     <div
       className={cn(
-        'relative w-16 h-16 rounded-lg border-2 border-dashed transition-colors',
+        'relative w-16 h-16 rounded-lg border-2 border-dashed transition-all duration-300',
         url ? 'border-border cursor-default' : 'border-border/50 hover:border-primary/50 cursor-pointer',
         isUploading ? 'opacity-60 pointer-events-none' : ''
       )}
@@ -98,18 +100,13 @@ function FrameUploadSlot({ label, url, isUploading, onUpload, onClear }: FrameUp
             className="absolute -top-1.5 -right-1.5 h-4 w-4 rounded-full bg-background border border-border flex items-center justify-center text-muted-foreground hover:text-destructive"
             aria-label={`Remove ${label}`}
           >
-            <svg className="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M6 18L18 6M6 6l12 12" />
-            </svg>
+            <XIcon className="h-2.5 w-2.5" />
           </button>
         </>
       ) : (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-1">
-          <svg className="h-4 w-4 text-muted-foreground/50" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5}
-              d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
-          </svg>
-          <span className="text-[10px] text-muted-foreground/50 leading-tight text-center">{label}</span>
+          <ImagePlus className="h-4 w-4 text-muted-foreground/50" />
+          <span className="text-xs text-muted-foreground/50 leading-tight text-center">{label}</span>
         </div>
       )}
     </div>
@@ -207,7 +204,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     // Client-side dimension validation (Seedance 1.5 Pro: 300–6000px)
     const { valid, error: dimError } = await validateImageDimensions(file)
     if (!valid) {
-      toast.error(dimError!)
+      toast.error(dimError ?? 'Invalid image dimensions')
       return
     }
 
@@ -306,10 +303,18 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
 
   return (
     <form onSubmit={handleSubmit} className="flex flex-col h-full">
+      {/* ── Panel header ── */}
+      <div className="px-6 py-4 border-b border-border">
+        <div className="flex items-center gap-2">
+          <Zap className="h-4 w-4 text-primary" />
+          <h2 className="text-lg font-semibold font-display text-foreground">Video generator</h2>
+        </div>
+      </div>
+
       {/* ── ZONE 1: Fixed prompt top ── */}
       <div className="px-6 py-5 border-b border-border">
         <div className="flex items-center justify-between mb-2">
-          <label htmlFor="prompt" className="text-sm font-semibold text-foreground">
+          <label htmlFor="prompt" className="text-sm font-medium text-foreground">
             Describe your video
           </label>
           {promptLength > 0 && (
@@ -333,7 +338,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           className={cn(
             'w-full rounded-lg border px-3 py-2.5 text-sm resize-none',
             'bg-background text-foreground placeholder:text-muted-foreground/60',
-            'focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary',
+            'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
             'transition-colors',
             promptLength > maxPromptChars ? 'border-destructive' : 'border-input'
           )}
@@ -343,15 +348,13 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
         {/* Enhance prompt button */}
         {prompt.trim().length > 0 && (
           <div className="flex justify-end mt-2">
-            <button
+            <Button
               type="button"
+              variant="outline"
+              size="sm"
               onClick={handleEnhancePrompt}
               disabled={isEnhancing || isSubmitting}
-              className={cn(
-                'flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
-                'border border-primary/30 text-primary hover:bg-primary/10',
-                (isEnhancing || isSubmitting) && 'opacity-50 cursor-not-allowed'
-              )}
+              className="gap-1.5 text-primary border-primary/30 hover:bg-primary/10 hover:text-primary"
             >
               {isEnhancing ? (
                 <>
@@ -360,23 +363,20 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
                 </>
               ) : (
                 <>
-                  <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                      d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z" />
-                  </svg>
+                  <Sparkles className="h-3 w-3" />
                   Enhance prompt
                 </>
               )}
-            </button>
+            </Button>
           </div>
         )}
       </div>
 
       {/* ── ZONE 2: Scrollable settings (all flat, no collapsibles) ── */}
-      <div className="flex-1 overflow-y-auto min-h-0 px-6 py-5 space-y-4">
+      <div className="flex-1 overflow-y-auto min-h-0 px-6 py-5 space-y-5">
         {/* Frame guides */}
         <div>
-          <label className="text-xs text-muted-foreground mb-2 block">Frame guides</label>
+          <label className="text-xs font-medium text-muted-foreground mb-2 block">Frame guides</label>
           <div className="flex items-start gap-3">
             <FrameUploadSlot
               label="First frame"
@@ -393,21 +393,23 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
               onClear={() => setLastFrameUrl(null)}
             />
             <div className="flex-1 min-w-0">
-              <p className="text-[11px] text-muted-foreground leading-snug">
+              <p className="text-xs text-muted-foreground leading-snug">
                 Guide start and end motion.
               </p>
             </div>
           </div>
         </div>
 
+        <div className="border-b border-border" />
+
         {/* Aspect ratio pills */}
         <div>
-          <label className="text-xs text-muted-foreground mb-2 block">Aspect ratio</label>
+          <label className="text-xs font-medium text-muted-foreground mb-2 block">Aspect ratio</label>
           <div className="flex flex-wrap gap-1.5">
             {ratioChoices.map((choice, i) => (
               <button key={choice} type="button" onClick={() => handleOptionChange('ratio', choice)}
                 className={cn(
-                  'flex flex-col items-center gap-0.5 rounded-lg border px-2.5 py-2 text-[10px] font-medium transition-colors min-w-[40px]',
+                  'flex flex-col items-center gap-0.5 rounded-[8px] border px-2.5 py-2 text-xs font-medium transition-all duration-300 min-w-[40px]',
                   ratioValue === choice
                     ? 'border-primary bg-primary/10 text-primary'
                     : 'border-border bg-background text-muted-foreground hover:border-primary/50'
@@ -421,7 +423,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
 
         {/* Duration slider */}
         <div>
-          <label className="text-xs text-muted-foreground mb-2 block">Duration</label>
+          <label className="text-xs font-medium text-muted-foreground mb-2 block">Duration</label>
           <div className="flex items-center gap-3">
             <input
               type="range"
@@ -440,33 +442,27 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
 
         {/* Output sound toggle */}
         <div className="flex items-center justify-between">
-          <label className="text-xs text-muted-foreground">Output sound</label>
-          <button
-            type="button"
-            onClick={() => handleOptionChange('generateAudio', !options.generateAudio)}
-            className={cn(
-              'relative inline-flex h-5 w-9 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-primary/40',
-              options.generateAudio ? 'bg-primary' : 'bg-muted'
-            )}
-            role="switch"
-            aria-checked={Boolean(options.generateAudio)}
-            aria-label="Output sound"
-          >
-            <span className={cn(
-              'inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform',
-              options.generateAudio ? 'translate-x-[18px]' : 'translate-x-[3px]'
-            )} />
-          </button>
+          <div className="flex items-center gap-2">
+            <Volume2 className="h-3.5 w-3.5 text-muted-foreground" />
+            <label htmlFor="generate-audio" className="text-xs font-medium text-muted-foreground">Output sound</label>
+          </div>
+          <Switch
+            id="generate-audio"
+            checked={Boolean(options.generateAudio)}
+            onCheckedChange={(checked) => handleOptionChange('generateAudio', checked)}
+          />
         </div>
+
+        <div className="border-b border-border" />
 
         {/* Resolution pills */}
         <div>
-          <label className="text-xs text-muted-foreground mb-2 block">Resolution</label>
+          <label className="text-xs font-medium text-muted-foreground mb-2 block">Resolution</label>
           <div className="flex gap-1.5">
             {resolutionChoices.map(choice => (
               <button key={choice} type="button" onClick={() => handleOptionChange('resolution', choice)}
                 className={cn(
-                  'rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
+                  'rounded-[8px] border px-2.5 py-1 text-xs font-medium transition-all duration-300',
                   resolution === choice
                     ? 'border-primary bg-primary/10 text-primary'
                     : 'border-border bg-background text-muted-foreground hover:border-primary/50'
@@ -479,12 +475,12 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
 
         {/* Quantity */}
         <div>
-          <label className="text-xs text-muted-foreground mb-2 block">Quantity</label>
+          <label className="text-xs font-medium text-muted-foreground mb-2 block">Quantity</label>
           <div className="flex gap-1.5">
             {[1, 2].map(n => (
               <button key={n} type="button" onClick={() => handleOptionChange('quantity', n)}
                 className={cn(
-                  'rounded-md border px-3 py-1.5 text-xs font-medium transition-colors',
+                  'rounded-[8px] border px-3 py-1.5 text-xs font-medium transition-all duration-300',
                   quantity === n
                     ? 'border-primary bg-primary/10 text-primary'
                     : 'border-border bg-background text-muted-foreground hover:border-primary/50'
@@ -495,9 +491,11 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           </div>
         </div>
 
+        <div className="border-b border-border" />
+
         {/* Reference image */}
         <div>
-          <label className="text-xs text-muted-foreground mb-2 block">Reference image</label>
+          <label className="text-xs font-medium text-muted-foreground mb-2 block">Reference image</label>
           <div className="flex items-start gap-3">
             <FrameUploadSlot
               label="Reference"
@@ -506,7 +504,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
               onUpload={(file) => handleFrameUpload('reference', file)}
               onClear={() => setReferenceImageUrl(null)}
             />
-            <p className="text-[11px] text-muted-foreground leading-snug flex-1">
+            <p className="text-xs text-muted-foreground leading-snug flex-1">
               Influences visual style without constraining frames.
             </p>
           </div>
@@ -515,12 +513,12 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
         {/* Negative prompt (last setting) */}
         <div>
           <div className="flex items-center justify-between mb-1.5">
-            <label htmlFor="negative-prompt" className="text-xs text-muted-foreground">
+            <label htmlFor="negative-prompt" className="text-xs font-medium text-muted-foreground">
               Negative prompt
             </label>
             {negativePrompt.length > 0 && (
               <span className={cn(
-                'text-[10px] tabular-nums',
+                'text-xs tabular-nums',
                 negativePrompt.length > maxNegativeChars ? 'text-destructive font-medium' : 'text-muted-foreground'
               )}>
                 {negativePrompt.length} / {maxNegativeChars}
@@ -536,7 +534,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
             className={cn(
               'w-full rounded-lg border px-3 py-2 text-sm resize-none',
               'bg-background text-foreground placeholder:text-muted-foreground',
-              'focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary',
+              'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
               'transition-colors',
               negativePrompt.length > maxNegativeChars ? 'border-destructive' : 'border-input'
             )}
@@ -548,7 +546,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       {/* ── ZONE 3: Pinned generate button ── */}
       <div className="px-6 py-4 border-t border-border">
         {availableSlots === 0 && !isSubmitting && (
-          <p className="text-[11px] text-amber-500 mb-2 text-center">All slots in use — wait for a video to finish.</p>
+          <p className="text-xs text-amber-500 mb-2 text-center">All slots in use — wait for a video to finish.</p>
         )}
         <Button
           type="submit"
@@ -562,7 +560,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
             isUploadingRef ||
             availableSlots === 0
           }
-          className="w-full gap-1.5"
+          className="w-full gap-1.5 shadow-[0px_10px_15px_rgba(255,60,81,0.2),0px_4px_6px_rgba(255,60,81,0.2)] hover:shadow-[0px_14px_20px_rgba(255,60,81,0.3),0px_6px_8px_rgba(255,60,81,0.3)] transition-all duration-300"
         >
           {isSubmitting ? (
             <>
@@ -571,11 +569,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
             </>
           ) : (
             <>
-              <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                  d="M13 10V3L4 14h7v7l9-11h-7z" />
-              </svg>
-              Generate ×{quantity}
+              <Zap className="h-4 w-4" />
+              Generate x{quantity}
               <span className="text-xs opacity-70">({totalCreditCost} cr)</span>
             </>
           )}

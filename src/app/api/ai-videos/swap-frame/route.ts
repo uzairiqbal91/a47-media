@@ -19,7 +19,7 @@ import {
   isAllowedImageHost,
 } from '@/lib/ai/ai-image-models'
 
-export const maxDuration = 60
+export const maxDuration = 120
 
 const ARK_API_KEY = process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
 
@@ -31,6 +31,10 @@ function checkRateLimit(userId: string): boolean {
   const now = Date.now()
   const hourAgo = now - 3_600_000
   const attempts = (swapFrameRateLimit.get(userId) || []).filter(t => t > hourAgo)
+  if (attempts.length === 0) {
+    swapFrameRateLimit.delete(userId)
+    return true
+  }
   swapFrameRateLimit.set(userId, attempts)
   return attempts.length < MAX_SWAP_PER_HOUR
 }
@@ -70,24 +74,65 @@ function parseSeedreamError(errText: string): { code: string; userMessage: strin
   return null
 }
 
-async function generateCorrectedFrame(prompt: string): Promise<string> {
+/** Strip text/caption/speech-bubble instructions from prompt before sending to Seedream.
+ *  Returns { cleaned, hadText } so caller can skip reference image if text was stripped. */
+function stripTextFromPrompt(prompt: string): { cleaned: string; hadText: boolean } {
+  const cleaned = prompt
+    // Remove quoted text instructions: "Welcome to the hackathon!", 'text saying X', etc.
+    .replace(/(?:with\s+)?(?:a\s+)?(?:speech\s+bubble|text\s+(?:overlay|bubble|saying|reading|that\s+(?:says|reads)))\s*[:\-]?\s*["'][^"']*["']/gi, '')
+    .replace(/(?:caption|subtitle|title|heading|banner)\s*[:\-]?\s*["'][^"']*["']/gi, '')
+    // Remove "with text 'X'" or "saying 'X'" patterns
+    .replace(/\b(?:saying|reading|displaying|showing)\s+["'][^"']*["']/gi, '')
+    // Remove "Welcome to X!" style standalone text references
+    .replace(/["'][^"']{0,100}["']\s*(?:text|caption|written|displayed)/gi, '')
+    // Clean up double spaces and trailing commas
+    .replace(/,\s*,/g, ',')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+  return { cleaned, hadText: cleaned !== prompt.trim() }
+}
+
+async function generateCorrectedFrame(prompt: string, startTime: number, refImageUrl?: string): Promise<string> {
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    const res = await fetch(SEEDREAM_ENDPOINT, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${ARK_API_KEY}`,
-      },
-      body: JSON.stringify({
-        model: SEEDREAM_MODEL,
-        prompt: prompt.trim(),
-        size: '2K',
-        response_format: 'url',
-        sequential_image_generation: 'disabled',
-        stream: false,
-        watermark: false,
-      }),
-    })
+    // Bail out gracefully before Vercel kills the function
+    if (Date.now() - startTime > 90_000) {
+      throw new Error('Request is taking too long. Please try again.')
+    }
+
+    const fetchController = new AbortController()
+    const fetchTimeout = setTimeout(() => fetchController.abort(), 30_000)
+    let res: Response
+    try {
+      res = await fetch(SEEDREAM_ENDPOINT, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${ARK_API_KEY}`,
+        },
+        body: JSON.stringify({
+          model: SEEDREAM_MODEL,
+          prompt: `${prompt.trim()}. No text, no words, no letters, no captions, no speech bubbles, no watermarks, no typography anywhere in the image.`,
+          negative_prompt: 'text, words, letters, numbers, captions, subtitles, titles, watermark, logo, typography, writing, signage, speech bubble, comic bubble, text overlay, banner text, dialogue box',
+          size: '2K',
+          ...(refImageUrl ? { image: refImageUrl } : {}),
+          response_format: 'url',
+          sequential_image_generation: 'disabled',
+          stream: false,
+          watermark: false,
+        }),
+        signal: fetchController.signal,
+      })
+    } catch (fetchErr) {
+      clearTimeout(fetchTimeout)
+      if ((fetchErr as Error).name === 'AbortError' && attempt < MAX_RETRIES) {
+        console.warn(`[Swap Frame] Seedream timeout (attempt ${attempt + 1})`)
+        await sleepWithJitter(1000 * Math.pow(2, attempt))
+        continue
+      }
+      throw new Error('Image generation timed out. Please try again.')
+    } finally {
+      clearTimeout(fetchTimeout)
+    }
 
     if (!res.ok) {
       const errText = await res.text().catch(() => 'Unknown error')
@@ -130,6 +175,8 @@ Your task:
 
 The corrected prompt should describe a single still image (not a video) that matches the original intent.
 
+CRITICAL: The generated image will be used as a video first frame. NEVER include any text, words, titles, captions, watermarks, subtitles, speech bubbles, signs with readable text, or typography in the prompt. If the original prompt mentions text like "Welcome to..." or "text saying...", STRIP IT completely. The image must be purely visual with no rendered text of any kind.
+
 Respond ONLY in valid JSON (no markdown, no backticks):
 {
   "mismatchSummary": "Brief 1-sentence description of what went wrong",
@@ -162,7 +209,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid request body' }, { status: 400 })
     }
 
-    const { videoId, refinedPrompt, frames, retryCount, previousMismatch } = body as Record<string, unknown>
+    const { videoId, refinedPrompt, referenceFrameUrl, frames, retryCount, previousMismatch } = body as Record<string, unknown>
 
     if (!videoId || typeof videoId !== 'string') {
       return NextResponse.json({ error: 'videoId is required' }, { status: 400 })
@@ -171,10 +218,19 @@ export async function POST(request: NextRequest) {
     // Direct mode: refinedPrompt provided → skip Gemini analysis, generate image directly
     const hasRefinedPrompt = typeof refinedPrompt === 'string' && refinedPrompt.trim().length > 0
 
+    // Validate refinedPrompt length (client textarea has maxLength=1500, enforce server-side)
+    if (hasRefinedPrompt && (refinedPrompt as string).trim().length > 1500) {
+      return NextResponse.json({ error: 'Prompt too long (max 1500 characters)' }, { status: 400 })
+    }
+
     // Frames only required when no refined prompt (standalone Gemini analysis mode)
     const filteredFrames = Array.isArray(frames) ? frames.filter((f): f is string => typeof f === 'string') : []
     if (!hasRefinedPrompt && filteredFrames.length === 0) {
       return NextResponse.json({ error: 'Either refinedPrompt or frames must be provided' }, { status: 400 })
+    }
+
+    if (filteredFrames.length > 4) {
+      return NextResponse.json({ error: 'Maximum 4 frames allowed' }, { status: 400 })
     }
 
     // 3. Rate limit
@@ -212,9 +268,7 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // Record the rate limit attempt
-    recordAttempt(user.id)
-
+    const requestStartTime = Date.now()
     let mismatchSummary = ''
     let correctedPrompt: string
 
@@ -279,14 +333,50 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Generate corrected frame via Seedream 5.0
-    console.log(`[Swap Frame] Generating image for video ${videoId}. Prompt (${correctedPrompt.length} chars): ${correctedPrompt.slice(0, 300)}`)
-    const tempUrl = await generateCorrectedFrame(correctedPrompt)
+    // Validate reference frame URL if provided (SSRF: must be Supabase or BytePlus CDN)
+    const refUrl = typeof referenceFrameUrl === 'string' && referenceFrameUrl.trim() ? referenceFrameUrl.trim() : undefined
+    if (refUrl && !isAllowedImageHost(refUrl)) {
+      return NextResponse.json({ error: 'Invalid reference frame URL' }, { status: 400 })
+    }
 
-    // 10. Download + upload to ai_videos bucket
-    const imageRes = await fetch(tempUrl)
+    // Strip any text/caption/speech-bubble references from prompt before image generation
+    // If text was stripped, skip reference image — it likely contains the text we're removing
+    const stripped = stripTextFromPrompt(correctedPrompt)
+    correctedPrompt = stripped.cleaned
+    const effectiveRef = stripped.hadText ? undefined : refUrl
+    if (stripped.hadText && refUrl) {
+      console.log('[Swap Frame] Text detected in prompt — skipping reference image to avoid text reproduction')
+    }
+
+    // Generate corrected frame via Seedream 5.0 (with reference image for scene preservation)
+    console.log(`[Swap Frame] Generating image for video ${videoId}. Reference: ${effectiveRef ? 'yes' : 'no'}. Prompt (${correctedPrompt.length} chars): ${correctedPrompt.slice(0, 300)}`)
+    let tempUrl: string
+    try {
+      tempUrl = await generateCorrectedFrame(correctedPrompt, requestStartTime, effectiveRef)
+    } catch (imgErr) {
+      // Auto-fallback: if reference image caused content filter or oversize error, retry without it
+      if (effectiveRef && ((imgErr as Error).message.includes('content safety filter') || (imgErr as Error).message.includes('OversizeImage'))) {
+        console.warn('[Swap Frame] Reference image rejected, falling back to text-only generation')
+        tempUrl = await generateCorrectedFrame(correctedPrompt, requestStartTime)
+      } else {
+        throw imgErr
+      }
+    }
+
+    // 10. Download + upload to ai_videos bucket (with 15s timeout)
+    const downloadController = new AbortController()
+    const downloadTimeout = setTimeout(() => downloadController.abort(), 15_000)
+    let imageRes: Response
+    try {
+      imageRes = await fetch(tempUrl, { signal: downloadController.signal })
+    } catch {
+      clearTimeout(downloadTimeout)
+      throw new Error('Failed to download generated image. Please try again.')
+    } finally {
+      clearTimeout(downloadTimeout)
+    }
     if (!imageRes.ok) {
-      throw new Error(`Failed to download generated image: ${imageRes.status}`)
+      throw new Error('Failed to download generated image. Please try again.')
     }
 
     const buffer = Buffer.from(await imageRes.arrayBuffer())
@@ -312,6 +402,9 @@ export async function POST(request: NextRequest) {
       .from('ai_videos')
       .getPublicUrl(storagePath)
 
+    // Record rate limit only on success (don't penalize users for server errors)
+    recordAttempt(user.id)
+
     return NextResponse.json({
       frameUrl: publicUrlData.publicUrl,
       mismatchSummary,
@@ -320,6 +413,19 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     console.error('[Swap Frame] Error:', error)
     const message = error instanceof Error ? error.message : 'Internal server error'
-    return NextResponse.json({ error: message }, { status: 500 })
+    // Only surface known user-friendly messages; sanitize internal errors
+    const isSafeMessage = message.startsWith('The generated image was flagged') ||
+      message.startsWith('The input was flagged') ||
+      message.startsWith('The prompt could not') ||
+      message.startsWith('Image generation') ||
+      message.startsWith('Failed to analyze') ||
+      message.startsWith('Request is taking too long') ||
+      message.startsWith('Prompt too long') ||
+      message.startsWith('Failed to download generated image. Please') ||
+      message.startsWith('Failed to upload')
+    return NextResponse.json(
+      { error: isSafeMessage ? message : 'Something went wrong. Please try again.' },
+      { status: 500 }
+    )
   }
 }

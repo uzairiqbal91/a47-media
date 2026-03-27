@@ -84,7 +84,7 @@ export function HybridInterestsSelector({ interests, onInterestsChange }: Hybrid
     <div className="space-y-4">
       {/* Preset category chips */}
       <div>
-        <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif] mb-2">
+        <p className="text-xs text-muted-foreground font-sans mb-2">
           Select news categories you follow
         </p>
         <div className="flex flex-wrap gap-2">
@@ -99,7 +99,7 @@ export function HybridInterestsSelector({ interests, onInterestsChange }: Hybrid
                   togglePreset(category)
                 }
               }}
-              className={`px-3 py-1.5 rounded-full text-xs font-['Montserrat',sans-serif] font-medium border transition-all cursor-pointer ${
+              className={`px-3 py-1.5 rounded-full text-xs font-sans font-medium border transition-all cursor-pointer ${
                 isSelected(category)
                   ? 'bg-primary text-white border-primary shadow-sm'
                   : 'bg-background text-foreground border-border hover:border-primary/50 hover:bg-primary/5'
@@ -113,7 +113,7 @@ export function HybridInterestsSelector({ interests, onInterestsChange }: Hybrid
 
       {/* Custom interest input */}
       <div>
-        <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif] mb-2">
+        <p className="text-xs text-muted-foreground font-sans mb-2">
           Add custom interests
         </p>
         <div className="flex gap-2">
@@ -141,14 +141,14 @@ export function HybridInterestsSelector({ interests, onInterestsChange }: Hybrid
       {/* Custom interests display */}
       {customInterests.length > 0 && (
         <div>
-          <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif] mb-2">
+          <p className="text-xs text-muted-foreground font-sans mb-2">
             Your custom interests
           </p>
           <div className="flex flex-wrap gap-2">
             {customInterests.map(interest => (
               <Badge
                 key={interest}
-                className="px-3 py-1.5 rounded-full text-xs font-['Montserrat',sans-serif] font-semibold bg-secondary text-white hover:bg-secondary/85 cursor-pointer transition-all"
+                className="px-3 py-1.5 rounded-full text-xs font-sans font-semibold bg-secondary text-white hover:bg-secondary/85 cursor-pointer transition-all"
                 onClick={() => removeInterest(interest)}
               >
                 {interest}
@@ -160,7 +160,7 @@ export function HybridInterestsSelector({ interests, onInterestsChange }: Hybrid
       )}
 
       {/* Counter */}
-      <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+      <p className="text-xs text-muted-foreground font-sans">
         {interests.length} / {MAX_INTERESTS} interests selected
       </p>
     </div>

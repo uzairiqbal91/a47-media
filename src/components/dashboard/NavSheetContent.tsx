@@ -75,10 +75,10 @@ export function NavSheetContent({ onClose, showLabels = true, isUnlocked = false
           <Link href={logoHref} className="flex items-center gap-3" onClick={onClose}>
             <A47Logo variant="icon" className="text-[#F5F6FC] flex-shrink-0" />
             <div className="overflow-hidden">
-              <h1 className="text-[#F5F6FC] font-['Saira_Semi_Condensed',sans-serif] text-lg font-bold leading-tight whitespace-nowrap">
+              <h1 className="text-[#F5F6FC] font-display text-lg font-bold leading-tight whitespace-nowrap">
                 Media Workbench
               </h1>
-              <p className="text-[#DDE0E3] text-xs font-['Montserrat',sans-serif] whitespace-nowrap">
+              <p className="text-[#DDE0E3] text-xs font-sans whitespace-nowrap">
                 Content Studio
               </p>
             </div>

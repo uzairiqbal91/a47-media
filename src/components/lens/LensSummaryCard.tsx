@@ -81,7 +81,7 @@ export const LensSummaryCard = memo(function LensSummaryCard({
             <Dna className="w-5 h-5" style={{ color: iconColor }} />
           </div>
           <div className="flex-1 min-w-0">
-            <h3 className={`font-['Saira_Semi_Condensed',sans-serif] font-bold text-base leading-tight ${
+            <h3 className={`font-display font-bold text-base leading-tight ${
               isDark ? 'text-white' : 'text-foreground'
             }`}>
               {lensName || 'Untitled Lens'}
@@ -118,7 +118,7 @@ export const LensSummaryCard = memo(function LensSummaryCard({
           >
             <Dna className="w-5 h-5" style={{ color: iconColor }} />
           </div>
-          <h3 className={`font-['Saira_Semi_Condensed',sans-serif] font-bold text-base leading-tight ${
+          <h3 className={`font-display font-bold text-base leading-tight ${
             isDark ? 'text-white' : 'text-foreground'
           }`}>
             {lensName}
@@ -176,18 +176,18 @@ function FieldsContent({
   isDark: boolean
   shouldAnimate: boolean
 }) {
-  const labelClass = `text-[11px] font-semibold uppercase tracking-wider font-['Montserrat',sans-serif] ${
+  const labelClass = `text-[11px] font-semibold uppercase tracking-wider font-sans ${
     isDark ? 'text-white/50' : 'text-muted-foreground'
   }`
-  const valueClass = `text-sm font-medium font-['Montserrat',sans-serif] ${
+  const valueClass = `text-sm font-medium font-sans ${
     isDark ? 'text-white' : 'text-foreground'
   }`
-  const chipClass = `inline-block px-2.5 py-0.5 text-[11px] font-medium rounded-full font-['Montserrat',sans-serif] ${
+  const chipClass = `inline-block px-2.5 py-0.5 text-[11px] font-medium rounded-full font-sans ${
     isDark
       ? 'text-white/80 bg-white/10 border border-white/5'
       : 'text-muted-foreground bg-muted'
   }`
-  const summaryClass = `text-xs leading-relaxed font-['Montserrat',sans-serif] ${
+  const summaryClass = `text-xs leading-relaxed font-sans ${
     isDark ? 'text-white/60' : 'text-muted-foreground'
   }`
 

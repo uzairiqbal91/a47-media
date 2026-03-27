@@ -47,7 +47,7 @@ export default async function LensPage() {
     <div className="max-w-7xl mx-auto space-y-8">
       {/* Header with CTAs */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <h1 className="text-3xl lg:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground">
+        <h1 className="text-3xl lg:text-4xl font-display font-bold text-foreground">
           House Lens
         </h1>
         <div className="flex gap-3">
@@ -75,7 +75,7 @@ export default async function LensPage() {
               <Dna className="h-10 w-10 text-primary" />
             </div>
             <div className="flex-1 min-w-0">
-              <h2 className="text-white font-['Saira_Semi_Condensed',sans-serif] text-2xl font-bold mb-2">
+              <h2 className="text-white font-display text-2xl font-bold mb-2">
                 Your Brand DNA
               </h2>
               <p className="text-[#DDE0E3] text-sm leading-relaxed max-w-2xl">
@@ -92,7 +92,7 @@ export default async function LensPage() {
       <div className="space-y-6">
         <div className="flex items-center gap-3">
           <div className="h-1 w-8 bg-primary rounded-full" />
-          <h2 className="text-xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground">
+          <h2 className="text-xl font-display font-bold text-foreground">
             My Lenses
           </h2>
           {serializedLenses.length > 0 && (
@@ -106,7 +106,7 @@ export default async function LensPage() {
               <div className="w-20 h-20 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-6">
                 <Dna className="w-10 h-10 text-primary" />
               </div>
-              <h3 className="text-xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-3">
+              <h3 className="text-xl font-display font-bold text-foreground mb-3">
                 Create Your First House Lens
               </h3>
               <p className="text-muted-foreground text-sm mb-8">

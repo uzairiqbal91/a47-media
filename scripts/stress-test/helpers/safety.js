@@ -7,13 +7,14 @@ import { fail } from 'k6'
  */
 
 // Production domains that MUST NOT be targeted by stress tests
+// Note: a47-newsroom-platform-andre.vercel.app and www.a47media.com
+// are allowed for intentional stress tests (hackathon prep)
 const BLOCKED_DOMAINS = [
   'a47.com',
   'www.a47.com',
   'a47.io',
   'www.a47.io',
   'a47-newsroom.vercel.app',
-  'a47-newsroom-platform-andre.vercel.app',
 ]
 
 /**
@@ -32,13 +33,12 @@ export function enforceNonProduction() {
     return
   }
 
-  // Use URL hostname parsing for safe domain matching
-  let hostname
-  try {
-    hostname = new URL(baseUrl).hostname
-  } catch {
+  // Extract hostname via regex (k6's URL() constructor is unreliable)
+  const match = baseUrl.match(/^https?:\/\/([^/:]+)/)
+  if (!match) {
     fail(`BASE_URL "${baseUrl}" is not a valid URL.`)
   }
+  const hostname = match[1]
 
   for (const blocked of BLOCKED_DOMAINS) {
     if (hostname === blocked || hostname.endsWith('.' + blocked)) {

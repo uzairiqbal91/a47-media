@@ -27,7 +27,7 @@ const STATUS_COLORS: Record<string, string> = {
   active: 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.5)]',
   idle: 'bg-blue-500 shadow-[0_0_6px_rgba(59,130,246,0.5)]',
   warning: 'bg-amber-500 shadow-[0_0_6px_rgba(245,158,11,0.5)]',
-  error: 'bg-red-500 shadow-[0_0_6px_rgba(239,68,68,0.5)]',
+  error: 'bg-destructive shadow-[0_0_6px_rgba(239,68,68,0.5)]',
 }
 
 function getInitials(name: string): string {
@@ -49,10 +49,10 @@ export function WorkspaceSidebar({ workspaces }: WorkspaceSidebarProps) {
         <Link href="/mission-control" className="flex items-center gap-3">
           <A47Logo variant="icon" className="text-[#F5F6FC] flex-shrink-0" />
           <div className="overflow-hidden">
-            <h1 className="text-[#F5F6FC] font-['Saira_Semi_Condensed',sans-serif] text-lg font-bold leading-tight whitespace-nowrap">
+            <h1 className="text-[#F5F6FC] font-display text-lg font-bold leading-tight whitespace-nowrap">
               Media Workbench
             </h1>
-            <p className="text-[#DDE0E3] text-xs font-['Montserrat',sans-serif] whitespace-nowrap">
+            <p className="text-[#DDE0E3] text-xs font-sans whitespace-nowrap">
               Content Studio
             </p>
           </div>

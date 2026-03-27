@@ -93,7 +93,7 @@ export function FAQChatWidget() {
           <div className="flex items-center justify-between px-4 py-3 border-b bg-primary text-white rounded-t-2xl">
             <div className="flex items-center gap-2">
               <MessageCircle className="w-4 h-4" />
-              <span className="font-['Saira_Semi_Condensed',sans-serif] font-semibold text-sm">
+              <span className="font-display font-semibold text-sm">
                 Help Assistant
               </span>
             </div>
@@ -121,7 +121,7 @@ export function FAQChatWidget() {
             {messages.length === 0 && (
               <div className="text-center py-8">
                 <MessageCircle className="w-8 h-8 text-muted-foreground/40 mx-auto mb-3" />
-                <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+                <p className="text-sm text-muted-foreground font-sans">
                   Ask me anything about A47 Media Workbench
                 </p>
                 <div className="mt-4 space-y-2">
@@ -134,7 +134,7 @@ export function FAQChatWidget() {
                       key={q}
                       onClick={() => sendMessage(q)}
                       disabled={isLoading}
-                      className="block w-full text-left text-xs text-primary hover:text-primary/80 bg-primary/5 hover:bg-primary/10 rounded-lg px-3 py-2 transition-colors font-['Montserrat',sans-serif] disabled:opacity-50"
+                      className="block w-full text-left text-xs text-primary hover:text-primary/80 bg-primary/5 hover:bg-primary/10 rounded-lg px-3 py-2 transition-colors font-sans disabled:opacity-50"
                     >
                       {q}
                     </button>
@@ -149,7 +149,7 @@ export function FAQChatWidget() {
                 className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
               >
                 <div
-                  className={`max-w-[85%] rounded-xl px-3 py-2 text-sm font-['Montserrat',sans-serif] ${
+                  className={`max-w-[85%] rounded-xl px-3 py-2 text-sm font-sans ${
                     msg.role === 'user'
                       ? 'bg-primary text-white'
                       : 'bg-muted text-foreground'

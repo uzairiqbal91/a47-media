@@ -132,22 +132,22 @@ export function SocialConnectModal({ open, onOpenChange, platform, platformId, i
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold flex items-center gap-3">
+            <DialogTitle className="font-display text-xl font-bold flex items-center gap-3">
               {icon}
               Connect {platform}
             </DialogTitle>
           </DialogHeader>
 
           <div className="py-4 space-y-4">
-            <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif] leading-relaxed">
+            <p className="text-sm text-muted-foreground font-sans leading-relaxed">
               Connect your YouTube account to post generated videos directly from Media Workbench.
               You&apos;ll be redirected to Google to authorize access, and you can review or deny each permission there.
             </p>
             <div className="bg-muted/50 rounded-lg p-4">
-              <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+              <p className="text-xs text-muted-foreground font-sans">
                 We request the following YouTube permissions:
               </p>
-              <ul className="mt-2 space-y-1 text-xs text-foreground font-['Montserrat',sans-serif]">
+              <ul className="mt-2 space-y-1 text-xs text-foreground font-sans">
                 <li>
                   • <span className="font-semibold">Upload and publish videos</span> to your channel when you explicitly click
                   &quot;Post to YouTube&quot; on a video generated in Media Workbench.
@@ -159,17 +159,17 @@ export function SocialConnectModal({ open, onOpenChange, platform, platformId, i
               </ul>
             </div>
             {error && (
-              <div className="bg-destructive/5 border border-destructive/20 rounded-lg p-3 text-sm text-destructive font-['Montserrat',sans-serif]">
+              <div className="bg-destructive/5 border border-destructive/20 rounded-lg p-3 text-sm text-destructive font-sans">
                 {error}
               </div>
             )}
           </div>
 
           <div className="flex justify-end gap-3">
-            <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isLoading} className="font-['Montserrat',sans-serif] font-semibold">
+            <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isLoading} className="font-sans font-semibold">
               Cancel
             </Button>
-            <Button onClick={handleYouTubeConnect} disabled={isLoading} className="bg-[#FF0000] hover:bg-[#FF0000]/85 text-white font-['Montserrat',sans-serif] font-semibold">
+            <Button onClick={handleYouTubeConnect} disabled={isLoading} className="bg-[#FF0000] hover:bg-[#FF0000]/85 text-white font-sans font-semibold">
               {isLoading ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Connecting...</> : 'Connect YouTube'}
             </Button>
           </div>
@@ -183,36 +183,36 @@ export function SocialConnectModal({ open, onOpenChange, platform, platformId, i
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold flex items-center gap-3">
+            <DialogTitle className="font-display text-xl font-bold flex items-center gap-3">
               {icon}
               Connect {platform}
             </DialogTitle>
           </DialogHeader>
 
           <div className="py-4 space-y-4">
-            <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif] leading-relaxed">
+            <p className="text-sm text-muted-foreground font-sans leading-relaxed">
               Connect your TikTok account to post generated videos directly from Media Workbench.
               You&apos;ll be redirected to TikTok to authorize access.
             </p>
             <div className="bg-muted/50 rounded-lg p-4">
-              <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">We only request permission to:</p>
-              <ul className="mt-2 space-y-1 text-xs text-foreground font-['Montserrat',sans-serif]">
+              <p className="text-xs text-muted-foreground font-sans">We only request permission to:</p>
+              <ul className="mt-2 space-y-1 text-xs text-foreground font-sans">
                 <li>• Post videos to your TikTok account</li>
                 <li>• View your basic profile info</li>
               </ul>
             </div>
             {error && (
-              <div className="bg-destructive/5 border border-destructive/20 rounded-lg p-3 text-sm text-destructive font-['Montserrat',sans-serif]">
+              <div className="bg-destructive/5 border border-destructive/20 rounded-lg p-3 text-sm text-destructive font-sans">
                 {error}
               </div>
             )}
           </div>
 
           <div className="flex justify-end gap-3">
-            <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isLoading} className="font-['Montserrat',sans-serif] font-semibold">
+            <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isLoading} className="font-sans font-semibold">
               Cancel
             </Button>
-            <Button onClick={handleTikTokConnect} disabled={isLoading} className="bg-[#000000] hover:bg-[#000000]/85 text-white font-['Montserrat',sans-serif] font-semibold">
+            <Button onClick={handleTikTokConnect} disabled={isLoading} className="bg-[#000000] hover:bg-[#000000]/85 text-white font-sans font-semibold">
               {isLoading ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Connecting...</> : 'Connect TikTok'}
             </Button>
           </div>
@@ -226,36 +226,36 @@ export function SocialConnectModal({ open, onOpenChange, platform, platformId, i
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold flex items-center gap-3">
+            <DialogTitle className="font-display text-xl font-bold flex items-center gap-3">
               {icon}
               Connect {platform}
             </DialogTitle>
           </DialogHeader>
 
           <div className="py-4 space-y-4">
-            <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif] leading-relaxed">
+            <p className="text-sm text-muted-foreground font-sans leading-relaxed">
               Connect your Facebook account to post generated videos directly from Media Workbench.
               You&apos;ll be redirected to Facebook to authorize access.
             </p>
             <div className="bg-muted/50 rounded-lg p-4">
-              <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">We only request permission to:</p>
-              <ul className="mt-2 space-y-1 text-xs text-foreground font-['Montserrat',sans-serif]">
+              <p className="text-xs text-muted-foreground font-sans">We only request permission to:</p>
+              <ul className="mt-2 space-y-1 text-xs text-foreground font-sans">
                 <li>• Post videos to your Facebook Pages</li>
                 <li>• View your managed Pages</li>
               </ul>
             </div>
             {error && (
-              <div className="bg-destructive/5 border border-destructive/20 rounded-lg p-3 text-sm text-destructive font-['Montserrat',sans-serif]">
+              <div className="bg-destructive/5 border border-destructive/20 rounded-lg p-3 text-sm text-destructive font-sans">
                 {error}
               </div>
             )}
           </div>
 
           <div className="flex justify-end gap-3">
-            <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isLoading} className="font-['Montserrat',sans-serif] font-semibold">
+            <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isLoading} className="font-sans font-semibold">
               Cancel
             </Button>
-            <Button onClick={handleFacebookConnect} disabled={isLoading} className="bg-[#1877F2] hover:bg-[#1877F2]/85 text-white font-['Montserrat',sans-serif] font-semibold">
+            <Button onClick={handleFacebookConnect} disabled={isLoading} className="bg-[#1877F2] hover:bg-[#1877F2]/85 text-white font-sans font-semibold">
               {isLoading ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Connecting...</> : 'Connect Facebook'}
             </Button>
           </div>
@@ -269,36 +269,36 @@ export function SocialConnectModal({ open, onOpenChange, platform, platformId, i
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold flex items-center gap-3">
+            <DialogTitle className="font-display text-xl font-bold flex items-center gap-3">
               {icon}
               Connect {platform}
             </DialogTitle>
           </DialogHeader>
 
           <div className="py-4 space-y-4">
-            <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif] leading-relaxed">
+            <p className="text-sm text-muted-foreground font-sans leading-relaxed">
               Connect your X account to post generated videos directly from Media Workbench.
               You&apos;ll be redirected to X to authorize access.
             </p>
             <div className="bg-muted/50 rounded-lg p-4">
-              <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">We only request permission to:</p>
-              <ul className="mt-2 space-y-1 text-xs text-foreground font-['Montserrat',sans-serif]">
+              <p className="text-xs text-muted-foreground font-sans">We only request permission to:</p>
+              <ul className="mt-2 space-y-1 text-xs text-foreground font-sans">
                 <li>• Upload media and post tweets when you explicitly publish</li>
                 <li>• Read your basic profile info for account display</li>
               </ul>
             </div>
             {error && (
-              <div className="bg-destructive/5 border border-destructive/20 rounded-lg p-3 text-sm text-destructive font-['Montserrat',sans-serif]">
+              <div className="bg-destructive/5 border border-destructive/20 rounded-lg p-3 text-sm text-destructive font-sans">
                 {error}
               </div>
             )}
           </div>
 
           <div className="flex justify-end gap-3">
-            <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isLoading} className="font-['Montserrat',sans-serif] font-semibold">
+            <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isLoading} className="font-sans font-semibold">
               Cancel
             </Button>
-            <Button onClick={handleXConnect} disabled={isLoading} className="bg-black hover:bg-black/85 text-white font-['Montserrat',sans-serif] font-semibold">
+            <Button onClick={handleXConnect} disabled={isLoading} className="bg-black hover:bg-black/85 text-white font-sans font-semibold">
               {isLoading ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Connecting...</> : 'Connect X'}
             </Button>
           </div>
@@ -312,36 +312,36 @@ export function SocialConnectModal({ open, onOpenChange, platform, platformId, i
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold flex items-center gap-3">
+            <DialogTitle className="font-display text-xl font-bold flex items-center gap-3">
               {icon}
               Connect {platform}
             </DialogTitle>
           </DialogHeader>
 
           <div className="py-4 space-y-4">
-            <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif] leading-relaxed">
+            <p className="text-sm text-muted-foreground font-sans leading-relaxed">
               Connect your Instagram (Business) account to publish Reels directly from Media Workbench.
               You&apos;ll be redirected to Meta to authorize access.
             </p>
             <div className="bg-muted/50 rounded-lg p-4">
-              <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">We only request permission to:</p>
-              <ul className="mt-2 space-y-1 text-xs text-foreground font-['Montserrat',sans-serif]">
+              <p className="text-xs text-muted-foreground font-sans">We only request permission to:</p>
+              <ul className="mt-2 space-y-1 text-xs text-foreground font-sans">
                 <li>• Publish Reels to your connected Instagram business accounts</li>
                 <li>• View your managed Pages to find linked Instagram accounts</li>
               </ul>
             </div>
             {error && (
-              <div className="bg-destructive/5 border border-destructive/20 rounded-lg p-3 text-sm text-destructive font-['Montserrat',sans-serif]">
+              <div className="bg-destructive/5 border border-destructive/20 rounded-lg p-3 text-sm text-destructive font-sans">
                 {error}
               </div>
             )}
           </div>
 
           <div className="flex justify-end gap-3">
-            <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isLoading} className="font-['Montserrat',sans-serif] font-semibold">
+            <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isLoading} className="font-sans font-semibold">
               Cancel
             </Button>
-            <Button onClick={handleInstagramConnect} disabled={isLoading} className="bg-[#E4405F] hover:bg-[#E4405F]/85 text-white font-['Montserrat',sans-serif] font-semibold">
+            <Button onClick={handleInstagramConnect} disabled={isLoading} className="bg-[#E4405F] hover:bg-[#E4405F]/85 text-white font-sans font-semibold">
               {isLoading ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Connecting...</> : 'Connect Instagram'}
             </Button>
           </div>
@@ -355,36 +355,36 @@ export function SocialConnectModal({ open, onOpenChange, platform, platformId, i
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold flex items-center gap-3">
+            <DialogTitle className="font-display text-xl font-bold flex items-center gap-3">
               {icon}
               Connect {platform}
             </DialogTitle>
           </DialogHeader>
 
           <div className="py-4 space-y-4">
-            <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif] leading-relaxed">
+            <p className="text-sm text-muted-foreground font-sans leading-relaxed">
               Connect your LinkedIn account to publish text posts directly from Media Workbench.
               You&apos;ll be redirected to LinkedIn to authorize access.
             </p>
             <div className="bg-muted/50 rounded-lg p-4">
-              <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">We only request permission to:</p>
-              <ul className="mt-2 space-y-1 text-xs text-foreground font-['Montserrat',sans-serif]">
+              <p className="text-xs text-muted-foreground font-sans">We only request permission to:</p>
+              <ul className="mt-2 space-y-1 text-xs text-foreground font-sans">
                 <li>• Publish posts to your LinkedIn profile when you explicitly publish</li>
                 <li>• View basic profile info for account display</li>
               </ul>
             </div>
             {error && (
-              <div className="bg-destructive/5 border border-destructive/20 rounded-lg p-3 text-sm text-destructive font-['Montserrat',sans-serif]">
+              <div className="bg-destructive/5 border border-destructive/20 rounded-lg p-3 text-sm text-destructive font-sans">
                 {error}
               </div>
             )}
           </div>
 
           <div className="flex justify-end gap-3">
-            <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isLoading} className="font-['Montserrat',sans-serif] font-semibold">
+            <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isLoading} className="font-sans font-semibold">
               Cancel
             </Button>
-            <Button onClick={handleLinkedInConnect} disabled={isLoading} className="bg-[#0A66C2] hover:bg-[#0A66C2]/85 text-white font-['Montserrat',sans-serif] font-semibold">
+            <Button onClick={handleLinkedInConnect} disabled={isLoading} className="bg-[#0A66C2] hover:bg-[#0A66C2]/85 text-white font-sans font-semibold">
               {isLoading ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Connecting...</> : 'Connect LinkedIn'}
             </Button>
           </div>
@@ -398,20 +398,20 @@ export function SocialConnectModal({ open, onOpenChange, platform, platformId, i
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold flex items-center gap-3">
+          <DialogTitle className="font-display text-xl font-bold flex items-center gap-3">
             {icon}
             Connect {platform}
           </DialogTitle>
         </DialogHeader>
 
         <div className="py-4 space-y-4">
-          <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif] leading-relaxed">
+          <p className="text-sm text-muted-foreground font-sans leading-relaxed">
             Connect your <strong>{platform}</strong> account to publish content directly from Media Workbench.
             This integration is coming soon — we&apos;ll notify you when it&apos;s available.
           </p>
           <div className="bg-muted/50 rounded-lg p-4">
-            <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">When connected, you&apos;ll be able to:</p>
-            <ul className="mt-2 space-y-1 text-xs text-foreground font-['Montserrat',sans-serif]">
+            <p className="text-xs text-muted-foreground font-sans">When connected, you&apos;ll be able to:</p>
+            <ul className="mt-2 space-y-1 text-xs text-foreground font-sans">
               <li>• Publish content directly to {platform}</li>
               <li>• Schedule posts for optimal timing</li>
               <li>• Track engagement metrics</li>
@@ -420,7 +420,7 @@ export function SocialConnectModal({ open, onOpenChange, platform, platformId, i
         </div>
 
         <div className="flex justify-end">
-          <Button variant="outline" onClick={() => onOpenChange(false)} className="font-['Montserrat',sans-serif] font-semibold">
+          <Button variant="outline" onClick={() => onOpenChange(false)} className="font-sans font-semibold">
             Got it
           </Button>
         </div>

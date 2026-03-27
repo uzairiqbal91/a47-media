@@ -18,21 +18,21 @@ const formats = [
 
 export default function CanvasPage() {
   return (
-    <div className="bg-[#FAFAFC]">
+    <div className="bg-marketing-bg">
       {/* ── Hero ── */}
       <section className="bg-[#F4EDFF]">
-        <div className="mx-auto max-w-[1571px] px-6 md:px-[100px] pt-[81px] pb-[80px]">
-          <div className="flex flex-col lg:flex-row items-start gap-[40px] lg:gap-[116px]">
-            <div className="w-full lg:w-[721px] lg:shrink-0">
-              <span className="inline-block rounded-full bg-[#D5BAFF] px-[24px] py-[8px] font-['Montserrat',sans-serif] text-[14px] font-bold text-[#12122E]">
+        <div className="mx-auto max-w-screen-2xl px-5 sm:px-8 md:px-12 lg:px-24 pt-20 pb-20">
+          <div className="flex flex-col lg:flex-row items-start gap-10 lg:gap-16 xl:gap-24">
+            <div className="w-full lg:flex-1 lg:shrink-0">
+              <span className="inline-block rounded-full bg-[#D5BAFF] px-6 py-2 font-sans text-[14px] font-bold text-marketing-navy">
                 Canvas
               </span>
 
-              <h1 className="mt-[32px] font-['Saira_Semi_Condensed',sans-serif] text-[36px] md:text-[48px] lg:text-[64px] font-bold leading-[1.05] tracking-[-1.7664px] text-black">
+              <h1 className="mt-8 font-display text-3xl md:text-4xl lg:text-5xl xl:text-6xl font-bold leading-tight tracking-[-1.7664px] text-foreground">
                 One input. Seven formats. Seconds.
               </h1>
 
-              <p className="mt-[32px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[28px] text-black">
+              <p className="mt-8 font-sans text-[16px] font-medium leading-[28px] text-foreground">
                 Canvas takes any source — a URL, a brief, a document and
                 generates video, podcasts, articles, carousels, newsletters,
                 short-form, and long-form content. In your brand voice. Using
@@ -41,7 +41,7 @@ export default function CanvasPage() {
 
               <Link
                 href="/contact"
-                className="mt-[32px] inline-block rounded-[8px] bg-[#FF3C51] px-[48px] py-[12px] font-['Montserrat',sans-serif] text-[18px] font-bold text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2)] transition hover:opacity-90"
+                className="mt-8 inline-block rounded-[8px] bg-marketing-red w-full sm:w-auto px-8 md:px-12 lg:px-16 py-3 font-sans text-[18px] font-bold text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2)] transition hover:opacity-90"
               >
                 Get a Demo
               </Link>
@@ -62,22 +62,22 @@ export default function CanvasPage() {
       </section>
 
       {/* ── Format Icons ── */}
-      <section className="mx-auto max-w-[1571px] px-6 md:px-[100px] py-[90px]">
-        <h2 className="text-center font-['Saira_Semi_Condensed',sans-serif] text-[36px] md:text-[48px] lg:text-[64px] font-bold leading-[1.05] text-black">
+      <section className="mx-auto max-w-screen-2xl px-5 sm:px-8 md:px-12 lg:px-24 py-24">
+        <h2 className="text-center font-display text-3xl md:text-4xl lg:text-5xl xl:text-6xl font-bold leading-tight text-foreground">
           Every format your content operation needs
         </h2>
 
-        <div className="mt-[48px] grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-[16px]">
+        <div className="mt-12 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-4">
           {formats.map((f) => (
-            <div key={f.name} className="flex flex-col items-center rounded-[10px] bg-white px-[10px] py-[24px] shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)]">
+            <div key={f.name} className="flex flex-col items-center rounded-[10px] bg-card px-2.5 py-6 shadow-[0px_25px_30px_0px_rgba(0,0,0,0.05)]">
               <div className="flex h-[40px] w-[40px] items-center justify-center">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src={f.icon} alt={f.name} className="h-[40px] w-[40px] object-contain" />
               </div>
-              <span className="mt-[8px] font-['Montserrat',sans-serif] text-[14px] font-bold text-[#12122E]">
+              <span className="mt-2 font-sans text-[14px] font-bold text-marketing-navy">
                 {f.name}
               </span>
-              <span className="mt-[0px] font-['Montserrat',sans-serif] text-[12px] font-medium leading-[18px] text-[#4E5068] text-center">
+              <span className="mt-0 font-sans text-[12px] font-medium leading-[18px] text-marketing-text-secondary text-center">
                 {f.desc}
               </span>
             </div>

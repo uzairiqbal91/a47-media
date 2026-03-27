@@ -24,17 +24,17 @@ export function FeatureRow({
   link,
 }: FeatureRowProps) {
   const textBlock = (
-    <div className="w-full lg:w-[655.5px] lg:shrink-0">
-      <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-[1.1] text-black md:text-[48px] lg:text-[64px] lg:leading-[67px]">
+    <div className="w-full lg:flex-1">
+      <h2 className="font-display text-3xl font-bold leading-[1.1] text-foreground md:text-4xl lg:text-5xl xl:text-6xl">
         {title}
       </h2>
-      <p className="mt-[24px] font-['Montserrat',sans-serif] text-[14px] font-medium leading-[23px] text-black md:text-[16px]">
+      <p className="mt-6 font-sans text-[14px] font-medium leading-[23px] text-foreground md:text-[16px]">
         {description}
       </p>
       {link && (
         <a
           href={link.href}
-          className="mt-[24px] inline-flex items-center gap-[12px] font-['Montserrat',sans-serif] text-[14px] font-bold text-[#12122E] transition hover:opacity-70"
+          className="mt-6 inline-flex items-center gap-3 font-sans text-[14px] font-bold text-marketing-navy transition hover:opacity-70"
         >
           {link.text}
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
@@ -47,7 +47,7 @@ export function FeatureRow({
 
   const imageBlock = (
     <div
-      className="relative h-[300px] w-full overflow-hidden rounded-[10px] md:h-[400px] lg:w-[655.5px] lg:shrink-0"
+      className="relative h-[300px] w-full overflow-hidden rounded-[10px] md:h-[400px] lg:flex-1"
       style={{ backgroundColor: bgColor }}
     >
       <Image
@@ -61,8 +61,8 @@ export function FeatureRow({
   )
 
   return (
-    <section className="mx-auto max-w-[1571px] px-6 py-[60px] md:px-[100px] lg:py-[90px]">
-      <div className={`flex flex-col gap-[40px] lg:flex-row lg:items-center lg:gap-[60px] ${imagePosition === 'left' ? 'lg:flex-row-reverse' : ''}`}>
+    <section className="mx-auto max-w-screen-2xl px-5 py-16 sm:px-8 md:px-12 lg:px-24 lg:py-24">
+      <div className={`flex flex-col gap-10 lg:flex-row lg:items-center lg:gap-16 ${imagePosition === 'left' ? 'lg:flex-row-reverse' : ''}`}>
         {imagePosition === 'right' ? (
           <>
             {textBlock}

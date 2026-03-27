@@ -80,11 +80,11 @@ export function FormatPreviewCard({
 
       {/* Content area */}
       <div className="px-5 py-4">
-        <h4 className="text-sm font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif] mb-1">
+        <h4 className="text-sm font-bold text-foreground font-display mb-1">
           {title}
         </h4>
         {description && (
-          <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif] line-clamp-2 mb-3">
+          <p className="text-xs text-muted-foreground font-sans line-clamp-2 mb-3">
             {description}
           </p>
         )}
@@ -93,7 +93,7 @@ export function FormatPreviewCard({
             {badges.map((badge, i) => (
               <span
                 key={i}
-                className="inline-block px-2 py-0.5 text-[10px] font-semibold rounded-full bg-muted text-muted-foreground font-['Montserrat',sans-serif]"
+                className="inline-block px-2 py-0.5 text-[10px] font-semibold rounded-full bg-muted text-muted-foreground font-sans"
               >
                 {badge}
               </span>

@@ -68,10 +68,10 @@ function ProcessingSkeleton({ query, startTime }: { query: string; startTime: nu
         <div className="flex items-center gap-3">
           <Loader2 className="w-5 h-5 text-primary animate-spin flex-shrink-0" />
           <div>
-            <p className="text-sm font-semibold text-foreground font-['Montserrat',sans-serif]">
+            <p className="text-sm font-semibold text-foreground font-sans">
               {getStatusMessage(elapsed)}
             </p>
-            <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+            <p className="text-xs text-muted-foreground font-sans">
               &quot;{query}&quot; &middot; <ElapsedTimer startTime={startTime} />
             </p>
           </div>
@@ -80,7 +80,7 @@ function ProcessingSkeleton({ query, startTime }: { query: string; startTime: nu
 
       {/* Skeleton brief */}
       <div className="space-y-4">
-        <h3 className="text-base font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
+        <h3 className="text-base font-bold text-foreground font-display">
           Research Brief
         </h3>
         <div className="space-y-3">
@@ -91,7 +91,7 @@ function ProcessingSkeleton({ query, startTime }: { query: string; startTime: nu
         </div>
 
         <div className="space-y-2 mt-6">
-          <span className="text-xs text-muted-foreground font-['Montserrat',sans-serif] font-semibold uppercase tracking-wide">
+          <span className="text-xs text-muted-foreground font-sans font-semibold uppercase tracking-wide">
             Key Facts
           </span>
           <SkeletonLine className="w-4/5" />
@@ -100,7 +100,7 @@ function ProcessingSkeleton({ query, startTime }: { query: string; startTime: nu
         </div>
 
         <div className="space-y-2 mt-6">
-          <span className="text-xs text-muted-foreground font-['Montserrat',sans-serif] font-semibold uppercase tracking-wide">
+          <span className="text-xs text-muted-foreground font-sans font-semibold uppercase tracking-wide">
             Sources
           </span>
           <SkeletonLine className="w-2/3" />
@@ -131,10 +131,10 @@ export function ResearchBriefView({
           <div className="flex items-start gap-3">
             <AlertCircle className="w-5 h-5 text-destructive flex-shrink-0 mt-0.5" />
             <div>
-              <p className="text-sm font-semibold text-destructive font-['Montserrat',sans-serif]">
+              <p className="text-sm font-semibold text-destructive font-sans">
                 Research failed
               </p>
-              <p className="text-xs text-destructive/80 mt-1 font-['Montserrat',sans-serif]">
+              <p className="text-xs text-destructive/80 mt-1 font-sans">
                 {error}
               </p>
             </div>
@@ -189,7 +189,7 @@ export function ResearchBriefView({
       <div className="bg-green-500/5 border border-green-500/20 rounded-lg p-4">
         <div className="flex items-center gap-3">
           <CheckCircle2 className="w-5 h-5 text-green-600 flex-shrink-0" />
-          <p className="text-sm font-semibold text-foreground font-['Montserrat',sans-serif]">
+          <p className="text-sm font-semibold text-foreground font-sans">
             Research complete
           </p>
         </div>
@@ -203,13 +203,13 @@ export function ResearchBriefView({
               AI-synthesized
             </span>
           )}
-          <h3 className="text-xl font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
+          <h3 className="text-xl font-bold text-foreground font-display">
             {brief.title}
           </h3>
         </div>
 
         {brief.summary && (
-          <p className="text-sm text-muted-foreground leading-relaxed font-['Montserrat',sans-serif]">
+          <p className="text-sm text-muted-foreground leading-relaxed font-sans">
             {brief.summary}
           </p>
         )}
@@ -218,14 +218,14 @@ export function ResearchBriefView({
       {/* Key facts */}
       {keyFacts.length > 0 && (
         <div className="rounded-lg border border-border bg-muted/30 p-4">
-          <h4 className="text-xs font-bold font-['Saira_Semi_Condensed',sans-serif] text-foreground uppercase tracking-wide mb-3">
+          <h4 className="text-xs font-bold font-display text-foreground uppercase tracking-wide mb-3">
             Key Facts
           </h4>
           <div className="space-y-2">
             {keyFacts.map((fact, i) => (
               <div key={i} className="flex items-start gap-2">
-                <span className="w-1.5 h-1.5 rounded-full bg-primary mt-[7px] flex-shrink-0" />
-                <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">{fact}</p>
+                <span className="w-1.5 h-1.5 rounded-full bg-primary mt-2 flex-shrink-0" />
+                <p className="text-sm text-muted-foreground font-sans">{fact}</p>
               </div>
             ))}
           </div>
@@ -235,7 +235,7 @@ export function ResearchBriefView({
       {/* Sources */}
       {sources && sources.length > 0 && (
         <div>
-          <h4 className="text-xs font-bold font-['Saira_Semi_Condensed',sans-serif] text-foreground uppercase tracking-wide mb-3">
+          <h4 className="text-xs font-bold font-display text-foreground uppercase tracking-wide mb-3">
             Sourced from
           </h4>
           <div className="space-y-2">
@@ -248,11 +248,11 @@ export function ResearchBriefView({
                 className="flex items-center gap-2 px-3 py-2 rounded-lg border border-border bg-card hover:border-primary hover:shadow-sm transition-all group"
               >
                 <CheckCircle2 className="w-3.5 h-3.5 text-green-600 flex-shrink-0" />
-                <span className="text-xs font-bold text-foreground font-['Montserrat',sans-serif] flex-1 truncate">
+                <span className="text-xs font-bold text-foreground font-sans flex-1 truncate">
                   {source.name}
                 </span>
                 {source.date && (
-                  <span className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                  <span className="text-xs text-muted-foreground font-sans">
                     {source.date}
                   </span>
                 )}
