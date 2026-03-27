@@ -97,7 +97,7 @@ export function LensCardGrid({ lenses, iconColors }: LensCardGridProps) {
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
                     </svg>
                   </div>
-                  <h3 className="text-lg font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground text-center mb-2">
+                  <h3 className="text-lg font-display font-bold text-foreground text-center mb-2">
                     Cannot archive this lens
                   </h3>
                   <p className="text-sm text-muted-foreground text-center mb-4">
@@ -138,7 +138,7 @@ export function LensCardGrid({ lenses, iconColors }: LensCardGridProps) {
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4" />
                     </svg>
                   </div>
-                  <h3 className="text-lg font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground text-center mb-2">
+                  <h3 className="text-lg font-display font-bold text-foreground text-center mb-2">
                     Archive this house lens?
                   </h3>
                   <p className="text-sm text-muted-foreground text-center mb-6">

@@ -2,8 +2,8 @@
  * BytePlus Multi-Account Key Management
  *
  * Manages multiple BytePlus API keys for load-balanced video generation.
- * Each account has a 50-concurrent-task limit; distributing across N accounts
- * gives N×50 total concurrent capacity.
+ * Each account has a 200-concurrent-task limit; distributing across N accounts
+ * gives N×200 total concurrent capacity.
  *
  * Key resolution:
  * - ARK_API_KEYS (comma-separated) → multiple accounts
@@ -12,7 +12,7 @@
 
 import { SupabaseClient } from '@supabase/supabase-js'
 
-const DEFAULT_MAX_PER_ACCOUNT = 100
+const DEFAULT_MAX_PER_ACCOUNT = 200
 
 /**
  * Parse and validate API keys from environment.
@@ -140,7 +140,7 @@ export function pickLeastLoadedAccount(
 /**
  * Global max concurrent jobs. Single source of truth.
  * Set MAX_GLOBAL_CONCURRENT_JOBS on Vercel to control everything.
- * Default: num_accounts × 100.
+ * Default: num_accounts × 200.
  */
 export function getMaxGlobalConcurrent(): number {
   const defaultMax = keys.length * DEFAULT_MAX_PER_ACCOUNT

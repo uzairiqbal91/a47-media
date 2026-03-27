@@ -8,21 +8,21 @@ export const metadata: Metadata = { title: 'Social & Branding' }
 
 export default function SocialBrandingPage() {
   return (
-    <div className="bg-[#FAFAFC]">
+    <div className="bg-marketing-bg">
       {/* ── Hero ── */}
       <section className="bg-[#FFEEED]">
-        <div className="mx-auto max-w-[1571px] px-6 md:px-[100px] pt-[81px] pb-[80px]">
-          <div className="flex flex-col lg:flex-row items-start gap-[40px] lg:gap-[116px]">
-            <div className="w-full lg:w-[721px] lg:shrink-0">
-              <span className="inline-block rounded-full bg-[#FFB3B0] px-[24px] py-[8px] font-['Montserrat',sans-serif] text-[14px] font-bold text-[#12122E]">
+        <div className="mx-auto max-w-screen-2xl px-5 sm:px-8 md:px-12 lg:px-24 pt-20 pb-20">
+          <div className="flex flex-col lg:flex-row items-start gap-10 lg:gap-16 xl:gap-24">
+            <div className="w-full lg:flex-1 lg:shrink-0">
+              <span className="inline-block rounded-full bg-[#FFB3B0] px-6 py-2 font-sans text-[14px] font-bold text-marketing-navy">
                 Social &amp; Branding
               </span>
 
-              <h1 className="mt-[32px] font-['Saira_Semi_Condensed',sans-serif] text-[36px] md:text-[48px] lg:text-[64px] font-bold leading-[1.05] tracking-[-1.7664px] text-black">
+              <h1 className="mt-8 font-display text-3xl md:text-4xl lg:text-5xl xl:text-6xl font-bold leading-tight tracking-[-1.7664px] text-foreground">
                 Your brand, everywhere. Without the burnout.
               </h1>
 
-              <p className="mt-[32px] font-['Montserrat',sans-serif] text-[16px] font-medium leading-[28px] text-black">
+              <p className="mt-8 font-sans text-[16px] font-medium leading-[28px] text-foreground">
                 Imprint learns your voice. Canvas creates the content. Resonance
                 distributes it. Your executives post daily. Your social stays
                 active. Nobody burns out.
@@ -30,7 +30,7 @@ export default function SocialBrandingPage() {
 
               <Link
                 href="/contact"
-                className="mt-[32px] inline-block rounded-[8px] bg-[#FF3C51] px-[48px] py-[12px] font-['Montserrat',sans-serif] text-[18px] font-bold text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2)] transition hover:opacity-90"
+                className="mt-8 inline-block rounded-[8px] bg-marketing-red w-full sm:w-auto px-8 md:px-12 lg:px-16 py-3 font-sans text-[18px] font-bold text-white shadow-[0px_10px_15px_0px_rgba(255,60,81,0.2)] transition hover:opacity-90"
               >
                 Get a Demo
               </Link>
@@ -52,8 +52,8 @@ export default function SocialBrandingPage() {
       </section>
 
       {/* ── Three Feature Cards ── */}
-      <section className="mx-auto max-w-[1571px] px-6 md:px-[100px] py-[90px]">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-[24px]">
+      <section className="mx-auto max-w-screen-2xl px-5 sm:px-8 md:px-12 lg:px-24 py-24">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           {[
             {
               title: 'Your CEO posts daily. Without writing a word.',
@@ -70,12 +70,12 @@ export default function SocialBrandingPage() {
           ].map((card) => (
             <div
               key={card.title}
-              className="rounded-[10px] bg-white p-[32px] shadow-[0px_25px_30px_0px_rgba(255,60,81,0.1)]"
+              className="rounded-[10px] bg-card p-8 shadow-[0px_25px_30px_0px_rgba(255,60,81,0.1)]"
             >
-              <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-[24px] font-bold text-[#12122E]">
+              <h3 className="font-display text-[24px] font-bold text-marketing-navy">
                 {card.title}
               </h3>
-              <p className="mt-[16px] font-['Montserrat',sans-serif] text-[14px] font-medium leading-[20px] text-[#3D3D56]">
+              <p className="mt-4 font-sans text-[14px] font-medium leading-[20px] text-[#3D3D56]">
                 {card.desc}
               </p>
             </div>
@@ -116,26 +116,26 @@ export default function SocialBrandingPage() {
           }}
         />
         {/* Top gradient fade from page bg */}
-        <div className="absolute left-0 right-0 top-0 h-[168px] bg-gradient-to-b from-[#FAFAFC] to-transparent" />
+        <div className="absolute left-0 right-0 top-0 h-[168px] bg-gradient-to-b from-marketing-bg to-transparent" />
         {/* Bottom gradient fade to CTA */}
         <div className="absolute left-0 right-0 bottom-0 h-[168px] bg-gradient-to-b from-transparent to-[#FFEEED]" />
 
-        <div className="relative mx-auto max-w-[1571px] px-6 md:px-[100px] py-[120px]">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-[38px]">
-            <div className="rounded-[10px] bg-white p-[32px] shadow-[0px_4px_20px_0px_rgba(0,0,0,0.04)]">
-              <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-[40px] text-[#0D1137]">
+        <div className="relative mx-auto max-w-screen-2xl px-5 sm:px-8 md:px-12 lg:px-24 py-32">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-10">
+            <div className="rounded-[10px] bg-card p-8 shadow-[0px_4px_20px_0px_rgba(0,0,0,0.04)]">
+              <h3 className="font-display text-[36px] font-bold leading-[40px] text-[#0D1137]">
                 A CEO who wanted LinkedIn presence without the time
               </h3>
-              <p className="mt-[24px] font-['Montserrat',sans-serif] text-[16px] font-normal leading-[28px] text-[#4A5565]">
+              <p className="mt-6 font-sans text-[16px] font-normal leading-[28px] text-[#4A5565]">
                 Imprint cloned their voice from keynote transcripts. Five posts
                 per week. Engagement tripled. Zero time from the CEO.
               </p>
             </div>
-            <div className="rounded-[10px] bg-white p-[32px] shadow-[0px_4px_20px_0px_rgba(0,0,0,0.04)]">
-              <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-[36px] font-bold leading-[40px] text-[#0D1137]">
+            <div className="rounded-[10px] bg-card p-8 shadow-[0px_4px_20px_0px_rgba(0,0,0,0.04)]">
+              <h3 className="font-display text-[36px] font-bold leading-[40px] text-[#0D1137]">
                 An e-commerce brand needing 100+ product posts monthly
               </h3>
-              <p className="mt-[24px] font-['Montserrat',sans-serif] text-[16px] font-normal leading-[28px] text-[#4A5565]">
+              <p className="mt-6 font-sans text-[16px] font-normal leading-[28px] text-[#4A5565]">
                 Canvas generates product posts from catalogue data. Resonance
                 distributes everywhere. Social manager now oversees instead of
                 creates.

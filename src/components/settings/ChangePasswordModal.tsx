@@ -64,7 +64,7 @@ export function ChangePasswordModal({ open, onOpenChange }: ChangePasswordModalP
     <Dialog open={open} onOpenChange={handleClose}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold flex items-center gap-2">
+          <DialogTitle className="font-display text-xl font-bold flex items-center gap-2">
             <Lock className="h-5 w-5" />
             Change Password
           </DialogTitle>
@@ -83,7 +83,7 @@ export function ChangePasswordModal({ open, onOpenChange }: ChangePasswordModalP
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-2">
-            <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
+            <Label className="font-sans font-semibold text-xs uppercase text-muted-foreground">
               New Password
             </Label>
             <Input
@@ -96,7 +96,7 @@ export function ChangePasswordModal({ open, onOpenChange }: ChangePasswordModalP
             />
           </div>
           <div className="space-y-2">
-            <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
+            <Label className="font-sans font-semibold text-xs uppercase text-muted-foreground">
               Confirm Password
             </Label>
             <Input
@@ -115,7 +115,7 @@ export function ChangePasswordModal({ open, onOpenChange }: ChangePasswordModalP
             <Button
               type="submit"
               disabled={isLoading || !newPassword || !confirmPassword}
-              className="bg-primary hover:bg-primary/85 text-white font-['Montserrat',sans-serif] font-bold"
+              className="bg-primary hover:bg-primary/85 text-white font-sans font-bold"
             >
               {isLoading ? 'Changing...' : 'Change Password'}
             </Button>

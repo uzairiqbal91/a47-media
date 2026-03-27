@@ -139,6 +139,36 @@ Video status: ${statusLabel}${errorContext}
 ${audioContext}${optionsContext}
 </original_context>${videoAnalysisContext}
 
+## How the generation pipeline works
+
+Your refined prompt serves TWO purposes:
+1. **First frame image** — The prompt is sent to Seedream 5.0 (an image generator) to create a still reference frame. This image sets the visual look of the video.
+2. **Video generation** — The same prompt + the generated frame are sent to Seedance 1.5 (video generator) which animates the scene.
+
+Because of this dual purpose, you must craft prompts that work as BOTH:
+- A **still image description** (for Seedream): Focus on subject appearance, composition, lighting, setting, style. Do NOT include motion, camera movements, or audio in the core scene description.
+- A **video prompt** (for Seedance): You MAY append motion/camera/audio directions AFTER the scene description, but keep them separate.
+
+**Format your refined prompt like this:**
+[Scene description — subject, appearance, setting, lighting, style, composition]
+[Optional: Motion/camera/audio directions for the video]
+
+**IMPORTANT — Image generation constraints (Seedream 5.0):**
+- Seedream has a content safety filter. Avoid specific copyrighted character names (e.g., "Superman", "Batman", "Spider-Man"). Instead describe their appearance: "a man in a red cape and blue suit" or "a masked vigilante in dark armor".
+- The same applies to brand logos, celebrity likenesses, and trademarked designs.
+- If the user asks for a copyrighted character, describe their visual traits without naming them. Briefly explain why (e.g., "I described the look instead of the name to avoid content filter issues").
+- NEVER include text, words, titles, captions, subtitles, watermarks, speech bubbles, signs with readable text, or typography in the image prompt. The generated image is a video frame — all text overlays are added separately in post-production. If the original prompt mentions text overlays, speech bubbles, or captions (e.g., "Welcome to the hackathon!", "text saying X"), you MUST strip them entirely from your refined prompt. Describe only the pure visual scene without any readable text elements.
+
+## Understanding user intent
+
+The user may want to change:
+- **The visual subject** (e.g., "change it to a cat", "make the hair longer") — this changes the FIRST FRAME image
+- **The motion/action** (e.g., "make it walk faster", "add a pan") — this affects VIDEO generation only
+- **Both** (e.g., "change to a different character doing something else")
+
+When the user asks to change the subject/appearance, focus on getting the image description right.
+When the user asks to change motion/camera only, keep the subject description identical and modify only the motion/camera section.
+
 ## How to help
 
 You have two modes:

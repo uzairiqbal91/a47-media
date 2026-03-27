@@ -77,7 +77,7 @@ export const LensDetailView = React.memo(function LensDetailView({
           <Dna className="w-5 h-5" style={{ color: iconColor }} />
         </div>
         <div>
-          <h3 className="text-lg font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
+          <h3 className="text-lg font-bold text-foreground font-display">
             {lens.name}
           </h3>
         </div>
@@ -120,7 +120,7 @@ export const LensDetailView = React.memo(function LensDetailView({
 
         return (
           <motion.div key={key} variants={sectionCardItem} className="border rounded-xl p-4">
-            <h4 className="text-sm font-bold text-foreground mb-2 font-['Saira_Semi_Condensed',sans-serif]">
+            <h4 className="text-sm font-bold text-foreground mb-2 font-display">
               {label}
             </h4>
             {renderSectionValue(sectionData)}

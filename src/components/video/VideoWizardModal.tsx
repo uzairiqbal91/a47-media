@@ -592,7 +592,7 @@ export function VideoWizardModal({
         {/* Header */}
         <DialogHeader className="px-6 pt-6 pb-4 border-b">
           <div className="flex items-center justify-between">
-            <DialogTitle className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold">
+            <DialogTitle className="font-display text-xl font-bold">
               Generate Video
             </DialogTitle>
             <DialogDescription className="sr-only">

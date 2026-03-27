@@ -1,40 +1,72 @@
 'use client'
 
 import { useState, useRef, useEffect } from 'react'
-import { Loader2, AlertCircle } from 'lucide-react'
+import { Loader2, AlertCircle, X as XIcon } from 'lucide-react'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import { categorizeVideoError } from '@/lib/ai/video-error-categories'
 import { timeAgo, formatElapsed } from './utils'
+import { cn } from '@/lib/utils'
 
 interface Props {
   video: AiVideoGeneration
   onClick: () => void
-  compact?: boolean
 }
 
-export function VideoCard({ video, onClick, compact = false }: Props) {
+function CardShell({ onClick, className, children }: { onClick: () => void; className?: string; children: React.ReactNode }) {
+  return (
+    <div
+      className={cn(
+        'rounded-lg overflow-hidden bg-card border border-border cursor-pointer',
+        'shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)]',
+        'hover:shadow-[0px_30px_40px_0px_rgba(0,0,0,0.1)] hover:-translate-y-1',
+        'transition-all duration-300',
+        className
+      )}
+      onClick={onClick}
+    >
+      {children}
+    </div>
+  )
+}
+
+function MetadataBadges({ video }: { video: AiVideoGeneration }) {
+  const duration = video.options?.duration as number | undefined
+  const resolution = video.options?.resolution as string | undefined
+  const ratio = video.options?.ratio as string | undefined
+  const badges = [duration && `${duration}s`, resolution, ratio].filter(Boolean)
+  if (badges.length === 0) return null
+  return (
+    <div className="flex items-center gap-1.5 mt-1.5">
+      {badges.map((badge) => (
+        <span key={badge} className="text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded-full">{badge}</span>
+      ))}
+    </div>
+  )
+}
+
+export function VideoCard({ video, onClick }: Props) {
   // Processing state — shimmer card with spinner
   if (video.status === 'pending' || video.status === 'processing' || video.status === 'downloading') {
-    return <ProcessingCard video={video} onClick={onClick} compact={compact} />
+    return <ProcessingCard video={video} onClick={onClick} />
   }
 
   // Failed state
   if (video.status === 'failed') {
-    return <FailedCard video={video} onClick={onClick} compact={compact} />
+    return <FailedCard video={video} onClick={onClick} />
   }
 
   // Cancelled state
   if (video.status === 'cancelled') {
-    return <CancelledCard video={video} onClick={onClick} compact={compact} />
+    return <CancelledCard video={video} onClick={onClick} />
   }
 
   // Completed state
-  return <CompletedCard video={video} onClick={onClick} compact={compact} />
+  return <CompletedCard video={video} onClick={onClick} />
 }
 
 // ── Processing Card ──────────────────────────────────────────
 
-function ProcessingCard({ video, onClick, compact }: { video: AiVideoGeneration; onClick: () => void; compact?: boolean }) {
+function ProcessingCard({ video, onClick }: { video: AiVideoGeneration; onClick: () => void }) {
   const [elapsed, setElapsed] = useState('')
 
   useEffect(() => {
@@ -45,94 +77,77 @@ function ProcessingCard({ video, onClick, compact }: { video: AiVideoGeneration;
   }, [video.created_at])
 
   return (
-    <div
-      className="rounded-lg overflow-hidden bg-muted cursor-pointer"
-      onClick={onClick}
-    >
+    <CardShell onClick={onClick} className="bg-muted border-transparent">
       <div className="aspect-video relative animate-pulse bg-muted">
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-1">
           <Loader2 className="h-6 w-6 text-muted-foreground animate-spin" />
           {video.queue_position != null && video.status === 'pending' && (
-            <span className="text-[10px] text-muted-foreground">
+            <span className="text-xs text-muted-foreground">
               Position {video.queue_position}
             </span>
           )}
           {elapsed && (
-            <span className="text-[10px] text-muted-foreground/60 tabular-nums">
+            <span className="text-xs text-muted-foreground/60 tabular-nums">
               {elapsed}
             </span>
           )}
         </div>
       </div>
-      {!compact && (
-        <div className="p-2">
-          <p className="text-xs text-foreground line-clamp-2">{video.prompt}</p>
-        </div>
-      )}
-    </div>
+      <div className="p-3">
+        <p className="text-xs text-foreground line-clamp-2">{video.prompt}</p>
+      </div>
+    </CardShell>
   )
 }
 
 // ── Failed Card ──────────────────────────────────────────────
 
-function FailedCard({ video, onClick, compact }: { video: AiVideoGeneration; onClick: () => void; compact?: boolean }) {
+function FailedCard({ video, onClick }: { video: AiVideoGeneration; onClick: () => void }) {
   const { label } = categorizeVideoError(video.error_message)
 
   return (
-    <div
-      className="rounded-lg overflow-hidden bg-destructive/5 border border-destructive/20 cursor-pointer"
-      onClick={onClick}
-    >
+    <CardShell onClick={onClick} className="bg-destructive/5 border-destructive/20">
       <div className="aspect-video relative flex flex-col items-center justify-center gap-1 p-4">
         <AlertCircle className="h-6 w-6 text-destructive" />
-        <p className="text-[10px] text-destructive text-center line-clamp-2">{label}</p>
+        <p className="text-xs text-destructive text-center line-clamp-2">{label}</p>
       </div>
-      {!compact && (
-        <div className="p-2">
-          <p className="text-xs text-foreground line-clamp-2">{video.prompt}</p>
-          <div className="flex items-center gap-2 mt-1">
-            {video.credits_refunded && (
-              <span className="text-[10px] text-green-600">Credits refunded</span>
-            )}
-            <span className="text-[10px] text-muted-foreground">{timeAgo(video.created_at)}</span>
-          </div>
+      <div className="p-3">
+        <p className="text-xs text-foreground line-clamp-2">{video.prompt}</p>
+        <div className="flex items-center gap-2 mt-1">
+          {video.credits_refunded && (
+            <span className="text-xs text-emerald-700">Credits refunded</span>
+          )}
+          <span className="text-xs text-muted-foreground">{timeAgo(video.created_at)}</span>
         </div>
-      )}
-    </div>
+      </div>
+    </CardShell>
   )
 }
 
 // ── Cancelled Card ───────────────────────────────────────────
 
-function CancelledCard({ video, onClick, compact }: { video: AiVideoGeneration; onClick: () => void; compact?: boolean }) {
+function CancelledCard({ video, onClick }: { video: AiVideoGeneration; onClick: () => void }) {
   return (
-    <div
-      className="rounded-lg overflow-hidden bg-muted/50 cursor-pointer opacity-60"
-      onClick={onClick}
-    >
+    <CardShell onClick={onClick} className="opacity-60">
       <div className="aspect-video relative flex items-center justify-center">
-        <svg className="h-6 w-6 text-muted-foreground/40" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M6 18L18 6M6 6l12 12" />
-        </svg>
+        <XIcon className="h-6 w-6 text-muted-foreground/40" />
       </div>
-      {!compact && (
-        <div className="p-2">
-          <p className="text-xs text-foreground line-clamp-2">{video.prompt}</p>
-          <div className="flex items-center gap-2 mt-1">
-            <span className="text-[10px] text-muted-foreground bg-muted px-1.5 py-0.5 rounded-full">Cancelled</span>
-            {video.credits_refunded && (
-              <span className="text-[10px] text-green-600">Credits refunded</span>
-            )}
-          </div>
+      <div className="p-3">
+        <p className="text-xs text-foreground line-clamp-2">{video.prompt}</p>
+        <div className="flex items-center gap-2 mt-1">
+          <span className="text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded-full">Cancelled</span>
+          {video.credits_refunded && (
+            <span className="text-xs text-emerald-700">Credits refunded</span>
+          )}
         </div>
-      )}
-    </div>
+      </div>
+    </CardShell>
   )
 }
 
 // ── Completed Card ───────────────────────────────────────────
 
-function CompletedCard({ video, onClick, compact }: { video: AiVideoGeneration; onClick: () => void; compact?: boolean }) {
+function CompletedCard({ video, onClick }: { video: AiVideoGeneration; onClick: () => void }) {
   const thumbRef = useRef<HTMLVideoElement>(null)
   // Pin URL on mount so background reupload URL swap doesn't restart playback
   const [pinnedUrl] = useState(() => video.video_url)
@@ -140,18 +155,17 @@ function CompletedCard({ video, onClick, compact }: { video: AiVideoGeneration; 
   if (!pinnedUrl) return null
 
   return (
-    <div
-      className="group rounded-lg overflow-hidden bg-muted cursor-pointer"
-      onClick={onClick}
-      onMouseEnter={() => { thumbRef.current?.play().catch(() => {}) }}
-      onMouseLeave={() => {
-        if (thumbRef.current) {
-          thumbRef.current.pause()
-          thumbRef.current.currentTime = 0
-        }
-      }}
-    >
-      <div className="aspect-video relative">
+    <CardShell onClick={onClick} className="group">
+      <div
+        className="aspect-video relative"
+        onMouseEnter={() => { thumbRef.current?.play().catch(() => {}) }}
+        onMouseLeave={() => {
+          if (thumbRef.current) {
+            thumbRef.current.pause()
+            thumbRef.current.currentTime = 0
+          }
+        }}
+      >
         <video
           ref={thumbRef}
           src={pinnedUrl}
@@ -161,9 +175,9 @@ function CompletedCard({ video, onClick, compact }: { video: AiVideoGeneration; 
           className="w-full h-full object-cover"
         />
         {/* Hover overlay with play icon */}
-        <div className="absolute inset-0 bg-black/0 group-hover:bg-black/40 transition-colors duration-200 flex items-center justify-center">
+        <div className="absolute inset-0 bg-black/0 group-hover:bg-black/40 transition-all duration-300 flex items-center justify-center pointer-events-none">
           <svg
-            className="h-8 w-8 text-white opacity-0 group-hover:opacity-100 transition-opacity duration-200"
+            className="h-8 w-8 text-white opacity-0 group-hover:opacity-100 transition-opacity duration-300"
             fill="currentColor"
             viewBox="0 0 24 24"
           >
@@ -171,12 +185,11 @@ function CompletedCard({ video, onClick, compact }: { video: AiVideoGeneration; 
           </svg>
         </div>
       </div>
-      {!compact && (
-        <div className="p-2">
-          <p className="text-xs text-foreground line-clamp-2">{video.prompt}</p>
-          <span className="text-[10px] text-muted-foreground">{timeAgo(video.created_at)}</span>
-        </div>
-      )}
-    </div>
+      <div className="p-3">
+        <p className="text-xs text-foreground line-clamp-2">{video.prompt}</p>
+        <span className="text-xs text-muted-foreground">{timeAgo(video.created_at)}</span>
+        <MetadataBadges video={video} />
+      </div>
+    </CardShell>
   )
 }

@@ -15,7 +15,7 @@ export const AngleDetailView = React.memo(function AngleDetailView({ angle }: An
         {/* Title + Type Badge */}
         <motion.div variants={sectionCardItem}>
           <div className="flex items-start justify-between gap-3 mb-2">
-            <h3 className="text-xl font-bold font-['Saira_Semi_Condensed',sans-serif] text-foreground">
+            <h3 className="text-xl font-bold font-display text-foreground">
               {angle.angle_title || angle.title}
             </h3>
             <div className="flex items-center gap-2 flex-shrink-0">
@@ -35,10 +35,10 @@ export const AngleDetailView = React.memo(function AngleDetailView({ angle }: An
 
         {/* Thesis */}
         <motion.div variants={sectionCardItem}>
-          <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2 font-['Montserrat',sans-serif]">
+          <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2 font-sans">
             Thesis
           </h4>
-          <p className="text-foreground leading-relaxed font-['Montserrat',sans-serif]">
+          <p className="text-foreground leading-relaxed font-sans">
             {angle.one_sentence_thesis || angle.description}
           </p>
         </motion.div>
@@ -97,12 +97,12 @@ export const AngleDetailView = React.memo(function AngleDetailView({ angle }: An
         {/* Key Focus Areas */}
         {angle.key_focus && angle.key_focus.length > 0 && (
           <motion.div variants={sectionCardItem} className="bg-muted/50 rounded-xl p-5 border">
-            <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3 font-['Montserrat',sans-serif]">
+            <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3 font-sans">
               Key Focus Areas
             </h4>
             <ul className="space-y-2">
               {angle.key_focus.map((focus: string, i: number) => (
-                <li key={i} className="text-sm text-foreground flex items-start gap-2 font-['Montserrat',sans-serif]">
+                <li key={i} className="text-sm text-foreground flex items-start gap-2 font-sans">
                   <span className="text-primary mt-0.5">•</span>
                   <span>{focus}</span>
                 </li>
@@ -114,10 +114,10 @@ export const AngleDetailView = React.memo(function AngleDetailView({ angle }: An
         {/* Rationale */}
         {(angle.rationale || angle.creator_voice_frame) && (
           <motion.div variants={sectionCardItem} className="bg-muted/50 rounded-xl p-5 border">
-            <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3 font-['Montserrat',sans-serif]">
+            <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3 font-sans">
               Why This Works
             </h4>
-            <p className="text-sm text-foreground leading-relaxed font-['Montserrat',sans-serif]">
+            <p className="text-sm text-foreground leading-relaxed font-sans">
               {angle.rationale || angle.creator_voice_frame?.stance_flavor}
             </p>
           </motion.div>

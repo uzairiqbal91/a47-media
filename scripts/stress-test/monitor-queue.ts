@@ -35,7 +35,7 @@ const supabase = createClient(supabaseUrl, serviceRoleKey)
 
 const POLL_INTERVAL_MS = 5000
 const BATCH_SIZE = 50
-const MAX_SLOTS = parseInt(process.env.MAX_GLOBAL_CONCURRENT_JOBS || '100')
+const MAX_SLOTS = parseInt(process.env.MAX_GLOBAL_CONCURRENT_JOBS || '200')
 const MAX_EVENT_LOG = 10
 
 interface VideoRow {

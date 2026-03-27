@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { extractKeyframes } from '@/lib/ai/extract-keyframes'
 import { callOpenRouterVision, GEMINI_FLASH_MODEL } from '@/lib/ai/openrouter'
 import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
 
@@ -36,25 +35,52 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Invalid request body' }, { status: 400 })
   }
 
-  const { video_url } = body as Record<string, unknown>
+  const { video_url, frames } = body as Record<string, unknown>
 
-  if (!video_url || typeof video_url !== 'string') {
-    return NextResponse.json({ error: 'video_url is required' }, { status: 400 })
+  // Accept either client-side frames (base64 array) or video_url for server extraction
+  const filteredFrames = Array.isArray(frames) ? frames.filter((f): f is string => typeof f === 'string') : []
+  const base64Frames = filteredFrames.length > 0 ? filteredFrames : null
+
+  if (!base64Frames && (!video_url || typeof video_url !== 'string')) {
+    return NextResponse.json({ error: 'video_url or frames[] is required' }, { status: 400 })
   }
 
-  // SSRF protection: only allow Supabase storage URLs or allowlisted video CDN hosts
-  if (!video_url.startsWith(SUPABASE_VIDEO_PREFIX) && !isAllowedVideoUrl(video_url)) {
-    return NextResponse.json({ error: 'Invalid video URL' }, { status: 400 })
+  if (video_url && typeof video_url === 'string') {
+    // SSRF protection: only allow Supabase storage URLs or allowlisted video CDN hosts
+    if (!video_url.startsWith(SUPABASE_VIDEO_PREFIX) && !isAllowedVideoUrl(video_url)) {
+      return NextResponse.json({ error: 'Invalid video URL' }, { status: 400 })
+    }
   }
 
   try {
-    // Extract keyframes from video
-    const base64Frames = await extractKeyframes(video_url)
+    let imagesToAnalyze: Array<{ base64: string; mimeType: string }>
 
-    // Send to Gemini Flash for visual analysis
+    if (base64Frames && base64Frames.length > 0) {
+      // Use client-provided frames (no ffmpeg needed)
+      // Validate: max 500KB decoded per frame (~667KB base64), must start with JPEG SOI marker
+      const MAX_FRAME_B64_LENGTH = 667_000
+      for (const b64 of base64Frames) {
+        if (b64.length > MAX_FRAME_B64_LENGTH) {
+          return NextResponse.json({ error: 'Frame too large (max 500KB per frame)' }, { status: 400 })
+        }
+        if (!b64.startsWith('/9j/')) {
+          return NextResponse.json({ error: 'Invalid frame format (JPEG required)' }, { status: 400 })
+        }
+      }
+      imagesToAnalyze = base64Frames.slice(0, 4).map(b64 => ({
+        base64: b64,
+        mimeType: 'image/jpeg',
+      }))
+    } else {
+      // Fallback: extract keyframes server-side (requires ffmpeg)
+      const { extractKeyframes } = await import('@/lib/ai/extract-keyframes')
+      const extracted = await extractKeyframes(video_url as string)
+      imagesToAnalyze = extracted.map(b64 => ({ base64: b64, mimeType: 'image/jpeg' }))
+    }
+
     const analysis = await callOpenRouterVision(
       ANALYSIS_PROMPT,
-      base64Frames.map(b64 => ({ base64: b64, mimeType: 'image/jpeg' })),
+      imagesToAnalyze,
       'Describe what you see in these video keyframes.',
       {
         model: GEMINI_FLASH_MODEL,

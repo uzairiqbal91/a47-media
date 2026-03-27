@@ -31,7 +31,7 @@ function SectionHeading({ title }: { title: string }) {
   return (
     <div className="flex items-center gap-2.5 mb-4">
       <div className="h-1 w-8 bg-primary rounded-full" />
-      <h2 className="text-xl md:text-2xl font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
+      <h2 className="text-xl md:text-2xl font-bold text-foreground font-display">
         {title}
       </h2>
     </div>
@@ -51,7 +51,7 @@ function ExtractionSkeleton() {
     <div className="space-y-8 animate-pulse">
       <div className="flex items-center gap-3 mb-2">
         <Loader2 className="h-5 w-5 animate-spin text-primary" />
-        <span className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+        <span className="text-sm text-muted-foreground font-sans">
           Extracting structured content...
         </span>
       </div>
@@ -107,7 +107,7 @@ export function ArticleDetailClient({ articleId, cachedData }: ArticleDetailClie
   if (error) {
     return (
       <div className="bg-destructive/5 border border-destructive/20 rounded-lg p-4">
-        <p className="text-sm text-destructive font-['Montserrat',sans-serif]">
+        <p className="text-sm text-destructive font-sans">
           Could not extract article details: {error}
         </p>
       </div>
@@ -117,7 +117,7 @@ export function ArticleDetailClient({ articleId, cachedData }: ArticleDetailClie
   if (!data) return null
 
   return (
-    <div className="space-y-8 font-['Montserrat',sans-serif]">
+    <div className="space-y-8 font-sans">
       {/* Background & Context */}
       {data.background_context && (
         <section>
@@ -150,7 +150,7 @@ export function ArticleDetailClient({ articleId, cachedData }: ArticleDetailClie
       {data.pull_quote && (
         <blockquote className="relative rounded-lg bg-primary/[0.04] border-l-4 border-primary px-6 py-5 my-8">
           <Quote className="absolute top-4 right-4 h-8 w-8 text-primary/15" />
-          <p className="text-base md:text-lg italic leading-relaxed text-foreground/80 font-['Montserrat',sans-serif] font-medium pr-8">
+          <p className="text-base md:text-lg italic leading-relaxed text-foreground/80 font-sans font-medium pr-8">
             {data.pull_quote}
           </p>
         </blockquote>
@@ -175,15 +175,15 @@ export function ArticleDetailClient({ articleId, cachedData }: ArticleDetailClie
         <div className="rounded-lg border border-border bg-muted/30 p-5 my-8">
           <div className="flex items-center gap-2 mb-4">
             <Target className="h-4 w-4 text-primary" />
-            <h3 className="text-sm font-bold font-['Saira_Semi_Condensed',sans-serif] text-foreground uppercase tracking-wide">
+            <h3 className="text-sm font-bold font-display text-foreground uppercase tracking-wide">
               Key Facts
             </h3>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3">
             {data.infobox_summary.map((fact, i) => (
               <div key={i} className="flex items-start gap-2">
-                <span className="w-1.5 h-1.5 rounded-full bg-primary mt-[7px] flex-shrink-0" />
-                <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">{fact}</p>
+                <span className="w-1.5 h-1.5 rounded-full bg-primary mt-2 flex-shrink-0" />
+                <p className="text-sm text-muted-foreground font-sans">{fact}</p>
               </div>
             ))}
           </div>
@@ -195,7 +195,7 @@ export function ArticleDetailClient({ articleId, cachedData }: ArticleDetailClie
         <>
           <div className="w-full flex items-center gap-4 my-8">
             <div className="flex-1 h-px bg-border" />
-            <span className="text-[10px] font-['Montserrat',sans-serif] font-bold text-muted-foreground uppercase tracking-widest">
+            <span className="text-[10px] font-sans font-bold text-muted-foreground uppercase tracking-widest">
               Context & Sources
             </span>
             <div className="flex-1 h-px bg-border" />
@@ -205,7 +205,7 @@ export function ArticleDetailClient({ articleId, cachedData }: ArticleDetailClie
           <div className="space-y-4">
             <div className="flex items-center gap-2.5 mb-3">
               <div className="h-1 w-8 bg-primary rounded-full" />
-              <h3 className="text-lg font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
+              <h3 className="text-lg font-bold text-foreground font-display">
                 Verified Sources
               </h3>
             </div>

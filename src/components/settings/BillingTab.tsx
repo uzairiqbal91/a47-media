@@ -107,10 +107,10 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
         <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-primary/10 mb-4">
           <Zap className="h-8 w-8 text-primary" />
         </div>
-        <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-5xl font-bold text-foreground mb-1">
+        <h3 className="font-display text-5xl font-bold text-foreground mb-1">
           {balance}
         </h3>
-        <p className="text-muted-foreground font-['Montserrat',sans-serif] mb-2">
+        <p className="text-muted-foreground font-sans mb-2">
           Credits Available
         </p>
         <p className="text-xs text-muted-foreground">Credits never expire</p>
@@ -120,11 +120,11 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
       <div className="rounded-lg border bg-card p-6">
         <div className="flex items-center gap-3 mb-2">
           <Sparkles className="h-5 w-5 text-primary" />
-          <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-lg font-bold text-foreground">
+          <h3 className="font-display text-lg font-bold text-foreground">
             Buy Credits
           </h3>
         </div>
-        <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif] mb-5">
+        <p className="text-sm text-muted-foreground font-sans mb-5">
           1 credit = 1 second of 720p video. 1080p uses 2 credits per second.
         </p>
 
@@ -145,14 +145,14 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
                     Most Popular
                   </Badge>
                 )}
-                <p className="font-['Saira_Semi_Condensed',sans-serif] text-sm font-bold text-foreground mt-1">
+                <p className="font-display text-sm font-bold text-foreground mt-1">
                   {tier.name}
                 </p>
-                <p className="font-['Saira_Semi_Condensed',sans-serif] text-3xl font-bold text-foreground mt-2">
+                <p className="font-display text-3xl font-bold text-foreground mt-2">
                   {tier.credits.toLocaleString()}
                 </p>
                 <p className="text-xs text-muted-foreground mb-1">credits</p>
-                <p className="font-['Montserrat',sans-serif] text-lg font-bold text-foreground">
+                <p className="font-sans text-lg font-bold text-foreground">
                   ${tier.price}
                 </p>
                 <p className="text-[10px] text-muted-foreground mb-3">
@@ -163,7 +163,7 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
                   size="sm"
                   disabled={loadingTier !== null || balance + tier.credits > 100000}
                   onClick={() => handleBuyCredits(tier.name)}
-                  className="w-full font-['Montserrat',sans-serif] font-semibold"
+                  className="w-full font-sans font-semibold"
                 >
                   {loadingTier === tier.name ? (
                     <><Loader2 className="h-3 w-3 animate-spin mr-1" /> Processing...</>
@@ -178,14 +178,14 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
           })}
         </div>
 
-        <p className="text-xs text-muted-foreground text-center mt-4 font-['Montserrat',sans-serif]">
+        <p className="text-xs text-muted-foreground text-center mt-4 font-sans">
           Secure payments via Stripe. Volume discounts from $0.25 to $0.17 per credit.
         </p>
       </div>
 
       {/* Transaction History */}
       <div className="rounded-lg border bg-card p-6">
-        <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-lg font-bold text-foreground mb-4">
+        <h3 className="font-display text-lg font-bold text-foreground mb-4">
           Transaction History
         </h3>
 
@@ -194,7 +194,7 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
         ) : transactions.length === 0 ? (
           <div className="py-8 text-center">
             <Receipt className="h-8 w-8 text-muted-foreground/40 mx-auto mb-2" />
-            <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+            <p className="text-sm text-muted-foreground font-sans">
               No transactions yet. Your purchase history will appear here.
             </p>
           </div>
@@ -208,19 +208,19 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
                       <ArrowUpRight className="h-4 w-4 text-emerald-600" />
                     </div>
                   ) : (
-                    <div className="w-8 h-8 rounded-full bg-red-50 flex items-center justify-center">
-                      <ArrowDownRight className="h-4 w-4 text-red-500" />
+                    <div className="w-8 h-8 rounded-full bg-destructive/5 flex items-center justify-center">
+                      <ArrowDownRight className="h-4 w-4 text-destructive" />
                     </div>
                   )}
                   <div>
-                    <p className="text-sm font-medium text-foreground font-['Montserrat',sans-serif]">
+                    <p className="text-sm font-medium text-foreground font-sans">
                       {tx.description || tx.type}
                     </p>
                     <p className="text-xs text-muted-foreground">{formatDate(tx.created_at)}</p>
                   </div>
                 </div>
                 <div className="text-right">
-                  <p className={`text-sm font-bold font-['Montserrat',sans-serif] ${tx.amount > 0 ? 'text-emerald-600' : 'text-red-500'}`}>
+                  <p className={`text-sm font-bold font-sans ${tx.amount > 0 ? 'text-emerald-600' : 'text-destructive'}`}>
                     {tx.amount > 0 ? '+' : ''}{tx.amount}
                   </p>
                   <p className="text-xs text-muted-foreground">Bal: {tx.balance_after}</p>

@@ -7,7 +7,7 @@ export const AI_VIDEO_MODELS = {
   'seedance-1-5': {
     label: 'Seedance 1.5',
     provider: 'byteplus-modelark' as const,
-    modelId: 'seedance-1-5-pro-251215',
+    modelId: 'ep-20260327151345-cgh2r',
     description: 'BytePlus — high motion, cinematic quality, built-in audio',
     maxPromptChars: 1500,
     maxNegativePromptChars: 500,

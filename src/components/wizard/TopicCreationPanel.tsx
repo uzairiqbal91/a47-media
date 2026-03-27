@@ -211,7 +211,7 @@ export function TopicCreationPanel({ onArticleCreated, onClose }: TopicCreationP
         <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-primary/10 text-primary mb-2">
           AI-synthesized
         </span>
-        <h5 className="text-base font-bold text-foreground mb-2 font-['Saira_Semi_Condensed',sans-serif]">
+        <h5 className="text-base font-bold text-foreground mb-2 font-display">
           {previewArticle.title}
         </h5>
         {previewArticle.summary && (

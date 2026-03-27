@@ -195,7 +195,7 @@ export function FinalContentDisplay({
 
         <div className="flex justify-center">
           <div
-            className="relative group max-w-sm w-full rounded-xl overflow-hidden border border bg-white shadow-sm cursor-pointer"
+            className="relative group max-w-sm w-full rounded-xl overflow-hidden border border bg-card shadow-sm cursor-pointer"
             onClick={() => openModal(0)}
           >
             <img
@@ -313,7 +313,7 @@ export function FinalContentDisplay({
             {/* Current slide — fade transition */}
             <div
               key={currentSlide}
-              className="rounded-xl overflow-hidden border border bg-white shadow-sm cursor-pointer relative group animate-in fade-in duration-300"
+              className="rounded-xl overflow-hidden border border bg-card shadow-sm cursor-pointer relative group animate-in fade-in duration-300"
               onClick={() => (isFigmaMode || validImageUrls?.[currentSlide]) && openModal(currentSlide)}
             >
               {isFigmaMode && figmaSlides[currentSlide] ? (
@@ -646,7 +646,7 @@ export function FinalContentDisplay({
             <h3 className="text-lg font-bold text-foreground mb-4">{contentData.title}</h3>
           )}
           {contentData.slides.map((slide: any, idx: number) => (
-            <div key={idx} className="p-4 bg-white rounded-lg border border">
+            <div key={idx} className="p-4 bg-card rounded-lg border border">
               <div className="flex items-center gap-2 mb-2">
                 <span className="px-2 py-1 bg-primary/10 text-primary rounded text-xs font-semibold">
                   Slide {idx + 1}
@@ -670,7 +670,7 @@ export function FinalContentDisplay({
       {contentData && contentData.beats && Array.isArray(contentData.beats) && (
         <div className="space-y-4">
           {contentData.beats.map((beat: any, idx: number) => (
-            <div key={idx} className="p-4 bg-white rounded-lg border border">
+            <div key={idx} className="p-4 bg-card rounded-lg border border">
               <div className="flex items-center gap-2 mb-2">
                 <span className="px-2 py-1 bg-purple-100 text-purple-700 rounded text-xs font-semibold">
                   Beat {idx + 1}
@@ -694,7 +694,7 @@ export function FinalContentDisplay({
       {contentData && contentData.segments && Array.isArray(contentData.segments) && !isAudioScriptOutput(contentData) && (
         <div className="space-y-4">
           {contentData.segments.map((segment: any, idx: number) => (
-            <div key={idx} className="p-4 bg-white rounded-lg border border">
+            <div key={idx} className="p-4 bg-card rounded-lg border border">
               <div className="flex items-center gap-2 mb-2">
                 <span className="px-2 py-1 bg-green-100 text-green-700 rounded text-xs font-semibold">
                   Segment {idx + 1}
@@ -721,7 +721,7 @@ export function FinalContentDisplay({
             </div>
           )}
           {contentData.sections.map((section: any, idx: number) => (
-            <div key={idx} className="p-4 bg-white rounded-lg border border">
+            <div key={idx} className="p-4 bg-card rounded-lg border border">
               <h4 className="font-bold text-foreground mb-2">{section.heading || `Section ${idx + 1}`}</h4>
               <p className="text-foreground">{section.content || section.body}</p>
             </div>

@@ -6,8 +6,6 @@ import { Loader2, X, Upload } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import {
-  IMAGE_SIZE_LABELS,
-  IMAGE_SIZES,
   MAX_PROMPT_LENGTH,
   MAX_NEGATIVE_PROMPT_LENGTH,
   MAX_BATCH_SIZE,
@@ -37,7 +35,7 @@ export interface ImagePromptBarHandle {
 export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
   function ImagePromptBar({ onGenerate, isGenerating, referenceImage, onClearReference, onSetReference }, ref) {
     const [prompt, setPrompt] = useState('')
-    const [size, setSize] = useState<ImageSize>('2K')
+    const size: ImageSize = '2K'
     const [count, setCount] = useState(1)
     const [negativePrompt, setNegativePrompt] = useState('')
     const [isEnhancing, setIsEnhancing] = useState(false)
@@ -213,20 +211,6 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
                 />
               </label>
             )}
-          </div>
-
-          {/* Size dropdown */}
-          <div>
-            <label className="text-xs text-muted-foreground mb-2 block">Size</label>
-            <select
-              value={size}
-              onChange={(e) => setSize(e.target.value as ImageSize)}
-              className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
-            >
-              {IMAGE_SIZES.map(s => (
-                <option key={s} value={s}>{IMAGE_SIZE_LABELS[s]}</option>
-              ))}
-            </select>
           </div>
 
           {/* Quantity pills */}

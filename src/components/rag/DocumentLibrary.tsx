@@ -12,10 +12,10 @@ interface DocumentLibraryProps {
 }
 
 const FILE_ICONS: Record<DocumentFileType, { icon: typeof FileText; color: string; bg: string }> = {
-  pdf:     { icon: FileText,     color: 'text-red-600',     bg: 'bg-red-50' },
+  pdf:     { icon: FileText,     color: 'text-primary',     bg: 'bg-primary/5' },
   docx:    { icon: FileText,     color: 'text-blue-600',    bg: 'bg-blue-50' },
   url:     { icon: Link2,        color: 'text-emerald-600', bg: 'bg-emerald-50' },
-  youtube: { icon: Youtube,      color: 'text-red-500',     bg: 'bg-red-50' },
+  youtube: { icon: Youtube,      color: 'text-primary',     bg: 'bg-primary/5' },
   image:   { icon: Image,        color: 'text-purple-600',  bg: 'bg-purple-50' },
   pptx:    { icon: Presentation, color: 'text-orange-600',  bg: 'bg-orange-50' },
 }
@@ -24,7 +24,7 @@ const STATUS_CONFIG: Record<string, { label: string; color: string }> = {
   pending:     { label: 'Learning...', color: 'bg-blue-100 text-blue-700' },
   processing:  { label: 'Learning...', color: 'bg-blue-100 text-blue-700' },
   completed:   { label: 'Ready',       color: 'bg-emerald-100 text-emerald-700' },
-  failed:      { label: 'Failed',      color: 'bg-red-100 text-red-700' },
+  failed:      { label: 'Failed',      color: 'bg-destructive/10 text-destructive' },
 }
 
 export function DocumentLibrary({ documents, onRefresh }: DocumentLibraryProps) {

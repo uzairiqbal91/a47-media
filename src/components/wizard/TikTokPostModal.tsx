@@ -210,7 +210,7 @@ export function TikTokPostModal({
     <Dialog open={open} onOpenChange={handleClose}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold flex items-center gap-2">
+          <DialogTitle className="font-display text-xl font-bold flex items-center gap-2">
             <TikTokIcon className="h-5 w-5" />
             Post to TikTok
           </DialogTitle>
@@ -221,10 +221,10 @@ export function TikTokPostModal({
           <div className="py-4 space-y-4">
             <div className="flex flex-col items-center gap-3">
               <CheckCircle className="w-12 h-12 text-emerald-500" />
-              <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-lg font-bold text-foreground">
+              <h3 className="font-display text-lg font-bold text-foreground">
                 Video Uploaded!
               </h3>
-              <p className="text-sm text-muted-foreground text-center font-['Montserrat',sans-serif]">
+              <p className="text-sm text-muted-foreground text-center font-sans">
                 Your video has been uploaded to TikTok. It may take a few minutes to appear while TikTok processes it.
               </p>
             </div>
@@ -235,7 +235,7 @@ export function TikTokPostModal({
                   setModalState('idle')
                   onOpenChange(false)
                 }}
-                className="font-['Montserrat',sans-serif] font-semibold"
+                className="font-sans font-semibold"
               >
                 Close
               </Button>
@@ -257,14 +257,14 @@ export function TikTokPostModal({
             {/* Sandbox/Audit info banner */}
             <div className="p-3 rounded-lg text-xs flex items-start gap-2 bg-muted/50 border text-muted-foreground">
               <Info className="w-3.5 h-3.5 mt-0.5 flex-shrink-0" />
-              <span className="font-['Montserrat',sans-serif]">
+              <span className="font-sans">
                 Posts may appear as private while our TikTok integration is in review. AI-generated content will be labeled automatically.
               </span>
             </div>
 
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
+                <Label className="font-sans font-semibold text-xs uppercase text-muted-foreground">
                   Caption
                 </Label>
                 <span className={`text-xs ${caption.length > TIKTOK_CAPTION_MAX ? 'text-destructive' : 'text-muted-foreground'}`}>
@@ -280,13 +280,13 @@ export function TikTokPostModal({
                 rows={5}
                 className="flex w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 resize-none"
               />
-              <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+              <p className="text-xs text-muted-foreground font-sans">
                 Include #hashtags and @mentions directly in the caption
               </p>
             </div>
 
             <div className="space-y-2">
-              <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
+              <Label className="font-sans font-semibold text-xs uppercase text-muted-foreground">
                 Who can view this video
               </Label>
               <Select value={privacyLevel} onValueChange={setPrivacyLevel} disabled={isFormDisabled}>
@@ -315,7 +315,7 @@ export function TikTokPostModal({
               <Button
                 type="submit"
                 disabled={isFormDisabled || !caption.trim() || caption.length > TIKTOK_CAPTION_MAX}
-                className="bg-[#000000] hover:bg-[#000000]/85 text-white font-['Montserrat',sans-serif] font-bold"
+                className="bg-[#000000] hover:bg-[#000000]/85 text-white font-sans font-bold"
               >
                 {modalState === 'uploading' ? (
                   <>
