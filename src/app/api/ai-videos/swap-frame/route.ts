@@ -31,6 +31,10 @@ function checkRateLimit(userId: string): boolean {
   const now = Date.now()
   const hourAgo = now - 3_600_000
   const attempts = (swapFrameRateLimit.get(userId) || []).filter(t => t > hourAgo)
+  if (attempts.length === 0) {
+    swapFrameRateLimit.delete(userId)
+    return true
+  }
   swapFrameRateLimit.set(userId, attempts)
   return attempts.length < MAX_SWAP_PER_HOUR
 }
@@ -70,24 +74,45 @@ function parseSeedreamError(errText: string): { code: string; userMessage: strin
   return null
 }
 
-async function generateCorrectedFrame(prompt: string): Promise<string> {
+async function generateCorrectedFrame(prompt: string, startTime: number): Promise<string> {
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    const res = await fetch(SEEDREAM_ENDPOINT, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${ARK_API_KEY}`,
-      },
-      body: JSON.stringify({
-        model: SEEDREAM_MODEL,
-        prompt: prompt.trim(),
-        size: '2K',
-        response_format: 'url',
-        sequential_image_generation: 'disabled',
-        stream: false,
-        watermark: false,
-      }),
-    })
+    // Bail out gracefully before Vercel kills the function
+    if (Date.now() - startTime > 45_000) {
+      throw new Error('Request is taking too long. Please try again.')
+    }
+
+    const fetchController = new AbortController()
+    const fetchTimeout = setTimeout(() => fetchController.abort(), 20_000)
+    let res: Response
+    try {
+      res = await fetch(SEEDREAM_ENDPOINT, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${ARK_API_KEY}`,
+        },
+        body: JSON.stringify({
+          model: SEEDREAM_MODEL,
+          prompt: prompt.trim(),
+          size: '2K',
+          response_format: 'url',
+          sequential_image_generation: 'disabled',
+          stream: false,
+          watermark: false,
+        }),
+        signal: fetchController.signal,
+      })
+    } catch (fetchErr) {
+      clearTimeout(fetchTimeout)
+      if ((fetchErr as Error).name === 'AbortError' && attempt < MAX_RETRIES) {
+        console.warn(`[Swap Frame] Seedream timeout (attempt ${attempt + 1})`)
+        await sleepWithJitter(1000 * Math.pow(2, attempt))
+        continue
+      }
+      throw new Error('Image generation timed out. Please try again.')
+    } finally {
+      clearTimeout(fetchTimeout)
+    }
 
     if (!res.ok) {
       const errText = await res.text().catch(() => 'Unknown error')
@@ -171,10 +196,19 @@ export async function POST(request: NextRequest) {
     // Direct mode: refinedPrompt provided → skip Gemini analysis, generate image directly
     const hasRefinedPrompt = typeof refinedPrompt === 'string' && refinedPrompt.trim().length > 0
 
+    // Validate refinedPrompt length (client textarea has maxLength=1500, enforce server-side)
+    if (hasRefinedPrompt && (refinedPrompt as string).trim().length > 1500) {
+      return NextResponse.json({ error: 'Prompt too long (max 1500 characters)' }, { status: 400 })
+    }
+
     // Frames only required when no refined prompt (standalone Gemini analysis mode)
     const filteredFrames = Array.isArray(frames) ? frames.filter((f): f is string => typeof f === 'string') : []
     if (!hasRefinedPrompt && filteredFrames.length === 0) {
       return NextResponse.json({ error: 'Either refinedPrompt or frames must be provided' }, { status: 400 })
+    }
+
+    if (filteredFrames.length > 4) {
+      return NextResponse.json({ error: 'Maximum 4 frames allowed' }, { status: 400 })
     }
 
     // 3. Rate limit
@@ -212,9 +246,7 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // Record the rate limit attempt
-    recordAttempt(user.id)
-
+    const requestStartTime = Date.now()
     let mismatchSummary = ''
     let correctedPrompt: string
 
@@ -281,12 +313,22 @@ export async function POST(request: NextRequest) {
 
     // Generate corrected frame via Seedream 5.0
     console.log(`[Swap Frame] Generating image for video ${videoId}. Prompt (${correctedPrompt.length} chars): ${correctedPrompt.slice(0, 300)}`)
-    const tempUrl = await generateCorrectedFrame(correctedPrompt)
+    const tempUrl = await generateCorrectedFrame(correctedPrompt, requestStartTime)
 
-    // 10. Download + upload to ai_videos bucket
-    const imageRes = await fetch(tempUrl)
+    // 10. Download + upload to ai_videos bucket (with 15s timeout)
+    const downloadController = new AbortController()
+    const downloadTimeout = setTimeout(() => downloadController.abort(), 15_000)
+    let imageRes: Response
+    try {
+      imageRes = await fetch(tempUrl, { signal: downloadController.signal })
+    } catch {
+      clearTimeout(downloadTimeout)
+      throw new Error('Failed to download generated image. Please try again.')
+    } finally {
+      clearTimeout(downloadTimeout)
+    }
     if (!imageRes.ok) {
-      throw new Error(`Failed to download generated image: ${imageRes.status}`)
+      throw new Error('Failed to download generated image. Please try again.')
     }
 
     const buffer = Buffer.from(await imageRes.arrayBuffer())
@@ -312,6 +354,9 @@ export async function POST(request: NextRequest) {
       .from('ai_videos')
       .getPublicUrl(storagePath)
 
+    // Record rate limit only on success (don't penalize users for server errors)
+    recordAttempt(user.id)
+
     return NextResponse.json({
       frameUrl: publicUrlData.publicUrl,
       mismatchSummary,
@@ -320,6 +365,19 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     console.error('[Swap Frame] Error:', error)
     const message = error instanceof Error ? error.message : 'Internal server error'
-    return NextResponse.json({ error: message }, { status: 500 })
+    // Only surface known user-friendly messages; sanitize internal errors
+    const isSafeMessage = message.startsWith('The generated image was flagged') ||
+      message.startsWith('The input was flagged') ||
+      message.startsWith('The prompt could not') ||
+      message.startsWith('Image generation') ||
+      message.startsWith('Failed to analyze') ||
+      message.startsWith('Request is taking too long') ||
+      message.startsWith('Prompt too long') ||
+      message.startsWith('Failed to download generated image. Please') ||
+      message.startsWith('Failed to upload')
+    return NextResponse.json(
+      { error: isSafeMessage ? message : 'Something went wrong. Please try again.' },
+      { status: 500 }
+    )
   }
 }

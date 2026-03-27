@@ -19,6 +19,12 @@ export async function captureFrames(videoUrl: string): Promise<string[]> {
     vid.muted = true
     vid.preload = 'auto'
 
+    function cleanup() {
+      vid.pause()
+      vid.removeAttribute('src')
+      vid.load() // release media resources and network connections
+    }
+
     vid.onloadedmetadata = () => {
       const duration = vid.duration
       const pcts = duration < 6 ? [0.25, 0.5, 0.75] : [0.25, 0.4, 0.6, 0.8]
@@ -27,7 +33,8 @@ export async function captureFrames(videoUrl: string): Promise<string[]> {
       let idx = 0
 
       const canvas = document.createElement('canvas')
-      const ctx = canvas.getContext('2d')!
+      const ctx = canvas.getContext('2d')
+      if (!ctx) { cleanup(); reject(new Error('Canvas 2D context unavailable')); return }
       const scale = Math.min(1, 720 / vid.videoWidth)
       canvas.width = vid.videoWidth * scale
       canvas.height = vid.videoHeight * scale
@@ -40,6 +47,7 @@ export async function captureFrames(videoUrl: string): Promise<string[]> {
         if (idx < timestamps.length) {
           vid.currentTime = timestamps[idx]
         } else {
+          cleanup()
           resolve(frames)
         }
       }
@@ -47,8 +55,8 @@ export async function captureFrames(videoUrl: string): Promise<string[]> {
       vid.currentTime = timestamps[0]
     }
 
-    vid.onerror = () => reject(new Error('Failed to load video for frame capture'))
-    setTimeout(() => reject(new Error('Frame capture timeout')), 15000)
+    vid.onerror = () => { cleanup(); reject(new Error('Failed to load video for frame capture')) }
+    setTimeout(() => { cleanup(); reject(new Error('Frame capture timeout')) }, 15000)
     vid.src = videoUrl
   })
 }

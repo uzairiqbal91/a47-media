@@ -179,7 +179,7 @@ interface SwapFrameConfig {
   isEligible: boolean // true if seedance + supabase URL + completed
 }
 
-type SwapFlowState = 'idle' | 'capturing' | 'analyzing' | 'generating' | 'reviewing' | 'approved' | 'error'
+type SwapFlowState = 'idle' | 'generating' | 'reviewing' | 'approved' | 'error'
 
 interface RefinementChatMessagesProps {
   messages: ChatMessage[]
@@ -229,7 +229,6 @@ function useRotatingMessage(active: boolean, intervalMs = 3000) {
       usedRef.current.clear()
       return
     }
-    usedRef.current.add(index)
     const id = setInterval(() => {
       if (usedRef.current.size >= IMAGE_GEN_MESSAGES.length) usedRef.current.clear()
       let next: number
@@ -238,7 +237,7 @@ function useRotatingMessage(active: boolean, intervalMs = 3000) {
       setIndex(next)
     }, intervalMs)
     return () => clearInterval(id)
-  }, [active, intervalMs, index])
+  }, [active, intervalMs])
 
   return IMAGE_GEN_MESSAGES[index]
 }
@@ -250,7 +249,7 @@ type StepStatus = 'done' | 'active' | 'pending' | 'error'
 function StepIndicator({ label, status }: { label: string; status: StepStatus }) {
   return (
     <div className="flex items-center gap-2 py-0.5">
-      {status === 'done' && <Check className="h-3 w-3 text-emerald-500 shrink-0" />}
+      {status === 'done' && <Check className="h-3 w-3 text-primary shrink-0" />}
       {status === 'active' && <Loader2 className="h-3 w-3 animate-spin text-primary shrink-0" />}
       {status === 'pending' && <div className="h-3 w-3 rounded-full border border-muted-foreground/30 shrink-0" />}
       {status === 'error' && <AlertTriangle className="h-3 w-3 text-destructive shrink-0" />}
@@ -735,7 +734,7 @@ export function RefinementChatMessages({
       handleSwapFrame(latestRefinedPromptText)
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [latestRefinedPromptText, isSwapEligible, swapState])
+  }, [latestRefinedPromptText, isSwapEligible, swapState, availableSlots])
 
   async function handleSwapFrame(refinedPrompt: string) {
     if (!swapFrameConfig?.videoId) return
@@ -800,7 +799,7 @@ export function RefinementChatMessages({
     setSwapError('')
   }
 
-  const isSwapLoading = swapState === 'capturing' || swapState === 'analyzing' || swapState === 'generating'
+  const isSwapLoading = swapState === 'generating'
   const showSwapFrame = isSwapEligible
 
   function handleKeyDown(e: React.KeyboardEvent) {
