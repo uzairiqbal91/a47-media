@@ -196,9 +196,6 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
           </motion.p>
         )}
 
-        {!showPoweredUp && (
-          <p className="text-xs text-muted-foreground">Credits never expire</p>
-        )}
         </CardContent>
       </Card>
 
@@ -229,11 +226,6 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
                     : 'border-border bg-background'
                 }`}
               >
-                {isPopular && (
-                  <Badge className="absolute -top-2.5 left-1/2 -translate-x-1/2 bg-primary text-white text-xs px-2 py-0.5">
-                    Most Popular
-                  </Badge>
-                )}
                 <p className="font-display text-sm font-bold text-foreground mt-1">
                   {tier.name}
                 </p>
