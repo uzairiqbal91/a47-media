@@ -11,12 +11,13 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { createClient } from '@/lib/supabase/server'
 import { callOpenRouterVision, GEMINI_FLASH_MODEL } from '@/lib/ai/openrouter'
 import {
   SEEDREAM_MODEL,
   SEEDREAM_ENDPOINT,
   isAllowedImageHost,
+  isBytePlusCdnHost,
 } from '@/lib/ai/ai-image-models'
 
 export const maxDuration = 120
@@ -334,9 +335,10 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Validate reference frame URL if provided (SSRF: must be Supabase or BytePlus CDN)
+    // Validate reference frame URL if provided (SSRF: must be user's own Supabase upload or BytePlus CDN)
     const refUrl = typeof referenceFrameUrl === 'string' && referenceFrameUrl.trim() ? referenceFrameUrl.trim() : undefined
-    if (refUrl && !isAllowedImageHost(refUrl)) {
+    const FRAME_URL_PREFIX = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/ai_videos/`
+    if (refUrl && !refUrl.startsWith(`${FRAME_URL_PREFIX}${user.id}/uploads/`) && !isBytePlusCdnHost(refUrl)) {
       return NextResponse.json({ error: 'Invalid reference frame URL' }, { status: 400 })
     }
 
@@ -370,30 +372,10 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // 10. Serve Seedream CDN URL immediately — reupload to Supabase in background
-    // (Same pattern as video CDN immediate serve: user sees frame instantly,
-    //  background reupload ensures long-term availability)
+    // 10. Serve Seedream CDN URL immediately — no reupload needed.
+    // The CDN URL (24h TTL) is consumed immediately as firstFrameUrl for video generation.
+    // No background reupload: it would create orphaned files in Supabase with no DB tracking.
     recordAttempt(user.id)
-
-    // Fire-and-forget: download + reupload to Supabase storage
-    const userId = user.id
-    const cdnUrl = tempUrl
-    void (async () => {
-      try {
-        const res = await fetch(cdnUrl, { signal: AbortSignal.timeout(15_000) })
-        if (!res.ok) throw new Error(`Download failed: ${res.status}`)
-        const buf = Buffer.from(await res.arrayBuffer())
-        const ct = res.headers.get('content-type') || 'image/jpeg'
-        const ext = ct.includes('png') ? 'png' : 'jpg'
-        const svc = await createServiceClient()
-        const path = `${userId}/uploads/swap-${Date.now()}.${ext}`
-        const { error } = await svc.storage.from('ai_videos').upload(path, buf, { contentType: ct, upsert: false })
-        if (error) console.error('[Swap Frame] Background reupload failed:', error.message)
-        else console.log(`[Swap Frame] Background reupload complete: ${path}`)
-      } catch (err) {
-        console.error('[Swap Frame] Background reupload error:', (err as Error).message)
-      }
-    })()
 
     return NextResponse.json({
       frameUrl: tempUrl,
@@ -411,8 +393,7 @@ export async function POST(request: NextRequest) {
       message.startsWith('Failed to analyze') ||
       message.startsWith('Request is taking too long') ||
       message.startsWith('Prompt too long') ||
-      message.startsWith('Failed to download generated image. Please') ||
-      message.startsWith('Failed to upload')
+      message.startsWith('Prompt is too short')
     return NextResponse.json(
       { error: isSafeMessage ? message : 'Something went wrong. Please try again.' },
       { status: 500 }
