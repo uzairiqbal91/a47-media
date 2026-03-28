@@ -11,12 +11,13 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { createClient } from '@/lib/supabase/server'
 import { callOpenRouterVision, GEMINI_FLASH_MODEL } from '@/lib/ai/openrouter'
 import {
   SEEDREAM_MODEL,
   SEEDREAM_ENDPOINT,
   isAllowedImageHost,
+  isBytePlusCdnHost,
 } from '@/lib/ai/ai-image-models'
 
 export const maxDuration = 120
@@ -334,9 +335,10 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Validate reference frame URL if provided (SSRF: must be Supabase or BytePlus CDN)
+    // Validate reference frame URL if provided (SSRF: must be user's own Supabase upload or BytePlus CDN)
     const refUrl = typeof referenceFrameUrl === 'string' && referenceFrameUrl.trim() ? referenceFrameUrl.trim() : undefined
-    if (refUrl && !isAllowedImageHost(refUrl)) {
+    const FRAME_URL_PREFIX = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/object/public/ai_videos/`
+    if (refUrl && !refUrl.startsWith(`${FRAME_URL_PREFIX}${user.id}/uploads/`) && !isBytePlusCdnHost(refUrl)) {
       return NextResponse.json({ error: 'Invalid reference frame URL' }, { status: 400 })
     }
 
@@ -370,50 +372,13 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // 10. Download + upload to ai_videos bucket (with 15s timeout)
-    const downloadController = new AbortController()
-    const downloadTimeout = setTimeout(() => downloadController.abort(), 15_000)
-    let imageRes: Response
-    try {
-      imageRes = await fetch(tempUrl, { signal: downloadController.signal })
-    } catch {
-      clearTimeout(downloadTimeout)
-      throw new Error('Failed to download generated image. Please try again.')
-    } finally {
-      clearTimeout(downloadTimeout)
-    }
-    if (!imageRes.ok) {
-      throw new Error('Failed to download generated image. Please try again.')
-    }
-
-    const buffer = Buffer.from(await imageRes.arrayBuffer())
-    const contentType = imageRes.headers.get('content-type') || 'image/jpeg'
-    const ext = contentType.includes('png') ? 'png' : 'jpg'
-
-    const serviceClient = await createServiceClient()
-    const storagePath = `${user.id}/uploads/swap-${Date.now()}.${ext}`
-
-    const { error: uploadError } = await serviceClient.storage
-      .from('ai_videos')
-      .upload(storagePath, buffer, {
-        contentType,
-        upsert: false,
-      })
-
-    if (uploadError) {
-      console.error('[Swap Frame] Upload failed:', uploadError.message)
-      return NextResponse.json({ error: 'Failed to upload corrected frame' }, { status: 500 })
-    }
-
-    const { data: publicUrlData } = serviceClient.storage
-      .from('ai_videos')
-      .getPublicUrl(storagePath)
-
-    // Record rate limit only on success (don't penalize users for server errors)
+    // 10. Serve Seedream CDN URL immediately — no reupload needed.
+    // The CDN URL (24h TTL) is consumed immediately as firstFrameUrl for video generation.
+    // No background reupload: it would create orphaned files in Supabase with no DB tracking.
     recordAttempt(user.id)
 
     return NextResponse.json({
-      frameUrl: publicUrlData.publicUrl,
+      frameUrl: tempUrl,
       mismatchSummary,
       correctedPrompt,
     })
@@ -428,8 +393,7 @@ export async function POST(request: NextRequest) {
       message.startsWith('Failed to analyze') ||
       message.startsWith('Request is taking too long') ||
       message.startsWith('Prompt too long') ||
-      message.startsWith('Failed to download generated image. Please') ||
-      message.startsWith('Failed to upload')
+      message.startsWith('Prompt is too short')
     return NextResponse.json(
       { error: isSafeMessage ? message : 'Something went wrong. Please try again.' },
       { status: 500 }

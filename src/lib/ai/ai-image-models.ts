@@ -62,3 +62,24 @@ export function isAllowedImageHost(url: string): boolean {
     return false
   }
 }
+
+/** BytePlus CDN hosts only — excludes Supabase hostname.
+ *  Use for frame URL validation where user-scoped Supabase paths are checked separately. */
+const BYTEPLUS_CDN_HOSTS = [
+  'byteplus.com',
+  'bytepluses.com',
+  'volces.com',
+  'byteimg.com',
+  'bytetos.com',
+]
+
+export function isBytePlusCdnHost(url: string): boolean {
+  try {
+    const hostname = new URL(url).hostname
+    return BYTEPLUS_CDN_HOSTS.some(
+      allowed => hostname === allowed || hostname.endsWith(`.${allowed}`)
+    )
+  } catch {
+    return false
+  }
+}
