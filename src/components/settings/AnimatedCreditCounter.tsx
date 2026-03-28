@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { motion, AnimatePresence } from 'motion/react'
+import { motion } from 'motion/react'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
 
 interface AnimatedCreditCounterProps {
@@ -24,43 +24,50 @@ export function AnimatedCreditCounter({
   onAnimationComplete,
 }: AnimatedCreditCounterProps) {
   const reducedMotion = useReducedMotion()
-  const prevValueRef = useRef<number>(value)
-  const [displayValue, setDisplayValue] = useState(value)
+  const [animationKey, setAnimationKey] = useState(0)
   const [isAnimating, setIsAnimating] = useState(false)
+  const [fromValue, setFromValue] = useState(value)
+  const [toValue, setToValue] = useState(value)
   const completedDigits = useRef(0)
   const totalChangedDigits = useRef(0)
   const onCompleteRef = useRef(onAnimationComplete)
   onCompleteRef.current = onAnimationComplete
+  const prevAnimateRef = useRef(false)
 
+  // Detect when animate transitions from false → true with a new value
   useEffect(() => {
-    if (animate && value !== prevValueRef.current) {
+    if (animate && !prevAnimateRef.current && value !== fromValue) {
+      // Trigger animation: freeze the "from" value and set the "to" value
+      setToValue(value)
       setIsAnimating(true)
-      setDisplayValue(value)
+      setAnimationKey(k => k + 1)
       completedDigits.current = 0
 
       if (reducedMotion) {
-        prevValueRef.current = value
+        setFromValue(value)
         setIsAnimating(false)
         onCompleteRef.current?.()
       }
-    } else {
-      setDisplayValue(value)
-      prevValueRef.current = value
+    } else if (!animate) {
+      // When not animating, silently sync both values
+      setFromValue(value)
+      setToValue(value)
     }
-  }, [value, animate, reducedMotion])
+    prevAnimateRef.current = animate
+  }, [value, animate, reducedMotion, fromValue])
 
   const handleDigitComplete = () => {
     completedDigits.current += 1
     if (completedDigits.current >= totalChangedDigits.current) {
       setIsAnimating(false)
-      prevValueRef.current = displayValue
+      setFromValue(toValue)
       onCompleteRef.current?.()
     }
   }
 
   // Format both old and new values
-  const oldStr = formatWithCommas(prevValueRef.current)
-  const newStr = formatWithCommas(displayValue)
+  const oldStr = formatWithCommas(fromValue)
+  const newStr = formatWithCommas(toValue)
 
   // Pad to same length for digit alignment
   const maxLen = Math.max(oldStr.length, newStr.length)
@@ -74,7 +81,7 @@ export function AnimatedCreditCounter({
       changedCount++
     }
   }
-  totalChangedDigits.current = changedCount || 1
+  totalChangedDigits.current = Math.max(changedCount, 1)
 
   // Build character array for rendering
   const chars = []
@@ -87,7 +94,7 @@ export function AnimatedCreditCounter({
     const isSpace = newChar === ' '
     const didChange = oldChar !== newChar && !isComma && !isSpace
 
-    if (isSpace) continue // Skip padding spaces
+    if (isSpace) continue
 
     if (isComma) {
       chars.push(
@@ -99,9 +106,10 @@ export function AnimatedCreditCounter({
     }
 
     if (!isAnimating || !didChange || reducedMotion) {
+      // Show the target value for non-animated digits
       chars.push(
-        <span key={`static-${i}`} className="inline-block">
-          {newChar}
+        <span key={`static-${i}`} className="inline-block" style={{ width: '0.6em', display: 'inline-flex', justifyContent: 'center' }}>
+          {isAnimating ? newChar : newChar}
         </span>
       )
       continue
@@ -115,9 +123,13 @@ export function AnimatedCreditCounter({
     const newDigit = parseInt(newChar) || 0
 
     chars.push(
-      <span key={`anim-${i}-${displayValue}`} className="inline-block relative overflow-hidden" style={{ width: '0.6em', height: '1.15em' }}>
+      <span
+        key={`anim-${i}-${animationKey}`}
+        className="inline-block relative overflow-hidden"
+        style={{ width: '0.6em', height: '1.2em' }}
+      >
         <motion.span
-          className="inline-block absolute inset-0 flex items-center justify-center"
+          className="absolute inset-0 flex items-center justify-center"
           initial={{ y: 0 }}
           animate={{ y: '-100%' }}
           transition={{
@@ -130,7 +142,7 @@ export function AnimatedCreditCounter({
           {oldDigit}
         </motion.span>
         <motion.span
-          className="inline-block absolute inset-0 flex items-center justify-center"
+          className="absolute inset-0 flex items-center justify-center"
           initial={{ y: '100%' }}
           animate={{ y: 0 }}
           transition={{
@@ -148,7 +160,7 @@ export function AnimatedCreditCounter({
   }
 
   return (
-    <span className="inline-flex items-baseline font-display text-5xl font-bold text-foreground tabular-nums">
+    <span className="inline-flex items-baseline font-display text-5xl font-bold text-foreground tabular-nums leading-none">
       {chars}
     </span>
   )
