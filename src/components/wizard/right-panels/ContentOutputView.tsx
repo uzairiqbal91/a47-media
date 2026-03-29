@@ -330,14 +330,25 @@ export const ContentOutputView = React.memo(function ContentOutputView({
                             <div className="flex items-center gap-2 mb-1">
                               <span className="text-xs font-semibold text-muted-foreground uppercase">{slide.slide_type || 'Slide'}</span>
                               <span className="text-xs text-muted-foreground/60">·</span>
-                              <span className="text-xs text-muted-foreground/60 truncate">{slide.template_id}</span>
+                              <span className="text-xs text-muted-foreground/60 truncate">{slide.figma_template_name || slide.template_id}</span>
                             </div>
-                            {copy?.headline && <p className="text-sm font-semibold text-foreground mb-0.5">{copy.headline}</p>}
-                            {copy?.body && <p className="text-xs text-muted-foreground line-clamp-2">{copy.body}</p>}
-                            {copy?.cta && <p className="text-xs text-primary font-semibold mt-1">{copy.cta}</p>}
-                            {!copy?.headline && !copy?.body && slide.purpose && (
-                              <p className="text-xs text-muted-foreground italic">{slide.purpose}</p>
-                            )}
+                            {(() => {
+                              // Figma templates store fields in copy.content, standard templates put them directly on copy
+                              const headline = copy?.content?.headline || copy?.headline
+                              const body = copy?.content?.body || copy?.content?.subtitle || copy?.body
+                              const cta = copy?.content?.cta || copy?.cta
+                              const hasContent = headline || body || cta
+                              return (
+                                <>
+                                  {headline && <p className="text-sm font-semibold text-foreground mb-0.5">{headline}</p>}
+                                  {body && <p className="text-xs text-muted-foreground line-clamp-2">{body}</p>}
+                                  {cta && <p className="text-xs text-primary font-semibold mt-1">{cta}</p>}
+                                  {!hasContent && slide.purpose && (
+                                    <p className="text-xs text-muted-foreground italic">{slide.purpose}</p>
+                                  )}
+                                </>
+                              )
+                            })()}
                           </div>
                         </div>
                       )

@@ -5,8 +5,6 @@ import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import { triggerGraphicGenerationWebhook } from '@/lib/webhooks/n8n'
-import { getTemplate as getFigmaTemplate } from '@/lib/figma/api'
-import { mapSlideToTemplateInputs, mapContentToTemplateInputs } from '@/lib/figma/content-mapper'
 import { Spinner } from '@/components/ui/spinner'
 import { isStructuredTextContent } from '@/types/text-content'
 import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
@@ -145,9 +143,11 @@ export function Step6GenerateContent({
     setGeneratingStatus,
   })
 
-  // Abort all in-flight operations on unmount
+  // Dismiss stale loading toast on mount (from previous generation) + cleanup on unmount
   useEffect(() => {
+    if (wizardData.runId) toast.dismiss(`gen-${wizardData.runId}`)
     return () => {
+      if (wizardData.runId) toast.dismiss(`gen-${wizardData.runId}`)
       silentStoryboard.abortRef.current?.abort()
       generationAbortRef.current?.abort()
       audioGen.stopVoicePreview()
@@ -188,6 +188,37 @@ export function Step6GenerateContent({
       })
       .catch(err => console.error('[Step6] Failed to fetch template limits:', err))
   }, [isCarouselFormat, imagePolling.imagePollingState, wizardData.runId, templateLimitsLookup])
+
+  // Figma mode: refresh carousel_copy from DB when images arrive.
+  // render-figma-slides writes AI-generated source image URLs into carousel_copy.slides[i].content.image_url,
+  // but the local state still has the old article image. Refresh so FigmaSlideDisplay renders the correct images.
+  const figmaCopyRefreshed = useRef(false)
+  useEffect(() => {
+    const isFigmaMode = !!(wizardData.slideTemplateAssignments && wizardData.slideTemplateAssignments.length > 0)
+    if (!isFigmaMode || imagePolling.imagePollingState !== 'ready' || !wizardData.runId) return
+    if (figmaCopyRefreshed.current) return
+
+    figmaCopyRefreshed.current = true
+    ;(async () => {
+      try {
+        const supabase = createClient()
+        const { data } = await supabase
+          .from('content_outputs')
+          .select('carousel_copy')
+          .eq('run_id', wizardData.runId!)
+          .eq('is_current', true)
+          .limit(1)
+          .maybeSingle()
+
+        if (data?.carousel_copy) {
+          console.log('[Step6] Refreshed carousel_copy with AI-generated source images')
+          setContent(prev => prev ? { ...prev, carousel_copy: data.carousel_copy } : prev)
+        }
+      } catch (err) {
+        console.error('[Step6] Failed to refresh carousel_copy:', err)
+      }
+    })()
+  }, [imagePolling.imagePollingState, wizardData.runId, wizardData.slideTemplateAssignments])
 
   const handleSlideUpdated = useCallback((position: number, newImageUrl: string, newCopy: any) => {
     // Update local generatedImageUrls
@@ -409,37 +440,63 @@ export function Step6GenerateContent({
         }
       }
 
-      // Trigger n8n webhook for image generation
-      // Note: n8n queries content_outputs directly by runId — graphic_structure is optional context only
-      if (isCarouselFormat) {
-        console.log('[Step6] Triggering n8n webhook for runId:', runId)
-        const webhookResult = await triggerGraphicGenerationWebhook({
-          runId: runId,
-          newsId: wizardData.article?.news_id || '',
-          newsTitle: wizardData.article?.title || '',
-          formatSpecName: wizardData.format?.spec_name || '',
-          storyboard: wizardData.storyboard?.graphic_structure,
-          narrativeStrategy: wizardData.storyboard?.narrative_strategy || [],
-          triggeredAt: new Date().toISOString(),
-          lensVersion: {
-            id: wizardData.lens?.lens_versions?.[0]?.id || '',
-            versionNumber: wizardData.lens?.lens_versions?.[0]?.version_number || 1,
-            jsonPayload: wizardData.lens?.lens_versions?.[0]?.json_payload,
-            lensName: wizardData.lens?.name || ''
-          }
-        })
-
-        if (webhookResult.success) {
-          console.log('[Step6] n8n webhook triggered successfully — starting image polling')
-          imagePolling.startPolling()
-        } else if (webhookResult.error) {
-          console.error('[Step6] Webhook error:', webhookResult.error)
-        }
-      }
-
-      // Release spinner before Figma rendering (non-blocking)
+      // Show content immediately + dismiss loading toast
       setIsGenerating(false)
       onGenerationStateChange?.(false)
+      toast.dismiss(`gen-${runId}`)
+
+      // Trigger image generation for carousel formats
+      if (isCarouselFormat) {
+        const isFigmaMode = !!(wizardData.slideTemplateAssignments && wizardData.slideTemplateAssignments.length > 0)
+
+        if (isFigmaMode) {
+          // FIGMA TEMPLATES: Trigger render-figma-slides directly.
+          // It generates unique Seedream images per slide (no VPS, no n8n).
+          console.log('[Step6] Figma mode — triggering render-figma-slides directly')
+
+          // Delay slightly to ensure content_output is committed to DB before the route queries it
+          setTimeout(() => {
+            fetch(`/api/runs/${runId}/render-figma-slides`, {
+              method: 'POST',
+              credentials: 'include',
+            })
+              .then(async res => {
+                if (res.ok) console.log('[Step6] render-figma-slides triggered successfully')
+                else console.error('[Step6] render-figma-slides failed:', res.status, await res.text().catch(() => ''))
+              })
+              .catch(err => console.error('[Step6] render-figma-slides error:', err))
+          }, 1500)
+
+          imagePolling.startPolling()
+        } else {
+          // STANDARD A47 TEMPLATES: n8n renders everything
+          console.log('[Step6] Standard mode — triggering n8n webhook for runId:', runId)
+          triggerGraphicGenerationWebhook({
+            runId: runId,
+            newsId: wizardData.article?.news_id || '',
+            newsTitle: wizardData.article?.title || '',
+            formatSpecName: wizardData.format?.spec_name || '',
+            storyboard: wizardData.storyboard?.graphic_structure,
+            narrativeStrategy: wizardData.storyboard?.narrative_strategy || [],
+            triggeredAt: new Date().toISOString(),
+            lensVersion: {
+              id: wizardData.lens?.lens_versions?.[0]?.id || '',
+              versionNumber: wizardData.lens?.lens_versions?.[0]?.version_number || 1,
+              jsonPayload: wizardData.lens?.lens_versions?.[0]?.json_payload,
+              lensName: wizardData.lens?.name || ''
+            }
+          }).then(result => {
+            if (result.success) {
+              console.log('[Step6] n8n webhook triggered successfully — starting image polling')
+              imagePolling.startPolling()
+            } else if (result.error) {
+              console.error('[Step6] Webhook error:', result.error)
+            }
+          })
+
+          imagePolling.startPolling()
+        }
+      }
 
       // Update background job status (poller handles toast resolution)
       if (runId) {
@@ -449,34 +506,6 @@ export function Step6GenerateContent({
       // Bail if aborted during post-generation work
       if (abortController.signal.aborted) return
 
-      // Figma auto-rendering (runs after spinner is released)
-      try {
-        const supabase = createClient()
-        const { data: { user } } = await supabase.auth.getUser()
-        if (!user) return
-
-        const { data: brandKit, error: bkError } = await supabase
-          .from('brand_kits')
-          .select('templates')
-          .eq('publisher_id', user.id)
-          .maybeSingle()
-
-        if (bkError) throw bkError
-
-        if (brandKit?.templates) {
-          const linkedTemplates = (brandKit.templates as any[]).filter(
-            (t: any) => t.figma_template_id
-          )
-
-          if (linkedTemplates.length > 0) {
-            // TODO: Figma template rendering moved to client-side Konva.
-            // Server-side auto-rendering will be re-implemented with headless canvas.
-            console.log('[Step6] Figma template auto-render skipped (client-side only)')
-          }
-        }
-      } catch (figmaErr) {
-        console.error('[Step6] Figma auto-render error:', figmaErr)
-      }
     } catch (error: unknown) {
       if (error instanceof DOMException && error.name === 'AbortError') return // deliberate cancellation
       console.error('Error generating content:', error)
@@ -640,6 +669,7 @@ export function Step6GenerateContent({
     setError(null)
     setInsufficientCredits(false)
     setGeneratingStatus(null)
+    figmaCopyRefreshed.current = false
     imagePolling.setGeneratedImageUrls(null)
     imagePolling.setImagePollingState('idle')
     imagePolling.setPollingElapsed(0)
@@ -676,30 +706,39 @@ export function Step6GenerateContent({
       console.error('[Step6] Check Again error:', err)
     }
 
-    // Zero images — retrigger webhook
-    // Note: n8n queries content_outputs directly by runId — graphic_structure is optional context only
+    // Zero images — retrigger rendering
     if (isCarouselFormat) {
-      console.log('[Step6] Check Again: no images found, retriggering webhook for runId:', wizardData.runId)
-      const webhookResult = await triggerGraphicGenerationWebhook({
-        runId: wizardData.runId || '',
-        newsId: wizardData.article?.news_id || '',
-        newsTitle: wizardData.article?.title || '',
-        formatSpecName: wizardData.format?.spec_name || '',
-        storyboard: wizardData.storyboard?.graphic_structure,
-        narrativeStrategy: wizardData.storyboard?.narrative_strategy || [],
-        triggeredAt: new Date().toISOString(),
-        lensVersion: {
-          id: wizardData.lens?.lens_versions?.[0]?.id || '',
-          versionNumber: wizardData.lens?.lens_versions?.[0]?.version_number || 1,
-          jsonPayload: wizardData.lens?.lens_versions?.[0]?.json_payload,
-          lensName: wizardData.lens?.name || ''
-        }
-      })
+      const isFigmaMode = !!(wizardData.slideTemplateAssignments && wizardData.slideTemplateAssignments.length > 0)
 
-      if (webhookResult.success) {
-        console.log('[Step6] Check Again: webhook retriggered successfully — starting polling')
+      if (isFigmaMode) {
+        // Figma mode: retrigger Seedream image generation directly
+        console.log('[Step6] Check Again: Figma mode — retriggering render-figma-slides for runId:', wizardData.runId)
+        fetch(`/api/runs/${wizardData.runId}/render-figma-slides`, { method: 'POST' })
+          .catch(err => console.error('[Step6] Check Again: render-figma-slides error:', err))
       } else {
-        console.error('[Step6] Check Again: webhook retrigger failed:', webhookResult.error)
+        // Standard mode: retrigger n8n webhook
+        console.log('[Step6] Check Again: no images found, retriggering webhook for runId:', wizardData.runId)
+        const webhookResult = await triggerGraphicGenerationWebhook({
+          runId: wizardData.runId || '',
+          newsId: wizardData.article?.news_id || '',
+          newsTitle: wizardData.article?.title || '',
+          formatSpecName: wizardData.format?.spec_name || '',
+          storyboard: wizardData.storyboard?.graphic_structure,
+          narrativeStrategy: wizardData.storyboard?.narrative_strategy || [],
+          triggeredAt: new Date().toISOString(),
+          lensVersion: {
+            id: wizardData.lens?.lens_versions?.[0]?.id || '',
+            versionNumber: wizardData.lens?.lens_versions?.[0]?.version_number || 1,
+            jsonPayload: wizardData.lens?.lens_versions?.[0]?.json_payload,
+            lensName: wizardData.lens?.name || ''
+          }
+        })
+
+        if (webhookResult.success) {
+          console.log('[Step6] Check Again: webhook retriggered successfully — starting polling')
+        } else {
+          console.error('[Step6] Check Again: webhook retrigger failed:', webhookResult.error)
+        }
       }
     }
 
@@ -1294,6 +1333,7 @@ export function Step6GenerateContent({
           </div>
         </>
       )}
+
     </div>
   )
 }

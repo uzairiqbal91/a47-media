@@ -8,19 +8,14 @@ export const maxDuration = 120 // 4 images × ~15s each + download/upload overhe
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import type { SupabaseClient } from '@supabase/supabase-js'
 import {
-  SEEDREAM_MODEL,
-  SEEDREAM_ENDPOINT,
   MAX_PROMPT_LENGTH,
   MAX_NEGATIVE_PROMPT_LENGTH,
   MAX_BATCH_SIZE,
   VALID_SIZES,
   STORAGE_BUCKET,
-  isAllowedImageHost,
 } from '@/lib/ai/ai-image-models'
-
-const ARK_API_KEY = process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
+import { isSeedreamConfigured, generateSingleImage, downloadAndReupload } from '@/lib/ai/seedream'
 
 /** Validate that a reference image URL comes from THIS project's Supabase storage */
 function isAllowedReferenceUrl(url: string): boolean {
@@ -35,106 +30,6 @@ function isAllowedReferenceUrl(url: string): boolean {
   }
 }
 
-const MAX_RETRIES = 3
-
-function isRetryableStatus(status: number): boolean {
-  return status === 429 || status >= 500
-}
-
-function sleepWithJitter(ms: number): Promise<void> {
-  const jitter = ms * (0.5 + Math.random())
-  return new Promise(resolve => setTimeout(resolve, jitter))
-}
-
-async function generateSingleImage(
-  prompt: string,
-  watermark: boolean,
-  negativePrompt?: string,
-  referenceImageUrl?: string,
-): Promise<{ tempUrl: string }> {
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    const res = await fetch(SEEDREAM_ENDPOINT, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${ARK_API_KEY}`,
-      },
-      body: JSON.stringify({
-        model: SEEDREAM_MODEL,
-        prompt: prompt.trim(),
-        size: '2K',
-        response_format: 'url',
-        sequential_image_generation: 'disabled',
-        stream: false,
-        watermark,
-        ...(negativePrompt ? { negative_prompt: negativePrompt.trim() } : {}),
-        ...(referenceImageUrl ? { image: referenceImageUrl } : {}),
-      }),
-    })
-
-    if (!res.ok) {
-      const errText = await res.text().catch(() => 'Unknown error')
-      console.error(`[AI Images] Seedream error ${res.status} (attempt ${attempt + 1}): ${errText.slice(0, 500)}`)
-      console.error(`[AI Images] Request params: size=2K, model=${SEEDREAM_MODEL}`)
-      if (isRetryableStatus(res.status) && attempt < MAX_RETRIES) {
-        console.warn(`[AI Images] Retrying...`)
-        await sleepWithJitter(1000 * Math.pow(2, attempt))
-        continue
-      }
-      throw new Error(`Seedream API error ${res.status}: ${errText.slice(0, 200)}`)
-    }
-
-    const data = await res.json()
-    const tempUrl = data?.data?.[0]?.url
-    if (!tempUrl) {
-      throw new Error('No URL in Seedream response')
-    }
-
-    if (!isAllowedImageHost(tempUrl)) {
-      throw new Error('SSRF blocked: unexpected host in response URL')
-    }
-
-    return { tempUrl }
-  }
-
-  throw new Error('Seedream API: max retries exceeded')
-}
-
-async function downloadAndReupload(
-  tempUrl: string,
-  userId: string,
-  imageId: string,
-  serviceClient: SupabaseClient,
-): Promise<string> {
-  const imageRes = await fetch(tempUrl)
-  if (!imageRes.ok) {
-    throw new Error(`Failed to download image: ${imageRes.status}`)
-  }
-
-  const buffer = Buffer.from(await imageRes.arrayBuffer())
-  const contentType = imageRes.headers.get('content-type') || 'image/png'
-  const ext = contentType.includes('jpeg') ? 'jpg' : 'png'
-
-  const storagePath = `${userId}/${imageId}.${ext}`
-
-  const { error: uploadError } = await serviceClient.storage
-    .from(STORAGE_BUCKET)
-    .upload(storagePath, buffer, {
-      contentType,
-      upsert: false,
-    })
-
-  if (uploadError) {
-    throw new Error(`Storage upload failed: ${uploadError.message}`)
-  }
-
-  const { data: publicUrlData } = serviceClient.storage
-    .from(STORAGE_BUCKET)
-    .getPublicUrl(storagePath)
-
-  return publicUrlData.publicUrl
-}
-
 export async function POST(request: NextRequest) {
   try {
     const supabase = await createClient()
@@ -143,7 +38,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    if (!ARK_API_KEY) {
+    if (!isSeedreamConfigured()) {
       return NextResponse.json({ error: 'Image generation not configured' }, { status: 503 })
     }
 
@@ -263,12 +158,14 @@ export async function POST(request: NextRequest) {
 
           const { tempUrl } = await generateSingleImage(
             prompt.trim(),
+            size,
             watermark,
             negative_prompt?.trim(),
             reference_image_url || undefined,
           )
 
-          const permanentUrl = await downloadAndReupload(tempUrl, user.id, row.id, serviceClient)
+          const ext = 'png'
+          const permanentUrl = await downloadAndReupload(tempUrl, `${user.id}/${row.id}.${ext}`, serviceClient, STORAGE_BUCKET)
 
           await serviceClient
             .from('ai_image_generations')

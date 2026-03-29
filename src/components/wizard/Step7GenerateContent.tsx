@@ -5,8 +5,6 @@ import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import { triggerGraphicGenerationWebhook } from '@/lib/webhooks/n8n'
-import { getTemplate as getFigmaTemplate } from '@/lib/figma/api'
-import { mapSlideToTemplateInputs, mapContentToTemplateInputs } from '@/lib/figma/content-mapper'
 import { FinalContentDisplay } from '@/components/history/FinalContentDisplay'
 import { FormatContentDisplay } from '@/components/content-display'
 import { isStructuredTextContent } from '@/types/text-content'
@@ -54,6 +52,7 @@ export function Step7GenerateContent({
   const [pollingElapsed, setPollingElapsed] = useState(0)
   const pollingRef = useRef<NodeJS.Timeout | null>(null)
   const elapsedRef = useRef<NodeJS.Timeout | null>(null)
+
 
   const isCarouselFormat = CAROUSEL_FORMATS.includes(wizardData.format?.spec_name || '')
   const isInfographicFormat = wizardData.format?.spec_name === 'Infographic'
@@ -251,35 +250,6 @@ export function Step7GenerateContent({
         }
       }
 
-      // Figma auto-rendering: check for linked templates in Brand Kit
-      try {
-        const supabase = createClient()
-        const { data: { user } } = await supabase.auth.getUser()
-        if (!user) return
-
-        const { data: brandKit, error: bkError } = await supabase
-          .from('brand_kits')
-          .select('templates')
-          .eq('publisher_id', user.id)
-          .single()
-
-        if (bkError && bkError.code !== 'PGRST116') throw bkError
-
-        if (brandKit?.templates) {
-          const linkedTemplates = (brandKit.templates as any[]).filter(
-            (t: any) => t.figma_template_id
-          )
-
-          if (linkedTemplates.length > 0) {
-            // TODO: Figma template rendering moved to client-side Konva.
-            // Server-side auto-rendering will be re-implemented with headless canvas.
-            console.log('[Step7] Figma template auto-render skipped (client-side only)')
-          }
-        }
-      } catch (figmaErr) {
-        console.error('[Step7] Figma auto-render error:', figmaErr)
-        // Non-blocking — n8n images (if any) are already saved
-      }
     } catch (error: any) {
       console.error('Error generating content:', error)
       setError(error.message || 'Failed to generate content. Please try again.')
@@ -1112,6 +1082,7 @@ export function Step7GenerateContent({
           </div>
         </>
       )}
+
     </div>
   )
 }

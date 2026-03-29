@@ -296,4 +296,5 @@ The Figma template system is independent from the carousel content generation pi
 | Export | Client-side PNG download | Server-side rendered + stored in Supabase |
 | Use Case | Custom branded graphics | Automated carousel generation |
 
+
 **Future**: The Figma template rendering could replace ComfyUI for carousel slide compositing, keeping Seedream for AI image generation only.

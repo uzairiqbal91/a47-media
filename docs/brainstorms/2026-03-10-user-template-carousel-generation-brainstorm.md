@@ -170,5 +170,9 @@ The `carousel_structure.slides[i].template_id` field already exists and is the n
 - **Content mapper**: Already exists — `mapSlideToTemplateInputs()` in `content-mapper.ts`.
 - **Slide assignment storage**: Reuse `carousel_structure.slides[i].template_id` — no schema change needed.
 - **Server-side render auth**: Call VPS `/api/a47/render` directly from content route (has service role creds). Ownership pre-verified when user assigned template. No new auth route needed.
-- **Carousel editor**: Full Konva support — dynamically load layer definitions from Figma template JSON.
+- **Carousel editor**: Full 
+
+
+ support — dynamically load layer definitions from Figma template JSON.
 - **n8n hybrid**: Skip n8n entirely if all slides use user templates. Mixed carousels: send all slides, flag pre-rendered user-template slides in payload so n8n skips them.
+

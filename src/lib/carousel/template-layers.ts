@@ -1179,3 +1179,76 @@ export const TEMPLATE_LAYERS: TemplateLayerMap = {
 export function getTemplateLayers(templateId: string): TemplateLayerDef[] {
   return TEMPLATE_LAYERS[templateId] ?? []
 }
+
+/**
+ * Convert Figma template layers from the database to the carousel editor's
+ * TemplateLayerDef format. This allows the carousel editor to work with
+ * user-uploaded Figma templates, not just hardcoded TEMPLATE_LAYERS.
+ */
+export function figmaLayersToTemplateLayers(
+  layers: {
+    layer_key: string
+    name: string
+    layer_type: string
+    x: number
+    y: number
+    width: number
+    height: number
+    opacity: number
+    requires_input: boolean
+    input_name: string | null
+    asset_url: string | null
+    fill_color: string | null
+    font_family: string | null
+    font_weight: number | null
+    font_size: number | null
+    text_color: string | null
+    text_align: string | null
+    line_height: number | null
+    letter_spacing: number | null
+    min_words: number | null
+    max_words: number | null
+    max_characters: number | null
+  }[]
+): TemplateLayerDef[] {
+  return layers.map((layer, index) => {
+    const type: 'text' | 'image' | 'shape' = (['text', 'image', 'shape'].includes(layer.layer_type)
+      ? layer.layer_type
+      : 'shape') as 'text' | 'image' | 'shape'
+
+    const def: TemplateLayerDef = {
+      name: layer.name,
+      type,
+      defaultPosition: { x: layer.x, y: layer.y },
+      defaultSize: { width: layer.width, height: layer.height },
+      defaultOpacity: layer.opacity,
+      zIndex: index,
+      editable: layer.requires_input,
+      ...(layer.input_name ? { contentKey: layer.input_name } : {}),
+      ...(layer.fill_color ? { fillColor: layer.fill_color } : {}),
+    }
+
+    if (type === 'text') {
+      def.defaultFontSize = layer.font_size || 16
+      def.defaultFontFamily = layer.font_family || 'Inter'
+      def.defaultFontWeight = layer.font_weight ? String(layer.font_weight) : 'normal'
+      def.defaultColor = layer.text_color || '#000000'
+      def.defaultTextAlign = (layer.text_align || 'left') as 'left' | 'center' | 'right'
+      def.defaultLineHeight = layer.line_height || 1.2
+      if (layer.requires_input) {
+        def.contentKey = layer.input_name || layer.layer_key
+      }
+    }
+
+    if (type === 'image') {
+      if (layer.requires_input) {
+        def.imageSource = 'input'
+      } else if (layer.asset_url) {
+        def.imageSource = 'static'
+        def.staticAssetUrl = layer.asset_url
+      }
+    }
+
+    return def
+  })
+}

@@ -29,6 +29,7 @@ function isAllowedImageUrl(url: unknown): url is string {
   )
 }
 
+
 export async function POST(request: NextRequest) {
   try {
     // Validate auth — strict in production, lenient in development
@@ -75,7 +76,29 @@ export async function POST(request: NextRequest) {
 
     const supabase = await createServiceClient()
 
-    // Update generated_image_urls (rendered PNGs)
+    // 1. Check if this is a Figma template mode run BEFORE deciding what to save.
+    //    Figma mode should NOT save n8n's standard rendered images — VPS renders its own.
+    //    IMPORTANT: This check must be INDEPENDENT of sourceImageUrls, because n8n may
+    //    not always send sourceImageUrls even for Figma mode runs.
+    const { data: contentOutput, error: fetchErr } = await supabase
+      .from('content_outputs')
+      .select('carousel_copy')
+      .eq('run_id', runId)
+      .eq('is_current', true)
+      .single()
+
+    const carouselCopy = (!fetchErr && contentOutput?.carousel_copy?.slides)
+      ? contentOutput.carousel_copy
+      : null
+    const isFigmaMode = !!carouselCopy?.figma_template_mode
+
+    // 2. Figma mode: return early — render-figma-slides generates images directly via Seedream
+    if (isFigmaMode) {
+      console.log('[n8n Callback] Figma mode — skipping (render-figma-slides handles image generation)')
+      return NextResponse.json({ success: true })
+    }
+
+    // Standard mode: save n8n's rendered slide PNGs
     const { error } = await supabase
       .from('content_outputs')
       .update({ generated_image_urls: validImageUrls })
@@ -88,43 +111,6 @@ export async function POST(request: NextRequest) {
         { success: false, error: 'Failed to update content_outputs' },
         { status: 500 }
       )
-    }
-
-    // If source image URLs provided, inject validated ones into carousel_copy for live text rendering
-    if (Array.isArray(sourceImageUrls) && sourceImageUrls.length > 0) {
-      const { data: contentOutput, error: fetchErr } = await supabase
-        .from('content_outputs')
-        .select('carousel_copy')
-        .eq('run_id', runId)
-        .eq('is_current', true)
-        .single()
-
-      if (!fetchErr && contentOutput?.carousel_copy?.slides) {
-        const copy = contentOutput.carousel_copy
-        let updated = false
-
-        for (let i = 0; i < copy.slides.length; i++) {
-          const srcUrl = sourceImageUrls[i]
-          if (srcUrl && isAllowedImageUrl(srcUrl) && copy.slides[i]?.content) {
-            copy.slides[i].content.image_url = srcUrl
-            updated = true
-          }
-        }
-
-        if (updated) {
-          const { error: copyErr } = await supabase
-            .from('content_outputs')
-            .update({ carousel_copy: copy })
-            .eq('run_id', runId)
-            .eq('is_current', true)
-
-          if (copyErr) {
-            console.error('[n8n Callback] Failed to update carousel_copy with source images:', copyErr.message)
-          } else {
-            console.log('[n8n Callback] Injected source image URLs into carousel_copy')
-          }
-        }
-      }
     }
 
     console.log('[n8n Callback] Successfully persisted image URLs for run:', runId)

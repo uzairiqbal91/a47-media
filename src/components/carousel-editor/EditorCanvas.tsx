@@ -4,6 +4,7 @@ import React, { useRef, useState, useEffect } from 'react'
 import { Loader2 } from 'lucide-react'
 import { KonvaCanvas } from './KonvaCanvasWrapper'
 import type { SlideLayerOverride } from '@/types/database'
+import type { TemplateLayerDef } from '@/lib/carousel/template-layers'
 
 interface EditorCanvasProps {
   imageUrl: string
@@ -17,6 +18,8 @@ interface EditorCanvasProps {
   isLiveTextMode: boolean
   isLoadingTextFree?: boolean
   onThumbnailUpdate?: (dataUrl: string) => void
+  /** Override layers from Figma DB (bypasses hardcoded TEMPLATE_LAYERS) */
+  figmaTemplateLayers?: TemplateLayerDef[]
 }
 
 export const EditorCanvas = React.memo(function EditorCanvas({
@@ -31,6 +34,7 @@ export const EditorCanvas = React.memo(function EditorCanvas({
   isLiveTextMode,
   isLoadingTextFree,
   onThumbnailUpdate,
+  figmaTemplateLayers,
 }: EditorCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const [containerSize, setContainerSize] = useState({ width: 600, height: 750 })
@@ -81,6 +85,7 @@ export const EditorCanvas = React.memo(function EditorCanvas({
         selectedLayer={selectedLayer}
         isLiveTextMode={isLiveTextMode}
         onThumbnailUpdate={onThumbnailUpdate}
+        figmaTemplateLayers={figmaTemplateLayers}
       />
     </div>
   )
