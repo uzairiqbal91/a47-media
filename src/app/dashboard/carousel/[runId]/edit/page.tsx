@@ -84,14 +84,18 @@ export default async function CarouselEditPage({ params }: PageProps) {
       carouselCopy.slides.map(s => s.template_id).filter(Boolean)
     ))
 
-    for (const tplId of figmaTemplateIds) {
-      const { data: layers } = await serviceClient
-        .from('figma_template_layers')
-        .select('*')
-        .eq('template_id', tplId)
-        .order('layer_order')
+    // Batch fetch all layers in one query (avoids N+1)
+    const { data: allLayers } = await serviceClient
+      .from('figma_template_layers')
+      .select('*')
+      .in('template_id', figmaTemplateIds)
+      .order('layer_order')
 
-      if (layers && layers.length > 0) {
+    if (allLayers && allLayers.length > 0) {
+      for (const tplId of figmaTemplateIds) {
+        const layers = allLayers.filter(l => l.template_id === tplId)
+        if (layers.length === 0) continue
+
         figmaTemplateLayers[tplId] = figmaLayersToTemplateLayers(layers)
 
         // Also build template limits from Figma layers if not already present

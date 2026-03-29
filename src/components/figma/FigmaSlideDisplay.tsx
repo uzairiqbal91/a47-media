@@ -33,15 +33,37 @@ interface FigmaSlideDisplayProps {
   containerWidth: number
 }
 
-// Cache templates in memory to avoid re-fetching between slides
-const templateCache = new Map<string, FigmaCanvasTemplate>()
+// Cache templates in memory to avoid re-fetching between slides.
+// TTL: 5 minutes. Max 50 entries (LRU eviction by insertion order).
+const CACHE_TTL_MS = 5 * 60 * 1000
+const CACHE_MAX_SIZE = 50
+const templateCache = new Map<string, { template: FigmaCanvasTemplate; cachedAt: number }>()
+
+function getCachedTemplate(id: string): FigmaCanvasTemplate | undefined {
+  const entry = templateCache.get(id)
+  if (!entry) return undefined
+  if (Date.now() - entry.cachedAt > CACHE_TTL_MS) {
+    templateCache.delete(id)
+    return undefined
+  }
+  return entry.template
+}
+
+function setCachedTemplate(id: string, template: FigmaCanvasTemplate) {
+  // Evict oldest if at capacity
+  if (templateCache.size >= CACHE_MAX_SIZE) {
+    const firstKey = templateCache.keys().next().value
+    if (firstKey) templateCache.delete(firstKey)
+  }
+  templateCache.set(id, { template, cachedAt: Date.now() })
+}
 
 export const FigmaSlideDisplay = forwardRef<FigmaSlideDisplayHandle, FigmaSlideDisplayProps>(
   function FigmaSlideDisplay({ templateId, slideContent, sourceImageUrl, containerWidth }, ref) {
   const [template, setTemplate] = useState<FigmaCanvasTemplate | null>(
-    templateCache.get(templateId) || null
+    getCachedTemplate(templateId) || null
   )
-  const [loading, setLoading] = useState(!templateCache.has(templateId))
+  const [loading, setLoading] = useState(!getCachedTemplate(templateId))
   const [error, setError] = useState<string | null>(null)
   const rendererRef = useRef<KonvaTemplateRendererHandle>(null)
 
@@ -53,8 +75,9 @@ export const FigmaSlideDisplay = forwardRef<FigmaSlideDisplayHandle, FigmaSlideD
   }))
 
   useEffect(() => {
-    if (templateCache.has(templateId)) {
-      setTemplate(templateCache.get(templateId)!)
+    const cached = getCachedTemplate(templateId)
+    if (cached) {
+      setTemplate(cached)
       setLoading(false)
       return
     }
@@ -88,7 +111,7 @@ export const FigmaSlideDisplay = forwardRef<FigmaSlideDisplayHandle, FigmaSlideD
           (lRes.data || []) as DbFigmaTemplateLayer[]
         )
 
-        templateCache.set(templateId, mapped)
+        setCachedTemplate(templateId, mapped)
         setTemplate(mapped)
         setLoading(false)
       } catch (err) {

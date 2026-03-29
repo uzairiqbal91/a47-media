@@ -7,6 +7,7 @@
  */
 
 import sharp from 'sharp'
+import { isAllowedImageHost } from '@/lib/ai/ai-image-models'
 import type { Layer } from './types'
 
 export interface ComposeServerOptions {
@@ -22,15 +23,29 @@ export interface ComposeServerOptions {
   }
 }
 
-/** Download an image URL and return its buffer, or null on failure */
+/** Download an image URL and return its buffer, or null on failure.
+ *  SSRF guard: only allows Supabase storage and Seedream CDN hostnames. */
 async function fetchImage(url: string): Promise<Buffer | null> {
   if (!url) return null
+  // Data URLs are always safe (client-composed images)
+  if (url.startsWith('data:')) return null
+  // SSRF guard: reject URLs not on the allowlist
+  if (!isAllowedImageHost(url)) {
+    console.warn(`[compose-server] SSRF blocked: ${new URL(url).hostname} not in allowlist`)
+    return null
+  }
   try {
     const response = await fetch(url, {
       signal: AbortSignal.timeout(15_000),
       headers: { 'User-Agent': 'A47-Composer/1.0' },
     })
     if (!response.ok) return null
+    // Content-Length guard: reject responses > 50MB
+    const contentLength = response.headers.get('content-length')
+    if (contentLength && parseInt(contentLength) > 50 * 1024 * 1024) {
+      console.warn(`[compose-server] Image too large: ${contentLength} bytes`)
+      return null
+    }
     const arrayBuf = await response.arrayBuffer()
     return Buffer.from(arrayBuf)
   } catch {
@@ -73,6 +88,12 @@ function parseColor(color: string): { r: number; g: number; b: number; alpha: nu
   }
 
   return { r: 0, g: 0, b: 0, alpha: 1 }
+}
+
+/** Sanitize font family name for safe SVG embedding */
+function sanitizeFontFamily(name: string): string {
+  // Strip anything that isn't alphanumeric, space, or hyphen
+  return name.replace(/[^a-zA-Z0-9\s\-]/g, '').trim() || 'Arial'
 }
 
 /** Escape XML special characters for SVG */
@@ -168,7 +189,7 @@ export async function composeSlideServer(options: ComposeServerOptions): Promise
         try {
           const resized = await sharp(shapeImg).resize(w, h, { fit: 'fill' }).png().toBuffer()
           composites.push({ input: resized, left: Math.max(0, x), top: Math.max(0, y) })
-        } catch { /* skip */ }
+        } catch (err) { console.warn(`[compose-server] Shape layer ${l.id} resize failed:`, err) }
       } else if (l.fillColor) {
         const { r: fr, g: fg, b: fb, alpha } = parseColor(l.fillColor)
         const rect = await sharp({
@@ -185,7 +206,7 @@ export async function composeSlideServer(options: ComposeServerOptions): Promise
         try {
           const resized = await sharp(overlayImg).resize(w, h, { fit: 'fill' }).png().toBuffer()
           composites.push({ input: resized, left: Math.max(0, x), top: Math.max(0, y) })
-        } catch { /* skip */ }
+        } catch (err) { console.warn(`[compose-server] Overlay layer ${l.id} resize failed:`, err) }
       } else if (l.fillColor) {
         const { r: fr, g: fg, b: fb, alpha } = parseColor(l.fillColor)
         const opacityAlpha = (l.opacity ?? 1) * alpha
@@ -211,7 +232,7 @@ export async function composeSlideServer(options: ComposeServerOptions): Promise
         try {
           const resized = await sharp(img).resize(w, h, { fit: 'fill' }).png().toBuffer()
           composites.push({ input: resized, left: Math.max(0, x), top: Math.max(0, y) })
-        } catch { /* skip */ }
+        } catch (err) { console.warn(`[compose-server] Decorative layer ${l.id} resize failed:`, err) }
       }
     }
 
@@ -261,7 +282,7 @@ export async function composeSlideServer(options: ComposeServerOptions): Promise
       const text = (l.requiresInput ? values[l.id] : l.textContent) || ''
       if (!text.trim()) continue
 
-      const fontFamily = l.fontFamily?.replace(/([a-z])([A-Z])/g, '$1 $2') || 'Arial'
+      const fontFamily = sanitizeFontFamily(l.fontFamily?.replace(/([a-z])([A-Z])/g, '$1 $2') || 'Arial')
       const fontWeight = l.fontWeight || 400
       const fontSize = l.fontSize || 16
       const textColor = l.textColor || '#000000'
@@ -294,8 +315,8 @@ export async function composeSlideServer(options: ComposeServerOptions): Promise
       // Background fill for text layer
       let bgRect = ''
       if (l.fillColor) {
-        const br = l.borderRadius || 0
-        bgRect = `<rect width="${w}" height="${h}" fill="${l.fillColor}" rx="${br}" ry="${br}"/>`
+        const br = Math.max(0, parseInt(String(l.borderRadius || 0)) || 0)
+        bgRect = `<rect width="${w}" height="${h}" fill="${escapeXml(l.fillColor)}" rx="${br}" ry="${br}"/>`
       }
 
       const svg = Buffer.from(`<svg width="${w}" height="${h}" xmlns="http://www.w3.org/2000/svg">${bgRect}${svgLines}</svg>`)
@@ -303,9 +324,9 @@ export async function composeSlideServer(options: ComposeServerOptions): Promise
     }
   }
 
-  // Apply all composites
+  // Apply all composites — single pipeline to avoid intermediate buffer allocation
   if (composites.length > 0) {
-    canvas = sharp(await canvas.toBuffer()).composite(composites).png()
+    return sharp(await canvas.toBuffer()).composite(composites).png().toBuffer()
   }
 
   return canvas.toBuffer()

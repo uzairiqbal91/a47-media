@@ -16,6 +16,7 @@
 export const maxDuration = 300
 
 import { NextRequest, NextResponse } from 'next/server'
+import { timingSafeEqual } from 'crypto'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter } from '@/lib/ai/openrouter'
 import { generateSingleImage } from '@/lib/ai/seedream'
@@ -63,9 +64,12 @@ export async function POST(
   try {
     const { id: runId } = await params
 
-    // 1. Auth check
+    // 1. Auth check (timing-safe comparison for internal secret)
     const internalSecret = request.headers.get('x-internal-secret')
-    const isInternalCall = internalSecret && internalSecret === process.env.SUPABASE_SERVICE_ROLE_KEY
+    const expectedSecret = process.env.SUPABASE_SERVICE_ROLE_KEY || ''
+    const isInternalCall = internalSecret
+      && internalSecret.length === expectedSecret.length
+      && timingSafeEqual(Buffer.from(internalSecret), Buffer.from(expectedSecret))
 
     if (!isInternalCall) {
       const supabase = await createClient()
@@ -121,14 +125,22 @@ export async function POST(
 
     console.log(`[render-figma-slides] Processing ${slides.length} slides for run ${runId}`)
 
-    // 3. Fetch template data from DB
+    // 3. Fetch template data from DB (with publisher ownership check)
     const templateIds = Array.from(new Set(slides.map(s => s.template_id).filter(Boolean)))
     console.log(`[render-figma-slides] Fetching ${templateIds.length} templates: ${templateIds.join(', ')}`)
+
+    // Get run's publisher_id for template ownership validation
+    const { data: runOwner } = await serviceClient
+      .from('runs')
+      .select('publisher_id')
+      .eq('id', runId)
+      .single()
 
     const { data: templateRows, error: tErr } = await serviceClient
       .from('figma_templates')
       .select('*')
       .in('id', templateIds)
+      .eq('publisher_id', runOwner?.publisher_id || '__none__')
 
     const { data: layerRows, error: lErr } = await serviceClient
       .from('figma_template_layers')
@@ -280,7 +292,7 @@ export async function POST(
           const { tempUrl } = await generateSingleImage(cleanPrompt, '2K', false)
 
           // Download from temp CDN URL and re-upload to Supabase
-          const imageRes = await fetch(tempUrl)
+          const imageRes = await fetch(tempUrl, { signal: AbortSignal.timeout(30_000) })
           if (!imageRes.ok) throw new Error(`Image download failed: ${imageRes.status}`)
           const imageBuffer = Buffer.from(await imageRes.arrayBuffer())
           const storagePath = `Graphic/${runId}/slide-${task.slideIdx + 1}-${task.inputName}.png`
@@ -309,8 +321,8 @@ export async function POST(
         }
       }
 
-      // Run in batches of 3 concurrent
-      const batchSize = 3
+      // Run in batches of 5 concurrent (configurable via env)
+      const batchSize = parseInt(process.env.FIGMA_IMAGE_BATCH_SIZE || '5')
       for (let batchStart = 0; batchStart < imageTasks.length; batchStart += batchSize) {
         const batchEnd = Math.min(batchStart + batchSize, imageTasks.length)
         const batchTasks = imageTasks.slice(batchStart, batchEnd)
@@ -411,19 +423,21 @@ export async function POST(
     console.log(`[render-figma-slides] ${composeSuccessCount}/${slides.length} slides composed successfully`)
 
     // 8. Save per-layer source image URLs into carousel_copy for editor
+    // Clone to avoid mutating the DB-fetched object in place
+    const updatedCarouselCopy = JSON.parse(JSON.stringify(carouselCopy))
     let carouselUpdated = false
     for (let i = 0; i < slides.length; i++) {
       const layerImages = slideImageMap.get(i)
       if (layerImages && layerImages.size > 0) {
-        if (!carouselCopy.slides[i].content) {
-          carouselCopy.slides[i].content = {}
+        if (!updatedCarouselCopy.slides[i].content) {
+          updatedCarouselCopy.slides[i].content = {}
         }
         for (const [, { inputName, url }] of layerImages) {
-          if (url) carouselCopy.slides[i].content[inputName] = url
+          if (url) updatedCarouselCopy.slides[i].content[inputName] = url
         }
         // Backward compat: first image also saved as image_url
         const firstUrl = Array.from(layerImages.values())[0]?.url
-        if (firstUrl) carouselCopy.slides[i].content.image_url = firstUrl
+        if (firstUrl) updatedCarouselCopy.slides[i].content.image_url = firstUrl
         carouselUpdated = true
       }
     }
@@ -434,7 +448,7 @@ export async function POST(
       updatePayload.generated_image_urls = composedUrls
     }
     if (carouselUpdated) {
-      updatePayload.carousel_copy = carouselCopy
+      updatePayload.carousel_copy = updatedCarouselCopy
     }
 
     if (Object.keys(updatePayload).length > 0) {

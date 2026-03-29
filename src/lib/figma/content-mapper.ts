@@ -119,7 +119,8 @@ export function normalizeFigmaSlideContent(
     }
   }
 
-  // Second pass: alias matching for unmatched template fields
+  // Second pass: forward-only alias matching for unmatched template fields
+  // For each template field, check if any content key matches one of its aliases
   for (const expectedName of expectedNames) {
     if (normalized[expectedName]) continue
     const aliases = getAliases(expectedName.toLowerCase())
@@ -130,15 +131,6 @@ export function normalizeFigmaSlideContent(
 
       // Check if content key matches an alias of the expected template field
       if (aliases.some(a => a.replace(/[_\s-]/g, '') === keyNorm)) {
-        normalized[expectedName] = value
-        usedKeys.add(key)
-        break
-      }
-
-      // Reverse: content key's aliases might match the expected template field
-      const keyAliases = getAliases(keyNorm)
-      const expectedNorm = expectedName.toLowerCase().replace(/[_\s-]/g, '')
-      if (keyAliases.some(a => a.replace(/[_\s-]/g, '') === expectedNorm)) {
         normalized[expectedName] = value
         usedKeys.add(key)
         break
