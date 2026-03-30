@@ -11,8 +11,8 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
-import { callOpenRouterVision, GEMINI_FLASH_MODEL } from '@/lib/ai/openrouter'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { callOpenRouter, callOpenRouterVision, GEMINI_FLASH_MODEL } from '@/lib/ai/openrouter'
 import {
   SEEDREAM_MODEL,
   SEEDREAM_ENDPOINT,
@@ -211,7 +211,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid request body' }, { status: 400 })
     }
 
-    const { videoId, refinedPrompt, referenceFrameUrl, frames, retryCount, previousMismatch } = body as Record<string, unknown>
+    const { videoId, refinedPrompt, referenceFrameUrl, frames, retryCount, previousMismatch, imagePrompt } = body as Record<string, unknown>
 
     if (!videoId || typeof videoId !== 'string') {
       return NextResponse.json({ error: 'videoId is required' }, { status: 400 })
@@ -274,10 +274,38 @@ export async function POST(request: NextRequest) {
     let mismatchSummary = ''
     let correctedPrompt: string
 
-    if (hasRefinedPrompt) {
-      // ── Direct mode: use refined prompt from chat as-is ──
-      // Convert video prompt to image prompt (strip motion/camera/audio directions)
-      correctedPrompt = (refinedPrompt as string).trim()
+    // Optional: client can pass an edited image prompt directly (skip LLM conversion)
+    const hasImagePrompt = typeof imagePrompt === 'string' && imagePrompt.trim().length > 0
+
+    if (hasImagePrompt) {
+      // ── User-edited image prompt: use as-is ──
+      correctedPrompt = (imagePrompt as string).trim()
+    } else if (hasRefinedPrompt) {
+      // ── Direct mode: convert video prompt → static image prompt via LLM ──
+      // Video prompts contain motion/camera/audio directions that confuse Seedream
+      const videoPromptText = (refinedPrompt as string).trim()
+      try {
+        correctedPrompt = await callOpenRouter(
+          `You convert video generation prompts into static image generation prompts for Seedream 5.0.
+
+RULES:
+- Remove ALL motion directions (camera movements, dollies, pans, zooms, tracking shots)
+- Remove ALL audio/dialogue references (speech, narration, music, ambient sounds, "he says...")
+- Remove ALL temporal language (then, slowly, gradually, transitions)
+- Keep ALL visual details: subject appearance, clothing, expression, pose, background, lighting, colors, composition
+- Output ONLY the converted image prompt, nothing else
+- NEVER include any text, words, titles, captions, or typography in the prompt
+- The result should describe a single still frame`,
+          videoPromptText,
+          { model: GEMINI_FLASH_MODEL, temperature: 0.2, maxTokens: 512, timeout: 10_000 }
+        )
+        if (!correctedPrompt || correctedPrompt.length < 10) {
+          correctedPrompt = videoPromptText // fallback to raw prompt
+        }
+      } catch (err) {
+        console.error('[Swap Frame] Video→image prompt conversion failed, using raw prompt:', (err as Error).message)
+        correctedPrompt = videoPromptText
+      }
     } else {
       // ── Analysis mode: capture frames → Gemini analysis → corrected prompt ──
 
@@ -372,13 +400,33 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // 10. Serve Seedream CDN URL immediately — no reupload needed.
-    // The CDN URL (24h TTL) is consumed immediately as firstFrameUrl for video generation.
-    // No background reupload: it would create orphaned files in Supabase with no DB tracking.
+    // 10. Download from CDN + reupload to Supabase for a permanent URL
+    // CDN URLs expire after ~24h, so we must return a Supabase URL to prevent 410 errors
     recordAttempt(user.id)
 
+    const userId = user.id
+    let frameUrl = tempUrl // CDN URL as fallback
+    try {
+      const dlRes = await fetch(tempUrl, { signal: AbortSignal.timeout(15_000) })
+      if (!dlRes.ok) throw new Error(`Download failed: ${dlRes.status}`)
+      const buf = Buffer.from(await dlRes.arrayBuffer())
+      const ct = dlRes.headers.get('content-type') || 'image/jpeg'
+      const ext = ct.includes('png') ? 'png' : 'jpg'
+      const svc = await createServiceClient()
+      const path = `${userId}/uploads/swap-${Date.now()}.${ext}`
+      const { error } = await svc.storage.from('ai_videos').upload(path, buf, { contentType: ct, upsert: false })
+      if (!error) {
+        const { data: publicData } = svc.storage.from('ai_videos').getPublicUrl(path)
+        frameUrl = publicData.publicUrl
+        console.log(`[Swap Frame] Reupload complete: ${path}`)
+      } else {
+        console.error('[Swap Frame] Reupload failed, using CDN URL:', error.message)
+      }
+    } catch (err) {
+      console.error('[Swap Frame] Reupload error, using CDN URL:', (err as Error).message)
+    }
     return NextResponse.json({
-      frameUrl: tempUrl,
+      frameUrl,
       mismatchSummary,
       correctedPrompt,
     })

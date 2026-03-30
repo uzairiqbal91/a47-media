@@ -169,6 +169,32 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Last frame requires a first frame' }, { status: 400 })
   }
 
+  // Verify CDN frame URLs are still reachable (they expire after ~24h)
+  // Only check non-Supabase URLs (CDN URLs from swap-frame immediate serve)
+  // Run checks in parallel to avoid stacking 5s timeouts
+  const cdnChecks = (['firstFrameUrl', 'lastFrameUrl'] as const).map(async (label) => {
+    const url = label === 'firstFrameUrl' ? firstFrameUrl : lastFrameUrl
+    if (!url || url.startsWith(FRAME_URL_PREFIX)) return null
+    try {
+      const check = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(5_000) })
+      if (!check.ok) {
+        return { label, reason: 'expired' as const }
+      }
+    } catch {
+      return { label, reason: 'unreachable' as const }
+    }
+    return null
+  })
+  const cdnResults = await Promise.all(cdnChecks)
+  const cdnFailure = cdnResults.find(r => r !== null)
+  if (cdnFailure) {
+    const frameName = cdnFailure.label === 'firstFrameUrl' ? 'first' : 'last'
+    const msg = cdnFailure.reason === 'expired'
+      ? `The ${frameName} frame image has expired. Please regenerate it using Swap Frame.`
+      : `The ${frameName} frame image is unreachable. Please regenerate it using Swap Frame.`
+    return NextResponse.json({ error: msg }, { status: 410 })
+  }
+
   // Validate optional parentVideoId — must be owned by this user
   // Note: parent_video_id column requires migration 20260317_add_parent_video_id.sql
   let validatedParentVideoId: string | null = null

@@ -72,10 +72,11 @@ export async function POST(request: NextRequest) {
         mimeType: 'image/jpeg',
       }))
     } else {
-      // Fallback: extract keyframes server-side (requires ffmpeg)
-      const { extractKeyframes } = await import('@/lib/ai/extract-keyframes')
-      const extracted = await extractKeyframes(video_url as string)
-      imagesToAnalyze = extracted.map(b64 => ({ base64: b64, mimeType: 'image/jpeg' }))
+      // ffmpeg/ffprobe not available on Vercel serverless — client must send frames
+      return NextResponse.json(
+        { error: 'Client-side frames required. Please capture frames in the browser and send as frames[].' },
+        { status: 400 }
+      )
     }
 
     const analysis = await callOpenRouterVision(

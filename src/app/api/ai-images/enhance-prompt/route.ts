@@ -62,7 +62,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Invalid request body' }, { status: 400 })
   }
 
-  const { prompt, referenceImageUrl } = body as Record<string, unknown>
+  const { prompt, referenceImageUrl, referenceImageUrls } = body as Record<string, unknown>
 
   if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
     return NextResponse.json({ error: 'Prompt is required' }, { status: 400 })
@@ -72,27 +72,35 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Prompt too long' }, { status: 400 })
   }
 
-  // SSRF validation: reference URL must point to user's own Supabase uploads
-  const refUrl = typeof referenceImageUrl === 'string' ? referenceImageUrl : undefined
-  if (!isValidImageUrl(refUrl, user.id)) {
-    return NextResponse.json({ error: 'Image URL must be uploaded through the upload endpoint' }, { status: 400 })
+  // Normalize: accept both single URL (backward compat) and array
+  const refUrls: string[] = Array.isArray(referenceImageUrls)
+    ? (referenceImageUrls as string[]).filter(u => typeof u === 'string').slice(0, 14)
+    : typeof referenceImageUrl === 'string'
+      ? [referenceImageUrl]
+      : []
+
+  // SSRF validation: all reference URLs must point to user's own Supabase uploads
+  for (const url of refUrls) {
+    if (!isValidImageUrl(url, user.id)) {
+      return NextResponse.json({ error: 'Image URL must be uploaded through the upload endpoint' }, { status: 400 })
+    }
   }
 
   try {
     // Run vision pre-pass and topic classifier in parallel
-    const visionPromise = refUrl
+    const visionPromise = refUrls.length > 0
       ? (async () => {
           try {
             const visionDescription = await callOpenRouterVision(
-              'You describe images concisely for an image generation AI. Focus on: subject appearance, setting/environment, lighting, color palette, composition, and artistic style. Be factual and brief — max 150 words.',
-              [{ url: refUrl }],
-              'Describe this reference image briefly.',
-              { temperature: 0.2, maxTokens: 250, timeout: 10_000, model: 'google/gemini-2.0-flash-001' }
+              'You describe images concisely for an image generation AI. Focus on: subject appearance, setting/environment, lighting, color palette, composition, and artistic style. Be factual and brief — max 150 words per image.',
+              refUrls.map(url => ({ url })),
+              refUrls.length === 1 ? 'Describe this reference image briefly.' : `Describe these ${refUrls.length} reference images briefly.`,
+              { temperature: 0.2, maxTokens: 250 * refUrls.length, timeout: 15_000, model: 'google/gemini-2.0-flash-001' }
             )
-            return `The user attached a reference image. Here's what's in it:\n${visionDescription.trim()}\nThe prompt should describe the desired output while drawing visual inspiration from this reference — don't just re-describe it.`
+            return `The user attached ${refUrls.length} reference image${refUrls.length > 1 ? 's' : ''}. Here's what's in ${refUrls.length > 1 ? 'them' : 'it'}:\n${visionDescription.trim()}\nThe prompt should describe the desired output while drawing visual inspiration from ${refUrls.length > 1 ? 'these references' : 'this reference'} — don't just re-describe ${refUrls.length > 1 ? 'them' : 'it'}.`
           } catch (err) {
             console.error('[Enhance Image] Vision pre-pass failed:', err)
-            return 'The user has attached a reference image. Incorporate its visual style into the enhanced prompt.'
+            return `The user has attached ${refUrls.length} reference image${refUrls.length > 1 ? 's' : ''}. Incorporate their visual style into the enhanced prompt.`
           }
         })()
       : Promise.resolve('')

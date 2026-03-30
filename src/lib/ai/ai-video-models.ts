@@ -7,7 +7,7 @@ export const AI_VIDEO_MODELS = {
   'seedance-1-5': {
     label: 'Seedance 1.5',
     provider: 'byteplus-modelark' as const,
-    modelId: 'ep-20260327151345-cgh2r',
+    modelId: 'seedance-1-5-pro-251215',
     description: 'BytePlus — high motion, cinematic quality, built-in audio',
     maxPromptChars: 1500,
     maxNegativePromptChars: 500,
@@ -127,4 +127,5 @@ export interface AiVideoGeneration {
   completed_at?: string | null
   queue_position?: number | null
   parent_video_id?: string | null
+  reupload_status?: 'pending' | 'uploading' | 'completed' | 'failed' | null
 }

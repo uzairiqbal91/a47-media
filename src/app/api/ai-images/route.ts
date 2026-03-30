@@ -12,6 +12,7 @@ import {
   MAX_PROMPT_LENGTH,
   MAX_NEGATIVE_PROMPT_LENGTH,
   MAX_BATCH_SIZE,
+  MAX_REFERENCE_IMAGES,
   VALID_SIZES,
   STORAGE_BUCKET,
 } from '@/lib/ai/ai-image-models'
@@ -49,8 +50,16 @@ export async function POST(request: NextRequest) {
       count = 1,
       negative_prompt,
       reference_image_url,
+      reference_image_urls,
       watermark = false,
     } = body
+
+    // Normalize reference images: accept both single URL and array
+    const refUrls: string[] = Array.isArray(reference_image_urls)
+      ? reference_image_urls.slice(0, MAX_REFERENCE_IMAGES)
+      : reference_image_url
+        ? [reference_image_url]
+        : []
 
     // Validate prompt
     if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
@@ -73,9 +82,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: `Negative prompt must be ${MAX_NEGATIVE_PROMPT_LENGTH} characters or fewer` }, { status: 400 })
     }
 
-    // Validate reference image URL (SSRF guard)
-    if (reference_image_url && !isAllowedReferenceUrl(reference_image_url)) {
-      return NextResponse.json({ error: 'Reference image must be from our storage' }, { status: 400 })
+    // Validate reference image URLs (SSRF guard)
+    for (const refUrl of refUrls) {
+      if (typeof refUrl !== 'string' || !isAllowedReferenceUrl(refUrl)) {
+        return NextResponse.json({ error: 'All reference images must be from our storage' }, { status: 400 })
+      }
     }
 
     // Check per-user concurrency (max 4 concurrent)
@@ -120,7 +131,7 @@ export async function POST(request: NextRequest) {
       negative_prompt: negative_prompt?.trim() || null,
       size,
       status: 'pending' as const,
-      reference_image_url: reference_image_url || null,
+      reference_image_url: refUrls.length > 0 ? JSON.stringify(refUrls) : null,
     }))
 
     const { data: insertedRows, error: insertError } = await supabase
@@ -161,7 +172,7 @@ export async function POST(request: NextRequest) {
             size,
             watermark,
             negative_prompt?.trim(),
-            reference_image_url || undefined,
+            refUrls.length > 0 ? refUrls : undefined,
           )
 
           const ext = 'png'

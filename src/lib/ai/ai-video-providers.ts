@@ -14,6 +14,7 @@ import { AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 
 const ALLOWED_VIDEO_HOSTS = [
   'ark.ap-southeast.bytepluses.com',
+  'ark-content-generation-ap-southeast-1.bytepluses.com', // BytePlus content CDN
   'volces.com',                                 // Seedance video CDN (*.tos-ap-southeast-1.volces.com)
   'tos-cn-i-qvj2lq49k0.cloud.bytedance.com',  // BytePlus CDN
   'tos-s-drcn-cn.cloud.huawei.com',            // Occasional BytePlus CDN
