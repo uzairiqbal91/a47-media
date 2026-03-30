@@ -1,9 +1,10 @@
 /**
- * Save carousel copy (text edits + layer overrides) without re-rendering.
- * Uses read-modify-write on content_outputs.carousel_copy.
+ * Save carousel copy (text edits + layer overrides) without VPS re-rendering.
+ * Optionally accepts rendered PNG data URLs (client-side Konva exports),
+ * uploads them to Supabase storage, and updates generated_image_urls.
  *
  * PATCH /api/carousel/[runId]/save-overrides
- * Body: { slides: CarouselSlideCopy[] }
+ * Body: { slides: CarouselSlideCopy[], rendered_pngs?: Record<number, string> }
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -39,7 +40,10 @@ export async function PATCH(
 
     // 3. Parse body
     const body = await request.json()
-    const { slides } = body as { slides: CarouselCopy['slides'] }
+    const { slides, rendered_pngs } = body as {
+      slides: CarouselCopy['slides']
+      rendered_pngs?: Record<string, string> // slideIndex → data URL
+    }
 
     if (!Array.isArray(slides)) {
       return NextResponse.json({ error: 'slides array is required' }, { status: 400 })
@@ -49,7 +53,7 @@ export async function PATCH(
     const serviceClient = await createServiceClient()
     const { data: contentOutput, error: coError } = await serviceClient
       .from('content_outputs')
-      .select('id, carousel_copy')
+      .select('id, carousel_copy, generated_image_urls')
       .eq('run_id', runId)
       .eq('is_current', true)
       .single()
@@ -63,7 +67,7 @@ export async function PATCH(
       return NextResponse.json({ error: 'No carousel copy found' }, { status: 404 })
     }
 
-    // 5. Merge: update each slide's content and layer_overrides
+    // 5. Merge: update each slide's content, layer_overrides, image_url, and template_id
     const updatedCopy: CarouselCopy = {
       ...existingCopy,
       slides: existingCopy.slides.map((existingSlide, i) => {
@@ -74,14 +78,70 @@ export async function PATCH(
           content: incomingSlide.content ?? existingSlide.content,
           word_counts: incomingSlide.word_counts ?? existingSlide.word_counts,
           layer_overrides: incomingSlide.layer_overrides ?? existingSlide.layer_overrides,
+          // Persist image changes (e.g. AI-generated replacement images)
+          image_url: incomingSlide.image_url ?? existingSlide.image_url,
+          // Persist template changes (from Change Template feature)
+          template_id: incomingSlide.template_id ?? existingSlide.template_id,
         }
       }),
     }
 
-    // 6. Write back
+    // 6. Upload rendered PNGs if provided
+    let updatedImageUrls = contentOutput.generated_image_urls as string[] | null
+
+    if (rendered_pngs && typeof rendered_pngs === 'object') {
+      const existingUrls = [...(updatedImageUrls ?? [])]
+
+      for (const [indexStr, dataUrl] of Object.entries(rendered_pngs)) {
+        const slideIdx = Number(indexStr)
+        if (Number.isNaN(slideIdx) || slideIdx < 0 || slideIdx >= existingUrls.length) continue
+        if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) continue
+
+        try {
+          // Convert data URL to buffer
+          const base64 = dataUrl.split(',')[1]
+          if (!base64) continue
+          const buffer = Buffer.from(base64, 'base64')
+
+          // Upload to Supabase storage
+          const path = `GraphicEdits/${runId}/slide-${slideIdx}-${Date.now()}.png`
+          const { error: uploadError } = await serviceClient.storage
+            .from('A47')
+            .upload(path, buffer, {
+              contentType: 'image/png',
+              upsert: true,
+            })
+
+          if (uploadError) {
+            console.error(`[Save Overrides] Upload error for slide ${slideIdx}:`, uploadError.message)
+            continue
+          }
+
+          // Get public URL
+          const { data: urlData } = serviceClient.storage
+            .from('A47')
+            .getPublicUrl(path)
+
+          if (urlData?.publicUrl) {
+            existingUrls[slideIdx] = urlData.publicUrl
+          }
+        } catch (err) {
+          console.error(`[Save Overrides] PNG upload error for slide ${slideIdx}:`, err)
+        }
+      }
+
+      updatedImageUrls = existingUrls
+    }
+
+    // 7. Write back
+    const updatePayload: Record<string, unknown> = { carousel_copy: updatedCopy }
+    if (updatedImageUrls !== contentOutput.generated_image_urls) {
+      updatePayload.generated_image_urls = updatedImageUrls
+    }
+
     const { error: updateError } = await serviceClient
       .from('content_outputs')
-      .update({ carousel_copy: updatedCopy })
+      .update(updatePayload)
       .eq('id', contentOutput.id)
 
     if (updateError) {
@@ -89,7 +149,7 @@ export async function PATCH(
       return NextResponse.json({ error: 'Failed to save' }, { status: 500 })
     }
 
-    return NextResponse.json({ ok: true })
+    return NextResponse.json({ ok: true, generated_image_urls: updatedImageUrls })
   } catch (error) {
     console.error('[Save Overrides] Error:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

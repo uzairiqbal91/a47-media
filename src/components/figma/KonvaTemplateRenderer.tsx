@@ -126,7 +126,7 @@ function fitTextToBox(
   const measureNode = new KonvaLib.Text({
     text: trimmed,
     width: maxWidth,
-    wrap: 'char',
+    wrap: 'word',
     fontFamily,
     fontStyle,
     lineHeight,
@@ -192,6 +192,7 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
       layers,
       values,
       background,
+      previewUrl,
       containerWidth,
       containerHeight,
       interactive = false,
@@ -823,7 +824,7 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                       width={lw}
                       height={lh}
                       text={text}
-                      wrap="char"
+                      wrap="word"
                       fontSize={fontSize}
                       fontFamily={fontFamily}
                       fontStyle={fontStyle}

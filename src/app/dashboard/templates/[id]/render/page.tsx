@@ -17,35 +17,8 @@ import { ArrowLeft, Download, Loader2, AlertCircle, Info, ChevronDown, Monitor }
 import { getTemplate } from '@/lib/figma/api'
 import { decodeAutomationConfig, applyAutomationConfig, loadTemplateOverrides, mergeTemplateWithOverrides } from '@/lib/figma/template-storage'
 import type { FigmaCanvasTemplate } from '@/lib/figma/types'
+import { getFormatPresets, type FormatPreset } from '@/lib/figma/format-presets'
 import Link from 'next/link'
-
-// --- Format Presets ---
-
-interface FormatPreset {
-  id: string
-  label: string
-  description: string
-  width: number
-  height: number
-}
-
-function getFormatPresets(nativeW: number, nativeH: number): FormatPreset[] {
-  return [
-    // Original
-    { id: 'original', label: 'Original', description: `${nativeW}x${nativeH} — Template size`, width: nativeW, height: nativeH },
-    // Square
-    { id: 'ig-post', label: 'Instagram Post', description: '1080x1080 — Square 1:1', width: 1080, height: 1080 },
-    // Vertical
-    { id: 'ig-portrait', label: 'Instagram Portrait', description: '1080x1350 — 4:5 ratio', width: 1080, height: 1350 },
-    { id: 'ig-story', label: 'Story / Reels / TikTok', description: '1080x1920 — 9:16 vertical', width: 1080, height: 1920 },
-    { id: 'pinterest', label: 'Pinterest Pin', description: '1000x1500 — 2:3 vertical', width: 1000, height: 1500 },
-    // Landscape
-    { id: 'fb-post', label: 'Facebook Post', description: '1200x630 — Landscape', width: 1200, height: 630 },
-    { id: 'x-post', label: 'X (Twitter) Post', description: '1600x900 — 16:9 ratio', width: 1600, height: 900 },
-    { id: 'linkedin', label: 'LinkedIn Post', description: '1200x627 — Landscape', width: 1200, height: 627 },
-    { id: 'yt-thumb', label: 'YouTube Thumbnail', description: '1280x720 — 16:9 HD', width: 1280, height: 720 },
-  ]
-}
 
 // --- Page ---
 
