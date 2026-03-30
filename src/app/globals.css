@@ -213,4 +213,56 @@
     transform: translateX(100%);
     transition: transform 0.6s ease-out;
   }
+
+  /* Billing: continuous shimmer border on Most Popular card */
+  .billing-shimmer-border {
+    position: relative;
+    overflow: hidden;
+  }
+  .billing-shimmer-border::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      105deg,
+      transparent 0%,
+      transparent 35%,
+      hsl(var(--primary) / 0.12) 45%,
+      hsl(var(--primary) / 0.25) 50%,
+      hsl(var(--primary) / 0.12) 55%,
+      transparent 65%,
+      transparent 100%
+    );
+    background-size: 200% 100%;
+    animation: billing-shimmer 3s infinite linear;
+    pointer-events: none;
+    border-radius: inherit;
+  }
+  @keyframes billing-shimmer {
+    0% { background-position: 200% 0; }
+    100% { background-position: -200% 0; }
+  }
+
+  /* Billing: Zap icon idle glow pulse */
+  .billing-zap-glow {
+    animation: billing-zap-pulse 3s ease-in-out infinite;
+  }
+  @keyframes billing-zap-pulse {
+    0%, 100% {
+      box-shadow: 0 0 0 0 hsl(var(--primary) / 0);
+    }
+    50% {
+      box-shadow: 0 0 20px 4px hsl(var(--primary) / 0.15);
+    }
+  }
+
+  /* Billing: one-time Zap energy burst (toggled via JS) */
+  .billing-zap-burst {
+    animation: billing-zap-energy 0.5s ease-out forwards;
+  }
+  @keyframes billing-zap-energy {
+    0% { transform: scale(1); box-shadow: 0 0 0 0 hsl(var(--primary) / 0); }
+    40% { transform: scale(1.2); box-shadow: 0 0 30px 8px hsl(var(--primary) / 0.4); }
+    100% { transform: scale(1); box-shadow: 0 0 0 0 hsl(var(--primary) / 0); }
+  }
 }

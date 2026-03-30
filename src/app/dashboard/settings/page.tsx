@@ -33,10 +33,10 @@ export default async function SettingsPage() {
   return (
     <div className="max-w-4xl mx-auto">
       <div className="mb-8">
-        <h1 className="text-3xl font-bold text-foreground mb-2 font-display">
+        <h1 className="text-3xl lg:text-4xl font-bold text-foreground mb-2 font-display tracking-tight">
           Settings
         </h1>
-        <p className="text-muted-foreground font-sans">
+        <p className="text-sm text-muted-foreground font-sans">
           Manage your account settings, preferences, and billing
         </p>
       </div>
