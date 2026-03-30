@@ -13,7 +13,7 @@ export function LowCreditBanner({ creditBalance }: LowCreditBannerProps) {
   if (creditBalance === null || creditBalance >= LOW_CREDIT_THRESHOLD) return null
 
   return (
-    <div className="bg-primary/10 border border-primary/20 rounded-[4px] px-4 py-3 mx-4 mt-2 flex items-center justify-between gap-4">
+    <div className="bg-primary/10 border border-primary/20 rounded-lg px-4 py-3 mx-4 mt-2 flex items-center justify-between gap-4">
       <div className="flex items-center gap-2 text-sm text-foreground">
         <Zap className="h-4 w-4 text-primary flex-shrink-0" />
         <span>

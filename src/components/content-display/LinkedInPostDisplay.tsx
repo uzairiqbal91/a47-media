@@ -81,7 +81,7 @@ export function LinkedInPostDisplay({ data }: LinkedInPostDisplayProps) {
       {/* Meta bar below card */}
       <div className="mt-3 flex items-center justify-between">
         <div className="flex items-center gap-3 text-xs text-muted-foreground">
-          <span className={`font-semibold ${wordCount > 150 ? 'text-red-600' : 'text-muted-foreground'}`}>
+          <span className={`font-semibold ${wordCount > 150 ? 'text-destructive' : 'text-muted-foreground'}`}>
             {wordCount} / 150 words
           </span>
         </div>

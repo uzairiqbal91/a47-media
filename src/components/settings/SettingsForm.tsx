@@ -436,7 +436,7 @@ if (didMatch) {
             <TabsTrigger
               key={tab.value}
               value={tab.value}
-              className="font-['Montserrat',sans-serif] font-semibold px-2 py-2.5 rounded-md data-[state=active]:bg-primary data-[state=active]:text-white data-[state=active]:shadow-sm flex items-center justify-center gap-2 transition-all"
+              className="font-sans font-semibold px-2 py-2.5 rounded-md data-[state=active]:bg-primary data-[state=active]:text-white data-[state=active]:shadow-sm flex items-center justify-center gap-2 transition-all"
             >
               <tab.icon className="h-4 w-4" />
               <span className="hidden sm:inline">{tab.label}</span>
@@ -484,7 +484,7 @@ if (didMatch) {
                       style={{ backgroundColor: AVATAR_BG_COLORS[avatarColorIndex] }}
                     >
                       <span
-                        className="font-['Saira_Semi_Condensed',sans-serif] text-4xl font-bold"
+                        className="font-display text-4xl font-bold"
                         style={{ color: AVATAR_TEXT_COLORS[avatarColorIndex] }}
                       >
                         {getInitials(name, user.email || '')}
@@ -502,7 +502,7 @@ if (didMatch) {
                   )}
                 </div>
 
-                <h3 className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-lg text-foreground">
+                <h3 className="font-display font-bold text-lg text-foreground">
                   {name || 'Your Name'}
                 </h3>
                 <p className="text-xs text-muted-foreground mb-4">{user.email}</p>
@@ -543,7 +543,7 @@ if (didMatch) {
 
               {/* Interests */}
               <div className="rounded-lg border bg-card p-6">
-                <label className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-lg text-foreground block mb-3">
+                <label className="font-display font-bold text-lg text-foreground block mb-3">
                   Interests
                 </label>
                 <HybridInterestsSelector
@@ -557,32 +557,32 @@ if (didMatch) {
             <div className="lg:col-span-2 space-y-6">
               {/* Personal Info */}
               <div className="rounded-lg border bg-card p-6">
-                <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold text-foreground mb-1">
+                <h3 className="font-display text-xl font-bold text-foreground mb-1">
                   Personal Information
                 </h3>
                 <p className="text-sm text-muted-foreground mb-6">Update your public profile details and contact information.</p>
                 <form onSubmit={handleUpdateProfile} className="space-y-4">
                   <div className="grid md:grid-cols-2 gap-4">
                     <div className="space-y-2">
-                      <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
+                      <Label className="font-sans font-semibold text-xs uppercase text-muted-foreground">
                         Full Name
                       </Label>
                       <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Your name" className="h-11" />
                     </div>
                     <div className="space-y-2">
-                      <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
+                      <Label className="font-sans font-semibold text-xs uppercase text-muted-foreground">
                         Email
                       </Label>
                       <Input type="email" value={user.email || ''} disabled className="h-11 bg-muted text-muted-foreground cursor-not-allowed" />
                     </div>
                     <div className="space-y-2">
-                      <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
+                      <Label className="font-sans font-semibold text-xs uppercase text-muted-foreground">
                         Phone Number
                       </Label>
                       <Input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+1 (555) 000-0000" className="h-11" />
                     </div>
                     <div className="space-y-2" ref={timezoneRef}>
-                      <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
+                      <Label className="font-sans font-semibold text-xs uppercase text-muted-foreground">
                         Timezone
                       </Label>
                       <div className="relative">
@@ -626,7 +626,7 @@ if (didMatch) {
                     </div>
                   </div>
                   <div className="space-y-2">
-                    <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
+                    <Label className="font-sans font-semibold text-xs uppercase text-muted-foreground">
                       Short Bio
                     </Label>
                     <textarea
@@ -634,14 +634,14 @@ if (didMatch) {
                       onChange={(e) => setBio(e.target.value)}
                       placeholder="Tell us about yourself..."
                       rows={3}
-                      className="flex w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 resize-none min-h-[100px] font-['Montserrat',sans-serif]"
+                      className="flex w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 resize-none min-h-[100px] font-sans"
                     />
                   </div>
                   <div className="flex justify-end pt-4 border-t">
                     <Button
                       type="submit"
                       disabled={profileLoading}
-                      className="bg-primary hover:bg-primary/85 text-white font-['Montserrat',sans-serif] font-bold px-8 shadow-lg shadow-red-200"
+                      className="bg-primary hover:bg-primary/85 text-white font-sans font-bold px-8 shadow-lg shadow-red-200"
                     >
                       {profileLoading ? 'Saving...' : 'Save Profile Changes'}
                     </Button>
@@ -657,7 +657,7 @@ if (didMatch) {
                     <Shield className="h-5 w-5" />
                   </div>
                   <div>
-                    <h4 className="font-['Montserrat',sans-serif] font-bold text-sm text-foreground">Account Security</h4>
+                    <h4 className="font-sans font-bold text-sm text-foreground">Account Security</h4>
                     <p className="text-xs text-muted-foreground">Manage your password and account security</p>
                   </div>
                 </div>
@@ -680,11 +680,11 @@ if (didMatch) {
           {/* Notification Preferences */}
           <div className="rounded-lg border bg-card p-6 space-y-6">
             <div>
-              <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold text-foreground">
+              <h3 className="font-display text-xl font-bold text-foreground">
                 Notification Preferences
               </h3>
               {prefSaving && (
-                <p className="text-xs text-primary font-['Montserrat',sans-serif] mt-1">Saving...</p>
+                <p className="text-xs text-primary font-sans mt-1">Saving...</p>
               )}
             </div>
 
@@ -692,8 +692,8 @@ if (didMatch) {
               {/* Automation Rules */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 py-4 border-b">
                 <div className="max-w-md">
-                  <h4 className="font-['Montserrat',sans-serif] font-bold text-foreground">Automation Rules</h4>
-                  <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+                  <h4 className="font-sans font-bold text-foreground">Automation Rules</h4>
+                  <p className="text-sm text-muted-foreground font-sans">
                     Define how the AI handles automated content generation.
                   </p>
                 </div>
@@ -704,7 +704,7 @@ if (didMatch) {
                     debouncedSavePreferences({ automation_rule: value })
                   }}
                 >
-                  <SelectTrigger className="w-[180px] font-['Montserrat',sans-serif] font-semibold">
+                  <SelectTrigger className="w-[180px] font-sans font-semibold">
                     <SelectValue placeholder="Select rule" />
                   </SelectTrigger>
                   <SelectContent>
@@ -717,11 +717,11 @@ if (didMatch) {
 
               <div className="flex items-center justify-between py-4 border-b">
                 <div>
-                  <p className="text-sm font-semibold text-foreground font-['Montserrat',sans-serif]">Email Notifications</p>
-                  <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                  <p className="text-sm font-semibold text-foreground font-sans">Email Notifications</p>
+                  <p className="text-xs text-muted-foreground font-sans">
                     Receive email updates about your content
                   </p>
-                  <p className="text-[10px] text-primary/70 font-['Montserrat',sans-serif] mt-0.5">
+                  <p className="text-[10px] text-primary/70 font-sans mt-0.5">
                     Email delivery coming soon — in-app notifications are active now
                   </p>
                 </div>
@@ -736,8 +736,8 @@ if (didMatch) {
 
               <div className="flex items-center justify-between py-4 border-b">
                 <div>
-                  <p className="text-sm font-semibold text-foreground font-['Montserrat',sans-serif]">Content Alerts</p>
-                  <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">Get notified when automated content is ready</p>
+                  <p className="text-sm font-semibold text-foreground font-sans">Content Alerts</p>
+                  <p className="text-xs text-muted-foreground font-sans">Get notified when automated content is ready</p>
                 </div>
                 <Switch
                   checked={contentAlerts}
@@ -750,8 +750,8 @@ if (didMatch) {
 
               <div className="flex items-center justify-between py-4">
                 <div>
-                  <p className="text-sm font-semibold text-foreground font-['Montserrat',sans-serif]">Weekly Digest</p>
-                  <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">Weekly summary of trending topics and content performance</p>
+                  <p className="text-sm font-semibold text-foreground font-sans">Weekly Digest</p>
+                  <p className="text-xs text-muted-foreground font-sans">Weekly summary of trending topics and content performance</p>
                 </div>
                 <Switch
                   checked={weeklyDigest}
@@ -767,10 +767,10 @@ if (didMatch) {
           {/* Content Defaults */}
           <div className="rounded-lg border bg-card p-6 space-y-6">
             <div>
-              <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold text-foreground">
+              <h3 className="font-display text-xl font-bold text-foreground">
                 Content Defaults
               </h3>
-              <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+              <p className="text-sm text-muted-foreground font-sans">
                 Set defaults to speed up your content creation workflow.
               </p>
             </div>
@@ -778,12 +778,12 @@ if (didMatch) {
             <div className="grid md:grid-cols-2 gap-6">
               {/* Default Lens */}
               <div className="space-y-2">
-                <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
+                <Label className="font-sans font-semibold text-xs uppercase text-muted-foreground">
                   Default House Lens
                 </Label>
                 {lenses.length === 0 ? (
                   <div className="bg-muted/50 rounded-lg p-4 text-center">
-                    <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif] mb-2">
+                    <p className="text-xs text-muted-foreground font-sans mb-2">
                       No lenses created yet
                     </p>
                     <Button
@@ -797,7 +797,7 @@ if (didMatch) {
                   </div>
                 ) : (
                   <Select value={defaultLensId} onValueChange={handleDefaultLensChange}>
-                    <SelectTrigger className="font-['Montserrat',sans-serif]">
+                    <SelectTrigger className="font-sans">
                       <SelectValue placeholder="No default (select each time)" />
                     </SelectTrigger>
                     <SelectContent>
@@ -808,18 +808,18 @@ if (didMatch) {
                     </SelectContent>
                   </Select>
                 )}
-                <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                <p className="text-xs text-muted-foreground font-sans">
                   Auto-selects this lens when creating new content
                 </p>
               </div>
 
               {/* Default Format */}
               <div className="space-y-2">
-                <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
+                <Label className="font-sans font-semibold text-xs uppercase text-muted-foreground">
                   Default Content Format
                 </Label>
                 <Select value={defaultFormat} onValueChange={handleDefaultFormatChange}>
-                  <SelectTrigger className="font-['Montserrat',sans-serif]">
+                  <SelectTrigger className="font-sans">
                     <SelectValue placeholder="No default (select each time)" />
                   </SelectTrigger>
                   <SelectContent>
@@ -829,7 +829,7 @@ if (didMatch) {
                     ))}
                   </SelectContent>
                 </Select>
-                <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                <p className="text-xs text-muted-foreground font-sans">
                   Auto-selects this format when creating new content
                 </p>
               </div>
@@ -841,10 +841,10 @@ if (didMatch) {
         <TabsContent value="integrations">
           <div className="rounded-lg border bg-card p-6 space-y-6">
             <div>
-              <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold text-foreground">
+              <h3 className="font-display text-xl font-bold text-foreground">
                 Social Media Integrations
               </h3>
-              <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+              <p className="text-sm text-muted-foreground font-sans">
                 Connect your social media accounts to publish content directly from Media Workbench.
               </p>
             </div>
@@ -870,7 +870,7 @@ if (didMatch) {
                         </span>
                       </div>
                       <div>
-                        <h4 className="font-['Montserrat',sans-serif] font-bold text-sm text-foreground">{platform.name}</h4>
+                        <h4 className="font-sans font-bold text-sm text-foreground">{platform.name}</h4>
                         <p className="text-xs text-muted-foreground">
                           {isConnected ? 'Connected' : 'Not connected'}
                         </p>

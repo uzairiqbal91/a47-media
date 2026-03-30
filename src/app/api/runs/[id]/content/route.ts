@@ -431,21 +431,73 @@ export async function POST(
         // FIGMA TEMPLATE PATH: Skip structure, generate copy only
         // ========================================
 
-        // Fetch all unique Figma templates and their layers
+        // Fetch all unique Figma templates and their layers (user's + system)
         const uniqueTemplateIds = Array.from(new Set(figmaAssignments.map(a => a.templateId)))
         const templatesWithLayers = new Map<string, { name: string; width: number; height: number; layers: DbFigmaTemplateLayer[] }>()
 
-        for (const templateId of uniqueTemplateIds) {
-          const { data: tpl } = await serviceClient.from('figma_templates').select('*').eq('id', templateId).single()
-          const { data: layers } = await serviceClient.from('figma_template_layers').select('*').eq('template_id', templateId).order('layer_order')
-          if (tpl && layers) {
-            templatesWithLayers.set(templateId, {
+        // Try user's figma_templates first
+        const { data: tplRows } = await serviceClient
+          .from('figma_templates')
+          .select('*')
+          .in('id', uniqueTemplateIds)
+          .eq('publisher_id', user.id)
+
+        if (tplRows) {
+          const foundIds = tplRows.map(t => t.id)
+          const { data: layerRows } = await serviceClient
+            .from('figma_template_layers')
+            .select('*')
+            .in('template_id', foundIds)
+            .order('layer_order')
+
+          for (const tpl of tplRows) {
+            const tplLayers = (layerRows || []).filter((l: DbFigmaTemplateLayer) => l.template_id === tpl.id)
+            templatesWithLayers.set(tpl.id, {
               name: tpl.name,
               width: tpl.width,
               height: tpl.height,
-              layers,
+              layers: tplLayers,
             })
           }
+        }
+
+        // For any not found in figma_templates, check system_templates (A47 defaults)
+        const stillMissing = uniqueTemplateIds.filter(id => !templatesWithLayers.has(id))
+        if (stillMissing.length > 0) {
+          const { data: sysTplRows } = await serviceClient
+            .from('system_templates')
+            .select('*')
+            .in('id', stillMissing)
+
+          if (sysTplRows) {
+            const sysIds = sysTplRows.map(t => t.id)
+            const { data: sysLayerRows } = await serviceClient
+              .from('system_template_layers')
+              .select('*')
+              .in('template_id', sysIds)
+              .order('layer_order')
+
+            for (const tpl of sysTplRows) {
+              const tplLayers = (sysLayerRows || []).filter((l: DbFigmaTemplateLayer) => l.template_id === tpl.id)
+              templatesWithLayers.set(tpl.id, {
+                name: tpl.name,
+                width: tpl.width,
+                height: tpl.height,
+                layers: tplLayers,
+              })
+            }
+          }
+        }
+
+        // Verify all requested templates were found
+        const missingTemplates = uniqueTemplateIds.filter(id => !templatesWithLayers.has(id))
+        if (missingTemplates.length > 0) {
+          console.warn(`[content] Templates not found or not owned by user: ${missingTemplates.join(', ')}`)
+          await refundCredits('figma template access denied')
+          return NextResponse.json(
+            { error: 'One or more templates not found. Please select valid templates.' },
+            { status: 403 }
+          )
         }
 
         // Build AI prompt context from Figma templates
@@ -578,8 +630,16 @@ IMPORTANT: Use the EXACT template IDs from the assignments. Field names must mat
         carouselCopy.artifact_id = storyboardArtifact?.id
         carouselCopy.figma_template_mode = true
 
-        // Determine next version number
-        const { data: existingFigmaOutputs } = await supabase
+        // Determine next version number and insert atomically via serviceClient
+        // Mark previous current as non-current FIRST, then insert new version
+        // Use serviceClient to bypass RLS for consistent read+write
+        await serviceClient
+          .from('content_outputs')
+          .update({ is_current: false })
+          .eq('run_id', runId)
+          .eq('is_current', true)
+
+        const { data: existingFigmaOutputs } = await serviceClient
           .from('content_outputs')
           .select('version_number')
           .eq('run_id', runId)
@@ -590,16 +650,8 @@ IMPORTANT: Use the EXACT template IDs from the assignments. Field names must mat
           ? existingFigmaOutputs[0].version_number + 1
           : 1
 
-        if (nextFigmaVersion > 1) {
-          await supabase
-            .from('content_outputs')
-            .update({ is_current: false })
-            .eq('run_id', runId)
-            .eq('is_current', true)
-        }
-
         // Save to content_outputs
-        const { error: contentError } = await supabase
+        const { error: contentError } = await serviceClient
           .from('content_outputs')
           .insert({
             run_id: runId,
@@ -805,6 +857,9 @@ Generate the copy now.
       // Inject source IDs for traceability
       carouselCopy.news_id = news.id
       carouselCopy.artifact_id = storyboardArtifact?.id
+      // Enable Figma rendering pipeline (render-figma-slides) for system templates
+      carouselCopy.figma_template_mode = true
+      carouselStructure.figma_template_mode = true
 
       // Determine next version number
       const { data: existingCarouselOutputs } = await supabase

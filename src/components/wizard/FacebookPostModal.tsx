@@ -280,7 +280,7 @@ export function FacebookPostModal({
     <Dialog open={open} onOpenChange={handleClose}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold flex items-center gap-2">
+          <DialogTitle className="font-display text-xl font-bold flex items-center gap-2">
             <Facebook className="h-5 w-5 text-[#1877F2]" />
             {postType === 'single_photo'
               ? 'Post photo to Facebook'
@@ -295,10 +295,10 @@ export function FacebookPostModal({
           <div className="py-4 space-y-4">
             <div className="flex flex-col items-center gap-3">
               <CheckCircle className="w-12 h-12 text-emerald-500" />
-              <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-lg font-bold text-foreground">
+              <h3 className="font-display text-lg font-bold text-foreground">
                 {facebookUrl ? 'Post Published!' : 'Upload in Progress'}
               </h3>
-              <p className="text-sm text-muted-foreground text-center font-['Montserrat',sans-serif]">
+              <p className="text-sm text-muted-foreground text-center font-sans">
                 {facebookUrl
                   ? 'Your content has been uploaded to Facebook successfully.'
                   : 'Your content is being uploaded. It may take a few minutes to appear.'}
@@ -309,7 +309,7 @@ export function FacebookPostModal({
                 href={facebookUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="flex items-center justify-center gap-2 text-sm text-primary hover:text-primary/80 font-semibold font-['Montserrat',sans-serif]"
+                className="flex items-center justify-center gap-2 text-sm text-primary hover:text-primary/80 font-semibold font-sans"
               >
                 <ExternalLink className="w-4 h-4" />
                 View on Facebook
@@ -322,7 +322,7 @@ export function FacebookPostModal({
                   setModalState('idle')
                   onOpenChange(false)
                 }}
-                className="font-['Montserrat',sans-serif] font-semibold"
+                className="font-sans font-semibold"
               >
                 Close
               </Button>
@@ -342,7 +342,7 @@ export function FacebookPostModal({
         {modalState === 'loading_pages' && (
           <div className="py-8 flex flex-col items-center gap-3">
             <Loader2 className="w-6 h-6 animate-spin text-primary" />
-            <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">Loading your Facebook Pages...</p>
+            <p className="text-sm text-muted-foreground font-sans">Loading your Facebook Pages...</p>
           </div>
         )}
 
@@ -351,7 +351,7 @@ export function FacebookPostModal({
           <form onSubmit={handleSubmit} className="space-y-4">
             {/* Target selector */}
             <div className="space-y-2">
-              <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
+              <Label className="font-sans font-semibold text-xs uppercase text-muted-foreground">
                 Post to
               </Label>
               {pages.length > 0 ? (
@@ -383,7 +383,7 @@ export function FacebookPostModal({
               ) : (
                 <div className="p-3 rounded-lg text-xs flex items-start gap-2 bg-muted/50 border text-muted-foreground">
                   <Info className="w-3.5 h-3.5 mt-0.5 flex-shrink-0" />
-                  <span className="font-['Montserrat',sans-serif]">
+                  <span className="font-sans">
                     No Facebook Pages found. Posting to your personal profile. For best results, create a Facebook Page.
                   </span>
                 </div>
@@ -392,19 +392,19 @@ export function FacebookPostModal({
 
             {(postType === 'single_photo' || postType === 'multi_photo') && (
               <div className="space-y-2">
-                <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
+                <Label className="font-sans font-semibold text-xs uppercase text-muted-foreground">
                   Images to include {imageUrls.length ? `(${imageUrls.length})` : ''}
                 </Label>
-                <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                <p className="text-xs text-muted-foreground font-sans">
                   Photos will be posted to Facebook using high-quality image URLs from this content output.
                 </p>
                 {modalState === 'loading_images' && (
-                  <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                  <p className="text-xs text-muted-foreground font-sans">
                     Loading images from this output...
                   </p>
                 )}
                 {modalState !== 'loading_images' && imageUrls.length === 0 && (
-                  <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                  <p className="text-xs text-muted-foreground font-sans">
                     No images were found on this content output.
                   </p>
                 )}
@@ -426,7 +426,7 @@ export function FacebookPostModal({
 
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
+                <Label className="font-sans font-semibold text-xs uppercase text-muted-foreground">
                   Title
                 </Label>
                 <span className={`text-xs ${title.length > FB_TITLE_MAX ? 'text-destructive' : 'text-muted-foreground'}`}>
@@ -445,7 +445,7 @@ export function FacebookPostModal({
 
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
+                <Label className="font-sans font-semibold text-xs uppercase text-muted-foreground">
                   Description
                 </Label>
                 <span className={`text-xs ${description.length > FB_DESCRIPTION_MAX ? 'text-destructive' : 'text-muted-foreground'}`}>
@@ -475,7 +475,7 @@ export function FacebookPostModal({
               <Button
                 type="submit"
                 disabled={isFormDisabled || !title.trim() || title.length > FB_TITLE_MAX}
-                className="bg-[#1877F2] hover:bg-[#1877F2]/85 text-white font-['Montserrat',sans-serif] font-bold"
+                className="bg-[#1877F2] hover:bg-[#1877F2]/85 text-white font-sans font-bold"
               >
                 {modalState === 'uploading' ? (
                   <>

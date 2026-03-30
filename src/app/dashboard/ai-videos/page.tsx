@@ -44,6 +44,7 @@ export default async function AiVideosPage() {
       <AiVideoStudio
         initialVideos={(videos ?? []) as AiVideoGeneration[]}
         maxConcurrent={maxConcurrent}
+        creditBalance={creditBalance}
       />
     </>
   )

@@ -185,7 +185,7 @@ export function VideoLightbox({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Left side: Video + info */}
-        <div className={`flex flex-col ${isRefining ? 'flex-1 min-w-0' : 'items-center'}`}>
+        <div className={`flex flex-col ${isRefining ? 'flex-1 min-w-0 overflow-y-auto' : 'items-center max-h-[90vh] overflow-y-auto'}`}>
           {/* Video / status display */}
           <div className={isRefining ? 'flex-1 flex items-center justify-center' : 'max-w-[90vw] max-h-[70vh] flex items-center justify-center'}>
             {isProcessing ? (
@@ -203,9 +203,7 @@ export function VideoLightbox({
               <FailedView video={video} />
             ) : isCancelled ? (
               <div className="w-80 h-52 bg-white/5 border border-white/10 rounded-lg flex flex-col items-center justify-center gap-3 text-center p-6">
-                <svg className="h-10 w-10 text-white/40" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M6 18L18 6M6 6l12 12" />
-                </svg>
+                <X className="h-10 w-10 text-white/40" strokeWidth={1.5} />
                 <p className="text-sm text-white/70">Video cancelled</p>
                 {video.credits_refunded && (
                   <p className="text-xs text-green-400">Credits refunded</p>
@@ -227,21 +225,48 @@ export function VideoLightbox({
 
           {/* Info + Actions below video */}
           <div className={`mt-4 space-y-3 ${isRefining ? 'px-2' : 'max-w-2xl w-full px-4'}`}>
-            <p
-              className={`text-sm text-white/80 cursor-pointer ${isPromptExpanded ? '' : 'line-clamp-3'}`}
-              onClick={() => setIsPromptExpanded(prev => !prev)}
-              title={isPromptExpanded ? 'Click to collapse' : 'Click to expand full prompt'}
-            >
-              {video.prompt}
-            </p>
-            {!isPromptExpanded && video.prompt.length > 150 && (
-              <button
-                className="text-xs text-white/40 hover:text-white/70 transition-colors -mt-1"
-                onClick={() => setIsPromptExpanded(true)}
-              >
-                Show more
-              </button>
-            )}
+            {/* Prompt + optional frame thumbnails side by side */}
+            <div className="flex gap-3">
+              {(() => {
+                const opts = video.options as Record<string, unknown> | undefined
+                const firstFrame = (opts?.firstFrameUrl || opts?.referenceImageUrl) as string | undefined
+                const lastFrame = opts?.lastFrameUrl as string | undefined
+                if (!firstFrame && !lastFrame) return null
+                return (
+                  <div className="shrink-0 flex gap-1.5">
+                    {firstFrame && (
+                      <a href={firstFrame} target="_blank" rel="noopener noreferrer" className="flex flex-col items-center gap-0.5" title="First frame">
+                        <img src={firstFrame} alt="First frame" className="w-10 h-14 object-cover rounded border border-white/20 hover:border-white/40 transition-colors" />
+                        <span className="text-[8px] text-white/40">First</span>
+                      </a>
+                    )}
+                    {lastFrame && (
+                      <a href={lastFrame} target="_blank" rel="noopener noreferrer" className="flex flex-col items-center gap-0.5" title="Last frame">
+                        <img src={lastFrame} alt="Last frame" className="w-10 h-14 object-cover rounded border border-white/20 hover:border-white/40 transition-colors" />
+                        <span className="text-[8px] text-white/40">Last</span>
+                      </a>
+                    )}
+                  </div>
+                )
+              })()}
+              <div className="min-w-0 flex-1">
+                <p
+                  className={`text-sm text-white/80 cursor-pointer ${isPromptExpanded ? '' : 'line-clamp-2'}`}
+                  onClick={() => setIsPromptExpanded(prev => !prev)}
+                  title={isPromptExpanded ? 'Click to collapse' : 'Click to expand full prompt'}
+                >
+                  {video.prompt}
+                </p>
+                {!isPromptExpanded && video.prompt.length > 100 && (
+                  <button
+                    className="text-xs text-white/40 hover:text-white/70 transition-colors"
+                    onClick={() => setIsPromptExpanded(true)}
+                  >
+                    Show more
+                  </button>
+                )}
+              </div>
+            </div>
 
             <div className="flex items-center gap-3 text-xs text-white/50">
               <span>{timestamp}</span>
@@ -319,6 +344,7 @@ export function VideoLightbox({
           />
         )}
       </div>
+
     </div>
   )
 }
@@ -357,6 +383,10 @@ function RefinementPanel({
 }) {
   const chat = useRefinementChat({ video, enableAnalysis: true })
 
+  // Swap frame only needs videoId (direct mode) — no video URL required
+  const isSwapEligible = video.status === 'completed'
+    && !!video.model?.includes('seedance')
+
   return (
     <div className="w-[380px] shrink-0 flex flex-col bg-card border border-border rounded-xl overflow-hidden max-h-[85vh]">
       {/* Header */}
@@ -386,7 +416,19 @@ function RefinementPanel({
         onSend={chat.sendMessage}
         onInputChange={chat.handleInputChange}
         onUsePrompt={onUsePrompt}
-        onGenerateNow={(prompt) => onGenerateNow(prompt, video.options)}
+        onGenerateNow={(prompt) => {
+          // Strip old firstFrameUrl — the swap frame flow provides a new one explicitly
+          const { firstFrameUrl: _old, ...optionsWithoutFrame } = video.options as Record<string, unknown>
+          onGenerateNow(prompt, optionsWithoutFrame)
+        }}
+        swapFrameConfig={isSwapEligible ? {
+          videoUrl: video.video_url || '',
+          videoId: video.id,
+          isEligible: true,
+        } : undefined}
+        onSwapFrameGenerate={isSwapEligible ? (prompt, frameUrl) => {
+          onGenerateNow(prompt, { ...video.options, firstFrameUrl: frameUrl })
+        } : undefined}
         onKeyDown={(e) => {
           if (e.key === 'Escape') { e.stopPropagation(); onClose() }
         }}

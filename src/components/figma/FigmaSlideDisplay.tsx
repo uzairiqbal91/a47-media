@@ -33,15 +33,37 @@ interface FigmaSlideDisplayProps {
   containerWidth: number
 }
 
-// Cache templates in memory to avoid re-fetching between slides
-const templateCache = new Map<string, FigmaCanvasTemplate>()
+// Cache templates in memory to avoid re-fetching between slides.
+// TTL: 5 minutes. Max 50 entries (LRU eviction by insertion order).
+const CACHE_TTL_MS = 5 * 60 * 1000
+const CACHE_MAX_SIZE = 50
+const templateCache = new Map<string, { template: FigmaCanvasTemplate; cachedAt: number }>()
+
+function getCachedTemplate(id: string): FigmaCanvasTemplate | undefined {
+  const entry = templateCache.get(id)
+  if (!entry) return undefined
+  if (Date.now() - entry.cachedAt > CACHE_TTL_MS) {
+    templateCache.delete(id)
+    return undefined
+  }
+  return entry.template
+}
+
+function setCachedTemplate(id: string, template: FigmaCanvasTemplate) {
+  // Evict oldest if at capacity
+  if (templateCache.size >= CACHE_MAX_SIZE) {
+    const firstKey = templateCache.keys().next().value
+    if (firstKey) templateCache.delete(firstKey)
+  }
+  templateCache.set(id, { template, cachedAt: Date.now() })
+}
 
 export const FigmaSlideDisplay = forwardRef<FigmaSlideDisplayHandle, FigmaSlideDisplayProps>(
   function FigmaSlideDisplay({ templateId, slideContent, sourceImageUrl, containerWidth }, ref) {
   const [template, setTemplate] = useState<FigmaCanvasTemplate | null>(
-    templateCache.get(templateId) || null
+    getCachedTemplate(templateId) || null
   )
-  const [loading, setLoading] = useState(!templateCache.has(templateId))
+  const [loading, setLoading] = useState(!getCachedTemplate(templateId))
   const [error, setError] = useState<string | null>(null)
   const rendererRef = useRef<KonvaTemplateRendererHandle>(null)
 
@@ -53,8 +75,9 @@ export const FigmaSlideDisplay = forwardRef<FigmaSlideDisplayHandle, FigmaSlideD
   }))
 
   useEffect(() => {
-    if (templateCache.has(templateId)) {
-      setTemplate(templateCache.get(templateId)!)
+    const cached = getCachedTemplate(templateId)
+    if (cached) {
+      setTemplate(cached)
       setLoading(false)
       return
     }
@@ -64,31 +87,64 @@ export const FigmaSlideDisplay = forwardRef<FigmaSlideDisplayHandle, FigmaSlideD
     async function fetchTemplate() {
       try {
         const supabase = createClient()
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(templateId)
 
-        const [tRes, lRes] = await Promise.all([
-          supabase.from('figma_templates').select('*').eq('id', templateId).single(),
-          supabase.from('figma_template_layers').select('*').eq('template_id', templateId).order('layer_order', { ascending: true }),
-        ])
+        let tplRow: DbFigmaTemplate | null = null
+        let layerTable = 'figma_template_layers'
+
+        // 1. Try figma_templates by UUID
+        if (isUuid) {
+          const { data } = await supabase.from('figma_templates').select('*').eq('id', templateId).single()
+          tplRow = data as DbFigmaTemplate | null
+        }
+
+        // 2. Try figma_templates by slug
+        if (!tplRow) {
+          const { data } = await supabase.from('figma_templates').select('*').eq('template_slug', templateId).single()
+          tplRow = data as DbFigmaTemplate | null
+        }
+
+        // 3. Try system_templates by slug (A47 defaults)
+        if (!tplRow) {
+          const { data } = await supabase.from('system_templates').select('*').eq('template_slug', templateId).single()
+          if (data) {
+            tplRow = { ...data, publisher_id: 'system' } as DbFigmaTemplate
+            layerTable = 'system_template_layers'
+          }
+        }
+
+        // 4. Try system_templates by UUID
+        if (!tplRow && isUuid) {
+          const { data } = await supabase.from('system_templates').select('*').eq('id', templateId).single()
+          if (data) {
+            tplRow = { ...data, publisher_id: 'system' } as DbFigmaTemplate
+            layerTable = 'system_template_layers'
+          }
+        }
 
         if (cancelled) return
 
-        if (tRes.error || !tRes.data) {
+        if (!tplRow) {
           setError(`Template not found: ${templateId}`)
           setLoading(false)
           return
         }
-        if (lRes.error) {
-          setError(`Layers not found: ${lRes.error.message}`)
+
+        const { data: layerData, error: lErr } = await supabase
+          .from(layerTable)
+          .select('*')
+          .eq('template_id', tplRow.id)
+          .order('layer_order', { ascending: true })
+
+        if (lErr) {
+          setError(`Layers not found: ${lErr.message}`)
           setLoading(false)
           return
         }
 
-        const mapped = mapDbToTemplate(
-          tRes.data as DbFigmaTemplate,
-          (lRes.data || []) as DbFigmaTemplateLayer[]
-        )
+        const mapped = mapDbToTemplate(tplRow, (layerData || []) as DbFigmaTemplateLayer[])
 
-        templateCache.set(templateId, mapped)
+        setCachedTemplate(templateId, mapped)
         setTemplate(mapped)
         setLoading(false)
       } catch (err) {
@@ -150,7 +206,9 @@ export const FigmaSlideDisplay = forwardRef<FigmaSlideDisplayHandle, FigmaSlideD
       if (value) values[layer.id] = value
     }
     if (layer.type === 'image' && layer.requiresInput) {
-      const layerSpecificUrl = layer.inputName ? normalizedContent[layer.inputName] : undefined
+      // System templates may have inputName = undefined; render-figma-slides stores at 'image' key
+      const layerSpecificUrl = (layer.inputName ? normalizedContent[layer.inputName] : undefined)
+        || normalizedContent['image']
       const url = layerSpecificUrl || sourceImageUrl || normalizedContent.image_url || ''
       if (url) values[layer.id] = url
     }

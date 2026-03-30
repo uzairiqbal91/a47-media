@@ -389,7 +389,7 @@ export function ChatPanel() {
             className="flex items-center gap-1.5 text-left w-full min-w-0 hover:bg-muted/50 rounded-lg px-2 py-1 -mx-2 transition-colors"
           >
             <Bot className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
-            <span className="font-['Saira_Semi_Condensed',sans-serif] text-sm font-semibold truncate">
+            <span className="font-display text-sm font-semibold truncate">
               {conversationTitle || `${workspace.name} Agent`}
             </span>
             <ChevronDown className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
@@ -415,10 +415,10 @@ export function ChatPanel() {
                       >
                         <MessageSquare className="h-3.5 w-3.5 mt-0.5 flex-shrink-0 text-muted-foreground" />
                         <div className="min-w-0 flex-1">
-                          <p className="font-['Montserrat',sans-serif] text-xs font-medium truncate">
+                          <p className="font-sans text-xs font-medium truncate">
                             {conv.title}
                           </p>
-                          <p className="font-['Montserrat',sans-serif] text-[10px] text-muted-foreground mt-0.5">
+                          <p className="font-sans text-[10px] text-muted-foreground mt-0.5">
                             {formatRelativeTime(conv.created_at)}
                           </p>
                         </div>
@@ -452,7 +452,7 @@ export function ChatPanel() {
               <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-primary to-purple-500 flex items-center justify-center mx-auto mb-4">
                 <Bot className="h-7 w-7 text-white" />
               </div>
-              <h4 className="font-['Saira_Semi_Condensed',sans-serif] font-semibold text-base mb-2">
+              <h4 className="font-display font-semibold text-base mb-2">
                 {workspace.name} Agent
               </h4>
               <p className="text-xs text-muted-foreground leading-relaxed">
@@ -477,7 +477,7 @@ export function ChatPanel() {
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder={`Message ${workspace.name} agent...`}
-          className="flex-1 border border-black/10 rounded-2xl px-4 py-2.5 text-[13px] font-['Montserrat',sans-serif] outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all resize-none max-h-32"
+          className="flex-1 border border-black/10 rounded-2xl px-4 py-2.5 text-[13px] font-sans outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all resize-none max-h-32"
           rows={1}
           disabled={streaming}
         />

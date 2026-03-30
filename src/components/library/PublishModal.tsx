@@ -205,10 +205,10 @@ export function PublishModal({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold">
+          <DialogTitle className="font-display text-xl font-bold">
             Publish
           </DialogTitle>
-          <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+          <p className="text-sm text-muted-foreground font-sans">
             {articleTitle || 'Your generated output'} {specName ? `• ${specName}` : ''}
           </p>
         </DialogHeader>
@@ -239,10 +239,10 @@ export function PublishModal({
           <div className="space-y-6">
             {/* In-app posting */}
             <section className="space-y-2">
-              <h3 className="text-sm font-semibold text-foreground font-['Montserrat',sans-serif]">
+              <h3 className="text-sm font-semibold text-foreground font-sans">
                 In-app posting
               </h3>
-              <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+              <p className="text-xs text-muted-foreground font-sans">
                 Post your output to connected platforms. Available options depend on the format and generated content.
               </p>
 
@@ -280,13 +280,13 @@ export function PublishModal({
                   })}
                 </div>
               ) : (
-                <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                <p className="text-xs text-muted-foreground font-sans">
                   This format does not support direct posting. Use Copy & Export to share your content manually.
                 </p>
               )}
 
               <div className="flex items-center gap-2">
-                <Link href="/dashboard/settings?tab=integrations" className="text-xs text-primary hover:text-primary/80 font-semibold font-['Montserrat',sans-serif]">
+                <Link href="/dashboard/settings?tab=integrations" className="text-xs text-primary hover:text-primary/80 font-semibold font-sans">
                   Manage integrations
                 </Link>
               </div>
@@ -294,7 +294,7 @@ export function PublishModal({
 
             {/* Copy & Export */}
             <section className="space-y-2">
-              <h3 className="text-sm font-semibold text-foreground font-['Montserrat',sans-serif]">
+              <h3 className="text-sm font-semibold text-foreground font-sans">
                 Copy & export
               </h3>
               <div className="flex flex-col sm:flex-row gap-2">

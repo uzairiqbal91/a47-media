@@ -16,6 +16,7 @@
 export const maxDuration = 300
 
 import { NextRequest, NextResponse } from 'next/server'
+import { timingSafeEqual } from 'crypto'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter } from '@/lib/ai/openrouter'
 import { generateSingleImage } from '@/lib/ai/seedream'
@@ -63,9 +64,12 @@ export async function POST(
   try {
     const { id: runId } = await params
 
-    // 1. Auth check
+    // 1. Auth check (timing-safe comparison for internal secret)
     const internalSecret = request.headers.get('x-internal-secret')
-    const isInternalCall = internalSecret && internalSecret === process.env.SUPABASE_SERVICE_ROLE_KEY
+    const expectedSecret = process.env.SUPABASE_SERVICE_ROLE_KEY || ''
+    const isInternalCall = internalSecret
+      && internalSecret.length === expectedSecret.length
+      && timingSafeEqual(Buffer.from(internalSecret), Buffer.from(expectedSecret))
 
     if (!isInternalCall) {
       const supabase = await createClient()
@@ -121,33 +125,78 @@ export async function POST(
 
     console.log(`[render-figma-slides] Processing ${slides.length} slides for run ${runId}`)
 
-    // 3. Fetch template data from DB
+    // 3. Fetch template data from DB (same 3-tier fallback as edit page)
     const templateIds = Array.from(new Set(slides.map(s => s.template_id).filter(Boolean)))
     console.log(`[render-figma-slides] Fetching ${templateIds.length} templates: ${templateIds.join(', ')}`)
 
-    const { data: templateRows, error: tErr } = await serviceClient
-      .from('figma_templates')
-      .select('*')
-      .in('id', templateIds)
-
-    const { data: layerRows, error: lErr } = await serviceClient
-      .from('figma_template_layers')
-      .select('*')
-      .in('template_id', templateIds)
-      .order('layer_order', { ascending: true })
-
-    if (tErr || lErr) {
-      console.error('[render-figma-slides] Template fetch error:', tErr?.message || lErr?.message)
-    }
-
-    // Build template map
     const templateMap = new Map<string, ReturnType<typeof mapDbToTemplate>>()
-    if (templateRows && layerRows) {
-      for (const t of templateRows as DbFigmaTemplate[]) {
-        const tLayers = (layerRows as DbFigmaTemplateLayer[]).filter(l => l.template_id === t.id)
-        const mapped = mapDbToTemplate(t, tLayers)
-        templateMap.set(t.id, mapped)
-        console.log(`[render-figma-slides] Template "${mapped.name}": ${mapped.width}x${mapped.height}, ${mapped.layers.length} layers`)
+
+    for (const templateId of templateIds) {
+      let tplRow: DbFigmaTemplate | null = null
+      let layerTable = 'figma_template_layers'
+
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(templateId)
+
+      // 1. Try figma_templates by UUID
+      if (isUuid) {
+        const { data } = await serviceClient
+          .from('figma_templates')
+          .select('*')
+          .eq('id', templateId)
+          .single()
+        tplRow = data as DbFigmaTemplate | null
+      }
+
+      // 2. Try figma_templates by slug
+      if (!tplRow) {
+        const { data } = await serviceClient
+          .from('figma_templates')
+          .select('*')
+          .eq('template_slug', templateId)
+          .single()
+        tplRow = data as DbFigmaTemplate | null
+      }
+
+      // 3. Try system_templates by slug (A47 default templates)
+      if (!tplRow) {
+        const { data } = await serviceClient
+          .from('system_templates')
+          .select('*')
+          .eq('template_slug', templateId)
+          .single()
+        if (data) {
+          tplRow = { ...data, publisher_id: 'system' } as DbFigmaTemplate
+          layerTable = 'system_template_layers'
+        }
+      }
+
+      // 4. Try system_templates by UUID
+      if (!tplRow && isUuid) {
+        const { data } = await serviceClient
+          .from('system_templates')
+          .select('*')
+          .eq('id', templateId)
+          .single()
+        if (data) {
+          tplRow = { ...data, publisher_id: 'system' } as DbFigmaTemplate
+          layerTable = 'system_template_layers'
+        }
+      }
+
+      if (tplRow) {
+        const { data: layers } = await serviceClient
+          .from(layerTable)
+          .select('*')
+          .eq('template_id', tplRow.id)
+          .order('layer_order', { ascending: true })
+
+        const layerRows = (layers ?? []) as DbFigmaTemplateLayer[]
+        const mapped = mapDbToTemplate(tplRow, layerRows)
+        // Store by ORIGINAL template_id (slug or UUID) so slide lookups match
+        templateMap.set(templateId, mapped)
+        console.log(`[render-figma-slides] Template "${mapped.name}" (${layerTable}): ${mapped.width}x${mapped.height}, ${mapped.layers.length} layers`)
+      } else {
+        console.warn(`[render-figma-slides] Template "${templateId}" not found in any table`)
       }
     }
 
@@ -280,7 +329,7 @@ export async function POST(
           const { tempUrl } = await generateSingleImage(cleanPrompt, '2K', false)
 
           // Download from temp CDN URL and re-upload to Supabase
-          const imageRes = await fetch(tempUrl)
+          const imageRes = await fetch(tempUrl, { signal: AbortSignal.timeout(30_000) })
           if (!imageRes.ok) throw new Error(`Image download failed: ${imageRes.status}`)
           const imageBuffer = Buffer.from(await imageRes.arrayBuffer())
           const storagePath = `Graphic/${runId}/slide-${task.slideIdx + 1}-${task.inputName}.png`
@@ -309,8 +358,8 @@ export async function POST(
         }
       }
 
-      // Run in batches of 3 concurrent
-      const batchSize = 3
+      // Run in batches of 5 concurrent (configurable via env)
+      const batchSize = parseInt(process.env.FIGMA_IMAGE_BATCH_SIZE || '5')
       for (let batchStart = 0; batchStart < imageTasks.length; batchStart += batchSize) {
         const batchEnd = Math.min(batchStart + batchSize, imageTasks.length)
         const batchTasks = imageTasks.slice(batchStart, batchEnd)
@@ -411,19 +460,21 @@ export async function POST(
     console.log(`[render-figma-slides] ${composeSuccessCount}/${slides.length} slides composed successfully`)
 
     // 8. Save per-layer source image URLs into carousel_copy for editor
+    // Clone to avoid mutating the DB-fetched object in place
+    const updatedCarouselCopy = JSON.parse(JSON.stringify(carouselCopy))
     let carouselUpdated = false
     for (let i = 0; i < slides.length; i++) {
       const layerImages = slideImageMap.get(i)
       if (layerImages && layerImages.size > 0) {
-        if (!carouselCopy.slides[i].content) {
-          carouselCopy.slides[i].content = {}
+        if (!updatedCarouselCopy.slides[i].content) {
+          updatedCarouselCopy.slides[i].content = {}
         }
         for (const [, { inputName, url }] of layerImages) {
-          if (url) carouselCopy.slides[i].content[inputName] = url
+          if (url) updatedCarouselCopy.slides[i].content[inputName] = url
         }
         // Backward compat: first image also saved as image_url
         const firstUrl = Array.from(layerImages.values())[0]?.url
-        if (firstUrl) carouselCopy.slides[i].content.image_url = firstUrl
+        if (firstUrl) updatedCarouselCopy.slides[i].content.image_url = firstUrl
         carouselUpdated = true
       }
     }
@@ -434,7 +485,7 @@ export async function POST(
       updatePayload.generated_image_urls = composedUrls
     }
     if (carouselUpdated) {
-      updatePayload.carousel_copy = carouselCopy
+      updatePayload.carousel_copy = updatedCarouselCopy
     }
 
     if (Object.keys(updatePayload).length > 0) {

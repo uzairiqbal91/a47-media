@@ -489,16 +489,25 @@ export function CarouselEditor({
   // --- Build values map for KonvaTemplateRenderer ---
   // Maps layer.id → image URL for image input layers so the renderer
   // treats them as user input images (cover-cropped, not stretched).
-  // Priority: per-slide generated image (unique) > user-set image > article source
+  //
+  // For Figma-mode carousels: raw Seedream images are stored per-layer in
+  // content[inputName] by render-figma-slides. Use those instead of
+  // imageUrls[i] (which are COMPOSED slides with text baked in).
   const values = useMemo(() => {
     if (!currentSlide) return {}
     const v: Record<string, string> = {}
     const layers = currentLayers.length > 0 ? currentLayers : (currentTemplate?.layers ?? [])
     for (const layer of layers) {
       if (layer.type === 'image' && layer.requiresInput) {
-        const imageUrl = imageUrls[selectedSlideIndex]
-          || currentSlide.image_url
+        // Prefer raw per-layer image from content (set by render-figma-slides).
+        // render-figma-slides stores images at content[inputName || 'image'].
+        // System templates may have inputName = undefined, so also check 'image' key.
+        const rawLayerImage = (layer.inputName ? currentSlide.content?.[layer.inputName] : undefined)
+          || currentSlide.content?.['image']
           || currentSlide.content?.image_url
+        const imageUrl = rawLayerImage
+          || currentSlide.image_url
+          || imageUrls[selectedSlideIndex]
         if (imageUrl) v[layer.id] = imageUrl
       }
     }
@@ -620,8 +629,8 @@ export function CarouselEditor({
         {/* Center: Canvas + SlideStrip */}
         <div className="flex-1 flex flex-col min-w-0">
           {/* Canvas viewport */}
-          {/* Always shows Konva renderer when template is available (interactive editor). */}
-          {/* Falls back to generated image only when no template could be resolved. */}
+          {/* Konva renderer only when we have editable layers (Figma-mode with layers). */}
+          {/* Falls back to composed image for non-Figma carousels or 0-layer templates (end slides). */}
           <div
             ref={containerRef}
             className="flex-1 relative overflow-hidden min-w-0 flex items-center justify-center"
@@ -631,7 +640,7 @@ export function CarouselEditor({
               backgroundSize: '24px 24px',
             }}
           >
-            {currentTemplate && containerSize.w > 0 && containerSize.h > 0 ? (
+            {canRenderLayers && currentTemplate && containerSize.w > 0 && containerSize.h > 0 ? (
               <KonvaTemplateRenderer
                 ref={rendererCallbackRef}
                 width={canvasWidth}
@@ -649,7 +658,7 @@ export function CarouselEditor({
                 onLayerChange={handleRendererLayerChange}
               />
             ) : imageUrls[selectedSlideIndex] ? (
-              /* No template resolved: fall back to the generated image */
+              /* No editable layers: show the composed image */
               /* eslint-disable-next-line @next/next/no-img-element */
               <img
                 src={imageUrls[selectedSlideIndex]}

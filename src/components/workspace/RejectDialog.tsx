@@ -31,7 +31,7 @@ export function RejectDialog({ open, onOpenChange, onConfirm }: RejectDialogProp
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[420px]">
         <DialogHeader>
-          <DialogTitle className="font-['Saira_Semi_Condensed',sans-serif] text-lg">
+          <DialogTitle className="font-display text-lg">
             Reject Content
           </DialogTitle>
           <DialogDescription className="text-[13px]">
@@ -48,7 +48,7 @@ export function RejectDialog({ open, onOpenChange, onConfirm }: RejectDialogProp
               value={reason}
               onChange={(e) => setReason(e.target.value)}
               placeholder="e.g. Off-brand tone, factual error, missing key message..."
-              className="w-full border border-black/10 rounded-lg p-3 text-[13px] font-['Montserrat',sans-serif] resize-none h-24 outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary"
+              className="w-full border border-black/10 rounded-lg p-3 text-[13px] font-sans resize-none h-24 outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary"
               autoFocus
             />
           </div>

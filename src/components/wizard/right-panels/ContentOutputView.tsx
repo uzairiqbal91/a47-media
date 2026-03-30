@@ -86,10 +86,10 @@ export const ContentOutputView = React.memo(function ContentOutputView({
         {isVideoFormat && videoPollingState === 'polling' && (
           <motion.div variants={sectionCardItem} className="flex flex-col items-center justify-center py-16">
             <Spinner className="h-16 w-16 text-primary mb-6" />
-            <p className="text-xl font-bold text-foreground mb-3 font-['Saira_Semi_Condensed',sans-serif]">
+            <p className="text-xl font-bold text-foreground mb-3 font-display">
               Generating Your Video...
             </p>
-            <p className="text-muted-foreground text-center max-w-md mb-6 font-['Montserrat',sans-serif]">
+            <p className="text-muted-foreground text-center max-w-md mb-6 font-sans">
               {videoStage || 'Processing scenes with AI...'}
             </p>
             <div className="w-full max-w-xs">
@@ -114,9 +114,9 @@ export const ContentOutputView = React.memo(function ContentOutputView({
                 <svg className="w-5 h-5 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
                 </svg>
-                <h4 className="font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">Video Ready</h4>
+                <h4 className="font-bold text-foreground font-display">Video Ready</h4>
               </div>
-              <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+              <p className="text-sm text-muted-foreground font-sans">
                 Your video has been generated successfully.
               </p>
             </div>
@@ -140,8 +140,8 @@ export const ContentOutputView = React.memo(function ContentOutputView({
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                 </svg>
                 <div className="flex-1">
-                  <p className="font-semibold text-destructive mb-1 font-['Saira_Semi_Condensed',sans-serif]">Video Generation Failed</p>
-                  <p className="text-sm text-destructive/80 font-['Montserrat',sans-serif]">
+                  <p className="font-semibold text-destructive mb-1 font-display">Video Generation Failed</p>
+                  <p className="text-sm text-destructive/80 font-sans">
                     {videoStage || 'The video generation process encountered an error or timed out.'}
                   </p>
                   {onVideoRetry && (
@@ -168,18 +168,18 @@ export const ContentOutputView = React.memo(function ContentOutputView({
                 <svg className="w-5 h-5 text-purple-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
                 </svg>
-                <h4 className="font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">Infographic</h4>
+                <h4 className="font-bold text-foreground font-display">Infographic</h4>
                 <span className="text-xs bg-purple-200 text-purple-700 px-2 py-0.5 rounded-full font-semibold">
                   {content.infographic_image.aspect_ratio || '9:16'}
                 </span>
               </div>
-              <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+              <p className="text-sm text-muted-foreground font-sans">
                 AI-generated infographic ready for Instagram Story.
               </p>
             </div>
 
             <div className="flex justify-center">
-              <div className="relative group max-w-sm w-full rounded-xl overflow-hidden border bg-white shadow-sm">
+              <div className="relative group max-w-sm w-full rounded-xl overflow-hidden border bg-card shadow-sm">
                 <img
                   src={content.infographic_image.image_url}
                   alt="Generated infographic"
@@ -219,7 +219,7 @@ export const ContentOutputView = React.memo(function ContentOutputView({
                 <div className="flex items-center gap-3">
                   <Spinner className="h-5 w-5 text-blue-600 flex-shrink-0" />
                   <div className="flex-1">
-                    <p className="font-semibold text-blue-900 text-sm font-['Montserrat',sans-serif]">
+                    <p className="font-semibold text-blue-900 text-sm font-sans">
                       Generating slide images — {imageCount} of {expectedSlideCount}
                     </p>
                   </div>
@@ -243,12 +243,12 @@ export const ContentOutputView = React.memo(function ContentOutputView({
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L4.082 16.5c-.77.833.192 2.5 1.732 2.5z" />
                   </svg>
                   <div className="flex-1">
-                    <p className="font-semibold text-amber-900 text-sm font-['Montserrat',sans-serif]">
+                    <p className="font-semibold text-amber-900 text-sm font-sans">
                       {imageCount > 0
                         ? `${imageCount} of ${expectedSlideCount} images generated — some are still processing`
                         : 'Image generation timed out'}
                     </p>
-                    <p className="text-xs text-amber-700 mt-0.5 font-['Montserrat',sans-serif]">
+                    <p className="text-xs text-amber-700 mt-0.5 font-sans">
                       {imageCount > 0
                         ? 'Click "Check Again" to see if more images have arrived.'
                         : 'Images may still be processing. Your carousel content is shown below.'}
@@ -294,7 +294,7 @@ export const ContentOutputView = React.memo(function ContentOutputView({
                   <svg className="w-5 h-5 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
                   </svg>
-                  <h4 className="font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">Carousel Preview</h4>
+                  <h4 className="font-bold text-foreground font-display">Carousel Preview</h4>
                   <span className="text-xs bg-primary/20 text-primary px-2 py-0.5 rounded-full font-semibold">
                     {content.carousel_structure?.total_slides || content.carousel_copy?.slides?.length || 0} slides
                   </span>
@@ -408,7 +408,7 @@ export const ContentOutputView = React.memo(function ContentOutputView({
               <div className="w-full rounded-xl border bg-muted shadow-sm animate-pulse" style={{ aspectRatio: '4/3' }} />
             ) : heroImage.status === 'failed' ? (
               <div className="w-full rounded-xl border border-destructive/20 bg-destructive/5 flex flex-col items-center justify-center gap-2 py-8">
-                <p className="text-xs text-destructive font-['Montserrat',sans-serif]">
+                <p className="text-xs text-destructive font-sans">
                   Image generation failed
                 </p>
                 {onRegenerateHeroImage && (
@@ -467,7 +467,7 @@ function AudioScriptSection({
           onClick={() => setScriptExpanded(!scriptExpanded)}
           className="w-full flex items-center justify-between px-4 py-3 rounded-xl bg-muted/50 border hover:bg-muted/80 transition-colors"
         >
-          <span className="text-sm font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
+          <span className="text-sm font-bold text-foreground font-display">
             Script
           </span>
           {scriptExpanded ? (

@@ -452,7 +452,7 @@ export function Step4GenerateAngles({
 
                     <div className="flex-1 min-w-0">
                       <div className="flex items-start gap-2">
-                        <h4 className="text-sm font-semibold text-foreground flex-1 font-['Saira_Semi_Condensed',sans-serif]">
+                        <h4 className="text-sm font-semibold text-foreground flex-1 font-display">
                           {angle.angle_title || angle.title}
                         </h4>
                         {angle.is_recommended && (
@@ -462,7 +462,7 @@ export function Step4GenerateAngles({
                         )}
                       </div>
                       {angle.one_sentence_thesis && (
-                        <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed font-['Montserrat',sans-serif]">
+                        <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed font-sans">
                           {angle.one_sentence_thesis}
                         </p>
                       )}

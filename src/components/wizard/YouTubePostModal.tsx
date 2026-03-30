@@ -231,7 +231,7 @@ export function YouTubePostModal({
     <Dialog open={open} onOpenChange={handleClose}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold flex items-center gap-2">
+          <DialogTitle className="font-display text-xl font-bold flex items-center gap-2">
             <Youtube className="h-5 w-5 text-[#FF0000]" />
             Post to YouTube
           </DialogTitle>
@@ -242,10 +242,10 @@ export function YouTubePostModal({
           <div className="py-4 space-y-4">
             <div className="flex flex-col items-center gap-3">
               <CheckCircle className="w-12 h-12 text-emerald-500" />
-              <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-lg font-bold text-foreground">
+              <h3 className="font-display text-lg font-bold text-foreground">
                 {youtubeUrl ? 'Video Posted!' : 'Upload in Progress'}
               </h3>
-              <p className="text-sm text-muted-foreground text-center font-['Montserrat',sans-serif]">
+              <p className="text-sm text-muted-foreground text-center font-sans">
                 {youtubeUrl
                   ? 'Your video has been uploaded to YouTube successfully.'
                   : 'Your video is being uploaded. It may take a few minutes to appear on your channel.'}
@@ -256,7 +256,7 @@ export function YouTubePostModal({
                 href={youtubeUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="flex items-center justify-center gap-2 text-sm text-primary hover:text-primary/80 font-semibold font-['Montserrat',sans-serif]"
+                className="flex items-center justify-center gap-2 text-sm text-primary hover:text-primary/80 font-semibold font-sans"
               >
                 <ExternalLink className="w-4 h-4" />
                 View on YouTube
@@ -269,7 +269,7 @@ export function YouTubePostModal({
                   setModalState('idle')
                   onOpenChange(false)
                 }}
-                className="font-['Montserrat',sans-serif] font-semibold"
+                className="font-sans font-semibold"
               >
                 Close
               </Button>
@@ -290,7 +290,7 @@ export function YouTubePostModal({
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
+                <Label className="font-sans font-semibold text-xs uppercase text-muted-foreground">
                   Title
                 </Label>
                 <span className={`text-xs ${title.length > YOUTUBE_TITLE_MAX ? 'text-destructive' : 'text-muted-foreground'}`}>
@@ -309,7 +309,7 @@ export function YouTubePostModal({
 
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
+                <Label className="font-sans font-semibold text-xs uppercase text-muted-foreground">
                   Description
                 </Label>
                 <span className={`text-xs ${description.length > YOUTUBE_DESCRIPTION_MAX ? 'text-destructive' : 'text-muted-foreground'}`}>
@@ -329,7 +329,7 @@ export function YouTubePostModal({
 
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
+                <Label className="font-sans font-semibold text-xs uppercase text-muted-foreground">
                   Tags
                 </Label>
                 <span className={`text-xs ${tags.length > YOUTUBE_TAGS_MAX ? 'text-destructive' : 'text-muted-foreground'}`}>
@@ -347,7 +347,7 @@ export function YouTubePostModal({
             </div>
 
             <div className="space-y-2">
-              <Label className="font-['Montserrat',sans-serif] font-semibold text-xs uppercase text-muted-foreground">
+              <Label className="font-sans font-semibold text-xs uppercase text-muted-foreground">
                 Privacy
               </Label>
               <Select value={privacy} onValueChange={setPrivacy} disabled={isFormDisabled}>
@@ -374,7 +374,7 @@ export function YouTubePostModal({
               <Button
                 type="submit"
                 disabled={isFormDisabled || !title.trim() || title.length > YOUTUBE_TITLE_MAX}
-                className="bg-[#FF0000] hover:bg-[#FF0000]/85 text-white font-['Montserrat',sans-serif] font-bold"
+                className="bg-[#FF0000] hover:bg-[#FF0000]/85 text-white font-sans font-bold"
               >
                 {modalState === 'uploading' ? (
                   <>

@@ -77,12 +77,12 @@ export function DashboardArticleCard({ article, compact = false }: { article: Wi
         <div className="absolute top-2 left-2 z-10 flex gap-1">
           {article.source_type === 'user_topic' && (
             <div className="bg-primary/90 backdrop-blur-sm px-2 py-0.5 rounded-[16px] shadow-sm">
-              <p className="text-[10px] font-['Montserrat',sans-serif] font-semibold text-white">AI-synthesized</p>
+              <p className="text-[10px] font-sans font-semibold text-white">AI-synthesized</p>
             </div>
           )}
           {article.category && (
             <div className="bg-card/90 backdrop-blur-sm border border-border px-2 py-0.5 rounded-[16px] shadow-sm">
-              <p className="text-[10px] font-['Montserrat',sans-serif] font-medium text-card-foreground">{article.category}</p>
+              <p className="text-[10px] font-sans font-medium text-card-foreground">{article.category}</p>
             </div>
           )}
         </div>
@@ -91,11 +91,11 @@ export function DashboardArticleCard({ article, compact = false }: { article: Wi
       {/* Content */}
       <div className="p-4 flex flex-col gap-3 flex-grow bg-card group-hover:bg-card/95 transition-colors">
         <div className="space-y-2 flex-grow">
-          <h3 className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-lg leading-tight text-foreground group-hover:text-primary transition-colors line-clamp-3">
+          <h3 className="font-display font-bold text-lg leading-tight text-foreground group-hover:text-primary transition-colors line-clamp-3">
             {article.title}
           </h3>
           {!compact && article.summary && (
-            <p className="font-['Montserrat',sans-serif] font-medium text-xs text-muted-foreground line-clamp-2 leading-relaxed">
+            <p className="font-sans font-medium text-xs text-muted-foreground line-clamp-2 leading-relaxed">
               {article.summary}
             </p>
           )}
@@ -103,13 +103,13 @@ export function DashboardArticleCard({ article, compact = false }: { article: Wi
 
         {/* Meta Row */}
         <div className="pt-2 mt-auto border-t border-border flex items-center justify-between">
-          <p className="text-[10px] text-muted-foreground flex items-center gap-1.5 font-['Montserrat',sans-serif]">
+          <p className="text-[10px] text-muted-foreground flex items-center gap-1.5 font-sans">
             <Clock className="w-3 h-3" />
             {formatRelativeTime(article.date || article.created_at)}
           </p>
           <div className="flex items-center gap-2">
             {trendingLabel && (
-              <span className={`text-[10px] font-bold font-['Montserrat',sans-serif] ${
+              <span className={`text-[10px] font-bold font-sans ${
                 trendingLabel === 'High' ? 'text-primary' :
                 trendingLabel === 'Medium' ? 'text-amber-500' :
                 'text-muted-foreground'

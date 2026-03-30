@@ -6,6 +6,8 @@
  * Status values: submitted (→ pending), processing, succeeded, failed
  */
 
+import { AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
+
 // ============================================================
 // SSRF Protection — allowlist of trusted video CDN hostnames
 // ============================================================
@@ -89,7 +91,7 @@ export async function submitSeedanceJob(
   })
 
   const requestBody = JSON.stringify({
-    model: 'seedance-1-5-pro-251215',
+    model: AI_VIDEO_MODELS['seedance-1-5'].modelId,
     content,
     ratio: options.ratio,
     duration: options.duration,

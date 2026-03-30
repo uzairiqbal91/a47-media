@@ -275,8 +275,8 @@ export function SeedreamImageField({ currentImageUrl, onImageSelect, compact = f
 
           {/* Error message */}
           {error && (
-            <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2">
-              <p className="text-sm text-red-700">{error}</p>
+            <div className="rounded-lg bg-destructive/5 border border-destructive/20 px-3 py-2">
+              <p className="text-sm text-destructive">{error}</p>
             </div>
           )}
 

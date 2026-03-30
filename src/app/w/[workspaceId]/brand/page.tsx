@@ -190,10 +190,10 @@ export default function WorkspaceBrandPage() {
   return (
     <div className="flex-1 flex flex-col p-6 max-w-3xl space-y-8">
       <div>
-        <h2 className="font-['Saira_Semi_Condensed',sans-serif] text-lg font-semibold text-foreground">
+        <h2 className="font-display text-lg font-semibold text-foreground">
           Brand Setup
         </h2>
-        <p className="font-['Montserrat',sans-serif] text-sm text-muted-foreground mt-1">
+        <p className="font-sans text-sm text-muted-foreground mt-1">
           Configure brand colors, guidelines, and avatar for content generation.
         </p>
       </div>
@@ -204,7 +204,7 @@ export default function WorkspaceBrandPage() {
       <section className="space-y-4">
         <div className="flex items-center gap-2">
           <Palette className="h-4 w-4 text-muted-foreground" />
-          <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-base font-semibold text-foreground">
+          <h3 className="font-display text-base font-semibold text-foreground">
             Brand Colors
           </h3>
         </div>
@@ -213,7 +213,7 @@ export default function WorkspaceBrandPage() {
             <div key={key} className="space-y-2">
               <Label
                 htmlFor={`color-${key}`}
-                className="font-['Montserrat',sans-serif] text-sm text-foreground"
+                className="font-sans text-sm text-foreground"
               >
                 {label}
               </Label>
@@ -239,7 +239,7 @@ export default function WorkspaceBrandPage() {
                     }
                   }}
                   placeholder="#000000"
-                  className="font-['Montserrat',sans-serif] font-mono text-sm h-10"
+                  className="font-sans font-mono text-sm h-10"
                   maxLength={7}
                 />
               </div>
@@ -254,7 +254,7 @@ export default function WorkspaceBrandPage() {
       <section className="space-y-4">
         <div className="flex items-center gap-2">
           <FileText className="h-4 w-4 text-muted-foreground" />
-          <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-base font-semibold text-foreground">
+          <h3 className="font-display text-base font-semibold text-foreground">
             Brand Guidelines
           </h3>
         </div>
@@ -268,9 +268,9 @@ export default function WorkspaceBrandPage() {
             }}
             placeholder="Describe your brand voice, tone, style preferences, key messaging pillars, and any content rules..."
             rows={6}
-            className="font-['Montserrat',sans-serif] w-full rounded-md border border-border bg-card px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring resize-y"
+            className="font-sans w-full rounded-md border border-border bg-card px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring resize-y"
           />
-          <p className="font-['Montserrat',sans-serif] text-xs text-muted-foreground text-right">
+          <p className="font-sans text-xs text-muted-foreground text-right">
             {guidelines.length}/{MAX_GUIDELINES_LENGTH}
           </p>
         </div>
@@ -282,11 +282,11 @@ export default function WorkspaceBrandPage() {
       <section className="space-y-4">
         <div className="flex items-center gap-2">
           <User className="h-4 w-4 text-muted-foreground" />
-          <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-base font-semibold text-foreground">
+          <h3 className="font-display text-base font-semibold text-foreground">
             Brand Avatar
           </h3>
         </div>
-        <p className="font-['Montserrat',sans-serif] text-sm text-muted-foreground">
+        <p className="font-sans text-sm text-muted-foreground">
           Upload an AI avatar image for video generation. PNG, JPEG, WebP, or GIF up to 10MB.
         </p>
 
@@ -326,7 +326,7 @@ export default function WorkspaceBrandPage() {
             ) : (
               <>
                 <Upload className="h-8 w-8 text-muted-foreground" />
-                <p className="font-['Montserrat',sans-serif] text-sm text-muted-foreground">
+                <p className="font-sans text-sm text-muted-foreground">
                   Drop an image here or click to upload
                 </p>
               </>

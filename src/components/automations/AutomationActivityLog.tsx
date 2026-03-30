@@ -31,8 +31,8 @@ function formatRelativeTime(dateStr: string) {
 function getEntryIcon(type: string) {
   if (type === 'automation_failed') {
     return (
-      <div className="w-6 h-6 rounded-full bg-red-100 flex items-center justify-center flex-shrink-0">
-        <svg className="w-3.5 h-3.5 text-red-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+      <div className="w-6 h-6 rounded-full bg-destructive/10 flex items-center justify-center flex-shrink-0">
+        <svg className="w-3.5 h-3.5 text-destructive" fill="none" viewBox="0 0 24 24" stroke="currentColor">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
         </svg>
       </div>
@@ -40,8 +40,8 @@ function getEntryIcon(type: string) {
   }
   // system = skipped
   return (
-    <div className="w-6 h-6 rounded-full bg-neutral-100 flex items-center justify-center flex-shrink-0">
-      <svg className="w-3.5 h-3.5 text-neutral-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+    <div className="w-6 h-6 rounded-full bg-muted flex items-center justify-center flex-shrink-0">
+      <svg className="w-3.5 h-3.5 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor">
         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
       </svg>
     </div>
@@ -57,7 +57,7 @@ export function AutomationActivityLog({ entries }: AutomationActivityLogProps) {
     <div className="mt-6">
       <button
         onClick={() => setIsExpanded(!isExpanded)}
-        className="flex items-center gap-2 text-sm font-medium text-neutral-600 hover:text-neutral-800 transition-colors mb-3"
+        className="flex items-center gap-2 text-sm font-medium text-muted-foreground hover:text-foreground transition-colors mb-3"
       >
         <svg
           className={`w-4 h-4 transition-transform ${isExpanded ? 'rotate-90' : ''}`}
@@ -76,10 +76,10 @@ export function AutomationActivityLog({ entries }: AutomationActivityLogProps) {
             <div key={entry.id} className="flex items-start gap-3">
               {getEntryIcon(entry.type)}
               <div className="flex-1 min-w-0">
-                <p className="text-sm font-medium text-neutral-800">{entry.title}</p>
-                <p className="text-xs text-neutral-500 mt-0.5 line-clamp-2">{entry.message}</p>
+                <p className="text-sm font-medium text-foreground">{entry.title}</p>
+                <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2">{entry.message}</p>
               </div>
-              <span className="text-xs text-neutral-400 flex-shrink-0">
+              <span className="text-xs text-muted-foreground flex-shrink-0">
                 {formatRelativeTime(entry.created_at)}
               </span>
             </div>

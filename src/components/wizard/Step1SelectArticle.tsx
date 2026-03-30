@@ -281,10 +281,10 @@ export function Step1SelectArticle({
         onRightPanelUpdate(
           <RightPanelLayout label="Welcome">
             <div className="flex flex-col items-center justify-center h-full text-center py-16">
-              <h3 className="text-lg font-['Saira_Semi_Condensed',sans-serif] font-semibold text-foreground mb-2">
+              <h3 className="text-lg font-display font-semibold text-foreground mb-2">
                 Select a source to get started
               </h3>
-              <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif] max-w-sm">
+              <p className="text-sm text-muted-foreground font-sans max-w-sm">
                 Browse the A47 news feed or research any topic from the web.
               </p>
             </div>
@@ -398,10 +398,10 @@ export function Step1SelectArticle({
     <div className="p-6">
       {/* Header */}
       <div className="mb-6">
-        <h3 className="text-lg font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif] mb-1">
+        <h3 className="text-lg font-bold text-foreground font-display mb-1">
           Find Your Source
         </h3>
-        <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+        <p className="text-sm text-muted-foreground font-sans">
           Choose the foundation for your content
         </p>
       </div>
@@ -427,10 +427,10 @@ export function Step1SelectArticle({
               <Newspaper className="w-5 h-5 text-primary" />
             </div>
             <div>
-              <h4 className="text-sm font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif] mb-0.5">
+              <h4 className="text-sm font-bold text-foreground font-display mb-0.5">
                 Browse Feed
               </h4>
-              <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+              <p className="text-xs text-muted-foreground font-sans">
                 Browse A47&apos;s curated news feed
               </p>
             </div>
@@ -456,10 +456,10 @@ export function Step1SelectArticle({
               <Search className="w-5 h-5 text-primary" />
             </div>
             <div>
-              <h4 className="text-sm font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif] mb-0.5">
+              <h4 className="text-sm font-bold text-foreground font-display mb-0.5">
                 Research &amp; Create
               </h4>
-              <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+              <p className="text-xs text-muted-foreground font-sans">
                 Type a topic or paste a URL
               </p>
             </div>
@@ -473,10 +473,10 @@ export function Step1SelectArticle({
           <div className="flex items-center gap-3">
             <Loader2 className="w-4 h-4 text-primary animate-spin flex-shrink-0" />
             <div>
-              <p className="text-sm font-semibold text-foreground font-['Montserrat',sans-serif]">
+              <p className="text-sm font-semibold text-foreground font-sans">
                 Researching...
               </p>
-              <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif] truncate max-w-[240px]">
+              <p className="text-xs text-muted-foreground font-sans truncate max-w-[240px]">
                 &quot;{viewState.query}&quot;
               </p>
             </div>
@@ -485,13 +485,13 @@ export function Step1SelectArticle({
       )}
 
       {activeTile === 'browse' && !isProcessing && (
-        <div className="mb-6 text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+        <div className="mb-6 text-xs text-muted-foreground font-sans">
           Browse A47&apos;s curated news feed — click any article to preview
         </div>
       )}
 
       {activeTile === 'research' && !isProcessing && viewState.view === 'research-input' && (
-        <div className="mb-6 text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+        <div className="mb-6 text-xs text-muted-foreground font-sans">
           Enter a topic or paste a URL to research
         </div>
       )}

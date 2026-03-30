@@ -34,9 +34,12 @@ export default function MarketingLayout({
   children: React.ReactNode
 }) {
   return (
-    <div className="flex min-h-screen flex-col bg-[#FAFAFC]">
+    <div className="flex min-h-screen flex-col bg-marketing-bg">
+      <a href="#main-content" className="sr-only focus:not-sr-only focus:absolute focus:z-[100] focus:bg-marketing-red focus:px-4 focus:py-2 focus:text-white focus:rounded-md focus:m-2">
+        Skip to content
+      </a>
       <MarketingHeader />
-      <main className="flex-1">{children}</main>
+      <main id="main-content" className="flex-1">{children}</main>
       <MarketingFooter />
     </div>
   )

@@ -141,7 +141,7 @@ export function LibraryAnalytics({ runs }: LibraryAnalyticsProps) {
     return (
       <div className="py-16 text-center">
         <BarChart3 className="w-12 h-12 text-muted-foreground/40 mx-auto mb-3" />
-        <h3 className="text-lg font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-2">
+        <h3 className="text-lg font-display font-bold text-foreground mb-2">
           No analytics yet
         </h3>
         <p className="text-sm text-muted-foreground mb-6">
@@ -191,7 +191,7 @@ export function LibraryAnalytics({ runs }: LibraryAnalyticsProps) {
           role="img"
           aria-label="Format breakdown chart"
         >
-          <h3 className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-4">
+          <h3 className="font-display font-bold text-foreground mb-4">
             Format Breakdown
           </h3>
           <ResponsiveContainer width="100%" height={280}>
@@ -227,7 +227,7 @@ export function LibraryAnalytics({ runs }: LibraryAnalyticsProps) {
           role="img"
           aria-label="Top lenses chart"
         >
-          <h3 className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-4">
+          <h3 className="font-display font-bold text-foreground mb-4">
             Top Lenses
           </h3>
           {lensData.length > 0 ? (
@@ -262,7 +262,7 @@ export function LibraryAnalytics({ runs }: LibraryAnalyticsProps) {
           role="img"
           aria-label="Generation over time chart"
         >
-          <h3 className="font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-4">
+          <h3 className="font-display font-bold text-foreground mb-4">
             Generation Over Time
           </h3>
           {timeData.length > 1 ? (
@@ -311,7 +311,7 @@ function StatCard({
         {icon}
         <span className="text-xs text-muted-foreground">{label}</span>
       </div>
-      <p className="text-xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground truncate">
+      <p className="text-xl font-display font-bold text-foreground truncate">
         {value}
       </p>
     </div>

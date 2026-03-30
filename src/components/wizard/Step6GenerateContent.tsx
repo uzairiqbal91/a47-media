@@ -247,10 +247,10 @@ export function Step6GenerateContent({
       onRightPanelUpdate(
         <div className="p-6 flex flex-col items-center justify-center py-20">
           <Spinner className="h-16 w-16 text-primary mb-6" />
-          <p className="text-xl font-bold text-foreground mb-3 font-['Saira_Semi_Condensed',sans-serif]">
+          <p className="text-xl font-bold text-foreground mb-3 font-display">
             {generatingStatus || (isInfographicFormat ? 'Generating Your Infographic...' : 'Generating Your Content...')}
           </p>
-          <p className="text-muted-foreground text-center max-w-md font-['Montserrat',sans-serif]">
+          <p className="text-muted-foreground text-center max-w-md font-sans">
             {isInfographicFormat
               ? 'AI is creating your infographic image based on the approved storyboard. This may take 30-90 seconds.'
               : 'AI is crafting your content using your House Lens, selected angle, and narrative style. This may take 30-60 seconds.'}
@@ -447,10 +447,15 @@ export function Step6GenerateContent({
 
       // Trigger image generation for carousel formats
       if (isCarouselFormat) {
-        const isFigmaMode = !!(wizardData.slideTemplateAssignments && wizardData.slideTemplateAssignments.length > 0)
+        // Figma mode: either user-selected custom templates OR standard A47 templates
+        // Both now use the same render-figma-slides pipeline
+        const hasCustomAssignments = !!(wizardData.slideTemplateAssignments && wizardData.slideTemplateAssignments.length > 0)
+        const responseData = result?.data as Record<string, any> | undefined
+        const hasFigmaTemplateMode = !!(responseData?.carousel_copy?.figma_template_mode)
+        const isFigmaMode = hasCustomAssignments || hasFigmaTemplateMode
 
         if (isFigmaMode) {
-          // FIGMA TEMPLATES: Trigger render-figma-slides directly.
+          // FIGMA TEMPLATES (custom or A47 system): Trigger render-figma-slides directly.
           // It generates unique Seedream images per slide (no VPS, no n8n).
           console.log('[Step6] Figma mode — triggering render-figma-slides directly')
 
@@ -708,7 +713,9 @@ export function Step6GenerateContent({
 
     // Zero images — retrigger rendering
     if (isCarouselFormat) {
-      const isFigmaMode = !!(wizardData.slideTemplateAssignments && wizardData.slideTemplateAssignments.length > 0)
+      // All carousels now use Figma rendering pipeline (both custom and A47 system templates)
+      const hasCustomAssignments = !!(wizardData.slideTemplateAssignments && wizardData.slideTemplateAssignments.length > 0)
+      const isFigmaMode = hasCustomAssignments || !!(content?.carousel_copy?.figma_template_mode)
 
       if (isFigmaMode) {
         // Figma mode: retrigger Seedream image generation directly
@@ -808,10 +815,10 @@ export function Step6GenerateContent({
   return (
     <div className="p-6">
       <div className="mb-6">
-        <h3 className="text-lg font-bold text-foreground mb-2 font-['Saira_Semi_Condensed',sans-serif]">
+        <h3 className="text-lg font-bold text-foreground mb-2 font-display">
           Generated Content
         </h3>
-        <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+        <p className="text-sm text-muted-foreground font-sans">
           Your content is auto-saved. Download or refine it below.
         </p>
       </div>
@@ -821,7 +828,7 @@ export function Step6GenerateContent({
         <div className="mb-4 p-3 bg-muted/50 rounded-xl border flex items-center gap-3">
           <Spinner className="w-4 h-4" />
           <div>
-            <p className="text-sm font-medium text-foreground font-['Montserrat',sans-serif]">Finding related stories...</p>
+            <p className="text-sm font-medium text-foreground font-sans">Finding related stories...</p>
             <p className="text-xs text-muted-foreground">Script generation will start once article discovery completes.</p>
           </div>
         </div>
@@ -829,19 +836,19 @@ export function Step6GenerateContent({
 
       {isMultiArticle && wizardData.additionalArticles && wizardData.additionalArticles.length > 0 && (
         <div className="mb-4 p-3 bg-muted/50 rounded-xl border">
-          <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2 font-['Montserrat',sans-serif]">
+          <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2 font-sans">
             Source Articles ({wizardData.additionalArticles.length + 1})
           </p>
           <ul className="space-y-1">
             {wizardData.article && (
-              <li className="text-xs text-foreground font-['Montserrat',sans-serif] flex items-center gap-1.5">
+              <li className="text-xs text-foreground font-sans flex items-center gap-1.5">
                 <span className="w-1.5 h-1.5 rounded-full bg-primary flex-shrink-0" />
                 {wizardData.article.title}
                 <span className="text-muted-foreground">(seed)</span>
               </li>
             )}
             {wizardData.additionalArticles.map((a, i) => (
-              <li key={a.news_id || i} className="text-xs text-foreground font-['Montserrat',sans-serif] flex items-center gap-1.5">
+              <li key={a.news_id || i} className="text-xs text-foreground font-sans flex items-center gap-1.5">
                 <span className="w-1.5 h-1.5 rounded-full bg-muted-foreground/40 flex-shrink-0" />
                 {a.title}
               </li>
@@ -893,19 +900,19 @@ export function Step6GenerateContent({
           <div className="hidden md:flex items-center gap-3 py-8">
             <Spinner className="h-8 w-8 text-primary" />
             <div>
-              <p className="font-semibold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
+              <p className="font-semibold text-foreground font-display">
                 {generatingStatus || (isInfographicFormat ? 'Generating Infographic...' : 'Generating Content...')}
               </p>
-              <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">This may take 30-60 seconds</p>
+              <p className="text-sm text-muted-foreground font-sans">This may take 30-60 seconds</p>
             </div>
           </div>
           {/* Mobile: full generating spinner */}
           <div className="md:hidden flex flex-col items-center justify-center py-20">
             <Spinner className="h-16 w-16 text-primary mb-6" />
-            <p className="text-xl font-bold text-foreground mb-3 font-['Saira_Semi_Condensed',sans-serif]">
+            <p className="text-xl font-bold text-foreground mb-3 font-display">
               {isInfographicFormat ? 'Generating Your Infographic...' : 'Generating Your Content...'}
             </p>
-            <p className="text-muted-foreground text-center max-w-md font-['Montserrat',sans-serif]">
+            <p className="text-muted-foreground text-center max-w-md font-sans">
               {isInfographicFormat
                 ? 'AI is creating your infographic image based on the approved storyboard. This may take 30-90 seconds.'
                 : 'AI is crafting your content using your House Lens, selected angle, and narrative style. This may take 30-60 seconds.'}
@@ -980,7 +987,7 @@ export function Step6GenerateContent({
           {/* Infographic Aspect Ratio Selector */}
           {isInfographicFormat && (
             <div className="mb-6">
-              <h4 className="text-sm font-bold text-foreground mb-3 font-['Saira_Semi_Condensed',sans-serif]">
+              <h4 className="text-sm font-bold text-foreground mb-3 font-display">
                 Aspect Ratio
               </h4>
               <div className="grid grid-cols-5 gap-1.5">
@@ -1011,7 +1018,7 @@ export function Step6GenerateContent({
           {/* Refinement Presets */}
           {isInfographicFormat ? (
             <div className="mb-6">
-              <h4 className="text-sm font-bold text-foreground mb-3 font-['Saira_Semi_Condensed',sans-serif]">
+              <h4 className="text-sm font-bold text-foreground mb-3 font-display">
                 Refine Infographic
                 {isRefining && <span className="ml-2 text-primary">(Regenerating...)</span>}
               </h4>
@@ -1043,13 +1050,13 @@ export function Step6GenerateContent({
                   )
                 })}
               </div>
-              <p className="text-xs text-muted-foreground mt-2 font-['Montserrat',sans-serif]">
+              <p className="text-xs text-muted-foreground mt-2 font-sans">
                 Each refinement regenerates the infographic as a new version.
               </p>
             </div>
           ) : isCarouselFormat ? (
             <div className="mb-6">
-              <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+              <p className="text-sm text-muted-foreground font-sans">
                 To regenerate carousel content with different templates or copy, use the Regenerate button below.
               </p>
             </div>
@@ -1058,7 +1065,7 @@ export function Step6GenerateContent({
             if (presets.length === 0) return null
             return (
               <div className="mb-6">
-                <h4 className="text-sm font-bold text-foreground mb-3 font-['Saira_Semi_Condensed',sans-serif]">
+                <h4 className="text-sm font-bold text-foreground mb-3 font-display">
                   Quick Refinements
                   {isRefining && <span className="ml-2 text-primary">(Refining...)</span>}
                 </h4>
@@ -1086,7 +1093,7 @@ export function Step6GenerateContent({
                     )
                   })}
                 </div>
-                <p className="text-xs text-muted-foreground mt-2 font-['Montserrat',sans-serif]">
+                <p className="text-xs text-muted-foreground mt-2 font-sans">
                   Each refinement creates a new version you can compare.
                 </p>
               </div>
@@ -1102,7 +1109,7 @@ export function Step6GenerateContent({
 
             return (
               <div className="mb-6 p-4 bg-muted/50 rounded-xl border">
-                <h4 className="font-bold text-foreground mb-3 text-sm flex items-center gap-2 font-['Saira_Semi_Condensed',sans-serif]">
+                <h4 className="font-bold text-foreground mb-3 text-sm flex items-center gap-2 font-display">
                   <svg className="w-4 h-4 text-green-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
                   </svg>
@@ -1115,7 +1122,7 @@ export function Step6GenerateContent({
                 </h4>
 
                 {/* Voice info (hardcoded Ali + Aisha) */}
-                <div className="mb-3 flex items-center gap-2 text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                <div className="mb-3 flex items-center gap-2 text-xs text-muted-foreground font-sans">
                   <span className="px-2 py-0.5 bg-blue-50 text-blue-700 rounded font-medium">Ali (Host)</span>
                   {isPodcast && <span className="px-2 py-0.5 bg-emerald-50 text-emerald-700 rounded font-medium">Aisha (Guest)</span>}
                 </div>
@@ -1123,7 +1130,7 @@ export function Step6GenerateContent({
                 {/* Script review gate */}
                 {!isScriptApproved && !audioGen.audioFile && (
                   <div className="mb-3">
-                    <p className="text-xs text-muted-foreground mb-2 font-['Montserrat',sans-serif]">
+                    <p className="text-xs text-muted-foreground mb-2 font-sans">
                       Review the script in the right panel. When satisfied, approve to generate audio.
                     </p>
                     <Button
@@ -1187,7 +1194,7 @@ export function Step6GenerateContent({
           {allVersions.length > 1 && (
             <div className="mb-6 p-4 bg-muted/50 rounded-xl border">
               <div className="flex items-center justify-between mb-3">
-                <h4 className="text-sm font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
+                <h4 className="text-sm font-bold text-foreground font-display">
                   Version {currentVersion} of {allVersions.length}
                 </h4>
                 <button
@@ -1237,7 +1244,7 @@ export function Step6GenerateContent({
           {/* Version Comparison */}
           {showVersionComparison && allVersions.length > 1 && (
             <div className="mb-6 p-4 bg-background rounded-xl border">
-              <h4 className="text-sm font-bold text-foreground mb-3 font-['Saira_Semi_Condensed',sans-serif]">Version Comparison</h4>
+              <h4 className="text-sm font-bold text-foreground mb-3 font-display">Version Comparison</h4>
               <div className="grid grid-cols-1 gap-3">
                 {allVersions.map((version) => (
                   <div

@@ -57,13 +57,13 @@ export function DynamicForm({ layers, values, onChange }: DynamicFormProps) {
                   {layer.type === 'text' && (
                     <>
                       {layer.maxCharacters && (
-                        <span className={isOverCharLimit ? 'text-red-500 font-semibold' : 'text-muted-foreground'}>
+                        <span className={isOverCharLimit ? 'text-destructive font-semibold' : 'text-muted-foreground'}>
                           {charCount} / {layer.maxCharacters} chars
                         </span>
                       )}
                       {(layer.minWords || layer.maxWords) && (
                         <span className={cn(
-                          isOverWordLimit || isUnderWordLimit ? 'text-red-500 font-semibold' : 'text-muted-foreground'
+                          isOverWordLimit || isUnderWordLimit ? 'text-destructive font-semibold' : 'text-muted-foreground'
                         )}>
                           {wordCount} / {layer.minWords && `${layer.minWords}-`}{layer.maxWords} words
                         </span>
@@ -80,7 +80,7 @@ export function DynamicForm({ layers, values, onChange }: DynamicFormProps) {
                   placeholder={`Enter ${displayLabel.toLowerCase()}...`}
                   className={cn(
                     'w-full px-4 py-3 border rounded-xl text-foreground placeholder:text-muted-foreground/60 resize-none focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent',
-                    isOverCharLimit || isOverWordLimit ? 'border-red-400' : 'border'
+                    isOverCharLimit || isOverWordLimit ? 'border-destructive' : 'border'
                   )}
                   rows={layer.maxCharacters && layer.maxCharacters > 100 ? 4 : 2}
                 />

@@ -23,7 +23,7 @@ export function VideoPreviewModal({ video, onClose }: VideoPreviewModalProps) {
     <Dialog open={!!video} onOpenChange={(v) => !v && onClose()}>
       <DialogContent className="max-w-3xl p-0 gap-0">
         <DialogHeader className="px-6 pt-6 pb-3">
-          <DialogTitle className="font-['Saira_Semi_Condensed',sans-serif] text-lg font-bold line-clamp-1">
+          <DialogTitle className="font-display text-lg font-bold line-clamp-1">
             {video.title}
           </DialogTitle>
         </DialogHeader>

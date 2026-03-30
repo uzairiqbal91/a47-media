@@ -53,7 +53,7 @@ function EditableField({
           />
         )
       ) : (
-        <span className="text-foreground font-['Montserrat',sans-serif]">{value}</span>
+        <span className="text-foreground font-sans">{value}</span>
       )}
     </div>
   )
@@ -108,27 +108,27 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
             <div className="bg-primary/5 rounded-xl p-5 border border-primary/20">
               <div className="grid grid-cols-2 gap-4 text-sm">
                 <div>
-                  <p className="text-xs font-semibold text-primary mb-1 font-['Montserrat',sans-serif]">Angle</p>
-                  <p className="font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">{section.angleName}</p>
+                  <p className="text-xs font-semibold text-primary mb-1 font-sans">Angle</p>
+                  <p className="font-bold text-foreground font-display">{section.angleName}</p>
                 </div>
                 <div>
-                  <p className="text-xs font-semibold text-primary mb-1 font-['Montserrat',sans-serif]">Framework</p>
-                  <p className="font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">{section.frameworkName}</p>
+                  <p className="text-xs font-semibold text-primary mb-1 font-sans">Framework</p>
+                  <p className="font-bold text-foreground font-display">{section.frameworkName}</p>
                 </div>
                 <div>
-                  <p className="text-xs font-semibold text-primary mb-1 font-['Montserrat',sans-serif]">Format</p>
-                  <p className="font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">{section.formatName}</p>
+                  <p className="text-xs font-semibold text-primary mb-1 font-sans">Format</p>
+                  <p className="font-bold text-foreground font-display">{section.formatName}</p>
                 </div>
                 <div>
-                  <p className="text-xs font-semibold text-primary mb-1 font-['Montserrat',sans-serif]">Type</p>
-                  <p className="font-bold text-foreground uppercase font-['Saira_Semi_Condensed',sans-serif]">{section.formatType}</p>
+                  <p className="text-xs font-semibold text-primary mb-1 font-sans">Type</p>
+                  <p className="font-bold text-foreground uppercase font-display">{section.formatType}</p>
                 </div>
               </div>
             </div>
             {section.frameworkRationale && (
               <div className="bg-indigo-50 rounded-xl p-4 border border-indigo-200">
-                <p className="text-xs font-semibold text-indigo-600 mb-1 font-['Montserrat',sans-serif]">Why this framework:</p>
-                <p className="text-sm text-indigo-900 leading-relaxed font-['Montserrat',sans-serif]">{section.frameworkRationale}</p>
+                <p className="text-xs font-semibold text-indigo-600 mb-1 font-sans">Why this framework:</p>
+                <p className="text-sm text-indigo-900 leading-relaxed font-sans">{section.frameworkRationale}</p>
               </div>
             )}
           </div>
@@ -138,7 +138,7 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
         return (
           <ul className="space-y-2">
             {section.items.map((item, i) => (
-              <li key={i} className="flex items-start gap-2 text-sm text-foreground font-['Montserrat',sans-serif]">
+              <li key={i} className="flex items-start gap-2 text-sm text-foreground font-sans">
                 <span className="text-primary mt-1">•</span>
                 <span>{item}</span>
               </li>
@@ -227,7 +227,7 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
   function renderVideoAct(act: any, actIndex: number, actSectionId?: string, images?: Record<string, string>, polling?: boolean) {
     return (
       <div className="space-y-5">
-        <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+        <p className="text-xs text-muted-foreground font-sans">
           {act.timing} · {act.beats?.length || 0} beats
         </p>
         {act.beats?.map((beat: any, beatIndex: number) => {
@@ -255,7 +255,7 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
             ) : null}
 
             <div className="flex items-start justify-between mb-1">
-              <h5 className="font-bold text-primary font-['Saira_Semi_Condensed',sans-serif]">Beat {beat.beat_number}</h5>
+              <h5 className="font-bold text-primary font-display">Beat {beat.beat_number}</h5>
               <span className="text-xs font-mono bg-primary/10 text-primary px-2 py-1 rounded">{beat.timing}</span>
             </div>
 
@@ -315,7 +315,7 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
             )}
 
             {beat.article_anchor && !isEditing && (
-              <div className="text-xs text-blue-600 mt-2 font-['Montserrat',sans-serif]">
+              <div className="text-xs text-blue-600 mt-2 font-sans">
                 📎 {beat.article_anchor}
               </div>
             )}
@@ -334,7 +334,7 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
 
     return (
       <div className="space-y-4">
-        <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+        <p className="text-xs text-muted-foreground font-sans">
           {segment.timing} · ~{segment.duration_minutes} min
         </p>
 
@@ -362,21 +362,21 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
             <textarea
               value={scriptContent}
               onChange={(e) => onUpdateField('script_or_points', e.target.value)}
-              className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm font-['Montserrat',sans-serif]"
+              className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm font-sans"
               rows={6}
               placeholder="Script or talking points"
             />
           ) : Array.isArray(segment.script_or_points) ? (
             <ul className="space-y-1 mt-1">
               {segment.script_or_points.map((point: string, i: number) => (
-                <li key={i} className="flex items-start gap-2 text-sm text-foreground font-['Montserrat',sans-serif]">
+                <li key={i} className="flex items-start gap-2 text-sm text-foreground font-sans">
                   <span className="text-primary mt-1">•</span>
                   <span>{point}</span>
                 </li>
               ))}
             </ul>
           ) : (
-            <p className="text-sm text-foreground whitespace-pre-wrap italic font-['Montserrat',sans-serif]">{segment.script_or_points}</p>
+            <p className="text-sm text-foreground whitespace-pre-wrap italic font-sans">{segment.script_or_points}</p>
           )}
         </div>
 
@@ -392,7 +392,7 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
         )}
 
         {segment.article_anchor && !isEditing && (
-          <div className="text-xs text-blue-600 font-['Montserrat',sans-serif]">📎 {segment.article_anchor}</div>
+          <div className="text-xs text-blue-600 font-sans">📎 {segment.article_anchor}</div>
         )}
       </div>
     )
@@ -402,7 +402,7 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
   function renderTextIntro(intro: any) {
     return (
       <div className="space-y-3 text-sm">
-        <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">~{intro.word_count_target} words</p>
+        <p className="text-xs text-muted-foreground font-sans">~{intro.word_count_target} words</p>
         <EditableField label="Hook" value={intro.hook || ''} isEditing={isEditing} onChange={(v) => onUpdateField('hook', v)} multiline />
         <EditableField label="Stakes" value={intro.stakes || ''} isEditing={isEditing} onChange={(v) => onUpdateField('stakes', v)} multiline />
         <EditableField label="Preview" value={intro.preview || ''} isEditing={isEditing} onChange={(v) => onUpdateField('preview', v)} multiline />
@@ -414,7 +414,7 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
   function renderTextSection(sec: any, sectionIndex: number) {
     return (
       <div className="space-y-3">
-        <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+        <p className="text-xs text-muted-foreground font-sans">
           {sec.heading_level} · ~{sec.word_count_target} words
         </p>
 
@@ -429,14 +429,14 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
               <textarea
                 value={sec.content_outline.join('\n')}
                 onChange={(e) => onUpdateField('content_outline', e.target.value.split('\n'))}
-                className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm font-['Montserrat',sans-serif]"
+                className="w-full mt-1 px-2 py-1 border border-primary/30 rounded focus:outline-none focus:ring-1 focus:ring-primary text-sm font-sans"
                 rows={4}
                 placeholder="One point per line"
               />
             ) : (
               <ul className="space-y-1 mt-1">
                 {sec.content_outline.map((point: string, i: number) => (
-                  <li key={i} className="flex items-start gap-2 text-sm text-foreground font-['Montserrat',sans-serif]">
+                  <li key={i} className="flex items-start gap-2 text-sm text-foreground font-sans">
                     <span className="text-primary mt-1">•</span>
                     <span>{point}</span>
                   </li>
@@ -447,7 +447,7 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
         )}
 
         {sec.article_anchor && !isEditing && (
-          <div className="text-xs text-blue-600 mt-2 font-['Montserrat',sans-serif]">📎 {sec.article_anchor}</div>
+          <div className="text-xs text-blue-600 mt-2 font-sans">📎 {sec.article_anchor}</div>
         )}
       </div>
     )
@@ -457,7 +457,7 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
   function renderTextConclusion(conclusion: any) {
     return (
       <div className="space-y-3 text-sm">
-        <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">~{conclusion.word_count_target} words</p>
+        <p className="text-xs text-muted-foreground font-sans">~{conclusion.word_count_target} words</p>
         <EditableField label="Summary" value={conclusion.summary || ''} isEditing={isEditing} onChange={(v) => onUpdateField('summary', v)} multiline />
         <EditableField label="CTA" value={conclusion.cta || ''} isEditing={isEditing} onChange={(v) => onUpdateField('cta', v)} multiline />
       </div>
@@ -499,7 +499,7 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
           />
         )}
         {slide.article_anchor && !isEditing && (
-          <div className="text-xs text-blue-600 mt-2 font-['Montserrat',sans-serif]">📎 {slide.article_anchor}</div>
+          <div className="text-xs text-blue-600 mt-2 font-sans">📎 {slide.article_anchor}</div>
         )}
       </div>
     )
@@ -551,7 +551,7 @@ export const StoryboardSectionView = React.memo(function StoryboardSectionView({
       <motion.div variants={sectionCardStagger} initial="hidden" animate="visible" className="space-y-5">
         {/* Header with Edit button */}
         <motion.div variants={sectionCardItem} className="flex items-center justify-between">
-          <h3 className="text-lg font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
+          <h3 className="text-lg font-bold text-foreground font-display">
             {sectionTitle}
           </h3>
           {canEdit && !isEditing && (

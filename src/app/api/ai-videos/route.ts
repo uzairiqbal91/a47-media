@@ -239,7 +239,7 @@ export async function POST(req: NextRequest) {
     )
   }
 
-  // Global concurrent limit — auto-derives from account count (N accounts × 50 slots)
+  // Global concurrent limit — auto-derives from account count (N accounts × 200 slots)
   const maxGlobalConcurrent = getMaxGlobalConcurrent()
 
   const shouldQueue = globalActiveCount !== null && globalActiveCount >= maxGlobalConcurrent

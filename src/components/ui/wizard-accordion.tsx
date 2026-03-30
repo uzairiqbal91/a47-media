@@ -110,7 +110,7 @@ export function WizardAccordion({
                 {/* Title & Description */}
                 <div className="flex-1 min-w-0">
                   <p
-                    className={`text-sm font-bold font-['Saira_Semi_Condensed',sans-serif] ${
+                    className={`text-sm font-bold font-display ${
                       isActive
                         ? 'text-foreground'
                         : isCompleted
@@ -121,11 +121,11 @@ export function WizardAccordion({
                     {step.title}
                   </p>
                   {!isActive && isCompleted && selectionSummaries[step.id] ? (
-                    <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif] truncate">
+                    <p className="text-xs text-muted-foreground font-sans truncate">
                       {selectionSummaries[step.id]}
                     </p>
                   ) : !isActive ? (
-                    <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                    <p className="text-xs text-muted-foreground font-sans">
                       {step.description}
                     </p>
                   ) : null}
@@ -139,7 +139,7 @@ export function WizardAccordion({
                   onClick={() => onChangeClick?.(step.id)}
                   disabled={isAnyGenerating}
                   title={isAnyGenerating ? 'Cannot change while generating' : `Change ${step.title}`}
-                  className={`flex items-center gap-1.5 text-xs font-['Montserrat',sans-serif] font-semibold px-2.5 py-1 rounded-full border transition-colors flex-shrink-0 ${
+                  className={`flex items-center gap-1.5 text-xs font-sans font-semibold px-2.5 py-1 rounded-full border transition-colors flex-shrink-0 ${
                     isAnyGenerating
                       ? 'opacity-40 cursor-not-allowed border-border text-muted-foreground'
                       : 'border-border text-muted-foreground hover:border-primary hover:text-primary'

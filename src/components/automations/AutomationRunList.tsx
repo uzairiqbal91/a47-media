@@ -28,7 +28,7 @@ function getDisplayStatus(run: RunData): { label: string; classes: string; isSta
     return { label: 'Completed', classes: 'bg-emerald-100 text-emerald-700', isStale: false }
   }
   if (run.status === 'failed') {
-    return { label: 'Failed', classes: 'bg-red-100 text-red-700', isStale: false }
+    return { label: 'Failed', classes: 'bg-destructive/10 text-destructive', isStale: false }
   }
   if (run.status === 'skipped') {
     return { label: 'Skipped', classes: 'bg-slate-100 text-slate-600', isStale: false }
@@ -37,14 +37,14 @@ function getDisplayStatus(run: RunData): { label: string; classes: string; isSta
     const createdAt = new Date(run.created_at).getTime()
     const isStale = Date.now() - createdAt > STALE_THRESHOLD_MS
     if (isStale) {
-      return { label: 'Failed (timed out)', classes: 'bg-red-100 text-red-700', isStale: true }
+      return { label: 'Failed (timed out)', classes: 'bg-destructive/10 text-destructive', isStale: true }
     }
     return { label: 'Generating', classes: 'bg-amber-100 text-amber-700', isStale: false }
   }
   if (run.status === 'pending') {
-    return { label: 'Pending', classes: 'bg-neutral-100 text-neutral-600', isStale: false }
+    return { label: 'Pending', classes: 'bg-muted text-muted-foreground', isStale: false }
   }
-  return { label: run.status, classes: 'bg-neutral-100 text-neutral-600', isStale: false }
+  return { label: run.status, classes: 'bg-muted text-muted-foreground', isStale: false }
 }
 
 function formatDate(dateStr: string) {
@@ -61,13 +61,13 @@ export function AutomationRunList({ runs, totalRuns, onLoadMore, hasMore }: Auto
   if (runs.length === 0) {
     return (
       <div className="bg-white/40 backdrop-blur-xl rounded-2xl border border-white/80 p-12 shadow-lg shadow-black/5 text-center">
-        <div className="w-16 h-16 bg-neutral-100 rounded-full flex items-center justify-center mx-auto mb-4">
-          <svg className="w-8 h-8 text-neutral-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+        <div className="w-16 h-16 bg-muted rounded-full flex items-center justify-center mx-auto mb-4">
+          <svg className="w-8 h-8 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
           </svg>
         </div>
-        <h3 className="text-lg font-semibold text-neutral-700 mb-2">No runs yet</h3>
-        <p className="text-neutral-500 text-sm">
+        <h3 className="text-lg font-semibold text-muted-foreground mb-2">No runs yet</h3>
+        <p className="text-muted-foreground text-sm">
           This automation hasn&apos;t executed yet. Runs will appear here once the scheduler triggers it.
         </p>
       </div>
@@ -77,7 +77,7 @@ export function AutomationRunList({ runs, totalRuns, onLoadMore, hasMore }: Auto
   return (
     <div>
       <div className="flex items-center justify-between mb-4">
-        <h3 className="text-sm font-medium text-neutral-500">
+        <h3 className="text-sm font-medium text-muted-foreground">
           {totalRuns} {totalRuns === 1 ? 'run' : 'runs'}
         </h3>
       </div>
@@ -93,7 +93,7 @@ export function AutomationRunList({ runs, totalRuns, onLoadMore, hasMore }: Auto
           const cardContent = (
             <div className="flex items-start justify-between gap-4">
               <div className="flex-1 min-w-0">
-                <h4 className={`text-base font-semibold text-neutral-900 mb-1.5 line-clamp-2 ${isClickable ? 'group-hover:text-brand transition-colors' : ''}`}>
+                <h4 className={`text-base font-semibold text-foreground mb-1.5 line-clamp-2 ${isClickable ? 'group-hover:text-brand transition-colors' : ''}`}>
                   {run.status === 'skipped' && !article ? 'No article matched' : (article?.title || 'Untitled Article')}
                 </h4>
 
@@ -101,7 +101,7 @@ export function AutomationRunList({ runs, totalRuns, onLoadMore, hasMore }: Auto
                   <p className="text-xs text-slate-500 mb-1.5">{run.skip_reason}</p>
                 )}
 
-                <div className="flex flex-wrap items-center gap-3 text-sm text-neutral-600">
+                <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
                   {format && (
                     <div className="flex items-center gap-1.5">
                       <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -112,7 +112,7 @@ export function AutomationRunList({ runs, totalRuns, onLoadMore, hasMore }: Auto
                   )}
 
                   {article?.category && (
-                    <span className="px-2 py-0.5 bg-neutral-100 text-neutral-700 rounded-lg text-xs font-medium">
+                    <span className="px-2 py-0.5 bg-muted text-muted-foreground rounded-lg text-xs font-medium">
                       {article.category}
                     </span>
                   )}
@@ -126,7 +126,7 @@ export function AutomationRunList({ runs, totalRuns, onLoadMore, hasMore }: Auto
                   )}
                   {label}
                 </span>
-                <span className="text-sm text-neutral-500">
+                <span className="text-sm text-muted-foreground">
                   {formatDate(run.completed_at || run.created_at)}
                 </span>
               </div>
@@ -160,7 +160,7 @@ export function AutomationRunList({ runs, totalRuns, onLoadMore, hasMore }: Auto
         <div className="flex justify-center mt-6">
           <button
             onClick={onLoadMore}
-            className="glass-card hover:bg-white/80 rounded-xl px-8 py-3 text-sm font-medium text-neutral-700 hover:text-brand transition-smooth shadow-sm flex items-center gap-2"
+            className="glass-card hover:bg-white/80 rounded-xl px-8 py-3 text-sm font-medium text-muted-foreground hover:text-brand transition-smooth shadow-sm flex items-center gap-2"
           >
             Load More
             <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">

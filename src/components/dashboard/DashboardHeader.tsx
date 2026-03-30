@@ -83,7 +83,7 @@ export function DashboardHeader({ user, creditBalance, lensCount, isUnlocked = f
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button variant="ghost" className="relative h-9 w-9 rounded-full p-0">
-          <Avatar className="h-9 w-9 cursor-pointer border border-gray-200">
+          <Avatar className="h-9 w-9 cursor-pointer border border-border">
             <AvatarFallback className="bg-secondary text-white text-xs font-bold">
               {initials}
             </AvatarFallback>
@@ -152,7 +152,7 @@ export function DashboardHeader({ user, creditBalance, lensCount, isUnlocked = f
                 <Menu className="w-6 h-6" />
               </button>
             )}
-            <h2 className="text-white font-['Saira_Semi_Condensed',sans-serif] font-bold text-base truncate max-w-[160px] sm:max-w-none">
+            <h2 className="text-white font-display font-bold text-base truncate max-w-[160px] sm:max-w-none">
               {pageTitle}
             </h2>
           </div>
@@ -168,10 +168,10 @@ export function DashboardHeader({ user, creditBalance, lensCount, isUnlocked = f
       </header>
 
       {/* Desktop Header — white bar with title + metrics + actions */}
-      <header className="hidden lg:block sticky top-0 z-30 bg-white border-b border-gray-200 px-4 lg:px-8 py-4">
+      <header className="hidden lg:block sticky top-0 z-30 bg-card border-b border-border px-4 lg:px-8 py-4">
         <div className="flex items-center justify-between">
           {/* Page Title */}
-          <h2 className="text-xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-[#0A0A0A]">
+          <h2 className="text-xl font-display font-bold text-foreground">
             {pageTitle}
           </h2>
 
@@ -198,7 +198,7 @@ export function DashboardHeader({ user, creditBalance, lensCount, isUnlocked = f
             </div>
 
             {/* Separator */}
-            <div className="h-5 w-px bg-gray-200" />
+            <div className="h-5 w-px bg-border" />
 
             {/* Notification Bell */}
             <NotificationBell />

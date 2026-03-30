@@ -45,7 +45,7 @@ export function SceneCard({ scene, isSelected, onSelect, disabled }: SceneCardPr
       onClick={() => onSelect(scene.index)}
       disabled={disabled}
       className={cn(
-        'flex-shrink-0 w-[200px] bg-white rounded-xl border overflow-hidden text-left transition-all',
+        'flex-shrink-0 w-[200px] bg-card rounded-xl border overflow-hidden text-left transition-all',
         isSelected
           ? 'border-primary ring-2 ring-primary/20 shadow-md'
           : hasLowConfidence

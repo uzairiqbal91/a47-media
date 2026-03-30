@@ -145,7 +145,7 @@ export function PodcastPageClient({ lensOptions }: PodcastPageClientProps) {
     <div className="max-w-5xl mx-auto space-y-8">
       {/* Header section */}
       <div>
-        <h1 className="text-2xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground">
+        <h1 className="text-2xl font-display font-bold text-foreground">
           News Roundup Podcasts
         </h1>
         <p className="text-sm text-muted-foreground mt-1">

@@ -45,11 +45,11 @@ export function MissionControlHeader({
   return (
     <header className="bg-card border-b border-black/10 px-8 h-16 flex items-center justify-between flex-shrink-0">
       <div>
-        <h1 className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold text-foreground">
+        <h1 className="font-display text-xl font-bold text-foreground">
           {displayTitle}
         </h1>
         {subtitle && (
-          <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+          <p className="text-xs text-muted-foreground font-sans">
             {subtitle}
           </p>
         )}

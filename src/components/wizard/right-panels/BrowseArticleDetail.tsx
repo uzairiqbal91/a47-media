@@ -44,7 +44,7 @@ export function BrowseArticleDetail({
         className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground transition-colors"
       >
         <ArrowLeft className="w-4 h-4" />
-        <span className="font-['Montserrat',sans-serif] font-medium">Back to list</span>
+        <span className="font-sans font-medium">Back to list</span>
       </button>
 
       {/* Hero image */}
@@ -57,7 +57,7 @@ export function BrowseArticleDetail({
       )}
 
       {/* Metadata */}
-      <div className="flex items-center gap-2 flex-wrap text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+      <div className="flex items-center gap-2 flex-wrap text-xs text-muted-foreground font-sans">
         {article.category && (
           <span className="inline-flex items-center px-2 py-0.5 rounded bg-muted font-medium">
             {article.category}
@@ -72,13 +72,13 @@ export function BrowseArticleDetail({
       </div>
 
       {/* Title */}
-      <h3 className="text-xl font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
+      <h3 className="text-xl font-bold text-foreground font-display">
         {article.title}
       </h3>
 
       {/* Summary */}
       {article.summary && (
-        <p className="text-sm text-muted-foreground leading-relaxed font-['Montserrat',sans-serif]">
+        <p className="text-sm text-muted-foreground leading-relaxed font-sans">
           {article.summary}
         </p>
       )}
