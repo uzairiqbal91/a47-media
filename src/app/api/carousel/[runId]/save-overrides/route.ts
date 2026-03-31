@@ -11,6 +11,11 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import type { CarouselCopy } from '@/types/database'
 
+export const maxDuration = 60
+
+/** Max base64 string length per PNG (~3MB decoded). Prevents memory exhaustion. */
+const MAX_PNG_BASE64_LENGTH = 4_000_000
+
 export async function PATCH(
   request: NextRequest,
   { params }: { params: Promise<{ runId: string }> }
@@ -95,12 +100,15 @@ export async function PATCH(
       for (const [indexStr, dataUrl] of Object.entries(rendered_pngs)) {
         const slideIdx = Number(indexStr)
         if (Number.isNaN(slideIdx) || slideIdx < 0 || slideIdx >= existingUrls.length) continue
-        if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) continue
+        if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/png;')) continue
 
         try {
           // Convert data URL to buffer
           const base64 = dataUrl.split(',')[1]
-          if (!base64) continue
+          if (!base64 || base64.length > MAX_PNG_BASE64_LENGTH) {
+            console.warn(`[Save Overrides] Skipping slide ${slideIdx}: PNG too large (${base64?.length ?? 0} chars)`)
+            continue
+          }
           const buffer = Buffer.from(base64, 'base64')
 
           // Upload to Supabase storage

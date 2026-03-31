@@ -129,6 +129,14 @@ export async function POST(
     const templateIds = Array.from(new Set(slides.map(s => s.template_id).filter(Boolean)))
     console.log(`[render-figma-slides] Fetching ${templateIds.length} templates: ${templateIds.join(', ')}`)
 
+    // Get run's publisher_id for template ownership validation
+    const { data: runOwner } = await serviceClient
+      .from('runs')
+      .select('publisher_id')
+      .eq('id', runId)
+      .single()
+    const ownerId = runOwner?.publisher_id || '__none__'
+
     const templateMap = new Map<string, ReturnType<typeof mapDbToTemplate>>()
 
     for (const templateId of templateIds) {
@@ -137,22 +145,24 @@ export async function POST(
 
       const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(templateId)
 
-      // 1. Try figma_templates by UUID
+      // 1. Try figma_templates by UUID (scoped to run owner)
       if (isUuid) {
         const { data } = await serviceClient
           .from('figma_templates')
           .select('*')
           .eq('id', templateId)
+          .eq('publisher_id', ownerId)
           .single()
         tplRow = data as DbFigmaTemplate | null
       }
 
-      // 2. Try figma_templates by slug
+      // 2. Try figma_templates by slug (scoped to run owner)
       if (!tplRow) {
         const { data } = await serviceClient
           .from('figma_templates')
           .select('*')
           .eq('template_slug', templateId)
+          .eq('publisher_id', ownerId)
           .single()
         tplRow = data as DbFigmaTemplate | null
       }
@@ -302,8 +312,9 @@ export async function POST(
 
         // Fallback: dump all text content keys (excluding image URLs and short values)
         if (contextParts.length <= 1 && slideContent) {
+          const excludeKeys = new Set(['image_url', 'image', 'source_image_url', 'source_image', 'base_image'])
           const textEntries = Object.entries(slideContent)
-            .filter(([k, v]) => typeof v === 'string' && !k.includes('url') && !k.includes('image') && (v as string).length > 2)
+            .filter(([k, v]) => typeof v === 'string' && !excludeKeys.has(k) && (v as string).length > 2)
             .map(([k, v]) => `${k}: ${v}`)
           if (textEntries.length > 0) contextParts.push(textEntries.join('\n'))
         }

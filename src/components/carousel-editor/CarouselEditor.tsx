@@ -408,7 +408,9 @@ export function CarouselEditor({
       slideLayersRef.current = { ...slideLayersRef.current }
       delete slideLayersRef.current[selectedSlideIndex]
 
-      // Clear undo/redo stacks for this slide
+      // Clear undo/redo stacks for this slide (both refs and state)
+      undoStacksRef.current = { ...undoStacksRef.current, [selectedSlideIndex]: [] }
+      redoStacksRef.current = { ...redoStacksRef.current, [selectedSlideIndex]: [] }
       setUndoStacks(prev => ({ ...prev, [selectedSlideIndex]: [] }))
       setRedoStacks(prev => ({ ...prev, [selectedSlideIndex]: [] }))
 

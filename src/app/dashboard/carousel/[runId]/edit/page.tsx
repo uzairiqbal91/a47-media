@@ -66,22 +66,24 @@ export default async function CarouselEditPage({ params }: PageProps) {
     // Check if it's a UUID (36 chars with dashes)
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(templateId)
 
-    // 1. Try figma_templates by UUID
+    // 1. Try figma_templates by UUID (scoped to current user)
     if (isUuid) {
       const { data } = await serviceClient
         .from('figma_templates')
         .select('*')
         .eq('id', templateId)
+        .eq('publisher_id', user.id)
         .single()
       tplRow = data as DbFigmaTemplate | null
     }
 
-    // 2. Try figma_templates by slug (user's own templates)
+    // 2. Try figma_templates by slug (scoped to current user)
     if (!tplRow) {
       const { data } = await serviceClient
         .from('figma_templates')
         .select('*')
         .eq('template_slug', templateId)
+        .eq('publisher_id', user.id)
         .single()
       tplRow = data as DbFigmaTemplate | null
     }
