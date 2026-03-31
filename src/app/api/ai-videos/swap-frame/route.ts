@@ -97,7 +97,7 @@ function stripTextFromPrompt(prompt: string): { cleaned: string; hadText: boolea
 async function generateCorrectedFrame(prompt: string, startTime: number, refImageUrl?: string): Promise<string> {
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     // Bail out gracefully before Vercel kills the function
-    if (Date.now() - startTime > 90_000) {
+    if (Date.now() - startTime > 110_000) {
       throw new Error('Request is taking too long. Please try again.')
     }
 
@@ -406,6 +406,7 @@ RULES:
 
     const userId = user.id
     let frameUrl = tempUrl // CDN URL as fallback
+    let reuploadFailed = false
     try {
       const dlRes = await fetch(tempUrl, { signal: AbortSignal.timeout(15_000) })
       if (!dlRes.ok) throw new Error(`Download failed: ${dlRes.status}`)
@@ -421,14 +422,17 @@ RULES:
         console.log(`[Swap Frame] Reupload complete: ${path}`)
       } else {
         console.error('[Swap Frame] Reupload failed, using CDN URL:', error.message)
+        reuploadFailed = true
       }
     } catch (err) {
       console.error('[Swap Frame] Reupload error, using CDN URL:', (err as Error).message)
+      reuploadFailed = true
     }
     return NextResponse.json({
       frameUrl,
       mismatchSummary,
       correctedPrompt,
+      reuploadFailed,
     })
   } catch (error) {
     console.error('[Swap Frame] Error:', error)

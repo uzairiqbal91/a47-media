@@ -799,11 +799,15 @@ export function RefinementChatMessages({
 
       setSwapFrameUrl(data.frameUrl)
       setSwapImagePrompt(data.correctedPrompt || '')
-      setSwapMismatch(
-        !referenceFrameUrl
-          ? 'Note: Could not capture reference frame from the original video. The generated image may not match the original character.'
-          : (data.mismatchSummary || '')
-      )
+      const warnings: string[] = []
+      if (!referenceFrameUrl) {
+        warnings.push('Could not capture reference frame from the original video. The generated image may not match the original character.')
+      }
+      if (data.reuploadFailed) {
+        warnings.push('Frame saved temporarily (expires in ~24h). Use it soon or regenerate later.')
+      }
+      if (data.mismatchSummary) warnings.push(data.mismatchSummary)
+      setSwapMismatch(warnings.length > 0 ? warnings.join(' ') : '')
       setSwapState('reviewing')
       // Cache the frame URL for this prompt so it persists across re-refinements
       setFrameCache(prev => ({ ...prev, [refinedPrompt]: data.frameUrl }))

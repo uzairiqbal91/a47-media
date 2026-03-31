@@ -3,7 +3,7 @@
 import { useState, useCallback, useRef, useMemo } from 'react'
 import { toast } from 'sonner'
 import type { AiImageGeneration, ImageSize } from '@/lib/ai/ai-image-models'
-import { MAX_REFERENCE_IMAGES } from '@/lib/ai/ai-image-models'
+import { MAX_REFERENCE_IMAGES, parseReferenceImageUrls } from '@/lib/ai/ai-image-models'
 import { ImagePromptBar } from './ImagePromptBar'
 import { ImageGrid } from './ImageGrid'
 import { ImageLightbox } from './ImageLightbox'
@@ -118,17 +118,9 @@ export function AiImageStudio({ initialImages }: Props) {
   const handleRetry = useCallback((image: AiImageGeneration) => {
     promptBarRef.current?.setPrompt(image.prompt)
     // Restore reference images from the original generation
-    if (image.reference_image_url) {
-      try {
-        const parsed = JSON.parse(image.reference_image_url)
-        if (Array.isArray(parsed)) {
-          setReferenceImages(parsed.map((url: string) => ({ url })))
-        } else {
-          setReferenceImages([{ url: image.reference_image_url }])
-        }
-      } catch {
-        setReferenceImages([{ url: image.reference_image_url }])
-      }
+    const urls = parseReferenceImageUrls(image.reference_image_url)
+    if (urls.length > 0) {
+      setReferenceImages(urls.map(url => ({ url })))
     }
     setLightboxIndex(null)
   }, [])

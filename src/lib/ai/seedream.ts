@@ -35,7 +35,7 @@ export async function generateSingleImage(
   size: string,
   watermark: boolean,
   negativePrompt?: string,
-  referenceImageUrls?: string | string[],
+  referenceImageUrls?: string[],
   model?: string,
 ): Promise<{ tempUrl: string }> {
   const effectiveModel = model || SEEDREAM_MODEL
@@ -60,7 +60,7 @@ export async function generateSingleImage(
         stream: false,
         watermark,
         ...(negativePrompt ? { negative_prompt: negativePrompt.trim() } : {}),
-        ...(referenceImageUrls ? { image: referenceImageUrls } : {}),
+        ...(referenceImageUrls?.length ? { image: referenceImageUrls } : {}),
       }),
     })
 

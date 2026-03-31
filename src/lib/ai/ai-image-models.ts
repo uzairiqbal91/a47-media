@@ -40,6 +40,23 @@ export const MAX_REFERENCE_IMAGES = 14
 export const ACCEPTED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 export const STORAGE_BUCKET = 'ai-generated-images'
 
+/**
+ * Parse reference_image_url column which may contain:
+ * - A plain URL string (legacy single-reference format)
+ * - A JSON-stringified array of URL strings (new multi-reference format)
+ * - null/undefined (no reference)
+ */
+export function parseReferenceImageUrls(raw: string | null | undefined): string[] {
+  if (!raw) return []
+  try {
+    const parsed = JSON.parse(raw)
+    if (Array.isArray(parsed)) return parsed.filter((u): u is string => typeof u === 'string')
+  } catch {
+    // Not JSON — treat as a single URL (legacy format)
+  }
+  return [raw]
+}
+
 /** SSRF allowlist for Seedream CDN hostnames */
 export const ALLOWED_IMAGE_HOSTS = [
   'byteplus.com',

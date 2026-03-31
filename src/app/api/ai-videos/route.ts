@@ -186,12 +186,15 @@ export async function POST(req: NextRequest) {
     return null
   })
   const cdnResults = await Promise.all(cdnChecks)
-  const cdnFailure = cdnResults.find(r => r !== null)
-  if (cdnFailure) {
-    const frameName = cdnFailure.label === 'firstFrameUrl' ? 'first' : 'last'
-    const msg = cdnFailure.reason === 'expired'
-      ? `The ${frameName} frame image has expired. Please regenerate it using Swap Frame.`
-      : `The ${frameName} frame image is unreachable. Please regenerate it using Swap Frame.`
+  const cdnFailures = cdnResults.filter((r): r is NonNullable<typeof r> => r !== null)
+  if (cdnFailures.length > 0) {
+    const parts = cdnFailures.map(f => {
+      const name = f.label === 'firstFrameUrl' ? 'first' : 'last'
+      return f.reason === 'expired'
+        ? `The ${name} frame image has expired`
+        : `The ${name} frame image is unreachable`
+    })
+    const msg = `${parts.join(' and ')}. Please regenerate using Swap Frame.`
     return NextResponse.json({ error: msg }, { status: 410 })
   }
 

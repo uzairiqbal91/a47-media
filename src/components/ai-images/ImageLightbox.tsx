@@ -15,7 +15,7 @@ import {
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
-import { IMAGE_SIZE_LABELS } from '@/lib/ai/ai-image-models'
+import { IMAGE_SIZE_LABELS, parseReferenceImageUrls } from '@/lib/ai/ai-image-models'
 
 function ExpandablePrompt({ text }: { text: string }) {
   const [expanded, setExpanded] = useState(false)
@@ -175,14 +175,8 @@ export function ImageLightbox({
         <ExpandablePrompt text={image.prompt} />
 
         {/* Reference image(s) */}
-        {image.reference_image_url && (() => {
-          let urls: string[] = []
-          try {
-            const parsed = JSON.parse(image.reference_image_url)
-            if (Array.isArray(parsed)) urls = parsed
-          } catch {
-            urls = [image.reference_image_url]
-          }
+        {(() => {
+          const urls = parseReferenceImageUrls(image.reference_image_url)
           return urls.length > 0 ? (
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-xs text-white/50">Reference{urls.length > 1 ? 's' : ''}:</span>
