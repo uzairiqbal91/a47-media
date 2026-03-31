@@ -621,6 +621,15 @@ IMPORTANT: Use the EXACT template IDs from the assignments. Field names must mat
           carouselCopy.slides = enforcedSlides
         }
 
+        // Enforce credit field = "A47 News" on all slides (AI may generate varying text)
+        if (carouselCopy.slides) {
+          for (const slide of carouselCopy.slides) {
+            if (slide.content) {
+              slide.content.credit = 'A47 News'
+            }
+          }
+        }
+
         // Strip slide-level image_url AND content.image_url set by AI
         // (these are just the article's image_scrape_url).
         // render-figma-slides will generate proper Seedream images.
@@ -851,10 +860,8 @@ Generate the copy now.
             slide.content.banner_text = 'BREAKING NEWS'
           }
 
-          // All templates need a credit field (defaults to brand name or "A47 News")
-          if (!slide.content.credit) {
-            slide.content.credit = 'A47 News'
-          }
+          // All templates: credit is always "A47 News" (AI may generate varying text)
+          slide.content.credit = 'A47 News'
         }
       }
 

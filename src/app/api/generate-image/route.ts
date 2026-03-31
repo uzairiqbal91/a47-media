@@ -96,6 +96,9 @@ export async function POST(request: NextRequest) {
     // 5. Call Seedream API
     console.log('[Generate Image] Calling Seedream for user:', user.id.slice(0, 8))
 
+    // Append no-text safeguard so Seedream doesn't render text/headings in the image
+    const cleanPrompt = prompt.trim() + '. No text, no words, no letters, no captions, no titles, no watermarks in the image.'
+
     const seedreamRes = await fetch(SEEDREAM_ENDPOINT, {
       method: 'POST',
       headers: {
@@ -104,7 +107,8 @@ export async function POST(request: NextRequest) {
       },
       body: JSON.stringify({
         model: SEEDREAM_MODEL,
-        prompt: prompt.trim(),
+        prompt: cleanPrompt,
+        negative_prompt: 'text, words, letters, captions, titles, watermarks, logos, headings, descriptions',
         size: '2K',
         response_format: 'url',
         sequential_image_generation: 'disabled',
