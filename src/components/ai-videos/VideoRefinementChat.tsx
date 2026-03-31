@@ -1,8 +1,9 @@
 'use client'
 
-import { ChevronLeft } from 'lucide-react'
+import { ChevronLeft, Loader2 } from 'lucide-react'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import { useRefinementChat, RefinementChatMessages } from './useRefinementChat'
+import { useReuploadStatus } from './useReuploadStatus'
 
 interface VideoRefinementChatProps {
   video: AiVideoGeneration
@@ -14,8 +15,12 @@ interface VideoRefinementChatProps {
 export function VideoRefinementChat({ video, onComplete, onBack, availableSlots }: VideoRefinementChatProps) {
   const chat = useRefinementChat({ video, enableAnalysis: false })
 
+  const { isReady: isReuploadReady, isPolling, timedOut } = useReuploadStatus(
+    video.id, video.video_url, video.reupload_status
+  )
   const isSwapEligible = video.status === 'completed'
     && !!video.model?.includes('seedance')
+    && isReuploadReady
 
   return (
     <div className="flex flex-col h-full">
@@ -34,6 +39,18 @@ export function VideoRefinementChat({ video, onComplete, onBack, availableSlots 
           <p className="text-[10px] text-muted-foreground truncate">{video.prompt}</p>
         </div>
       </div>
+
+      {isPolling && (
+        <div className="flex items-center gap-2 px-4 py-2 text-xs text-muted-foreground border-b border-border">
+          <Loader2 className="h-3 w-3 animate-spin" />
+          Preparing for editing...
+        </div>
+      )}
+      {timedOut && (
+        <div className="px-4 py-2 text-[10px] text-muted-foreground border-b border-border">
+          Frame reference unavailable. You can still generate without it.
+        </div>
+      )}
 
       <RefinementChatMessages
         messages={chat.messages}

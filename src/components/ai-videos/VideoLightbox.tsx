@@ -19,6 +19,7 @@ import { categorizeVideoError } from '@/lib/ai/video-error-categories'
 import { isIOS, copyToClipboard, downloadFile, timeAgo, formatElapsed } from './utils'
 import type { ChatMessage } from './utils'
 import { useRefinementChat, RefinementChatMessages } from './useRefinementChat'
+import { useReuploadStatus } from './useReuploadStatus'
 
 interface Props {
   videos: AiVideoGeneration[]
@@ -307,7 +308,10 @@ export function VideoLightbox({
                   className={`text-xs hover:bg-white/10 ${isRefining ? 'text-primary' : 'text-white hover:text-white'}`}
                 >
                   <MessageSquare className="h-3.5 w-3.5 mr-1.5" />
-                  Refine
+                  <span className="relative">
+                    Refine
+                    <span className="absolute -top-3.5 left-1/2 -translate-x-1/2 text-[8px] font-semibold text-white/80 uppercase tracking-wider border border-white/30 rounded px-1 leading-tight">beta</span>
+                  </span>
                 </Button>
               )}
               {isProcessing && (
@@ -383,9 +387,13 @@ function RefinementPanel({
 }) {
   const chat = useRefinementChat({ video, enableAnalysis: true })
 
-  // Swap frame only needs videoId (direct mode) — no video URL required
+  // Swap frame requires Supabase URL (CORS-safe) for client-side frame capture
+  const { isReady: isReuploadReady, isPolling, timedOut } = useReuploadStatus(
+    video.id, video.video_url, video.reupload_status
+  )
   const isSwapEligible = video.status === 'completed'
     && !!video.model?.includes('seedance')
+    && isReuploadReady
 
   return (
     <div className="w-[380px] shrink-0 flex flex-col bg-card border border-border rounded-xl overflow-hidden max-h-[85vh]">
@@ -403,6 +411,18 @@ function RefinementPanel({
           <p className="text-[10px] text-muted-foreground truncate">{video.prompt}</p>
         </div>
       </div>
+
+      {isPolling && (
+        <div className="flex items-center gap-2 px-4 py-2 text-xs text-muted-foreground border-b border-border">
+          <Loader2 className="h-3 w-3 animate-spin" />
+          Preparing for editing...
+        </div>
+      )}
+      {timedOut && (
+        <div className="px-4 py-2 text-[10px] text-muted-foreground border-b border-border">
+          Frame reference unavailable. You can still generate without it.
+        </div>
+      )}
 
       <RefinementChatMessages
         messages={chat.messages}

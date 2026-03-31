@@ -7,10 +7,22 @@
  * See: docs/solutions/integration-issues/analyze-video-client-side-frame-capture.md
  */
 
+const SUPABASE_HOST = process.env.NEXT_PUBLIC_SUPABASE_URL || ''
+
+/**
+ * Returns a CORS-safe video URL. Supabase URLs are already same-origin-friendly.
+ * BytePlus CDN URLs lack CORS headers, so we proxy them through our API.
+ */
+function getCorsVideoUrl(videoUrl: string): string {
+  if (SUPABASE_HOST && videoUrl.includes(SUPABASE_HOST)) return videoUrl
+  // CDN URL — proxy through our server to get same-origin response
+  return `/api/ai-videos/proxy-video?url=${encodeURIComponent(videoUrl)}`
+}
+
 /**
  * Captures 3–4 frames from a video URL using an offscreen video + canvas.
  * Returns array of raw base64 JPEG strings (no data-URL prefix).
- * Requires the video source to support CORS (crossOrigin = 'anonymous').
+ * Automatically proxies CDN URLs to avoid CORS issues.
  */
 export async function captureFrames(videoUrl: string): Promise<string[]> {
   return new Promise((resolve, reject) => {
@@ -89,7 +101,7 @@ export async function captureFrames(videoUrl: string): Promise<string[]> {
       cleanup()
       reject(new Error('Frame capture timeout'))
     }, 15000)
-    vid.src = videoUrl
+    vid.src = getCorsVideoUrl(videoUrl)
   })
 }
 

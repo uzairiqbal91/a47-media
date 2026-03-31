@@ -491,56 +491,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           </div>
         </div>
 
-        <div className="border-b border-border" />
-
-        {/* Reference image */}
-        <div>
-          <label className="text-xs font-medium text-muted-foreground mb-2 block">Reference image</label>
-          <div className="flex items-start gap-3">
-            <FrameUploadSlot
-              label="Reference"
-              url={referenceImageUrl}
-              isUploading={isUploadingRef}
-              onUpload={(file) => handleFrameUpload('reference', file)}
-              onClear={() => setReferenceImageUrl(null)}
-            />
-            <p className="text-xs text-muted-foreground leading-snug flex-1">
-              Influences visual style without constraining frames.
-            </p>
-          </div>
-        </div>
-
-        {/* Negative prompt (last setting) */}
-        <div>
-          <div className="flex items-center justify-between mb-1.5">
-            <label htmlFor="negative-prompt" className="text-xs font-medium text-muted-foreground">
-              Negative prompt
-            </label>
-            {negativePrompt.length > 0 && (
-              <span className={cn(
-                'text-xs tabular-nums',
-                negativePrompt.length > maxNegativeChars ? 'text-destructive font-medium' : 'text-muted-foreground'
-              )}>
-                {negativePrompt.length} / {maxNegativeChars}
-              </span>
-            )}
-          </div>
-          <textarea
-            id="negative-prompt"
-            rows={2}
-            value={negativePrompt}
-            onChange={e => setNegativePrompt(e.target.value)}
-            placeholder="blurry, low quality, watermark..."
-            className={cn(
-              'w-full rounded-lg border px-3 py-2 text-sm resize-none',
-              'bg-background text-foreground placeholder:text-muted-foreground',
-              'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
-              'transition-colors',
-              negativePrompt.length > maxNegativeChars ? 'border-destructive' : 'border-input'
-            )}
-            maxLength={maxNegativeChars + 100}
-          />
-        </div>
+        {/* Negative prompt hidden — Seedance 1.5 ignores it */}
       </div>
 
       {/* ── ZONE 3: Pinned generate button ── */}

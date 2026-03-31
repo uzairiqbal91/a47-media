@@ -3,6 +3,7 @@
 import { useState, useCallback, useRef, useMemo } from 'react'
 import { toast } from 'sonner'
 import type { AiImageGeneration, ImageSize } from '@/lib/ai/ai-image-models'
+import { MAX_REFERENCE_IMAGES } from '@/lib/ai/ai-image-models'
 import { ImagePromptBar } from './ImagePromptBar'
 import { ImageGrid } from './ImageGrid'
 import { ImageLightbox } from './ImageLightbox'
@@ -17,7 +18,7 @@ export function AiImageStudio({ initialImages }: Props) {
   const [images, setImages] = useState<AiImageGeneration[]>(initialImages)
   const [isGenerating, setIsGenerating] = useState(false)
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
-  const [referenceImage, setReferenceImage] = useState<{ url: string } | null>(null)
+  const [referenceImages, setReferenceImages] = useState<{ url: string }[]>([])
   const [viewMode, setViewMode] = useState<GalleryViewMode>(getInitialViewMode)
   const promptBarRef = useRef<{ setPrompt: (p: string) => void } | null>(null)
   const galleryRef = useRef<HTMLDivElement>(null)
@@ -44,7 +45,7 @@ export function AiImageStudio({ initialImages }: Props) {
     count: number
     negative_prompt?: string
     watermark: boolean
-    reference_image_url?: string
+    reference_image_urls?: string[]
   }) => {
     setIsGenerating(true)
 
@@ -70,7 +71,7 @@ export function AiImageStudio({ initialImages }: Props) {
           count: opts.count,
           negative_prompt: opts.negative_prompt || undefined,
           watermark: opts.watermark,
-          reference_image_url: opts.reference_image_url || undefined,
+          reference_image_urls: opts.reference_image_urls?.length ? opts.reference_image_urls : undefined,
         }),
       })
 
@@ -116,12 +117,27 @@ export function AiImageStudio({ initialImages }: Props) {
 
   const handleRetry = useCallback((image: AiImageGeneration) => {
     promptBarRef.current?.setPrompt(image.prompt)
+    // Restore reference images from the original generation
+    if (image.reference_image_url) {
+      try {
+        const parsed = JSON.parse(image.reference_image_url)
+        if (Array.isArray(parsed)) {
+          setReferenceImages(parsed.map((url: string) => ({ url })))
+        } else {
+          setReferenceImages([{ url: image.reference_image_url }])
+        }
+      } catch {
+        setReferenceImages([{ url: image.reference_image_url }])
+      }
+    }
     setLightboxIndex(null)
   }, [])
 
   const handleUseAsReference = useCallback((image: AiImageGeneration) => {
     if (image.image_url) {
-      setReferenceImage({ url: image.image_url })
+      setReferenceImages(prev =>
+        prev.length >= MAX_REFERENCE_IMAGES ? prev : [...prev, { url: image.image_url! }]
+      )
       setLightboxIndex(null)
     }
   }, [])
@@ -143,9 +159,14 @@ export function AiImageStudio({ initialImages }: Props) {
           ref={promptBarRef}
           onGenerate={handleGenerate}
           isGenerating={isGenerating}
-          referenceImage={referenceImage}
-          onClearReference={() => setReferenceImage(null)}
-          onSetReference={(url) => setReferenceImage({ url })}
+          referenceImages={referenceImages}
+          onAddReference={(url) => setReferenceImages(prev =>
+            prev.length >= MAX_REFERENCE_IMAGES ? prev : [...prev, { url }]
+          )}
+          onRemoveReference={(index) => setReferenceImages(prev =>
+            prev.filter((_, i) => i !== index)
+          )}
+          onClearAllReferences={() => setReferenceImages([])}
         />
       </div>
 
