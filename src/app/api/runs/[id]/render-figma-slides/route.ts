@@ -125,7 +125,7 @@ export async function POST(
 
     console.log(`[render-figma-slides] Processing ${slides.length} slides for run ${runId}`)
 
-    // 3. Fetch template data from DB (with publisher ownership check)
+    // 3. Fetch template data from DB (same 3-tier fallback as edit page)
     const templateIds = Array.from(new Set(slides.map(s => s.template_id).filter(Boolean)))
     console.log(`[render-figma-slides] Fetching ${templateIds.length} templates: ${templateIds.join(', ')}`)
 
@@ -135,31 +135,78 @@ export async function POST(
       .select('publisher_id')
       .eq('id', runId)
       .single()
+    const ownerId = runOwner?.publisher_id || '__none__'
 
-    const { data: templateRows, error: tErr } = await serviceClient
-      .from('figma_templates')
-      .select('*')
-      .in('id', templateIds)
-      .eq('publisher_id', runOwner?.publisher_id || '__none__')
-
-    const { data: layerRows, error: lErr } = await serviceClient
-      .from('figma_template_layers')
-      .select('*')
-      .in('template_id', templateIds)
-      .order('layer_order', { ascending: true })
-
-    if (tErr || lErr) {
-      console.error('[render-figma-slides] Template fetch error:', tErr?.message || lErr?.message)
-    }
-
-    // Build template map
     const templateMap = new Map<string, ReturnType<typeof mapDbToTemplate>>()
-    if (templateRows && layerRows) {
-      for (const t of templateRows as DbFigmaTemplate[]) {
-        const tLayers = (layerRows as DbFigmaTemplateLayer[]).filter(l => l.template_id === t.id)
-        const mapped = mapDbToTemplate(t, tLayers)
-        templateMap.set(t.id, mapped)
-        console.log(`[render-figma-slides] Template "${mapped.name}": ${mapped.width}x${mapped.height}, ${mapped.layers.length} layers`)
+
+    for (const templateId of templateIds) {
+      let tplRow: DbFigmaTemplate | null = null
+      let layerTable = 'figma_template_layers'
+
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(templateId)
+
+      // 1. Try figma_templates by UUID (scoped to run owner)
+      if (isUuid) {
+        const { data } = await serviceClient
+          .from('figma_templates')
+          .select('*')
+          .eq('id', templateId)
+          .eq('publisher_id', ownerId)
+          .single()
+        tplRow = data as DbFigmaTemplate | null
+      }
+
+      // 2. Try figma_templates by slug (scoped to run owner)
+      if (!tplRow) {
+        const { data } = await serviceClient
+          .from('figma_templates')
+          .select('*')
+          .eq('template_slug', templateId)
+          .eq('publisher_id', ownerId)
+          .single()
+        tplRow = data as DbFigmaTemplate | null
+      }
+
+      // 3. Try system_templates by slug (A47 default templates)
+      if (!tplRow) {
+        const { data } = await serviceClient
+          .from('system_templates')
+          .select('*')
+          .eq('template_slug', templateId)
+          .single()
+        if (data) {
+          tplRow = { ...data, publisher_id: 'system' } as DbFigmaTemplate
+          layerTable = 'system_template_layers'
+        }
+      }
+
+      // 4. Try system_templates by UUID
+      if (!tplRow && isUuid) {
+        const { data } = await serviceClient
+          .from('system_templates')
+          .select('*')
+          .eq('id', templateId)
+          .single()
+        if (data) {
+          tplRow = { ...data, publisher_id: 'system' } as DbFigmaTemplate
+          layerTable = 'system_template_layers'
+        }
+      }
+
+      if (tplRow) {
+        const { data: layers } = await serviceClient
+          .from(layerTable)
+          .select('*')
+          .eq('template_id', tplRow.id)
+          .order('layer_order', { ascending: true })
+
+        const layerRows = (layers ?? []) as DbFigmaTemplateLayer[]
+        const mapped = mapDbToTemplate(tplRow, layerRows)
+        // Store by ORIGINAL template_id (slug or UUID) so slide lookups match
+        templateMap.set(templateId, mapped)
+        console.log(`[render-figma-slides] Template "${mapped.name}" (${layerTable}): ${mapped.width}x${mapped.height}, ${mapped.layers.length} layers`)
+      } else {
+        console.warn(`[render-figma-slides] Template "${templateId}" not found in any table`)
       }
     }
 
@@ -203,7 +250,9 @@ export async function POST(
       if (lensPayload.target_audience) parts.push(`Target Audience:\n${lensPayload.target_audience}`)
       if (lensPayload.editorial_perspective) parts.push(`Editorial Perspective:\n${lensPayload.editorial_perspective}`)
       brandContext = parts.join('\n')
-      console.log(`[render-figma-slides] Brand context loaded (${parts.length} fields)`)
+      console.log(`[render-figma-slides] Brand context loaded (${parts.length} fields): ${parts.map(p => p.split(':')[0]).join(', ')}`)
+    } else {
+      console.warn(`[render-figma-slides] No lens data found for run ${runId} — images will be generated without brand context`)
     }
 
     // 5. Build per-layer image tasks (one task per image layer that needs generation)
@@ -243,21 +292,48 @@ export async function POST(
         const visualDesc = storyboardSlide?.visual_description
         const storyHeadline = storyboardSlide?.headline
         const slideHeadline = slideContent?.headline || slideContent?.title || slideContent?.heading
-        const slideBody = slideContent?.body || slideContent?.subtitle || slideContent?.subheadline
+        const slideBody = slideContent?.body || slideContent?.body_text || slideContent?.subtitle || slideContent?.subheadline
         const sectionName = storyboardSlide?.section_name || ''
 
         // 2-step: First get a quality prompt from LLM
         let imagePrompt: string
-        const context = visualDesc
-          || storyHeadline
-          || slideHeadline
-          || slideBody?.slice(0, 300)
-          || `${sectionName || 'carousel'} slide about news`
 
-        // For 2nd+ image layers on the same slide, add variation hint
-        const variationHint = task.layerIndex > 0
-          ? `\n\nIMPORTANT: This is a DIFFERENT image for the same slide. Create a visually distinct variation — different angle, composition, or focus — while keeping the same theme and mood.`
-          : ''
+        // Build a rich, per-slide context so every image prompt is unique.
+        // The old `||` chain would pick only ONE value — if the storyboard
+        // visual_description was the same for all slides, every prompt was identical.
+        const contextParts: string[] = []
+        contextParts.push(`[Slide ${task.slideIdx + 1} of ${slides.length}]`)
+
+        if (visualDesc) contextParts.push(visualDesc)
+        if (slideHeadline) contextParts.push(`Headline: ${slideHeadline}`)
+        else if (storyHeadline) contextParts.push(`Headline: ${storyHeadline}`)
+        if (slideBody) contextParts.push(`Body: ${slideBody.slice(0, 200)}`)
+        if (sectionName) contextParts.push(`Section: ${sectionName}`)
+
+        // Fallback: dump all text content keys (excluding image URLs and short values)
+        if (contextParts.length <= 1 && slideContent) {
+          const excludeKeys = new Set(['image_url', 'image', 'source_image_url', 'source_image', 'base_image'])
+          const textEntries = Object.entries(slideContent)
+            .filter(([k, v]) => typeof v === 'string' && !excludeKeys.has(k) && (v as string).length > 2)
+            .map(([k, v]) => `${k}: ${v}`)
+          if (textEntries.length > 0) contextParts.push(textEntries.join('\n'))
+        }
+
+        if (contextParts.length <= 1) {
+          contextParts.push('carousel slide about news')
+        }
+
+        const context = contextParts.join('\n')
+
+        // For multi-slide carousels, instruct the LLM to create visually distinct images
+        let variationHint = ''
+        if (slides.length > 1) {
+          variationHint = `\n\nIMPORTANT: This is slide ${task.slideIdx + 1} of ${slides.length} in a carousel. Each slide MUST have a visually DISTINCT image. Use a different angle, composition, subject, color palette, or setting for this specific slide's content.`
+        }
+        // For 2nd+ image layers on the same slide, add extra variation
+        if (task.layerIndex > 0) {
+          variationHint += `\n\nIMPORTANT: This is a DIFFERENT image layer on the same slide. Create a visually distinct variation — different angle, composition, or focus — while keeping the same theme and mood.`
+        }
 
         try {
           const userMessage = brandContext

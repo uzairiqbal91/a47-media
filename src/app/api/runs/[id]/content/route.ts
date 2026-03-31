@@ -431,25 +431,27 @@ export async function POST(
         // FIGMA TEMPLATE PATH: Skip structure, generate copy only
         // ========================================
 
-        // Fetch all unique Figma templates and their layers (scoped to publisher)
+        // Fetch all unique Figma templates and their layers (user's + system)
         const uniqueTemplateIds = Array.from(new Set(figmaAssignments.map(a => a.templateId)))
         const templatesWithLayers = new Map<string, { name: string; width: number; height: number; layers: DbFigmaTemplateLayer[] }>()
 
-        // Batch fetch templates (publisher_id filter prevents cross-publisher access)
+        // Try user's figma_templates first
         const { data: tplRows } = await serviceClient
           .from('figma_templates')
           .select('*')
           .in('id', uniqueTemplateIds)
           .eq('publisher_id', user.id)
-        const { data: layerRows } = await serviceClient
-          .from('figma_template_layers')
-          .select('*')
-          .in('template_id', uniqueTemplateIds)
-          .order('layer_order')
 
-        if (tplRows && layerRows) {
+        if (tplRows) {
+          const foundIds = tplRows.map(t => t.id)
+          const { data: layerRows } = await serviceClient
+            .from('figma_template_layers')
+            .select('*')
+            .in('template_id', foundIds)
+            .order('layer_order')
+
           for (const tpl of tplRows) {
-            const tplLayers = layerRows.filter((l: DbFigmaTemplateLayer) => l.template_id === tpl.id)
+            const tplLayers = (layerRows || []).filter((l: DbFigmaTemplateLayer) => l.template_id === tpl.id)
             templatesWithLayers.set(tpl.id, {
               name: tpl.name,
               width: tpl.width,
@@ -459,7 +461,35 @@ export async function POST(
           }
         }
 
-        // Verify all requested templates were found (reject cross-publisher IDs)
+        // For any not found in figma_templates, check system_templates (A47 defaults)
+        const stillMissing = uniqueTemplateIds.filter(id => !templatesWithLayers.has(id))
+        if (stillMissing.length > 0) {
+          const { data: sysTplRows } = await serviceClient
+            .from('system_templates')
+            .select('*')
+            .in('id', stillMissing)
+
+          if (sysTplRows) {
+            const sysIds = sysTplRows.map(t => t.id)
+            const { data: sysLayerRows } = await serviceClient
+              .from('system_template_layers')
+              .select('*')
+              .in('template_id', sysIds)
+              .order('layer_order')
+
+            for (const tpl of sysTplRows) {
+              const tplLayers = (sysLayerRows || []).filter((l: DbFigmaTemplateLayer) => l.template_id === tpl.id)
+              templatesWithLayers.set(tpl.id, {
+                name: tpl.name,
+                width: tpl.width,
+                height: tpl.height,
+                layers: tplLayers,
+              })
+            }
+          }
+        }
+
+        // Verify all requested templates were found
         const missingTemplates = uniqueTemplateIds.filter(id => !templatesWithLayers.has(id))
         if (missingTemplates.length > 0) {
           console.warn(`[content] Templates not found or not owned by user: ${missingTemplates.join(', ')}`)
@@ -513,9 +543,6 @@ ${figmaTemplateContext}
 ## TEMPLATE TEXT LIMITS (CRITICAL — use these exact limits)
 ${JSON.stringify(figmaTemplateLimits, null, 2)}
 
-## IMAGE URL
-${news?.image_scrape_url || '(No image available)'}
-
 ## CREATOR LENS
 ${lensMarkdown}
 ${brandContext ? `\n${brandContext}\n` : ''}
@@ -524,7 +551,7 @@ ${brandContext ? `\n${brandContext}\n` : ''}
 2. Use the field names EXACTLY as shown (e.g., "headline", "subtitle", "body")
 3. Respect word count and character limits strictly
 4. Tell a coherent story across all slides
-5. Include image_url for slides that have image fields
+5. Do NOT include image_url — images are generated separately by the system
 
 ## OUTPUT FORMAT
 Return JSON:
@@ -538,8 +565,7 @@ Return JSON:
         "<field_name>": "text content here",
         ...
       },
-      "word_counts": { "<field_name>": <count>, ... },
-      "image_url": "URL if template needs image"
+      "word_counts": { "<field_name>": <count>, ... }
     }
   ]
 }
@@ -593,6 +619,25 @@ IMPORTANT: Use the EXACT template IDs from the assignments. Field names must mat
             console.log(`[content] Figma text limit violations enforced: ${violations.length}`)
           }
           carouselCopy.slides = enforcedSlides
+        }
+
+        // Enforce credit field = "A47 News" on all slides (AI may generate varying text)
+        if (carouselCopy.slides) {
+          for (const slide of carouselCopy.slides) {
+            if (slide.content) {
+              slide.content.credit = 'A47 News'
+            }
+          }
+        }
+
+        // Strip slide-level image_url AND content.image_url set by AI
+        // (these are just the article's image_scrape_url).
+        // render-figma-slides will generate proper Seedream images.
+        if (carouselCopy.slides) {
+          for (const slide of carouselCopy.slides) {
+            delete slide.image_url
+            if (slide.content?.image_url) delete slide.content.image_url
+          }
         }
 
         // Inject source IDs
@@ -751,9 +796,6 @@ ${JSON.stringify(carouselStructure, null, 2)}
 Each template's fields have strict word count ranges and character limits. Character limits (max_characters) OVERRIDE word counts — if your text fits the word count but exceeds the character limit, use shorter words.
 ${JSON.stringify(templateLimitsLookup, null, 2)}
 
-## IMAGE URL
-${news?.image_scrape_url || '(No image available)'}
-
 ## CREATOR LENS
 ${lensMarkdown}
 ${brandContext ? `\n${brandContext}\n` : ''}
@@ -764,6 +806,7 @@ ${brandContext ? `\n${brandContext}\n` : ''}
 4. Tell a coherent story across all slides
 5. Extract actual quotes for quote templates
 6. Include word_counts in your output
+7. Do NOT include image_url — images are generated separately by the system
 
 ## NOTES
 Do NOT include filler text like "..." or ".."
@@ -817,16 +860,27 @@ Generate the copy now.
             slide.content.banner_text = 'BREAKING NEWS'
           }
 
-          // All templates need a credit field (defaults to brand name or "A47 News")
-          if (!slide.content.credit) {
-            slide.content.credit = 'A47 News'
-          }
+          // All templates: credit is always "A47 News" (AI may generate varying text)
+          slide.content.credit = 'A47 News'
+        }
+      }
+
+      // Strip slide-level image_url and content.image_url set by AI
+      // (these are just the article's image_scrape_url).
+      // render-figma-slides will generate proper Seedream images.
+      if (carouselCopy.slides) {
+        for (const slide of carouselCopy.slides) {
+          delete slide.image_url
+          if (slide.content?.image_url) delete slide.content.image_url
         }
       }
 
       // Inject source IDs for traceability
       carouselCopy.news_id = news.id
       carouselCopy.artifact_id = storyboardArtifact?.id
+      // Enable Figma rendering pipeline (render-figma-slides) for system templates
+      carouselCopy.figma_template_mode = true
+      carouselStructure.figma_template_mode = true
 
       // Determine next version number
       const { data: existingCarouselOutputs } = await supabase

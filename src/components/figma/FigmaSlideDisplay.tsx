@@ -87,29 +87,62 @@ export const FigmaSlideDisplay = forwardRef<FigmaSlideDisplayHandle, FigmaSlideD
     async function fetchTemplate() {
       try {
         const supabase = createClient()
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(templateId)
 
-        const [tRes, lRes] = await Promise.all([
-          supabase.from('figma_templates').select('*').eq('id', templateId).single(),
-          supabase.from('figma_template_layers').select('*').eq('template_id', templateId).order('layer_order', { ascending: true }),
-        ])
+        let tplRow: DbFigmaTemplate | null = null
+        let layerTable = 'figma_template_layers'
+
+        // 1. Try figma_templates by UUID
+        if (isUuid) {
+          const { data } = await supabase.from('figma_templates').select('*').eq('id', templateId).single()
+          tplRow = data as DbFigmaTemplate | null
+        }
+
+        // 2. Try figma_templates by slug
+        if (!tplRow) {
+          const { data } = await supabase.from('figma_templates').select('*').eq('template_slug', templateId).single()
+          tplRow = data as DbFigmaTemplate | null
+        }
+
+        // 3. Try system_templates by slug (A47 defaults)
+        if (!tplRow) {
+          const { data } = await supabase.from('system_templates').select('*').eq('template_slug', templateId).single()
+          if (data) {
+            tplRow = { ...data, publisher_id: 'system' } as DbFigmaTemplate
+            layerTable = 'system_template_layers'
+          }
+        }
+
+        // 4. Try system_templates by UUID
+        if (!tplRow && isUuid) {
+          const { data } = await supabase.from('system_templates').select('*').eq('id', templateId).single()
+          if (data) {
+            tplRow = { ...data, publisher_id: 'system' } as DbFigmaTemplate
+            layerTable = 'system_template_layers'
+          }
+        }
 
         if (cancelled) return
 
-        if (tRes.error || !tRes.data) {
+        if (!tplRow) {
           setError(`Template not found: ${templateId}`)
           setLoading(false)
           return
         }
-        if (lRes.error) {
-          setError(`Layers not found: ${lRes.error.message}`)
+
+        const { data: layerData, error: lErr } = await supabase
+          .from(layerTable)
+          .select('*')
+          .eq('template_id', tplRow.id)
+          .order('layer_order', { ascending: true })
+
+        if (lErr) {
+          setError(`Layers not found: ${lErr.message}`)
           setLoading(false)
           return
         }
 
-        const mapped = mapDbToTemplate(
-          tRes.data as DbFigmaTemplate,
-          (lRes.data || []) as DbFigmaTemplateLayer[]
-        )
+        const mapped = mapDbToTemplate(tplRow, (layerData || []) as DbFigmaTemplateLayer[])
 
         setCachedTemplate(templateId, mapped)
         setTemplate(mapped)
@@ -166,6 +199,11 @@ export const FigmaSlideDisplay = forwardRef<FigmaSlideDisplayHandle, FigmaSlideD
   }
 
   // Build values map: layer.id → content value
+  // Priority for images (highest to lowest):
+  // 1. content[inputName] — per-layer Seedream image (custom templates with named inputs)
+  // 2. content['image'] — generic Seedream image for system templates (inputName=null)
+  // 3. content.image_url — backward-compat Seedream image from render-figma-slides
+  // 4. sourceImageUrl — original article image (passed from parent as fallback)
   const values: Record<string, string> = {}
   for (const layer of template.layers) {
     if (layer.type === 'text' && layer.requiresInput && layer.inputName) {
@@ -173,8 +211,11 @@ export const FigmaSlideDisplay = forwardRef<FigmaSlideDisplayHandle, FigmaSlideD
       if (value) values[layer.id] = value
     }
     if (layer.type === 'image' && layer.requiresInput) {
-      const layerSpecificUrl = layer.inputName ? normalizedContent[layer.inputName] : undefined
-      const url = layerSpecificUrl || sourceImageUrl || normalizedContent.image_url || ''
+      const url = (layer.inputName ? normalizedContent[layer.inputName] : undefined)
+        || normalizedContent['image']
+        || normalizedContent.image_url
+        || sourceImageUrl
+        || ''
       if (url) values[layer.id] = url
     }
   }
