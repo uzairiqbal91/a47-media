@@ -22,10 +22,13 @@ export function carouselSlideToLayers(
   return template.layers.map(layer => {
     const override = slide.layer_overrides?.[layer.name] ?? {}
 
-    // Determine text value: from slide.content using the layer's inputName/contentKey
+    // Determine text value: from slide.content using the layer's inputName/contentKey.
+    // Only set textValue if the key actually exists in content — otherwise let the
+    // template's default textContent show through (prevents blank text after template change).
     let textValue: string | undefined
     if (layer.type === 'text' && layer.inputName) {
-      textValue = slide.content?.[layer.inputName] ?? ''
+      const contentVal = slide.content?.[layer.inputName]
+      textValue = contentVal !== undefined && contentVal !== null ? String(contentVal) : undefined
     }
 
     return {

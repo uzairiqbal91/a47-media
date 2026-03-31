@@ -273,7 +273,23 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
           if (!cancelled) setLoadedImages(prev => ({ ...prev, [key]: img }))
         }
         img.onerror = () => {
-          console.warn(`[KonvaRenderer] Failed to load image: ${url.substring(0, 100)}`)
+          // CORS may block crossOrigin=anonymous on some URLs.
+          // Retry through the proxy if we weren't already using it.
+          const proxyFallback = `/api/figma/image-proxy?url=${encodeURIComponent(url)}`
+          if (loadUrl !== proxyFallback) {
+            const retryImg = new window.Image()
+            retryImg.crossOrigin = 'anonymous'
+            retryImg.onload = () => {
+              imageCacheRef.current.set(proxyFallback, retryImg)
+              if (!cancelled) setLoadedImages(prev => ({ ...prev, [key]: retryImg }))
+            }
+            retryImg.onerror = () => {
+              console.warn(`[KonvaRenderer] Failed to load image (even via proxy): ${url.substring(0, 100)}`)
+            }
+            retryImg.src = proxyFallback
+          } else {
+            console.warn(`[KonvaRenderer] Failed to load image: ${url.substring(0, 100)}`)
+          }
         }
         img.src = loadUrl
       }

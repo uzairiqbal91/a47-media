@@ -543,9 +543,6 @@ ${figmaTemplateContext}
 ## TEMPLATE TEXT LIMITS (CRITICAL — use these exact limits)
 ${JSON.stringify(figmaTemplateLimits, null, 2)}
 
-## IMAGE URL
-${news?.image_scrape_url || '(No image available)'}
-
 ## CREATOR LENS
 ${lensMarkdown}
 ${brandContext ? `\n${brandContext}\n` : ''}
@@ -554,7 +551,7 @@ ${brandContext ? `\n${brandContext}\n` : ''}
 2. Use the field names EXACTLY as shown (e.g., "headline", "subtitle", "body")
 3. Respect word count and character limits strictly
 4. Tell a coherent story across all slides
-5. Include image_url for slides that have image fields
+5. Do NOT include image_url — images are generated separately by the system
 
 ## OUTPUT FORMAT
 Return JSON:
@@ -568,8 +565,7 @@ Return JSON:
         "<field_name>": "text content here",
         ...
       },
-      "word_counts": { "<field_name>": <count>, ... },
-      "image_url": "URL if template needs image"
+      "word_counts": { "<field_name>": <count>, ... }
     }
   ]
 }
@@ -623,6 +619,16 @@ IMPORTANT: Use the EXACT template IDs from the assignments. Field names must mat
             console.log(`[content] Figma text limit violations enforced: ${violations.length}`)
           }
           carouselCopy.slides = enforcedSlides
+        }
+
+        // Strip slide-level image_url AND content.image_url set by AI
+        // (these are just the article's image_scrape_url).
+        // render-figma-slides will generate proper Seedream images.
+        if (carouselCopy.slides) {
+          for (const slide of carouselCopy.slides) {
+            delete slide.image_url
+            if (slide.content?.image_url) delete slide.content.image_url
+          }
         }
 
         // Inject source IDs
@@ -781,9 +787,6 @@ ${JSON.stringify(carouselStructure, null, 2)}
 Each template's fields have strict word count ranges and character limits. Character limits (max_characters) OVERRIDE word counts — if your text fits the word count but exceeds the character limit, use shorter words.
 ${JSON.stringify(templateLimitsLookup, null, 2)}
 
-## IMAGE URL
-${news?.image_scrape_url || '(No image available)'}
-
 ## CREATOR LENS
 ${lensMarkdown}
 ${brandContext ? `\n${brandContext}\n` : ''}
@@ -794,6 +797,7 @@ ${brandContext ? `\n${brandContext}\n` : ''}
 4. Tell a coherent story across all slides
 5. Extract actual quotes for quote templates
 6. Include word_counts in your output
+7. Do NOT include image_url — images are generated separately by the system
 
 ## NOTES
 Do NOT include filler text like "..." or ".."
@@ -851,6 +855,16 @@ Generate the copy now.
           if (!slide.content.credit) {
             slide.content.credit = 'A47 News'
           }
+        }
+      }
+
+      // Strip slide-level image_url and content.image_url set by AI
+      // (these are just the article's image_scrape_url).
+      // render-figma-slides will generate proper Seedream images.
+      if (carouselCopy.slides) {
+        for (const slide of carouselCopy.slides) {
+          delete slide.image_url
+          if (slide.content?.image_url) delete slide.content.image_url
         }
       }
 

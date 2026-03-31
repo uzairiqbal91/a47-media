@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef, useCallback, createRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
@@ -10,6 +10,8 @@ import { isStructuredTextContent } from '@/types/text-content'
 import { isAudioScriptOutput, isPodcastScriptOutput } from '@/types/audio-content'
 import { HARDCODED_HOST_VOICE, HARDCODED_GUEST_VOICE } from '@/lib/audio/synthesize-audio'
 import { downloadFile, downloadText, downloadAsZip } from '@/lib/downloads'
+import { FigmaSlideDisplay } from '@/components/figma/FigmaSlideDisplay'
+import type { FigmaSlideDisplayHandle } from '@/components/figma/FigmaSlideDisplay'
 import type { AudioFileMetadata, HeroImageMetadata } from '@/types/database'
 import { ContentOutputView } from './right-panels/ContentOutputView'
 import { Check } from 'lucide-react'
@@ -96,6 +98,18 @@ export function Step6GenerateContent({
 
   // AbortController for content generation
   const generationAbortRef = useRef<AbortController | null>(null)
+
+  // Figma mode detection for download: check both custom assignments and figma_template_mode flag
+  const hasCustomAssignments = !!(wizardData.slideTemplateAssignments && wizardData.slideTemplateAssignments.length > 0)
+  const isFigmaMode = isCarouselFormat && (hasCustomAssignments || !!(content?.carousel_copy?.figma_template_mode))
+  const figmaSlides: Array<{ template_id: string; content?: Record<string, string>; image_url?: string }> =
+    isFigmaMode ? (content?.carousel_copy?.slides || []) : []
+
+  // Offscreen FigmaSlideDisplay refs for full-resolution Konva export during ZIP download
+  const exportRefsRef = useRef<React.RefObject<FigmaSlideDisplayHandle | null>[]>([])
+  if (isFigmaMode && exportRefsRef.current.length !== figmaSlides.length) {
+    exportRefsRef.current = figmaSlides.map(() => createRef<FigmaSlideDisplayHandle>())
+  }
 
   // ── Extracted hooks ──
 
@@ -194,7 +208,6 @@ export function Step6GenerateContent({
   // but the local state still has the old article image. Refresh so FigmaSlideDisplay renders the correct images.
   const figmaCopyRefreshed = useRef(false)
   useEffect(() => {
-    const isFigmaMode = !!(wizardData.slideTemplateAssignments && wizardData.slideTemplateAssignments.length > 0)
     if (!isFigmaMode || imagePolling.imagePollingState !== 'ready' || !wizardData.runId) return
     if (figmaCopyRefreshed.current) return
 
@@ -218,7 +231,7 @@ export function Step6GenerateContent({
         console.error('[Step6] Failed to refresh carousel_copy:', err)
       }
     })()
-  }, [imagePolling.imagePollingState, wizardData.runId, wizardData.slideTemplateAssignments])
+  }, [imagePolling.imagePollingState, wizardData.runId, isFigmaMode])
 
   const handleSlideUpdated = useCallback((position: number, newImageUrl: string, newCopy: any) => {
     // Update local generatedImageUrls
@@ -608,6 +621,24 @@ export function Step6GenerateContent({
 
       if (content.infographic_image?.image_url) {
         await downloadFile(content.infographic_image.image_url, `infographic-${runSlug}.png`)
+      } else if (isCarouselFormat && isFigmaMode && exportRefsRef.current.length > 0) {
+        // Figma mode: export full rendered slides from offscreen Konva renderers
+        const JSZip = (await import('jszip')).default
+        const zip = new JSZip()
+        for (let i = 0; i < exportRefsRef.current.length; i++) {
+          const dataUrl = exportRefsRef.current[i]?.current?.exportPng(1)
+          if (dataUrl) {
+            const base64 = dataUrl.split(',')[1]
+            zip.file(`slide-${i + 1}.png`, base64, { base64: true })
+          }
+        }
+        const zipBlob = await zip.generateAsync({ type: 'blob' })
+        const url = URL.createObjectURL(zipBlob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = `carousel-${runSlug}.zip`
+        a.click()
+        URL.revokeObjectURL(url)
       } else if (isCarouselFormat && imagePolling.generatedImageUrls && imagePolling.generatedImageUrls.length > 0) {
         await downloadAsZip(imagePolling.generatedImageUrls, `carousel-${runSlug}.zip`)
       } else if (audioGen.audioFile?.file_url) {
@@ -1341,6 +1372,21 @@ export function Step6GenerateContent({
         </>
       )}
 
+      {/* Offscreen FigmaSlideDisplay renderers for full-resolution ZIP export */}
+      {isFigmaMode && figmaSlides.length > 0 && (
+        <div className="fixed -left-[9999px] top-0" aria-hidden="true">
+          {figmaSlides.map((slide, i) => (
+            <FigmaSlideDisplay
+              key={`export-${i}-${slide.template_id}`}
+              ref={exportRefsRef.current[i]}
+              templateId={slide.template_id}
+              slideContent={slide.content || {}}
+              sourceImageUrl={slide.content?.image_url || slide.content?.['image']}
+              containerWidth={1080}
+            />
+          ))}
+        </div>
+      )}
     </div>
   )
 }

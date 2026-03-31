@@ -240,7 +240,9 @@ export async function POST(
       if (lensPayload.target_audience) parts.push(`Target Audience:\n${lensPayload.target_audience}`)
       if (lensPayload.editorial_perspective) parts.push(`Editorial Perspective:\n${lensPayload.editorial_perspective}`)
       brandContext = parts.join('\n')
-      console.log(`[render-figma-slides] Brand context loaded (${parts.length} fields)`)
+      console.log(`[render-figma-slides] Brand context loaded (${parts.length} fields): ${parts.map(p => p.split(':')[0]).join(', ')}`)
+    } else {
+      console.warn(`[render-figma-slides] No lens data found for run ${runId} — images will be generated without brand context`)
     }
 
     // 5. Build per-layer image tasks (one task per image layer that needs generation)
@@ -280,21 +282,47 @@ export async function POST(
         const visualDesc = storyboardSlide?.visual_description
         const storyHeadline = storyboardSlide?.headline
         const slideHeadline = slideContent?.headline || slideContent?.title || slideContent?.heading
-        const slideBody = slideContent?.body || slideContent?.subtitle || slideContent?.subheadline
+        const slideBody = slideContent?.body || slideContent?.body_text || slideContent?.subtitle || slideContent?.subheadline
         const sectionName = storyboardSlide?.section_name || ''
 
         // 2-step: First get a quality prompt from LLM
         let imagePrompt: string
-        const context = visualDesc
-          || storyHeadline
-          || slideHeadline
-          || slideBody?.slice(0, 300)
-          || `${sectionName || 'carousel'} slide about news`
 
-        // For 2nd+ image layers on the same slide, add variation hint
-        const variationHint = task.layerIndex > 0
-          ? `\n\nIMPORTANT: This is a DIFFERENT image for the same slide. Create a visually distinct variation — different angle, composition, or focus — while keeping the same theme and mood.`
-          : ''
+        // Build a rich, per-slide context so every image prompt is unique.
+        // The old `||` chain would pick only ONE value — if the storyboard
+        // visual_description was the same for all slides, every prompt was identical.
+        const contextParts: string[] = []
+        contextParts.push(`[Slide ${task.slideIdx + 1} of ${slides.length}]`)
+
+        if (visualDesc) contextParts.push(visualDesc)
+        if (slideHeadline) contextParts.push(`Headline: ${slideHeadline}`)
+        else if (storyHeadline) contextParts.push(`Headline: ${storyHeadline}`)
+        if (slideBody) contextParts.push(`Body: ${slideBody.slice(0, 200)}`)
+        if (sectionName) contextParts.push(`Section: ${sectionName}`)
+
+        // Fallback: dump all text content keys (excluding image URLs and short values)
+        if (contextParts.length <= 1 && slideContent) {
+          const textEntries = Object.entries(slideContent)
+            .filter(([k, v]) => typeof v === 'string' && !k.includes('url') && !k.includes('image') && (v as string).length > 2)
+            .map(([k, v]) => `${k}: ${v}`)
+          if (textEntries.length > 0) contextParts.push(textEntries.join('\n'))
+        }
+
+        if (contextParts.length <= 1) {
+          contextParts.push('carousel slide about news')
+        }
+
+        const context = contextParts.join('\n')
+
+        // For multi-slide carousels, instruct the LLM to create visually distinct images
+        let variationHint = ''
+        if (slides.length > 1) {
+          variationHint = `\n\nIMPORTANT: This is slide ${task.slideIdx + 1} of ${slides.length} in a carousel. Each slide MUST have a visually DISTINCT image. Use a different angle, composition, subject, color palette, or setting for this specific slide's content.`
+        }
+        // For 2nd+ image layers on the same slide, add extra variation
+        if (task.layerIndex > 0) {
+          variationHint += `\n\nIMPORTANT: This is a DIFFERENT image layer on the same slide. Create a visually distinct variation — different angle, composition, or focus — while keeping the same theme and mood.`
+        }
 
         try {
           const userMessage = brandContext

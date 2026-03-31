@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useCallback, useEffect, useRef, useMemo } from 'react'
+import { useState, useCallback, useEffect, useRef, useMemo, createRef } from 'react'
 import dynamic from 'next/dynamic'
 import { SlideStrip } from './SlideStrip'
 import { TemplatePicker } from './TemplatePicker'
@@ -8,6 +8,8 @@ import { CarouselEditorToolbar } from './CarouselEditorToolbar'
 import { LayerList } from '@/components/figma/LayerList'
 import { LayerProperties } from '@/components/figma/LayerProperties'
 import type { KonvaTemplateRendererHandle } from '@/components/figma/KonvaTemplateRenderer'
+import { FigmaSlideDisplay } from '@/components/figma/FigmaSlideDisplay'
+import type { FigmaSlideDisplayHandle } from '@/components/figma/FigmaSlideDisplay'
 import { carouselSlideToLayers, layersToCarouselSlide } from '@/lib/carousel/carousel-layer-bridge'
 import { getTemplate } from '@/lib/figma/api'
 import { getFormatPresets } from '@/lib/figma/format-presets'
@@ -23,6 +25,34 @@ const KonvaTemplateRenderer = dynamic(
   })),
   { ssr: false },
 )
+
+/** Common content key aliases grouped by semantic role.
+ *  When switching templates, if the new template expects a key not in content,
+ *  try aliases from the same group. */
+const CONTENT_KEY_ALIASES: string[][] = [
+  ['headline', 'title', 'heading', 'main_text', 'header'],
+  ['body_text', 'body', 'description', 'content_text'],
+  ['subtitle', 'subheadline', 'sub_title', 'secondary_text'],
+  ['banner_text', 'banner', 'tag', 'category', 'label'],
+  ['credit', 'source', 'attribution', 'a47_news'],
+  ['quote_text', 'quote', 'pull_quote'],
+  ['speaker_name', 'author_name', 'name'],
+  ['speaker_title', 'author_title', 'designation'],
+  ['date', 'timestamp', 'time'],
+]
+
+function findContentAlias(content: Record<string, any>, targetKey: string): string | undefined {
+  for (const group of CONTENT_KEY_ALIASES) {
+    if (group.includes(targetKey)) {
+      for (const alias of group) {
+        if (alias !== targetKey && content[alias] && typeof content[alias] === 'string') {
+          return content[alias]
+        }
+      }
+    }
+  }
+  return undefined
+}
 
 interface CarouselEditorProps {
   runId: string
@@ -84,6 +114,7 @@ export function CarouselEditor({
     rendererRef.current = node
   }, [])
   const containerRef = useRef<HTMLDivElement>(null)
+
   const [containerSize, setContainerSize] = useState({ w: 0, h: 0 })
   const thumbnailTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -99,6 +130,14 @@ export function CarouselEditor({
   const isFigmaMode = !!(initialCopy as any).figma_template_mode
   // Only render editable layers when we have raw source images (Figma mode)
   const canRenderLayers = hasLayers && isFigmaMode
+
+  // Offscreen FigmaSlideDisplay refs for exporting ALL slides at full resolution during ZIP download.
+  // The main KonvaTemplateRenderer only renders the selected slide — these offscreen renderers
+  // handle the non-selected slides so the ZIP contains full compositions (not raw images).
+  const exportRefsRef = useRef<React.RefObject<FigmaSlideDisplayHandle | null>[]>([])
+  if (isFigmaMode && exportRefsRef.current.length !== carouselCopy.slides.length) {
+    exportRefsRef.current = carouselCopy.slides.map(() => createRef<FigmaSlideDisplayHandle>())
+  }
 
   const formats = useMemo(
     () => currentTemplate ? getFormatPresets(currentTemplate.width, currentTemplate.height) : getFormatPresets(1080, 1350),
@@ -149,15 +188,20 @@ export function CarouselEditor({
 
     setModifiedSlides(prev => new Set(prev).add(selectedSlideIndex))
 
-    // Sync back to carousel copy
-    if (currentSlide && currentTemplate) {
-      const updatedSlide = layersToCarouselSlide(newLayers, currentSlide, currentTemplate)
-      setCarouselCopy(cc => ({
-        ...cc,
-        slides: cc.slides.map((s, i) => i === selectedSlideIndex ? updatedSlide : s),
-      }))
+    // Sync back to carousel copy — use functional updater to read LATEST slide
+    // (avoids stale closure overwriting pending image URL updates from handleLayerUpdate)
+    if (currentTemplate) {
+      setCarouselCopy(cc => {
+        const latestSlide = cc.slides[selectedSlideIndex]
+        if (!latestSlide) return cc
+        const updatedSlide = layersToCarouselSlide(newLayers, latestSlide, currentTemplate)
+        return {
+          ...cc,
+          slides: cc.slides.map((s, i) => i === selectedSlideIndex ? updatedSlide : s),
+        }
+      })
     }
-  }, [selectedSlideIndex, currentSlide, currentTemplate])
+  }, [selectedSlideIndex, currentTemplate])
 
   // --- Reorder layers ---
   const reorderLayers = useCallback((newLayers: Layer[]) => {
@@ -295,53 +339,86 @@ export function CarouselEditor({
 
   // --- Slide navigation ---
   const handleSlideSelect = useCallback((index: number) => {
-    // Sync current layers back to carousel copy before switching (use ref for latest state)
+    // Sync current layers back to carousel copy before switching
+    // Use functional updater to read LATEST slide (avoids stale closure losing image URLs)
     const layers = slideLayersRef.current[selectedSlideIndex]
-    if (currentSlide && currentTemplate && layers) {
-      const updatedSlide = layersToCarouselSlide(layers, currentSlide, currentTemplate)
-      setCarouselCopy(cc => ({
-        ...cc,
-        slides: cc.slides.map((s, i) => i === selectedSlideIndex ? updatedSlide : s),
-      }))
+    if (currentTemplate && layers) {
+      setCarouselCopy(cc => {
+        const latestSlide = cc.slides[selectedSlideIndex]
+        if (!latestSlide) return cc
+        const updatedSlide = layersToCarouselSlide(layers, latestSlide, currentTemplate)
+        return {
+          ...cc,
+          slides: cc.slides.map((s, i) => i === selectedSlideIndex ? updatedSlide : s),
+        }
+      })
     }
 
     setSelectedSlideIndex(index)
     setSelectedLayerId(null)
-  }, [selectedSlideIndex, currentSlide, currentTemplate])
+  }, [selectedSlideIndex, currentTemplate])
 
   // --- Change template for current slide ---
   const handleChangeTemplate = useCallback(async (newTemplateId: string) => {
-    // Fetch full template if not already in map
-    if (!templatesMap[newTemplateId]) {
-      const tpl = await getTemplate(newTemplateId)
-      setTemplatesMap(prev => ({ ...prev, [newTemplateId]: tpl }))
+    // Guard: skip if clicking the same template
+    if (currentSlide?.template_id === newTemplateId) return
+
+    try {
+      // Fetch full template if not already in map
+      let newTemplate = templatesMap[newTemplateId]
+      if (!newTemplate) {
+        newTemplate = await getTemplate(newTemplateId)
+        setTemplatesMap(prev => ({ ...prev, [newTemplateId]: newTemplate! }))
+      }
+
+      // Update slide's template_id, clear overrides, and map content keys
+      setCarouselCopy(cc => {
+        const slide = cc.slides[selectedSlideIndex]
+        if (!slide) return cc
+
+        // Copy content and map keys to match new template's inputNames
+        const content = { ...slide.content }
+        const newTextLayers = newTemplate!.layers.filter(
+          l => l.type === 'text' && l.inputName && l.requiresInput
+        )
+        for (const layer of newTextLayers) {
+          if (!content[layer.inputName!]) {
+            const aliasValue = findContentAlias(content, layer.inputName!)
+            if (aliasValue) content[layer.inputName!] = aliasValue
+          }
+        }
+
+        return {
+          ...cc,
+          slides: cc.slides.map((s, i) =>
+            i === selectedSlideIndex
+              ? { ...s, template_id: newTemplateId, layer_overrides: {}, content }
+              : s
+          ),
+        }
+      })
+
+      // Clear cached layers so useEffect re-initializes from new template
+      // Eagerly update ref to prevent stale initialization
+      setSlideLayers(prev => {
+        const next = { ...prev }
+        delete next[selectedSlideIndex]
+        return next
+      })
+      slideLayersRef.current = { ...slideLayersRef.current }
+      delete slideLayersRef.current[selectedSlideIndex]
+
+      // Clear undo/redo stacks for this slide
+      setUndoStacks(prev => ({ ...prev, [selectedSlideIndex]: [] }))
+      setRedoStacks(prev => ({ ...prev, [selectedSlideIndex]: [] }))
+
+      // Mark modified & deselect layer
+      setModifiedSlides(prev => new Set(prev).add(selectedSlideIndex))
+      setSelectedLayerId(null)
+    } catch (err) {
+      console.error('[CarouselEditor] Template change failed:', err)
     }
-
-    // Update slide's template_id and clear overrides
-    setCarouselCopy(cc => ({
-      ...cc,
-      slides: cc.slides.map((s, i) =>
-        i === selectedSlideIndex
-          ? { ...s, template_id: newTemplateId, layer_overrides: {} }
-          : s
-      ),
-    }))
-
-    // Clear cached layers so useEffect re-initializes from new template
-    setSlideLayers(prev => {
-      const next = { ...prev }
-      delete next[selectedSlideIndex]
-      return next
-    })
-
-    // Clear undo/redo stacks for this slide
-    setUndoStacks(prev => ({ ...prev, [selectedSlideIndex]: [] }))
-    setRedoStacks(prev => ({ ...prev, [selectedSlideIndex]: [] }))
-
-    // Mark modified & deselect layer
-    setModifiedSlides(prev => new Set(prev).add(selectedSlideIndex))
-    setSelectedLayerId(null)
-  }, [selectedSlideIndex, templatesMap])
+  }, [selectedSlideIndex, templatesMap, currentSlide?.template_id])
 
   // --- Save ---
   const handleSave = useCallback(async () => {
@@ -405,40 +482,47 @@ export function CarouselEditor({
   const handleDownloadSlide = useCallback(async () => {
     setIsDownloading(true)
     try {
-      let blobUrl: string | null = null
+      let dataUrl: string | null = null
 
-      // Try Konva export first (full rendered slide)
+      // Try Konva export first (full rendered slide with latest edits)
       if (rendererRef.current && canRenderLayers) {
-        const dataUrl = rendererRef.current.exportPng(1)
-        if (dataUrl) {
-          const res = await fetch(dataUrl)
-          const blob = await res.blob()
-          blobUrl = URL.createObjectURL(blob)
-        }
+        dataUrl = rendererRef.current.exportPng(1)
+      }
+
+      // Try offscreen FigmaSlideDisplay renderer
+      if (!dataUrl && isFigmaMode && exportRefsRef.current[selectedSlideIndex]?.current) {
+        dataUrl = exportRefsRef.current[selectedSlideIndex].current!.exportPng(1)
+      }
+
+      if (dataUrl) {
+        const link = document.createElement('a')
+        link.href = dataUrl
+        link.download = `slide-${selectedSlideIndex + 1}.png`
+        document.body.appendChild(link)
+        link.click()
+        document.body.removeChild(link)
+        return
       }
 
       // Fallback to generated image URL
-      if (!blobUrl) {
-        const url = imageUrls[selectedSlideIndex]
-        if (!url) return
-        const res = await fetch(url)
-        const blob = await res.blob()
-        blobUrl = URL.createObjectURL(blob)
-      }
-
+      const url = imageUrls[selectedSlideIndex]
+      if (!url) return
+      const res = await fetch(url)
+      const blob = await res.blob()
+      const blobUrl = URL.createObjectURL(blob)
       const link = document.createElement('a')
       link.href = blobUrl
       link.download = `slide-${selectedSlideIndex + 1}.png`
       document.body.appendChild(link)
       link.click()
       document.body.removeChild(link)
-      setTimeout(() => URL.revokeObjectURL(blobUrl!), 1000)
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 1000)
     } catch (err) {
       console.error('[CarouselEditor] Download error:', err)
     } finally {
       setIsDownloading(false)
     }
-  }, [selectedSlideIndex, imageUrls, canRenderLayers])
+  }, [selectedSlideIndex, imageUrls, canRenderLayers, isFigmaMode])
 
   const handleDownloadAll = useCallback(async () => {
     setIsDownloading(true)
@@ -448,18 +532,27 @@ export function CarouselEditor({
 
       for (let i = 0; i < carouselCopy.slides.length; i++) {
         try {
-          // For the current slide with Konva renderer, export the full render
+          // For the currently-selected slide, use the live Konva renderer (has latest edits)
           if (i === selectedSlideIndex && rendererRef.current && canRenderLayers) {
             const dataUrl = rendererRef.current.exportPng(1)
             if (dataUrl) {
-              const res = await fetch(dataUrl)
-              const blob = await res.blob()
-              zip.file(`slide-${i + 1}.png`, blob)
+              const base64 = dataUrl.split(',')[1]
+              zip.file(`slide-${i + 1}.png`, base64, { base64: true })
               continue
             }
           }
 
-          // For other slides, use the image URLs (save first to get rendered versions)
+          // For other slides in Figma mode, use offscreen FigmaSlideDisplay renderers
+          if (isFigmaMode && exportRefsRef.current[i]?.current) {
+            const dataUrl = exportRefsRef.current[i].current!.exportPng(1)
+            if (dataUrl) {
+              const base64 = dataUrl.split(',')[1]
+              zip.file(`slide-${i + 1}.png`, base64, { base64: true })
+              continue
+            }
+          }
+
+          // Fallback: use the image URL (pre-composed or raw)
           const url = imageUrls[i]
           if (!url) continue
           const response = await fetch(url)
@@ -484,29 +577,32 @@ export function CarouselEditor({
     } finally {
       setIsDownloading(false)
     }
-  }, [imageUrls, runId, carouselCopy.slides.length, selectedSlideIndex, canRenderLayers])
+  }, [imageUrls, runId, carouselCopy.slides.length, selectedSlideIndex, canRenderLayers, isFigmaMode])
 
   // --- Build values map for KonvaTemplateRenderer ---
   // Maps layer.id → image URL for image input layers so the renderer
   // treats them as user input images (cover-cropped, not stretched).
   //
-  // For Figma-mode carousels: raw Seedream images are stored per-layer in
-  // content[inputName] by render-figma-slides. Use those instead of
-  // imageUrls[i] (which are COMPOSED slides with text baked in).
+  // Priority chain (highest to lowest):
+  // 1. content[inputName] — per-layer Seedream image OR user-replaced image
+  //    (render-figma-slides saves Seedream here; handleLayerUpdate also writes user images here)
+  // 2. content['image'] — generic Seedream image for system templates (inputName=null)
+  // 3. content.image_url — backward-compat Seedream image
+  // 4. imageUrls[i] — composed slide from generated_image_urls (last resort)
+  //
+  // NOTE: slide.image_url is NOT used here because the AI content route sets it to the
+  // article's image_scrape_url, which would override Seedream-generated images.
+  // User-replaced images are written to BOTH content[inputName] and slide.image_url
+  // by handleLayerUpdate, so content[inputName] already captures user overrides.
   const values = useMemo(() => {
     if (!currentSlide) return {}
     const v: Record<string, string> = {}
     const layers = currentLayers.length > 0 ? currentLayers : (currentTemplate?.layers ?? [])
     for (const layer of layers) {
       if (layer.type === 'image' && layer.requiresInput) {
-        // Prefer raw per-layer image from content (set by render-figma-slides).
-        // render-figma-slides stores images at content[inputName || 'image'].
-        // System templates may have inputName = undefined, so also check 'image' key.
-        const rawLayerImage = (layer.inputName ? currentSlide.content?.[layer.inputName] : undefined)
+        const imageUrl = (layer.inputName ? currentSlide.content?.[layer.inputName] : undefined)
           || currentSlide.content?.['image']
           || currentSlide.content?.image_url
-        const imageUrl = rawLayerImage
-          || currentSlide.image_url
           || imageUrls[selectedSlideIndex]
         if (imageUrl) v[layer.id] = imageUrl
       }
@@ -521,12 +617,19 @@ export function CarouselEditor({
     if (updates.assetUrl !== undefined) {
       const layer = currentLayers.find(l => l.id === layerId)
       if (layer?.type === 'image' && layer.requiresInput) {
-        // Store the user's image URL in slide.image_url AND imageUrls for this slide
+        // Store the user's image URL in slide.image_url AND content so it persists on save/reload
         const newImageUrl = updates.assetUrl
+        const inputKey = layer.inputName || 'image'
         setCarouselCopy(cc => ({
           ...cc,
           slides: cc.slides.map((s, i) =>
-            i === selectedSlideIndex ? { ...s, image_url: newImageUrl } : s
+            i === selectedSlideIndex
+              ? {
+                  ...s,
+                  image_url: newImageUrl,
+                  content: { ...s.content, [inputKey]: newImageUrl, image_url: newImageUrl },
+                }
+              : s
           ),
         }))
         // Also update imageUrls so the values map picks up the new image immediately
@@ -549,15 +652,17 @@ export function CarouselEditor({
 
   // For carousel image layers, show the current image (generated or user-provided)
   // instead of the template's assetUrl (mask/clip PNG) in the properties panel.
+  // Uses same priority as values map: content-level URLs first (Seedream / user-replaced).
   const displaySelectedLayer = useMemo(() => {
     if (!selectedLayer || selectedLayer.type !== 'image' || !selectedLayer.requiresInput) {
       return selectedLayer
     }
-    const userImageUrl = imageUrls[selectedSlideIndex]
-      || currentSlide?.image_url
+    const displayUrl = (selectedLayer.inputName ? currentSlide?.content?.[selectedLayer.inputName] : undefined)
+      || currentSlide?.content?.['image']
       || currentSlide?.content?.image_url
+      || imageUrls[selectedSlideIndex]
       || ''
-    return { ...selectedLayer, assetUrl: userImageUrl }
+    return { ...selectedLayer, assetUrl: displayUrl }
   }, [selectedLayer, currentSlide, imageUrls, selectedSlideIndex])
 
   // --- Inverse coordinate conversion for adapted formats ---
@@ -702,6 +807,23 @@ export function CarouselEditor({
           )
         )}
       </div>
+
+      {/* Offscreen FigmaSlideDisplay renderers for ZIP export (full resolution).
+          Renders every slide except the selected one (which uses the live Konva renderer). */}
+      {isFigmaMode && (
+        <div className="fixed -left-[9999px] top-0" aria-hidden="true">
+          {carouselCopy.slides.map((slide, i) => (
+            <FigmaSlideDisplay
+              key={`export-${i}-${slide.template_id}`}
+              ref={exportRefsRef.current[i]}
+              templateId={slide.template_id}
+              slideContent={slide.content || {}}
+              sourceImageUrl={slide.content?.image_url || slide.content?.['image']}
+              containerWidth={1080}
+            />
+          ))}
+        </div>
+      )}
     </div>
   )
 }

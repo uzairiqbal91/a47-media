@@ -199,6 +199,11 @@ export const FigmaSlideDisplay = forwardRef<FigmaSlideDisplayHandle, FigmaSlideD
   }
 
   // Build values map: layer.id → content value
+  // Priority for images (highest to lowest):
+  // 1. content[inputName] — per-layer Seedream image (custom templates with named inputs)
+  // 2. content['image'] — generic Seedream image for system templates (inputName=null)
+  // 3. content.image_url — backward-compat Seedream image from render-figma-slides
+  // 4. sourceImageUrl — original article image (passed from parent as fallback)
   const values: Record<string, string> = {}
   for (const layer of template.layers) {
     if (layer.type === 'text' && layer.requiresInput && layer.inputName) {
@@ -206,10 +211,11 @@ export const FigmaSlideDisplay = forwardRef<FigmaSlideDisplayHandle, FigmaSlideD
       if (value) values[layer.id] = value
     }
     if (layer.type === 'image' && layer.requiresInput) {
-      // System templates may have inputName = undefined; render-figma-slides stores at 'image' key
-      const layerSpecificUrl = (layer.inputName ? normalizedContent[layer.inputName] : undefined)
+      const url = (layer.inputName ? normalizedContent[layer.inputName] : undefined)
         || normalizedContent['image']
-      const url = layerSpecificUrl || sourceImageUrl || normalizedContent.image_url || ''
+        || normalizedContent.image_url
+        || sourceImageUrl
+        || ''
       if (url) values[layer.id] = url
     }
   }
