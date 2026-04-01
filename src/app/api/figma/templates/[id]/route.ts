@@ -110,7 +110,7 @@ export async function GET(
         .single()
 
       if (sysTpl) {
-        template = { ...sysTpl, publisher_id: 'system' } as DbFigmaTemplate
+        template = { ...sysTpl, publisher_id: '00000000-0000-0000-0000-000000000000' } as DbFigmaTemplate
         layerTable = 'system_template_layers'
       }
     }

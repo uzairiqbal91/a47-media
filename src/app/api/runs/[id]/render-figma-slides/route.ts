@@ -22,6 +22,7 @@ import { callOpenRouter } from '@/lib/ai/openrouter'
 import { generateSingleImage } from '@/lib/ai/seedream'
 import { mapDbToTemplate } from '@/lib/figma/types'
 import type { DbFigmaTemplate, DbFigmaTemplateLayer } from '@/lib/figma/types'
+import { resolveTemplates } from '@/lib/figma/template-resolver'
 import { composeSlideServer } from '@/lib/figma/compose-slide-server'
 
 /** System prompt for image prompt generation (matches n8n Image Prompter workflow) */
@@ -125,7 +126,7 @@ export async function POST(
 
     console.log(`[render-figma-slides] Processing ${slides.length} slides for run ${runId}`)
 
-    // 3. Fetch template data from DB (same 3-tier fallback as edit page)
+    // 3. Fetch template data from DB (batch resolver — user-owned + system fallback)
     const templateIds = Array.from(new Set(slides.map(s => s.template_id).filter(Boolean)))
     console.log(`[render-figma-slides] Fetching ${templateIds.length} templates: ${templateIds.join(', ')}`)
 
@@ -137,76 +138,14 @@ export async function POST(
       .single()
     const ownerId = runOwner?.publisher_id || '__none__'
 
-    const templateMap = new Map<string, ReturnType<typeof mapDbToTemplate>>()
+    const templateMap = await resolveTemplates(serviceClient, templateIds, ownerId)
 
-    for (const templateId of templateIds) {
-      let tplRow: DbFigmaTemplate | null = null
-      let layerTable = 'figma_template_layers'
-
-      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(templateId)
-
-      // 1. Try figma_templates by UUID (scoped to run owner)
-      if (isUuid) {
-        const { data } = await serviceClient
-          .from('figma_templates')
-          .select('*')
-          .eq('id', templateId)
-          .eq('publisher_id', ownerId)
-          .single()
-        tplRow = data as DbFigmaTemplate | null
-      }
-
-      // 2. Try figma_templates by slug (scoped to run owner)
-      if (!tplRow) {
-        const { data } = await serviceClient
-          .from('figma_templates')
-          .select('*')
-          .eq('template_slug', templateId)
-          .eq('publisher_id', ownerId)
-          .single()
-        tplRow = data as DbFigmaTemplate | null
-      }
-
-      // 3. Try system_templates by slug (A47 default templates)
-      if (!tplRow) {
-        const { data } = await serviceClient
-          .from('system_templates')
-          .select('*')
-          .eq('template_slug', templateId)
-          .single()
-        if (data) {
-          tplRow = { ...data, publisher_id: 'system' } as DbFigmaTemplate
-          layerTable = 'system_template_layers'
-        }
-      }
-
-      // 4. Try system_templates by UUID
-      if (!tplRow && isUuid) {
-        const { data } = await serviceClient
-          .from('system_templates')
-          .select('*')
-          .eq('id', templateId)
-          .single()
-        if (data) {
-          tplRow = { ...data, publisher_id: 'system' } as DbFigmaTemplate
-          layerTable = 'system_template_layers'
-        }
-      }
-
-      if (tplRow) {
-        const { data: layers } = await serviceClient
-          .from(layerTable)
-          .select('*')
-          .eq('template_id', tplRow.id)
-          .order('layer_order', { ascending: true })
-
-        const layerRows = (layers ?? []) as DbFigmaTemplateLayer[]
-        const mapped = mapDbToTemplate(tplRow, layerRows)
-        // Store by ORIGINAL template_id (slug or UUID) so slide lookups match
-        templateMap.set(templateId, mapped)
-        console.log(`[render-figma-slides] Template "${mapped.name}" (${layerTable}): ${mapped.width}x${mapped.height}, ${mapped.layers.length} layers`)
-      } else {
-        console.warn(`[render-figma-slides] Template "${templateId}" not found in any table`)
+    for (const [tid, mapped] of templateMap) {
+      console.log(`[render-figma-slides] Template "${mapped.name}": ${mapped.width}x${mapped.height}, ${mapped.layers.length} layers`)
+    }
+    for (const tid of templateIds) {
+      if (!templateMap.has(tid)) {
+        console.warn(`[render-figma-slides] Template "${tid}" not found in any table`)
       }
     }
 

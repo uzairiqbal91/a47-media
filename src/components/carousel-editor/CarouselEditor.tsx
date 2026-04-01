@@ -89,6 +89,7 @@ export function CarouselEditor({
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null)
   const [isSaving, setIsSaving] = useState(false)
   const [isDownloading, setIsDownloading] = useState(false)
+  const [showOffscreenRenderers, setShowOffscreenRenderers] = useState(false)
   const [showLayers, setShowLayers] = useState(true)
   const [showProperties, setShowProperties] = useState(true)
   const [selectedFormatId, setSelectedFormatId] = useState('original')
@@ -107,6 +108,9 @@ export function CarouselEditor({
   undoStacksRef.current = undoStacks
   const redoStacksRef = useRef(redoStacks)
   redoStacksRef.current = redoStacks
+
+  // Abort controller for in-flight template fetches (prevents race on rapid clicks)
+  const templateFetchAbortRef = useRef<AbortController | null>(null)
 
   // Dynamic import loses forwardRef typing — use a callback ref to capture the handle
   const rendererRef = useRef<KonvaTemplateRendererHandle | null>(null)
@@ -363,11 +367,18 @@ export function CarouselEditor({
     // Guard: skip if clicking the same template
     if (currentSlide?.template_id === newTemplateId) return
 
+    // Cancel any in-flight template fetch (prevents race on rapid clicks)
+    templateFetchAbortRef.current?.abort()
+    const abortController = new AbortController()
+    templateFetchAbortRef.current = abortController
+
     try {
       // Fetch full template if not already in map
       let newTemplate = templatesMap[newTemplateId]
       if (!newTemplate) {
         newTemplate = await getTemplate(newTemplateId)
+        // Check if this fetch was superseded by a newer click
+        if (abortController.signal.aborted) return
         setTemplatesMap(prev => ({ ...prev, [newTemplateId]: newTemplate! }))
       }
 
@@ -529,6 +540,12 @@ export function CarouselEditor({
   const handleDownloadAll = useCallback(async () => {
     setIsDownloading(true)
     try {
+      // Mount offscreen renderers for non-selected slides, wait for them to paint
+      if (isFigmaMode) {
+        setShowOffscreenRenderers(true)
+        await new Promise(resolve => setTimeout(resolve, 1500))
+      }
+
       const JSZip = (await import('jszip')).default
       const zip = new JSZip()
 
@@ -577,6 +594,7 @@ export function CarouselEditor({
       console.error('[CarouselEditor] ZIP download error:', err)
       alert('Failed to create ZIP')
     } finally {
+      setShowOffscreenRenderers(false)
       setIsDownloading(false)
     }
   }, [imageUrls, runId, carouselCopy.slides.length, selectedSlideIndex, canRenderLayers, isFigmaMode])
@@ -811,8 +829,8 @@ export function CarouselEditor({
       </div>
 
       {/* Offscreen FigmaSlideDisplay renderers for ZIP export (full resolution).
-          Renders every slide except the selected one (which uses the live Konva renderer). */}
-      {isFigmaMode && (
+          Only mounted during ZIP download to avoid wasting memory on idle editors. */}
+      {isFigmaMode && showOffscreenRenderers && (
         <div className="fixed -left-[9999px] top-0" aria-hidden="true">
           {carouselCopy.slides.map((slide, i) => (
             <FigmaSlideDisplay

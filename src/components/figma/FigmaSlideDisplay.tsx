@@ -108,7 +108,7 @@ export const FigmaSlideDisplay = forwardRef<FigmaSlideDisplayHandle, FigmaSlideD
         if (!tplRow) {
           const { data } = await supabase.from('system_templates').select('*').eq('template_slug', templateId).single()
           if (data) {
-            tplRow = { ...data, publisher_id: 'system' } as DbFigmaTemplate
+            tplRow = { ...data, publisher_id: '00000000-0000-0000-0000-000000000000' } as DbFigmaTemplate
             layerTable = 'system_template_layers'
           }
         }
@@ -117,7 +117,7 @@ export const FigmaSlideDisplay = forwardRef<FigmaSlideDisplayHandle, FigmaSlideD
         if (!tplRow && isUuid) {
           const { data } = await supabase.from('system_templates').select('*').eq('id', templateId).single()
           if (data) {
-            tplRow = { ...data, publisher_id: 'system' } as DbFigmaTemplate
+            tplRow = { ...data, publisher_id: '00000000-0000-0000-0000-000000000000' } as DbFigmaTemplate
             layerTable = 'system_template_layers'
           }
         }
