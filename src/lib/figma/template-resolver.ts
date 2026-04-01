@@ -15,6 +15,9 @@ import type { DbFigmaTemplate, DbFigmaTemplateLayer, FigmaCanvasTemplate } from 
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+/** Sentinel publisher_id for system templates (valid UUID, avoids type mismatch) */
+export const SYSTEM_PUBLISHER_ID = '00000000-0000-0000-0000-000000000000'
+
 /**
  * Resolve an array of template IDs (UUIDs or slugs) to FigmaCanvasTemplate objects.
  * Returns a Map keyed by the ORIGINAL templateId string (preserving slug vs UUID).
@@ -102,7 +105,7 @@ export async function resolveTemplates(
       .select('*')
       .in('template_slug', missingSlugs)
     for (const row of (data ?? [])) {
-      systemRows.push({ ...row, publisher_id: 'system' } as DbFigmaTemplate)
+      systemRows.push({ ...row, publisher_id: SYSTEM_PUBLISHER_ID } as DbFigmaTemplate)
       resolved.add(row.template_slug)
     }
   }
@@ -115,7 +118,7 @@ export async function resolveTemplates(
         .select('*')
         .in('id', stillMissingUuids)
       for (const row of (data ?? [])) {
-        systemRows.push({ ...row, publisher_id: 'system' } as DbFigmaTemplate)
+        systemRows.push({ ...row, publisher_id: SYSTEM_PUBLISHER_ID } as DbFigmaTemplate)
         resolved.add(row.id)
       }
     }

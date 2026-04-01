@@ -89,6 +89,7 @@ export function CarouselEditor({
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null)
   const [isSaving, setIsSaving] = useState(false)
   const [isDownloading, setIsDownloading] = useState(false)
+  const [showOffscreenRenderers, setShowOffscreenRenderers] = useState(false)
   const [showLayers, setShowLayers] = useState(true)
   const [showProperties, setShowProperties] = useState(true)
   const [selectedFormatId, setSelectedFormatId] = useState('original')
@@ -539,6 +540,12 @@ export function CarouselEditor({
   const handleDownloadAll = useCallback(async () => {
     setIsDownloading(true)
     try {
+      // Mount offscreen renderers for non-selected slides, wait for them to paint
+      if (isFigmaMode) {
+        setShowOffscreenRenderers(true)
+        await new Promise(resolve => setTimeout(resolve, 1500))
+      }
+
       const JSZip = (await import('jszip')).default
       const zip = new JSZip()
 
@@ -587,6 +594,7 @@ export function CarouselEditor({
       console.error('[CarouselEditor] ZIP download error:', err)
       alert('Failed to create ZIP')
     } finally {
+      setShowOffscreenRenderers(false)
       setIsDownloading(false)
     }
   }, [imageUrls, runId, carouselCopy.slides.length, selectedSlideIndex, canRenderLayers, isFigmaMode])
@@ -821,8 +829,8 @@ export function CarouselEditor({
       </div>
 
       {/* Offscreen FigmaSlideDisplay renderers for ZIP export (full resolution).
-          Renders every slide except the selected one (which uses the live Konva renderer). */}
-      {isFigmaMode && (
+          Only mounted during ZIP download to avoid wasting memory on idle editors. */}
+      {isFigmaMode && showOffscreenRenderers && (
         <div className="fixed -left-[9999px] top-0" aria-hidden="true">
           {carouselCopy.slides.map((slide, i) => (
             <FigmaSlideDisplay
