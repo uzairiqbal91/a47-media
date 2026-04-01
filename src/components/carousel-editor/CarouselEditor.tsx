@@ -108,6 +108,9 @@ export function CarouselEditor({
   const redoStacksRef = useRef(redoStacks)
   redoStacksRef.current = redoStacks
 
+  // Abort controller for in-flight template fetches (prevents race on rapid clicks)
+  const templateFetchAbortRef = useRef<AbortController | null>(null)
+
   // Dynamic import loses forwardRef typing — use a callback ref to capture the handle
   const rendererRef = useRef<KonvaTemplateRendererHandle | null>(null)
   const rendererCallbackRef = useCallback((node: any) => {
@@ -363,11 +366,18 @@ export function CarouselEditor({
     // Guard: skip if clicking the same template
     if (currentSlide?.template_id === newTemplateId) return
 
+    // Cancel any in-flight template fetch (prevents race on rapid clicks)
+    templateFetchAbortRef.current?.abort()
+    const abortController = new AbortController()
+    templateFetchAbortRef.current = abortController
+
     try {
       // Fetch full template if not already in map
       let newTemplate = templatesMap[newTemplateId]
       if (!newTemplate) {
         newTemplate = await getTemplate(newTemplateId)
+        // Check if this fetch was superseded by a newer click
+        if (abortController.signal.aborted) return
         setTemplatesMap(prev => ({ ...prev, [newTemplateId]: newTemplate! }))
       }
 

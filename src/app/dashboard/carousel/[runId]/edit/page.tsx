@@ -1,9 +1,7 @@
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { redirect, notFound } from 'next/navigation'
 import { CarouselEditor } from '@/components/carousel-editor/CarouselEditor'
-import { mapDbToTemplate } from '@/lib/figma/types'
-import type { FigmaCanvasTemplate } from '@/lib/figma/types'
-import type { DbFigmaTemplate, DbFigmaTemplateLayer } from '@/lib/figma/types'
+import { resolveTemplates } from '@/lib/figma/template-resolver'
 import type { CarouselStructure, CarouselCopy } from '@/types/database'
 
 interface PageProps {
@@ -50,69 +48,12 @@ export default async function CarouselEditPage({ params }: PageProps) {
   const carouselCopy = contentOutput.carousel_copy as CarouselCopy
   const carouselStructure = contentOutput.carousel_structure as CarouselStructure
 
-  // Collect unique template IDs (slugs or UUIDs)
+  // Resolve all template IDs (batch — user-owned + system fallback)
   const templateIds = Array.from(new Set(
     carouselCopy.slides.map(s => s.template_id).filter(Boolean)
   ))
-
-  // Resolve each template_id to a FigmaCanvasTemplate from DB
-  const templates: Record<string, FigmaCanvasTemplate> = {}
-
-  for (const templateId of templateIds) {
-    let tplRow: DbFigmaTemplate | null = null
-    let layerRows: DbFigmaTemplateLayer[] = []
-    let isSystemTemplate = false
-
-    // Check if it's a UUID (36 chars with dashes)
-    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(templateId)
-
-    // 1. Try figma_templates by UUID (scoped to current user)
-    if (isUuid) {
-      const { data } = await serviceClient
-        .from('figma_templates')
-        .select('*')
-        .eq('id', templateId)
-        .eq('publisher_id', user.id)
-        .single()
-      tplRow = data as DbFigmaTemplate | null
-    }
-
-    // 2. Try figma_templates by slug (scoped to current user)
-    if (!tplRow) {
-      const { data } = await serviceClient
-        .from('figma_templates')
-        .select('*')
-        .eq('template_slug', templateId)
-        .eq('publisher_id', user.id)
-        .single()
-      tplRow = data as DbFigmaTemplate | null
-    }
-
-    // 3. Try system_templates by slug (A47 default templates)
-    if (!tplRow) {
-      const { data } = await serviceClient
-        .from('system_templates')
-        .select('*')
-        .eq('template_slug', templateId)
-        .single()
-      if (data) {
-        tplRow = { ...data, publisher_id: 'system' } as DbFigmaTemplate
-        isSystemTemplate = true
-      }
-    }
-
-    if (tplRow) {
-      const layerTable = isSystemTemplate ? 'system_template_layers' : 'figma_template_layers'
-      const { data: layers } = await serviceClient
-        .from(layerTable)
-        .select('*')
-        .eq('template_id', tplRow.id)
-        .order('layer_order')
-
-      layerRows = (layers ?? []) as DbFigmaTemplateLayer[]
-      templates[templateId] = mapDbToTemplate(tplRow, layerRows)
-    }
-  }
+  const templateMap = await resolveTemplates(serviceClient, templateIds, user.id)
+  const templates: Record<string, import('@/lib/figma/types').FigmaCanvasTemplate> = Object.fromEntries(templateMap)
 
   return (
     <CarouselEditor
