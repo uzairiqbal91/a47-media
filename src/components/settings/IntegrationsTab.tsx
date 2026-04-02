@@ -27,6 +27,8 @@ interface IntegrationsTabProps {
   socialConnections: SocialConnection[]
 }
 
+const COMING_SOON_PLATFORMS = new Set(['facebook', 'instagram'])
+
 const SOCIAL_PLATFORMS = [
   { id: 'facebook' as const, name: 'Facebook', icon: <Facebook className="w-5 h-5" />, color: '#1877F2' },
   { id: 'x' as const, name: 'X (Twitter)', icon: <Twitter className="w-5 h-5" />, color: '#000000' },
@@ -83,8 +85,9 @@ export function IntegrationsTab({ user, publisher_id, socialConnections }: Integ
 
     if (code) {
       const exchangeAndRefresh = async () => {
+        const pendingPlatform = sessionStorage.getItem('oauth_pending_platform') || 'youtube'
+        const displayName = platformNames[pendingPlatform] ?? pendingPlatform
         try {
-          const pendingPlatform = sessionStorage.getItem('oauth_pending_platform') || 'youtube'
           sessionStorage.removeItem('oauth_pending_platform')
 
           const endpointMap: Record<string, string> = {
@@ -101,13 +104,13 @@ export function IntegrationsTab({ user, publisher_id, socialConnections }: Integ
             body: JSON.stringify({ code, state }),
           })
           if (res.ok) {
-            toast.success('YouTube connected successfully!')
+            toast.success(`${displayName} connected successfully!`)
             await refreshConnections()
           } else {
-            toast.error('YouTube connection failed. Please try again.')
+            toast.error(`${displayName} connection failed. Please try again.`)
           }
         } catch {
-          toast.error('YouTube connection failed. Please try again.')
+          toast.error(`${displayName} connection failed. Please try again.`)
         } finally {
           router.replace('/dashboard/settings?tab=integrations')
         }
@@ -174,6 +177,7 @@ export function IntegrationsTab({ user, publisher_id, socialConnections }: Integ
             const connection = localConnections.find(c => c.platform === platform.id)
             const isConnected = connection?.connected ?? false
             const isDisconnecting = disconnectingPlatform === platform.id
+            const isComingSoon = COMING_SOON_PLATFORMS.has(platform.id)
 
             return (
               <div
@@ -217,14 +221,24 @@ export function IntegrationsTab({ user, publisher_id, socialConnections }: Integ
                     </Button>
                   </div>
                 ) : (
-                  <Button
-                    size="sm"
-                    onClick={() => setConnectModal({ open: true, platform })}
-                    className="bg-primary hover:bg-primary/85 text-white text-xs"
-                  >
-                    <LinkIcon className="w-3.5 h-3.5 mr-1.5" />
-                    Connect
-                  </Button>
+                  <div className="flex items-center gap-2">
+                    {isComingSoon && (
+                      <Badge variant="outline" className="border-muted-foreground/25 text-muted-foreground font-semibold">
+                        Coming soon
+                      </Badge>
+                    )}
+                    <Button
+                      size="sm"
+                      onClick={() => setConnectModal({ open: true, platform })}
+                      disabled={isComingSoon}
+                      variant={isComingSoon ? 'outline' : 'default'}
+                      className="bg-primary hover:bg-primary/85 text-white text-xs"
+                      title={isComingSoon ? `${platform.name} integration is coming soon` : `Connect ${platform.name}`}
+                    >
+                      <LinkIcon className="w-3.5 h-3.5 mr-1.5" />
+                      Connect
+                    </Button>
+                  </div>
                 )}
               </div>
             )
