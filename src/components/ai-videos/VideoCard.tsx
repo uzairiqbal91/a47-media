@@ -3,8 +3,18 @@
 import { useState, useRef, useEffect } from 'react'
 import { Loader2, AlertCircle } from 'lucide-react'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
+import { MODEL_LABELS } from '@/lib/ai/ai-video-models'
 import { categorizeVideoError } from '@/lib/ai/video-error-categories'
 import { timeAgo, formatElapsed } from './utils'
+
+function ModelBadge({ model }: { model: string }) {
+  const label = MODEL_LABELS[model] ?? model
+  return (
+    <span className="inline-block rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+      {label}
+    </span>
+  )
+}
 
 interface Props {
   video: AiVideoGeneration
@@ -174,7 +184,10 @@ function CompletedCard({ video, onClick, compact }: { video: AiVideoGeneration; 
       {!compact && (
         <div className="p-2">
           <p className="text-xs text-foreground line-clamp-2">{video.prompt}</p>
-          <span className="text-[10px] text-muted-foreground">{timeAgo(video.created_at)}</span>
+          <div className="flex items-center gap-1.5 mt-1">
+            <ModelBadge model={video.model} />
+            <span className="text-[10px] text-muted-foreground">{timeAgo(video.created_at)}</span>
+          </div>
         </div>
       )}
     </div>

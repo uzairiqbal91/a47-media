@@ -5,11 +5,9 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
-import { AI_VIDEO_MODELS, getDefaultOptions, calculateVideoCreditCost, isSeedanceResolution, type ModelId, type SeedanceResolution } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, getDefaultOptions, calculateVideoCreditCost, type ModelId } from '@/lib/ai/ai-video-models'
+import { ModelTabSelector } from './ModelTabSelector'
 import type { SubmitFormData } from './AiVideoStudio'
-
-// Only one model now
-const MODEL_ID: ModelId = 'seedance-1-5'
 
 interface VideoGeneratorFormProps {
   onSubmit: (data: SubmitFormData) => Promise<void>
@@ -150,15 +148,40 @@ function RatioIcon({ ratio, className }: { ratio: string; className?: string }) 
   )
 }
 
+// ── Toggle Switch ────────────────────────────────────────────
+
+function ToggleSwitch({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
+  return (
+    <button
+      type="button"
+      onClick={() => onChange(!checked)}
+      className={cn(
+        'relative inline-flex h-5 w-9 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-primary/40',
+        checked ? 'bg-primary' : 'bg-muted'
+      )}
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+    >
+      <span className={cn(
+        'inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform',
+        checked ? 'translate-x-[18px]' : 'translate-x-[3px]'
+      )} />
+    </button>
+  )
+}
+
 // ── Main Component ───────────────────────────────────────────
 
 export const VideoGeneratorForm = forwardRef<VideoGeneratorFormHandle, VideoGeneratorFormProps>(
 function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlots }, ref) {
+  const [selectedModelId, setSelectedModelId] = useState<ModelId>('seedance-1-5')
   const [prompt, setPrompt] = useState('')
   const [negativePrompt, setNegativePrompt] = useState('')
-  const [options, setOptions] = useState<Record<string, unknown>>(getDefaultOptions(MODEL_ID))
+  const [options, setOptions] = useState<Record<string, unknown>>(getDefaultOptions('seedance-1-5'))
   const [isEnhancing, setIsEnhancing] = useState(false)
 
+  // Seedance-specific frame uploads
   const [firstFrameUrl, setFirstFrameUrl] = useState<string | null>(null)
   const [lastFrameUrl, setLastFrameUrl] = useState<string | null>(null)
   const [referenceImageUrl, setReferenceImageUrl] = useState<string | null>(null)
@@ -166,17 +189,39 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   const [isUploadingLast, setIsUploadingLast] = useState(false)
   const [isUploadingRef, setIsUploadingRef] = useState(false)
 
+  // I2V image upload
+  const [i2vImageUrl, setI2vImageUrl] = useState<string | null>(null)
+  const [isUploadingI2v, setIsUploadingI2v] = useState(false)
+
+  // R2V reference images (up to 5)
+  const [r2vImageUrls, setR2vImageUrls] = useState<string[]>([])
+  const [isUploadingR2v, setIsUploadingR2v] = useState(false)
+
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
   useImperativeHandle(ref, () => ({
     focusPrompt: () => textareaRef.current?.focus(),
   }))
 
-  const selectedModel = AI_VIDEO_MODELS[MODEL_ID]
-  const maxPromptChars = selectedModel.maxPromptChars
-  const maxNegativeChars = selectedModel.maxNegativePromptChars
+  const modelConfig = AI_VIDEO_MODELS[selectedModelId]
+  // Use a loose type for options so we can access dynamic keys without TS union narrowing issues
+  const modelOptions = modelConfig.options as Record<string, { type: string; choices?: readonly string[]; labels?: readonly string[]; default: unknown; min?: number; max?: number; step?: number; help?: string }>
+  const maxPromptChars = modelConfig.maxPromptChars
+  const maxNegativeChars = modelConfig.maxNegativePromptChars
   const promptLength = prompt.length
   const promptPercentage = (promptLength / maxPromptChars) * 100
+
+  // Reset options when model changes
+  function handleModelChange(newModelId: ModelId) {
+    setSelectedModelId(newModelId)
+    setOptions(getDefaultOptions(newModelId))
+    // Clear model-specific uploads
+    setFirstFrameUrl(null)
+    setLastFrameUrl(null)
+    setReferenceImageUrl(null)
+    setI2vImageUrl(null)
+    setR2vImageUrls([])
+  }
 
   // Apply prefill data when "Try Again" is clicked
   useEffect(() => {
@@ -184,10 +229,17 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       if (prefillData.prompt !== undefined) setPrompt(prefillData.prompt)
       if (prefillData.negativePrompt !== undefined) setNegativePrompt(prefillData.negativePrompt ?? '')
       if (prefillData.options) setOptions(prefillData.options)
-      // negativePrompt and referenceImageUrl are now always visible (no collapsible)
+      if (prefillData.model && prefillData.model in AI_VIDEO_MODELS) {
+        setSelectedModelId(prefillData.model as ModelId)
+      }
+      // Seedance frames
       if (prefillData.options?.firstFrameUrl) setFirstFrameUrl(prefillData.options.firstFrameUrl as string)
       if (prefillData.options?.lastFrameUrl) setLastFrameUrl(prefillData.options.lastFrameUrl as string)
       if (prefillData.options?.referenceImageUrl) setReferenceImageUrl(prefillData.options.referenceImageUrl as string)
+      // I2V
+      if (prefillData.options?.imgUrl) setI2vImageUrl(prefillData.options.imgUrl as string)
+      // R2V
+      if (Array.isArray(prefillData.options?.media)) setR2vImageUrls((prefillData.options.media as Array<{ url: string }>).map(m => m.url))
     }
   }, [prefillData])
 
@@ -195,23 +247,25 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     setOptions(prev => ({ ...prev, [key]: value }))
   }
 
-  async function handleFrameUpload(slot: 'first' | 'last' | 'reference', file: File) {
-    // Client-side file size check (4MB — Vercel body limit)
+  async function handleFrameUpload(slot: 'first' | 'last' | 'reference' | 'i2v' | 'r2v', file: File) {
     const MAX_FILE_SIZE_MB = 4
     if (file.size > MAX_FILE_SIZE_MB * 1024 * 1024) {
       const sizeMB = (file.size / (1024 * 1024)).toFixed(1)
-      toast.error(`Image is too large (${sizeMB} MB). Maximum file size is ${MAX_FILE_SIZE_MB} MB. Try compressing it or using a lower-resolution export.`)
+      toast.error(`Image is too large (${sizeMB} MB). Maximum file size is ${MAX_FILE_SIZE_MB} MB.`)
       return
     }
 
-    // Client-side dimension validation (Seedance 1.5 Pro: 300–6000px)
     const { valid, error: dimError } = await validateImageDimensions(file)
     if (!valid) {
       toast.error(dimError!)
       return
     }
 
-    const setUploading = slot === 'first' ? setIsUploadingFirst : slot === 'last' ? setIsUploadingLast : setIsUploadingRef
+    const setUploading = slot === 'first' ? setIsUploadingFirst
+      : slot === 'last' ? setIsUploadingLast
+      : slot === 'reference' ? setIsUploadingRef
+      : slot === 'i2v' ? setIsUploadingI2v
+      : setIsUploadingR2v
     setUploading(true)
     try {
       const formData = new FormData()
@@ -225,7 +279,9 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       const { url } = await res.json()
       if (slot === 'first') setFirstFrameUrl(url)
       else if (slot === 'last') setLastFrameUrl(url)
-      else setReferenceImageUrl(url)
+      else if (slot === 'reference') setReferenceImageUrl(url)
+      else if (slot === 'i2v') setI2vImageUrl(url)
+      else if (slot === 'r2v') setR2vImageUrls(prev => [...prev, url])
     } finally {
       setUploading(false)
     }
@@ -240,6 +296,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           prompt: prompt.trim(),
+          model: selectedModelId,
           generateAudio: Boolean(options.generateAudio),
           duration: options.duration || 5,
           firstFrameUrl: firstFrameUrl || undefined,
@@ -264,53 +321,88 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     if (isSubmitting || promptLength === 0 || promptLength > maxPromptChars) return
-    if (isUploadingFirst || isUploadingLast || isUploadingRef) return
+    if (isUploadingFirst || isUploadingLast || isUploadingRef || isUploadingI2v || isUploadingR2v) return
+
+    // I2V requires an image
+    if (selectedModelId === 'wan2.7-i2v' && !i2vImageUrl) {
+      toast.error('Please upload an image to animate.')
+      return
+    }
+
+    // R2V requires at least one reference
+    if (selectedModelId === 'wan2.7-r2v' && r2vImageUrls.length === 0) {
+      toast.error('Please upload at least one reference image.')
+      return
+    }
+
+    const submitOptions: Record<string, unknown> = { ...options }
+
+    // Seedance-specific frame URLs
+    if (selectedModelId === 'seedance-1-5') {
+      if (firstFrameUrl) submitOptions.firstFrameUrl = firstFrameUrl
+      if (lastFrameUrl) submitOptions.lastFrameUrl = lastFrameUrl
+      if (referenceImageUrl) submitOptions.referenceImageUrl = referenceImageUrl
+    }
+
+    // I2V image
+    if (selectedModelId === 'wan2.7-i2v' && i2vImageUrl) {
+      submitOptions.imgUrl = i2vImageUrl
+    }
+
+    // R2V references
+    if (selectedModelId === 'wan2.7-r2v' && r2vImageUrls.length > 0) {
+      submitOptions.media = r2vImageUrls.map((url, i) => ({ type: 'image', url, name: `ref_${i + 1}.jpg` }))
+    }
 
     await onSubmit({
       prompt,
       negativePrompt: negativePrompt.trim() || undefined,
-      model: MODEL_ID,
-      options: {
-        ...options,
-        firstFrameUrl: firstFrameUrl ?? undefined,
-        lastFrameUrl: lastFrameUrl ?? undefined,
-        referenceImageUrl: referenceImageUrl ?? undefined,
-      },
+      model: selectedModelId,
+      options: submitOptions,
     })
 
     setPrompt('')
     setNegativePrompt('')
-    setOptions(getDefaultOptions(MODEL_ID))
+    setOptions(getDefaultOptions(selectedModelId))
     setFirstFrameUrl(null)
     setLastFrameUrl(null)
     setReferenceImageUrl(null)
+    setI2vImageUrl(null)
+    setR2vImageUrls([])
   }
 
   const durationSec = Number(options.duration ?? 5)
   const frames = Math.round(durationSec * 24)
-  const quantity = Math.min(Number(options.quantity ?? 2), 2)
+  const quantity = Math.min(Number(options.quantity ?? 1), 4)
   const resolution = String(options.resolution ?? '720p')
-  const ratioValue = String(options.ratio ?? '16:9')
-
-  // Pre-compute model option arrays (avoids IIFEs in JSX)
-  const ratioChoices = selectedModel.options.ratio.choices as readonly string[]
-  const ratioLabels = selectedModel.options.ratio.labels as readonly string[]
-  const resolutionChoices = selectedModel.options.resolution.choices as readonly string[]
 
   // Credit cost preview
-  const safeResolution: SeedanceResolution = isSeedanceResolution(resolution)
-    ? resolution
-    : '720p'
-  const perVideoCost = calculateVideoCreditCost(MODEL_ID, durationSec, safeResolution)
+  const perVideoCost = calculateVideoCreditCost(selectedModelId, durationSec, resolution)
   const totalCreditCost = perVideoCost * quantity
+
+  // Check which options this model has
+  const hasRatio = 'ratio' in modelOptions
+  const hasDuration = 'duration' in modelOptions
+  const hasResolution = 'resolution' in modelOptions
+  const hasQuantity = 'quantity' in modelOptions
+  const hasGenerateAudio = 'generateAudio' in modelOptions
+  const hasPromptExtend = 'promptExtend' in modelOptions
+  const isSeedance = selectedModelId === 'seedance-1-5'
+  const isI2V = selectedModelId === 'wan2.7-i2v'
+  const isR2V = selectedModelId === 'wan2.7-r2v'
 
   return (
     <form onSubmit={handleSubmit} className="flex flex-col h-full">
+      {/* ── Model Tabs ── */}
+      <div className="px-4 pt-4 pb-2">
+        <ModelTabSelector selectedModel={selectedModelId} onSelect={handleModelChange} />
+      </div>
+
       {/* ── ZONE 1: Fixed prompt top ── */}
-      <div className="px-6 py-5 border-b border-border">
+      <div className="px-6 py-4 border-b border-border">
         <div className="flex items-center justify-between mb-2">
           <label htmlFor="prompt" className="text-sm font-semibold text-foreground">
-            Describe your video
+            {isI2V ? 'Describe the motion' : isR2V ? 'Describe the scene' : 'Describe your video'}
           </label>
           {promptLength > 0 && (
             <span className={cn(
@@ -329,7 +421,11 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           rows={3}
           value={prompt}
           onChange={e => setPrompt(e.target.value)}
-          placeholder="A cinematic aerial shot of a newsroom at night, warm lights glowing through glass windows..."
+          placeholder={
+            isI2V ? 'The subject slowly turns to face the camera, hair blowing in the wind...'
+            : isR2V ? 'The character walks through a neon-lit cyberpunk street at night...'
+            : 'A cinematic aerial shot of a newsroom at night, warm lights glowing through glass windows...'
+          }
           className={cn(
             'w-full rounded-lg border px-3 py-2.5 text-sm resize-none',
             'bg-background text-foreground placeholder:text-muted-foreground/60',
@@ -372,147 +468,229 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
         )}
       </div>
 
-      {/* ── ZONE 2: Scrollable settings (all flat, no collapsibles) ── */}
+      {/* ── ZONE 2: Scrollable settings ── */}
       <div className="flex-1 overflow-y-auto min-h-0 px-6 py-5 space-y-4">
-        {/* Frame guides */}
-        <div>
-          <label className="text-xs text-muted-foreground mb-2 block">Frame guides</label>
-          <div className="flex items-start gap-3">
-            <FrameUploadSlot
-              label="First frame"
-              url={firstFrameUrl}
-              isUploading={isUploadingFirst}
-              onUpload={(file) => handleFrameUpload('first', file)}
-              onClear={() => setFirstFrameUrl(null)}
-            />
-            <FrameUploadSlot
-              label="Last frame"
-              url={lastFrameUrl}
-              isUploading={isUploadingLast}
-              onUpload={(file) => handleFrameUpload('last', file)}
-              onClear={() => setLastFrameUrl(null)}
-            />
-            <div className="flex-1 min-w-0">
-              <p className="text-[11px] text-muted-foreground leading-snug">
-                Guide start and end motion.
+        {/* I2V: Image upload (required) */}
+        {isI2V && (
+          <div>
+            <label className="text-xs text-muted-foreground mb-2 block">
+              Source image <span className="text-destructive">*</span>
+            </label>
+            <div className="flex items-start gap-3">
+              <FrameUploadSlot
+                label="Image"
+                url={i2vImageUrl}
+                isUploading={isUploadingI2v}
+                onUpload={(file) => handleFrameUpload('i2v', file)}
+                onClear={() => setI2vImageUrl(null)}
+              />
+              <p className="text-[11px] text-muted-foreground leading-snug flex-1">
+                Upload an image to animate. Aspect ratio is derived from image dimensions.
               </p>
             </div>
           </div>
-        </div>
+        )}
 
-        {/* Aspect ratio pills */}
-        <div>
-          <label className="text-xs text-muted-foreground mb-2 block">Aspect ratio</label>
-          <div className="flex flex-wrap gap-1.5">
-            {ratioChoices.map((choice, i) => (
-              <button key={choice} type="button" onClick={() => handleOptionChange('ratio', choice)}
-                className={cn(
-                  'flex flex-col items-center gap-0.5 rounded-lg border px-2.5 py-2 text-[10px] font-medium transition-colors min-w-[40px]',
-                  ratioValue === choice
-                    ? 'border-primary bg-primary/10 text-primary'
-                    : 'border-border bg-background text-muted-foreground hover:border-primary/50'
-                )}>
-                <RatioIcon ratio={choice} className="h-4 w-4" />
-                <span>{ratioLabels[i]}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Duration slider */}
-        <div>
-          <label className="text-xs text-muted-foreground mb-2 block">Duration</label>
-          <div className="flex items-center gap-3">
-            <input
-              type="range"
-              min={selectedModel.options.duration?.min as number ?? 5}
-              max={selectedModel.options.duration?.max as number ?? 10}
-              step={(selectedModel.options.duration?.step as number | undefined) ?? 1}
-              value={durationSec}
-              onChange={e => handleOptionChange('duration', Number(e.target.value))}
-              className="flex-1 accent-primary h-4"
-            />
-            <span className="text-xs font-medium text-foreground tabular-nums whitespace-nowrap">
-              {durationSec}s <span className="text-muted-foreground/60">/ {frames}f</span>
-            </span>
-          </div>
-        </div>
-
-        {/* Output sound toggle */}
-        <div className="flex items-center justify-between">
-          <label className="text-xs text-muted-foreground">Output sound</label>
-          <button
-            type="button"
-            onClick={() => handleOptionChange('generateAudio', !options.generateAudio)}
-            className={cn(
-              'relative inline-flex h-5 w-9 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-primary/40',
-              options.generateAudio ? 'bg-primary' : 'bg-muted'
-            )}
-            role="switch"
-            aria-checked={Boolean(options.generateAudio)}
-            aria-label="Output sound"
-          >
-            <span className={cn(
-              'inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform',
-              options.generateAudio ? 'translate-x-[18px]' : 'translate-x-[3px]'
-            )} />
-          </button>
-        </div>
-
-        {/* Resolution pills */}
-        <div>
-          <label className="text-xs text-muted-foreground mb-2 block">Resolution</label>
-          <div className="flex gap-1.5">
-            {resolutionChoices.map(choice => (
-              <button key={choice} type="button" onClick={() => handleOptionChange('resolution', choice)}
-                className={cn(
-                  'rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
-                  resolution === choice
-                    ? 'border-primary bg-primary/10 text-primary'
-                    : 'border-border bg-background text-muted-foreground hover:border-primary/50'
-                )}>
-                {choice}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Quantity */}
-        <div>
-          <label className="text-xs text-muted-foreground mb-2 block">Quantity</label>
-          <div className="flex gap-1.5">
-            {[1, 2].map(n => (
-              <button key={n} type="button" onClick={() => handleOptionChange('quantity', n)}
-                className={cn(
-                  'rounded-md border px-3 py-1.5 text-xs font-medium transition-colors',
-                  quantity === n
-                    ? 'border-primary bg-primary/10 text-primary'
-                    : 'border-border bg-background text-muted-foreground hover:border-primary/50'
-                )}>
-                {n}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Reference image */}
-        <div>
-          <label className="text-xs text-muted-foreground mb-2 block">Reference image</label>
-          <div className="flex items-start gap-3">
-            <FrameUploadSlot
-              label="Reference"
-              url={referenceImageUrl}
-              isUploading={isUploadingRef}
-              onUpload={(file) => handleFrameUpload('reference', file)}
-              onClear={() => setReferenceImageUrl(null)}
-            />
-            <p className="text-[11px] text-muted-foreground leading-snug flex-1">
-              Influences visual style without constraining frames.
+        {/* R2V: Reference images (required, up to 5) */}
+        {isR2V && (
+          <div>
+            <label className="text-xs text-muted-foreground mb-2 block">
+              Reference images <span className="text-destructive">*</span>
+              <span className="ml-1 text-muted-foreground/60">({r2vImageUrls.length}/5)</span>
+            </label>
+            <div className="flex flex-wrap gap-2">
+              {r2vImageUrls.map((url, i) => (
+                <FrameUploadSlot
+                  key={i}
+                  label={`Ref ${i + 1}`}
+                  url={url}
+                  isUploading={false}
+                  onUpload={async () => {}}
+                  onClear={() => setR2vImageUrls(prev => prev.filter((_, j) => j !== i))}
+                />
+              ))}
+              {r2vImageUrls.length < 5 && (
+                <FrameUploadSlot
+                  label="Add ref"
+                  url={null}
+                  isUploading={isUploadingR2v}
+                  onUpload={(file) => handleFrameUpload('r2v', file)}
+                  onClear={() => {}}
+                />
+              )}
+            </div>
+            <p className="text-[11px] text-muted-foreground leading-snug mt-1.5">
+              Upload 1–5 reference images for character-consistent generation.
             </p>
           </div>
-        </div>
+        )}
 
-        {/* Negative prompt (last setting) */}
+        {/* Seedance: Frame guides */}
+        {isSeedance && (
+          <div>
+            <label className="text-xs text-muted-foreground mb-2 block">Frame guides</label>
+            <div className="flex items-start gap-3">
+              <FrameUploadSlot
+                label="First frame"
+                url={firstFrameUrl}
+                isUploading={isUploadingFirst}
+                onUpload={(file) => handleFrameUpload('first', file)}
+                onClear={() => setFirstFrameUrl(null)}
+              />
+              <FrameUploadSlot
+                label="Last frame"
+                url={lastFrameUrl}
+                isUploading={isUploadingLast}
+                onUpload={(file) => handleFrameUpload('last', file)}
+                onClear={() => setLastFrameUrl(null)}
+              />
+              <div className="flex-1 min-w-0">
+                <p className="text-[11px] text-muted-foreground leading-snug">
+                  Guide start and end motion.
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Aspect ratio (icon-grid for Seedance, pill-group for Wan T2V) */}
+        {hasRatio && (
+          <div>
+            <label className="text-xs text-muted-foreground mb-2 block">Aspect ratio</label>
+            <div className="flex flex-wrap gap-1.5">
+              {(modelOptions.ratio.choices ?? []).map((choice, i) => {
+                const ratioValue = String(options.ratio ?? modelOptions.ratio.default)
+                const labels = modelOptions.ratio.labels ?? null
+                return (
+                  <button key={choice} type="button" onClick={() => handleOptionChange('ratio', choice)}
+                    className={cn(
+                      'flex flex-col items-center gap-0.5 rounded-lg border px-2.5 py-2 text-[10px] font-medium transition-colors min-w-[40px]',
+                      ratioValue === choice
+                        ? 'border-primary bg-primary/10 text-primary'
+                        : 'border-border bg-background text-muted-foreground hover:border-primary/50'
+                    )}>
+                    {modelOptions.ratio.type === 'icon-grid' && (
+                      <RatioIcon ratio={choice} className="h-4 w-4" />
+                    )}
+                    <span>{labels ? labels[i] : choice}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Duration slider */}
+        {hasDuration && (
+          <div>
+            <label className="text-xs text-muted-foreground mb-2 block">Duration</label>
+            <div className="flex items-center gap-3">
+              <input
+                type="range"
+                min={modelOptions.duration.min ?? 2}
+                max={modelOptions.duration.max ?? 10}
+                step={modelOptions.duration.step ?? 1}
+                value={durationSec}
+                onChange={e => handleOptionChange('duration', Number(e.target.value))}
+                className="flex-1 accent-primary h-4"
+              />
+              <span className="text-xs font-medium text-foreground tabular-nums whitespace-nowrap">
+                {durationSec}s <span className="text-muted-foreground/60">/ {frames}f</span>
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Output sound toggle */}
+        {hasGenerateAudio && (
+          <div className="flex items-center justify-between">
+            <label className="text-xs text-muted-foreground">Output sound</label>
+            <ToggleSwitch
+              checked={Boolean(options.generateAudio)}
+              onChange={(v) => handleOptionChange('generateAudio', v)}
+              label="Output sound"
+            />
+          </div>
+        )}
+
+        {/* Auto-enhance prompt toggle (Wan models) */}
+        {hasPromptExtend && (
+          <div className="flex items-center justify-between">
+            <div>
+              <label className="text-xs text-muted-foreground">Auto-enhance prompt</label>
+              <p className="text-[10px] text-muted-foreground/60">DashScope expands your prompt for better results</p>
+            </div>
+            <ToggleSwitch
+              checked={Boolean(options.promptExtend)}
+              onChange={(v) => handleOptionChange('promptExtend', v)}
+              label="Auto-enhance prompt"
+            />
+          </div>
+        )}
+
+        {/* Resolution pills */}
+        {hasResolution && (
+          <div>
+            <label className="text-xs text-muted-foreground mb-2 block">Resolution</label>
+            <div className="flex gap-1.5">
+              {(modelOptions.resolution.choices ?? []).map(choice => (
+                <button key={choice} type="button" onClick={() => handleOptionChange('resolution', choice)}
+                  className={cn(
+                    'rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
+                    resolution === choice
+                      ? 'border-primary bg-primary/10 text-primary'
+                      : 'border-border bg-background text-muted-foreground hover:border-primary/50'
+                  )}>
+                  {choice}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Quantity */}
+        {hasQuantity && (
+          <div>
+            <label className="text-xs text-muted-foreground mb-2 block">Quantity</label>
+            <div className="flex gap-1.5">
+              {Array.from(
+                { length: (modelOptions.quantity.max ?? 4) - (modelOptions.quantity.min ?? 1) + 1 },
+                (_, i) => i + (modelOptions.quantity.min ?? 1)
+              ).map(n => (
+                <button key={n} type="button" onClick={() => handleOptionChange('quantity', n)}
+                  className={cn(
+                    'rounded-md border px-3 py-1.5 text-xs font-medium transition-colors',
+                    quantity === n
+                      ? 'border-primary bg-primary/10 text-primary'
+                      : 'border-border bg-background text-muted-foreground hover:border-primary/50'
+                  )}>
+                  {n}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Seedance: Reference image */}
+        {isSeedance && (
+          <div>
+            <label className="text-xs text-muted-foreground mb-2 block">Reference image</label>
+            <div className="flex items-start gap-3">
+              <FrameUploadSlot
+                label="Reference"
+                url={referenceImageUrl}
+                isUploading={isUploadingRef}
+                onUpload={(file) => handleFrameUpload('reference', file)}
+                onClear={() => setReferenceImageUrl(null)}
+              />
+              <p className="text-[11px] text-muted-foreground leading-snug flex-1">
+                Influences visual style without constraining frames.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Negative prompt */}
         <div>
           <div className="flex items-center justify-between mb-1.5">
             <label htmlFor="negative-prompt" className="text-xs text-muted-foreground">
@@ -560,6 +738,10 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
             isUploadingFirst ||
             isUploadingLast ||
             isUploadingRef ||
+            isUploadingI2v ||
+            isUploadingR2v ||
+            (isI2V && !i2vImageUrl) ||
+            (isR2V && r2vImageUrls.length === 0) ||
             availableSlots === 0
           }
           className="w-full gap-1.5"
@@ -575,7 +757,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
                   d="M13 10V3L4 14h7v7l9-11h-7z" />
               </svg>
-              Generate ×{quantity}
+              Generate{quantity > 1 ? ` ×${quantity}` : ''}
               <span className="text-xs opacity-70">({totalCreditCost} cr)</span>
             </>
           )}
