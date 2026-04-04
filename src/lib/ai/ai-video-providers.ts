@@ -11,10 +11,15 @@
 // ============================================================
 
 const ALLOWED_VIDEO_HOSTS = [
+  // BytePlus (Seedance)
   'ark.ap-southeast.bytepluses.com',
   'volces.com',                                 // Seedance video CDN (*.tos-ap-southeast-1.volces.com)
   'tos-cn-i-qvj2lq49k0.cloud.bytedance.com',  // BytePlus CDN
   'tos-s-drcn-cn.cloud.huawei.com',            // Occasional BytePlus CDN
+  // DashScope (Wan 2.7)
+  'dashscope-result-sh.oss-accelerate.aliyuncs.com',
+  'dashscope-result-sh.oss-cn-shanghai.aliyuncs.com',
+  'dashscope-a717.oss-accelerate.aliyuncs.com',
 ]
 
 export function isAllowedVideoUrl(url: string): boolean {

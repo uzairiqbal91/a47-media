@@ -13,7 +13,7 @@ import type { AiVideoGeneration, ModelId } from '@/lib/ai/ai-video-models'
 export interface SubmitFormData {
   prompt: string
   negativePrompt?: string
-  model: ModelId
+  model: string
   options: Record<string, unknown>
 }
 

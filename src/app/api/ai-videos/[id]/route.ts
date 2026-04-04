@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { pollSeedanceJob } from '@/lib/ai/ai-video-providers'
+import { pollWanJob, getDashScopeUserMessage } from '@/lib/ai/dashscope-video-provider'
 import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { deleteVideoFromStorage, type StorageProvider } from '@/lib/storage/upload-video'
@@ -78,9 +79,8 @@ export async function GET(
       .eq('id', row.id)
       .eq('status', 'processing')
     try {
-      // Legacy wan-2-6-t2v rows: migration should have cleaned them up,
-      // but return failed immediately if any somehow reach polling.
-      if (row.model !== 'seedance-1-5') {
+      // Legacy wan-2-6-t2v rows: fail immediately
+      if (row.model === 'wan-2-6-t2v') {
         await serviceClient
           .from('ai_video_generations')
           .update({ status: 'failed', error_message: 'Model no longer supported' })
@@ -89,8 +89,26 @@ export async function GET(
         return NextResponse.json({ ...row, status: 'failed' })
       }
 
-      const apiKey = getKeyForAccount(rowAccountIndex)
-      const result = await pollSeedanceJob(row.external_task_id, apiKey)
+      // Provider dispatch for polling
+      const rowProvider = (row as Record<string, unknown>).provider as string | undefined
+      let result: { status: string; videoUrl?: string; errorMessage?: string; errorCode?: string }
+
+      if (rowProvider === 'dashscope') {
+        const wanResult = await pollWanJob(row.external_task_id)
+        // UNKNOWN = keep polling, don't mark failed
+        if (wanResult.status === 'unknown') {
+          return NextResponse.json(row)
+        }
+        result = {
+          status: wanResult.status === 'completed' ? 'succeeded' : wanResult.status,
+          videoUrl: wanResult.videoUrl,
+          errorMessage: wanResult.errorMessage ? getDashScopeUserMessage(wanResult.errorCode) : undefined,
+          errorCode: wanResult.errorCode,
+        }
+      } else {
+        const apiKey = getKeyForAccount(rowAccountIndex)
+        result = await pollSeedanceJob(row.external_task_id, apiKey)
+      }
 
       if (result.status === 'succeeded' && result.videoUrl) {
         // Idempotency guard: CAS transition processing → downloading.

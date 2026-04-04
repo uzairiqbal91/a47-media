@@ -1,5 +1,5 @@
 /**
- * Queue drain — submits pending video jobs to BytePlus as slots open.
+ * Queue drain — submits pending video jobs to providers as slots open.
  *
  * Called from:
  * - Webhook route (after video completes/fails — a slot just opened)
@@ -7,11 +7,14 @@
  * - Cron safety net (every 60s, catches anything missed)
  *
  * CAS guard prevents double-submission when multiple drain calls run concurrently.
+ * Provider-aware: dispatches to BytePlus (Seedance) or DashScope (Wan) based on row's provider column.
  */
 
 import { SupabaseClient } from '@supabase/supabase-js'
 import { submitSeedanceJob } from '@/lib/ai/ai-video-providers'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
+import { submitWanJob } from '@/lib/ai/dashscope-video-provider'
+import type { WanModel, WanInput, WanOptions } from '@/lib/ai/dashscope-video-provider'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount, getMaxGlobalConcurrent } from '@/lib/ai/byteplus-accounts'
 
@@ -26,7 +29,7 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
 
   const maxGlobal = getMaxGlobalConcurrent()
 
-  // 1. Count currently active jobs (processing + downloading)
+  // 1. Count currently active jobs (processing + downloading) — across ALL providers
   const { count: activeCount } = await client
     .from('ai_video_generations')
     .select('*', { count: 'exact', head: true })
@@ -42,16 +45,14 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
     return result
   }
 
-  // 2. Get per-account active counts for least-loaded selection
+  // 2. Get per-account active counts for BytePlus least-loaded selection
   const accountCounts = await getAccountCounts(client)
 
-  // 3. Fetch oldest pending rows that haven't been submitted yet
-  // external_task_id IS NULL = never sent to BytePlus (queued by us)
+  // 3. Fetch oldest pending rows that haven't been submitted yet (ALL providers)
   const { data: pendingRows, error } = await client
     .from('ai_video_generations')
-    .select('id, publisher_id, prompt, negative_prompt, model, options, credit_cost')
+    .select('id, publisher_id, prompt, negative_prompt, model, provider, options, credit_cost')
     .eq('status', 'pending')
-    .eq('model', 'seedance-1-5')
     .is('external_task_id', null)
     .order('created_at', { ascending: true })
     .limit(availableSlots)
@@ -62,81 +63,131 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
 
   console.log(`[drain] ${pendingRows.length} pending, ${availableSlots} slots available`)
 
-  // 4. Submit each pending row with least-loaded account
+  // 4. Submit each pending row to its provider
   for (const row of pendingRows) {
-    // Pick least-loaded account — stop if all accounts are full
-    const accountIndex = pickLeastLoadedAccount(accountCounts)
-    if (accountIndex === null) {
-      console.log('[drain] All accounts at capacity, stopping drain')
-      break
-    }
+    const rowProvider = (row as Record<string, unknown>).provider as string | undefined ?? 'byteplus'
 
-    const apiKey = getKeyForAccount(accountIndex)
+    if (rowProvider === 'byteplus') {
+      // BytePlus: least-loaded account selection
+      const accountIndex = pickLeastLoadedAccount(accountCounts)
+      if (accountIndex === null) {
+        console.log('[drain] All BytePlus accounts at capacity, skipping remaining BytePlus jobs')
+        result.skipped++
+        continue
+      }
 
-    // CAS guard: claim the row by transitioning pending → processing + set account_index
-    // If another drain call already claimed it, this returns null
-    const { data: claimed } = await client
-      .from('ai_video_generations')
-      .update({ status: 'processing', account_index: accountIndex })
-      .eq('id', row.id)
-      .eq('status', 'pending')
-      .select('id')
-      .maybeSingle()
+      const apiKey = getKeyForAccount(accountIndex)
 
-    if (!claimed) {
-      result.skipped++
-      continue
-    }
-
-    // Read pre-built SeedanceOptions stored by POST handler (#268 — single source of truth)
-    const seedanceOpts = (row.options && typeof row.options === 'object')
-      ? row.options as SeedanceOptions
-      : { ratio: '16:9', duration: 5, resolution: '720p', generate_audio: true, watermark: false } as SeedanceOptions
-
-    try {
-      const taskId = await submitSeedanceJob(
-        row.prompt,
-        seedanceOpts,
-        row.negative_prompt,
-        apiKey
-      )
-
-      await client
+      // CAS guard: claim the row
+      const { data: claimed } = await client
         .from('ai_video_generations')
-        .update({ external_task_id: taskId })
+        .update({ status: 'processing', account_index: accountIndex })
         .eq('id', row.id)
+        .eq('status', 'pending')
+        .select('id')
+        .maybeSingle()
 
-      // Update in-memory counts (avoid re-querying DB for each row)
-      accountCounts.set(accountIndex, (accountCounts.get(accountIndex) || 0) + 1)
+      if (!claimed) {
+        result.skipped++
+        continue
+      }
 
-      result.submitted++
-      console.log(`[drain] Submitted job ${row.id} → task ${taskId} (account ${accountIndex})`)
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
-      const is429 = message.includes('429')
+      const seedanceOpts = (row.options && typeof row.options === 'object')
+        ? row.options as SeedanceOptions
+        : { ratio: '16:9', duration: 5, resolution: '720p', generate_audio: true, watermark: false } as SeedanceOptions
 
-      if (is429) {
-        // BytePlus rate limited — revert to pending and clear account_index
-        // so next drain cycle can try a different account
+      try {
+        const taskId = await submitSeedanceJob(row.prompt, seedanceOpts, row.negative_prompt, apiKey)
         await client
           .from('ai_video_generations')
-          .update({ status: 'pending', account_index: null })
+          .update({ external_task_id: taskId })
           .eq('id', row.id)
-        // Mark this account as exhausted so pickLeastLoadedAccount skips it
-        accountCounts.set(accountIndex, Infinity)
+
+        accountCounts.set(accountIndex, (accountCounts.get(accountIndex) || 0) + 1)
+        result.submitted++
+        console.log(`[drain] Submitted Seedance job ${row.id} → task ${taskId} (account ${accountIndex})`)
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        const is429 = message.includes('429')
+
+        if (is429) {
+          await client
+            .from('ai_video_generations')
+            .update({ status: 'pending', account_index: null })
+            .eq('id', row.id)
+          accountCounts.set(accountIndex, Infinity)
+          result.skipped++
+          console.warn(`[drain] 429 for job ${row.id} on account ${accountIndex}`)
+          continue
+        } else {
+          await client
+            .from('ai_video_generations')
+            .update({ status: 'failed', error_message: `Queue submission failed: ${message.slice(0, 200)}` })
+            .eq('id', row.id)
+          await refundVideoCredits(client, row.id, row.publisher_id, row.credit_cost, 'queue submission failed')
+          result.failed++
+          console.error(`[drain] Failed job ${row.id}:`, message)
+        }
+      }
+    } else if (rowProvider === 'dashscope') {
+      // DashScope: single API key, no account rotation
+      const { data: claimed } = await client
+        .from('ai_video_generations')
+        .update({ status: 'processing' })
+        .eq('id', row.id)
+        .eq('status', 'pending')
+        .select('id')
+        .maybeSingle()
+
+      if (!claimed) {
         result.skipped++
-        console.warn(`[drain] 429 for job ${row.id} on account ${accountIndex}, trying other accounts`)
         continue
-      } else {
-        // Non-retryable error — mark failed and refund
+      }
+
+      try {
+        const opts = (row.options && typeof row.options === 'object') ? row.options as Record<string, unknown> : {}
+        const wanOpts: WanOptions = {
+          duration: Number(opts.duration ?? 5),
+          resolution: String(opts.resolution ?? '720P'),
+          watermark: false,
+          prompt_extend: typeof opts.prompt_extend === 'boolean' ? opts.prompt_extend : true,
+          audio: typeof opts.audio === 'boolean' ? opts.audio : undefined,
+          ratio: typeof opts.ratio === 'string' ? opts.ratio : undefined,
+        }
+
+        // Build input based on model
+        let wanInput: WanInput
+        const wanModel = row.model as WanModel
+        if (wanModel === 'wan2.7-i2v' && typeof opts.imgUrl === 'string') {
+          wanInput = { prompt: row.prompt, img_url: opts.imgUrl }
+        } else if (wanModel === 'wan2.7-r2v' && Array.isArray(opts.media)) {
+          wanInput = { prompt: row.prompt, media: opts.media as Array<{ type: 'image' | 'video' | 'audio'; url: string; name: string }> }
+        } else {
+          wanInput = { prompt: row.prompt }
+        }
+
+        const taskId = await submitWanJob(wanModel, wanInput, wanOpts)
+        await client
+          .from('ai_video_generations')
+          .update({ external_task_id: taskId })
+          .eq('id', row.id)
+
+        result.submitted++
+        console.log(`[drain] Submitted DashScope job ${row.id} → task ${taskId}`)
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
         await client
           .from('ai_video_generations')
           .update({ status: 'failed', error_message: `Queue submission failed: ${message.slice(0, 200)}` })
           .eq('id', row.id)
         await refundVideoCredits(client, row.id, row.publisher_id, row.credit_cost, 'queue submission failed')
         result.failed++
-        console.error(`[drain] Failed job ${row.id} on account ${accountIndex}:`, message)
+        console.error(`[drain] Failed DashScope job ${row.id}:`, message)
       }
+    } else {
+      // Unknown provider — skip
+      result.skipped++
+      console.warn(`[drain] Unknown provider '${rowProvider}' for job ${row.id}`)
     }
   }
 

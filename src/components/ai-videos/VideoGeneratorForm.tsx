@@ -301,7 +301,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   const safeResolution: SeedanceResolution = isSeedanceResolution(resolution)
     ? resolution
     : '720p'
-  const perVideoCost = calculateVideoCreditCost(durationSec, safeResolution)
+  const perVideoCost = calculateVideoCreditCost(MODEL_ID, durationSec, safeResolution)
   const totalCreditCost = perVideoCost * quantity
 
   return (
