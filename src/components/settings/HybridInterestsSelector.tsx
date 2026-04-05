@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { X, Plus } from 'lucide-react'
 
 // NYT-style news categories
-const PRESET_CATEGORIES = [
+export const PRESET_CATEGORIES = [
   'Politics',
   'Business',
   'Technology',

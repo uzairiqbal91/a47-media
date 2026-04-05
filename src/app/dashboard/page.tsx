@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { DashboardArticleCard } from '@/components/dashboard/DashboardArticleCard'
 import { OnboardingChecklist } from '@/components/dashboard/OnboardingChecklist'
+import { splitInterests } from './interest-utils'
 import type { WizardArticle } from '@/types/wizard'
 import {
   Search,
@@ -17,6 +18,8 @@ import {
   X,
   Loader2,
   Calendar,
+  Sparkles,
+  Settings,
 } from 'lucide-react'
 
 const ARTICLES_PER_PAGE = 9
@@ -26,6 +29,8 @@ export default function DashboardPage() {
   const [hasLens, setHasLens] = useState(false)
   const [hasCompletedRun, setHasCompletedRun] = useState(false)
   const [allArticles, setAllArticles] = useState<WizardArticle[]>([])
+  const [matchedArticles, setMatchedArticles] = useState<WizardArticle[]>([])
+  const [userInterests, setUserInterests] = useState<string[]>([])
   const [loading, setLoading] = useState(true)
 
   // Search & filter state
@@ -45,7 +50,47 @@ export default function DashboardPage() {
     setUser(currentUser)
 
     if (currentUser) {
-      const [lensResult, runsResult, articlesResult] = await Promise.all([
+      // Fetch publisher interests first to build the matched query
+      const publisherResult = await supabase
+        .from('publishers')
+        .select('interests')
+        .eq('id', currentUser.id)
+        .single()
+
+      const interests: string[] = publisherResult.data?.interests || []
+      setUserInterests(interests)
+
+      // Build matched articles query if user has interests
+      const { mappedCategories, customInterests, presetInterests } = splitInterests(interests)
+      const allInterestsLower = [...presetInterests, ...customInterests].map(i => i.toLowerCase())
+
+      // Build the .or() filter for matched articles
+      let matchedOrFilter = ''
+      if (interests.length > 0) {
+        const orParts: string[] = []
+        if (mappedCategories.length > 0) {
+          orParts.push(`category.in.(${mappedCategories.join(',')})`)
+        }
+        if (allInterestsLower.length > 0) {
+          orParts.push(`topic_tags.ov.{${allInterestsLower.join(',')}}`)
+        }
+        matchedOrFilter = orParts.join(',')
+      }
+
+      const selectCols = 'news_id, title, summary, category, date, created_at, trending_velocity, image_scrape_url, "Geo region", sonar_vs_grok, topic_tags'
+
+      // Build matched query (or null if no interests)
+      const matchedQuery = matchedOrFilter
+        ? supabase
+            .from('news')
+            .select(selectCols)
+            .eq('source_type', 'editorial')
+            .or(matchedOrFilter)
+            .order('date', { ascending: false })
+            .limit(50)
+        : null
+
+      const [lensResult, runsResult, articlesResult, matchedResult] = await Promise.all([
         supabase
           .from('lenses')
           .select('*', { count: 'exact', head: true })
@@ -58,34 +103,53 @@ export default function DashboardPage() {
           .eq('status', 'completed'),
         supabase
           .from('news')
-          .select('news_id, title, summary, category, date, created_at, trending_velocity, image_scrape_url, "Geo region", sonar_vs_grok')
+          .select(selectCols)
           .eq('source_type', 'editorial')
           .order('date', { ascending: false })
-          .limit(50),
+          .limit(100),
+        matchedQuery ?? Promise.resolve({ data: null }),
       ])
 
       setHasLens((lensResult.count || 0) > 0)
       setHasCompletedRun((runsResult.count || 0) > 0)
       if (articlesResult.data) setAllArticles(articlesResult.data)
+      if (matchedResult?.data) setMatchedArticles(matchedResult.data)
     }
 
     setLoading(false)
   }
 
+  // Compute "For You" and "More Stories" tiers
+  const { forYouArticles, moreStoriesArticles } = useMemo(() => {
+    if (userInterests.length === 0 || matchedArticles.length === 0) {
+      return { forYouArticles: [], moreStoriesArticles: allArticles }
+    }
+
+    const matchedIds = new Set(matchedArticles.map(a => a.news_id))
+    const moreStories = allArticles.filter(a => !matchedIds.has(a.news_id))
+
+    return { forYouArticles: matchedArticles, moreStoriesArticles: moreStories }
+  }, [matchedArticles, allArticles, userInterests])
+
+  // Combine for filtering and pagination
+  const combinedArticles = useMemo(() => {
+    return [...forYouArticles, ...moreStoriesArticles]
+  }, [forYouArticles, moreStoriesArticles])
+
   // Extract unique categories and regions for filters
   const categories = useMemo(() => {
-    const cats = new Set(allArticles.map(a => a.category).filter(Boolean) as string[])
+    const cats = new Set(combinedArticles.map(a => a.category).filter(Boolean) as string[])
     return Array.from(cats).sort()
-  }, [allArticles])
+  }, [combinedArticles])
 
   const regions = useMemo(() => {
-    const regs = new Set(allArticles.map(a => a['Geo region']).filter(Boolean) as string[])
+    const regs = new Set(combinedArticles.map(a => a['Geo region']).filter(Boolean) as string[])
     return Array.from(regs).sort()
-  }, [allArticles])
+  }, [combinedArticles])
 
   // Filter articles
-  const filteredArticles = useMemo(() => {
-    return allArticles.filter(article => {
+  const filteredForYou = useMemo(() => {
+    return forYouArticles.filter(article => {
       const matchesSearch = searchQuery === '' ||
         article.title?.toLowerCase().includes(searchQuery.toLowerCase()) ||
         article.summary?.toLowerCase().includes(searchQuery.toLowerCase())
@@ -95,11 +159,34 @@ export default function DashboardPage() {
         (article['Geo region'] && selectedRegions.has(article['Geo region']))
       return matchesSearch && matchesCategory && matchesRegion
     })
-  }, [allArticles, searchQuery, selectedCategories, selectedRegions])
+  }, [forYouArticles, searchQuery, selectedCategories, selectedRegions])
 
-  const visibleArticles = filteredArticles.slice(0, visibleCount)
-  const hasMore = visibleCount < filteredArticles.length
+  const filteredMoreStories = useMemo(() => {
+    return moreStoriesArticles.filter(article => {
+      const matchesSearch = searchQuery === '' ||
+        article.title?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        article.summary?.toLowerCase().includes(searchQuery.toLowerCase())
+      const matchesCategory = selectedCategories.size === 0 ||
+        (article.category && selectedCategories.has(article.category))
+      const matchesRegion = selectedRegions.size === 0 ||
+        (article['Geo region'] && selectedRegions.has(article['Geo region']))
+      return matchesSearch && matchesCategory && matchesRegion
+    })
+  }, [moreStoriesArticles, searchQuery, selectedCategories, selectedRegions])
+
+  const allFilteredArticles = useMemo(() => {
+    return [...filteredForYou, ...filteredMoreStories]
+  }, [filteredForYou, filteredMoreStories])
+
+  const visibleArticles = allFilteredArticles.slice(0, visibleCount)
+  const hasMore = visibleCount < allFilteredArticles.length
   const activeFilterCount = selectedCategories.size + selectedRegions.size
+
+  // Determine how many "For You" articles are visible in the current page
+  const visibleForYouCount = Math.min(filteredForYou.length, visibleCount)
+  const visibleMoreStoriesStart = filteredForYou.length
+  const showForYouSection = userInterests.length > 0 && filteredForYou.length > 0
+  const showZeroMatchMessage = userInterests.length > 0 && matchedArticles.length === 0
 
   const toggleCategory = useCallback((cat: string) => {
     setSelectedCategories(prev => {
@@ -164,6 +251,30 @@ export default function DashboardPage() {
       {/* Onboarding Checklist */}
       <OnboardingChecklist hasLens={hasLens} hasCompletedRun={hasCompletedRun} />
 
+      {/* No Interests Banner */}
+      {userInterests.length === 0 && (
+        <div className="flex items-center gap-3 px-4 py-3 bg-primary/5 border border-primary/20 rounded-lg">
+          <Sparkles className="w-4 h-4 text-primary shrink-0" />
+          <p className="text-sm font-sans text-foreground">
+            Personalize your feed by setting your interests in{' '}
+            <Link href="/dashboard/settings" className="text-primary hover:underline font-medium inline-flex items-center gap-1">
+              <Settings className="w-3.5 h-3.5" />
+              Settings
+            </Link>
+          </p>
+        </div>
+      )}
+
+      {/* Zero Matches Message */}
+      {showZeroMatchMessage && (
+        <div className="flex items-center gap-3 px-4 py-3 bg-muted/50 border border-border rounded-lg">
+          <Sparkles className="w-4 h-4 text-muted-foreground shrink-0" />
+          <p className="text-sm font-sans text-muted-foreground">
+            We&apos;re still learning your interests — check back soon for personalized recommendations.
+          </p>
+        </div>
+      )}
+
       {/* Trending Sources Header + Search */}
       <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div className="flex items-center gap-3">
@@ -171,7 +282,7 @@ export default function DashboardPage() {
           <h2 className="text-2xl font-display font-bold text-foreground">
             Trending Sources
             <span className="ml-2 text-sm font-normal text-muted-foreground font-sans">
-              ({allArticles.length} articles)
+              ({allFilteredArticles.length} articles)
             </span>
           </h2>
         </div>
@@ -236,7 +347,7 @@ export default function DashboardPage() {
                         <div className="flex flex-col gap-1 max-h-52 overflow-y-auto pr-1">
                           {categories.map(cat => {
                             const isActive = selectedCategories.has(cat)
-                            const count = allArticles.filter(a => a.category === cat).length
+                            const count = combinedArticles.filter(a => a.category === cat).length
                             return (
                               <button
                                 key={cat}
@@ -262,7 +373,7 @@ export default function DashboardPage() {
                         <div className="flex flex-col gap-1 max-h-52 overflow-y-auto pr-1">
                           {regions.map(reg => {
                             const isActive = selectedRegions.has(reg)
-                            const count = allArticles.filter(a => a['Geo region'] === reg).length
+                            const count = combinedArticles.filter(a => a['Geo region'] === reg).length
                             return (
                               <button
                                 key={reg}
@@ -284,7 +395,7 @@ export default function DashboardPage() {
 
                   <div className="px-4 py-2.5 border-t border-border bg-muted/30 rounded-b-lg">
                     <p className="text-[11px] text-muted-foreground font-sans">
-                      Showing <span className="font-semibold text-foreground">{filteredArticles.length}</span> of {allArticles.length} articles
+                      Showing <span className="font-semibold text-foreground">{allFilteredArticles.length}</span> of {combinedArticles.length} articles
                     </p>
                   </div>
                 </div>
@@ -294,8 +405,8 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* Article Grid */}
-      {filteredArticles.length === 0 ? (
+      {/* Article Grid — Two-Tier Feed */}
+      {allFilteredArticles.length === 0 ? (
         <div className="py-16 text-center">
           <p className="text-muted-foreground text-sm font-sans">No articles found</p>
           {activeFilterCount > 0 && (
@@ -308,10 +419,63 @@ export default function DashboardPage() {
           )}
         </div>
       ) : (
-        <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 md:gap-6">
-          {visibleArticles.map((article) => (
-            <DashboardArticleCard key={article.news_id} article={article} />
-          ))}
+        <div className="space-y-8">
+          {/* For You Section */}
+          {showForYouSection && visibleForYouCount > 0 && (
+            <div className="space-y-4">
+              <div className="flex items-center gap-3">
+                <Sparkles className="w-4 h-4 text-primary" />
+                <h3 className="text-lg font-display font-bold text-foreground">For You</h3>
+                <div className="flex flex-wrap gap-1.5">
+                  {userInterests.slice(0, 5).map(interest => (
+                    <span
+                      key={interest}
+                      className="px-2 py-0.5 text-[10px] font-sans font-medium bg-primary/10 text-primary rounded-full"
+                    >
+                      {interest}
+                    </span>
+                  ))}
+                  {userInterests.length > 5 && (
+                    <span className="px-2 py-0.5 text-[10px] font-sans font-medium text-muted-foreground">
+                      +{userInterests.length - 5} more
+                    </span>
+                  )}
+                </div>
+              </div>
+              <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 md:gap-6">
+                {visibleArticles.slice(0, visibleForYouCount).map((article) => (
+                  <DashboardArticleCard key={article.news_id} article={article} />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* More Stories Section */}
+          {visibleCount > visibleMoreStoriesStart && filteredMoreStories.length > 0 && (
+            <div className="space-y-4">
+              {showForYouSection && (
+                <div className="flex items-center gap-3">
+                  <div className="h-px flex-1 bg-border" />
+                  <h3 className="text-sm font-sans font-medium text-muted-foreground">More Stories</h3>
+                  <div className="h-px flex-1 bg-border" />
+                </div>
+              )}
+              <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 md:gap-6">
+                {visibleArticles.slice(Math.max(visibleForYouCount, 0)).map((article) => (
+                  <DashboardArticleCard key={article.news_id} article={article} />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* No For You section — just flat grid */}
+          {!showForYouSection && (
+            <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 md:gap-6">
+              {visibleArticles.map((article) => (
+                <DashboardArticleCard key={article.news_id} article={article} />
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -326,9 +490,9 @@ export default function DashboardPage() {
             Load More
             <ChevronDown className="w-4 h-4" />
           </Button>
-        ) : filteredArticles.length > ARTICLES_PER_PAGE ? (
+        ) : allFilteredArticles.length > ARTICLES_PER_PAGE ? (
           <p className="text-sm text-muted-foreground font-sans">
-            That&apos;s all {filteredArticles.length} articles
+            That&apos;s all {allFilteredArticles.length} articles
           </p>
         ) : null}
       </div>

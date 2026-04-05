@@ -145,6 +145,7 @@ export interface NewsArticle {
   publisher_id?: string
   search_keyword?: string
   original_url?: string
+  topic_tags?: string[] | null
 }
 
 export interface FormatSpec {
