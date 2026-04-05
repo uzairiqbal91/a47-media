@@ -1,7 +1,7 @@
 # `news` Table Documentation
 
 > Full reference for the `news` table in the A47 Media Workbench Supabase database.
-> Last updated: 2026-03-06
+> Last updated: 2026-04-06
 
 ---
 
@@ -51,6 +51,7 @@ The `news` table is the central article store for the platform. It holds news ar
 | `sources` | `jsonb` | YES | `'[]'::jsonb` | Source citations. Despite the JSON type, sample data shows this stored as a plain URL string rather than an array. Used in AI prompts for content generation to provide source context. |
 | `original_url` | `text` | YES | — | Source URL for user-contributed articles (source_type = 'user_search'). The URL the user selected from search results. Not populated for editorial articles. |
 | `search_keyword` | `text` | YES | — | The keyword/query the user entered when searching. Only populated for `source_type = 'user_search'` articles. |
+| `topic_tags` | `text[]` | YES | — | AI-classified topic tags for interest-based feed personalization. Contains 5-10 lowercase tags per article: both preset interest labels (e.g., "technology", "politics") and open-vocabulary tags (e.g., "malaysia", "electric vehicles"). Populated by Claude Haiku classification (batch script + ongoing cron). Has a **GIN index** (`idx_news_topic_tags`) for fast array overlap queries. Used in dashboard feed personalization with PostgREST `.ov.` (overlap) operator. |
 | `image_scrape_url` | `text` | YES | — | Featured image URL scraped from the original article. Used for thumbnail display in article cards across dashboard, wizard, video studio. **Important: External URLs are not usable from the VPS for image generation** — only Seedream-generated URLs from the n8n callback are used for graphics. |
 
 ### 1.4 Ownership & Privacy
@@ -152,6 +153,7 @@ Shows which platform features read each column.
 | `date` | X | X | X | X | X | X | X | X | X | X |
 | `created_at` | X | X | X | X | X | X | | | | |
 | `image_scrape_url` | X | X | X | X | X | X | | | | |
+| `topic_tags` | X | | | | | | | | | |
 | `source_type` | | X | X | X | X | X | X | X | | |
 | `publisher_id` | | | X | | X | X | X | X | | |
 | `editor_approved` | | | | | | | X | | | |
@@ -272,6 +274,7 @@ export interface NewsArticle {
   publisher_id?: string
   search_keyword?: string
   original_url?: string
+  topic_tags?: string[] | null
 }
 ```
 
@@ -296,6 +299,7 @@ export interface WizardArticle {
   deep_research_article?: string | null
   source_type?: string | null
   publisher_id?: string | null
+  topic_tags?: string[] | null
 }
 ```
 
