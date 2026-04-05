@@ -64,3 +64,4 @@ worker/scripts/test-openrouter-video.mjs
 supabase/.temp/
 figmatic_handover.md
 .claude/worktrees/
+.gstack/
