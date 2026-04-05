@@ -151,19 +151,20 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
           resolution: String(opts.resolution ?? '720P'),
           watermark: false,
           prompt_extend: typeof opts.prompt_extend === 'boolean' ? opts.prompt_extend : true,
-          audio: typeof opts.audio === 'boolean' ? opts.audio : undefined,
           ratio: typeof opts.ratio === 'string' ? opts.ratio : undefined,
         }
 
         // Build input based on model
         let wanInput: WanInput
         const wanModel = row.model as WanModel
+        const negPrompt = row.negative_prompt || undefined
         if (wanModel === 'wan2.7-i2v' && typeof opts.imgUrl === 'string') {
-          wanInput = { prompt: row.prompt, img_url: opts.imgUrl }
+          wanInput = { prompt: row.prompt, negative_prompt: negPrompt, media: [{ type: 'first_frame', url: opts.imgUrl, name: 'input.jpg' }] }
         } else if (wanModel === 'wan2.7-r2v' && Array.isArray(opts.media)) {
-          wanInput = { prompt: row.prompt, media: opts.media as Array<{ type: 'image' | 'video' | 'audio'; url: string; name: string }> }
+          const rawMedia = opts.media as Array<{ type: string; url: string; name: string }>
+          wanInput = { prompt: row.prompt, negative_prompt: negPrompt, media: rawMedia.map(m => ({ ...m, type: m.type === 'image' ? 'reference_image' : m.type })) }
         } else {
-          wanInput = { prompt: row.prompt }
+          wanInput = { prompt: row.prompt, negative_prompt: negPrompt }
         }
 
         const taskId = await submitWanJob(wanModel, wanInput, wanOpts)

@@ -40,7 +40,7 @@ export const AI_VIDEO_MODELS = {
         label: 'Videos',
         type: 'range' as const,
         min: 1,
-        max: 4,
+        max: 2,
         step: 1,
         default: 2,
         suffix: '',
@@ -54,10 +54,10 @@ export const AI_VIDEO_MODELS = {
     },
   },
   'wan2.7-t2v': {
-    label: 'Wan T2V',
+    label: 'Wan 2.7 T2V',
     provider: 'dashscope' as const,
     modelId: 'wan2.7-t2v',
-    description: 'DashScope — text to video with optional audio, 5000 char prompts',
+    description: 'DashScope — text to video with native audio, 5000 char prompts',
     maxPromptChars: 5000,
     maxNegativePromptChars: 500,
     requiresImage: false as const,
@@ -88,17 +88,12 @@ export const AI_VIDEO_MODELS = {
         label: 'Videos',
         type: 'range' as const,
         min: 1,
-        max: 4,
+        max: 2,
         step: 1,
         default: 1,
         suffix: '',
       },
-      generateAudio: {
-        label: 'Output sound',
-        type: 'boolean' as const,
-        default: true,
-        help: 'AI-generated sound effects and ambient audio',
-      },
+      // No generateAudio — wan2.7 always generates audio natively (no API toggle)
       promptExtend: {
         label: 'Auto-enhance prompt',
         type: 'boolean' as const,
@@ -108,7 +103,7 @@ export const AI_VIDEO_MODELS = {
     },
   },
   'wan2.7-i2v': {
-    label: 'Wan I2V',
+    label: 'Wan 2.7 I2V',
     provider: 'dashscope' as const,
     modelId: 'wan2.7-i2v',
     description: 'DashScope — image to video, animate any image',
@@ -122,7 +117,7 @@ export const AI_VIDEO_MODELS = {
         label: 'Duration',
         type: 'range' as const,
         min: 2,
-        max: 10,
+        max: 15,
         step: 1,
         default: 5,
         suffix: 's',
@@ -142,7 +137,7 @@ export const AI_VIDEO_MODELS = {
     },
   },
   'wan2.7-r2v': {
-    label: 'Wan R2V',
+    label: 'Wan 2.7 R2V',
     provider: 'dashscope' as const,
     modelId: 'wan2.7-r2v',
     description: 'DashScope — reference to video, character-consistent generation',
@@ -151,6 +146,12 @@ export const AI_VIDEO_MODELS = {
     requiresImage: false as const,
     requiresReferences: true as const,
     options: {
+      ratio: {
+        label: 'Aspect Ratio',
+        type: 'pill-group' as const,
+        choices: ['16:9', '4:3', '1:1', '3:4', '9:16'] as const,
+        default: '16:9',
+      },
       duration: {
         label: 'Duration',
         type: 'range' as const,
@@ -183,9 +184,9 @@ export type Provider = (typeof AI_VIDEO_MODELS)[ModelId]['provider']
 export const MODEL_LABELS: Record<string, string> = {
   'seedance-1-5': 'Seedance 1.5',
   'wan-2-6-t2v': 'Wan 2.6',
-  'wan2.7-t2v': 'Wan T2V',
-  'wan2.7-i2v': 'Wan I2V',
-  'wan2.7-r2v': 'Wan R2V',
+  'wan2.7-t2v': 'Wan 2.7 T2V',
+  'wan2.7-i2v': 'Wan 2.7 I2V',
+  'wan2.7-r2v': 'Wan 2.7 R2V',
 }
 
 /** Derive resolution type from model config for compile-time safety */

@@ -282,7 +282,10 @@ export function VideoLightbox({
                   className={`text-xs hover:bg-white/10 ${isRefining ? 'text-primary' : 'text-white hover:text-white'}`}
                 >
                   <MessageSquare className="h-3.5 w-3.5 mr-1.5" />
-                  Refine
+                  <span className="relative">
+                    Refine
+                    <span className="absolute -top-3.5 left-1/2 -translate-x-1/2 text-[8px] font-semibold text-white/80 uppercase tracking-wider border border-white/30 rounded px-1 leading-tight">beta</span>
+                  </span>
                 </Button>
               )}
               {isProcessing && (

@@ -81,8 +81,36 @@ Key files:
 - `src/app/api/ai-videos/refine-prompt/route.ts` — Chat-context refinement (aligned rules)
 - `src/lib/ai/load-seedance-guide.ts` — Loads + caches prompt guide at runtime
 
-## DashScope Wan API
-Requires `X-DashScope-Async: enable` header. `input` has prompt/negative_prompt, `parameters` has size/duration.
+## DashScope Wan 2.7 (Apr 2026)
+
+**Models**: `wan2.7-t2v` (text-to-video), `wan2.7-i2v` (image-to-video), `wan2.7-r2v` (reference-to-video)
+
+**Provider**: DashScope (`dashscope-intl.aliyuncs.com`), async task flow, HTTP only (no SDK).
+- Header: `X-DashScope-Async: enable`
+- `input` has prompt + optional `media[]` array (I2V/R2V)
+- `parameters` has `resolution` + `ratio` + `duration` + `prompt_extend` + `watermark`
+- **No `audio` parameter** — audio is native in wan2.7
+- **No webhook support** — DashScope is poll-only (no callback URL parameter exists)
+
+**Media types** (critical — differs per model):
+- I2V: `media[].type = 'first_frame'` (NOT `'image'`)
+- R2V: `media[].type = 'reference_image'` (NOT `'image'`)
+
+**Completion mechanism**: Server-side polling cron `/api/cron/poll-dashscope` (every 60s) + client-side 60s poll. No webhook.
+
+**SSRF allowlist**: DashScope video URLs use variable subdomains (`dashscope-{hash}.oss-accelerate.aliyuncs.com`). Must use base domain wildcarding in `ALLOWED_VIDEO_HOSTS`.
+
+**CSP**: `https://*.aliyuncs.com` required in both `media-src` and `connect-src` in `next.config.js`.
+
+**Credit pricing**: `duration × {720P:4, 1080P:6}` per video.
+
+**TODO: Scale concern** — DashScope has no webhook, so server-side polling cron is the primary completion mechanism. At scale (500+ concurrent Wan jobs), polling could hit DashScope rate limits (`Throttling.RateQuota`). Options: smart backoff, longer poll intervals, or batch polling. For hackathon-scale, prefer Seedance (has webhooks + multi-account keys).
+
+**Key files**:
+- `src/lib/ai/dashscope-video-provider.ts` — Submit/poll + error mapping
+- `src/app/api/cron/poll-dashscope/route.ts` — Server-side polling cron (100 tasks, 20 concurrent)
+
+**Reference**: [wan2.7-api-specs.md](docs/reference/wan2.7-api-specs.md) | [dashscope-video-url-ssrf-csp-dual-allowlist.md](docs/solutions/integration-issues/dashscope-video-url-ssrf-csp-dual-allowlist.md)
 
 ## Key Files
 
@@ -101,3 +129,5 @@ Requires `X-DashScope-Async: enable` header. `input` has prompt/negative_prompt,
 | `src/app/api/ai-videos/[id]/route.ts` | GET (poll+download) + DELETE (cancel/delete) |
 | `src/app/api/webhook/byteplus-video/route.ts` | BytePlus webhook receiver |
 | `src/app/api/cron/ai-video-queue/route.ts` | Queue drain cron (60s) |
+| `src/lib/ai/dashscope-video-provider.ts` | DashScope Wan 2.7 submit/poll + error mapping |
+| `src/app/api/cron/poll-dashscope/route.ts` | DashScope server-side polling cron (60s) |

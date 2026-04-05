@@ -325,7 +325,6 @@ export async function POST(req: NextRequest) {
       resolution,
       watermark: false,
       prompt_extend: typeof safeOptions.promptExtend === 'boolean' ? safeOptions.promptExtend : true,
-      audio: typeof safeOptions.generateAudio === 'boolean' ? safeOptions.generateAudio : undefined,
     }
 
     // Ratio — only for T2V and R2V (I2V derives from image)
@@ -435,9 +434,11 @@ export async function POST(req: NextRequest) {
           let wanInput: WanInput
           if (model === 'wan2.7-i2v') {
             const imgUrl = String(safeOptions.imgUrl || safeOptions.img_url || '')
-            wanInput = { prompt: prompt.trim(), img_url: imgUrl }
+            wanInput = { prompt: prompt.trim(), media: [{ type: 'first_frame', url: imgUrl, name: 'input.jpg' }] }
           } else if (model === 'wan2.7-r2v') {
-            const media = Array.isArray(safeOptions.media) ? safeOptions.media as Array<{ type: 'image' | 'video' | 'audio'; url: string; name: string }> : []
+            // R2V expects 'reference_image' type, not 'image'
+            const rawMedia = Array.isArray(safeOptions.media) ? safeOptions.media as Array<{ type: string; url: string; name: string }> : []
+            const media = rawMedia.map(m => ({ ...m, type: m.type === 'image' ? 'reference_image' : m.type }))
             wanInput = { prompt: prompt.trim(), media }
           } else {
             wanInput = { prompt: prompt.trim() }

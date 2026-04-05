@@ -33,23 +33,26 @@ export interface WanOptions {
   ratio?: string           // '16:9' | '4:3' | '1:1' | '3:4' | '9:16' — T2V/R2V only (I2V derives from image)
   duration: number         // 2–15 seconds
   resolution: string       // '720P' | '1080P'
-  audio?: boolean          // generate audio (T2V only)
+  // audio is native in wan2.7 — no toggle parameter needed
   prompt_extend?: boolean  // DashScope auto-enhance
   watermark?: boolean      // always false
 }
 
 export interface WanT2VInput {
   prompt: string
+  negative_prompt?: string
 }
 
 export interface WanI2VInput {
   prompt: string
-  img_url: string          // URL of input image
+  negative_prompt?: string
+  media: Array<{ type: 'first_frame' | 'last_frame' | 'driving_audio'; url: string; name: string }>
 }
 
 export interface WanR2VInput {
   prompt: string
-  media: Array<{ type: 'image' | 'video' | 'audio'; url: string; name: string }>
+  negative_prompt?: string
+  media: Array<{ type: 'reference_image' | 'reference_video' | 'first_frame' | string; url: string; name: string }>
 }
 
 export type WanInput = WanT2VInput | WanI2VInput | WanR2VInput
@@ -78,6 +81,7 @@ const DASHSCOPE_ERROR_MESSAGES: Record<string, string> = {
   'Throttling.RateQuota': 'Rate limit exceeded. Try Seedance or wait a moment.',
   'Throttling.AllocationQuota': 'DashScope quota exceeded. Try using Seedance instead.',
   'DataInspectionFailed': 'Your content was flagged by moderation. Please modify and try again.',
+  'IPInfringementSuspect': 'Your prompt may reference copyrighted characters or brands. Please rephrase without IP references.',
   'InvalidParameter': 'Invalid generation settings. Please check your options.',
   'BadRequest.TooLarge': 'File exceeds the size limit.',
   'UnsupportedOperation': 'This operation is not supported for the selected model.',
@@ -108,10 +112,11 @@ export async function submitWanJob(
       resolution: options.resolution,
       watermark: options.watermark ?? false,
       ...(options.prompt_extend !== undefined && { prompt_extend: options.prompt_extend }),
-      ...(options.audio !== undefined && { audio: options.audio }),
       ...(options.ratio && { ratio: options.ratio }),
     },
   }
+
+  console.log('[dashscope] submitWanJob request:', JSON.stringify(requestBody, null, 2))
 
   let lastError: Error | null = null
 

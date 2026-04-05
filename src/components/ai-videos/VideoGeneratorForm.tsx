@@ -20,10 +20,13 @@ export interface VideoGeneratorFormHandle {
   focusPrompt: () => void
 }
 
-// ── Image dimension validation (Seedance 1.5 Pro: 300–6000px) ──
+// ── Image constraints ──
 
 const MIN_IMAGE_PX = 300
 const MAX_IMAGE_PX = 6000
+const MAX_FILE_SIZE_MB_SEEDANCE = 4
+const MAX_FILE_SIZE_MB_WAN = 10
+const ACCEPTED_IMAGE_TYPES = 'image/jpeg,image/png,image/webp'
 
 function validateImageDimensions(file: File): Promise<{ valid: boolean; error?: string }> {
   return new Promise((resolve) => {
@@ -114,6 +117,122 @@ function FrameUploadSlot({ label, url, isUploading, onUpload, onClear }: FrameUp
   )
 }
 
+// ── Image Drop Zone (drag-and-drop + click, single or multi) ──
+
+interface ImageDropZoneProps {
+  urls: string[]
+  maxFiles: number
+  isUploading: boolean
+  onUpload: (files: File[]) => Promise<void>
+  onClear: (index: number) => void
+  maxSizeMB: number
+  helpText?: string
+}
+
+function ImageDropZone({ urls, maxFiles, isUploading, onUpload, onClear, maxSizeMB, helpText }: ImageDropZoneProps) {
+  const inputRef = useRef<HTMLInputElement>(null)
+  const [isDragging, setIsDragging] = useState(false)
+
+  const canAddMore = urls.length < maxFiles
+
+  function handleDragOver(e: React.DragEvent) {
+    e.preventDefault()
+    e.stopPropagation()
+    if (canAddMore) setIsDragging(true)
+  }
+  function handleDragLeave(e: React.DragEvent) {
+    e.preventDefault()
+    e.stopPropagation()
+    setIsDragging(false)
+  }
+  async function handleDrop(e: React.DragEvent) {
+    e.preventDefault()
+    e.stopPropagation()
+    setIsDragging(false)
+    if (!canAddMore) return
+    const files = Array.from(e.dataTransfer.files).filter(f => f.type.startsWith('image/'))
+    if (files.length > 0) await onUpload(files.slice(0, maxFiles - urls.length))
+  }
+  async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files ?? [])
+    if (files.length > 0) await onUpload(files.slice(0, maxFiles - urls.length))
+    e.target.value = ''
+  }
+
+  return (
+    <div>
+      {/* Existing thumbnails */}
+      {urls.length > 0 && (
+        <div className="flex flex-wrap gap-2 mb-2">
+          {urls.map((url, i) => (
+            <div key={i} className="relative w-16 h-16 rounded-lg border border-border overflow-hidden">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={url} alt={`Image ${i + 1}`} className="w-full h-full object-cover" />
+              <button
+                type="button"
+                onClick={() => onClear(i)}
+                className="absolute -top-1 -right-1 h-4 w-4 rounded-full bg-background border border-border flex items-center justify-center text-muted-foreground hover:text-destructive"
+                aria-label={`Remove image ${i + 1}`}
+              >
+                <svg className="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Drop zone */}
+      {canAddMore && (
+        <div
+          className={cn(
+            'relative rounded-lg border-2 border-dashed transition-colors py-4 px-3 text-center cursor-pointer',
+            isDragging ? 'border-primary bg-primary/5' : 'border-border/50 hover:border-primary/50',
+            isUploading && 'opacity-60 pointer-events-none'
+          )}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+          onClick={() => inputRef.current?.click()}
+        >
+          <input
+            ref={inputRef}
+            type="file"
+            accept={ACCEPTED_IMAGE_TYPES}
+            className="hidden"
+            multiple={maxFiles > 1}
+            onChange={handleFileChange}
+          />
+          {isUploading ? (
+            <div className="flex items-center justify-center gap-2">
+              <Spinner className="h-4 w-4" />
+              <span className="text-xs text-muted-foreground">Uploading...</span>
+            </div>
+          ) : (
+            <div className="flex flex-col items-center gap-1">
+              <svg className="h-5 w-5 text-muted-foreground/50" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5}
+                  d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+              </svg>
+              <span className="text-xs text-muted-foreground">
+                {isDragging ? 'Drop here' : maxFiles > 1 ? 'Click or drag images here' : 'Click or drag image here'}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Limits + help */}
+      <p className="text-[10px] text-muted-foreground/60 mt-1.5 leading-snug">
+        {helpText}
+        {' '}Max {maxSizeMB} MB per image, {MIN_IMAGE_PX}–{MAX_IMAGE_PX}px. JPEG, PNG, or WebP.
+        {maxFiles > 1 && ` (${urls.length}/${maxFiles})`}
+      </p>
+    </div>
+  )
+}
+
 // ── Ratio Icon ───────────────────────────────────────────────
 
 function RatioIcon({ ratio, className }: { ratio: string; className?: string }) {
@@ -175,19 +294,17 @@ function ToggleSwitch({ checked, onChange, label }: { checked: boolean; onChange
 
 export const VideoGeneratorForm = forwardRef<VideoGeneratorFormHandle, VideoGeneratorFormProps>(
 function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlots }, ref) {
-  const [selectedModelId, setSelectedModelId] = useState<ModelId>('seedance-1-5')
+  const [selectedModelId, setSelectedModelId] = useState<ModelId>('wan2.7-t2v')
   const [prompt, setPrompt] = useState('')
   const [negativePrompt, setNegativePrompt] = useState('')
-  const [options, setOptions] = useState<Record<string, unknown>>(getDefaultOptions('seedance-1-5'))
+  const [options, setOptions] = useState<Record<string, unknown>>(getDefaultOptions('wan2.7-t2v'))
   const [isEnhancing, setIsEnhancing] = useState(false)
 
   // Seedance-specific frame uploads
   const [firstFrameUrl, setFirstFrameUrl] = useState<string | null>(null)
   const [lastFrameUrl, setLastFrameUrl] = useState<string | null>(null)
-  const [referenceImageUrl, setReferenceImageUrl] = useState<string | null>(null)
   const [isUploadingFirst, setIsUploadingFirst] = useState(false)
   const [isUploadingLast, setIsUploadingLast] = useState(false)
-  const [isUploadingRef, setIsUploadingRef] = useState(false)
 
   // I2V image upload
   const [i2vImageUrl, setI2vImageUrl] = useState<string | null>(null)
@@ -218,7 +335,6 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     // Clear model-specific uploads
     setFirstFrameUrl(null)
     setLastFrameUrl(null)
-    setReferenceImageUrl(null)
     setI2vImageUrl(null)
     setR2vImageUrls([])
   }
@@ -235,7 +351,6 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       // Seedance frames
       if (prefillData.options?.firstFrameUrl) setFirstFrameUrl(prefillData.options.firstFrameUrl as string)
       if (prefillData.options?.lastFrameUrl) setLastFrameUrl(prefillData.options.lastFrameUrl as string)
-      if (prefillData.options?.referenceImageUrl) setReferenceImageUrl(prefillData.options.referenceImageUrl as string)
       // I2V
       if (prefillData.options?.imgUrl) setI2vImageUrl(prefillData.options.imgUrl as string)
       // R2V
@@ -247,11 +362,20 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     setOptions(prev => ({ ...prev, [key]: value }))
   }
 
-  async function handleFrameUpload(slot: 'first' | 'last' | 'reference' | 'i2v' | 'r2v', file: File) {
-    const MAX_FILE_SIZE_MB = 4
-    if (file.size > MAX_FILE_SIZE_MB * 1024 * 1024) {
+  const isWanModel = selectedModelId.startsWith('wan')
+  const maxFileSizeMB = isWanModel ? MAX_FILE_SIZE_MB_WAN : MAX_FILE_SIZE_MB_SEEDANCE
+
+  // Multi-file upload handler for ImageDropZone (I2V + R2V)
+  async function handleMultiFileUpload(slot: 'i2v' | 'r2v', files: File[]) {
+    for (const file of files) {
+      await handleFrameUpload(slot, file)
+    }
+  }
+
+  async function handleFrameUpload(slot: 'first' | 'last' | 'i2v' | 'r2v', file: File) {
+    if (file.size > maxFileSizeMB * 1024 * 1024) {
       const sizeMB = (file.size / (1024 * 1024)).toFixed(1)
-      toast.error(`Image is too large (${sizeMB} MB). Maximum file size is ${MAX_FILE_SIZE_MB} MB.`)
+      toast.error(`Image is too large (${sizeMB} MB). Maximum file size is ${maxFileSizeMB} MB.`)
       return
     }
 
@@ -263,7 +387,6 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
 
     const setUploading = slot === 'first' ? setIsUploadingFirst
       : slot === 'last' ? setIsUploadingLast
-      : slot === 'reference' ? setIsUploadingRef
       : slot === 'i2v' ? setIsUploadingI2v
       : setIsUploadingR2v
     setUploading(true)
@@ -279,7 +402,6 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       const { url } = await res.json()
       if (slot === 'first') setFirstFrameUrl(url)
       else if (slot === 'last') setLastFrameUrl(url)
-      else if (slot === 'reference') setReferenceImageUrl(url)
       else if (slot === 'i2v') setI2vImageUrl(url)
       else if (slot === 'r2v') setR2vImageUrls(prev => [...prev, url])
     } finally {
@@ -301,7 +423,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           duration: options.duration || 5,
           firstFrameUrl: firstFrameUrl || undefined,
           lastFrameUrl: lastFrameUrl || undefined,
-          referenceImageUrl: referenceImageUrl || undefined,
+          referenceImageUrl: undefined,
         }),
       })
       if (!res.ok) {
@@ -321,7 +443,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     if (isSubmitting || promptLength === 0 || promptLength > maxPromptChars) return
-    if (isUploadingFirst || isUploadingLast || isUploadingRef || isUploadingI2v || isUploadingR2v) return
+    if (isUploadingFirst || isUploadingLast || isUploadingI2v || isUploadingR2v) return
 
     // I2V requires an image
     if (selectedModelId === 'wan2.7-i2v' && !i2vImageUrl) {
@@ -341,7 +463,6 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     if (selectedModelId === 'seedance-1-5') {
       if (firstFrameUrl) submitOptions.firstFrameUrl = firstFrameUrl
       if (lastFrameUrl) submitOptions.lastFrameUrl = lastFrameUrl
-      if (referenceImageUrl) submitOptions.referenceImageUrl = referenceImageUrl
     }
 
     // I2V image
@@ -366,7 +487,6 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     setOptions(getDefaultOptions(selectedModelId))
     setFirstFrameUrl(null)
     setLastFrameUrl(null)
-    setReferenceImageUrl(null)
     setI2vImageUrl(null)
     setR2vImageUrls([])
   }
@@ -436,8 +556,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           maxLength={maxPromptChars + 100}
         />
 
-        {/* Enhance prompt button */}
-        {prompt.trim().length > 0 && (
+        {/* Enhance prompt button — Seedance only (Wan uses DashScope's native prompt_extend) */}
+        {isSeedance && prompt.trim().length > 0 && (
           <div className="flex justify-end mt-2">
             <button
               type="button"
@@ -470,58 +590,39 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
 
       {/* ── ZONE 2: Scrollable settings ── */}
       <div className="flex-1 overflow-y-auto min-h-0 px-6 py-5 space-y-4">
-        {/* I2V: Image upload (required) */}
+        {/* I2V: Image upload (required) — drag-and-drop */}
         {isI2V && (
           <div>
             <label className="text-xs text-muted-foreground mb-2 block">
               Source image <span className="text-destructive">*</span>
             </label>
-            <div className="flex items-start gap-3">
-              <FrameUploadSlot
-                label="Image"
-                url={i2vImageUrl}
-                isUploading={isUploadingI2v}
-                onUpload={(file) => handleFrameUpload('i2v', file)}
-                onClear={() => setI2vImageUrl(null)}
-              />
-              <p className="text-[11px] text-muted-foreground leading-snug flex-1">
-                Upload an image to animate. Aspect ratio is derived from image dimensions.
-              </p>
-            </div>
+            <ImageDropZone
+              urls={i2vImageUrl ? [i2vImageUrl] : []}
+              maxFiles={1}
+              isUploading={isUploadingI2v}
+              onUpload={(files) => handleMultiFileUpload('i2v', files)}
+              onClear={() => setI2vImageUrl(null)}
+              maxSizeMB={MAX_FILE_SIZE_MB_WAN}
+              helpText="Upload an image to animate. Aspect ratio is derived from image dimensions."
+            />
           </div>
         )}
 
-        {/* R2V: Reference images (required, up to 5) */}
+        {/* R2V: Reference images (required, up to 5) — drag-and-drop, multi-select */}
         {isR2V && (
           <div>
             <label className="text-xs text-muted-foreground mb-2 block">
               Reference images <span className="text-destructive">*</span>
-              <span className="ml-1 text-muted-foreground/60">({r2vImageUrls.length}/5)</span>
             </label>
-            <div className="flex flex-wrap gap-2">
-              {r2vImageUrls.map((url, i) => (
-                <FrameUploadSlot
-                  key={i}
-                  label={`Ref ${i + 1}`}
-                  url={url}
-                  isUploading={false}
-                  onUpload={async () => {}}
-                  onClear={() => setR2vImageUrls(prev => prev.filter((_, j) => j !== i))}
-                />
-              ))}
-              {r2vImageUrls.length < 5 && (
-                <FrameUploadSlot
-                  label="Add ref"
-                  url={null}
-                  isUploading={isUploadingR2v}
-                  onUpload={(file) => handleFrameUpload('r2v', file)}
-                  onClear={() => {}}
-                />
-              )}
-            </div>
-            <p className="text-[11px] text-muted-foreground leading-snug mt-1.5">
-              Upload 1–5 reference images for character-consistent generation.
-            </p>
+            <ImageDropZone
+              urls={r2vImageUrls}
+              maxFiles={5}
+              isUploading={isUploadingR2v}
+              onUpload={(files) => handleMultiFileUpload('r2v', files)}
+              onClear={(i) => setR2vImageUrls(prev => prev.filter((_, j) => j !== i))}
+              maxSizeMB={MAX_FILE_SIZE_MB_WAN}
+              helpText="Upload 1–5 reference images for character-consistent generation."
+            />
           </div>
         )}
 
@@ -671,25 +772,6 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           </div>
         )}
 
-        {/* Seedance: Reference image */}
-        {isSeedance && (
-          <div>
-            <label className="text-xs text-muted-foreground mb-2 block">Reference image</label>
-            <div className="flex items-start gap-3">
-              <FrameUploadSlot
-                label="Reference"
-                url={referenceImageUrl}
-                isUploading={isUploadingRef}
-                onUpload={(file) => handleFrameUpload('reference', file)}
-                onClear={() => setReferenceImageUrl(null)}
-              />
-              <p className="text-[11px] text-muted-foreground leading-snug flex-1">
-                Influences visual style without constraining frames.
-              </p>
-            </div>
-          </div>
-        )}
-
         {/* Negative prompt */}
         <div>
           <div className="flex items-center justify-between mb-1.5">
@@ -725,6 +807,25 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
 
       {/* ── ZONE 3: Pinned generate button ── */}
       <div className="px-6 py-4 border-t border-border">
+        {/* Credit cost breakdown */}
+        {promptLength > 0 && (
+          <div className="mb-3 rounded-lg bg-muted/50 px-3 py-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-muted-foreground">
+                {durationSec}s × {resolution}{quantity > 1 ? ` × ${quantity}` : ''}
+              </span>
+              <span className="font-semibold text-foreground">
+                {totalCreditCost} credit{totalCreditCost !== 1 ? 's' : ''}
+              </span>
+            </div>
+            {isWanModel && (
+              <p className="text-[10px] text-muted-foreground/70 mt-0.5">
+                Wan models use more credits than Seedance
+              </p>
+            )}
+          </div>
+        )}
+
         {availableSlots === 0 && !isSubmitting && (
           <p className="text-[11px] text-amber-500 mb-2 text-center">All slots in use — wait for a video to finish.</p>
         )}
@@ -737,7 +838,6 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
             negativePrompt.length > maxNegativeChars ||
             isUploadingFirst ||
             isUploadingLast ||
-            isUploadingRef ||
             isUploadingI2v ||
             isUploadingR2v ||
             (isI2V && !i2vImageUrl) ||
