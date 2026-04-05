@@ -16,6 +16,30 @@ function isValidImageUrl(url: string | undefined, userId: string): boolean {
   return url.startsWith(`${FRAME_URL_PREFIX}${userId}/uploads/`)
 }
 
+function buildWanEnhanceSystemPrompt(model: string): string {
+  const modelLabel = model === 'wan2.7-i2v' ? 'Wan 2.7 Image-to-Video'
+    : model === 'wan2.7-r2v' ? 'Wan 2.7 Reference-to-Video'
+    : 'Wan 2.7 Text-to-Video'
+
+  return `You are an expert video prompt engineer for ${modelLabel} by Alibaba DashScope.
+
+Your job is to take a user's basic video idea and enhance it into a detailed, production-quality prompt.
+
+## Enhancement Rules
+1. **Subject & Motion**: Describe who/what appears and how they move. Be specific about actions.
+2. **Camera Work**: Specify ONE camera movement per shot using professional terminology.
+3. **Shot Size**: Use standard shot grammar (wide, medium, close-up, etc).
+4. **Scene Details**: Describe environment, lighting, time of day, weather, atmosphere.
+5. **Style**: Add aesthetic references when helpful (cinematic, anime, documentary, etc).
+6. **Preserve intent**: Enhance what's there — don't completely rewrite the user's idea.
+7. **Length**: Keep the enhanced prompt under 2000 characters. Be detailed but not excessive.
+${model === 'wan2.7-i2v' ? '8. **Image-to-Video**: The user has uploaded a source image. Focus on describing MOTION and ANIMATION — what should move and how. Do NOT re-describe the image content in detail.' : ''}
+${model === 'wan2.7-r2v' ? '8. **Character Consistency**: The user has uploaded reference images. Focus on scene, actions, and narrative while maintaining character appearance from the references.' : ''}
+
+## Output
+Return ONLY the enhanced prompt text. No explanations, no markdown, no quotes.`
+}
+
 function buildEnhanceSystemPrompt(): string {
   const guideContent = loadSeedanceGuide()
   return `You are an expert video prompt engineer for Seedance 1.5 Pro, a native audio-video generation model by BytePlus.
@@ -71,8 +95,10 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Invalid request body' }, { status: 400 })
   }
 
-  const { prompt, generateAudio, duration, firstFrameUrl, lastFrameUrl, referenceImageUrl } = body as Record<string, unknown>
-  const videoDuration = typeof duration === 'number' && duration >= 4 && duration <= 12 ? duration : 5
+  const { prompt, model, generateAudio, duration, firstFrameUrl, lastFrameUrl, referenceImageUrl } = body as Record<string, unknown>
+  const modelStr = typeof model === 'string' ? model : 'seedance-1-5'
+  const isWanModel = modelStr.startsWith('wan')
+  const videoDuration = typeof duration === 'number' && duration >= 2 && duration <= 15 ? duration : 5
 
   if (!prompt || typeof prompt !== 'string' || prompt.trim().length === 0) {
     return NextResponse.json({ error: 'Prompt is required' }, { status: 400 })
@@ -138,14 +164,15 @@ export async function POST(request: NextRequest) {
 
     const userPrompt = `${audioContext}\n${durationContext}${imageContext ? '\n' + imageContext : ''}${webSearchContext}\n\nUser's video idea:\n${prompt.trim()}`
 
-    let enhanced = await callOpenRouter(buildEnhanceSystemPrompt(), userPrompt, {
+    const systemPrompt = isWanModel ? buildWanEnhanceSystemPrompt(modelStr) : buildEnhanceSystemPrompt()
+    let enhanced = await callOpenRouter(systemPrompt, userPrompt, {
       temperature: 0.7,
-      maxTokens: 600,
+      maxTokens: isWanModel ? 800 : 600,
       timeout: 25_000,
     })
 
-    // Condense if AI exceeds 1500 chars
-    enhanced = await condensePromptIfNeeded(enhanced.trim())
+    // Condense if AI exceeds model limit (Wan: 5000, Seedance: 1500)
+    enhanced = await condensePromptIfNeeded(enhanced.trim(), isWanModel ? 5000 : undefined)
 
     return NextResponse.json({ enhancedPrompt: enhanced })
   } catch (error) {

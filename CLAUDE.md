@@ -62,14 +62,19 @@ npm run build              # Production build
 
 ### AI Videos (safety-critical only — full details in [AI-VIDEOS.md](docs/AI-VIDEOS.md))
 - **Seedance poll response path**: `data.content.video_url` (NOT `data.output.video_url`).
-- **SSRF allowlist**: `ALLOWED_VIDEO_HOSTS` in `ai-video-providers.ts` — must include `volces.com`. Uses `hostname === h || hostname.endsWith('.'+h)`.
+- **SSRF allowlist**: `ALLOWED_VIDEO_HOSTS` in `ai-video-providers.ts` — must include `volces.com` (Seedance) and `oss-accelerate.aliyuncs.com` (DashScope). Uses `hostname === h || hostname.endsWith('.'+h)`. DashScope uses variable subdomains (`dashscope-{hash}.oss-accelerate.aliyuncs.com`) — use base domain wildcarding.
+- **CSP for new providers**: When adding a video provider, update THREE places: (1) SSRF allowlist in `ai-video-providers.ts`, (2) `media-src` in `next.config.js`, (3) `connect-src` in `next.config.js`. Missing any one causes silent failure.
+- **DashScope media types**: I2V requires `media[].type = 'first_frame'`, R2V requires `'reference_image'` — NOT `'image'`.
+- **DashScope no webhook**: Poll-only. Server cron `/api/cron/poll-dashscope` (every 60s) is the primary completion mechanism. **TODO**: Evaluate scale impact — at 500+ concurrent Wan jobs, polling may hit DashScope rate limits.
+- **Prompt enhancement gating**: Seedance uses our Claude Sonnet enhance button. Wan models use DashScope's native `prompt_extend` (default true). Never both — causes double enhancement. See `docs/solutions/integration-issues/dual-prompt-enhancement-seedance-wan-gating.md`.
+- **Negative prompt**: Supported by all models (Seedance + all Wan). Passed via `input.negative_prompt` for DashScope, `req_params.negative_prompt` for Seedance. Max 500 chars.
 - **Frame URL validation**: `firstFrameUrl`/`lastFrameUrl` validated via `isValidFrameUrl()` — accepts user-scoped Supabase uploads OR BytePlus CDN URLs only (via `isBytePlusCdnHost`, excludes Supabase hostname to prevent cross-user access).
 - **Credit billing**: Upfront `deduct_credits` RPC → refund on failure. 402 response for insufficient credits.
 - **Idempotency guard**: Both webhook and polling use CAS transition `processing → downloading` to claim the row. Only one handler proceeds.
 - **Swap-frame timeouts**: `maxDuration=120`, bail-out at 90s, per-fetch 30s. Img2img with reference frame is slower than text-only — old 45s/20s values caused "Request is taking too long" errors.
 - **Swap-frame CDN immediate serve**: Returns Seedream CDN URL immediately after generation — no download+reupload (saves 15-30s). CDN URL (24h TTL) is consumed immediately as firstFrameUrl for Seedance video generation. No Supabase reupload — avoids orphaned storage files.
 - **Swap-frame no-text safeguard**: Generated frames must not contain text/captions. Enforced via: (1) positive prompt suffix "No text, no words, no letters..." appended to every Seedream request (most effective — Seedream responds better to positive prompt than negative_prompt), (2) `negative_prompt` field, (3) system prompt in `swap-frame/route.ts`, (4) system prompt in `refine-prompt/route.ts`, (5) `stripTextFromPrompt()` regex that removes quoted text references. If text was stripped from prompt, reference image is skipped (it likely contains the text being removed).
-- **Immediate CDN serve (Mar 24, 2026)**: On completion, `video_url` is set to BytePlus CDN URL immediately (user sees video instantly). Background cron (`/api/cron/ai-video-reupload`) reuploads to Supabase every 60s. `provider_video_url` stores original CDN URL permanently. `reupload_status`: NULL → pending → uploading → completed/failed. CDN URL TTL: 24h. Queue slot freed instantly (old code held slot 20-60s during download+upload). URL pinning in `VideoCard`/`VideoLightbox` prevents playback restart during URL swap. Emergency rollback: `scripts/emergency-reupload.ts`. Test results: [cdn-immediate-serve-test-results.md](docs/solutions/performance-issues/cdn-immediate-serve-test-results.md).
+- **Immediate CDN serve (Mar 24, 2026)**: On completion, `video_url` is set to provider CDN URL immediately (user sees video instantly). Background cron (`/api/cron/ai-video-reupload`) reuploads to Supabase every 60s. `provider_video_url` stores original CDN URL permanently. `reupload_status`: NULL → pending → uploading → completed/failed. CDN URL TTL: ~24h (both BytePlus and DashScope). Queue slot freed instantly. URL pinning in `VideoCard`/`VideoLightbox` prevents playback restart during URL swap. Emergency rollback: `scripts/emergency-reupload.ts`. Test results: [cdn-immediate-serve-test-results.md](docs/solutions/performance-issues/cdn-immediate-serve-test-results.md).
 - **Concurrency control (single env var)**: `MAX_GLOBAL_CONCURRENT_JOBS` on Vercel controls BOTH global limit and per-account limit. Per-account = global / num_accounts. With 1 key and env=200 → 200 concurrent. No code change needed to scale — just update the env var. Default: 100 per account. Code: `byteplus-accounts.ts` (`getMaxGlobalConcurrent()`, `getMaxPerAccount()`). **Bug history**: per-account was hardcoded to 50, blocking at 50 even with env=100. Fixed in PR #150.
 - **Reupload cron batching**: `/api/cron/ai-video-reupload` processes `REUPLOAD_BATCH_SIZE` videos per 60s cycle (default 3, set to 10 on Vercel env). Sequential processing = one video buffer in memory at a time, safe on 512MB. For 1080p 12s (~30MB), max safe batch ~5-6 within 120s `maxDuration`. CDN URLs valid 24h, 12h safety cutoff. Vercel crons only run on production deployment.
 - **Stress test status endpoint**: `/api/stress-test-status` — env-var gated (no production guard). Set `STRESS_TEST_STATUS_TOKEN` on Vercel to enable, remove to disable (returns 404). Access: `?token=<value>` or `Authorization: Bearer <value>`. Shows video/image stats, timing P50/P95, account distribution, webhook vs poll split. Reads test user IDs from `test-users.json` (fast) or falls back to paginated `listUsers`. Queries batched at 50 IDs via `queryInChunks()`.
@@ -106,6 +111,9 @@ npm run build              # Production build
 | TTS (ElevenLabs) | eleven_multilingual_v2 |
 | I2V | BytePlus OmniHuman 1.5 |
 | T2V (Seedance) | BytePlus Seedance 1.5 via ModelArk (`seedance-1-5-pro-251215`) |
+| T2V (Wan) | DashScope wan2.7-t2v (poll-only, no webhook) |
+| I2V (Wan) | DashScope wan2.7-i2v (media type: `first_frame`) |
+| R2V (Wan) | DashScope wan2.7-r2v (media type: `reference_image`) |
 | T2I (Seedream) | BytePlus Seedream 5.0 Lite (`seedream-5-0-260128`) |
 | Vision (enhance-prompt) | Gemini 2.0 Flash via OpenRouter |
 | Topic classifier | Claude Haiku 4.5 via OpenRouter |
@@ -139,5 +147,6 @@ npm run build              # Production build
 
 ## Active Issues
 
+- **DashScope webhook gap** (P2): DashScope API has NO webhook support — completion relies on server-side polling cron (60s). At scale (500+ concurrent Wan jobs), could hit DashScope rate limits. Evaluate: smart backoff, longer poll intervals, multi-key rotation for DashScope, or cap concurrent Wan jobs. For hackathon-scale, prefer Seedance (has webhooks + multi-account keys).
 - **API timeout handling** (P2): Content/storyboard routes missing `maxDuration` export — Vercel may kill long AI calls.
 - Mobile scroll performance (P3): No virtualization/lazy loading for large content displays.

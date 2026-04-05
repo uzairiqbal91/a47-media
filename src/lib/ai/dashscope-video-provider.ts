@@ -1,0 +1,262 @@
+/**
+ * DashScope Video Provider — Wan 2.7 (T2V, I2V, R2V)
+ *
+ * Async task flow:
+ *   POST /video-synthesis (X-DashScope-Async: enable) → task_id
+ *   GET  /tasks/{task_id} → poll status
+ *
+ * HTTP only — no SDK support for wan2.7.
+ */
+
+const DASHSCOPE_BASE = 'https://dashscope-intl.aliyuncs.com/api/v1'
+
+// Retry config (same pattern as Seedance)
+const SUBMIT_MAX_RETRIES = 3
+const SUBMIT_BASE_DELAY_MS = 1_000
+
+function isRetryableStatus(status: number): boolean {
+  return status === 429 || status >= 500
+}
+
+function sleepWithJitter(ms: number): Promise<void> {
+  const jitter = ms * (0.5 + Math.random())
+  return new Promise(resolve => setTimeout(resolve, jitter))
+}
+
+// ============================================================
+// Types
+// ============================================================
+
+export type WanModel = 'wan2.7-t2v' | 'wan2.7-i2v' | 'wan2.7-r2v'
+
+export interface WanOptions {
+  ratio?: string           // '16:9' | '4:3' | '1:1' | '3:4' | '9:16' — T2V/R2V only (I2V derives from image)
+  duration: number         // 2–15 seconds
+  resolution: string       // '720P' | '1080P'
+  // audio is native in wan2.7 — no toggle parameter needed
+  prompt_extend?: boolean  // DashScope auto-enhance
+  watermark?: boolean      // always false
+}
+
+export interface WanT2VInput {
+  prompt: string
+  negative_prompt?: string
+}
+
+export interface WanI2VInput {
+  prompt: string
+  negative_prompt?: string
+  media: Array<{ type: 'first_frame' | 'last_frame' | 'driving_audio'; url: string; name: string }>
+}
+
+export interface WanR2VInput {
+  prompt: string
+  negative_prompt?: string
+  media: Array<{ type: 'reference_image' | 'reference_video' | 'first_frame' | string; url: string; name: string }>
+}
+
+export type WanInput = WanT2VInput | WanI2VInput | WanR2VInput
+
+// DashScope task statuses (UPPERCASE)
+type DashScopeTaskStatus = 'PENDING' | 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'CANCELED' | 'UNKNOWN'
+
+// Our internal status mapping
+type InternalPollStatus = 'pending' | 'processing' | 'completed' | 'failed' | 'cancelled' | 'unknown'
+
+export interface WanPollResult {
+  status: InternalPollStatus
+  videoUrl?: string
+  errorMessage?: string
+  errorCode?: string
+}
+
+// ============================================================
+// Error mapping
+// ============================================================
+
+const DASHSCOPE_ERROR_MESSAGES: Record<string, string> = {
+  'InvalidApiKey': 'Service temporarily unavailable',
+  'AccessDenied': 'Service temporarily unavailable',
+  'Throttling': 'Too many requests. Try again in a moment.',
+  'Throttling.RateQuota': 'Rate limit exceeded. Try Seedance or wait a moment.',
+  'Throttling.AllocationQuota': 'DashScope quota exceeded. Try using Seedance instead.',
+  'DataInspectionFailed': 'Your content was flagged by moderation. Please modify and try again.',
+  'IPInfringementSuspect': 'Your prompt may reference copyrighted characters or brands. Please rephrase without IP references.',
+  'InvalidParameter': 'Invalid generation settings. Please check your options.',
+  'BadRequest.TooLarge': 'File exceeds the size limit.',
+  'UnsupportedOperation': 'This operation is not supported for the selected model.',
+}
+
+export function getDashScopeUserMessage(errorCode: string | undefined): string {
+  if (!errorCode) return 'Video generation failed'
+  return DASHSCOPE_ERROR_MESSAGES[errorCode] ?? 'Video generation failed'
+}
+
+// ============================================================
+// Shared WanInput builder — used by route.ts and drain-pending-jobs.ts
+// ============================================================
+
+const ALLOWED_R2V_TYPES = ['reference_image', 'reference_video', 'first_frame']
+
+export function buildWanInput(
+  model: WanModel,
+  prompt: string,
+  negativePrompt?: string,
+  opts?: Record<string, unknown>
+): WanInput {
+  const safeOpts = opts ?? {}
+  if (model === 'wan2.7-i2v' && typeof safeOpts.imgUrl === 'string') {
+    return { prompt, negative_prompt: negativePrompt, media: [{ type: 'first_frame', url: safeOpts.imgUrl, name: 'input.jpg' }] }
+  }
+  if (model === 'wan2.7-r2v' && Array.isArray(safeOpts.media)) {
+    const rawMedia = safeOpts.media as Array<{ type: string; url: string; name: string }>
+    const media = rawMedia.map(m => {
+      const mappedType = m.type === 'image' ? 'reference_image' : m.type
+      return { ...m, type: ALLOWED_R2V_TYPES.includes(mappedType) ? mappedType : 'reference_image' }
+    })
+    return { prompt, negative_prompt: negativePrompt, media }
+  }
+  return { prompt, negative_prompt: negativePrompt }
+}
+
+export function buildWanOptions(opts: Record<string, unknown>): WanOptions {
+  return {
+    duration: Number(opts.duration ?? 5),
+    resolution: String(opts.resolution ?? '720P'),
+    watermark: false,
+    prompt_extend: typeof opts.prompt_extend === 'boolean' ? opts.prompt_extend : (typeof opts.promptExtend === 'boolean' ? opts.promptExtend : true),
+    ratio: typeof opts.ratio === 'string' ? opts.ratio : undefined,
+  }
+}
+
+// ============================================================
+// Submit
+// ============================================================
+
+export async function submitWanJob(
+  model: WanModel,
+  input: WanInput,
+  options: WanOptions
+): Promise<string> {
+  const apiKey = process.env.DASHSCOPE_API_KEY
+  if (!apiKey) throw new Error('DASHSCOPE_API_KEY not configured')
+
+  const requestBody: Record<string, unknown> = {
+    model,
+    input,
+    parameters: {
+      duration: options.duration,
+      resolution: options.resolution,
+      watermark: options.watermark ?? false,
+      ...(options.prompt_extend !== undefined && { prompt_extend: options.prompt_extend }),
+      ...(options.ratio && { ratio: options.ratio }),
+    },
+  }
+
+  if (process.env.NODE_ENV !== 'production') {
+    console.log('[dashscope] submitWanJob request:', JSON.stringify(requestBody, null, 2))
+  }
+
+  let lastError: Error | null = null
+
+  for (let attempt = 0; attempt <= SUBMIT_MAX_RETRIES; attempt++) {
+    if (attempt > 0) {
+      const delay = SUBMIT_BASE_DELAY_MS * Math.pow(2, attempt - 1)
+      console.warn(`[dashscope] retry ${attempt}/${SUBMIT_MAX_RETRIES} after ${delay}ms base delay`)
+      await sleepWithJitter(delay)
+    }
+
+    const res = await fetch(
+      `${DASHSCOPE_BASE}/services/aigc/video-generation/video-synthesis`,
+      {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+          'X-DashScope-Async': 'enable',
+        },
+        body: JSON.stringify(requestBody),
+        signal: AbortSignal.timeout(30_000),
+      }
+    )
+
+    if (res.ok) {
+      const data = await res.json()
+      const taskId = data.output?.task_id
+      if (!taskId) throw new Error('DashScope: no task_id in response')
+      return taskId
+    }
+
+    const body = await res.text().catch(() => '')
+
+    // Parse error code from response for user-facing messages
+    let errorCode: string | undefined
+    try {
+      const parsed = JSON.parse(body)
+      errorCode = parsed.code || parsed.error?.code
+    } catch { /* not JSON */ }
+
+    lastError = new Error(
+      `DashScope submit failed: ${res.status} ${errorCode || ''} ${body.slice(0, 200)}`
+    )
+
+    // Content moderation at submit time (400) — not retryable
+    if (errorCode === 'DataInspectionFailed') {
+      throw lastError
+    }
+
+    if (!isRetryableStatus(res.status)) {
+      throw lastError
+    }
+  }
+
+  throw lastError ?? new Error('DashScope submit failed after retries')
+}
+
+// ============================================================
+// Poll
+// ============================================================
+
+const STATUS_MAP: Record<DashScopeTaskStatus, InternalPollStatus> = {
+  'PENDING': 'pending',
+  'RUNNING': 'processing',
+  'SUCCEEDED': 'completed',
+  'FAILED': 'failed',
+  'CANCELED': 'cancelled',
+  'UNKNOWN': 'unknown',
+}
+
+export async function pollWanJob(taskId: string): Promise<WanPollResult> {
+  const apiKey = process.env.DASHSCOPE_API_KEY
+  if (!apiKey) throw new Error('DASHSCOPE_API_KEY not configured')
+
+  const res = await fetch(
+    `${DASHSCOPE_BASE}/tasks/${encodeURIComponent(taskId)}`,
+    {
+      headers: { 'Authorization': `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(15_000),
+    }
+  )
+
+  if (!res.ok) throw new Error(`DashScope poll failed: ${res.status}`)
+
+  const data = await res.json()
+  const rawStatus: string = data.output?.task_status ?? 'FAILED'
+  const status = STATUS_MAP[rawStatus as DashScopeTaskStatus] ?? 'unknown'
+
+  let errorMessage: string | undefined
+  let errorCode: string | undefined
+
+  if (status === 'failed' || status === 'cancelled') {
+    errorCode = data.output?.code || data.code
+    const reason = data.output?.message || data.message || data.output?.code
+    errorMessage = reason ? String(reason).slice(0, 200) : 'Generation failed'
+  }
+
+  return {
+    status,
+    videoUrl: status === 'completed' ? (data.output?.video_url as string | undefined) : undefined,
+    errorMessage,
+    errorCode,
+  }
+}

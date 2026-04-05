@@ -6,11 +6,13 @@
 export const AI_VIDEO_MODELS = {
   'seedance-1-5': {
     label: 'Seedance 1.5',
-    provider: 'byteplus-modelark' as const,
+    provider: 'byteplus' as const,
     modelId: 'seedance-1-5-pro-251215',
     description: 'BytePlus — high motion, cinematic quality, built-in audio',
     maxPromptChars: 1500,
     maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: false as const,
     options: {
       ratio: {
         label: 'Aspect Ratio',
@@ -38,7 +40,7 @@ export const AI_VIDEO_MODELS = {
         label: 'Videos',
         type: 'range' as const,
         min: 1,
-        max: 4,
+        max: 2,
         step: 1,
         default: 2,
         suffix: '',
@@ -51,14 +53,140 @@ export const AI_VIDEO_MODELS = {
       },
     },
   },
+  'wan2.7-t2v': {
+    label: 'Wan 2.7 T2V',
+    provider: 'dashscope' as const,
+    modelId: 'wan2.7-t2v',
+    description: 'DashScope — text to video with native audio, 5000 char prompts',
+    maxPromptChars: 5000,
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: false as const,
+    options: {
+      ratio: {
+        label: 'Aspect Ratio',
+        type: 'pill-group' as const,
+        choices: ['16:9', '4:3', '1:1', '3:4', '9:16'] as const,
+        default: '16:9',
+      },
+      duration: {
+        label: 'Duration',
+        type: 'range' as const,
+        min: 2,
+        max: 15,
+        step: 1,
+        default: 5,
+        suffix: 's',
+      },
+      resolution: {
+        label: 'Resolution',
+        type: 'pill-group' as const,
+        choices: ['720P', '1080P'] as const,
+        default: '720P',
+      },
+      quantity: {
+        label: 'Videos',
+        type: 'range' as const,
+        min: 1,
+        max: 2,
+        step: 1,
+        default: 1,
+        suffix: '',
+      },
+      // No generateAudio — wan2.7 always generates audio natively (no API toggle)
+      promptExtend: {
+        label: 'Auto-enhance prompt',
+        type: 'boolean' as const,
+        default: true,
+        help: 'DashScope auto-expands your prompt for better results',
+      },
+    },
+  },
+  'wan2.7-i2v': {
+    label: 'Wan 2.7 I2V',
+    provider: 'dashscope' as const,
+    modelId: 'wan2.7-i2v',
+    description: 'DashScope — image to video, animate any image',
+    maxPromptChars: 5000,
+    maxNegativePromptChars: 500,
+    requiresImage: true as const,
+    requiresReferences: false as const,
+    options: {
+      // No ratio — DashScope derives from input image dimensions
+      duration: {
+        label: 'Duration',
+        type: 'range' as const,
+        min: 2,
+        max: 15,
+        step: 1,
+        default: 5,
+        suffix: 's',
+      },
+      resolution: {
+        label: 'Resolution',
+        type: 'pill-group' as const,
+        choices: ['720P', '1080P'] as const,
+        default: '720P',
+      },
+      promptExtend: {
+        label: 'Auto-enhance prompt',
+        type: 'boolean' as const,
+        default: true,
+        help: 'DashScope auto-expands your prompt for better results',
+      },
+    },
+  },
+  'wan2.7-r2v': {
+    label: 'Wan 2.7 R2V',
+    provider: 'dashscope' as const,
+    modelId: 'wan2.7-r2v',
+    description: 'DashScope — reference to video, character-consistent generation',
+    maxPromptChars: 5000,
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: true as const,
+    options: {
+      ratio: {
+        label: 'Aspect Ratio',
+        type: 'pill-group' as const,
+        choices: ['16:9', '4:3', '1:1', '3:4', '9:16'] as const,
+        default: '16:9',
+      },
+      duration: {
+        label: 'Duration',
+        type: 'range' as const,
+        min: 2,
+        max: 10,
+        step: 1,
+        default: 5,
+        suffix: 's',
+      },
+      resolution: {
+        label: 'Resolution',
+        type: 'pill-group' as const,
+        choices: ['720P', '1080P'] as const,
+        default: '720P',
+      },
+      promptExtend: {
+        label: 'Auto-enhance prompt',
+        type: 'boolean' as const,
+        default: true,
+        help: 'DashScope auto-expands your prompt for better results',
+      },
+    },
+  },
 } as const
 
 export type ModelId = keyof typeof AI_VIDEO_MODELS
+export type Provider = (typeof AI_VIDEO_MODELS)[ModelId]['provider']
 
 /** Display labels for video cards — includes legacy models for historical rows */
 export const MODEL_LABELS: Record<string, string> = {
   'seedance-1-5': 'Seedance 1.5',
-  'wan-2-6-t2v': 'Wan 2.6',  // keep for historical rows display
+  'wan-2-6-t2v': 'Wan 2.6',
+  'wan2.7-t2v': 'Wan 2.7 T2V',
+  'wan2.7-i2v': 'Wan 2.7 I2V',
+  'wan2.7-r2v': 'Wan 2.7 R2V',
 }
 
 /** Derive resolution type from model config for compile-time safety */
@@ -76,20 +204,29 @@ export interface SeedanceFormOptions {
   referenceImageUrl?: string
 }
 
-/** Credit cost multipliers — keyed by resolution for exhaustive checking */
 /** Type guard for SeedanceResolution — validates against model config choices */
 export function isSeedanceResolution(value: unknown): value is SeedanceResolution {
   return typeof value === 'string' && (AI_VIDEO_MODELS['seedance-1-5'].options.resolution.choices as readonly string[]).includes(value)
 }
 
-const RESOLUTION_MULTIPLIERS: Record<SeedanceResolution, number> = {
-  '720p': 1,
-  '1080p': 2,
+/** Get the provider for a model ID */
+export function getModelProvider(modelId: string): Provider | undefined {
+  if (modelId in AI_VIDEO_MODELS) {
+    return AI_VIDEO_MODELS[modelId as ModelId].provider
+  }
+  return undefined
 }
 
-/** Calculate credit cost for a single video: duration × resolution multiplier */
-export function calculateVideoCreditCost(duration: number, resolution: SeedanceResolution): number {
-  return duration * RESOLUTION_MULTIPLIERS[resolution]
+/**
+ * Calculate credit cost for a single video.
+ * Seedance: duration × {720p:1, 1080p:2}
+ * Wan:      duration × {720P:4, 1080P:6}
+ */
+export function calculateVideoCreditCost(model: string, duration: number, resolution: string): number {
+  const isWan = model.startsWith('wan')
+  const is1080 = resolution === '1080P' || resolution === '1080p'
+  const rate = isWan ? (is1080 ? 6 : 4) : (is1080 ? 2 : 1)
+  return duration * rate
 }
 
 export function isValidModelId(id: string): id is ModelId {
@@ -100,7 +237,7 @@ export function getDefaultOptions(modelId: ModelId): Record<string, unknown> {
   const model = AI_VIDEO_MODELS[modelId]
   const defaults: Record<string, unknown> = {}
   for (const [key, opt] of Object.entries(model.options)) {
-    defaults[key] = opt.default
+    defaults[key] = (opt as { default: unknown }).default
   }
   return defaults
 }
@@ -111,7 +248,8 @@ export interface AiVideoGeneration {
   publisher_id: string
   prompt: string
   negative_prompt?: string | null
-  model: ModelId
+  model: string  // ModelId or legacy model strings
+  provider?: string | null
   options: Record<string, unknown>
   status: 'pending' | 'processing' | 'downloading' | 'completed' | 'failed' | 'cancelled'
   external_task_id?: string | null

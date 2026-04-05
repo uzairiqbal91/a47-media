@@ -9,12 +9,12 @@ import { VideoHistoryList } from './VideoHistoryList'
 import { VideoRefinementChat } from './VideoRefinementChat'
 import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcessingIndicator'
 import type { AiVideoGeneration, ModelId } from '@/lib/ai/ai-video-models'
-import { calculateVideoCreditCost, isSeedanceResolution } from '@/lib/ai/ai-video-models'
+import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 
 export interface SubmitFormData {
   prompt: string
   negativePrompt?: string
-  model: ModelId
+  model: string
   options: Record<string, unknown>
 }
 
@@ -189,7 +189,7 @@ export function AiVideoStudio({ initialVideos, maxConcurrent, creditBalance }: A
       if (displayCredits !== null) {
         const durationSec = Number(formData.options?.duration ?? 5)
         const resolution = String(formData.options?.resolution ?? '720p')
-        const perVideoCost = calculateVideoCreditCost(durationSec, isSeedanceResolution(resolution) ? resolution : '720p')
+        const perVideoCost = calculateVideoCreditCost(formData.model ?? 'seedance-1-5', durationSec, resolution)
         setDisplayCredits(prev => prev !== null ? Math.max(0, prev - (ids.length * perVideoCost)) : null)
       }
     } finally {

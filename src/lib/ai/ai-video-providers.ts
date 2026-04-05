@@ -13,11 +13,15 @@ import { AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 // ============================================================
 
 const ALLOWED_VIDEO_HOSTS = [
+  // BytePlus (Seedance)
   'ark.ap-southeast.bytepluses.com',
   'ark-content-generation-ap-southeast-1.bytepluses.com', // BytePlus content CDN
   'volces.com',                                 // Seedance video CDN (*.tos-ap-southeast-1.volces.com)
   'tos-cn-i-qvj2lq49k0.cloud.bytedance.com',  // BytePlus CDN
   'tos-s-drcn-cn.cloud.huawei.com',            // Occasional BytePlus CDN
+  // DashScope (Wan 2.7) — subdomain varies per task (dashscope-463f, dashscope-a717, etc.)
+  'oss-accelerate.aliyuncs.com',
+  'oss-cn-shanghai.aliyuncs.com',
 ]
 
 export function isAllowedVideoUrl(url: string): boolean {
