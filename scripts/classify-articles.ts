@@ -4,12 +4,20 @@
  *
  * Usage: npx tsx scripts/classify-articles.ts
  *
+ * Loads .env.local automatically via dotenv.
+ *
  * Idempotent: only processes articles where topic_tags IS NULL.
  * Re-running safely skips already-classified articles.
  *
  * Requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY env vars
  * (or NEXT_PUBLIC_SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY).
  */
+
+import { config } from 'dotenv'
+import { resolve } from 'path'
+
+// Load .env.local before any other imports that read process.env
+config({ path: resolve(__dirname, '../.env.local') })
 
 import { createClient } from '@supabase/supabase-js'
 import { classifyArticleTopics } from '../src/lib/ai/article-classifier'
