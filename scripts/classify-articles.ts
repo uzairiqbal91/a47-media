@@ -46,17 +46,18 @@ async function main() {
 
   let processed = 0
   let errors = 0
-  let offset = 0
 
   while (true) {
-    // Fetch a chunk of unclassified articles
+    // Fetch a chunk of unclassified articles.
+    // Successfully classified articles get topic_tags set, so they
+    // naturally disappear from the IS NULL query on the next iteration.
     const { data: articles, error: fetchError } = await supabase
       .from('news')
       .select('news_id, title, summary')
       .eq('source_type', 'editorial')
       .is('topic_tags', null)
       .order('date', { ascending: false })
-      .range(offset, offset + CHUNK_SIZE - 1)
+      .limit(CHUNK_SIZE)
 
     if (fetchError) {
       console.error(`[classify-articles] Fetch error:`, fetchError.message)
@@ -68,6 +69,8 @@ async function main() {
       break
     }
 
+    let chunkErrors = 0
+
     // Process each article sequentially
     for (const article of articles) {
       try {
@@ -75,7 +78,7 @@ async function main() {
 
         if (tags.length === 0) {
           console.warn(`[classify-articles] Empty tags for ${article.news_id}: "${article.title?.slice(0, 60)}"`)
-          errors++
+          chunkErrors++
           continue
         }
 
@@ -86,27 +89,24 @@ async function main() {
 
         if (updateError) {
           console.error(`[classify-articles] Update error for ${article.news_id}:`, updateError.message)
-          errors++
+          chunkErrors++
           continue
         }
 
         processed++
       } catch (err) {
         console.error(`[classify-articles] Error classifying ${article.news_id}:`, err instanceof Error ? err.message : 'Unknown error')
-        errors++
+        chunkErrors++
       }
     }
 
+    errors += chunkErrors
     console.log(`[classify-articles] Progress: ${processed} classified, ${errors} errors`)
 
-    // Since we always query IS NULL, successfully classified articles
-    // won't appear again. Only increment offset for failed ones.
-    if (errors === 0) {
-      // All succeeded in this chunk, next query starts fresh from IS NULL
-      offset = 0
-    } else {
-      // Some failed, skip past them
-      offset += CHUNK_SIZE
+    // If entire chunk failed, stop to avoid infinite loop on persistent errors
+    if (chunkErrors === articles.length) {
+      console.error(`[classify-articles] Entire chunk failed, stopping`)
+      break
     }
   }
 

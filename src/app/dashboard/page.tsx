@@ -8,7 +8,7 @@ import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { DashboardArticleCard } from '@/components/dashboard/DashboardArticleCard'
 import { OnboardingChecklist } from '@/components/dashboard/OnboardingChecklist'
-import { splitInterests } from './interest-utils'
+import { splitInterests, sanitizeInterestForFilter } from './interest-utils'
 import type { WizardArticle } from '@/types/wizard'
 import {
   Search,
@@ -50,47 +50,15 @@ export default function DashboardPage() {
     setUser(currentUser)
 
     if (currentUser) {
-      // Fetch publisher interests first to build the matched query
-      const publisherResult = await supabase
-        .from('publishers')
-        .select('interests')
-        .eq('id', currentUser.id)
-        .single()
-
-      const interests: string[] = publisherResult.data?.interests || []
-      setUserInterests(interests)
-
-      // Build matched articles query if user has interests
-      const { mappedCategories, customInterests, presetInterests } = splitInterests(interests)
-      const allInterestsLower = [...presetInterests, ...customInterests].map(i => i.toLowerCase())
-
-      // Build the .or() filter for matched articles
-      let matchedOrFilter = ''
-      if (interests.length > 0) {
-        const orParts: string[] = []
-        if (mappedCategories.length > 0) {
-          orParts.push(`category.in.(${mappedCategories.join(',')})`)
-        }
-        if (allInterestsLower.length > 0) {
-          orParts.push(`topic_tags.ov.{${allInterestsLower.join(',')}}`)
-        }
-        matchedOrFilter = orParts.join(',')
-      }
-
       const selectCols = 'news_id, title, summary, category, date, created_at, trending_velocity, image_scrape_url, "Geo region", sonar_vs_grok, topic_tags'
 
-      // Build matched query (or null if no interests)
-      const matchedQuery = matchedOrFilter
-        ? supabase
-            .from('news')
-            .select(selectCols)
-            .eq('source_type', 'editorial')
-            .or(matchedOrFilter)
-            .order('date', { ascending: false })
-            .limit(50)
-        : null
-
-      const [lensResult, runsResult, articlesResult, matchedResult] = await Promise.all([
+      // Fetch publisher interests in parallel with other queries
+      const [publisherResult, lensResult, runsResult, articlesResult] = await Promise.all([
+        supabase
+          .from('publishers')
+          .select('interests')
+          .eq('id', currentUser.id)
+          .single(),
         supabase
           .from('lenses')
           .select('*', { count: 'exact', head: true })
@@ -107,13 +75,45 @@ export default function DashboardPage() {
           .eq('source_type', 'editorial')
           .order('date', { ascending: false })
           .limit(100),
-        matchedQuery ?? Promise.resolve({ data: null }),
       ])
 
+      if (publisherResult.error) console.error('[dashboard] Publisher fetch error:', publisherResult.error.message)
+      if (articlesResult.error) console.error('[dashboard] Articles fetch error:', articlesResult.error.message)
+
+      const interests: string[] = publisherResult.data?.interests || []
+      setUserInterests(interests)
       setHasLens((lensResult.count || 0) > 0)
       setHasCompletedRun((runsResult.count || 0) > 0)
       if (articlesResult.data) setAllArticles(articlesResult.data)
-      if (matchedResult?.data) setMatchedArticles(matchedResult.data)
+
+      // Build and execute matched articles query if user has interests
+      if (interests.length > 0) {
+        const { mappedCategories, customInterests, presetInterests } = splitInterests(interests)
+        const allInterestsLower = [...presetInterests, ...customInterests]
+          .map(i => sanitizeInterestForFilter(i.toLowerCase()))
+          .filter(i => i.length > 0)
+
+        const orParts: string[] = []
+        if (mappedCategories.length > 0) {
+          orParts.push(`category.in.(${mappedCategories.join(',')})`)
+        }
+        if (allInterestsLower.length > 0) {
+          orParts.push(`topic_tags.ov.{${allInterestsLower.join(',')}}`)
+        }
+
+        if (orParts.length > 0) {
+          const matchedResult = await supabase
+            .from('news')
+            .select(selectCols)
+            .eq('source_type', 'editorial')
+            .or(orParts.join(','))
+            .order('date', { ascending: false })
+            .limit(50)
+
+          if (matchedResult.error) console.error('[dashboard] Matched articles fetch error:', matchedResult.error.message)
+          if (matchedResult.data) setMatchedArticles(matchedResult.data)
+        }
+      }
     }
 
     setLoading(false)
@@ -147,32 +147,25 @@ export default function DashboardPage() {
     return Array.from(regs).sort()
   }, [combinedArticles])
 
-  // Filter articles
+  // Shared filter predicate for both tiers
+  const filterArticle = useCallback((article: WizardArticle) => {
+    const matchesSearch = searchQuery === '' ||
+      article.title?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      article.summary?.toLowerCase().includes(searchQuery.toLowerCase())
+    const matchesCategory = selectedCategories.size === 0 ||
+      (article.category && selectedCategories.has(article.category))
+    const matchesRegion = selectedRegions.size === 0 ||
+      (article['Geo region'] && selectedRegions.has(article['Geo region']))
+    return matchesSearch && matchesCategory && matchesRegion
+  }, [searchQuery, selectedCategories, selectedRegions])
+
   const filteredForYou = useMemo(() => {
-    return forYouArticles.filter(article => {
-      const matchesSearch = searchQuery === '' ||
-        article.title?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        article.summary?.toLowerCase().includes(searchQuery.toLowerCase())
-      const matchesCategory = selectedCategories.size === 0 ||
-        (article.category && selectedCategories.has(article.category))
-      const matchesRegion = selectedRegions.size === 0 ||
-        (article['Geo region'] && selectedRegions.has(article['Geo region']))
-      return matchesSearch && matchesCategory && matchesRegion
-    })
-  }, [forYouArticles, searchQuery, selectedCategories, selectedRegions])
+    return forYouArticles.filter(filterArticle)
+  }, [forYouArticles, filterArticle])
 
   const filteredMoreStories = useMemo(() => {
-    return moreStoriesArticles.filter(article => {
-      const matchesSearch = searchQuery === '' ||
-        article.title?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        article.summary?.toLowerCase().includes(searchQuery.toLowerCase())
-      const matchesCategory = selectedCategories.size === 0 ||
-        (article.category && selectedCategories.has(article.category))
-      const matchesRegion = selectedRegions.size === 0 ||
-        (article['Geo region'] && selectedRegions.has(article['Geo region']))
-      return matchesSearch && matchesCategory && matchesRegion
-    })
-  }, [moreStoriesArticles, searchQuery, selectedCategories, selectedRegions])
+    return moreStoriesArticles.filter(filterArticle)
+  }, [moreStoriesArticles, filterArticle])
 
   const allFilteredArticles = useMemo(() => {
     return [...filteredForYou, ...filteredMoreStories]

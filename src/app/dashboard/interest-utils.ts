@@ -55,3 +55,11 @@ export function splitInterests(interests: string[]): {
 
   return { presetInterests, customInterests, mappedCategories }
 }
+
+/**
+ * Sanitizes an interest string for safe interpolation into PostgREST filter syntax.
+ * Strips characters that are PostgREST operators: , { } ( ) .
+ */
+export function sanitizeInterestForFilter(interest: string): string {
+  return interest.replace(/[,{}().]/g, '').trim()
+}
