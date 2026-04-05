@@ -1,0 +1,59 @@
+import { callOpenRouter, HAIKU_MODEL, parseAIResponse } from './openrouter'
+
+const CLASSIFIER_SYSTEM_PROMPT = `You are a news article classifier. Given an article title and summary, return a JSON array of 5-10 lowercase topic tags.
+
+Include TWO types of tags:
+1. **Interest category tags** — use these exact labels when they apply: "politics", "business", "technology", "science", "health", "sports", "arts & culture", "world", "climate & environment", "opinion", "lifestyle", "education", "real estate", "food & dining", "travel", "fashion", "automotive", "cryptocurrency"
+2. **Open vocabulary tags** — countries, regions, specific subtopics, industries, organizations, or notable entities mentioned (e.g., "malaysia", "electric vehicles", "opec", "artificial intelligence", "middle east")
+
+Rules:
+- ALL tags must be lowercase
+- Return ONLY a valid JSON array of strings, nothing else
+- Include 5-10 tags total
+- Be specific: prefer "malaysia" over "asia", prefer "electric vehicles" over "cars"
+- Include at least one interest category tag when applicable`
+
+/**
+ * Classifies a news article into topic tags using Claude Haiku.
+ * Returns both preset interest labels and open-vocabulary tags.
+ * Returns empty array on any error (silent degradation).
+ * Single retry (maxRetries: 1) to preserve timeout budget.
+ */
+export async function classifyArticleTopics(title: string, summary: string | null): Promise<string[]> {
+  try {
+    const content = summary
+      ? `Title: ${title}\nSummary: ${summary}`
+      : `Title: ${title}`
+
+    const response = await callOpenRouter(
+      CLASSIFIER_SYSTEM_PROMPT,
+      content,
+      {
+        model: HAIKU_MODEL,
+        temperature: 0,
+        maxTokens: 500,
+        timeout: 10_000,
+        maxRetries: 1,
+      }
+    )
+
+    const parsed = parseAIResponse(response)
+
+    // Validate: must be an array of strings
+    if (!Array.isArray(parsed)) {
+      console.error('[ArticleClassifier] Response is not an array:', typeof parsed)
+      return []
+    }
+
+    // Filter to strings only, normalize to lowercase
+    const tags = parsed
+      .filter((item: unknown): item is string => typeof item === 'string')
+      .map((tag: string) => tag.toLowerCase().trim())
+      .filter((tag: string) => tag.length > 0)
+
+    return tags
+  } catch (err) {
+    console.error('[ArticleClassifier] Failed:', err instanceof Error ? err.message : 'Unknown error')
+    return []
+  }
+}

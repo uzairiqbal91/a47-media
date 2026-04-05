@@ -4,7 +4,7 @@ AI-powered content automation platform. News articles into multi-format content 
 
 **Stack**: Next.js 14 + React 19 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
 
-> **Reference docs**: [Design System](DESIGN.md) | [Architecture & File Paths](docs/ARCHITECTURE.md) | [Workspace Model](docs/WORKSPACE-MODEL.md) | [Agent Architecture](docs/AGENT-ARCHITECTURE.md) | [Video Pipeline](docs/VIDEO-PIPELINE.md) | [Carousel Rendering](docs/CAROUSEL.md) | [AI Videos](docs/AI-VIDEOS.md) | [Social Posting](docs/SOCIAL-POSTING.md) | [History](docs/HISTORY.md)
+> **Reference docs**: [Design System](DESIGN.md) | [Architecture & File Paths](docs/ARCHITECTURE.md) | [Workspace Model](docs/WORKSPACE-MODEL.md) | [Agent Architecture](docs/AGENT-ARCHITECTURE.md) | [Video Pipeline](docs/VIDEO-PIPELINE.md) | [Carousel Rendering](docs/CAROUSEL.md) | [AI Videos](docs/AI-VIDEOS.md) | [Social Posting](docs/SOCIAL-POSTING.md) | [History](docs/HISTORY.md) | [Solutions](docs/solutions/)
 
 ## Quick Start
 
