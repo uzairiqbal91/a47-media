@@ -7,8 +7,20 @@ import { Button } from '@/components/ui/button'
 import { FormatPreviewCard } from './right-panels/FormatPreviewCard'
 import { CardSlider } from './right-panels/CardSlider'
 import { RightPanelLayout } from './right-panels/RightPanelLayout'
+import { TemplateAssigner } from './TemplateAssigner'
+import type { SlideTemplateAssignment } from './TemplateAssigner'
 import type { WizardData, WizardArticle, WizardFormatSpec, VideoType, PresenterConfig } from '@/types/wizard'
 import type { Presenter, PresenterBackground, PresenterComposite, TtsVoice } from '@/types/database'
+
+const CAROUSEL_SLIDE_COUNTS: Record<string, number> = {
+  'Carousel 5': 5,
+  'Carousel 7': 7,
+  'Carousel 10': 10,
+  'Quote Card': 1,
+  'Single-page carousel': 1,
+}
+
+const CAROUSEL_FORMAT_NAMES = Object.keys(CAROUSEL_SLIDE_COUNTS)
 
 interface Step3Props {
   wizardData: WizardData
@@ -93,6 +105,17 @@ export function Step3SelectFormat({
   const [isCreatingRun, setIsCreatingRun] = useState(false)
   const isCreatingRunRef = useRef(false)
   const discoveryAbortRef = useRef<AbortController | null>(null)
+
+  // Figma template assignment state (for carousel formats)
+  const [slideTemplateAssignments, setSlideTemplateAssignments] = useState<SlideTemplateAssignment[]>(
+    wizardData.slideTemplateAssignments || []
+  )
+  // Track if user has Figma templates (null = not yet checked)
+  const [hasFigmaTemplates, setHasFigmaTemplates] = useState<boolean | null>(null)
+  // Template mode: 'standard' uses A47 templates via n8n, 'custom' uses user's Figma templates
+  const [templateMode, setTemplateMode] = useState<'standard' | 'custom'>(
+    wizardData.slideTemplateAssignments?.length ? 'custom' : 'standard'
+  )
 
   // Presenter customization state
   const [presenters, setPresenters] = useState<Presenter[]>([])
@@ -209,6 +232,13 @@ export function Step3SelectFormat({
   const isVideoCategory = selectedCategory === 'video'
   const videoFormatSpec = isVideoCategory ? categoryFormats[0] : null // Video has one format spec
 
+  // Carousel format detection for Figma template assignment
+  const selectedFormat = selectedFormatId ? formats.find(f => f.id === selectedFormatId) : null
+  const isCarouselFormat = selectedFormat ? CAROUSEL_FORMAT_NAMES.includes(selectedFormat.spec_name) : false
+  const carouselSlideCount = selectedFormat ? (CAROUSEL_SLIDE_COUNTS[selectedFormat.spec_name] || 0) : 0
+  const showTemplateAssigner = isCarouselFormat && hasFigmaTemplates === true && templateMode === 'custom' && carouselSlideCount > 0
+  const figmaAssignmentsComplete = showTemplateAssigner ? slideTemplateAssignments.length === carouselSlideCount : true
+
   // Active card index in the carousel
   const activeCardIndex = useMemo(() => {
     if (isVideoCategory) {
@@ -231,7 +261,7 @@ export function Step3SelectFormat({
 
   const canContinue = isVideoCategory
     ? (videoFormatSpec && selectedVideoTypeId && (!showCustomization || presenterConfig))
-    : selectedFormatId
+    : selectedFormatId && figmaAssignmentsComplete
 
   // Push cards to right panel when category or selection changes
   useEffect(() => {
@@ -239,7 +269,7 @@ export function Step3SelectFormat({
       onRightPanelUpdate(
         <RightPanelLayout label="Format">
           <div className="flex items-center justify-center py-16">
-            <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+            <p className="text-sm text-muted-foreground font-sans">
               Select a category to browse formats
             </p>
           </div>
@@ -335,11 +365,39 @@ export function Step3SelectFormat({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedCategory, selectedFormatId, selectedVideoTypeId, activeCardIndex, onRightPanelUpdate])
 
+  // Check if user has Figma templates when graphic category is selected
+  useEffect(() => {
+    if (selectedCategory !== 'graphic') {
+      setHasFigmaTemplates(null)
+      return
+    }
+    let cancelled = false
+    async function check() {
+      try {
+        const { getTemplates: fetchTemplates } = await import('@/lib/figma/api')
+        const templates = await fetchTemplates()
+        if (!cancelled) setHasFigmaTemplates(templates.length > 0)
+      } catch {
+        if (!cancelled) setHasFigmaTemplates(false)
+      }
+    }
+    check()
+    return () => { cancelled = true }
+  }, [selectedCategory])
+
+  // Reset template assignments and mode when format changes
+  useEffect(() => {
+    setSlideTemplateAssignments([])
+    setTemplateMode('standard')
+  }, [selectedFormatId])
+
   const handleSelectCategory = (key: string) => {
     if (key === selectedCategory) return
     setSelectedCategory(key)
     setSelectedFormatId(null)
     setSelectedVideoTypeId(null)
+    setSlideTemplateAssignments([])
+    setTemplateMode('standard')
   }
 
   const handleContinue = async () => {
@@ -363,6 +421,11 @@ export function Step3SelectFormat({
         ? videoTypes.find((vt) => vt.id === selectedVideoTypeId) ?? null
         : null
 
+      // Build metadata with Figma template assignments if present (only in custom template mode)
+      const figmaAssignments = templateMode === 'custom' && slideTemplateAssignments.length > 0
+        ? slideTemplateAssignments
+        : null
+
       const { data: run, error: runError } = await supabase
         .from('runs')
         .insert({
@@ -375,6 +438,7 @@ export function Step3SelectFormat({
           ...(presenterConfig?.presenterId ? { presenter_id: presenterConfig.presenterId } : {}),
           ...(presenterConfig?.backgroundId ? { background_id: presenterConfig.backgroundId } : {}),
           ...(presenterConfig?.voiceName ? { voice_name: presenterConfig.voiceName } : {}),
+          ...(figmaAssignments ? { metadata: { slideTemplateAssignments: figmaAssignments } } : {}),
         })
         .select()
         .single()
@@ -395,6 +459,7 @@ export function Step3SelectFormat({
         videoType,
         runId: run.id,
         presenterConfig,
+        slideTemplateAssignments: figmaAssignments,
         ...(isMultiArticle ? { articleDiscoveryStatus: 'discovering' as const } : {}),
       })
       nextStep()
@@ -444,10 +509,10 @@ export function Step3SelectFormat({
   return (
     <div className="p-8">
       <div className="mb-6">
-        <h3 className="text-lg font-bold text-foreground mb-2 font-['Saira_Semi_Condensed',sans-serif]">
+        <h3 className="text-lg font-bold text-foreground mb-2 font-display">
           Select Output Format
         </h3>
-        <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+        <p className="text-sm text-muted-foreground font-sans">
           Choose the type of content you want to create
         </p>
       </div>
@@ -477,10 +542,10 @@ export function Step3SelectFormat({
                 {meta.icon}
               </div>
               <div className="flex-1 min-w-0">
-                <p className="text-sm font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
+                <p className="text-sm font-bold text-foreground font-display">
                   {meta.label}
                 </p>
-                <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                <p className="text-xs text-muted-foreground font-sans">
                   {meta.description}
                 </p>
               </div>
@@ -499,7 +564,7 @@ export function Step3SelectFormat({
           {/* Avatar selection (presenter mode only) */}
           {showPresenterUI && presenters.length > 0 && (
             <div>
-              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3 font-['Montserrat',sans-serif]">
+              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3 font-sans">
                 Presenter
               </p>
               <div className="flex gap-3">
@@ -522,7 +587,7 @@ export function Step3SelectFormat({
                           <span className="text-lg font-bold text-muted-foreground">{p.name[0]}</span>
                         )}
                       </div>
-                      <span className="text-xs font-medium text-foreground font-['Montserrat',sans-serif]">
+                      <span className="text-xs font-medium text-foreground font-sans">
                         {p.name}
                       </span>
                       {isSelected && <Check className="w-3 h-3 text-primary" />}
@@ -538,7 +603,7 @@ export function Step3SelectFormat({
           {/* Voice selection (presenter + voiceover modes) */}
           {voiceList.length > 0 && (
             <div>
-              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3 font-['Montserrat',sans-serif]">
+              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3 font-sans">
                 Voice
               </p>
               <div className="relative">
@@ -546,7 +611,7 @@ export function Step3SelectFormat({
                   onClick={() => setVoiceDropdownOpen(o => !o)}
                   className="w-full flex items-center justify-between px-4 py-2.5 rounded-xl bg-background/60 border border-border hover:bg-muted/50 transition-all"
                 >
-                  <span className="text-sm text-foreground font-['Montserrat',sans-serif]">
+                  <span className="text-sm text-foreground font-sans">
                     {selectedVoiceName
                       ? (() => {
                           const sv = voiceList.find(v => v.name === selectedVoiceName)
@@ -573,12 +638,12 @@ export function Step3SelectFormat({
                       >
                         <div className="flex-1 min-w-0">
                           {(v.name.startsWith('qwen-tts-vd-') || v.name.startsWith('elevenlabs:')) ? (
-                            <span className="text-sm font-medium text-foreground font-['Montserrat',sans-serif]">
+                            <span className="text-sm font-medium text-foreground font-sans">
                               {v.description || v.name}
                             </span>
                           ) : (
                             <>
-                              <span className="text-sm font-medium text-foreground font-['Montserrat',sans-serif]">
+                              <span className="text-sm font-medium text-foreground font-sans">
                                 {v.name}
                               </span>
                               {v.description && (
@@ -596,6 +661,60 @@ export function Step3SelectFormat({
             </div>
           )}
         </div>
+      )}
+
+      {/* Template Mode Toggle (for carousel formats when user has custom templates) */}
+      {isCarouselFormat && hasFigmaTemplates === true && carouselSlideCount > 0 && (
+        <div className="mb-6">
+          <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3 font-['Montserrat',sans-serif]">
+            Template Style
+          </p>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              onClick={() => { setTemplateMode('standard'); setSlideTemplateAssignments([]) }}
+              className={`px-4 py-3 rounded-xl text-left transition-all ${
+                templateMode === 'standard'
+                  ? 'bg-primary/5 border-2 border-primary'
+                  : 'bg-background/60 border border-border hover:bg-muted/50'
+              }`}
+            >
+              <p className={`text-sm font-bold font-['Saira_Semi_Condensed',sans-serif] ${
+                templateMode === 'standard' ? 'text-primary' : 'text-foreground'
+              }`}>
+                A47 Standard
+              </p>
+              <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif] mt-0.5">
+                Default templates with AI images
+              </p>
+            </button>
+            <button
+              onClick={() => setTemplateMode('custom')}
+              className={`px-4 py-3 rounded-xl text-left transition-all ${
+                templateMode === 'custom'
+                  ? 'bg-primary/5 border-2 border-primary'
+                  : 'bg-background/60 border border-border hover:bg-muted/50'
+              }`}
+            >
+              <p className={`text-sm font-bold font-['Saira_Semi_Condensed',sans-serif] ${
+                templateMode === 'custom' ? 'text-primary' : 'text-foreground'
+              }`}>
+                My Templates
+              </p>
+              <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif] mt-0.5">
+                Your Figma designs with AI images
+              </p>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Figma Template Assignment (for carousel formats in custom mode) */}
+      {showTemplateAssigner && (
+        <TemplateAssigner
+          slideCount={carouselSlideCount}
+          assignments={slideTemplateAssignments}
+          onChange={setSlideTemplateAssignments}
+        />
       )}
 
       {/* Navigation Buttons */}

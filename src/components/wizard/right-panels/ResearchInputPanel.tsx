@@ -35,10 +35,10 @@ export function ResearchInputPanel({ onSubmit }: ResearchInputPanelProps) {
     <div className="space-y-6">
       {/* Header */}
       <div>
-        <h3 className="text-lg font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif] mb-1">
+        <h3 className="text-lg font-bold text-foreground font-display mb-1">
           What do you want to create about?
         </h3>
-        <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+        <p className="text-sm text-muted-foreground font-sans">
           Type a topic, paste a URL, or describe what you want to write about.
         </p>
       </div>
@@ -50,7 +50,7 @@ export function ResearchInputPanel({ onSubmit }: ResearchInputPanelProps) {
           onChange={(e) => setInput(e.target.value.slice(0, MAX_INPUT_LENGTH))}
           onKeyDown={handleKeyDown}
           placeholder='e.g. "Dubai restaurant trends 2026" or paste a news article URL'
-          className="w-full h-32 px-4 py-3 rounded-lg border bg-background text-foreground placeholder:text-muted-foreground text-sm font-['Montserrat',sans-serif] resize-none focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
+          className="w-full h-32 px-4 py-3 rounded-lg border bg-background text-foreground placeholder:text-muted-foreground text-sm font-sans resize-none focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
           autoFocus
         />
 
@@ -80,7 +80,7 @@ export function ResearchInputPanel({ onSubmit }: ResearchInputPanelProps) {
 
       {/* Character count */}
       <div className="flex items-center justify-between">
-        <span className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+        <span className="text-xs text-muted-foreground font-sans">
           {trimmed.length}/{MAX_INPUT_LENGTH} characters
         </span>
       </div>

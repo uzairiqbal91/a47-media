@@ -1,5 +1,8 @@
 export type LayerType = 'text' | 'image' | 'decorative' | 'overlay' | 'shape'
 
+/** Protocol prefix used by client-side image extraction → server-side resolution */
+export const STAGED_PREFIX = '__staged__:'
+
 // --- Shared Figma plugin JSON types (canonical definitions) ---
 
 export interface FigmaFill {
@@ -177,6 +180,8 @@ export type FormatOverrides = Record<string, Record<string, Partial<Layer>>>
 export interface FigmaCanvasTemplate {
   id: string
   name: string
+  /** Slug identifier for backward compat with hardcoded template_id references */
+  templateSlug?: string
   width: number
   height: number
   previewUrl?: string
@@ -300,6 +305,7 @@ export function mapDbToTemplate(
   return {
     id: row.id,
     name: row.name,
+    templateSlug: row.template_slug,
     width: row.width,
     height: row.height,
     previewUrl: row.preview_url ?? undefined,

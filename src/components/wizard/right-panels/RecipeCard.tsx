@@ -24,17 +24,17 @@ export const RecipeCard = React.memo(function RecipeCard({
       <motion.div variants={sectionCardStagger} initial="hidden" animate="visible" className="space-y-4">
         {/* Article Section */}
         <motion.div variants={sectionCardItem} className="bg-muted/50 rounded-xl p-4 border">
-          <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2 font-['Montserrat',sans-serif]">
+          <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2 font-sans">
             Article
           </h4>
           {article ? (
             <div>
               <div className="flex items-start gap-2 mb-1">
-                <h5 className="text-sm font-bold text-foreground line-clamp-2 font-['Saira_Semi_Condensed',sans-serif]">
+                <h5 className="text-sm font-bold text-foreground line-clamp-2 font-display">
                   {article.title}
                 </h5>
               </div>
-              <p className="text-xs text-muted-foreground line-clamp-2 mb-2 font-['Montserrat',sans-serif]">
+              <p className="text-xs text-muted-foreground line-clamp-2 mb-2 font-sans">
                 {article.summary || article.blurb}
               </p>
               <div className="flex items-center gap-2">
@@ -51,7 +51,7 @@ export const RecipeCard = React.memo(function RecipeCard({
               </div>
             </div>
           ) : (
-            <p className="text-xs text-muted-foreground italic font-['Montserrat',sans-serif]">
+            <p className="text-xs text-muted-foreground italic font-sans">
               Select an article to begin
             </p>
           )}
@@ -59,17 +59,17 @@ export const RecipeCard = React.memo(function RecipeCard({
 
         {/* Lens Section */}
         <motion.div variants={sectionCardItem} className="bg-muted/50 rounded-xl p-4 border">
-          <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2 font-['Montserrat',sans-serif]">
+          <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2 font-sans">
             House Lens
           </h4>
           {lens ? (
             <div>
-              <h5 className="text-sm font-bold text-foreground mb-1 font-['Saira_Semi_Condensed',sans-serif]">
+              <h5 className="text-sm font-bold text-foreground mb-1 font-display">
                 {lens.name}
               </h5>
               {lensCardSummary && (
                 <>
-                  <p className="text-xs text-muted-foreground mb-2 font-['Montserrat',sans-serif]">
+                  <p className="text-xs text-muted-foreground mb-2 font-sans">
                     {lensCardSummary.summary}
                   </p>
                   <div className="flex flex-wrap gap-1.5">
@@ -89,7 +89,7 @@ export const RecipeCard = React.memo(function RecipeCard({
               )}
             </div>
           ) : (
-            <p className="text-xs text-muted-foreground italic font-['Montserrat',sans-serif]">
+            <p className="text-xs text-muted-foreground italic font-sans">
               Select a lens to apply brand voice
             </p>
           )}
@@ -97,13 +97,13 @@ export const RecipeCard = React.memo(function RecipeCard({
 
         {/* Format Section */}
         <motion.div variants={sectionCardItem} className="bg-muted/50 rounded-xl p-4 border">
-          <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2 font-['Montserrat',sans-serif]">
+          <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2 font-sans">
             Output Format
           </h4>
           {format ? (
             <div>
               <div className="flex items-center gap-2 mb-1">
-                <h5 className="text-sm font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
+                <h5 className="text-sm font-bold text-foreground font-display">
                   {format.spec_name}
                 </h5>
                 {format.format && (
@@ -115,7 +115,7 @@ export const RecipeCard = React.memo(function RecipeCard({
               {format.spec_details && (() => {
                 const details = format.spec_details as { target_duration_seconds?: number; target_word_count?: number; num_slides?: number }
                 return (
-                  <div className="flex flex-wrap gap-2 text-[10px] text-muted-foreground font-['Montserrat',sans-serif]">
+                  <div className="flex flex-wrap gap-2 text-[10px] text-muted-foreground font-sans">
                     {details.target_duration_seconds && (
                       <span>{Math.round(details.target_duration_seconds / 60)} min</span>
                     )}
@@ -130,7 +130,7 @@ export const RecipeCard = React.memo(function RecipeCard({
               })()}
             </div>
           ) : (
-            <p className="text-xs text-muted-foreground italic font-['Montserrat',sans-serif]">
+            <p className="text-xs text-muted-foreground italic font-sans">
               Choose an output format
             </p>
           )}

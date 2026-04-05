@@ -37,7 +37,7 @@ export default function PluginPage() {
       </Link>
 
       {/* Header */}
-      <h1 className="text-2xl font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif] mb-2">Figma Plugin</h1>
+      <h1 className="text-2xl font-bold text-foreground font-display mb-2">Figma Plugin</h1>
       <p className="text-muted-foreground mb-8">
         Install the Figma plugin from Figma Community to export your designs as templates.
       </p>

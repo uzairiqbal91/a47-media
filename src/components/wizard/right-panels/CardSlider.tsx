@@ -36,7 +36,7 @@ export function CardSlider({
   if (count === 0) {
     return (
       <div className={cn('flex items-center justify-center py-16', className)}>
-        <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+        <p className="text-sm text-muted-foreground font-sans">
           No items to display
         </p>
       </div>

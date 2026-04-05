@@ -6,6 +6,8 @@
  * Status values: submitted (→ pending), processing, succeeded, failed
  */
 
+import { AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
+
 // ============================================================
 // SSRF Protection — allowlist of trusted video CDN hostnames
 // ============================================================
@@ -13,6 +15,7 @@
 const ALLOWED_VIDEO_HOSTS = [
   // BytePlus (Seedance)
   'ark.ap-southeast.bytepluses.com',
+  'ark-content-generation-ap-southeast-1.bytepluses.com', // BytePlus content CDN
   'volces.com',                                 // Seedance video CDN (*.tos-ap-southeast-1.volces.com)
   'tos-cn-i-qvj2lq49k0.cloud.bytedance.com',  // BytePlus CDN
   'tos-s-drcn-cn.cloud.huawei.com',            // Occasional BytePlus CDN
@@ -93,7 +96,7 @@ export async function submitSeedanceJob(
   })
 
   const requestBody = JSON.stringify({
-    model: 'seedance-1-5-pro-251215',
+    model: AI_VIDEO_MODELS['seedance-1-5'].modelId,
     content,
     ratio: options.ratio,
     duration: options.duration,

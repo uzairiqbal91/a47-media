@@ -144,16 +144,16 @@ export default function DashboardPage() {
       {/* Welcome Section */}
       <div className="flex items-center justify-between gap-4">
         <div className="space-y-1">
-          <h1 className="text-3xl lg:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground">
+          <h1 className="text-3xl lg:text-4xl font-display font-bold text-foreground">
             Welcome back{displayName ? `, ${displayName}` : ''}
           </h1>
-          <p className="text-muted-foreground font-['Montserrat',sans-serif]">
+          <p className="text-muted-foreground font-sans">
             Here&apos;s what&apos;s happening with your content today
           </p>
         </div>
         <Link
           href="/dashboard/automations"
-          className="flex items-center gap-2 text-sm font-['Montserrat',sans-serif] font-medium text-muted-foreground hover:text-foreground transition-colors shrink-0"
+          className="flex items-center gap-2 text-sm font-sans font-medium text-muted-foreground hover:text-foreground transition-colors shrink-0"
         >
           <Calendar className="w-4 h-4" />
           <span className="hidden sm:inline">Schedule &amp; Automate</span>
@@ -168,9 +168,9 @@ export default function DashboardPage() {
       <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <div className="h-1 w-8 bg-primary rounded-full" />
-          <h2 className="text-2xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground">
+          <h2 className="text-2xl font-display font-bold text-foreground">
             Trending Sources
-            <span className="ml-2 text-sm font-normal text-muted-foreground font-['Montserrat',sans-serif]">
+            <span className="ml-2 text-sm font-normal text-muted-foreground font-sans">
               ({allArticles.length} articles)
             </span>
           </h2>
@@ -215,10 +215,10 @@ export default function DashboardPage() {
                 <div className="fixed inset-0 z-40" onClick={() => setShowFilters(false)} />
                 <div className="absolute right-0 top-full mt-2 z-50 bg-card border border-border rounded-lg shadow-xl animate-in fade-in slide-in-from-top-2 duration-200 min-w-[480px] md:min-w-[560px]">
                   <div className="flex items-center justify-between px-4 pt-3 pb-2 border-b border-border">
-                    <h3 className="text-sm font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground">Filter Articles</h3>
+                    <h3 className="text-sm font-display font-bold text-foreground">Filter Articles</h3>
                     <div className="flex items-center gap-2">
                       {activeFilterCount > 0 && (
-                        <button className="text-[11px] font-['Montserrat',sans-serif] font-semibold text-primary hover:underline" onClick={clearFilters}>
+                        <button className="text-[11px] font-sans font-semibold text-primary hover:underline" onClick={clearFilters}>
                           Clear All
                         </button>
                       )}
@@ -283,7 +283,7 @@ export default function DashboardPage() {
                   </div>
 
                   <div className="px-4 py-2.5 border-t border-border bg-muted/30 rounded-b-lg">
-                    <p className="text-[11px] text-muted-foreground font-['Montserrat',sans-serif]">
+                    <p className="text-[11px] text-muted-foreground font-sans">
                       Showing <span className="font-semibold text-foreground">{filteredArticles.length}</span> of {allArticles.length} articles
                     </p>
                   </div>
@@ -297,7 +297,7 @@ export default function DashboardPage() {
       {/* Article Grid */}
       {filteredArticles.length === 0 ? (
         <div className="py-16 text-center">
-          <p className="text-muted-foreground text-sm font-['Montserrat',sans-serif]">No articles found</p>
+          <p className="text-muted-foreground text-sm font-sans">No articles found</p>
           {activeFilterCount > 0 && (
             <button
               onClick={clearFilters}
@@ -327,7 +327,7 @@ export default function DashboardPage() {
             <ChevronDown className="w-4 h-4" />
           </Button>
         ) : filteredArticles.length > ARTICLES_PER_PAGE ? (
-          <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+          <p className="text-sm text-muted-foreground font-sans">
             That&apos;s all {filteredArticles.length} articles
           </p>
         ) : null}

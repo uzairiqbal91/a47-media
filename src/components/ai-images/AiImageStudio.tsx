@@ -3,6 +3,7 @@
 import { useState, useCallback, useRef, useMemo } from 'react'
 import { toast } from 'sonner'
 import type { AiImageGeneration, ImageSize } from '@/lib/ai/ai-image-models'
+import { MAX_REFERENCE_IMAGES, parseReferenceImageUrls } from '@/lib/ai/ai-image-models'
 import { ImagePromptBar } from './ImagePromptBar'
 import { ImageGrid } from './ImageGrid'
 import { ImageLightbox } from './ImageLightbox'
@@ -17,7 +18,7 @@ export function AiImageStudio({ initialImages }: Props) {
   const [images, setImages] = useState<AiImageGeneration[]>(initialImages)
   const [isGenerating, setIsGenerating] = useState(false)
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
-  const [referenceImage, setReferenceImage] = useState<{ url: string } | null>(null)
+  const [referenceImages, setReferenceImages] = useState<{ url: string }[]>([])
   const [viewMode, setViewMode] = useState<GalleryViewMode>(getInitialViewMode)
   const promptBarRef = useRef<{ setPrompt: (p: string) => void } | null>(null)
   const galleryRef = useRef<HTMLDivElement>(null)
@@ -44,7 +45,7 @@ export function AiImageStudio({ initialImages }: Props) {
     count: number
     negative_prompt?: string
     watermark: boolean
-    reference_image_url?: string
+    reference_image_urls?: string[]
   }) => {
     setIsGenerating(true)
 
@@ -70,7 +71,7 @@ export function AiImageStudio({ initialImages }: Props) {
           count: opts.count,
           negative_prompt: opts.negative_prompt || undefined,
           watermark: opts.watermark,
-          reference_image_url: opts.reference_image_url || undefined,
+          reference_image_urls: opts.reference_image_urls?.length ? opts.reference_image_urls : undefined,
         }),
       })
 
@@ -116,12 +117,19 @@ export function AiImageStudio({ initialImages }: Props) {
 
   const handleRetry = useCallback((image: AiImageGeneration) => {
     promptBarRef.current?.setPrompt(image.prompt)
+    // Restore reference images from the original generation
+    const urls = parseReferenceImageUrls(image.reference_image_url)
+    if (urls.length > 0) {
+      setReferenceImages(urls.map(url => ({ url })))
+    }
     setLightboxIndex(null)
   }, [])
 
   const handleUseAsReference = useCallback((image: AiImageGeneration) => {
     if (image.image_url) {
-      setReferenceImage({ url: image.image_url })
+      setReferenceImages(prev =>
+        prev.length >= MAX_REFERENCE_IMAGES ? prev : [...prev, { url: image.image_url! }]
+      )
       setLightboxIndex(null)
     }
   }, [])
@@ -143,9 +151,14 @@ export function AiImageStudio({ initialImages }: Props) {
           ref={promptBarRef}
           onGenerate={handleGenerate}
           isGenerating={isGenerating}
-          referenceImage={referenceImage}
-          onClearReference={() => setReferenceImage(null)}
-          onSetReference={(url) => setReferenceImage({ url })}
+          referenceImages={referenceImages}
+          onAddReference={(url) => setReferenceImages(prev =>
+            prev.length >= MAX_REFERENCE_IMAGES ? prev : [...prev, { url }]
+          )}
+          onRemoveReference={(index) => setReferenceImages(prev =>
+            prev.filter((_, i) => i !== index)
+          )}
+          onClearAllReferences={() => setReferenceImages([])}
         />
       </div>
 
@@ -153,7 +166,7 @@ export function AiImageStudio({ initialImages }: Props) {
       <div className="flex-1 flex flex-col min-w-0 relative">
         {/* Gallery header */}
         <div className="sticky top-0 z-10 px-6 py-3 border-b border-border bg-background/95 backdrop-blur-sm flex items-center gap-2">
-          <h2 className="text-sm font-semibold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
+          <h2 className="text-sm font-semibold text-foreground font-display">
             My Images
           </h2>
           {images.length > 0 && (

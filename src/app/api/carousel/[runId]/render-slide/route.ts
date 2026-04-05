@@ -1,4 +1,8 @@
 /**
+ * @deprecated This route is no longer called by the carousel editor (Mar 30, 2026).
+ * The editor now renders client-side via KonvaTemplateRenderer and saves via save-overrides.
+ * Kept for backward compatibility with n8n initial generation pipeline.
+ *
  * Per-slide re-render API route for carousel editing.
  * Calls the VPS ComfyUI proxy to re-render a single slide with updated text/image inputs,
  * then atomically updates content_outputs with the new image URL and edited copy.

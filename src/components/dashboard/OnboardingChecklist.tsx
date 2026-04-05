@@ -37,10 +37,10 @@ export function OnboardingChecklist({ hasLens, hasCompletedRun }: OnboardingChec
   return (
     <div className="rounded-lg border border-primary/20 bg-primary/5 p-5">
       <div className="flex items-center justify-between mb-4">
-        <h3 className="text-base font-['Saira_Semi_Condensed',sans-serif] font-semibold text-foreground">
+        <h3 className="text-base font-display font-semibold text-foreground">
           Get Started
         </h3>
-        <span className="text-xs font-['Montserrat',sans-serif] font-medium text-muted-foreground">
+        <span className="text-xs font-sans font-medium text-muted-foreground">
           {completedCount} of 2 complete
         </span>
       </div>

@@ -182,7 +182,7 @@ export function LensDetailView({
           className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground transition-colors"
         >
           <ChevronLeft className="w-4 h-4" />
-          <span className="font-['Montserrat',sans-serif] font-medium">Back</span>
+          <span className="font-sans font-medium">Back</span>
         </Link>
 
         <div className="flex-1 flex justify-center">
@@ -225,7 +225,7 @@ export function LensDetailView({
         <div className="w-full lg:w-[60%] border-r border-border overflow-y-auto p-6 space-y-8">
           {/* Accordion Editor */}
           <div>
-            <h2 className="text-lg font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-4">
+            <h2 className="text-lg font-display font-bold text-foreground mb-4">
               Your Lens
             </h2>
             <StructuredLensEditor
@@ -260,10 +260,10 @@ export function LensDetailView({
               {/* Sample Output (shown after test transform) */}
               {testOutput && (
                 <div className="rounded-lg bg-white/5 border border-white/10 p-4">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-white/50 font-['Montserrat',sans-serif]">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-white/50 font-sans">
                     Sample Output
                   </span>
-                  <p className="mt-2 text-sm leading-relaxed font-['Montserrat',sans-serif] italic text-white/90">
+                  <p className="mt-2 text-sm leading-relaxed font-sans italic text-white/90">
                     &ldquo;{testOutput}&rdquo;
                   </p>
                 </div>
@@ -271,7 +271,7 @@ export function LensDetailView({
 
               {/* Status Badge */}
               <div className="rounded-lg bg-white/5 border border-white/10 p-4">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-white/50 font-['Montserrat',sans-serif]">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-white/50 font-sans">
                   Status
                 </span>
                 <div className="mt-2">
@@ -287,7 +287,7 @@ export function LensDetailView({
                     </Badge>
                   )}
                 </div>
-                <p className="mt-2 text-xs text-white/40 font-['Montserrat',sans-serif]">
+                <p className="mt-2 text-xs text-white/40 font-sans">
                   Version {currentVersionNumber}
                 </p>
               </div>

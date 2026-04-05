@@ -7,6 +7,7 @@ import { AI_VIDEO_MODELS, isValidModelId, calculateVideoCreditCost, isSeedanceRe
 import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
+import { isBytePlusCdnHost } from '@/lib/ai/ai-image-models'
 import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount, getMaxGlobalConcurrent } from '@/lib/ai/byteplus-accounts'
 
 // Allow up to 120s for multi-quantity parallel API submissions
@@ -28,7 +29,9 @@ const FRAME_URL_PREFIX = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/storage/v1/obj
 
 function isValidFrameUrl(url: string | undefined, userId: string): boolean {
   if (!url) return true
-  return url.startsWith(`${FRAME_URL_PREFIX}${userId}/uploads/`)
+  // Allow user's own Supabase uploads (normal path) OR BytePlus CDN URLs only (swap-frame CDN immediate serve)
+  // Note: isBytePlusCdnHost excludes Supabase hostname to prevent cross-user access via other users' upload paths
+  return url.startsWith(`${FRAME_URL_PREFIX}${userId}/uploads/`) || isBytePlusCdnHost(url)
 }
 
 // Auto-fail rows stuck in processing for >30 min (orphaned by crashes/timeouts)
@@ -182,9 +185,37 @@ export async function POST(req: NextRequest) {
     if (lastFrameUrl && !firstFrameUrl) {
       return NextResponse.json({ error: 'Last frame requires a first frame' }, { status: 400 })
     }
+
+    // Verify CDN frame URLs are still reachable (they expire after ~24h)
+    // Only check non-Supabase URLs (CDN URLs from swap-frame immediate serve)
+    const cdnChecks = (['firstFrameUrl', 'lastFrameUrl'] as const).map(async (label) => {
+      const url = label === 'firstFrameUrl' ? firstFrameUrl : lastFrameUrl
+      if (!url || url.startsWith(FRAME_URL_PREFIX)) return null
+      try {
+        const check = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(5_000) })
+        if (!check.ok) {
+          return { label, reason: 'expired' as const }
+        }
+      } catch {
+        return { label, reason: 'unreachable' as const }
+      }
+      return null
+    })
+    const cdnResults = await Promise.all(cdnChecks)
+    const cdnFailures = cdnResults.filter((r): r is NonNullable<typeof r> => r !== null)
+    if (cdnFailures.length > 0) {
+      const parts = cdnFailures.map(f => {
+        const name = f.label === 'firstFrameUrl' ? 'first' : 'last'
+        return f.reason === 'expired'
+          ? `The ${name} frame image has expired`
+          : `The ${name} frame image is unreachable`
+      })
+      const msg = `${parts.join(' and ')}. Please regenerate using Swap Frame.`
+      return NextResponse.json({ error: msg }, { status: 410 })
+    }
   }
 
-  // Validate optional parentVideoId
+  // Validate optional parentVideoId — must be owned by this user
   let validatedParentVideoId: string | null = null
   if (parentVideoId && typeof parentVideoId === 'string') {
     const { data: parentRow } = await supabase
@@ -411,7 +442,7 @@ export async function POST(req: NextRequest) {
           const taskId = await submitSeedanceJob(prompt.trim(), providerOpts as unknown as SeedanceOptions, negativePromptStr, apiKey)
           await serviceClient
             .from('ai_video_generations')
-            .update({ status: 'processing', external_task_id: taskId, account_index: accountIndex })
+            .update({ status: 'processing', external_task_id: taskId, account_index: accountIndex, processing_started_at: new Date().toISOString() })
             .eq('id', rowId)
         } catch (err) {
           console.error('[ai-videos] Seedance submission error for row', rowId, ':', err)

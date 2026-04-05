@@ -31,10 +31,22 @@ export async function POST(req: NextRequest) {
     cookieStore.delete("facebook_oauth_state")
 
     // 1. Exchange code for short-lived user access token
+    const facebookAppId = process.env.FACEBOOK_APP_ID?.trim()
+    const facebookAppSecret = process.env.FACEBOOK_APP_SECRET?.trim()
+    const facebookRedirectUri = process.env.FACEBOOK_REDIRECT_URI?.trim()
+    const metaAppId = process.env.META_APP_ID?.trim()
+    const metaAppSecret = process.env.META_APP_SECRET?.trim()
+    if (!facebookAppId || !facebookAppSecret || !facebookRedirectUri || !metaAppId || !metaAppSecret) {
+      return NextResponse.json({ error: "Facebook OAuth credentials not configured" }, { status: 500 })
+    }
+    if (!/^\d+$/.test(facebookAppId) || !/^\d+$/.test(metaAppId)) {
+      return NextResponse.json({ error: "Facebook/Meta App ID is invalid (check for whitespace/newlines)" }, { status: 500 })
+    }
+
     const tokenParams = new URLSearchParams({
-      client_id: process.env.FACEBOOK_APP_ID!,
-      client_secret: process.env.FACEBOOK_APP_SECRET!,
-      redirect_uri: process.env.FACEBOOK_REDIRECT_URI!,
+      client_id: facebookAppId,
+      client_secret: facebookAppSecret,
+      redirect_uri: facebookRedirectUri,
       code,
     })
 
@@ -50,8 +62,8 @@ export async function POST(req: NextRequest) {
     // 2. Exchange for long-lived user access token (~60 days)
     const longLivedParams = new URLSearchParams({
       grant_type: "fb_exchange_token",
-      client_id: process.env.META_APP_ID!,
-      client_secret: process.env.META_APP_SECRET!,
+      client_id: metaAppId,
+      client_secret: metaAppSecret,
       fb_exchange_token: shortLivedToken,
     })
 
@@ -66,7 +78,7 @@ export async function POST(req: NextRequest) {
 
     // 3. Verify required scopes were granted
     const debugRes = await fetch(
-      `${GRAPH_API}/debug_token?input_token=${longLivedToken}&access_token=${process.env.META_APP_ID}|${process.env.META_APP_SECRET}`
+      `${GRAPH_API}/debug_token?input_token=${longLivedToken}&access_token=${metaAppId}|${metaAppSecret}`
     )
     const debugData = await debugRes.json()
     const grantedScopes: string[] = debugData?.data?.scopes ?? []

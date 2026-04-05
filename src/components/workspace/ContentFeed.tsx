@@ -190,7 +190,7 @@ export function ContentFeed({ statusFilter, formatFilter }: ContentFeedProps) {
       <div className="flex-1 flex items-center justify-center p-8">
         <div className="text-center max-w-[280px]">
           <div className="text-4xl mb-4">📋</div>
-          <h4 className="font-['Saira_Semi_Condensed',sans-serif] font-semibold text-base mb-2">
+          <h4 className="font-display font-semibold text-base mb-2">
             No content yet
           </h4>
           <p className="text-xs text-muted-foreground leading-relaxed">

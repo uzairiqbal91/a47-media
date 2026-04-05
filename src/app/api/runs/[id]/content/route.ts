@@ -9,6 +9,9 @@ import { getOrCacheBrandContext } from '@/lib/rag/brand-context'
 import { parseDurationSeconds } from '@/lib/ai/duration-parser'
 import { getTemplatesForCarousel, formatTemplatesForPrompt, buildTemplateLimitsLookup, enforceTextLimits } from '@/lib/templates'
 import { CAROUSEL_FORMATS, isStoryboardExempt, ASPECT_RATIO_DIMENSIONS, VALID_ASPECT_RATIOS } from '@/lib/wizard/format-config'
+import { formatFigmaTemplatesForPrompt, buildFigmaTemplateLimitsLookup } from '@/lib/figma/format-for-prompt'
+import { normalizeFigmaSlideContent } from '@/lib/figma/content-mapper'
+import type { DbFigmaTemplateLayer } from '@/lib/figma/types'
 
 /**
  * Fire-and-forget hero image generation for text content outputs.
@@ -418,6 +421,291 @@ export async function POST(
       // CAROUSEL FORMAT: Two-step generation
       // ========================================
 
+      // Check if this run has Figma template assignments (user-selected templates)
+      const { data: runMeta } = await supabase.from('runs').select('metadata').eq('id', runId).single()
+      const figmaAssignments = (runMeta?.metadata as Record<string, unknown> | null)?.slideTemplateAssignments as
+        { slideIndex: number; templateId: string }[] | undefined
+
+      if (figmaAssignments && figmaAssignments.length > 0) {
+        // ========================================
+        // FIGMA TEMPLATE PATH: Skip structure, generate copy only
+        // ========================================
+
+        // Fetch all unique Figma templates and their layers (user's + system)
+        const uniqueTemplateIds = Array.from(new Set(figmaAssignments.map(a => a.templateId)))
+        const templatesWithLayers = new Map<string, { name: string; width: number; height: number; layers: DbFigmaTemplateLayer[] }>()
+
+        // Try user's figma_templates first
+        const { data: tplRows } = await serviceClient
+          .from('figma_templates')
+          .select('*')
+          .in('id', uniqueTemplateIds)
+          .eq('publisher_id', user.id)
+
+        if (tplRows) {
+          const foundIds = tplRows.map(t => t.id)
+          const { data: layerRows } = await serviceClient
+            .from('figma_template_layers')
+            .select('*')
+            .in('template_id', foundIds)
+            .order('layer_order')
+
+          for (const tpl of tplRows) {
+            const tplLayers = (layerRows || []).filter((l: DbFigmaTemplateLayer) => l.template_id === tpl.id)
+            templatesWithLayers.set(tpl.id, {
+              name: tpl.name,
+              width: tpl.width,
+              height: tpl.height,
+              layers: tplLayers,
+            })
+          }
+        }
+
+        // For any not found in figma_templates, check system_templates (A47 defaults)
+        const stillMissing = uniqueTemplateIds.filter(id => !templatesWithLayers.has(id))
+        if (stillMissing.length > 0) {
+          const { data: sysTplRows } = await serviceClient
+            .from('system_templates')
+            .select('*')
+            .in('id', stillMissing)
+
+          if (sysTplRows) {
+            const sysIds = sysTplRows.map(t => t.id)
+            const { data: sysLayerRows } = await serviceClient
+              .from('system_template_layers')
+              .select('*')
+              .in('template_id', sysIds)
+              .order('layer_order')
+
+            for (const tpl of sysTplRows) {
+              const tplLayers = (sysLayerRows || []).filter((l: DbFigmaTemplateLayer) => l.template_id === tpl.id)
+              templatesWithLayers.set(tpl.id, {
+                name: tpl.name,
+                width: tpl.width,
+                height: tpl.height,
+                layers: tplLayers,
+              })
+            }
+          }
+        }
+
+        // Verify all requested templates were found
+        const missingTemplates = uniqueTemplateIds.filter(id => !templatesWithLayers.has(id))
+        if (missingTemplates.length > 0) {
+          console.warn(`[content] Templates not found or not owned by user: ${missingTemplates.join(', ')}`)
+          await refundCredits('figma template access denied')
+          return NextResponse.json(
+            { error: 'One or more templates not found. Please select valid templates.' },
+            { status: 403 }
+          )
+        }
+
+        // Build AI prompt context from Figma templates
+        const figmaTemplateContext = formatFigmaTemplatesForPrompt(figmaAssignments, templatesWithLayers)
+        const figmaTemplateLimits = buildFigmaTemplateLimitsLookup(templatesWithLayers)
+
+        // Build carousel structure from user assignments (no AI needed)
+        const carouselStructure = {
+          graphic_format: `carousel_${figmaAssignments.length}`,
+          total_slides: figmaAssignments.length,
+          news_id: news.id,
+          artifact_id: storyboardArtifact?.id,
+          slides: figmaAssignments.map((a, idx) => {
+            const tpl = templatesWithLayers.get(a.templateId)
+            const hasImageInput = tpl?.layers.some(l => l.layer_type === 'image' && l.requires_input)
+            return {
+              position: idx + 1,
+              slide_type: idx === 0 ? 'intro' : idx === figmaAssignments.length - 1 ? 'end_slide' : 'content',
+              template_id: a.templateId,
+              figma_template_name: tpl?.name || '',
+              requires_image: !!hasImageInput,
+            }
+          }),
+          figma_template_mode: true,
+        }
+
+        // Generate copy with AI (single step — structure is already defined)
+        const figmaCopyPrompt = `
+Write copy for each slide based on this news article and template assignments.
+
+## NEWS ARTICLE
+**Title:** ${news?.title || 'Untitled Article'}
+
+**Content:**
+${news?.deep_research_article || news?.summary || '(No article content available)'}
+
+## APPROVED STORYBOARD
+${JSON.stringify(storyboard, null, 2)}
+
+## TEMPLATE ASSIGNMENTS AND TEXT FIELDS
+${figmaTemplateContext}
+
+## TEMPLATE TEXT LIMITS (CRITICAL — use these exact limits)
+${JSON.stringify(figmaTemplateLimits, null, 2)}
+
+## CREATOR LENS
+${lensMarkdown}
+${brandContext ? `\n${brandContext}\n` : ''}
+## INSTRUCTIONS
+1. For each slide, write copy for ALL text fields defined in the template
+2. Use the field names EXACTLY as shown (e.g., "headline", "subtitle", "body")
+3. Respect word count and character limits strictly
+4. Tell a coherent story across all slides
+5. Do NOT include image_url — images are generated separately by the system
+
+## OUTPUT FORMAT
+Return JSON:
+{
+  "story_summary": "2-sentence summary",
+  "slides": [
+    {
+      "position": 1,
+      "template_id": "<figma template ID>",
+      "content": {
+        "<field_name>": "text content here",
+        ...
+      },
+      "word_counts": { "<field_name>": <count>, ... }
+    }
+  ]
+}
+
+IMPORTANT: Use the EXACT template IDs from the assignments. Field names must match the template definitions.
+`.trim()
+
+        const copyResponse = await callOpenRouter(
+          GENERATE_CAROUSEL_COPY,
+          figmaCopyPrompt,
+          {
+            temperature: 0.7,
+            maxTokens: 8192,
+            responseFormat: { type: 'json_object' },
+          }
+        )
+
+        const carouselCopy = parseAIResponse(copyResponse)
+        if (!carouselCopy) {
+          await refundCredits('figma carousel copy parse failed')
+          return NextResponse.json(
+            { error: 'Failed to parse carousel copy. Please try again.' },
+            { status: 500 }
+          )
+        }
+
+        // Enforce correct template IDs and normalize field names
+        if (carouselCopy.slides && Array.isArray(carouselCopy.slides)) {
+          for (let i = 0; i < carouselCopy.slides.length; i++) {
+            const assignment = figmaAssignments[i]
+            if (assignment) {
+              carouselCopy.slides[i].template_id = assignment.templateId
+              carouselCopy.slides[i].position = i + 1
+
+              // Normalize content field names to match template layer input_names
+              const tpl = templatesWithLayers.get(assignment.templateId)
+              if (tpl && carouselCopy.slides[i].content) {
+                carouselCopy.slides[i].content = normalizeFigmaSlideContent(
+                  carouselCopy.slides[i].content,
+                  tpl.layers
+                )
+              }
+            }
+          }
+        }
+
+        // Enforce text limits server-side (AI may exceed character/word limits)
+        if (carouselCopy.slides) {
+          const { slides: enforcedSlides, violations } = enforceTextLimits(carouselCopy, figmaTemplateLimits)
+          if (violations.length > 0) {
+            console.log(`[content] Figma text limit violations enforced: ${violations.length}`)
+          }
+          carouselCopy.slides = enforcedSlides
+        }
+
+        // Enforce credit field = "A47 News" on all slides (AI may generate varying text)
+        if (carouselCopy.slides) {
+          for (const slide of carouselCopy.slides) {
+            if (slide.content) {
+              slide.content.credit = 'A47 News'
+            }
+          }
+        }
+
+        // Strip slide-level image_url AND content.image_url set by AI
+        // (these are just the article's image_scrape_url).
+        // render-figma-slides will generate proper Seedream images.
+        if (carouselCopy.slides) {
+          for (const slide of carouselCopy.slides) {
+            delete slide.image_url
+            if (slide.content?.image_url) delete slide.content.image_url
+          }
+        }
+
+        // Inject source IDs
+        carouselCopy.news_id = news.id
+        carouselCopy.artifact_id = storyboardArtifact?.id
+        carouselCopy.figma_template_mode = true
+
+        // Determine next version number and insert atomically via serviceClient
+        // Mark previous current as non-current FIRST, then insert new version
+        // Use serviceClient to bypass RLS for consistent read+write
+        await serviceClient
+          .from('content_outputs')
+          .update({ is_current: false })
+          .eq('run_id', runId)
+          .eq('is_current', true)
+
+        const { data: existingFigmaOutputs } = await serviceClient
+          .from('content_outputs')
+          .select('version_number')
+          .eq('run_id', runId)
+          .order('version_number', { ascending: false })
+          .limit(1)
+
+        const nextFigmaVersion = existingFigmaOutputs && existingFigmaOutputs.length > 0
+          ? existingFigmaOutputs[0].version_number + 1
+          : 1
+
+        // Save to content_outputs
+        const { error: contentError } = await serviceClient
+          .from('content_outputs')
+          .insert({
+            run_id: runId,
+            carousel_structure: carouselStructure,
+            carousel_copy: carouselCopy,
+            content: 'CAROUSEL_FORMAT',
+            version_number: nextFigmaVersion,
+            is_current: true,
+            status: 'final',
+          })
+
+        if (contentError) {
+          console.error('Failed to save figma carousel content:', contentError)
+          await refundCredits('figma carousel DB save failed')
+          return NextResponse.json(
+            { error: 'Failed to save content. Please try again.' },
+            { status: 500 }
+          )
+        }
+
+        // Update run status
+        await supabase
+          .from('runs')
+          .update({ status: 'completed', completed_at: new Date().toISOString() })
+          .eq('id', runId)
+
+        return NextResponse.json({
+          success: true,
+          data: {
+            carousel_structure: carouselStructure,
+            carousel_copy: carouselCopy,
+          },
+        })
+      }
+
+      // ========================================
+      // STANDARD CAROUSEL PATH: AI selects templates
+      // ========================================
+
       // Fetch templates from database dynamically
       const templates = await getTemplatesForCarousel()
       const templateContext = formatTemplatesForPrompt(templates)
@@ -508,9 +796,6 @@ ${JSON.stringify(carouselStructure, null, 2)}
 Each template's fields have strict word count ranges and character limits. Character limits (max_characters) OVERRIDE word counts — if your text fits the word count but exceeds the character limit, use shorter words.
 ${JSON.stringify(templateLimitsLookup, null, 2)}
 
-## IMAGE URL
-${news?.image_scrape_url || '(No image available)'}
-
 ## CREATOR LENS
 ${lensMarkdown}
 ${brandContext ? `\n${brandContext}\n` : ''}
@@ -521,6 +806,7 @@ ${brandContext ? `\n${brandContext}\n` : ''}
 4. Tell a coherent story across all slides
 5. Extract actual quotes for quote templates
 6. Include word_counts in your output
+7. Do NOT include image_url — images are generated separately by the system
 
 ## NOTES
 Do NOT include filler text like "..." or ".."
@@ -574,16 +860,27 @@ Generate the copy now.
             slide.content.banner_text = 'BREAKING NEWS'
           }
 
-          // All templates need a credit field (defaults to brand name or "A47 News")
-          if (!slide.content.credit) {
-            slide.content.credit = 'A47 News'
-          }
+          // All templates: credit is always "A47 News" (AI may generate varying text)
+          slide.content.credit = 'A47 News'
+        }
+      }
+
+      // Strip slide-level image_url and content.image_url set by AI
+      // (these are just the article's image_scrape_url).
+      // render-figma-slides will generate proper Seedream images.
+      if (carouselCopy.slides) {
+        for (const slide of carouselCopy.slides) {
+          delete slide.image_url
+          if (slide.content?.image_url) delete slide.content.image_url
         }
       }
 
       // Inject source IDs for traceability
       carouselCopy.news_id = news.id
       carouselCopy.artifact_id = storyboardArtifact?.id
+      // Enable Figma rendering pipeline (render-figma-slides) for system templates
+      carouselCopy.figma_template_mode = true
+      carouselStructure.figma_template_mode = true
 
       // Determine next version number
       const { data: existingCarouselOutputs } = await supabase

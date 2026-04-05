@@ -50,6 +50,16 @@ const config: Config = {
   				primary: 'hsl(var(--sidebar-primary))',
   				accent: 'hsl(var(--sidebar-accent))'
   			},
+  			marketing: {
+  				red: 'var(--marketing-red)',
+  				navy: 'var(--marketing-navy)',
+  				bg: 'var(--marketing-bg)',
+  				surface: 'var(--marketing-surface)',
+  				'surface-light': 'var(--marketing-surface-light)',
+  				'text-secondary': 'var(--marketing-text-secondary)',
+  				'text-tertiary': 'var(--marketing-text-tertiary)',
+  				border: 'var(--marketing-border)',
+  			},
   			a47: {
   				red: '#FF3C51',
   				'red-hover': '#E7000B',

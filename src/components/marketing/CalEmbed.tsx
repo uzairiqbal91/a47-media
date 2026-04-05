@@ -6,7 +6,7 @@ export function CalEmbed() {
   return (
     <div className="w-full min-h-[600px]">
       <Cal
-        calLink="andreteow-a47/product-consultation"
+        calLink="alirizvi-a47/30min"
         config={{
           layout: 'month_view',
         }}

@@ -15,7 +15,21 @@ import {
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
-import { IMAGE_SIZE_LABELS } from '@/lib/ai/ai-image-models'
+import { IMAGE_SIZE_LABELS, parseReferenceImageUrls } from '@/lib/ai/ai-image-models'
+
+function ExpandablePrompt({ text }: { text: string }) {
+  const [expanded, setExpanded] = useState(false)
+  const isLong = text.length > 120
+  return (
+    <p
+      className={`text-sm text-white/80 ${isLong ? 'cursor-pointer' : ''} ${expanded ? 'max-h-32 overflow-y-auto' : 'line-clamp-2'}`}
+      onClick={isLong ? () => setExpanded(e => !e) : undefined}
+      title={isLong ? (expanded ? 'Click to collapse' : 'Click to expand') : undefined}
+    >
+      {text}
+    </p>
+  )
+}
 
 interface Props {
   images: AiImageGeneration[]
@@ -157,21 +171,27 @@ export function ImageLightbox({
         className="mt-4 max-w-2xl w-full px-4 space-y-3"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Prompt */}
-        <p className="text-sm text-white/80 line-clamp-2">{image.prompt}</p>
+        {/* Prompt (click to expand) */}
+        <ExpandablePrompt text={image.prompt} />
 
-        {/* Reference image */}
-        {image.reference_image_url && (
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-white/50">Reference:</span>
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={image.reference_image_url}
-              alt="Reference"
-              className="h-10 w-10 rounded object-cover border border-white/20"
-            />
-          </div>
-        )}
+        {/* Reference image(s) */}
+        {(() => {
+          const urls = parseReferenceImageUrls(image.reference_image_url)
+          return urls.length > 0 ? (
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-xs text-white/50">Reference{urls.length > 1 ? 's' : ''}:</span>
+              {urls.map((url, i) => (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  key={i}
+                  src={url}
+                  alt={`Reference ${i + 1}`}
+                  className="h-10 w-10 rounded object-cover border border-white/20"
+                />
+              ))}
+            </div>
+          ) : null
+        })()}
 
         {/* Meta */}
         <div className="flex items-center gap-3 text-xs text-white/50">

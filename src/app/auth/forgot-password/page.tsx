@@ -3,7 +3,11 @@
 import { useState } from 'react'
 import Link from 'next/link'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { AuthLayout } from '@/components/auth/AuthLayout'
 import { createClient } from '@/lib/supabase/client'
+import { Loader2, Mail, ArrowLeft } from 'lucide-react'
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState('')
@@ -19,8 +23,8 @@ export default function ForgotPasswordPage() {
     try {
       const supabase = createClient()
 
-      // Get the current origin for redirect URL
-      const redirectUrl = `${window.location.origin}/auth/callback?next=/auth/reset-password`
+      // Path-only URL so Supabase redirect allowlist matches (query strings often fall back to Site URL).
+      const redirectUrl = `${window.location.origin}/auth/recovery-callback`
 
       const { error: resetError } = await supabase.auth.resetPasswordForEmail(email, {
         redirectTo: redirectUrl,
@@ -34,7 +38,7 @@ export default function ForgotPasswordPage() {
 
       setSuccess(true)
       setLoading(false)
-    } catch (err) {
+    } catch {
       setError('An unexpected error occurred. Please try again.')
       setLoading(false)
     }
@@ -42,127 +46,91 @@ export default function ForgotPasswordPage() {
 
   if (success) {
     return (
-      <div className="min-h-screen bg-gradient-to-b from-gray-50 to-gray-100 flex items-center justify-center px-6 py-12">
-        <div className="w-full max-w-md">
-          {/* Logo */}
-          <Link href="/" className="flex items-center justify-center gap-2.5 mb-8">
-            <div className="w-10 h-10 rounded-lg bg-primary flex items-center justify-center">
-              <span className="text-white font-bold text-sm">A47</span>
-            </div>
-            <span className="text-xl font-semibold tracking-tight">Media Workbench</span>
-          </Link>
-
-          {/* Success Card */}
-          <div className="rounded-lg border bg-card p-8 shadow-lg text-center">
-            <div className="w-16 h-16 bg-emerald-50 rounded-full flex items-center justify-center mx-auto mb-4">
-              <svg className="w-8 h-8 text-emerald-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 19v-8.93a2 2 0 01.89-1.664l7-4.666a2 2 0 012.22 0l7 4.666A2 2 0 0121 10.07V19M3 19a2 2 0 002 2h14a2 2 0 002-2M3 19l6.75-4.5M21 19l-6.75-4.5M3 10l6.75 4.5M21 10l-6.75 4.5m0 0l-1.14.76a2 2 0 01-2.22 0l-1.14-.76" />
-              </svg>
-            </div>
-
-            <h1 className="text-2xl font-light text-foreground mb-2">
-              Check your email
-            </h1>
-            <p className="text-muted-foreground mb-6">
-              We've sent a password reset link to <strong>{email}</strong>.
-              Click the link in the email to reset your password.
-            </p>
-
-            <Link href="/auth/login">
-              <Button size="lg" className="w-full">
-                Back to Login
-              </Button>
-            </Link>
-
-            <p className="text-xs text-muted-foreground mt-4">
-              Didn't receive the email? Check your spam folder or try again.
-            </p>
+      <AuthLayout tagline="Check your inbox.">
+        <div className="flex flex-col items-center text-center">
+          <div className="mb-6 flex h-16 w-16 items-center justify-center rounded-full bg-emerald-50">
+            <Mail className="h-8 w-8 text-emerald-500" />
           </div>
+          <h1 className="font-display text-2xl font-bold tracking-tight text-foreground lg:text-3xl">
+            Check your email
+          </h1>
+          <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
+            We&apos;ve sent a password reset link to{' '}
+            <strong className="font-semibold text-foreground">{email}</strong>.
+            Click the link in the email to reset your password.
+          </p>
+          <Link href="/auth/login" className="mt-8 w-full">
+            <Button className="h-11 w-full rounded-[8px] font-semibold shadow-[0px_10px_15px_rgba(255,60,81,0.2),0px_4px_6px_rgba(255,60,81,0.2)] transition-all duration-300 hover:brightness-110 hover:shadow-[0px_14px_20px_rgba(255,60,81,0.3),0px_6px_8px_rgba(255,60,81,0.3)]">
+              Back to Login
+            </Button>
+          </Link>
+          <p className="mt-4 text-xs text-muted-foreground">
+            Didn&apos;t receive the email? Check your spam folder or try again.
+          </p>
         </div>
-      </div>
+      </AuthLayout>
     )
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-gray-50 to-gray-100 flex items-center justify-center px-6 py-12">
-      <div className="w-full max-w-md">
-        {/* Logo */}
-        <Link href="/" className="flex items-center justify-center gap-2.5 mb-8">
-          <div className="w-10 h-10 rounded-lg bg-primary flex items-center justify-center">
-            <span className="text-white font-bold text-sm">A47</span>
-          </div>
-          <span className="text-xl font-semibold tracking-tight">Media Workbench</span>
-        </Link>
+    <AuthLayout tagline="AI-powered content at scale.">
+      {/* Back link */}
+      <Link
+        href="/auth/login"
+        className="mb-8 inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
+      >
+        <ArrowLeft className="h-4 w-4" />
+        Back to Login
+      </Link>
 
-        {/* Forgot Password Card */}
-        <div className="rounded-lg border bg-card p-8 shadow-lg">
-          <h1 className="text-2xl font-light text-center mb-2">Reset password</h1>
-          <p className="text-muted-foreground text-center mb-8">
-            Enter your email and we'll send you a reset link
-          </p>
-
-          {error && (
-            <div className="bg-rose-50 border border-rose-200 rounded-lg p-4 mb-6">
-              <p className="text-rose-800 text-sm">{error}</p>
-            </div>
-          )}
-
-          <form onSubmit={handleResetRequest} className="space-y-6">
-            {/* Email */}
-            <div>
-              <label className="block text-sm font-bold text-foreground mb-2">
-                Email Address
-              </label>
-              <input
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@company.com"
-                required
-                className="w-full bg-background border rounded-lg px-4 py-3 text-sm focus:outline-none focus:border-primary focus:ring-2 focus:ring-ring/20 transition-all"
-              />
-            </div>
-
-            {/* Submit Button */}
-            <Button
-              type="submit"
-              size="lg"
-              disabled={loading}
-              className="w-full"
-            >
-              {loading ? 'Sending...' : 'Send Reset Link'}
-            </Button>
-          </form>
-
-          {/* Back to Login */}
-          <div className="relative my-6">
-            <div className="absolute inset-0 flex items-center">
-              <div className="w-full border-t border"></div>
-            </div>
-            <div className="relative flex justify-center text-sm">
-              <span className="px-4 bg-card text-muted-foreground">
-                Remember your password?
-              </span>
-            </div>
-          </div>
-
-          <Link href="/auth/login">
-            <Button variant="outline" size="lg" className="w-full">
-              Back to Login
-            </Button>
-          </Link>
-        </div>
-
-        {/* Back to Home */}
-        <div className="text-center mt-6">
-          <Link
-            href="/"
-            className="text-sm text-muted-foreground hover:text-primary transition-colors"
-          >
-            ← Back to Homepage
-          </Link>
-        </div>
+      {/* Header */}
+      <div className="mb-8 space-y-2">
+        <h1 className="font-display text-2xl font-bold tracking-tight text-foreground lg:text-3xl">
+          Reset password
+        </h1>
+        <p className="text-sm text-muted-foreground">
+          Enter your email and we&apos;ll send you a reset link
+        </p>
       </div>
-    </div>
+
+      {/* Error banner */}
+      {error && (
+        <div className="mb-6 flex items-start gap-3 rounded-lg border border-destructive/20 bg-destructive/5 p-4">
+          <div className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-destructive">
+            <svg className="h-3 w-3 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </div>
+          <p className="text-sm text-destructive">{error}</p>
+        </div>
+      )}
+
+      {/* Form */}
+      <form onSubmit={handleResetRequest} className="space-y-4">
+        <div className="space-y-1.5">
+          <Label htmlFor="email" className="text-sm font-medium text-foreground">
+            Email Address
+          </Label>
+          <Input
+            id="email"
+            type="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="you@company.com"
+            required
+            className="h-11 rounded-lg px-4 text-sm"
+          />
+        </div>
+
+        <Button
+          type="submit"
+          disabled={loading}
+          className="h-11 w-full rounded-[8px] bg-primary font-semibold text-primary-foreground shadow-[0px_10px_15px_rgba(255,60,81,0.2),0px_4px_6px_rgba(255,60,81,0.2)] transition-all duration-300 hover:brightness-110 hover:shadow-[0px_14px_20px_rgba(255,60,81,0.3),0px_6px_8px_rgba(255,60,81,0.3)] disabled:opacity-70"
+        >
+          {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+          {loading ? 'Sending...' : 'Send Reset Link'}
+        </Button>
+      </form>
+    </AuthLayout>
   )
 }

@@ -17,6 +17,7 @@ interface MaskedImage {
   visH: number
 }
 
+
 export interface KonvaTemplateRendererProps {
   width: number
   height: number
@@ -30,6 +31,8 @@ export interface KonvaTemplateRendererProps {
     color?: string
     stops?: { position: number; color: string }[]
   }
+  /** Figma composite preview — renders as base image for pixel-perfect static elements */
+  previewUrl?: string
   containerWidth: number
   containerHeight: number
   interactive?: boolean
@@ -123,7 +126,7 @@ function fitTextToBox(
   const measureNode = new KonvaLib.Text({
     text: trimmed,
     width: maxWidth,
-    wrap: 'char',
+    wrap: 'word',
     fontFamily,
     fontStyle,
     lineHeight,
@@ -189,6 +192,7 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
       layers,
       values,
       background,
+      previewUrl,
       containerWidth,
       containerHeight,
       interactive = false,
@@ -269,7 +273,23 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
           if (!cancelled) setLoadedImages(prev => ({ ...prev, [key]: img }))
         }
         img.onerror = () => {
-          console.warn(`[KonvaRenderer] Failed to load image: ${url.substring(0, 100)}`)
+          // CORS may block crossOrigin=anonymous on some URLs.
+          // Retry through the proxy if we weren't already using it.
+          const proxyFallback = `/api/figma/image-proxy?url=${encodeURIComponent(url)}`
+          if (loadUrl !== proxyFallback) {
+            const retryImg = new window.Image()
+            retryImg.crossOrigin = 'anonymous'
+            retryImg.onload = () => {
+              imageCacheRef.current.set(proxyFallback, retryImg)
+              if (!cancelled) setLoadedImages(prev => ({ ...prev, [key]: retryImg }))
+            }
+            retryImg.onerror = () => {
+              console.warn(`[KonvaRenderer] Failed to load image (even via proxy): ${url.substring(0, 100)}`)
+            }
+            retryImg.src = proxyFallback
+          } else {
+            console.warn(`[KonvaRenderer] Failed to load image: ${url.substring(0, 100)}`)
+          }
         }
         img.src = loadUrl
       }
@@ -820,7 +840,7 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                       width={lw}
                       height={lh}
                       text={text}
-                      wrap="char"
+                      wrap="word"
                       fontSize={fontSize}
                       fontFamily={fontFamily}
                       fontStyle={fontStyle}

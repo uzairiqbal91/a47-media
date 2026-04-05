@@ -344,10 +344,10 @@ export function LensQAWizard() {
               type="text"
               value={formData.lensName}
               onChange={(e) => updateFormData('lensName', e.target.value)}
-              className="w-full px-4 py-3 bg-background border-2 border rounded-xl focus:border-primary focus:outline-none transition-colors font-['Montserrat',sans-serif]"
+              className="w-full px-4 py-3 bg-background border-2 border rounded-xl focus:border-primary focus:outline-none transition-colors font-sans"
               placeholder="e.g., Tech Trends Lens, Climate Action Voice, etc."
             />
-            <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+            <p className="text-xs text-muted-foreground font-sans">
               Choose a descriptive name that reflects this lens's purpose
             </p>
           </div>
@@ -362,10 +362,10 @@ export function LensQAWizard() {
               value={formData.brandVoice}
               onChange={(e) => updateFormData('brandVoice', e.target.value)}
               rows={5}
-              className="w-full px-4 py-3 bg-background border-2 border rounded-xl focus:border-primary focus:outline-none transition-colors resize-none font-['Montserrat',sans-serif]"
+              className="w-full px-4 py-3 bg-background border-2 border rounded-xl focus:border-primary focus:outline-none transition-colors resize-none font-sans"
               placeholder="Describe your brand's personality, values, and how you want to sound. Are you authoritative, playful, analytical, empathetic?"
             />
-            <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+            <p className="text-xs text-muted-foreground font-sans">
               Be specific about tone, personality traits, and core values (min. 20 characters)
             </p>
           </div>
@@ -380,10 +380,10 @@ export function LensQAWizard() {
               value={formData.audience}
               onChange={(e) => updateFormData('audience', e.target.value)}
               rows={5}
-              className="w-full px-4 py-3 bg-background border-2 border rounded-xl focus:border-primary focus:outline-none transition-colors resize-none font-['Montserrat',sans-serif]"
+              className="w-full px-4 py-3 bg-background border-2 border rounded-xl focus:border-primary focus:outline-none transition-colors resize-none font-sans"
               placeholder="Describe your ideal readers. What are their interests, demographics, knowledge level, and pain points?"
             />
-            <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+            <p className="text-xs text-muted-foreground font-sans">
               Help us understand who you're writing for (min. 20 characters)
             </p>
           </div>
@@ -399,7 +399,7 @@ export function LensQAWizard() {
                 value={formData.topics}
                 onChange={(e) => updateFormData('topics', e.target.value)}
                 rows={3}
-                className="w-full px-4 py-3 bg-background border-2 border rounded-xl focus:border-primary focus:outline-none transition-colors resize-none font-['Montserrat',sans-serif]"
+                className="w-full px-4 py-3 bg-background border-2 border rounded-xl focus:border-primary focus:outline-none transition-colors resize-none font-sans"
                 placeholder="e.g., Technology trends, startup ecosystems, AI developments..."
               />
             </div>
@@ -419,7 +419,7 @@ export function LensQAWizard() {
                   <button
                     key={value}
                     onClick={() => updateFormData('tone', value)}
-                    className={`text-left px-4 py-3 rounded-xl border-2 transition-all text-sm font-['Montserrat',sans-serif] ${
+                    className={`text-left px-4 py-3 rounded-xl border-2 transition-all text-sm font-sans ${
                       formData.tone === value
                         ? 'border-primary bg-primary/5 font-semibold text-foreground'
                         : 'border hover:border-muted-foreground/30 text-muted-foreground'
@@ -443,10 +443,10 @@ export function LensQAWizard() {
                 value={formData.perspective}
                 onChange={(e) => updateFormData('perspective', e.target.value)}
                 rows={4}
-                className="w-full px-4 py-3 bg-background border-2 border rounded-xl focus:border-primary focus:outline-none transition-colors resize-none font-['Montserrat',sans-serif]"
+                className="w-full px-4 py-3 bg-background border-2 border rounded-xl focus:border-primary focus:outline-none transition-colors resize-none font-sans"
                 placeholder="How do you approach stories? Do you focus on human impact, business implications, technical deep-dives?"
               />
-              <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+              <p className="text-xs text-muted-foreground font-sans">
                 Explain your unique take on news and stories (min. 20 characters)
               </p>
             </div>
@@ -458,10 +458,10 @@ export function LensQAWizard() {
                 value={formData.contentGoals}
                 onChange={(e) => updateFormData('contentGoals', e.target.value)}
                 rows={4}
-                className="w-full px-4 py-3 bg-background border-2 border rounded-xl focus:border-primary focus:outline-none transition-colors resize-none font-['Montserrat',sans-serif]"
+                className="w-full px-4 py-3 bg-background border-2 border rounded-xl focus:border-primary focus:outline-none transition-colors resize-none font-sans"
                 placeholder="What do you want your content to achieve? Educate, inspire action, drive decisions?"
               />
-              <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+              <p className="text-xs text-muted-foreground font-sans">
                 Define what you want readers to think, feel, or do (min. 20 characters)
               </p>
             </div>
@@ -474,7 +474,7 @@ export function LensQAWizard() {
               <>
                 {/* Summary of answers */}
                 <div className="space-y-3">
-                  <h4 className="text-sm font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif]">
+                  <h4 className="text-sm font-bold text-foreground font-display">
                     Your Answers Summary
                   </h4>
                   <div className="space-y-2">
@@ -489,7 +489,7 @@ export function LensQAWizard() {
                     ].map(({ label, value }) => (
                       <div key={label} className="bg-muted/50 rounded-lg px-4 py-2.5">
                         <span className="text-xs font-semibold text-muted-foreground">{label}:</span>
-                        <p className="text-sm text-foreground line-clamp-2 font-['Montserrat',sans-serif]">
+                        <p className="text-sm text-foreground line-clamp-2 font-sans">
                           {value || <span className="text-muted-foreground italic">Not provided</span>}
                         </p>
                       </div>
@@ -522,7 +522,7 @@ export function LensQAWizard() {
               <>
                 {/* Lens Editor */}
                 <div>
-                  <h4 className="text-sm font-bold text-foreground font-['Saira_Semi_Condensed',sans-serif] mb-3">
+                  <h4 className="text-sm font-bold text-foreground font-display mb-3">
                     Your Generated Lens
                   </h4>
                   <StructuredLensEditor
@@ -568,7 +568,7 @@ export function LensQAWizard() {
                 {/* Regenerate */}
                 <button
                   onClick={() => { cardSummaryAbortRef.current?.abort(); setLensData(null); setCardSummary(null); setTestOutput(null); setError(null); setSuccessMessage(null) }}
-                  className="text-sm text-primary hover:text-primary/80 font-semibold transition-colors font-['Montserrat',sans-serif]"
+                  className="text-sm text-primary hover:text-primary/80 font-semibold transition-colors font-sans"
                 >
                   Regenerate from scratch
                 </button>
@@ -585,7 +585,7 @@ export function LensQAWizard() {
               size="sm"
               onClick={prevStep}
               disabled={stepIndex === 0}
-              className="font-['Montserrat',sans-serif]"
+              className="font-sans"
             >
               <ChevronLeft className="w-4 h-4" />
               Back
@@ -595,7 +595,7 @@ export function LensQAWizard() {
               size="sm"
               onClick={nextStep}
               disabled={!canProceed(stepId)}
-              className="font-['Montserrat',sans-serif]"
+              className="font-sans"
             >
               Continue
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -619,12 +619,12 @@ export function LensQAWizard() {
           className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground transition-colors"
         >
           <ChevronLeft className="w-4 h-4" />
-          <span className="font-['Montserrat',sans-serif] font-medium">Back</span>
+          <span className="font-sans font-medium">Back</span>
         </button>
-        <h1 className="text-lg font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground">
+        <h1 className="text-lg font-display font-bold text-foreground">
           Create House Lens
         </h1>
-        <span className="text-xs font-['Montserrat',sans-serif] font-semibold bg-muted px-3 py-1.5 rounded-full text-muted-foreground">
+        <span className="text-xs font-sans font-semibold bg-muted px-3 py-1.5 rounded-full text-muted-foreground">
           Step {currentStepIndex + 1} of {STEPS.length}
         </span>
       </div>
@@ -658,10 +658,10 @@ export function LensQAWizard() {
               {/* Sample Output (shown after test transform) */}
               {testOutput && (
                 <div className="rounded-lg bg-white/5 border border-white/10 p-4">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-white/50 font-['Montserrat',sans-serif]">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-white/50 font-sans">
                     Sample Output
                   </span>
-                  <p className="mt-2 text-sm leading-relaxed font-['Montserrat',sans-serif] italic text-white/90">
+                  <p className="mt-2 text-sm leading-relaxed font-sans italic text-white/90">
                     &ldquo;{testOutput}&rdquo;
                   </p>
                 </div>
@@ -675,7 +675,7 @@ export function LensQAWizard() {
                     style={{ width: `${(filledSections / 6) * 100}%` }}
                   />
                 </div>
-                <p className="text-[11px] text-white/40 font-['Montserrat',sans-serif] mt-1.5">
+                <p className="text-[11px] text-white/40 font-sans mt-1.5">
                   {filledSections} of 6 sections completed
                 </p>
               </div>
@@ -692,10 +692,10 @@ export function LensQAWizard() {
                     className="rounded-xl bg-white/5 border border-white/10 p-5 text-center"
                   >
                     <Loader2 className="w-6 h-6 text-primary animate-spin mx-auto mb-3" />
-                    <h4 className="text-sm font-bold font-['Saira_Semi_Condensed',sans-serif] text-white mb-1">
+                    <h4 className="text-sm font-bold font-display text-white mb-1">
                       Generating Your Lens
                     </h4>
-                    <p className="text-xs text-white/50 font-['Montserrat',sans-serif]">
+                    <p className="text-xs text-white/50 font-sans">
                       AI is analyzing your answers...
                     </p>
                   </motion.div>
@@ -712,10 +712,10 @@ export function LensQAWizard() {
                     <div className="w-8 h-8 rounded-lg bg-emerald-500/20 flex items-center justify-center mx-auto mb-3">
                       <Check className="w-4 h-4 text-emerald-400" />
                     </div>
-                    <h4 className="text-sm font-bold font-['Saira_Semi_Condensed',sans-serif] text-white mb-1">
+                    <h4 className="text-sm font-bold font-display text-white mb-1">
                       Lens Ready
                     </h4>
-                    <p className="text-xs text-white/50 font-['Montserrat',sans-serif]">
+                    <p className="text-xs text-white/50 font-sans">
                       Review on the left, then approve when satisfied.
                     </p>
                   </motion.div>

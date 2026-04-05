@@ -78,10 +78,11 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
 
       const apiKey = getKeyForAccount(accountIndex)
 
-      // CAS guard: claim the row
+      // CAS guard: claim the row by transitioning pending → processing + set account_index
+      // If another drain call already claimed it, this returns null
       const { data: claimed } = await client
         .from('ai_video_generations')
-        .update({ status: 'processing', account_index: accountIndex })
+        .update({ status: 'processing', account_index: accountIndex, processing_started_at: new Date().toISOString() })
         .eq('id', row.id)
         .eq('status', 'pending')
         .select('id')

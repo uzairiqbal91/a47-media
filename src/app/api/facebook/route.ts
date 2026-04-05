@@ -11,10 +11,13 @@ export async function GET() {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
     }
 
-    const clientId = process.env.FACEBOOK_APP_ID
-    const redirectUri = process.env.FACEBOOK_REDIRECT_URI
+    const clientId = process.env.FACEBOOK_APP_ID?.trim()
+    const redirectUri = process.env.FACEBOOK_REDIRECT_URI?.trim()
     if (!clientId || !redirectUri) {
       return NextResponse.json({ error: "Facebook OAuth credentials not configured" }, { status: 500 })
+    }
+    if (!/^\d+$/.test(clientId)) {
+      return NextResponse.json({ error: "Facebook App ID is invalid (check for whitespace/newlines)" }, { status: 500 })
     }
 
     const rawState = randomBytes(32).toString("hex")

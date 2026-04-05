@@ -20,10 +20,10 @@ export function ImageGrid({ images, onImageClick, onDelete, onRetry, viewMode = 
         <div className="w-16 h-16 rounded-full bg-muted flex items-center justify-center mb-4">
           <ImageIcon className="h-8 w-8 text-muted-foreground" />
         </div>
-        <h3 className="text-lg font-semibold text-foreground font-['Saira_Semi_Condensed',sans-serif] mb-1">
+        <h3 className="text-lg font-semibold text-foreground font-display mb-1">
           Create your first image
         </h3>
-        <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif] max-w-sm">
+        <p className="text-sm text-muted-foreground font-sans max-w-sm">
           Describe a scene below to generate AI images with Seedream 5.0
         </p>
       </div>

@@ -304,7 +304,7 @@ const handleShareToYoutube = async (video: VideoRecord) => {
       {/* Header */}
       <div className="flex items-start justify-between gap-4 flex-wrap">
         <div>
-          <h1 className="text-3xl lg:text-4xl font-['Saira_Semi_Condensed',sans-serif] font-bold text-foreground mb-1">
+          <h1 className="text-3xl lg:text-4xl font-display font-bold text-foreground mb-1">
             Video Studio
           </h1>
           <p className="text-sm text-muted-foreground">
@@ -330,7 +330,7 @@ const handleShareToYoutube = async (video: VideoRecord) => {
                 const data = await res.json()
                 if (data.auth_url) window.location.href = data.auth_url
               }}
-              className="flex items-center gap-2 px-4 py-2 bg-[#FF0000] hover:bg-red-600 text-white rounded-xl font-semibold text-sm transition-colors shadow-sm"
+              className="flex items-center gap-2 px-4 py-2 bg-[#FF0000] hover:bg-[#CC0000] text-white rounded-xl font-semibold text-sm transition-colors shadow-sm"
             >
               <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z" />
@@ -402,7 +402,7 @@ const handleShareToYoutube = async (video: VideoRecord) => {
 
             <div className="p-6 border-b flex items-center justify-between">
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 bg-red-100 rounded-xl flex items-center justify-center">
+                <div className="w-10 h-10 bg-[#FF0000]/10 rounded-xl flex items-center justify-center">
                   <svg className="w-6 h-6 text-[#FF0000]" viewBox="0 0 24 24" fill="currentColor">
                     <path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z" />
                   </svg>
@@ -469,8 +469,8 @@ const handleShareToYoutube = async (video: VideoRecord) => {
                 </div>
               ) : youtubeModalPhase.phase === 'uploading' ? (
                 <div className="flex flex-col items-center py-8 text-center">
-                  <div className="w-16 h-16 bg-red-50 rounded-full flex items-center justify-center mb-4">
-                    <div className="animate-spin rounded-full h-8 w-8 border-2 border-red-200 border-t-[#FF0000]" />
+                  <div className="w-16 h-16 bg-[#FF0000]/5 rounded-full flex items-center justify-center mb-4">
+                    <div className="animate-spin rounded-full h-8 w-8 border-2 border-[#FF0000]/20 border-t-[#FF0000]" />
                   </div>
                   <h3 className="text-lg font-bold text-foreground mb-2">Uploading to YouTube...</h3>
                   <p className="text-sm text-muted-foreground">
@@ -551,7 +551,7 @@ const handleShareToYoutube = async (video: VideoRecord) => {
                   className={cn(
                     'px-6 py-2.5 rounded-xl font-semibold transition-colors flex items-center gap-2',
                     youtubeForm.title
-                      ? 'bg-[#FF0000] text-white hover:bg-red-600'
+                      ? 'bg-[#FF0000] text-white hover:bg-[#CC0000]'
                       : 'bg-muted text-muted-foreground cursor-not-allowed',
                   )}
                 >

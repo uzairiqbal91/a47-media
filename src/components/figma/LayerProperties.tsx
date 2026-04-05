@@ -3,11 +3,14 @@
 import type { Layer, LayerType } from '@/lib/figma/types'
 import { cn } from '@/lib/utils'
 import { X } from 'lucide-react'
+import { SeedreamImageField } from '@/components/carousel/SeedreamImageField'
 
 interface LayerPropertiesProps {
   layer: Layer | null
   onUpdate: (id: string, updates: Partial<Layer>) => void
   onClose?: () => void
+  /** In carousel mode, hide template-editing fields (type selector, automation, variable name, font family, word limits) */
+  mode?: 'template' | 'carousel'
 }
 
 /** Parse a number input value, returning fallback for empty/NaN */
@@ -24,7 +27,8 @@ function parseOptionalNum(value: string): number | undefined {
   return Number.isNaN(n) || n < 0 ? undefined : n
 }
 
-export function LayerProperties({ layer, onUpdate, onClose }: LayerPropertiesProps) {
+export function LayerProperties({ layer, onUpdate, onClose, mode = 'template' }: LayerPropertiesProps) {
+  const isCarousel = mode === 'carousel'
   if (!layer) {
     return (
       <div className="w-[240px] bg-card border-l flex flex-col shrink-0 h-full">
@@ -80,19 +84,21 @@ export function LayerProperties({ layer, onUpdate, onClose }: LayerPropertiesPro
 
       {/* Scrollable content */}
       <div className="flex-1 overflow-y-auto p-3 space-y-4">
-        {/* Type Selection */}
-        <div className={sectionClass}>
-          <label className={labelClass}>Type</label>
-          <select
-            value={layer.type}
-            onChange={(e) => update({ type: e.target.value as LayerType })}
-            className={inputClass}
-          >
-            <option value="text">Text Input</option>
-            <option value="image">Image Placeholder</option>
-            <option value="decorative">Decorative</option>
-          </select>
-        </div>
+        {/* Type Selection (template mode only) */}
+        {!isCarousel && (
+          <div className={sectionClass}>
+            <label className={labelClass}>Type</label>
+            <select
+              value={layer.type}
+              onChange={(e) => update({ type: e.target.value as LayerType })}
+              className={inputClass}
+            >
+              <option value="text">Text Input</option>
+              <option value="image">Image Placeholder</option>
+              <option value="decorative">Decorative</option>
+            </select>
+          </div>
+        )}
 
         {/* Position & Size */}
         <div className={sectionClass}>
@@ -177,8 +183,8 @@ export function LayerProperties({ layer, onUpdate, onClose }: LayerPropertiesPro
           </div>
         </div>
 
-        {/* Automation */}
-        {layer.type !== 'decorative' && (
+        {/* Automation (template mode only) */}
+        {!isCarousel && layer.type !== 'decorative' && (
           <div className={sectionClass}>
             <label className={labelClass}>Automation</label>
             <button
@@ -250,15 +256,17 @@ export function LayerProperties({ layer, onUpdate, onClose }: LayerPropertiesPro
             {/* Font */}
             <div className={sectionClass}>
               <label className={labelClass}>Font</label>
-              <div className="grid grid-cols-3 gap-1.5">
-                <div>
-                  <label className="block text-[10px] text-muted-foreground/60 mb-0.5">Family</label>
-                  <input
-                    value={layer.fontFamily || 'Inter'}
-                    onChange={(e) => update({ fontFamily: e.target.value })}
-                    className={inputClass}
-                  />
-                </div>
+              <div className={isCarousel ? 'grid grid-cols-2 gap-1.5' : 'grid grid-cols-3 gap-1.5'}>
+                {!isCarousel && (
+                  <div>
+                    <label className="block text-[10px] text-muted-foreground/60 mb-0.5">Family</label>
+                    <input
+                      value={layer.fontFamily || 'Inter'}
+                      onChange={(e) => update({ fontFamily: e.target.value })}
+                      className={inputClass}
+                    />
+                  </div>
+                )}
                 <div>
                   <label className="block text-[10px] text-muted-foreground/60 mb-0.5">Weight</label>
                   <select
@@ -393,8 +401,8 @@ export function LayerProperties({ layer, onUpdate, onClose }: LayerPropertiesPro
               </div>
             </div>
 
-            {/* Word / char limits */}
-            <div className={sectionClass}>
+            {/* Word / char limits (template mode only) */}
+            {!isCarousel && <div className={sectionClass}>
               <label className={labelClass}>Word / Char Limits</label>
               <div className="grid grid-cols-3 gap-1.5">
                 <div>
@@ -431,31 +439,41 @@ export function LayerProperties({ layer, onUpdate, onClose }: LayerPropertiesPro
                   />
                 </div>
               </div>
-            </div>
+            </div>}
           </>
         )}
 
         {/* Image layer fields */}
         {layer.type === 'image' && (
-          <div className={sectionClass}>
-            <label className={labelClass}>Image URL</label>
-            <input
-              value={layer.assetUrl || ''}
-              onChange={(e) => update({ assetUrl: e.target.value })}
-              placeholder="https://example.com/image.png"
-              className={cn(inputClass, 'font-mono')}
+          isCarousel ? (
+            /* Carousel mode: full image picker with Current / AI Generate / Upload tabs */
+            <SeedreamImageField
+              currentImageUrl={layer.assetUrl || null}
+              onImageSelect={(url) => update({ assetUrl: url })}
+              compact
             />
-            {layer.assetUrl && (
-              <div className="mt-1.5 rounded-lg border overflow-hidden bg-muted/30">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={layer.assetUrl}
-                  alt={layer.name}
-                  className="w-full max-h-24 object-contain"
-                />
-              </div>
-            )}
-          </div>
+          ) : (
+            /* Template mode: simple URL input */
+            <div className={sectionClass}>
+              <label className={labelClass}>Image URL</label>
+              <input
+                value={layer.assetUrl || ''}
+                onChange={(e) => update({ assetUrl: e.target.value })}
+                placeholder="https://example.com/image.png"
+                className={cn(inputClass, 'font-mono')}
+              />
+              {layer.assetUrl && (
+                <div className="mt-1.5 rounded-lg border overflow-hidden bg-muted/30">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={layer.assetUrl}
+                    alt={layer.name}
+                    className="w-full max-h-24 object-contain"
+                  />
+                </div>
+              )}
+            </div>
+          )
         )}
 
         {/* Decorative fill color */}

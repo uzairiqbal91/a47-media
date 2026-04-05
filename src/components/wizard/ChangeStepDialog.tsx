@@ -26,11 +26,11 @@ export function ChangeStepDialog({
             </svg>
           </div>
           <div className="flex-1">
-            <h3 className="text-lg font-bold font-['Saira_Semi_Condensed',sans-serif] text-foreground mb-2">
+            <h3 className="text-lg font-bold font-display text-foreground mb-2">
               Change {stepTitle}?
             </h3>
             {downstreamStepTitles.length > 0 ? (
-              <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif] mb-3">
+              <p className="text-sm text-muted-foreground font-sans mb-3">
                 Changing this step will clear your progress in:{' '}
                 <span className="font-semibold text-foreground">
                   {downstreamStepTitles.join(', ')}
@@ -38,11 +38,11 @@ export function ChangeStepDialog({
                 . You will need to regenerate those steps.
               </p>
             ) : (
-              <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif] mb-3">
+              <p className="text-sm text-muted-foreground font-sans mb-3">
                 Are you sure you want to change your {stepTitle.toLowerCase()} selection?
               </p>
             )}
-            <p className="text-sm font-semibold text-foreground font-['Montserrat',sans-serif]">
+            <p className="text-sm font-semibold text-foreground font-sans">
               Are you sure you want to continue?
             </p>
           </div>

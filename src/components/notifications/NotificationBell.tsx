@@ -143,8 +143,8 @@ export function NotificationBell() {
         )
       case 'automation_failed':
         return (
-          <div className="w-8 h-8 bg-red-100 rounded-full flex items-center justify-center">
-            <svg className="w-4 h-4 text-red-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <div className="w-8 h-8 bg-destructive/10 rounded-full flex items-center justify-center">
+            <svg className="w-4 h-4 text-destructive" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
             </svg>
           </div>
@@ -173,7 +173,7 @@ export function NotificationBell() {
 
         {/* Badge */}
         {unreadCount > 0 && (
-          <span className="absolute top-0 right-0 inline-flex items-center justify-center w-5 h-5 text-xs font-bold text-white bg-red-500 rounded-full">
+          <span className="absolute top-0 right-0 inline-flex items-center justify-center w-5 h-5 text-xs font-bold text-destructive-foreground bg-destructive rounded-full">
             {unreadCount > 9 ? '9+' : unreadCount}
           </span>
         )}
@@ -181,7 +181,7 @@ export function NotificationBell() {
 
       {/* Dropdown */}
       {isOpen && (
-        <div className="absolute right-0 mt-2 w-80 bg-white rounded-xl shadow-xl border border z-50 overflow-hidden">
+        <div className="absolute right-0 mt-2 w-80 bg-card rounded-xl shadow-xl border border z-50 overflow-hidden">
           {/* Header */}
           <div className="px-4 py-3 bg-muted/50 border-b border flex items-center justify-between">
             <h3 className="font-semibold text-foreground">Notifications</h3>

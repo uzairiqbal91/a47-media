@@ -186,7 +186,7 @@ export function LinkedInPostModal({
     <Dialog open={open} onOpenChange={handleClose}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle className="font-['Saira_Semi_Condensed',sans-serif] text-xl font-bold flex items-center gap-2">
+          <DialogTitle className="font-display text-xl font-bold flex items-center gap-2">
             <Linkedin className="h-5 w-5 text-[#0A66C2]" />
             {titleProp ?? (postType === 'multi_image_li' ? 'Post carousel to LinkedIn' : 'Post to LinkedIn')}
           </DialogTitle>
@@ -196,10 +196,10 @@ export function LinkedInPostModal({
           <div className="py-4 space-y-4">
             <div className="flex flex-col items-center gap-3">
               <CheckCircle className="w-12 h-12 text-emerald-500" />
-              <h3 className="font-['Saira_Semi_Condensed',sans-serif] text-lg font-bold text-foreground">
+              <h3 className="font-display text-lg font-bold text-foreground">
                 Posted!
               </h3>
-              <p className="text-sm text-muted-foreground text-center font-['Montserrat',sans-serif]">
+              <p className="text-sm text-muted-foreground text-center font-sans">
                 Your post has been published to LinkedIn.
               </p>
             </div>
@@ -214,14 +214,14 @@ export function LinkedInPostModal({
         {modalState !== 'success' && (
           <form onSubmit={handleSubmit} className="space-y-4">
             {modalState === 'error' && (
-              <div className="bg-destructive/5 border border-destructive/20 rounded-lg p-3 text-sm text-destructive font-['Montserrat',sans-serif] flex items-start gap-2">
+              <div className="bg-destructive/5 border border-destructive/20 rounded-lg p-3 text-sm text-destructive font-sans flex items-start gap-2">
                 <AlertCircle className="w-4 h-4 mt-0.5" />
                 <span>{errorMessage}</span>
               </div>
             )}
 
             <div className="space-y-2">
-              <label className="text-sm font-semibold font-['Montserrat',sans-serif]">
+              <label className="text-sm font-semibold font-sans">
                 Visibility
               </label>
               <Select value={visibility} onValueChange={(v) => setVisibility(v as 'PUBLIC' | 'CONNECTIONS')} disabled={disabled}>
@@ -237,16 +237,16 @@ export function LinkedInPostModal({
 
             {(postType === 'single_image_li' || postType === 'multi_image_li') && (
               <div className="space-y-2">
-                <label className="text-sm font-semibold font-['Montserrat',sans-serif]">
+                <label className="text-sm font-semibold font-sans">
                   Images to include {imageUrls.length ? `(${imageUrls.length})` : ''}
                 </label>
                 {loadingImages && (
-                  <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                  <p className="text-xs text-muted-foreground font-sans">
                     Loading images from this output...
                   </p>
                 )}
                 {!loadingImages && imageUrls.length === 0 && (
-                  <p className="text-xs text-muted-foreground font-['Montserrat',sans-serif]">
+                  <p className="text-xs text-muted-foreground font-sans">
                     No images were found on this content output.
                   </p>
                 )}
@@ -268,7 +268,7 @@ export function LinkedInPostModal({
             )}
 
             <div className="space-y-2">
-              <label className="text-sm font-semibold font-['Montserrat',sans-serif]">
+              <label className="text-sm font-semibold font-sans">
                 Post text
               </label>
               <Textarea

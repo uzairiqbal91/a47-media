@@ -265,4 +265,5 @@ export interface AiVideoGeneration {
   completed_at?: string | null
   queue_position?: number | null
   parent_video_id?: string | null
+  reupload_status?: 'pending' | 'uploading' | 'completed' | 'failed' | null
 }

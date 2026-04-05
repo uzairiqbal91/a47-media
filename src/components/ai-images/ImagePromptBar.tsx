@@ -6,12 +6,11 @@ import { Loader2, X, Upload } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import {
-  IMAGE_SIZE_LABELS,
-  IMAGE_SIZES,
   MAX_PROMPT_LENGTH,
   MAX_NEGATIVE_PROMPT_LENGTH,
   MAX_BATCH_SIZE,
   MAX_REFERENCE_IMAGE_SIZE,
+  MAX_REFERENCE_IMAGES,
 } from '@/lib/ai/ai-image-models'
 import type { ImageSize } from '@/lib/ai/ai-image-models'
 
@@ -22,12 +21,13 @@ interface Props {
     count: number
     negative_prompt?: string
     watermark: boolean
-    reference_image_url?: string
+    reference_image_urls?: string[]
   }) => void
   isGenerating: boolean
-  referenceImage: { url: string } | null
-  onClearReference: () => void
-  onSetReference: (url: string) => void
+  referenceImages: { url: string }[]
+  onAddReference: (url: string) => void
+  onRemoveReference: (index: number) => void
+  onClearAllReferences: () => void
 }
 
 export interface ImagePromptBarHandle {
@@ -35,13 +35,53 @@ export interface ImagePromptBarHandle {
 }
 
 export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
-  function ImagePromptBar({ onGenerate, isGenerating, referenceImage, onClearReference, onSetReference }, ref) {
+  function ImagePromptBar({ onGenerate, isGenerating, referenceImages, onAddReference, onRemoveReference, onClearAllReferences }, ref) {
     const [prompt, setPrompt] = useState('')
-    const [size, setSize] = useState<ImageSize>('2K')
+    const size: ImageSize = '2K'
     const [count, setCount] = useState(1)
     const [negativePrompt, setNegativePrompt] = useState('')
     const [isEnhancing, setIsEnhancing] = useState(false)
+    const [pendingEnhancement, setPendingEnhancement] = useState<string | null>(null)
+    const [isUploading, setIsUploading] = useState(false)
+    const [isDragOver, setIsDragOver] = useState(false)
     const textareaRef = useRef<HTMLTextAreaElement>(null)
+
+    const ACCEPTED_TYPES = ['image/jpeg', 'image/png', 'image/webp']
+
+    async function uploadReferenceFile(file: File) {
+      if (!ACCEPTED_TYPES.includes(file.type)) {
+        toast.error('Only JPEG, PNG, and WebP images are accepted')
+        return
+      }
+      if (file.size > MAX_REFERENCE_IMAGE_SIZE) {
+        toast.error('Reference image must be 10MB or smaller')
+        return
+      }
+      if (referenceImages.length >= MAX_REFERENCE_IMAGES) {
+        toast.error(`Maximum ${MAX_REFERENCE_IMAGES} reference images`)
+        return
+      }
+      setIsUploading(true)
+      const formData = new FormData()
+      formData.append('file', file)
+      try {
+        const res = await fetch('/api/ai-images/upload-reference', {
+          method: 'POST',
+          body: formData,
+        })
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({ error: 'Upload failed' }))
+          toast.error(data.error || 'Upload failed')
+          return
+        }
+        const data = await res.json()
+        onAddReference(data.url)
+      } catch {
+        toast.error('Failed to upload reference image')
+      } finally {
+        setIsUploading(false)
+      }
+    }
 
     useImperativeHandle(ref, () => ({
       setPrompt: (p: string) => {
@@ -60,7 +100,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
         count,
         negative_prompt: negativePrompt.trim() || undefined,
         watermark: false,
-        reference_image_url: referenceImage?.url,
+        reference_image_urls: referenceImages.length > 0 ? referenceImages.map(r => r.url) : undefined,
       })
     }
 
@@ -80,7 +120,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             prompt: prompt.trim(),
-            referenceImageUrl: referenceImage?.url,
+            referenceImageUrls: referenceImages.length > 0 ? referenceImages.map(r => r.url) : undefined,
           }),
         })
         if (!res.ok) {
@@ -89,7 +129,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
           return
         }
         const { enhancedPrompt } = await res.json()
-        if (enhancedPrompt) setPrompt(enhancedPrompt)
+        if (enhancedPrompt) setPendingEnhancement(enhancedPrompt)
       } catch {
         toast.error('Failed to enhance prompt. Please try again.')
       } finally {
@@ -120,8 +160,42 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
             className="w-full resize-none rounded-lg border border-input bg-background px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary transition-colors"
           />
 
+          {/* Enhancement preview */}
+          {pendingEnhancement && (
+            <div className="mt-2 rounded-lg border border-primary/30 bg-primary/5 p-3">
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="text-[10px] font-medium text-primary uppercase tracking-wide">Enhanced version</span>
+                <span className="text-[10px] text-muted-foreground tabular-nums">
+                  {pendingEnhancement.length}/{MAX_PROMPT_LENGTH}
+                </span>
+              </div>
+              <p className="text-xs text-foreground/80 leading-relaxed mb-2.5 max-h-24 overflow-y-auto">
+                {pendingEnhancement}
+              </p>
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPrompt(pendingEnhancement)
+                    setPendingEnhancement(null)
+                  }}
+                  className="flex-1 rounded-md bg-primary px-2.5 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 transition-colors"
+                >
+                  Use this
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingEnhancement(null)}
+                  className="flex-1 rounded-md border border-border px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-muted/50 transition-colors"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Enhance prompt button */}
-          {prompt.trim().length > 0 && (
+          {prompt.trim().length > 0 && !pendingEnhancement && (
             <div className="flex justify-end mt-2">
               <button
                 type="button"
@@ -152,81 +226,101 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
 
         {/* ── ZONE 2: Scrollable settings ── */}
         <div className="flex-1 overflow-y-auto min-h-0 px-6 py-5 space-y-4">
-          {/* Reference image (larger preview ~80x80) */}
+          {/* Reference images (up to 14) */}
           <div>
-            <label className="text-xs text-muted-foreground mb-2 block">Reference image</label>
-            {referenceImage ? (
-              <div className="flex items-center gap-3">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={referenceImage.url}
-                  alt="Reference"
-                  className="h-20 w-20 rounded-lg object-cover border border-border"
-                />
-                <div className="flex-1 min-w-0">
-                  <p className="text-xs text-muted-foreground">Reference set</p>
-                  <button
-                    type="button"
-                    onClick={onClearReference}
-                    className="mt-1 flex items-center gap-1 text-xs text-destructive hover:text-destructive/80 transition-colors"
-                  >
-                    <X className="h-3 w-3" />
-                    Remove
-                  </button>
-                </div>
+            <div className="flex items-center justify-between mb-2">
+              <label className="text-xs text-muted-foreground">
+                Reference images{referenceImages.length > 0 && ` (${referenceImages.length}/${MAX_REFERENCE_IMAGES})`}
+              </label>
+              {referenceImages.length > 1 && (
+                <button
+                  type="button"
+                  onClick={onClearAllReferences}
+                  className="text-[10px] text-destructive hover:text-destructive/80 transition-colors"
+                >
+                  Clear all
+                </button>
+              )}
+            </div>
+
+            {/* Thumbnail grid */}
+            {referenceImages.length > 0 && (
+              <div className="grid grid-cols-4 gap-1.5 mb-2">
+                {referenceImages.map((img, index) => (
+                  <div key={index} className="relative group">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={img.url}
+                      alt={`Reference ${index + 1}`}
+                      className="h-16 w-full rounded-md object-cover border border-border"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => onRemoveReference(index)}
+                      className="absolute -top-1 -right-1 h-4 w-4 rounded-full bg-destructive text-destructive-foreground flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
+                    >
+                      <X className="h-2.5 w-2.5" />
+                    </button>
+                  </div>
+                ))}
               </div>
-            ) : (
-              <label className="flex items-center gap-2 rounded-lg border-2 border-dashed border-border/50 hover:border-primary/50 px-4 py-3 cursor-pointer transition-colors">
-                <Upload className="h-4 w-4 text-muted-foreground/50" />
-                <span className="text-xs text-muted-foreground">Add reference image (optional)</span>
+            )}
+
+            {/* Upload area (click + drag-and-drop) */}
+            {referenceImages.length < MAX_REFERENCE_IMAGES && (
+              <label
+                className={`flex items-center gap-2 rounded-lg border-2 border-dashed px-4 py-2.5 cursor-pointer transition-colors ${
+                  isDragOver
+                    ? 'border-primary bg-primary/5'
+                    : 'border-border/50 hover:border-primary/50'
+                } ${isUploading ? 'opacity-50 pointer-events-none' : ''}`}
+                onDragOver={(e) => { e.preventDefault(); setIsDragOver(true) }}
+                onDragEnter={(e) => { e.preventDefault(); setIsDragOver(true) }}
+                onDragLeave={() => setIsDragOver(false)}
+                onDrop={async (e) => {
+                  e.preventDefault()
+                  setIsDragOver(false)
+                  const files = Array.from(e.dataTransfer.files)
+                  let added = 0
+                  for (const file of files) {
+                    if (referenceImages.length + added >= MAX_REFERENCE_IMAGES) break
+                    await uploadReferenceFile(file)
+                    added++
+                  }
+                }}
+              >
+                {isUploading ? (
+                  <Loader2 className="h-4 w-4 animate-spin text-muted-foreground/50" />
+                ) : (
+                  <Upload className="h-4 w-4 text-muted-foreground/50" />
+                )}
+                <span className="text-xs text-muted-foreground">
+                  {isDragOver
+                    ? 'Drop images here'
+                    : isUploading
+                      ? 'Uploading...'
+                      : referenceImages.length === 0
+                        ? 'Add reference image (optional)'
+                        : 'Add another reference'}
+                </span>
                 <input
                   type="file"
                   accept="image/jpeg,image/png,image/webp"
+                  multiple
                   className="hidden"
                   onChange={async (e) => {
-                    const file = e.target.files?.[0]
-                    if (!file) return
-                    if (file.size > MAX_REFERENCE_IMAGE_SIZE) {
-                      toast.error('Reference image must be 10MB or smaller')
-                      e.target.value = ''
-                      return
-                    }
-                    const formData = new FormData()
-                    formData.append('file', file)
-                    try {
-                      const res = await fetch('/api/ai-images/upload-reference', {
-                        method: 'POST',
-                        body: formData,
-                      })
-                      if (!res.ok) {
-                        const data = await res.json().catch(() => ({ error: 'Upload failed' }))
-                        toast.error(data.error || 'Upload failed')
-                        return
-                      }
-                      const data = await res.json()
-                      onSetReference(data.url)
-                    } catch {
-                      toast.error('Failed to upload reference image')
+                    const files = Array.from(e.target.files || [])
+                    let added = 0
+                    for (const file of files) {
+                      if (referenceImages.length + added >= MAX_REFERENCE_IMAGES) break
+                      await uploadReferenceFile(file)
+                      added++
                     }
                     e.target.value = ''
                   }}
                 />
               </label>
             )}
-          </div>
-
-          {/* Size dropdown */}
-          <div>
-            <label className="text-xs text-muted-foreground mb-2 block">Size</label>
-            <select
-              value={size}
-              onChange={(e) => setSize(e.target.value as ImageSize)}
-              className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
-            >
-              {IMAGE_SIZES.map(s => (
-                <option key={s} value={s}>{IMAGE_SIZE_LABELS[s]}</option>
-              ))}
-            </select>
           </div>
 
           {/* Quantity pills */}
@@ -246,24 +340,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
             </div>
           </div>
 
-          {/* Negative prompt (last setting) */}
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <label className="text-xs text-muted-foreground">Negative prompt</label>
-              {negativePrompt.length > 0 && (
-                <span className="text-[10px] text-muted-foreground tabular-nums">
-                  {negativePrompt.length}/{MAX_NEGATIVE_PROMPT_LENGTH}
-                </span>
-              )}
-            </div>
-            <textarea
-              value={negativePrompt}
-              onChange={(e) => setNegativePrompt(e.target.value.slice(0, MAX_NEGATIVE_PROMPT_LENGTH))}
-              placeholder="Things to avoid..."
-              rows={2}
-              className="w-full resize-none rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary transition-colors"
-            />
-          </div>
+          {/* Negative prompt hidden — Seedream 5.0 doesn't support it */}
         </div>
 
         {/* ── ZONE 3: Pinned generate button ── */}

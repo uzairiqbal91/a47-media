@@ -89,22 +89,41 @@ export async function GET(
 
     const { id } = await params
 
-    // Fetch template (RLS ensures ownership)
-    const { data: template, error: tplError } = await supabase
+    // Try user's figma_templates first (RLS ensures ownership)
+    let template: DbFigmaTemplate | null = null
+    let layerTable = 'figma_template_layers'
+
+    const { data: userTpl } = await supabase
       .from('figma_templates')
       .select('*')
       .eq('id', id)
       .single()
 
-    if (tplError || !template) {
+    if (userTpl) {
+      template = userTpl as DbFigmaTemplate
+    } else {
+      // Fallback: check system_templates (A47 defaults, readable by all authenticated users)
+      const { data: sysTpl } = await supabase
+        .from('system_templates')
+        .select('*')
+        .eq('id', id)
+        .single()
+
+      if (sysTpl) {
+        template = { ...sysTpl, publisher_id: '00000000-0000-0000-0000-000000000000' } as DbFigmaTemplate
+        layerTable = 'system_template_layers'
+      }
+    }
+
+    if (!template) {
       return NextResponse.json({ error: 'Template not found' }, { status: 404 })
     }
 
-    // Fetch layers
+    // Fetch layers from the appropriate table
     const { data: layers, error: layersError } = await supabase
-      .from('figma_template_layers')
+      .from(layerTable)
       .select('*')
-      .eq('template_id', id)
+      .eq('template_id', template.id)
       .order('layer_order', { ascending: true })
 
     if (layersError) {

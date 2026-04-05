@@ -1,7 +1,6 @@
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { AiVideoStudio } from '@/components/ai-videos/AiVideoStudio'
-import { HackathonWelcomeOverlay } from '@/components/ai-videos/HackathonWelcomeOverlay'
 import { LowCreditBanner } from '@/components/shared/LowCreditBanner'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 
@@ -39,11 +38,11 @@ export default async function AiVideosPage() {
 
   return (
     <>
-      {!isUnlocked && <HackathonWelcomeOverlay />}
       <LowCreditBanner creditBalance={creditBalance} />
       <AiVideoStudio
         initialVideos={(videos ?? []) as AiVideoGeneration[]}
         maxConcurrent={maxConcurrent}
+        creditBalance={creditBalance}
       />
     </>
   )

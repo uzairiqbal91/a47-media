@@ -275,7 +275,7 @@ export function ScheduleAutomationWizard({
               </div>
               <span
                 className={cn(
-                  "text-[10px] font-medium font-['Montserrat',sans-serif] hidden sm:block",
+                  "text-[10px] font-medium font-sans hidden sm:block",
                   isCurrent ? 'text-foreground' : 'text-muted-foreground'
                 )}
               >
@@ -293,10 +293,10 @@ export function ScheduleAutomationWizard({
   const renderScheduleStep = () => (
     <div className="space-y-6">
       <div>
-        <h2 className="text-xl font-semibold font-['Saira_Semi_Condensed',sans-serif] text-foreground mb-1">
+        <h2 className="text-xl font-semibold font-display text-foreground mb-1">
           Schedule Setup
         </h2>
-        <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+        <p className="text-sm text-muted-foreground font-sans">
           Name your automation and configure when it should run.
         </p>
       </div>
@@ -361,7 +361,7 @@ export function ScheduleAutomationWizard({
             type="time"
             value={wizardData.schedule_time}
             onChange={e => updateField('schedule_time', e.target.value)}
-            className="font-['Montserrat',sans-serif]"
+            className="font-sans"
           />
         </div>
         <div>
@@ -385,10 +385,10 @@ export function ScheduleAutomationWizard({
   const renderLensStep = () => (
     <div className="space-y-6">
       <div>
-        <h2 className="text-xl font-semibold font-['Saira_Semi_Condensed',sans-serif] text-foreground mb-1">
+        <h2 className="text-xl font-semibold font-display text-foreground mb-1">
           House Lens
         </h2>
-        <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+        <p className="text-sm text-muted-foreground font-sans">
           Select the brand voice filter for your automated content.
         </p>
       </div>
@@ -456,10 +456,10 @@ export function ScheduleAutomationWizard({
     return (
       <div className="space-y-6">
         <div>
-          <h2 className="text-xl font-semibold font-['Saira_Semi_Condensed',sans-serif] text-foreground mb-1">
+          <h2 className="text-xl font-semibold font-display text-foreground mb-1">
             Output Format
           </h2>
-          <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+          <p className="text-sm text-muted-foreground font-sans">
             Select the content format to generate.
           </p>
         </div>
@@ -507,10 +507,10 @@ export function ScheduleAutomationWizard({
   const renderTopicsStep = () => (
     <div className="space-y-6">
       <div>
-        <h2 className="text-xl font-semibold font-['Saira_Semi_Condensed',sans-serif] text-foreground mb-1">
+        <h2 className="text-xl font-semibold font-display text-foreground mb-1">
           Topics
         </h2>
-        <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+        <p className="text-sm text-muted-foreground font-sans">
           Optionally filter which stories the automation should focus on. Leave empty to match any article.
         </p>
       </div>
@@ -554,7 +554,7 @@ export function ScheduleAutomationWizard({
           placeholder="Describe the stories you want this automation to find, e.g. 'US-China trade policy and how tariffs affect Southeast Asian supply chains'"
           maxLength={500}
           rows={3}
-          className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring resize-none font-['Montserrat',sans-serif]"
+          className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring resize-none font-sans"
         />
         <p className="text-xs text-muted-foreground mt-1 text-right">
           {wizardData.topic_description.length}/500
@@ -572,10 +572,10 @@ export function ScheduleAutomationWizard({
     return (
       <div className="space-y-6">
         <div>
-          <h2 className="text-xl font-semibold font-['Saira_Semi_Condensed',sans-serif] text-foreground mb-1">
+          <h2 className="text-xl font-semibold font-display text-foreground mb-1">
             Confirm Automation
           </h2>
-          <p className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+          <p className="text-sm text-muted-foreground font-sans">
             Review your settings and give your automation a name.
           </p>
         </div>
@@ -708,7 +708,7 @@ export function ScheduleAutomationWizard({
           </Button>
         )}
 
-        <span className="text-sm text-muted-foreground font-['Montserrat',sans-serif]">
+        <span className="text-sm text-muted-foreground font-sans">
           {currentStep + 1} of {STEPS.length}
         </span>
 
@@ -746,7 +746,7 @@ export function ScheduleAutomationWizard({
   // --- Main ---
 
   return (
-    <div className="w-full max-w-2xl mx-auto font-['Montserrat',sans-serif]">
+    <div className="w-full max-w-2xl mx-auto font-sans">
       {renderStepIndicator()}
       <AnimatePresence mode="wait">
         <motion.div
