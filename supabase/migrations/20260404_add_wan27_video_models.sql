@@ -38,7 +38,7 @@ ALTER TABLE ai_video_generations
 
 ALTER TABLE ai_video_generations
   ADD CONSTRAINT ai_video_generations_status_check
-  CHECK (status IN ('pending', 'processing', 'downloading', 'completed', 'failed', 'cancelled'));
+  CHECK (status IN ('pending', 'processing', 'completing', 'downloading', 'completed', 'failed', 'cancelled'));
 
 -- 7. Composite index for history queries with model/provider filtering
 CREATE INDEX IF NOT EXISTS idx_video_gens_user_provider_model_created

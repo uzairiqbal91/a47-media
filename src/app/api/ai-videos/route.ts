@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { submitSeedanceJob } from '@/lib/ai/ai-video-providers'
-import { submitWanJob, getDashScopeUserMessage } from '@/lib/ai/dashscope-video-provider'
-import type { WanModel, WanInput, WanOptions } from '@/lib/ai/dashscope-video-provider'
+import { submitWanJob, getDashScopeUserMessage, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
+import type { WanModel, WanOptions } from '@/lib/ai/dashscope-video-provider'
 import { AI_VIDEO_MODELS, isValidModelId, calculateVideoCreditCost, isSeedanceResolution, getModelProvider } from '@/lib/ai/ai-video-models'
 import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
@@ -99,7 +99,7 @@ export async function GET() {
 
   // Strip internal fields from client response
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const videos = (data ?? []).map(({ account_index, ...rest }: Record<string, unknown>) => rest)
+  const videos = (data ?? []).map(({ account_index, provider, ...rest }: Record<string, unknown>) => rest)
 
   return NextResponse.json({ videos, availableSlots, maxConcurrent })
 }
@@ -172,7 +172,25 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // Validate frame/reference URLs for Seedance (Wan uses different URL patterns)
+  // Validate Wan I2V/R2V image URLs — must be user's own Supabase uploads
+  if (provider === 'dashscope') {
+    if (modelConfig.requiresImage) {
+      const imgUrl = String(safeOptions.imgUrl || safeOptions.img_url || '')
+      if (!imgUrl.startsWith(`${FRAME_URL_PREFIX}${user.id}/uploads/`)) {
+        return NextResponse.json({ error: 'Image URLs must be uploaded through the upload endpoint' }, { status: 400 })
+      }
+    }
+    if (modelConfig.requiresReferences && Array.isArray(safeOptions.media)) {
+      const media = safeOptions.media as Array<{ url?: string }>
+      for (const m of media) {
+        if (typeof m.url !== 'string' || !m.url.startsWith(`${FRAME_URL_PREFIX}${user.id}/uploads/`)) {
+          return NextResponse.json({ error: 'Reference image URLs must be uploaded through the upload endpoint' }, { status: 400 })
+        }
+      }
+    }
+  }
+
+  // Validate frame/reference URLs for Seedance
   if (provider === 'byteplus') {
     const firstFrameUrl = (typeof safeOptions.firstFrameUrl === 'string' && safeOptions.firstFrameUrl) || undefined
     const lastFrameUrl = (typeof safeOptions.lastFrameUrl === 'string' && safeOptions.lastFrameUrl) || undefined
@@ -235,8 +253,9 @@ export async function POST(req: NextRequest) {
   // Clean up stale jobs
   await cleanupStaleJobs(user.id, serviceClient)
 
-  // Extract and clamp quantity
-  const quantity = Math.min(Math.max(Number(safeOptions.quantity ?? 1), 1), 4)
+  // Extract and clamp quantity (model-aware max)
+  const maxQuantityForModel = (modelConfig.options as Record<string, { max?: number }>).quantity?.max ?? 2
+  const quantity = Math.min(Math.max(Number(safeOptions.quantity ?? 1), 1), maxQuantityForModel)
 
   // Per-user concurrency + hourly rate limits
   const maxConcurrent = parseIntEnv('MAX_USER_CONCURRENT_JOBS', 2)
@@ -461,21 +480,13 @@ export async function POST(req: NextRequest) {
     await Promise.allSettled(
       rowIds.map(async (rowId) => {
         try {
-          // Build WanInput based on model type
-          let wanInput: WanInput
-          if (model === 'wan2.7-i2v') {
-            const imgUrl = String(safeOptions.imgUrl || safeOptions.img_url || '')
-            wanInput = { prompt: prompt.trim(), media: [{ type: 'first_frame', url: imgUrl, name: 'input.jpg' }] }
-          } else if (model === 'wan2.7-r2v') {
-            // R2V expects 'reference_image' type, not 'image'
-            const rawMedia = Array.isArray(safeOptions.media) ? safeOptions.media as Array<{ type: string; url: string; name: string }> : []
-            const media = rawMedia.map(m => ({ ...m, type: m.type === 'image' ? 'reference_image' : m.type }))
-            wanInput = { prompt: prompt.trim(), media }
-          } else {
-            wanInput = { prompt: prompt.trim() }
-          }
-
-          const wanOpts = providerOpts as unknown as WanOptions
+          const wanInput = buildWanInput(
+            model as WanModel,
+            prompt.trim(),
+            negativePromptStr,
+            providerOpts as Record<string, unknown>
+          )
+          const wanOpts = buildWanOptions(providerOpts as Record<string, unknown>)
           const taskId = await submitWanJob(model as WanModel, wanInput, wanOpts)
           await serviceClient
             .from('ai_video_generations')
@@ -486,7 +497,7 @@ export async function POST(req: NextRequest) {
           const errDetail = err instanceof Error ? err.message : 'Unknown error'
           // Parse DashScope error code for user-friendly message
           let userMsg = `Failed to submit: ${errDetail}`.slice(0, 200)
-          const codeMatch = errDetail.match(/DashScope submit failed: \d+ (\w+)/)
+          const codeMatch = errDetail.match(/DashScope submit failed: \d+ ([A-Za-z0-9._-]+)/)
           if (codeMatch) {
             userMsg = getDashScopeUserMessage(codeMatch[1])
           }

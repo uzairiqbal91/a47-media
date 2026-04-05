@@ -13,8 +13,8 @@
 import { SupabaseClient } from '@supabase/supabase-js'
 import { submitSeedanceJob } from '@/lib/ai/ai-video-providers'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
-import { submitWanJob } from '@/lib/ai/dashscope-video-provider'
-import type { WanModel, WanInput, WanOptions } from '@/lib/ai/dashscope-video-provider'
+import { submitWanJob, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
+import type { WanModel } from '@/lib/ai/dashscope-video-provider'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount, getMaxGlobalConcurrent } from '@/lib/ai/byteplus-accounts'
 
@@ -23,6 +23,9 @@ export interface DrainResult {
   failed: number
   skipped: number
 }
+
+// Max concurrent DashScope submissions per drain cycle to avoid rate limits
+const MAX_DASHSCOPE_PER_DRAIN = 3
 
 export async function drainPendingJobs(client: SupabaseClient): Promise<DrainResult> {
   const result: DrainResult = { submitted: 0, failed: 0, skipped: 0 }
@@ -65,7 +68,12 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
 
   // 4. Submit each pending row to its provider
   for (const row of pendingRows) {
-    const rowProvider = (row as Record<string, unknown>).provider as string | undefined ?? 'byteplus'
+    const rowProvider = (row as Record<string, unknown>).provider as string | undefined
+    if (!rowProvider || !['byteplus', 'dashscope'].includes(rowProvider)) {
+      console.error(`[drain] Invalid or missing provider '${rowProvider}' for job ${row.id}, skipping`)
+      result.skipped++
+      continue
+    }
 
     if (rowProvider === 'byteplus') {
       // BytePlus: least-loaded account selection
@@ -131,7 +139,11 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         }
       }
     } else if (rowProvider === 'dashscope') {
-      // DashScope: single API key, no account rotation
+      // DashScope: single API key, bounded submissions per drain to avoid rate limits
+      if (result.submitted >= MAX_DASHSCOPE_PER_DRAIN) {
+        result.skipped++
+        continue
+      }
       const { data: claimed } = await client
         .from('ai_video_generations')
         .update({ status: 'processing' })
@@ -147,26 +159,10 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
 
       try {
         const opts = (row.options && typeof row.options === 'object') ? row.options as Record<string, unknown> : {}
-        const wanOpts: WanOptions = {
-          duration: Number(opts.duration ?? 5),
-          resolution: String(opts.resolution ?? '720P'),
-          watermark: false,
-          prompt_extend: typeof opts.prompt_extend === 'boolean' ? opts.prompt_extend : true,
-          ratio: typeof opts.ratio === 'string' ? opts.ratio : undefined,
-        }
-
-        // Build input based on model
-        let wanInput: WanInput
         const wanModel = row.model as WanModel
         const negPrompt = row.negative_prompt || undefined
-        if (wanModel === 'wan2.7-i2v' && typeof opts.imgUrl === 'string') {
-          wanInput = { prompt: row.prompt, negative_prompt: negPrompt, media: [{ type: 'first_frame', url: opts.imgUrl, name: 'input.jpg' }] }
-        } else if (wanModel === 'wan2.7-r2v' && Array.isArray(opts.media)) {
-          const rawMedia = opts.media as Array<{ type: string; url: string; name: string }>
-          wanInput = { prompt: row.prompt, negative_prompt: negPrompt, media: rawMedia.map(m => ({ ...m, type: m.type === 'image' ? 'reference_image' : m.type })) }
-        } else {
-          wanInput = { prompt: row.prompt, negative_prompt: negPrompt }
-        }
+        const wanOpts = buildWanOptions(opts)
+        const wanInput = buildWanInput(wanModel, row.prompt, negPrompt, opts)
 
         const taskId = await submitWanJob(wanModel, wanInput, wanOpts)
         await client
@@ -178,6 +174,19 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         console.log(`[drain] Submitted DashScope job ${row.id} → task ${taskId}`)
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)
+        const is429 = message.includes('429') || message.includes('Throttling')
+
+        if (is429) {
+          // Rate limited — reset to pending for next drain cycle
+          await client
+            .from('ai_video_generations')
+            .update({ status: 'pending' })
+            .eq('id', row.id)
+          result.skipped++
+          console.warn(`[drain] DashScope 429 for job ${row.id}, deferring to next cycle`)
+          continue
+        }
+
         await client
           .from('ai_video_generations')
           .update({ status: 'failed', error_message: `Queue submission failed: ${message.slice(0, 200)}` })

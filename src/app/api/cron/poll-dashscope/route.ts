@@ -92,9 +92,9 @@ export async function GET(request: NextRequest) {
               stillRunning++
             }
           } else if (result.status === 'failed' || result.status === 'cancelled') {
-            const errMsg = result.errorMessage
+            const errMsg = result.errorCode
               ? getDashScopeUserMessage(result.errorCode)
-              : 'Generation failed'
+              : (result.errorMessage || 'Generation failed')
 
             await client
               .from('ai_video_generations')

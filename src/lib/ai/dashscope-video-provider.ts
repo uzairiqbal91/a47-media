@@ -93,6 +93,43 @@ export function getDashScopeUserMessage(errorCode: string | undefined): string {
 }
 
 // ============================================================
+// Shared WanInput builder — used by route.ts and drain-pending-jobs.ts
+// ============================================================
+
+const ALLOWED_R2V_TYPES = ['reference_image', 'reference_video', 'first_frame']
+
+export function buildWanInput(
+  model: WanModel,
+  prompt: string,
+  negativePrompt?: string,
+  opts?: Record<string, unknown>
+): WanInput {
+  const safeOpts = opts ?? {}
+  if (model === 'wan2.7-i2v' && typeof safeOpts.imgUrl === 'string') {
+    return { prompt, negative_prompt: negativePrompt, media: [{ type: 'first_frame', url: safeOpts.imgUrl, name: 'input.jpg' }] }
+  }
+  if (model === 'wan2.7-r2v' && Array.isArray(safeOpts.media)) {
+    const rawMedia = safeOpts.media as Array<{ type: string; url: string; name: string }>
+    const media = rawMedia.map(m => {
+      const mappedType = m.type === 'image' ? 'reference_image' : m.type
+      return { ...m, type: ALLOWED_R2V_TYPES.includes(mappedType) ? mappedType : 'reference_image' }
+    })
+    return { prompt, negative_prompt: negativePrompt, media }
+  }
+  return { prompt, negative_prompt: negativePrompt }
+}
+
+export function buildWanOptions(opts: Record<string, unknown>): WanOptions {
+  return {
+    duration: Number(opts.duration ?? 5),
+    resolution: String(opts.resolution ?? '720P'),
+    watermark: false,
+    prompt_extend: typeof opts.prompt_extend === 'boolean' ? opts.prompt_extend : (typeof opts.promptExtend === 'boolean' ? opts.promptExtend : true),
+    ratio: typeof opts.ratio === 'string' ? opts.ratio : undefined,
+  }
+}
+
+// ============================================================
 // Submit
 // ============================================================
 
@@ -116,7 +153,9 @@ export async function submitWanJob(
     },
   }
 
-  console.log('[dashscope] submitWanJob request:', JSON.stringify(requestBody, null, 2))
+  if (process.env.NODE_ENV !== 'production') {
+    console.log('[dashscope] submitWanJob request:', JSON.stringify(requestBody, null, 2))
+  }
 
   let lastError: Error | null = null
 
