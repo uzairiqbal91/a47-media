@@ -35,6 +35,7 @@ export interface WizardArticle {
   deep_research_article?: string | null
   source_type?: string | null
   publisher_id?: string | null
+  topic_tags?: string[] | null
 }
 
 export interface WizardLensVersion {

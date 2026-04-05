@@ -64,6 +64,9 @@ export { callOpenRouter, callOpenRouterImageGen, callOpenRouterVision, parseAIRe
 export { needsWebSearch } from './topic-classifier'
 export { searchTopicContext } from './search-topic-context'
 
+// Article topic classification (interest-based feed personalization)
+export { classifyArticleTopics } from './article-classifier'
+
 // TTS provider abstraction
 export { getProvider, getVoiceIdFromConfig, getProviderName, validateVoiceConfig } from './tts-provider'
 export type { TTSProvider, TTSOptions, VoiceConfig } from './tts-provider'
