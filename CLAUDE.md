@@ -67,6 +67,7 @@ npm run build              # Production build
 - **DashScope media types**: I2V requires `media[].type = 'first_frame'`, R2V requires `'reference_image'` — NOT `'image'`.
 - **DashScope no webhook**: Poll-only. Server cron `/api/cron/poll-dashscope` (every 60s) is the primary completion mechanism. **TODO**: Evaluate scale impact — at 500+ concurrent Wan jobs, polling may hit DashScope rate limits.
 - **Prompt enhancement gating**: Seedance uses our Claude Sonnet enhance button. Wan models use DashScope's native `prompt_extend` (default true). Never both — causes double enhancement. See `docs/solutions/integration-issues/dual-prompt-enhancement-seedance-wan-gating.md`.
+- **Hidden models**: `hidden: true` in `ai-video-models.ts` hides a model from the UI dropdown (`ModelTabSelector.tsx` filters it out). Backend still accepts hidden models — existing videos and API calls work. Seedance 1.5 hidden since Apr 2026 (Wan 2.7 preferred).
 - **Negative prompt**: Supported by all models (Seedance + all Wan). Passed via `input.negative_prompt` for DashScope, `req_params.negative_prompt` for Seedance. Max 500 chars.
 - **Frame URL validation**: `firstFrameUrl`/`lastFrameUrl` validated via `isValidFrameUrl()` — accepts user-scoped Supabase uploads OR BytePlus CDN URLs only (via `isBytePlusCdnHost`, excludes Supabase hostname to prevent cross-user access).
 - **Credit billing**: Upfront `deduct_credits` RPC → refund on failure. 402 response for insufficient credits.
@@ -110,7 +111,7 @@ npm run build              # Production build
 | TTS (custom) | Qwen3-TTS-VD-2026-01-26 (Ali/Aisha) |
 | TTS (ElevenLabs) | eleven_multilingual_v2 |
 | I2V | BytePlus OmniHuman 1.5 |
-| T2V (Seedance) | BytePlus Seedance 1.5 via ModelArk (`seedance-1-5-pro-251215`) |
+| T2V (Seedance) | BytePlus Seedance 1.5 via ModelArk (`seedance-1-5-pro-251215`) — **hidden from UI** (Apr 2026) |
 | T2V (Wan) | DashScope wan2.7-t2v (poll-only, no webhook) |
 | I2V (Wan) | DashScope wan2.7-i2v (media type: `first_frame`) |
 | R2V (Wan) | DashScope wan2.7-r2v (media type: `reference_image`) |
