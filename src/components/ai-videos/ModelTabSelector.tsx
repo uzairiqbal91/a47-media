@@ -9,7 +9,8 @@ interface ModelTabSelectorProps {
   onSelect: (model: ModelId) => void
 }
 
-const MODEL_ORDER: ModelId[] = ['seedance-1-5', 'wan2.7-t2v', 'wan2.7-i2v', 'wan2.7-r2v']
+const MODEL_ORDER: ModelId[] = (['seedance-1-5', 'wan2.7-t2v', 'wan2.7-i2v', 'wan2.7-r2v'] as const)
+  .filter(id => !('hidden' in AI_VIDEO_MODELS[id] && AI_VIDEO_MODELS[id].hidden))
 
 /** Provider badge color */
 function providerColor(provider: string) {
