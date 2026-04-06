@@ -7,6 +7,7 @@ import { DashScopeClient } from './pipeline/dashscope-client.js';
 import { TaskPoller } from './pipeline/task-poller.js';
 import { generateTTS } from './pipeline/tts.js';
 import { generateOmniHuman } from './pipeline/omnihuman.js';
+import { generateHeyGen } from './pipeline/heygen.js';
 import { generateImage, T2I_MODEL } from './pipeline/text-to-image.js';
 import { downloadFile } from './pipeline/downloader.js';
 
@@ -28,7 +29,7 @@ import { logger } from './logger.js';
 const FPS = 30;
 const WIDTH = 720;
 const HEIGHT = 1280;
-const I2V_MODEL = 'omnihuman-1.5';
+const PRESENTER_PROVIDER = (process.env.PRESENTER_PROVIDER || 'heygen').toLowerCase();
 const MIN_BROLL_SEC = 1.0;
 const MIN_BROLL_GUARANTEED_SEC = 3.0; // minimum b-roll to be visually meaningful
 const MIN_ONCAM_SEC = 2.0; // presenter must appear briefly
@@ -64,6 +65,58 @@ function computeOnCamDuration(ttsDuration: number, requestedOnCamSec: number): n
   onCam = Math.min(onCam, Math.floor(ttsDuration));
 
   return onCam;
+}
+
+// ── Provider dispatcher: HeyGen primary, OmniHuman fallback ─────────
+
+interface PresenterVideoResult {
+  taskId: string;
+  videoUrl: string;
+  elapsedMs: number;
+  provider: 'heygen' | 'omnihuman';
+}
+
+async function generatePresenterVideo(
+  presenter: PresenterConfig,
+  audioUrl: string,
+): Promise<PresenterVideoResult> {
+  // ── HeyGen primary ──
+  if (PRESENTER_PROVIDER === 'heygen') {
+    if (!presenter.heygenPhotoId) {
+      logger.warn({ presenter: presenter.name }, 'No heygenPhotoId, falling back to OmniHuman');
+      return omniFallback(presenter, audioUrl);
+    }
+
+    try {
+      const result = await generateHeyGen({
+        talkingPhotoId: presenter.heygenPhotoId,
+        audioUrl,
+      });
+      return { ...result, provider: 'heygen' };
+    } catch (err: any) {
+      // Non-retryable auth/billing errors — don't waste time on fallback
+      if (err.statusCode === 401 || err.statusCode === 402 || err.statusCode === 403) {
+        throw err;
+      }
+      logger.warn({ err: err.message, presenter: presenter.name }, 'HeyGen failed, falling back to OmniHuman');
+      return omniFallback(presenter, audioUrl);
+    }
+  }
+
+  // ── OmniHuman primary ──
+  return omniFallback(presenter, audioUrl);
+}
+
+async function omniFallback(
+  presenter: PresenterConfig,
+  audioUrl: string,
+): Promise<PresenterVideoResult> {
+  const result = await generateOmniHuman({
+    imageUrl: presenter.portraitUrl,
+    audioUrl,
+    resolution: 720,
+  });
+  return { ...result, provider: 'omnihuman' };
 }
 
 export interface ProcessSceneResult {
@@ -452,11 +505,7 @@ async function processPresenterScene(
   logger.info({ sceneId: scene.id }, '[4+5/9] I2V + B-roll clips (parallel)');
 
   const [i2vResult, clipResult] = await Promise.all([
-    generateOmniHuman({
-      imageUrl: presenter.portraitUrl,
-      audioUrl: supabaseOnCamUrl,
-      resolution: 720,
-    }),
+    generatePresenterVideo(presenter, supabaseOnCamUrl),
     acquireSceneClips(
       scene.brollVideoQueries || [],
       scene.brollImagePrompts || [],
@@ -473,12 +522,13 @@ async function processPresenterScene(
   ]);
 
   sceneLog.i2v = {
-    model: I2V_MODEL,
+    model: i2vResult.provider === 'heygen' ? 'heygen-engine-iv' : 'omnihuman-1.5',
+    provider: i2vResult.provider,
     prompt: scene.videoPrompt || '',
     negativePrompt: presenter.negativePrompt || '',
     portraitUrl: presenter.portraitUrl,
     audioUrl: supabaseOnCamUrl,
-    resolution: '720',
+    resolution: i2vResult.provider === 'heygen' ? '1080' : '720',
     durationSec: effectiveOnCamSec,
     taskId: i2vResult.taskId,
     videoUrl: i2vResult.videoUrl,
