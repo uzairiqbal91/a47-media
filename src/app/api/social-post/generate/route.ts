@@ -490,15 +490,15 @@ export async function POST(request: NextRequest) {
 
           const settingDesc = modelAppearance.setting || 'a professional studio'
 
-          // Quality anchors that push Seedance toward photorealism
-          const qualityAnchors = 'Shot on Sony A7IV, 85mm f/1.4 lens, natural window light, 24fps, color graded, fashion lookbook'
+          // Quality anchors: photorealism + smooth motion
+          const qualityAnchors = 'Shot on Sony A7IV, 85mm f/1.4 lens, natural window light, 24fps, color graded, fashion lookbook. Smooth seamless transitions, fluid camera movement, continuous motion without cuts or jumps, steady gimbal tracking shot'
 
-          videoPrompt = `${outfitFirst}, walking confidently in ${settingDesc}. ${videoScript.videoPrompt}. ${qualityAnchors}. No text, no watermarks.`.slice(0, 800)
+          videoPrompt = `${outfitFirst}, walking confidently in ${settingDesc}. ${videoScript.videoPrompt}. ${qualityAnchors}. No text, no watermarks, no abrupt transitions.`.slice(0, 800)
           console.log(`[SocialPost] Using multi-step script: "${videoScript.title}" with outfit: "${modelAppearance.outfit}", hasProductImages=${!!firstFrame}`)
         } else if (imagePrompt) {
-          videoPrompt = `${imagePrompt.slice(0, 400)}. Shot on Sony A7IV, natural lighting, 85mm f/1.4, fashion lookbook style, 24fps. No text or watermarks.`
+          videoPrompt = `${imagePrompt.slice(0, 400)}. Smooth seamless transitions, fluid continuous camera movement, steady gimbal tracking shot, no abrupt cuts. Shot on Sony A7IV, natural lighting, 85mm f/1.4, 24fps. No text or watermarks.`
         } else {
-          videoPrompt = `${topic}. Shot on Sony A7IV, natural lighting, 85mm f/1.4, fashion lookbook style, 24fps, color graded. No text or watermarks.`
+          videoPrompt = `${topic}. Smooth seamless transitions, fluid continuous camera movement, steady gimbal tracking shot, no abrupt cuts. Shot on Sony A7IV, natural lighting, 85mm f/1.4, 24fps, color graded. No text or watermarks.`
         }
 
         // IMPORTANT: If user uploaded product images, use I2V — this is the #1 way
@@ -521,7 +521,7 @@ export async function POST(request: NextRequest) {
             ...(firstFrame ? { firstFrameUrl: firstFrame } : {}),
             ...(lastFrame ? { lastFrameUrl: lastFrame } : {}),
           },
-          'text, words, letters, watermarks, logos, cartoon, anime, 3d render, cgi, illustration, painting, drawing, blurry, distorted, deformed, extra fingers, extra limbs, ugly, low quality',
+          'text, words, letters, watermarks, logos, cartoon, anime, 3d render, cgi, illustration, painting, drawing, blurry, distorted, deformed, extra fingers, extra limbs, ugly, low quality, abrupt cuts, jump cuts, choppy motion, jerky camera, flickering',
         )
 
         console.log(`[SocialPost] Seedance ${mode} submitted: ${videoTaskId} — client will poll for completion`)

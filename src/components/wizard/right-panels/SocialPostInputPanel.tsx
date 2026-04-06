@@ -672,9 +672,9 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
           <div className="flex flex-wrap gap-2">
             <button
               onClick={() => { setContentType('image'); removeUploadedVideo(); resetVideoSteps() }}
-              className={`flex items-center gap-2 px-4 py-2 rounded-lg border text-sm font-sans font-medium transition-all ${
+              className={`flex items-center gap-2 px-4 py-2.5 rounded-lg border-2 text-sm font-sans font-medium transition-all ${
                 contentType === 'image'
-                  ? 'border-primary bg-primary/5 text-foreground ring-1 ring-primary/30'
+                  ? 'border-primary bg-primary text-white'
                   : 'border-border hover:border-primary/40 hover:bg-muted/50 text-muted-foreground'
               }`}
             >
@@ -683,9 +683,9 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
             </button>
             <button
               onClick={() => { setContentType('video'); removeUploadedVideo(); resetVideoSteps() }}
-              className={`flex items-center gap-2 px-4 py-2 rounded-lg border text-sm font-sans font-medium transition-all ${
+              className={`flex items-center gap-2 px-4 py-2.5 rounded-lg border-2 text-sm font-sans font-medium transition-all ${
                 contentType === 'video'
-                  ? 'border-primary bg-primary/5 text-foreground ring-1 ring-primary/30'
+                  ? 'border-primary bg-primary text-white'
                   : 'border-border hover:border-primary/40 hover:bg-muted/50 text-muted-foreground'
               }`}
             >
@@ -694,9 +694,9 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
             </button>
             <button
               onClick={() => { setContentType('upload_video'); resetVideoSteps() }}
-              className={`flex items-center gap-2 px-4 py-2 rounded-lg border text-sm font-sans font-medium transition-all ${
+              className={`flex items-center gap-2 px-4 py-2.5 rounded-lg border-2 text-sm font-sans font-medium transition-all ${
                 contentType === 'upload_video'
-                  ? 'border-primary bg-primary/5 text-foreground ring-1 ring-primary/30'
+                  ? 'border-primary bg-primary text-white'
                   : 'border-border hover:border-primary/40 hover:bg-muted/50 text-muted-foreground'
               }`}
             >
@@ -705,9 +705,19 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
             </button>
           </div>
           {contentType === 'video' && (
-            <p className="text-xs text-muted-foreground font-sans mt-1.5">
-              We&apos;ll generate script options first, then you configure the model appearance before video generation.
-            </p>
+            <div className="mt-2 rounded-lg border border-primary/20 bg-primary/5 p-2.5">
+              <p className="text-xs font-semibold text-primary font-sans mb-1">Video Creation Flow (3 steps):</p>
+              <div className="flex items-center gap-1.5 text-[11px] text-primary/70 font-sans">
+                <span className="bg-primary text-white w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold">1</span>
+                <span>Script Options</span>
+                <ChevronRight className="w-3 h-3" />
+                <span className="bg-primary/20 text-primary w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold">2</span>
+                <span>Model Look</span>
+                <ChevronRight className="w-3 h-3" />
+                <span className="bg-primary/20 text-primary w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold">3</span>
+                <span>Generate</span>
+              </div>
+            </div>
           )}
           {contentType === 'upload_video' && (
             <p className="text-xs text-muted-foreground font-sans mt-1.5">
@@ -886,14 +896,16 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
         </div>
       )}
 
-      {/* Product Image Upload (hidden for upload_video and video — video gets images in appearance step) */}
-      {platform && postType && contentType === 'image' && (
+      {/* Product Image Upload (for image and video — not upload_video) */}
+      {platform && postType && contentType !== 'upload_video' && (
         <div>
           <label className="text-sm font-semibold text-foreground font-sans mb-1 block">
-            Product Images <span className="text-muted-foreground font-normal">(optional)</span>
+            Product Images {contentType === 'video' ? <span className="text-primary font-normal">(recommended for realistic video)</span> : <span className="text-muted-foreground font-normal">(optional)</span>}
           </label>
           <p className="text-xs text-muted-foreground font-sans mb-2">
-            Upload product photos as reference for the generated visual.
+            {contentType === 'video'
+              ? 'Upload real product photos — the model will wear these in the video. Makes the video look much more realistic.'
+              : 'Upload product photos as reference for the generated visual.'}
           </p>
 
           {productImageUrls.length < MAX_PRODUCT_IMAGES && (
@@ -954,7 +966,7 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
           variant="default"
           onClick={handleGenerateScripts}
           disabled={!canGenerateScripts}
-          className="w-full"
+          className="w-full bg-primary hover:bg-primary/90"
           size="lg"
         >
           {scriptsLoading ? (
@@ -964,7 +976,8 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
             </>
           ) : (
             <>
-              Generate Script Options
+              <Video className="w-4 h-4 mr-1" />
+              Step 1: Generate Script Options
               <Sparkles className="w-4 h-4 ml-1" />
             </>
           )}

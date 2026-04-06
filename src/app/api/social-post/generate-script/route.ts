@@ -130,7 +130,7 @@ OUTPUT FORMAT — return valid JSON:
     {
       "title": "Short catchy concept name (3-5 words)",
       "description": "2-3 sentence description of the video concept — what happens visually, the mood, the story arc",
-      "videoPrompt": "Detailed video generation prompt (50-100 words) describing: camera movement, subject actions, lighting, environment, mood. Professional cinematic quality. No text or watermarks."
+      "videoPrompt": "Detailed video generation prompt (50-100 words) describing: smooth continuous camera movement (gimbal/steadicam), subject actions with fluid motion, lighting, environment, mood. Must have seamless transitions — no abrupt cuts or jumps. One continuous flowing shot. Professional cinematic quality. No text or watermarks."
     }
   ],
   "appearanceSuggestions": {
