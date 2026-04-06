@@ -45,7 +45,7 @@ export async function generateSingleImage(
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     const res = await fetch(SEEDREAM_ENDPOINT, {
       method: 'POST',
-      signal: AbortSignal.timeout(60_000), // 60s timeout per Seedream API call
+      signal: AbortSignal.timeout(90_000), // 90s timeout per Seedream API call (reference images need more time)
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${ARK_API_KEY}`,

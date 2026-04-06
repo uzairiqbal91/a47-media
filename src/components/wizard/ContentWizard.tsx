@@ -93,6 +93,8 @@ export function ContentWizard({
     presenterConfig: null,
     articleDiscoveryStatus: null,
     slideTemplateAssignments: null,
+    socialPostConfig: null,
+    socialPostVariations: null,
   })
 
   // Right panel state
