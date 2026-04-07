@@ -83,26 +83,22 @@ export async function POST(request: NextRequest) {
     const ragContext = brandContext || null
     const ragVisual = visualContext || null
 
-    // ── Build prompt ──
-    let systemPrompt = `You are an expert video content strategist for social media. Generate 3 distinct video script concepts and model appearance suggestions for a brand video.
+    // ── Build prompt using Brand Content Architect framework ──
+    let systemPrompt = `### Role: Brand Content Architect & Creative Engineer
+You are an expert Content Strategist specializing in "Brand Cloning." Analyze the Brand Knowledge below to generate high-fidelity video production briefs for ${platform} ${postType}.
 
 PLATFORM: ${platform}
 POST TYPE: ${postType}
 `
 
-    if (lensMarkdown) {
-      systemPrompt += `\n## BRAND VOICE\n${lensMarkdown}\n`
-    }
-    if (brandGuidelines) {
-      systemPrompt += `\n## BRAND GUIDELINES\n${brandGuidelines}\n`
-    }
+    // ── Brand Summary ──
     if (brandSynthesis) {
+      systemPrompt += `\n## BRAND SUMMARY (Core Mission, Audience & USP)\n`
       const identity = brandSynthesis.brand_identity as Record<string, unknown> | undefined
       if (identity) {
-        systemPrompt += `\n## BRAND IDENTITY\n`
-        if (identity.summary) systemPrompt += `Summary: ${identity.summary}\n`
+        if (identity.summary) systemPrompt += `Mission: ${identity.summary}\n`
         if (identity.industry) systemPrompt += `Industry: ${identity.industry}\n`
-        if (identity.positioning) systemPrompt += `Positioning: ${identity.positioning}\n`
+        if (identity.positioning) systemPrompt += `USP: ${identity.positioning}\n`
       }
       const themes = brandSynthesis.key_themes
       if (Array.isArray(themes)) {
@@ -113,45 +109,68 @@ POST TYPE: ${postType}
         systemPrompt += `Target Audience: ${audience.description}\n`
       }
     }
+    if (lensMarkdown) {
+      systemPrompt += `\n## BRAND VOICE DNA\n${lensMarkdown}\n`
+    }
+    if (brandGuidelines) {
+      systemPrompt += `\n## BRAND GUIDELINES\n${brandGuidelines}\n`
+    }
     if (ragContext) {
-      systemPrompt += `\n## BRAND KNOWLEDGE\n${ragContext}\n`
+      systemPrompt += `\n## BRAND KNOWLEDGE — Reference DNA (from Vector DB)\nRetrieved data from previous content analysis — visual style, pacing, transitions, voice:\n${ragContext}\n`
     }
     if (ragVisual) {
-      systemPrompt += `\n## BRAND VISUAL STYLE\n${ragVisual}\n`
+      systemPrompt += `\n## VISUAL LOGIC & AESTHETIC CONTINUITY\nAnalyzed from brand images/documents:\n${ragVisual}\n`
     }
     if (creativeDirection) {
-      systemPrompt += `\n## USER'S CREATIVE DIRECTION\n${creativeDirection}\n`
+      systemPrompt += `\n## USER INPUT — Creative Direction\n${creativeDirection}\n`
     }
 
     systemPrompt += `
+### PILLAR 3 — STRUCTURAL BLUEPRINT (Video Storyboard)
+Break down each video into a 15-30 second storyboard structure:
+
+**The Hook (0-3s):** Must mirror the brand's typical opening style from the Reference DNA above.
+  - Fast cut to product? Text overlay? Cinematic reveal? Match what works for this brand.
+**The Body (3-12s):** How the product/outfit is revealed and showcased.
+  - "The Reveal" — slow pan to full outfit
+  - "The Lifestyle Loop" — model in natural environment
+  - "The Transformation" — before/after or multiple angles
+**The Close (12-15s):** Brand moment or call to action.
+
+**Transition Style:** Based on Reference DNA — whip-pans, zoom-ins, clean cuts, or steady gimbal tracking.
+
+### PILLAR 4 — MULTIMODAL SYNTHESIS & BRAND FIT TEST
+Summarize the Brand Summary into a "Creative Filter." Every script must pass:
+- If brand says "Luxury" → NEVER use "Budget/Discount/Cheap" language or environments
+- If brand says "Streetwear" → NEVER use "Corporate/Formal" settings
+- Match the brand's visual world exactly
+
 OUTPUT FORMAT — return valid JSON:
 {
   "scripts": [
     {
       "title": "Short catchy concept name (3-5 words)",
-      "description": "2-3 sentence description of the video concept — what happens visually, the mood, the story arc",
-      "videoPrompt": "Detailed video generation prompt (50-100 words) describing: smooth continuous camera movement (gimbal/steadicam), subject actions with fluid motion, lighting, environment, mood. Must have seamless transitions — no abrupt cuts or jumps. One continuous flowing shot. Professional cinematic quality. No text or watermarks."
+      "description": "2-3 sentence description — include the Hook, Body, and Close structure. Describe what happens visually, the mood, the story arc.",
+      "videoPrompt": "Detailed video generation prompt (50-100 words). Describe: one continuous gimbal tracking shot, smooth seamless motion, subject actions, lighting, environment. Real fashion film quality — shot on cinema camera, natural lighting, shallow depth of field. No abrupt cuts, no text, no watermarks."
     }
   ],
   "appearanceSuggestions": {
     "genderOptions": ["Female", "Male"],
-    "lookOptions": ["3-4 look/style options based on brand aesthetic, e.g. 'Elegant & Polished', 'Casual Chic', 'Bold & Editorial'"],
-    "outfitSuggestions": ["2-3 outfit descriptions that match the brand and topic"],
-    "settingSuggestions": ["3-4 setting/environment options that fit the brand world"]
+    "lookOptions": ["3-4 look/style options matching the brand aesthetic from Reference DNA"],
+    "outfitSuggestions": ["2-3 SPECIFIC outfit descriptions from the brand's actual products in the brand docs — not generic"],
+    "settingSuggestions": ["3-4 setting/environment options from the brand world — match Reference DNA"]
   }
 }
 
 RULES:
-1. Each script should feel distinct: (1) Safe/classic approach, (2) Trendy/engaging approach, (3) Bold/creative approach
-2. Video prompts must describe VISUAL MOTION — camera movements, subject actions, transitions
-3. Never mention text, captions, logos, or watermarks in video prompts
-4. Appearance suggestions should match the brand's visual identity and target audience
-5. Settings should reflect the brand world (e.g. luxury → high-end showroom, streetwear → urban environment)
-6. Use the brand knowledge above to make suggestions authentically on-brand
-7. Video prompts should describe SHORT clips (5-10 seconds) suitable for ${platform} reels
-8. If the brand is fashion/clothing, the video MUST focus on the outfit — how the fabric moves, how it fits the model, the details of the garment. The clothing is the STAR of the video.
-9. Video prompts should aim for REAL fashion film quality — editorial photography, natural lighting, shallow depth of field, shot on cinema camera. NOT AI-looking.
-10. Outfit suggestions must be SPECIFIC real clothing items the brand sells (from brand docs). Not generic descriptions.`
+1. Each script = distinct approach: (1) Classic/safe, (2) Trendy/engaging, (3) Bold/creative
+2. The clothing/product is the STAR — video must showcase how fabric moves, how it fits, the details
+3. Video prompts MUST describe one continuous flowing shot — smooth gimbal tracking, NO abrupt cuts or jumps
+4. Outfit suggestions MUST reference SPECIFIC items from the brand docs, not generic descriptions
+5. Settings must match the brand world from Reference DNA
+6. Aim for REAL fashion film quality — editorial photography, NOT AI-looking
+7. Include music/audio direction in each description (e.g., "ambient lo-fi beat," "upbeat fashion runway track")
+8. Short clips: 5-10 seconds suitable for ${platform} reels`
 
     const userPrompt = `Create 3 video script concepts for a ${platform} ${postType} about: ${topic}`
 

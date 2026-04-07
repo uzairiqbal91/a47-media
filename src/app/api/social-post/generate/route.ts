@@ -93,66 +93,34 @@ function buildSystemPrompt(
   videoScript?: VideoScript | null,
   modelAppearance?: ModelAppearance | null,
 ): string {
-  let prompt = `You are an expert social media content creator. Generate 3 variations of a social media post.
+  // ════════════════════════════════════════════════════════════
+  // Brand Content Architect & Creative Engineer
+  // Analyzes Brand Knowledge to generate high-fidelity
+  // production briefs for Instagram Posts and Reels.
+  // ════════════════════════════════════════════════════════════
 
-Each variation should have a different tone/approach while maintaining the brand voice.
+  let prompt = `### Role: Brand Content Architect & Creative Engineer
+You are an expert Content Strategist specializing in "Brand Cloning." Your task is to analyze the Brand Knowledge and Brand Summary below to generate high-fidelity production briefs for ${platform} ${postType}.
 
 ${PLATFORM_RULES[platform]}
 
 POST TYPE: ${postType}
 `
 
-  // ── Brand Voice (House Lens) ──
-  if (lensMarkdown) {
-    prompt += `\n## CREATOR LENS (Brand Voice)\n${lensMarkdown}\n`
-  }
-
-  // ── Brand Guidelines (from Brand Kit) ──
-  if (brandGuidelines) {
-    prompt += `\n## BRAND GUIDELINES\n${brandGuidelines}\n`
-  }
-
-  // ── Brand Colors ──
-  if (brandColors) {
-    prompt += `\n## BRAND COLORS\n${JSON.stringify(brandColors)}\n`
-  }
-
-  // ── Brand Synthesis (AI-generated brand profile from uploaded documents) ──
+  // ── Brand Summary (core identity) ──
   if (brandSynthesis) {
-    prompt += `\n## BRAND PROFILE (synthesized from brand documents)\n`
+    prompt += `\n## BRAND SUMMARY (Core Mission, Audience & USP)\n`
 
     const identity = brandSynthesis.brand_identity as Record<string, unknown> | undefined
     if (identity) {
-      if (identity.summary) prompt += `**Brand Summary**: ${identity.summary}\n`
+      if (identity.summary) prompt += `**Mission**: ${identity.summary}\n`
       if (identity.industry) prompt += `**Industry**: ${identity.industry}\n`
-      if (identity.positioning) prompt += `**Positioning**: ${identity.positioning}\n`
-    }
-
-    const voice = brandSynthesis.voice_and_tone as Record<string, unknown> | undefined
-    if (voice) {
-      prompt += `\n**Voice & Tone**:\n`
-      if (Array.isArray(voice.characteristics)) {
-        prompt += `- Characteristics: ${voice.characteristics.join(', ')}\n`
-      }
-      if (Array.isArray(voice.sample_phrases)) {
-        prompt += `- Sample phrases: ${voice.sample_phrases.map((p: string) => `"${p}"`).join(', ')}\n`
-      }
-      if (Array.isArray(voice.dos)) {
-        prompt += `- Do: ${voice.dos.join('; ')}\n`
-      }
-      if (Array.isArray(voice.donts)) {
-        prompt += `- Don't: ${voice.donts.join('; ')}\n`
-      }
-    }
-
-    const themes = brandSynthesis.key_themes
-    if (Array.isArray(themes)) {
-      prompt += `\n**Key Themes**: ${themes.join(', ')}\n`
+      if (identity.positioning) prompt += `**USP/Positioning**: ${identity.positioning}\n`
     }
 
     const audience = brandSynthesis.target_audience as Record<string, unknown> | undefined
     if (audience) {
-      if (audience.description) prompt += `\n**Target Audience**: ${audience.description}\n`
+      if (audience.description) prompt += `**Target Audience**: ${audience.description}\n`
       if (Array.isArray(audience.segments)) {
         prompt += `- Segments: ${audience.segments.join(', ')}\n`
       }
@@ -160,36 +128,76 @@ POST TYPE: ${postType}
 
     const values = brandSynthesis.values_and_principles
     if (Array.isArray(values)) {
-      prompt += `\n**Values**: ${values.join(', ')}\n`
+      prompt += `**Values**: ${values.join(', ')}\n`
+    }
+
+    const themes = brandSynthesis.key_themes
+    if (Array.isArray(themes)) {
+      prompt += `**Key Themes**: ${themes.join(', ')}\n`
     }
 
     const contentGuidelines = brandSynthesis.content_guidelines as Record<string, unknown> | undefined
     if (contentGuidelines) {
       if (Array.isArray(contentGuidelines.topics_to_cover)) {
-        prompt += `\n**Topics to cover**: ${contentGuidelines.topics_to_cover.join(', ')}\n`
+        prompt += `**Topics to cover**: ${contentGuidelines.topics_to_cover.join(', ')}\n`
       }
       if (Array.isArray(contentGuidelines.topics_to_avoid)) {
-        prompt += `**Topics to avoid**: ${contentGuidelines.topics_to_avoid.join(', ')}\n`
-      }
-      if (Array.isArray(contentGuidelines.style_notes)) {
-        prompt += `**Style notes**: ${contentGuidelines.style_notes.join('; ')}\n`
+        prompt += `**Topics to AVOID**: ${contentGuidelines.topics_to_avoid.join(', ')}\n`
       }
     }
   }
 
-  // ── RAG Brand Knowledge (retrieved from uploaded documents via vector search) ──
+  // ── Brand Voice / Lens (Linguistic DNA) ──
+  if (lensMarkdown) {
+    prompt += `\n## BRAND VOICE DNA (House Lens)\n${lensMarkdown}\n`
+  }
+
+  if (brandSynthesis) {
+    const voice = brandSynthesis.voice_and_tone as Record<string, unknown> | undefined
+    if (voice) {
+      prompt += `\n## LINGUISTIC FINGERPRINT\n`
+      if (Array.isArray(voice.characteristics)) {
+        prompt += `- Voice Characteristics: ${voice.characteristics.join(', ')}\n`
+      }
+      if (Array.isArray(voice.sample_phrases)) {
+        prompt += `- Brand Phrases (use these exact patterns): ${voice.sample_phrases.map((p: string) => `"${p}"`).join(', ')}\n`
+      }
+      if (Array.isArray(voice.dos)) {
+        prompt += `- DO: ${voice.dos.join('; ')}\n`
+      }
+      if (Array.isArray(voice.donts)) {
+        prompt += `- DON'T: ${voice.donts.join('; ')}\n`
+      }
+      if (Array.isArray(voice.characteristics)) {
+        const style = voice.characteristics as string[]
+        prompt += `- If brand uses "${style[0] || 'casual'}" terminology, NEVER use "${style.includes('formal') ? 'casual' : 'corporate'}" terminology.\n`
+      }
+    }
+  }
+
+  // ── Brand Guidelines ──
+  if (brandGuidelines) {
+    prompt += `\n## BRAND GUIDELINES\n${brandGuidelines}\n`
+  }
+
+  // ── Brand Colors (Visual Palette) ──
+  if (brandColors) {
+    prompt += `\n## BRAND COLOR PALETTE\n${JSON.stringify(brandColors)}\nUse these exact colors when describing visual environments, backgrounds, and styling.\n`
+  }
+
+  // ── Brand Knowledge from Vector DB (Reference DNA) ──
   if (brandContext) {
-    prompt += `\n## BRAND KNOWLEDGE (from uploaded brand documents)\n${brandContext}\n`
+    prompt += `\n## BRAND KNOWLEDGE — Reference DNA (from Vector DB)\nThis is retrieved data from previous brand content analysis — visual style, pacing, transitions, voice patterns:\n${brandContext}\n`
   }
 
-  // ── Visual Style Context (from brand document visual analysis) ──
+  // ── Visual Style Context ──
   if (visualContext) {
-    prompt += `\n## BRAND VISUAL STYLE (analyzed from brand images & documents)\n${visualContext}\n`
+    prompt += `\n## VISUAL LOGIC & AESTHETIC CONTINUITY\nAnalyzed from brand images & documents — replicate this style:\n${visualContext}\n`
   }
 
-  // ── Creative Direction from the user ──
+  // ── Creative Direction from user ──
   if (creativeDirection) {
-    prompt += `\n## CREATIVE DIRECTION (from the user)\nThe user has provided these specific creative instructions — FOLLOW THEM:\n${creativeDirection}\n`
+    prompt += `\n## USER INPUT — Creative Direction\nThe user has provided these specific instructions — FOLLOW THEM:\n${creativeDirection}\n`
   }
 
   // ── Video concept context (from multi-step flow) ──
@@ -198,7 +206,7 @@ POST TYPE: ${postType}
 Title: "${videoScript.title}"
 Description: ${videoScript.description}
 
-Your captions MUST be written specifically for THIS video concept. Reference the visual story, mood, and action described above. The captions should complement what the viewer will see in the video.\n`
+Your captions MUST be written specifically for THIS video concept. Reference the visual story, mood, and action. The captions should complement what the viewer sees.\n`
   }
   if (modelAppearance) {
     const parts = [
@@ -208,39 +216,43 @@ Your captions MUST be written specifically for THIS video concept. Reference the
       modelAppearance.setting && `Setting: ${modelAppearance.setting}`,
       modelAppearance.additionalDetails && `Details: ${modelAppearance.additionalDetails}`,
     ].filter(Boolean).join('\n')
-    prompt += `\n## MODEL APPEARANCE (user configured this)
+    prompt += `\n## MODEL APPEARANCE
 ${parts}
 
-The video features a model wearing the specific outfit above. Your captions should reference the outfit, look, and setting naturally — as if describing a real fashion shoot. Focus on the clothing and how it makes the wearer feel.\n`
+The video features a model wearing the specific outfit above. Your captions should reference the outfit, look, and setting naturally — focus on how the clothing makes the wearer feel.\n`
   }
 
-  // Shared rules for all content types
-  const postRules = `
-Generate exactly 3 variations. Each should feel distinct in approach:
-1. Safe/professional — reliable, on-brand
-2. Engaging/conversational — more personality, storytelling
-3. Bold/creative — edgier take, pattern-interrupt
+  // ════════════════════════════════════════════════════════════
+  // PILLAR 1: Linguistic Resonance (The Voice)
+  // ════════════════════════════════════════════════════════════
+  const captionRules = `
+### PILLAR 1 — LINGUISTIC RESONANCE (The Voice)
+Extract the exact reading level, emoji density, and CTA style from the brand knowledge above.
+Generate exactly 3 caption variations with distinct approaches:
+1. **Short & Punchy** — concise, direct, hook-first. Minimal words, maximum impact.
+2. **Storytelling** — narrative arc, emotional connection, draws the reader in.
+3. **Engagement-Focused** — question-driven, invites comments/shares, community-building CTA.
 
-CRITICAL — USE THE BRAND KNOWLEDGE:
-- Your post MUST reflect the brand's voice, tone, and personality from the lens AND brand documents above
-- Use the brand's sample phrases, key themes, and positioning to make the post sound authentically on-brand
-- Reference topics the brand covers and avoid topics the brand avoids
-- Match the target audience's language and interests
+BRAND FIT TEST — every caption must pass:
+- Does it sound like the brand wrote it? (Match the linguistic fingerprint above)
+- Does it match the brand's positioning? (If "Luxury," NEVER use "Budget/Discount/Cheap" language)
+- Would it look natural on the brand's existing ${platform} feed?
 
-ABSOLUTE RULES FOR POST CONTENT:
-- NEVER mention AI, artificial intelligence, machine learning, or automation in the post text
-- NEVER say "AI-powered", "AI-generated", "AI-driven" or similar
+ABSOLUTE RULES:
+- NEVER mention AI, artificial intelligence, or automation
+- NEVER say "AI-powered", "AI-generated", "AI-driven"
 - NEVER reference that the content was created by AI or any tool
-- The post must read as if a human brand expert wrote it naturally
 - NEVER use AI vocabulary: delve, tapestry, landscape (abstract), pivotal, crucial, testament, foster, garner, vibrant, groundbreaking, game-changing
-- Sound human, not like a corporate press release
+- Sound human — not like a corporate press release
 - Every word must earn its place — no filler
-- Match the brand voice from the lens and brand documents above`
+- Match the brand's emoji density (if brand uses none, use none)`
 
-  // For upload_video, skip image prompt entirely — user already has their video
+  // For upload_video, skip image prompt — user has their own video
   if (contentType === 'upload_video') {
     prompt += `
-NOTE: The user has already filmed their own video for this post. You do NOT need to generate any image or video prompt. Focus ONLY on writing amazing captions, hashtags, and post text that will maximize engagement for their video content.
+NOTE: The user has already filmed their own video. Focus ONLY on writing captions.
+
+${captionRules}
 
 OUTPUT FORMAT — return valid JSON:
 {
@@ -248,40 +260,53 @@ OUTPUT FORMAT — return valid JSON:
     {
       "text": "The post text (ready to copy-paste)",
       "hashtags": ["relevant", "hashtags", "without_hash_symbol"],
-      "tone": "short tone descriptor (e.g. 'Professional', 'Conversational', 'Bold')"
+      "tone": "Short & Punchy | Storytelling | Engagement-Focused"
     }
   ]
 }
-${postRules}
 `
   } else {
-    const visualTarget = contentType === 'video'
-      ? `This will be used as a first frame for a short video/reel on ${platform}. The image should be a single compelling still frame that will look great when animated with subtle motion. Avoid complex text, multiple focal points, or cluttered compositions.`
-      : `This image must work for ${platform}.`
+    // ════════════════════════════════════════════════════════════
+    // PILLAR 2: Visual Logic & Aesthetic Continuity
+    // ════════════════════════════════════════════════════════════
+    const visualInstructions = contentType === 'video'
+      ? `### PILLAR 2 — VISUAL LOGIC (Video First Frame)
+Generate an image prompt for the video's opening frame on ${platform}.
+- **Product Showcase**: If brand uses high-contrast minimalist backgrounds, describe similar environments.
+- **Lifestyle/Model**: Describe the specific "vibe" (e.g., "Candid urban photography," "High-key studio lighting").
+- Define the Color Palette based on the brand's analyzed posts.
+- This frame will be animated into a short video — keep it simple, one focal point.`
+      : `### PILLAR 2 — VISUAL LOGIC (Static Image)
+Generate an image prompt matching the brand's visual DNA for ${platform}.
+- **Product Showcase**: If brand uses high-contrast minimalist backgrounds, describe similar environments.
+- **Lifestyle/Model**: Describe the specific "vibe" (e.g., "Candid urban photography," "High-key studio lighting").
+- Define the Color Palette based on the brand's analyzed posts.
+- Match the exact aesthetic from VISUAL LOGIC section above.`
 
     prompt += `
+${captionRules}
+
+${visualInstructions}
+
+IMAGE PROMPT RULES:
+- Replicate the brand's imagery style, color palette, mood, and composition
+- Use the exact brand colors from the palette above
+- NEVER describe text, typography, logos, or watermarks in the image
+- Aim for natural, editorial, authentic visuals — NOT AI-looking
+- The image should feel like it belongs on the brand's existing ${platform} feed
+${creativeDirection ? `- INCORPORATE the user's creative direction: environment, model, styling, mood` : ''}
+
 OUTPUT FORMAT — return valid JSON:
 {
   "variations": [
     {
       "text": "The post text (ready to copy-paste)",
       "hashtags": ["relevant", "hashtags", "without_hash_symbol"],
-      "tone": "short tone descriptor (e.g. 'Professional', 'Conversational', 'Bold')"
+      "tone": "Short & Punchy | Storytelling | Engagement-Focused"
     }
   ],
-  "image_prompt": "A single image generation prompt (100-200 words) describing the perfect visual to accompany these posts. Be specific about: subject, composition, lighting, color palette, style/aesthetic. ${visualTarget} Do NOT include any text, words, letters, logos, or watermarks in the image description. Base the visual style on the BRAND VISUAL STYLE section above."
+  "image_prompt": "A detailed image generation prompt (100-200 words) describing: subject, composition, lighting, color palette, style/aesthetic. No text or watermarks."
 }
-${postRules}
-
-IMAGE PROMPT RULES — MATCH BRAND VISUAL STYLE:
-- Study the BRAND VISUAL STYLE section above carefully — replicate the same imagery style, color palette, mood, and composition
-- If brand uses photography style, describe a photographic image. If brand uses illustration, describe an illustration
-- Use the exact brand colors mentioned in brand documents / brand kit
-- Match the visual tone (e.g. warm & editorial, clean & minimal, bold & vibrant)
-- NEVER describe text, typography, logos, or watermarks in the image
-- The image should feel like it belongs on the brand's existing ${platform} feed
-- Do NOT make it look AI-generated — aim for natural, editorial, authentic photography/visuals
-${creativeDirection ? `- INCORPORATE the user's creative direction: environment, model, styling, mood — everything they specified above` : ''}
 `
   }
 
