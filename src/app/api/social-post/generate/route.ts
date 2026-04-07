@@ -21,6 +21,9 @@ interface GenerateRequest {
   uploadedVideoUrl?: string
   videoScript?: VideoScript
   modelAppearance?: ModelAppearance
+  templateId?: string
+  slideCount?: number
+  carouselImageMode?: 'direct' | 'ai'
 }
 
 const PLATFORM_RULES: Record<SocialPlatform, string> = {
@@ -92,6 +95,7 @@ function buildSystemPrompt(
   contentType: SocialContentType,
   videoScript?: VideoScript | null,
   modelAppearance?: ModelAppearance | null,
+  hasProductImages?: boolean,
 ): string {
   // ════════════════════════════════════════════════════════════
   // Brand Content Architect & Creative Engineer
@@ -283,10 +287,21 @@ Generate an image prompt matching the brand's visual DNA for ${platform}.
 - Define the Color Palette based on the brand's analyzed posts.
 - Match the exact aesthetic from VISUAL LOGIC section above.`
 
+    // When user uploaded product images, tell AI to describe the EXACT product
+    const productImageRule = hasProductImages
+      ? `\n\nCRITICAL — PRODUCT REFERENCE IMAGES UPLOADED:
+The user has uploaded reference images of their ACTUAL product/clothing. The image prompt MUST:
+- Describe the EXACT same product shown in the reference images — same color, same fabric, same design, same style
+- DO NOT invent different clothes, different colors, or different products
+- The reference images ARE the product — your prompt must describe THAT specific item being worn/displayed
+- Focus on the setting, lighting, model pose, and composition — but the PRODUCT must match the uploaded images exactly
+- Example: If reference shows a red silk dupatta, describe "red silk dupatta" not "blue chiffon scarf"`
+      : ''
+
     prompt += `
 ${captionRules}
 
-${visualInstructions}
+${visualInstructions}${productImageRule}
 
 IMAGE PROMPT RULES:
 - Replicate the brand's imagery style, color palette, mood, and composition
@@ -294,6 +309,7 @@ IMAGE PROMPT RULES:
 - NEVER describe text, typography, logos, or watermarks in the image
 - Aim for natural, editorial, authentic visuals — NOT AI-looking
 - The image should feel like it belongs on the brand's existing ${platform} feed
+${hasProductImages ? `- MATCH THE EXACT PRODUCT from the uploaded reference images — same garment, same color, same fabric, same design. Do NOT change or substitute the product.` : ''}
 ${creativeDirection ? `- INCORPORATE the user's creative direction: environment, model, styling, mood` : ''}
 
 OUTPUT FORMAT — return valid JSON:
@@ -323,10 +339,219 @@ export async function POST(request: NextRequest) {
     }
 
     const body: GenerateRequest = await request.json()
-    const { platform, postType, topic, lensId, contentType = 'image', creativeDirection, productImageUrls, uploadedVideoUrl, videoScript, modelAppearance } = body
+    const { platform, postType, topic, lensId, contentType = 'image', creativeDirection, productImageUrls, uploadedVideoUrl, videoScript, modelAppearance, templateId, slideCount = 5, carouselImageMode = 'direct' } = body
 
     if (!platform || !postType || !topic) {
       return NextResponse.json({ error: 'Missing required fields' }, { status: 400 })
+    }
+
+    // ── CAROUSEL FAST PATH — skip AI caption generation, just create DB rows ──
+    if (contentType === 'carousel' && videoScript) {
+      try {
+        const serviceClient = await createServiceClient()
+        const hasTemplate = !!templateId
+        const slideTexts: { headline: string; body: string }[] = (videoScript as any).slideTexts || []
+
+        // Fetch template (if selected) + user's lens/format in parallel
+        const [tplResult, layersResult, userLens, graphicFormat] = await Promise.all([
+          hasTemplate
+            ? serviceClient.from('figma_templates').select('id, name, width, height').eq('id', templateId).single()
+            : Promise.resolve({ data: null, error: null }),
+          hasTemplate
+            ? serviceClient.from('figma_template_layers').select('layer_key, name, layer_type, input_name').eq('template_id', templateId).order('layer_order', { ascending: true })
+            : Promise.resolve({ data: [], error: null }),
+          serviceClient
+            .from('lenses')
+            .select('id, lens_versions!inner ( id )')
+            .eq('publisher_id', user.id)
+            .is('archived_at', null)
+            .order('created_at', { ascending: false })
+            .limit(1)
+            .single(),
+          serviceClient
+            .from('format_specs')
+            .select('id')
+            .eq('format', 'graphic')
+            .eq('is_active', true)
+            .limit(1)
+            .single(),
+        ])
+
+        const tpl = tplResult.data
+        const layers = (layersResult.data as any[]) || []
+        const textLayers = layers.filter((l: any) => l.layer_type === 'text')
+        const imageLayers = layers.filter((l: any) => l.layer_type === 'image')
+
+        // Semantic matching for text layers (when template exists)
+        let headlineLayer: any = null
+        let bodyLayer: any = null
+        if (hasTemplate && textLayers.length > 0) {
+          const headlineAliases = ['headline', 'title', 'heading', 'main_text', 'slide_title']
+          const bodyAliases = ['body', 'content', 'text', 'body_text', 'copy', 'paragraph', 'subheadline', 'subtitle', 'sub_heading', 'description', 'sub_text']
+          function findLayerByRole(layerList: any[], aliases: string[]): any | null {
+            for (const layer of layerList) {
+              const name = (layer.input_name || layer.layer_key || '').toLowerCase().replace(/[_\s-]/g, '')
+              if (aliases.some(a => a.replace(/[_\s-]/g, '') === name)) return layer
+            }
+            return null
+          }
+          headlineLayer = findLayerByRole(textLayers, headlineAliases) || textLayers[0]
+          bodyLayer = findLayerByRole(textLayers, bodyAliases) || textLayers[1]
+        }
+
+        // Build carousel slides
+        const carouselSlides = Array.from({ length: slideCount }).map((_, i) => {
+          const slideText = slideTexts[i] || { headline: '', body: '' }
+          const content: Record<string, string> = {}
+          const wordCounts: Record<string, number> = {}
+
+          if (hasTemplate && headlineLayer) {
+            const key = headlineLayer.input_name || headlineLayer.layer_key
+            content[key] = slideText.headline
+            wordCounts[key] = slideText.headline.split(/\s+/).filter(Boolean).length
+          } else {
+            // No template — use generic keys
+            content['headline'] = slideText.headline
+            content['body'] = slideText.body
+            wordCounts['headline'] = slideText.headline.split(/\s+/).filter(Boolean).length
+            wordCounts['body'] = slideText.body.split(/\s+/).filter(Boolean).length
+          }
+          if (hasTemplate && bodyLayer && bodyLayer !== headlineLayer) {
+            const key = bodyLayer.input_name || bodyLayer.layer_key
+            content[key] = slideText.body
+            wordCounts[key] = slideText.body.split(/\s+/).filter(Boolean).length
+          }
+
+          // Assign product images
+          let imageUrl: string | undefined
+          if (carouselImageMode === 'direct' && productImageUrls?.length) {
+            imageUrl = productImageUrls[i % productImageUrls.length]
+            content['image'] = imageUrl
+            content['image_url'] = imageUrl
+            if (hasTemplate) {
+              const imgLayer = imageLayers[0]
+              if (imgLayer?.input_name) content[imgLayer.input_name] = imageUrl
+            }
+          }
+
+          return {
+            position: i + 1,
+            template_id: templateId || '',
+            content,
+            word_counts: wordCounts,
+            image_url: imageUrl,
+          }
+        })
+
+        // Build proper CarouselCopy
+        const carouselCopy = {
+          story_summary: videoScript.description || topic,
+          slides: carouselSlides,
+          figma_template_mode: true,
+        }
+
+        // Build proper CarouselStructure matching the type
+        const carouselStructure = {
+          graphic_format: 'social_carousel',
+          total_slides: slideCount,
+          news_category: 'lifestyle' as const,
+          tone: 'neutral' as const,
+          slides: carouselSlides.map((s, i) => ({
+            position: i + 1,
+            slide_type: (i === 0 ? 'intro' : i === slideCount - 1 ? 'end_slide' : 'content') as 'intro' | 'content' | 'end_slide',
+            template_id: templateId || '',
+            content: s.content,
+            requires_image: imageLayers.length > 0,
+          })),
+        }
+
+        // Generated image URLs
+        let generatedImageUrls: string[]
+        if (carouselImageMode === 'direct' && productImageUrls?.length) {
+          generatedImageUrls = carouselSlides.map(s => s.image_url || '')
+        } else {
+          generatedImageUrls = carouselSlides.map(() => '')
+        }
+
+        const lensVersionId = userLens.data
+          ? ((userLens.data as any).lens_versions?.[0]?.id || (userLens.data as any).lens_versions?.id)
+          : null
+        const formatSpecId = graphicFormat.data?.id || null
+
+        // Create run + content_output
+        const { data: run, error: runError } = await serviceClient
+          .from('runs')
+          .insert({
+            publisher_id: user.id,
+            status: 'completed',
+            ...(lensVersionId ? { lens_version_id: lensVersionId } : {}),
+            ...(formatSpecId ? { format_spec_id: formatSpecId } : {}),
+          })
+          .select('id')
+          .single()
+
+        if (runError || !run) {
+          console.error('[SocialPost] Failed to create run for carousel:', runError)
+          return NextResponse.json({ error: 'Failed to create carousel run' }, { status: 500 })
+        }
+
+        const { error: contentError } = await serviceClient
+          .from('content_outputs')
+          .insert({
+            run_id: run.id,
+            carousel_structure: carouselStructure,
+            carousel_copy: carouselCopy,
+            generated_image_urls: generatedImageUrls,
+            content: 'CAROUSEL_FORMAT',
+            version_number: 1,
+            is_current: true,
+            status: 'final',
+          })
+
+        if (contentError) {
+          console.error('[SocialPost] Failed to create carousel content_output:', contentError)
+          return NextResponse.json({ error: 'Failed to save carousel data' }, { status: 500 })
+        }
+
+        console.log(`[SocialPost] Carousel created: runId=${run.id}, slides=${slideCount}, template=${tpl?.name || 'none'}, imageMode=${carouselImageMode}`)
+
+        // Return immediately — no AI caption generation needed
+        // Use the concept description as a simple caption
+        const variations = [
+          {
+            id: `var-0-${Date.now()}`,
+            text: videoScript.description || topic,
+            hashtags: [],
+            characterCount: (videoScript.description || topic).length,
+            tone: 'Carousel Caption',
+          },
+        ]
+
+        // Return slide preview data for inline rendering
+        const carouselPreview = {
+          templateId: templateId || '',
+          slides: carouselSlides.map(s => ({
+            content: s.content,
+            imageUrl: s.image_url,
+          })),
+        }
+
+        return NextResponse.json({
+          success: true,
+          variations,
+          imageUrl: null,
+          videoTaskId: null,
+          brandKnowledgeUsed: [],
+          carouselRunId: run.id,
+          carouselPreview,
+        })
+      } catch (carouselErr) {
+        console.error('[SocialPost] Carousel creation failed:', carouselErr)
+        return NextResponse.json(
+          { error: carouselErr instanceof Error ? carouselErr.message : 'Carousel creation failed' },
+          { status: 500 },
+        )
+      }
     }
 
     // ── Fetch ALL brand knowledge in parallel ──
@@ -452,6 +677,7 @@ export async function POST(request: NextRequest) {
       contentType,
       videoScript || null,
       modelAppearance || null,
+      !!(productImageUrls?.length),
     )
 
     const userPrompt = `Create a ${postType} for ${platform} about: ${topic}`
@@ -515,15 +741,15 @@ export async function POST(request: NextRequest) {
 
           const settingDesc = modelAppearance.setting || 'a professional studio'
 
-          // Quality anchors: photorealism + smooth motion
-          const qualityAnchors = 'Shot on Sony A7IV, 85mm f/1.4 lens, natural window light, 24fps, color graded, fashion lookbook. Smooth seamless transitions, fluid camera movement, continuous motion without cuts or jumps, steady gimbal tracking shot'
+          // Quality anchors: photorealism + smooth fabric motion + smooth transitions
+          const qualityAnchors = 'Shot on Sony A7IV, 85mm f/1.4 lens, natural window light, 24fps, color graded, fashion lookbook. Fabric flowing naturally with body movement, cloth draping smoothly, dupatta and garments moving gracefully with gentle wind and walking motion, soft natural fabric physics. Smooth seamless transitions, fluid camera movement, continuous motion without cuts or jumps, steady gimbal tracking shot, slow-motion fabric detail'
 
-          videoPrompt = `${outfitFirst}, walking confidently in ${settingDesc}. ${videoScript.videoPrompt}. ${qualityAnchors}. No text, no watermarks, no abrupt transitions.`.slice(0, 800)
+          videoPrompt = `${outfitFirst}, walking gracefully in ${settingDesc}, fabric flowing naturally with each step, garments draping and moving smoothly with the body. ${videoScript.videoPrompt}. ${qualityAnchors}. No text, no watermarks, no abrupt transitions, no stiff clothing.`.slice(0, 900)
           console.log(`[SocialPost] Using multi-step script: "${videoScript.title}" with outfit: "${modelAppearance.outfit}", hasProductImages=${!!firstFrame}`)
         } else if (imagePrompt) {
-          videoPrompt = `${imagePrompt.slice(0, 400)}. Smooth seamless transitions, fluid continuous camera movement, steady gimbal tracking shot, no abrupt cuts. Shot on Sony A7IV, natural lighting, 85mm f/1.4, 24fps. No text or watermarks.`
+          videoPrompt = `${imagePrompt.slice(0, 400)}. Fabric flowing naturally, garments moving smoothly with body motion, soft cloth physics. Smooth seamless transitions, fluid continuous camera movement, steady gimbal tracking shot, no abrupt cuts. Shot on Sony A7IV, natural lighting, 85mm f/1.4, 24fps. No text or watermarks.`
         } else {
-          videoPrompt = `${topic}. Smooth seamless transitions, fluid continuous camera movement, steady gimbal tracking shot, no abrupt cuts. Shot on Sony A7IV, natural lighting, 85mm f/1.4, 24fps, color graded. No text or watermarks.`
+          videoPrompt = `${topic}. Fabric flowing naturally, garments moving smoothly with body motion, soft cloth physics. Smooth seamless transitions, fluid continuous camera movement, steady gimbal tracking shot, no abrupt cuts. Shot on Sony A7IV, natural lighting, 85mm f/1.4, 24fps, color graded. No text or watermarks.`
         }
 
         // IMPORTANT: If user uploaded product images, use I2V — this is the #1 way
@@ -546,19 +772,38 @@ export async function POST(request: NextRequest) {
             ...(firstFrame ? { firstFrameUrl: firstFrame } : {}),
             ...(lastFrame ? { lastFrameUrl: lastFrame } : {}),
           },
-          'text, words, letters, watermarks, logos, cartoon, anime, 3d render, cgi, illustration, painting, drawing, blurry, distorted, deformed, extra fingers, extra limbs, ugly, low quality, abrupt cuts, jump cuts, choppy motion, jerky camera, flickering',
+          'text, words, letters, watermarks, logos, cartoon, anime, 3d render, cgi, illustration, painting, drawing, blurry, distorted, deformed, extra fingers, extra limbs, ugly, low quality, abrupt cuts, jump cuts, choppy motion, jerky camera, flickering, stiff clothing, frozen fabric, rigid garments, unnatural cloth movement, static dupatta',
         )
 
         console.log(`[SocialPost] Seedance ${mode} submitted: ${videoTaskId} — client will poll for completion`)
       } catch (vidErr) {
         console.error('[SocialPost] Video submission failed:', vidErr)
+        // Return the error to the client instead of silently swallowing
+        return NextResponse.json({
+          success: true,
+          variations,
+          imageUrl: null,
+          videoTaskId: null,
+          brandKnowledgeUsed,
+          videoError: vidErr instanceof Error ? vidErr.message : 'Video generation failed',
+        })
       }
-    } else if (contentType === 'image' && imagePrompt && isSeedreamConfigured()) {
+    } else if (contentType === 'image' && isSeedreamConfigured()) {
       // ── Image: Seedream image generation ──
+      // Priority: use selected concept's imagePrompt > AI-generated image_prompt > fallback
+      const effectiveImagePrompt = videoScript?.imagePrompt || imagePrompt || `Product photo for ${platform} post about: ${topic}. Editorial fashion photography, natural lighting, high quality.`
       try {
         const noTextSuffix = '. No text, no words, no letters, no captions, no titles, no watermarks in the image.'
-        const fullPrompt = (imagePrompt + noTextSuffix).slice(0, 1000)
-        const negativePrompt = 'text, words, letters, captions, titles, watermarks, logos, headings, descriptions'
+        // When product images are uploaded, prepend instruction to match the exact product
+        const productMatchPrefix = productImageUrls?.length
+          ? 'Using the exact same product from the reference image — same garment, same color, same fabric, same pattern, same design. Do not change the product. '
+          : ''
+        const fullPrompt = (productMatchPrefix + effectiveImagePrompt + noTextSuffix).slice(0, 1200)
+        const negativePrompt = productImageUrls?.length
+          ? 'text, words, letters, captions, titles, watermarks, logos, headings, descriptions, different clothing, wrong color, substituted product, altered design'
+          : 'text, words, letters, captions, titles, watermarks, logos, headings, descriptions'
+
+        console.log(`[SocialPost] Image generation: usingSelectedConcept=${!!videoScript?.imagePrompt}, hasProductImages=${!!productImageUrls?.length}`)
 
         const { tempUrl } = await generateSingleImage(
           fullPrompt,
@@ -574,6 +819,14 @@ export async function POST(request: NextRequest) {
         imageUrl = await downloadAndReupload(tempUrl, storagePath, serviceClient, STORAGE_BUCKET)
       } catch (imgErr) {
         console.error('Social post image generation failed:', imgErr)
+        return NextResponse.json({
+          success: true,
+          variations,
+          imageUrl: null,
+          videoTaskId: null,
+          brandKnowledgeUsed,
+          imageError: imgErr instanceof Error ? imgErr.message : 'Image generation failed',
+        })
       }
     }
 

@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useRef, type ReactNode } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
-import { Newspaper, Search, Loader2, Share2 } from 'lucide-react'
+import { Newspaper, Search, Loader2, Share2, Download, Pencil, ChevronLeft, ChevronRight } from 'lucide-react'
 import { ArticleListView } from './right-panels/ArticleListView'
 import { BrowseArticleDetail } from './right-panels/BrowseArticleDetail'
 import { ResearchInputPanel } from './right-panels/ResearchInputPanel'
@@ -11,6 +11,7 @@ import { ResearchBriefView } from './right-panels/ResearchBriefView'
 import { SocialPostInputPanel } from './right-panels/SocialPostInputPanel'
 import { SocialPostResultsPanel } from './right-panels/SocialPostResultsPanel'
 import { RightPanelLayout } from './right-panels/RightPanelLayout'
+import { FigmaSlideDisplay } from '@/components/figma/FigmaSlideDisplay'
 import { detectInputType } from '@/lib/search/detect-input-type'
 import type { WizardData, WizardArticle, Step1State, Step1ActiveTile, SocialPostConfig, SocialPostVariation, BrandKnowledgeSource } from '@/types/wizard'
 
@@ -45,6 +46,7 @@ interface Step1Props {
   autoOpenSearch?: boolean
   onRightPanelUpdate: (content: ReactNode, key: string) => void
   isActive?: boolean
+  onSocialFlowChange?: (isSocial: boolean) => void
 }
 
 // ── Component ──
@@ -58,12 +60,19 @@ export function Step1SelectArticle({
   autoOpenSearch,
   onRightPanelUpdate,
   isActive = true,
+  onSocialFlowChange,
 }: Step1Props) {
   const article = wizardData.article
 
   // ── Core state ──
   const [activeTile, setActiveTile] = useState<Step1ActiveTile | null>(null)
+
+  // Notify parent when social flow is toggled
+  useEffect(() => {
+    onSocialFlowChange?.(activeTile === 'social')
+  }, [activeTile, onSocialFlowChange])
   const [viewState, setViewState] = useState<Step1State>({ view: 'empty' })
+  const [carouselPreviewIndex, setCarouselPreviewIndex] = useState(0)
   const isProcessing = viewState.view === 'research-processing' || viewState.view === 'social-generating'
 
   // ── Browse data ──
@@ -371,6 +380,9 @@ export function Step1SelectArticle({
           uploadedVideoUrl: config.uploadedVideoUrl,
           videoScript: config.videoScript,
           modelAppearance: config.modelAppearance,
+          templateId: config.templateId,
+          slideCount: config.slideCount,
+          carouselImageMode: config.carouselImageMode,
         }),
       })
 
@@ -389,8 +401,12 @@ export function Step1SelectArticle({
       const videoTaskId: string | null = data.videoTaskId || null
       const videoUrl: string | null = data.videoUrl || null
       const brandKnowledgeUsed: BrandKnowledgeSource[] = data.brandKnowledgeUsed || []
+      const mediaError: string | null = data.videoError || data.imageError || null
+      const carouselRunId: string | null = data.carouselRunId || null
+      const carouselPreview = data.carouselPreview || null
+      setCarouselPreviewIndex(0)
       updateWizardData({ socialPostConfig: config, socialPostVariations: variations })
-      setViewState({ view: 'social-results', config, variations, imageUrl, videoUrl, videoTaskId, brandKnowledgeUsed })
+      setViewState({ view: 'social-results', config, variations, imageUrl, videoUrl, videoTaskId, brandKnowledgeUsed, mediaError, carouselRunId, carouselPreview })
 
       // Start polling for video if a task was submitted
       if (videoTaskId) {
@@ -515,23 +531,152 @@ export function Step1SelectArticle({
         // Show generated media (video + image) in right panel
         onRightPanelUpdate(
           <RightPanelLayout label="Generated media">
-            {(viewState.videoUrl || viewState.videoTaskId || viewState.imageUrl) ? (
-              <div className="space-y-4">
-                {/* Video generating indicator */}
-                {viewState.videoTaskId && !viewState.videoUrl && (
-                  <div className="rounded-xl border border-border bg-muted/30 p-6 flex flex-col items-center text-center">
-                    <Loader2 className="w-6 h-6 text-primary animate-spin mb-3" />
-                    <h3 className="text-sm font-semibold text-foreground font-sans mb-1">
-                      Generating Video...
-                    </h3>
-                    <p className="text-xs text-muted-foreground font-sans">
-                      Your video is being created. This usually takes 1-3 minutes. It will appear here automatically.
-                    </p>
-                  </div>
-                )}
+            <div className="space-y-4">
+              {/* Video generating indicator */}
+              {viewState.videoTaskId && !viewState.videoUrl && (
+                <div className="rounded-xl border border-border bg-muted/30 p-6 flex flex-col items-center text-center">
+                  <Loader2 className="w-6 h-6 text-primary animate-spin mb-3" />
+                  <h3 className="text-sm font-semibold text-foreground font-sans mb-1">
+                    Generating Video...
+                  </h3>
+                  <p className="text-xs text-muted-foreground font-sans">
+                    Your video is being created. This usually takes 1-3 minutes. It will appear here automatically.
+                  </p>
+                </div>
+              )}
 
-                {/* Video player */}
-                {viewState.videoUrl && (
+              {/* Carousel preview — single slide with prev/next navigation */}
+              {viewState.carouselRunId && viewState.carouselPreview && (() => {
+                const slides = viewState.carouselPreview!.slides
+                const total = slides.length
+                const idx = Math.min(carouselPreviewIndex, total - 1)
+                const slide = slides[idx]
+                return (
+                  <div className="space-y-3">
+                    {/* Slide display with navigation arrows */}
+                    <div className="relative rounded-xl overflow-hidden border border-border bg-black">
+                      <div data-carousel-slide>
+                        {viewState.carouselPreview!.templateId ? (
+                          <FigmaSlideDisplay
+                            templateId={viewState.carouselPreview!.templateId}
+                            slideContent={slide.content}
+                            sourceImageUrl={slide.imageUrl}
+                            containerWidth={420}
+                          />
+                        ) : (
+                          <div className="relative w-full aspect-square bg-gradient-to-br from-muted to-muted/60 flex flex-col items-center justify-center p-8 text-center" style={{ width: 420 }}>
+                            {slide.imageUrl && (
+                              <img src={slide.imageUrl} alt={`Slide ${idx + 1}`} className="absolute inset-0 w-full h-full object-cover opacity-30" />
+                            )}
+                            <div className="relative z-10 space-y-3">
+                              {slide.content.headline && (
+                                <h3 className="text-xl font-bold text-foreground font-sans">{slide.content.headline}</h3>
+                              )}
+                              {slide.content.body && (
+                                <p className="text-sm text-muted-foreground font-sans leading-relaxed">{slide.content.body}</p>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                      {/* Prev arrow */}
+                      {idx > 0 && (
+                        <button
+                          onClick={() => setCarouselPreviewIndex(idx - 1)}
+                          className="absolute left-2 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-black/50 hover:bg-black/70 flex items-center justify-center text-white transition-colors"
+                        >
+                          <ChevronLeft className="w-5 h-5" />
+                        </button>
+                      )}
+                      {/* Next arrow */}
+                      {idx < total - 1 && (
+                        <button
+                          onClick={() => setCarouselPreviewIndex(idx + 1)}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-black/50 hover:bg-black/70 flex items-center justify-center text-white transition-colors"
+                        >
+                          <ChevronRight className="w-5 h-5" />
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Slide counter + actions */}
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm font-semibold text-foreground font-sans">
+                        {idx + 1} / {total}
+                      </span>
+                      <div className="flex gap-2">
+                        <button
+                          onClick={async () => {
+                            try {
+                              const canvas = document.querySelector<HTMLCanvasElement>('[data-carousel-slide] canvas')
+                              if (!canvas) return
+                              // Need to render all slides — mount them temporarily
+                              const JSZip = (await import('jszip')).default
+                              const zip = new JSZip()
+                              // Export the currently visible canvas
+                              const dataUrl = canvas.toDataURL('image/png')
+                              const base64 = dataUrl.split(',')[1]
+                              if (base64) zip.file(`slide-${idx + 1}.png`, base64, { base64: true })
+                              // For other slides, download from Supabase if available
+                              for (let i = 0; i < total; i++) {
+                                if (i === idx) continue
+                                const slideImg = slides[i].imageUrl
+                                if (slideImg) {
+                                  try {
+                                    const resp = await fetch(slideImg)
+                                    const blob = await resp.blob()
+                                    zip.file(`slide-${i + 1}.png`, blob)
+                                  } catch { /* skip */ }
+                                }
+                              }
+                              const blob = await zip.generateAsync({ type: 'blob' })
+                              const url = URL.createObjectURL(blob)
+                              const a = document.createElement('a')
+                              a.href = url
+                              a.download = `carousel-${viewState.carouselRunId}.zip`
+                              a.click()
+                              URL.revokeObjectURL(url)
+                            } catch (err) {
+                              console.error('ZIP download failed:', err)
+                            }
+                          }}
+                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border text-xs font-sans font-medium text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          Download ZIP
+                        </button>
+                        <a
+                          href={`/dashboard/carousel/${viewState.carouselRunId}/edit`}
+                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-white text-xs font-sans font-medium hover:bg-primary/90 transition-colors"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          Edit
+                        </a>
+                      </div>
+                    </div>
+
+                    {/* Slide strip thumbnails */}
+                    <div className="flex gap-1.5 overflow-x-auto pb-1">
+                      {slides.map((_, i) => (
+                        <button
+                          key={i}
+                          onClick={() => setCarouselPreviewIndex(i)}
+                          className={`flex-shrink-0 w-10 h-10 rounded-md border-2 flex items-center justify-center text-xs font-bold font-sans transition-all ${
+                            i === idx
+                              ? 'border-primary bg-primary/10 text-primary'
+                              : 'border-border bg-muted/30 text-muted-foreground hover:border-primary/40'
+                          }`}
+                        >
+                          {i + 1}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )
+              })()}
+
+              {/* Video player */}
+              {viewState.videoUrl && (
                   <>
                     <h3 className="text-sm font-semibold text-foreground font-sans">
                       {viewState.config.contentType === 'upload_video' ? 'Your Video' : 'Generated Video'}
@@ -608,20 +753,35 @@ export function Step1SelectArticle({
                     </div>
                   </>
                 )}
-              </div>
-            ) : (
-              <div className="flex flex-col items-center justify-center h-full text-center py-16">
-                <Share2 className="w-8 h-8 text-primary/40 mb-3" />
-                <h3 className="text-lg font-display font-semibold text-foreground mb-2">
-                  Post Generated
-                </h3>
-                <p className="text-sm text-muted-foreground font-sans max-w-sm">
-                  Select a variation on the left and copy it to your clipboard.
-                </p>
-              </div>
-            )}
+                {/* Media generation error */}
+                {viewState.mediaError && (
+                  <div className="rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/20 p-4">
+                    <h3 className="text-sm font-semibold text-red-600 dark:text-red-400 font-sans mb-1">
+                      {viewState.config.contentType === 'video' ? 'Video Generation Failed' : 'Image Generation Failed'}
+                    </h3>
+                    <p className="text-xs text-red-500 dark:text-red-400/80 font-sans">
+                      {viewState.mediaError}
+                    </p>
+                    <p className="text-xs text-muted-foreground font-sans mt-2">
+                      Your captions are still available on the left. You can try regenerating.
+                    </p>
+                  </div>
+                )}
+                {/* No media fallback — captions are on the left */}
+                {!viewState.videoUrl && !viewState.videoTaskId && !viewState.imageUrl && !viewState.mediaError && !viewState.carouselRunId && (
+                  <div className="flex flex-col items-center justify-center text-center py-12">
+                    <Share2 className="w-8 h-8 text-primary/40 mb-3" />
+                    <h3 className="text-lg font-display font-semibold text-foreground mb-2">
+                      Captions Generated
+                    </h3>
+                    <p className="text-sm text-muted-foreground font-sans max-w-sm">
+                      Your captions are ready. Select a variation on the left and copy it to your clipboard.
+                    </p>
+                  </div>
+                )}
+            </div>
           </RightPanelLayout>,
-          `step1-social-media-${viewState.videoUrl || viewState.videoTaskId || viewState.imageUrl || 'none'}`
+          `step1-social-media-${viewState.carouselRunId || viewState.videoUrl || viewState.videoTaskId || viewState.imageUrl || 'none'}`
         )
         break
     }
@@ -784,7 +944,9 @@ export function Step1SelectArticle({
         <div className="mb-6 flex flex-col items-center justify-center py-12 text-center">
           <Loader2 className="w-8 h-8 text-primary animate-spin mb-4" />
           <h3 className="text-base font-display font-semibold text-foreground mb-1">
-            {viewState.config.contentType === 'video'
+            {viewState.config.contentType === 'carousel'
+              ? 'Creating carousel...'
+              : viewState.config.contentType === 'video'
               ? 'Generating post, image & video...'
               : viewState.config.contentType === 'upload_video'
               ? 'Generating captions...'

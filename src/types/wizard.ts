@@ -100,7 +100,7 @@ export type Step1State =
   | { view: 'research-brief'; researchBrief: WizardArticle }
   | { view: 'social-input' }
   | { view: 'social-generating'; config: SocialPostConfig }
-  | { view: 'social-results'; config: SocialPostConfig; variations: SocialPostVariation[]; imageUrl: string | null; videoUrl: string | null; videoTaskId: string | null; brandKnowledgeUsed: BrandKnowledgeSource[] }
+  | { view: 'social-results'; config: SocialPostConfig; variations: SocialPostVariation[]; imageUrl: string | null; videoUrl: string | null; videoTaskId: string | null; brandKnowledgeUsed: BrandKnowledgeSource[]; mediaError?: string | null; carouselRunId?: string | null; carouselPreview?: { templateId: string; slides: { content: Record<string, string>; imageUrl?: string }[] } | null }
 
 export type Step1ActiveTile = 'browse' | 'research' | 'social'
 
@@ -112,8 +112,6 @@ export const SOCIAL_POST_TYPES: Record<SocialPlatform, { value: string; label: s
   instagram: [
     { value: 'caption', label: 'Post Caption' },
     { value: 'carousel_captions', label: 'Carousel Captions' },
-    { value: 'reel_caption', label: 'Reel Caption' },
-    { value: 'story', label: 'Story Text' },
   ],
   linkedin: [
     { value: 'text_post', label: 'Text Post' },
@@ -134,7 +132,7 @@ export const SOCIAL_POST_TYPES: Record<SocialPlatform, { value: string; label: s
 }
 
 /** Content output type for social posts */
-export type SocialContentType = 'image' | 'video' | 'upload_video'
+export type SocialContentType = 'image' | 'video' | 'upload_video' | 'carousel'
 
 /** Configuration for a social post creation request */
 export interface SocialPostConfig {
@@ -147,6 +145,9 @@ export interface SocialPostConfig {
   uploadedVideoUrl?: string
   videoScript?: VideoScript
   modelAppearance?: ModelAppearance
+  templateId?: string
+  slideCount?: number
+  carouselImageMode?: 'direct' | 'ai'
 }
 
 /** Generated social post variation */
@@ -164,6 +165,8 @@ export interface VideoScript {
   title: string
   description: string
   videoPrompt: string
+  imagePrompt?: string
+  slideTexts?: { headline: string; body: string }[]
 }
 
 /** Model appearance configuration for AI video generation */

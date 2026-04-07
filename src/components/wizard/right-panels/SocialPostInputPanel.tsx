@@ -2,10 +2,9 @@
 
 import { useState, useCallback, useRef, useEffect } from 'react'
 import { Button } from '@/components/ui/button'
-import { Instagram, Linkedin, Twitter, Facebook, Music2, ChevronRight, ChevronLeft, Image, Video, Upload, X, Loader2, Film, Check, Sparkles } from 'lucide-react'
-import { createClient } from '@/lib/supabase/client'
+import { ChevronRight, ChevronLeft, Image, Video, Upload, X, Loader2, Check, Sparkles, LayoutGrid } from 'lucide-react'
+import { TemplatePicker } from '@/components/carousel-editor/TemplatePicker'
 import type { SocialPlatform, SocialContentType, SocialPostConfig, VideoScript, ModelAppearance, AppearanceSuggestions } from '@/types/wizard'
-import { SOCIAL_POST_TYPES } from '@/types/wizard'
 
 interface SocialPostInputPanelProps {
   onSubmit: (config: SocialPostConfig) => void
@@ -14,23 +13,15 @@ interface SocialPostInputPanelProps {
 const MAX_TOPIC_LENGTH = 500
 const MAX_DIRECTION_LENGTH = 1000
 const MAX_PRODUCT_IMAGES = 5
-const MAX_VIDEO_SIZE_MB = 50
-const ALLOWED_VIDEO_TYPES = ['video/mp4', 'video/quicktime', 'video/webm']
 
 /** Video creation sub-steps: input → scripts → appearance → submit */
 type VideoStep = 'input' | 'scripts' | 'appearance'
 
-const PLATFORMS: { value: SocialPlatform; label: string; icon: typeof Instagram; color: string }[] = [
-  { value: 'instagram', label: 'Instagram', icon: Instagram, color: 'text-pink-500' },
-  { value: 'linkedin', label: 'LinkedIn', icon: Linkedin, color: 'text-blue-600' },
-  { value: 'x', label: 'X (Twitter)', icon: Twitter, color: 'text-foreground' },
-  { value: 'facebook', label: 'Facebook', icon: Facebook, color: 'text-blue-500' },
-  { value: 'tiktok', label: 'TikTok', icon: Music2, color: 'text-foreground' },
-]
 
 export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
-  const [platform, setPlatform] = useState<SocialPlatform | null>(null)
-  const [postType, setPostType] = useState<string | null>(null)
+  // Defaults — platform/postType hidden from UI, used internally for API
+  const platform: SocialPlatform = 'instagram'
+  const postType = 'caption'
   const [topic, setTopic] = useState('')
   const [contentType, setContentType] = useState<SocialContentType>('image')
   const [creativeDirection, setCreativeDirection] = useState('')
@@ -38,12 +29,7 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
   const [uploading, setUploading] = useState(false)
   const [brandSuggestions, setBrandSuggestions] = useState<{ label: string; prompt: string }[]>([])
   const [suggestionsLoading, setSuggestionsLoading] = useState(false)
-  const [uploadedVideoUrl, setUploadedVideoUrl] = useState<string | null>(null)
-  const [uploadedVideoName, setUploadedVideoName] = useState<string | null>(null)
-  const [videoUploadProgress, setVideoUploadProgress] = useState<number | null>(null)
-  const [videoUploadError, setVideoUploadError] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const videoInputRef = useRef<HTMLInputElement>(null)
   const suggestionsFetched = useRef(false)
 
   // ── Video multi-step state ──
@@ -53,11 +39,17 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
   const [appearanceSuggestions, setAppearanceSuggestions] = useState<AppearanceSuggestions | null>(null)
   const [scriptsLoading, setScriptsLoading] = useState(false)
   const [scriptsError, setScriptsError] = useState<string | null>(null)
+  const [selectedScriptId, setSelectedScriptId] = useState<string | null>(null)
   const [modelGender, setModelGender] = useState('')
   const [modelLook, setModelLook] = useState('')
   const [modelOutfit, setModelOutfit] = useState('')
   const [modelSetting, setModelSetting] = useState('')
   const [modelDetails, setModelDetails] = useState('')
+
+  // ── Carousel state ──
+  const [carouselTemplateId, setCarouselTemplateId] = useState<string | null>(null)
+  const [carouselSlideCount, setCarouselSlideCount] = useState<number>(5)
+  const [carouselImageMode, setCarouselImageMode] = useState<'direct' | 'ai'>('direct')
 
   // Fetch brand-based creative direction suggestions on mount
   useEffect(() => {
@@ -68,22 +60,18 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
     fetch('/api/social-post/brand-suggestions')
       .then(res => res.ok ? res.json() : { suggestions: [] })
       .then(data => setBrandSuggestions(data.suggestions || []))
-      .catch(() => {})
+      .catch(() => { })
       .finally(() => setSuggestionsLoading(false))
   }, [])
 
   const trimmedTopic = topic.trim()
-  const needsVideo = contentType === 'upload_video'
   const isVideoFlow = contentType === 'video'
+  const isImageFlow = contentType === 'image'
+  const isCarouselFlow = contentType === 'carousel'
+  const isMultiStepFlow = isVideoFlow || isImageFlow || isCarouselFlow  // All use idea selection
 
-  // For non-video flows, can submit directly. For video, handled by multi-step.
-  const canSubmitDirect = platform && postType && trimmedTopic.length >= 3 && !uploading && (!needsVideo || !!uploadedVideoUrl) && !isVideoFlow
-  const canGenerateScripts = platform && postType && trimmedTopic.length >= 3 && !uploading && !scriptsLoading
+  const canGenerateScripts = trimmedTopic.length >= 3 && !uploading && !scriptsLoading
 
-  const handlePlatformSelect = useCallback((p: SocialPlatform) => {
-    setPlatform(p)
-    setPostType(null)
-  }, [])
 
   // Reset video step state when content type changes
   const resetVideoSteps = useCallback(() => {
@@ -92,42 +80,31 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
     setSelectedScript(null)
     setAppearanceSuggestions(null)
     setScriptsError(null)
+    setSelectedScriptId(null)
     setModelGender('')
     setModelLook('')
     setModelOutfit('')
     setModelSetting('')
     setModelDetails('')
+    setCarouselTemplateId(null)
+    setCarouselSlideCount(5)
+    setCarouselImageMode('direct')
   }, [])
-
-  const handleDirectSubmit = useCallback(() => {
-    if (!canSubmitDirect || !platform || !postType) return
-    onSubmit({
-      platform,
-      postType,
-      topic: trimmedTopic,
-      contentType,
-      creativeDirection: creativeDirection.trim() || undefined,
-      productImageUrls: productImageUrls.length > 0 ? productImageUrls : undefined,
-      uploadedVideoUrl: uploadedVideoUrl || undefined,
-    })
-  }, [canSubmitDirect, platform, postType, trimmedTopic, contentType, creativeDirection, productImageUrls, uploadedVideoUrl, onSubmit])
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
-      if (isVideoFlow) {
-        if (videoStep === 'input') handleGenerateScripts()
-      } else {
-        handleDirectSubmit()
-      }
+      if (videoStep === 'input') handleGenerateScripts()
     }
   }
 
-  // ── Generate video scripts ──
+  // ── Generate scripts/ideas ──
   const handleGenerateScripts = useCallback(async () => {
-    if (!canGenerateScripts || !platform || !postType) return
+    if (!canGenerateScripts) return
     setScriptsLoading(true)
     setScriptsError(null)
+
+    console.log(`[SocialPost UI] Generating scripts: contentType=${contentType}, platform=${platform}, postType=${postType}, productImages=${productImageUrls.length}`)
 
     try {
       const res = await fetch('/api/social-post/generate-script', {
@@ -138,6 +115,9 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
           postType,
           topic: trimmedTopic,
           creativeDirection: creativeDirection.trim() || undefined,
+          contentType,
+          hasProductImages: productImageUrls.length > 0,
+          ...(isCarouselFlow ? { slideCount: carouselSlideCount } : {}),
         }),
       })
 
@@ -170,17 +150,46 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
     } finally {
       setScriptsLoading(false)
     }
-  }, [canGenerateScripts, platform, postType, trimmedTopic, creativeDirection])
+  }, [canGenerateScripts, platform, postType, trimmedTopic, creativeDirection, contentType, productImageUrls.length, isCarouselFlow, carouselSlideCount])
 
-  // ── Select script and go to appearance ──
+  // ── Select script and go to next step ──
   const handleScriptSelect = useCallback((script: VideoScript) => {
     setSelectedScript(script)
-    setVideoStep('appearance')
-  }, [])
+    setSelectedScriptId(script.id)
+    if (contentType === 'image') {
+      // Image flow: skip appearance, submit directly with selected concept
+      onSubmit({
+        platform,
+        postType,
+        topic: trimmedTopic,
+        contentType: 'image',
+        creativeDirection: creativeDirection.trim() || undefined,
+        productImageUrls: productImageUrls.length > 0 ? productImageUrls : undefined,
+        videoScript: script,
+      })
+    } else if (contentType === 'carousel') {
+      // Carousel flow: skip appearance, submit with template + slide config
+      onSubmit({
+        platform,
+        postType,
+        topic: trimmedTopic,
+        contentType: 'carousel',
+        creativeDirection: creativeDirection.trim() || undefined,
+        productImageUrls: productImageUrls.length > 0 ? productImageUrls : undefined,
+        videoScript: script,
+        templateId: carouselTemplateId || undefined,
+        slideCount: carouselSlideCount,
+        carouselImageMode,
+      })
+    } else {
+      // Video flow: go to appearance step
+      setVideoStep('appearance')
+    }
+  }, [contentType, trimmedTopic, creativeDirection, productImageUrls, onSubmit, carouselTemplateId, carouselSlideCount, carouselImageMode])
 
   // ── Final video submit with script + appearance ──
   const handleVideoSubmit = useCallback(() => {
-    if (!platform || !postType || !selectedScript) return
+    if (!selectedScript) return
 
     const appearance: ModelAppearance = {
       gender: modelGender,
@@ -200,7 +209,7 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
       videoScript: selectedScript,
       modelAppearance: appearance,
     })
-  }, [platform, postType, selectedScript, modelGender, modelLook, modelOutfit, modelSetting, modelDetails, trimmedTopic, creativeDirection, productImageUrls, onSubmit])
+  }, [selectedScript, modelGender, modelLook, modelOutfit, modelSetting, modelDetails, trimmedTopic, creativeDirection, productImageUrls, onSubmit])
 
   const handleFileUpload = useCallback(async (files: FileList | null) => {
     if (!files || files.length === 0) return
@@ -243,76 +252,8 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
     setProductImageUrls(prev => prev.filter((_, i) => i !== index))
   }, [])
 
-  const handleVideoUpload = useCallback(async (files: FileList | null) => {
-    if (!files || files.length === 0) return
-    const file = files[0]
-
-    if (!ALLOWED_VIDEO_TYPES.includes(file.type)) {
-      setVideoUploadError('Please upload an MP4, MOV, or WebM file.')
-      return
-    }
-    if (file.size > MAX_VIDEO_SIZE_MB * 1024 * 1024) {
-      setVideoUploadError(`File too large. Maximum size: ${MAX_VIDEO_SIZE_MB}MB`)
-      return
-    }
-
-    setUploading(true)
-    setVideoUploadError(null)
-    setVideoUploadProgress(0)
-
-    try {
-      const res = await fetch('/api/social-post/upload-video', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          fileName: file.name,
-          fileType: file.type,
-          fileSize: file.size,
-        }),
-      })
-
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({ error: 'Upload failed' }))
-        throw new Error(errData.error || `Upload failed (${res.status})`)
-      }
-
-      const { token, publicUrl, storagePath } = await res.json()
-
-      setVideoUploadProgress(10)
-      const supabase = createClient()
-      const { error: uploadError } = await supabase.storage
-        .from('ai_videos')
-        .uploadToSignedUrl(storagePath, token, file, {
-          contentType: file.type,
-        })
-
-      if (uploadError) {
-        throw new Error(uploadError.message || 'Upload to storage failed')
-      }
-
-      setVideoUploadProgress(100)
-      setUploadedVideoUrl(publicUrl)
-      setUploadedVideoName(file.name)
-    } catch (err) {
-      console.error('Video upload failed:', err)
-      setVideoUploadError(err instanceof Error ? err.message : 'Upload failed')
-      setVideoUploadProgress(null)
-    } finally {
-      setUploading(false)
-    }
-  }, [])
-
-  const removeUploadedVideo = useCallback(() => {
-    setUploadedVideoUrl(null)
-    setUploadedVideoName(null)
-    setVideoUploadProgress(null)
-    setVideoUploadError(null)
-  }, [])
-
-  const postTypes = platform ? SOCIAL_POST_TYPES[platform] : []
-
-  // ── Video Step: Script Selection ──
-  if (isVideoFlow && videoStep === 'scripts') {
+  // ── Step: Idea/Script Selection (for both image and video) ──
+  if (isMultiStepFlow && videoStep === 'scripts') {
     return (
       <div className="space-y-5">
         <div>
@@ -323,26 +264,45 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
             <ChevronLeft className="w-4 h-4" />
             Back to input
           </button>
-          <h3 className="text-lg font-bold text-foreground font-display mb-1">
-            Choose a Video Concept
-          </h3>
+          <div className="flex items-center gap-2 mb-1">
+            <h3 className="text-lg font-bold text-foreground font-display">
+              {isCarouselFlow ? 'Choose a Carousel Concept' : isImageFlow ? 'Choose an Image Concept' : 'Choose a Video Concept'}
+            </h3>
+            <span className={`text-[10px] font-sans font-bold uppercase px-2 py-0.5 rounded-full ${isCarouselFlow ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400' : isImageFlow ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400' : 'bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400'
+              }`}>
+              {isCarouselFlow ? 'Carousel' : isImageFlow ? 'Image' : 'Video'}
+            </span>
+          </div>
           <p className="text-sm text-muted-foreground font-sans">
-            Select the script that best matches your vision. Each concept will be used to generate your video.
+            {isCarouselFlow
+              ? `Select the concept for your ${carouselSlideCount}-slide carousel. Text content will be generated for each slide.`
+              : isImageFlow
+                ? 'Select the concept that best matches your vision. Your uploaded product will be used exactly as-is.'
+                : 'Select the script that best matches your vision. Each concept will be used to generate your video.'}
           </p>
         </div>
 
         <div className="space-y-3">
           {scripts.map((script, idx) => {
             const labels = ['Safe & Classic', 'Trendy & Engaging', 'Bold & Creative']
+            const isSelected = selectedScriptId === script.id
+            const isDisabled = !!selectedScriptId
             return (
               <button
                 key={script.id}
                 onClick={() => handleScriptSelect(script)}
-                className="w-full text-left rounded-xl border-2 border-border hover:border-primary p-4 transition-all hover:bg-primary/5 group"
+                disabled={isDisabled}
+                className={`w-full text-left rounded-xl border-2 p-4 transition-all group ${isSelected
+                    ? 'border-primary bg-primary/5'
+                    : isDisabled
+                      ? 'border-border opacity-50 cursor-not-allowed'
+                      : 'border-border hover:border-primary hover:bg-primary/5'
+                  }`}
               >
                 <div className="flex items-start gap-3">
-                  <div className="w-8 h-8 rounded-full bg-primary/10 flex items-center justify-center flex-shrink-0 text-sm font-bold text-primary font-sans group-hover:bg-primary/20 transition-colors">
-                    {idx + 1}
+                  <div className={`w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 text-sm font-bold font-sans transition-colors ${isSelected ? 'bg-primary text-white' : 'bg-primary/10 text-primary group-hover:bg-primary/20'
+                    }`}>
+                    {isSelected ? <Loader2 className="w-4 h-4 animate-spin" /> : idx + 1}
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 mb-1">
@@ -357,7 +317,11 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
                       {script.description}
                     </p>
                   </div>
-                  <ChevronRight className="w-4 h-4 text-muted-foreground group-hover:text-primary flex-shrink-0 mt-1 transition-colors" />
+                  {isSelected ? (
+                    <Loader2 className="w-4 h-4 text-primary animate-spin flex-shrink-0 mt-1" />
+                  ) : (
+                    <ChevronRight className="w-4 h-4 text-muted-foreground group-hover:text-primary flex-shrink-0 mt-1 transition-colors" />
+                  )}
                 </div>
               </button>
             )
@@ -367,8 +331,8 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
     )
   }
 
-  // ── Video Step: Model Appearance ──
-  if (isVideoFlow && videoStep === 'appearance' && selectedScript) {
+  // ── Video Step: Model Appearance (video only) ──
+  if (isVideoFlow && !isImageFlow && videoStep === 'appearance' && selectedScript) {
     const sug = appearanceSuggestions
     return (
       <div className="space-y-5">
@@ -407,11 +371,10 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
               <button
                 key={opt}
                 onClick={() => setModelGender(opt)}
-                className={`px-4 py-2 rounded-lg border text-sm font-sans font-medium transition-all ${
-                  modelGender === opt
+                className={`px-4 py-2 rounded-lg border text-sm font-sans font-medium transition-all ${modelGender === opt
                     ? 'border-primary bg-primary/5 text-foreground ring-1 ring-primary/30'
                     : 'border-border hover:border-primary/40 hover:bg-muted/50 text-muted-foreground'
-                }`}
+                  }`}
               >
                 {modelGender === opt && <Check className="w-3.5 h-3.5 inline mr-1.5" />}
                 {opt}
@@ -431,11 +394,10 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
                 <button
                   key={opt}
                   onClick={() => setModelLook(opt)}
-                  className={`text-xs font-sans font-medium px-2.5 py-1 rounded-md transition-colors ${
-                    modelLook === opt
+                  className={`text-xs font-sans font-medium px-2.5 py-1 rounded-md transition-colors ${modelLook === opt
                       ? 'bg-primary text-white'
                       : 'bg-primary/10 text-primary hover:bg-primary/20'
-                  }`}
+                    }`}
                 >
                   {opt}
                 </button>
@@ -462,11 +424,10 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
                 <button
                   key={opt}
                   onClick={() => setModelOutfit(opt)}
-                  className={`text-xs font-sans font-medium px-2.5 py-1 rounded-md transition-colors ${
-                    modelOutfit === opt
+                  className={`text-xs font-sans font-medium px-2.5 py-1 rounded-md transition-colors ${modelOutfit === opt
                       ? 'bg-primary text-white'
                       : 'bg-primary/10 text-primary hover:bg-primary/20'
-                  }`}
+                    }`}
                 >
                   {opt}
                 </button>
@@ -493,11 +454,10 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
                 <button
                   key={opt}
                   onClick={() => setModelSetting(opt)}
-                  className={`text-xs font-sans font-medium px-2.5 py-1 rounded-md transition-colors ${
-                    modelSetting === opt
+                  className={`text-xs font-sans font-medium px-2.5 py-1 rounded-md transition-colors ${modelSetting === opt
                       ? 'bg-primary text-white'
                       : 'bg-primary/10 text-primary hover:bg-primary/20'
-                  }`}
+                    }`}
                 >
                   {opt}
                 </button>
@@ -608,350 +568,306 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
           Create Social Post
         </h3>
         <p className="text-sm text-muted-foreground font-sans">
-          Choose a platform, post type, and describe what you want to post about. We&apos;ll use your brand voice and knowledge to generate optimized content.
+          Choose a content type and describe what you want to create. We&apos;ll use your brand voice and knowledge to generate optimized content.
         </p>
       </div>
 
-      {/* Platform Selection */}
+      {/* Content Type Toggle */}
       <div>
         <label className="text-sm font-semibold text-foreground font-sans mb-2 block">
-          Platform
+          Content Type
         </label>
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-          {PLATFORMS.map((p) => {
-            const Icon = p.icon
-            const isSelected = platform === p.value
-            return (
-              <button
-                key={p.value}
-                onClick={() => handlePlatformSelect(p.value)}
-                className={`flex items-center gap-2 px-3 py-2.5 rounded-lg border text-sm font-sans font-medium transition-all ${
-                  isSelected
-                    ? 'border-primary bg-primary/5 text-foreground ring-1 ring-primary/30'
-                    : 'border-border hover:border-primary/40 hover:bg-muted/50 text-muted-foreground'
-                }`}
-              >
-                <Icon className={`w-4 h-4 ${isSelected ? p.color : 'text-muted-foreground'}`} />
-                {p.label}
-              </button>
-            )
-          })}
+        <div className="flex flex-wrap gap-2">
+          <button
+            onClick={() => { setContentType('image'); resetVideoSteps() }}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-lg border-2 text-sm font-sans font-medium transition-all ${contentType === 'image'
+                ? 'border-primary bg-primary text-white'
+                : 'border-border hover:border-primary/40 hover:bg-muted/50 text-muted-foreground'
+              }`}
+          >
+            <Image className="w-4 h-4" />
+            Image Post
+          </button>
+          <button
+            onClick={() => { setContentType('video'); resetVideoSteps() }}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-lg border-2 text-sm font-sans font-medium transition-all ${contentType === 'video'
+                ? 'border-primary bg-primary text-white'
+                : 'border-border hover:border-primary/40 hover:bg-muted/50 text-muted-foreground'
+              }`}
+          >
+            <Video className="w-4 h-4" />
+            Video Reel
+          </button>
+          <button
+            onClick={() => { setContentType('carousel'); resetVideoSteps() }}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-lg border-2 text-sm font-sans font-medium transition-all ${contentType === 'carousel'
+                ? 'border-primary bg-primary text-white'
+                : 'border-border hover:border-primary/40 hover:bg-muted/50 text-muted-foreground'
+              }`}
+          >
+            <LayoutGrid className="w-4 h-4" />
+            Carousel
+          </button>
         </div>
+        {contentType === 'image' && (
+          <div className="mt-2 rounded-lg border border-primary/20 bg-primary/5 p-2.5">
+            <p className="text-xs font-semibold text-primary font-sans mb-1">Image Creation Flow (2 steps):</p>
+            <div className="flex items-center gap-1.5 text-[11px] text-primary/70 font-sans">
+              <span className="bg-primary text-white w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold">1</span>
+              <span>Creative Ideas</span>
+              <ChevronRight className="w-3 h-3" />
+              <span className="bg-primary/20 text-primary w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold">2</span>
+              <span>Generate</span>
+            </div>
+          </div>
+        )}
+        {contentType === 'video' && (
+          <div className="mt-2 rounded-lg border border-primary/20 bg-primary/5 p-2.5">
+            <p className="text-xs font-semibold text-primary font-sans mb-1">Video Creation Flow (3 steps):</p>
+            <div className="flex items-center gap-1.5 text-[11px] text-primary/70 font-sans">
+              <span className="bg-primary text-white w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold">1</span>
+              <span>Script Options</span>
+              <ChevronRight className="w-3 h-3" />
+              <span className="bg-primary/20 text-primary w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold">2</span>
+              <span>Creative Idea</span>
+              <ChevronRight className="w-3 h-3" />
+              <span className="bg-primary/20 text-primary w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold">3</span>
+              <span>Generate</span>
+            </div>
+          </div>
+        )}
+        {contentType === 'carousel' && (
+          <div className="mt-2 rounded-lg border border-primary/20 bg-primary/5 p-2.5">
+            <p className="text-xs font-semibold text-primary font-sans mb-1">Carousel Creation Flow (2 steps):</p>
+            <div className="flex items-center gap-1.5 text-[11px] text-primary/70 font-sans">
+              <span className="bg-primary text-white w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold">1</span>
+              <span>Carousel Ideas</span>
+              <ChevronRight className="w-3 h-3" />
+              <span className="bg-primary/20 text-primary w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold">2</span>
+              <span>Generate Carousel</span>
+            </div>
+          </div>
+        )}
       </div>
 
-      {/* Post Type Selection */}
-      {platform && (
-        <div>
-          <label className="text-sm font-semibold text-foreground font-sans mb-2 block">
-            Post Type
-          </label>
-          <div className="flex flex-wrap gap-2">
-            {postTypes.map((pt) => (
-              <button
-                key={pt.value}
-                onClick={() => setPostType(pt.value)}
-                className={`px-3 py-1.5 rounded-full text-sm font-sans font-medium transition-all ${
-                  postType === pt.value
-                    ? 'bg-primary text-white'
-                    : 'bg-muted text-muted-foreground hover:bg-muted/80 hover:text-foreground'
-                }`}
-              >
-                {pt.label}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Content Type Toggle */}
-      {platform && postType && (
-        <div>
-          <label className="text-sm font-semibold text-foreground font-sans mb-2 block">
-            Content Type
-          </label>
-          <div className="flex flex-wrap gap-2">
-            <button
-              onClick={() => { setContentType('image'); removeUploadedVideo(); resetVideoSteps() }}
-              className={`flex items-center gap-2 px-4 py-2.5 rounded-lg border-2 text-sm font-sans font-medium transition-all ${
-                contentType === 'image'
-                  ? 'border-primary bg-primary text-white'
-                  : 'border-border hover:border-primary/40 hover:bg-muted/50 text-muted-foreground'
-              }`}
-            >
-              <Image className="w-4 h-4" />
-              Image Post
-            </button>
-            <button
-              onClick={() => { setContentType('video'); removeUploadedVideo(); resetVideoSteps() }}
-              className={`flex items-center gap-2 px-4 py-2.5 rounded-lg border-2 text-sm font-sans font-medium transition-all ${
-                contentType === 'video'
-                  ? 'border-primary bg-primary text-white'
-                  : 'border-border hover:border-primary/40 hover:bg-muted/50 text-muted-foreground'
-              }`}
-            >
-              <Video className="w-4 h-4" />
-              Video Reel
-            </button>
-            <button
-              onClick={() => { setContentType('upload_video'); resetVideoSteps() }}
-              className={`flex items-center gap-2 px-4 py-2.5 rounded-lg border-2 text-sm font-sans font-medium transition-all ${
-                contentType === 'upload_video'
-                  ? 'border-primary bg-primary text-white'
-                  : 'border-border hover:border-primary/40 hover:bg-muted/50 text-muted-foreground'
-              }`}
-            >
-              <Film className="w-4 h-4" />
-              Upload Own Video
-            </button>
-          </div>
-          {contentType === 'video' && (
-            <div className="mt-2 rounded-lg border border-primary/20 bg-primary/5 p-2.5">
-              <p className="text-xs font-semibold text-primary font-sans mb-1">Video Creation Flow (3 steps):</p>
-              <div className="flex items-center gap-1.5 text-[11px] text-primary/70 font-sans">
-                <span className="bg-primary text-white w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold">1</span>
-                <span>Script Options</span>
-                <ChevronRight className="w-3 h-3" />
-                <span className="bg-primary/20 text-primary w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold">2</span>
-                <span>Model Look</span>
-                <ChevronRight className="w-3 h-3" />
-                <span className="bg-primary/20 text-primary w-4 h-4 rounded-full flex items-center justify-center text-[10px] font-bold">3</span>
-                <span>Generate</span>
-              </div>
+      {/* Carousel config: slide count + template + image mode */}
+      {isCarouselFlow && (
+        <div className="space-y-4">
+          {/* Slide Count */}
+          <div>
+            <label className="text-sm font-semibold text-foreground font-sans mb-2 block">
+              Number of Slides
+            </label>
+            <div className="flex gap-2">
+              {[3, 5, 7].map((count) => (
+                <button
+                  key={count}
+                  onClick={() => setCarouselSlideCount(count)}
+                  className={`flex-1 px-4 py-2.5 rounded-lg border-2 text-sm font-sans font-bold transition-all ${carouselSlideCount === count
+                      ? 'border-primary bg-primary/5 text-foreground ring-1 ring-primary/30'
+                      : 'border-border hover:border-primary/40 hover:bg-muted/50 text-muted-foreground'
+                    }`}
+                >
+                  {count} slides
+                </button>
+              ))}
             </div>
-          )}
-          {contentType === 'upload_video' && (
-            <p className="text-xs text-muted-foreground font-sans mt-1.5">
-              Upload your own filmed video. We&apos;ll generate optimized captions and hashtags using your brand voice.
-            </p>
-          )}
-        </div>
-      )}
+          </div>
 
-      {/* Video Upload Area (for Upload Own Video) */}
-      {platform && postType && contentType === 'upload_video' && (
-        <div>
-          <label className="text-sm font-semibold text-foreground font-sans mb-1 block">
-            Your Video
-          </label>
-          <p className="text-xs text-muted-foreground font-sans mb-2">
-            MP4, MOV, or WebM up to {MAX_VIDEO_SIZE_MB}MB.
-          </p>
-
-          {!uploadedVideoUrl ? (
-            <>
-              <button
-                onClick={() => videoInputRef.current?.click()}
-                disabled={uploading}
-                className="w-full border-2 border-dashed border-border rounded-lg p-6 flex flex-col items-center gap-2 hover:border-primary/40 hover:bg-muted/30 transition-all disabled:opacity-50"
-              >
-                {uploading ? (
-                  <>
-                    <Loader2 className="w-6 h-6 text-primary animate-spin" />
-                    <span className="text-sm font-medium text-foreground font-sans">
-                      Uploading...
-                    </span>
-                    {videoUploadProgress !== null && (
-                      <div className="w-full max-w-48 bg-muted rounded-full h-1.5 mt-1">
-                        <div
-                          className="bg-primary h-1.5 rounded-full transition-all"
-                          style={{ width: `${videoUploadProgress}%` }}
-                        />
-                      </div>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    <Upload className="w-6 h-6 text-muted-foreground" />
-                    <span className="text-sm font-medium text-foreground font-sans">
-                      Click to upload video
-                    </span>
-                    <span className="text-xs text-muted-foreground font-sans">
-                      or drag and drop
-                    </span>
-                  </>
-                )}
-              </button>
-
-              <input
-                ref={videoInputRef}
-                type="file"
-                accept="video/mp4,video/quicktime,video/webm"
-                onChange={(e) => handleVideoUpload(e.target.files)}
-                className="hidden"
+          {/* Template Picker (optional) */}
+          <div>
+            <label className="text-sm font-semibold text-foreground font-sans mb-2 block">
+              Custom Template <span className="text-muted-foreground font-normal">(optional)</span>
+            </label>
+            <div className="rounded-lg border border-border max-h-60 overflow-y-auto">
+              <TemplatePicker
+                currentTemplateId={carouselTemplateId || undefined}
+                onSelect={(id) => setCarouselTemplateId(id)}
               />
-
-              {videoUploadError && (
-                <p className="text-xs text-red-500 font-sans mt-1.5">
-                  {videoUploadError}
-                </p>
-              )}
-            </>
-          ) : (
-            <div className="rounded-lg border border-border bg-muted/30 p-3 flex items-center gap-3">
-              <div className="w-10 h-10 rounded-lg bg-primary/10 flex items-center justify-center flex-shrink-0">
-                <Film className="w-5 h-5 text-primary" />
-              </div>
-              <div className="flex-1 min-w-0">
-                <p className="text-sm font-medium text-foreground font-sans truncate">
-                  {uploadedVideoName}
-                </p>
-                <p className="text-xs text-green-600 font-sans">Uploaded successfully</p>
-              </div>
+            </div>
+            {carouselTemplateId && (
               <button
-                onClick={removeUploadedVideo}
-                className="p-1 rounded hover:bg-muted transition-colors flex-shrink-0"
-                title="Remove video"
+                onClick={() => setCarouselTemplateId(null)}
+                className="text-xs text-muted-foreground hover:text-foreground font-sans mt-1.5 transition-colors"
               >
-                <X className="w-4 h-4 text-muted-foreground" />
+                Clear template selection
+              </button>
+            )}
+          </div>
+
+          {/* Image Mode Toggle */}
+          <div>
+            <label className="text-sm font-semibold text-foreground font-sans mb-2 block">
+              Image Mode
+            </label>
+            <div className="flex gap-2">
+              <button
+                onClick={() => setCarouselImageMode('direct')}
+                className={`flex-1 px-3 py-2.5 rounded-lg border-2 text-xs font-sans font-medium transition-all text-center ${carouselImageMode === 'direct'
+                    ? 'border-primary bg-primary/5 text-foreground ring-1 ring-primary/30'
+                    : 'border-border hover:border-primary/40 hover:bg-muted/50 text-muted-foreground'
+                  }`}
+              >
+                Use product images directly
+              </button>
+              <button
+                onClick={() => setCarouselImageMode('ai')}
+                className={`flex-1 px-3 py-2.5 rounded-lg border-2 text-xs font-sans font-medium transition-all text-center ${carouselImageMode === 'ai'
+                    ? 'border-primary bg-primary/5 text-foreground ring-1 ring-primary/30'
+                    : 'border-border hover:border-primary/40 hover:bg-muted/50 text-muted-foreground'
+                  }`}
+              >
+                AI-generate styled images
               </button>
             </div>
-          )}
+            <p className="text-xs text-muted-foreground font-sans mt-1">
+              {carouselImageMode === 'direct'
+                ? 'Your uploaded images will be placed directly into template image slots.'
+                : 'AI will generate a styled image for each slide using your product photos as reference.'}
+            </p>
+          </div>
         </div>
       )}
 
       {/* Topic Input */}
-      {platform && postType && (
-        <div>
-          <label className="text-sm font-semibold text-foreground font-sans mb-2 block">
-            What should this post be about?
-          </label>
-          <textarea
-            value={topic}
-            onChange={(e) => setTopic(e.target.value.slice(0, MAX_TOPIC_LENGTH))}
-            onKeyDown={handleKeyDown}
-            placeholder='e.g. "Our Q1 product launch results" or "Industry trend commentary on AI in retail"'
-            className="w-full h-24 px-4 py-3 rounded-lg border bg-background text-foreground placeholder:text-muted-foreground text-sm font-sans resize-none focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
-            autoFocus
-          />
-          <div className="flex items-center justify-between mt-1">
-            <span className="text-xs text-muted-foreground font-sans">
-              {trimmedTopic.length}/{MAX_TOPIC_LENGTH}
-            </span>
-            <span className="text-xs text-muted-foreground font-sans">
-              Brand voice &amp; knowledge used automatically
-            </span>
-          </div>
+      <div>
+        <label className="text-sm font-semibold text-foreground font-sans mb-2 block">
+          What should this post be about?
+        </label>
+        <textarea
+          value={topic}
+          onChange={(e) => setTopic(e.target.value.slice(0, MAX_TOPIC_LENGTH))}
+          onKeyDown={handleKeyDown}
+          placeholder='e.g. "Our Q1 product launch results" or "Industry trend commentary on AI in retail"'
+          className="w-full h-24 px-4 py-3 rounded-lg border bg-background text-foreground placeholder:text-muted-foreground text-sm font-sans resize-none focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
+          autoFocus
+        />
+        <div className="flex items-center justify-between mt-1">
+          <span className="text-xs text-muted-foreground font-sans">
+            {trimmedTopic.length}/{MAX_TOPIC_LENGTH}
+          </span>
+          <span className="text-xs text-muted-foreground font-sans">
+            Brand voice &amp; knowledge used automatically
+          </span>
         </div>
-      )}
+      </div>
 
       {/* Creative Direction (optional) with brand-based suggestions */}
-      {platform && postType && (
-        <div>
-          <label className="text-sm font-semibold text-foreground font-sans mb-1 block">
-            Creative Direction <span className="text-muted-foreground font-normal">(optional)</span>
-          </label>
-          <p className="text-xs text-muted-foreground font-sans mb-2">
-            Click a suggestion from your brand knowledge or write your own.
-          </p>
+      <div>
+        <label className="text-sm font-semibold text-foreground font-sans mb-1 block">
+          Creative Direction <span className="text-muted-foreground font-normal">(optional)</span>
+        </label>
+        <p className="text-xs text-muted-foreground font-sans mb-2">
+          Click a suggestion from your brand knowledge or write your own.
+        </p>
 
-          {/* Brand-based suggestion chips */}
-          {brandSuggestions.length > 0 && (
-            <div className="flex flex-wrap gap-1.5 mb-2">
-              {brandSuggestions.map((s, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => {
-                    setCreativeDirection(prev => {
-                      const sep = prev.trim() ? '. ' : ''
-                      return (prev.trim() + sep + s.prompt).slice(0, MAX_DIRECTION_LENGTH)
-                    })
-                  }}
-                  className="inline-flex items-center gap-1 text-xs font-sans font-medium bg-primary/10 text-primary hover:bg-primary/20 px-2 py-1 rounded-md transition-colors"
-                  title={s.prompt}
-                >
-                  <span className="w-1.5 h-1.5 rounded-full bg-primary/50 flex-shrink-0" />
-                  {s.label}
-                </button>
-              ))}
-            </div>
-          )}
-          {suggestionsLoading && (
-            <div className="flex items-center gap-2 mb-2">
-              <Loader2 className="w-3 h-3 text-muted-foreground animate-spin" />
-              <span className="text-xs text-muted-foreground font-sans">Loading brand suggestions...</span>
-            </div>
-          )}
-
-          <textarea
-            value={creativeDirection}
-            onChange={(e) => setCreativeDirection(e.target.value.slice(0, MAX_DIRECTION_LENGTH))}
-            placeholder='e.g. "Outdoor setting, model wearing our summer collection, golden hour lighting, beach environment"'
-            className="w-full h-20 px-4 py-3 rounded-lg border bg-background text-foreground placeholder:text-muted-foreground text-sm font-sans resize-none focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
-          />
-          <div className="flex items-center justify-between mt-1">
-            <span className="text-xs text-muted-foreground font-sans">
-              {creativeDirection.length}/{MAX_DIRECTION_LENGTH}
-            </span>
-            {creativeDirection.length > 0 && (
+        {/* Brand-based suggestion chips */}
+        {brandSuggestions.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 mb-2">
+            {brandSuggestions.map((s, idx) => (
               <button
+                key={idx}
                 type="button"
-                onClick={() => setCreativeDirection('')}
-                className="text-xs text-muted-foreground hover:text-foreground font-sans transition-colors"
+                onClick={() => {
+                  setCreativeDirection(prev => {
+                    const sep = prev.trim() ? '. ' : ''
+                    return (prev.trim() + sep + s.prompt).slice(0, MAX_DIRECTION_LENGTH)
+                  })
+                }}
+                className="inline-flex items-center gap-1 text-xs font-sans font-medium bg-primary/10 text-primary hover:bg-primary/20 px-2 py-1 rounded-md transition-colors"
+                title={s.prompt}
               >
-                Clear
+                <span className="w-1.5 h-1.5 rounded-full bg-primary/50 flex-shrink-0" />
+                {s.label}
               </button>
-            )}
+            ))}
           </div>
-        </div>
-      )}
+        )}
+        {suggestionsLoading && (
+          <div className="flex items-center gap-2 mb-2">
+            <Loader2 className="w-3 h-3 text-muted-foreground animate-spin" />
+            <span className="text-xs text-muted-foreground font-sans">Loading brand suggestions...</span>
+          </div>
+        )}
 
-      {/* Product Image Upload (for image and video — not upload_video) */}
-      {platform && postType && contentType !== 'upload_video' && (
-        <div>
-          <label className="text-sm font-semibold text-foreground font-sans mb-1 block">
-            Product Images {contentType === 'video' ? <span className="text-primary font-normal">(recommended for realistic video)</span> : <span className="text-muted-foreground font-normal">(optional)</span>}
-          </label>
-          <p className="text-xs text-muted-foreground font-sans mb-2">
-            {contentType === 'video'
-              ? 'Upload real product photos — the model will wear these in the video. Makes the video look much more realistic.'
-              : 'Upload product photos as reference for the generated visual.'}
-          </p>
-
-          {productImageUrls.length < MAX_PRODUCT_IMAGES && (
+        <textarea
+          value={creativeDirection}
+          onChange={(e) => setCreativeDirection(e.target.value.slice(0, MAX_DIRECTION_LENGTH))}
+          placeholder='e.g. "Outdoor setting, model wearing our summer collection, golden hour lighting, beach environment"'
+          className="w-full h-20 px-4 py-3 rounded-lg border bg-background text-foreground placeholder:text-muted-foreground text-sm font-sans resize-none focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
+        />
+        <div className="flex items-center justify-between mt-1">
+          <span className="text-xs text-muted-foreground font-sans">
+            {creativeDirection.length}/{MAX_DIRECTION_LENGTH}
+          </span>
+          {creativeDirection.length > 0 && (
             <button
-              onClick={() => fileInputRef.current?.click()}
-              disabled={uploading}
-              className="w-full border-2 border-dashed border-border rounded-lg p-4 flex flex-col items-center gap-2 hover:border-primary/40 hover:bg-muted/30 transition-all disabled:opacity-50"
+              type="button"
+              onClick={() => setCreativeDirection('')}
+              className="text-xs text-muted-foreground hover:text-foreground font-sans transition-colors"
             >
-              {uploading ? (
-                <Loader2 className="w-5 h-5 text-primary animate-spin" />
-              ) : (
-                <Upload className="w-5 h-5 text-muted-foreground" />
-              )}
-              <span className="text-xs text-muted-foreground font-sans">
-                {uploading ? 'Uploading...' : `Click to upload (max ${MAX_PRODUCT_IMAGES})`}
-              </span>
+              Clear
             </button>
           )}
-
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/jpeg,image/png,image/webp"
-            multiple
-            onChange={(e) => handleFileUpload(e.target.files)}
-            className="hidden"
-          />
-
-          {productImageUrls.length > 0 && (
-            <div className="flex gap-2 mt-2 flex-wrap">
-              {productImageUrls.map((url, idx) => (
-                <div key={idx} className="relative group w-16 h-16 rounded-lg overflow-hidden border border-border">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={url} alt={`Product ${idx + 1}`} className="w-full h-full object-cover" />
-                  <button
-                    onClick={() => removeProductImage(idx)}
-                    className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/60 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
-                  >
-                    <X className="w-2.5 h-2.5 text-white" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
         </div>
-      )}
+      </div>
+
+      {/* Product Image Upload */}
+      <div>
+        <label className="text-sm font-semibold text-foreground font-sans mb-1 block">
+          Product Images {contentType === 'video' ? <span className="text-primary font-normal">(recommended for realistic video)</span> : contentType === 'carousel' ? <span className="text-primary font-normal">(for slide images)</span> : <span className="text-muted-foreground font-normal">(optional)</span>}
+        </label>
+        <p className="text-xs text-muted-foreground font-sans mb-2">
+          {contentType === 'video'
+            ? 'Upload real product photos — the model will wear these in the video. Makes the video look much more realistic.'
+            : contentType === 'carousel'
+              ? 'Upload product photos to use in carousel slides. One image per slide recommended.'
+              : 'Upload product photos as reference for the generated visual.'}
+        </p>
+
+        {productImageUrls.length < MAX_PRODUCT_IMAGES && (
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            disabled={uploading}
+            className="w-full border-2 border-dashed border-border rounded-lg p-4 flex flex-col items-center gap-2 hover:border-primary/40 hover:bg-muted/30 transition-all disabled:opacity-50"
+          >
+            {uploading ? (
+              <Loader2 className="w-5 h-5 text-primary animate-spin" />
+            ) : (
+              <Upload className="w-5 h-5 text-muted-foreground" />
+            )}
+            <span className="text-xs text-muted-foreground font-sans">
+              {uploading ? 'Uploading...' : `Click to upload (max ${MAX_PRODUCT_IMAGES})`}
+            </span>
+          </button>
+        )}
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          multiple
+          onChange={(e) => handleFileUpload(e.target.files)}
+          className="hidden"
+        />
+
+        {productImageUrls.length > 0 && (
+          <div className="flex gap-2 mt-2 flex-wrap">
+            {productImageUrls.map((url, idx) => (
+              <div key={idx} className="relative group w-16 h-16 rounded-lg overflow-hidden border border-border">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={url} alt={`Product ${idx + 1}`} className="w-full h-full object-cover" />
+                <button
+                  onClick={() => removeProductImage(idx)}
+                  className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/60 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
+                >
+                  <X className="w-2.5 h-2.5 text-white" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       {/* Script generation error */}
       {scriptsError && (
@@ -961,39 +877,26 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
       )}
 
       {/* Submit */}
-      {isVideoFlow ? (
-        <Button
-          variant="default"
-          onClick={handleGenerateScripts}
-          disabled={!canGenerateScripts}
-          className="w-full bg-primary hover:bg-primary/90"
-          size="lg"
-        >
-          {scriptsLoading ? (
-            <>
-              <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-              Generating Scripts...
-            </>
-          ) : (
-            <>
-              <Video className="w-4 h-4 mr-1" />
-              Step 1: Generate Script Options
-              <Sparkles className="w-4 h-4 ml-1" />
-            </>
-          )}
-        </Button>
-      ) : (
-        <Button
-          variant="default"
-          onClick={handleDirectSubmit}
-          disabled={!canSubmitDirect}
-          className="w-full"
-          size="lg"
-        >
-          {contentType === 'upload_video' ? 'Generate Captions' : 'Generate Post'}
-          <ChevronRight className="w-4 h-4 ml-1" />
-        </Button>
-      )}
+      <Button
+        variant="default"
+        onClick={handleGenerateScripts}
+        disabled={!canGenerateScripts}
+        className="w-full bg-primary hover:bg-primary/90"
+        size="lg"
+      >
+        {scriptsLoading ? (
+          <>
+            <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+            {isCarouselFlow ? 'Generating Carousel Ideas...' : isImageFlow ? 'Generating Ideas...' : 'Generating Scripts...'}
+          </>
+        ) : (
+          <>
+            {isCarouselFlow ? <LayoutGrid className="w-4 h-4 mr-1" /> : isImageFlow ? <Image className="w-4 h-4 mr-1" /> : <Video className="w-4 h-4 mr-1" />}
+            Step 1: {isCarouselFlow ? 'Generate Carousel Ideas' : isImageFlow ? 'Generate Creative Ideas' : 'Generate Script Options'}
+            <Sparkles className="w-4 h-4 ml-1" />
+          </>
+        )}
+      </Button>
     </div>
   )
 }

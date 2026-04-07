@@ -205,19 +205,28 @@ export const FigmaSlideDisplay = forwardRef<FigmaSlideDisplayHandle, FigmaSlideD
   // 3. content.image_url — backward-compat Seedream image from render-figma-slides
   // 4. sourceImageUrl — original article image (passed from parent as fallback)
   const values: Record<string, string> = {}
+  let imageMapped = false
   for (const layer of template.layers) {
-    if (layer.type === 'text' && layer.requiresInput && layer.inputName) {
+    if (layer.type === 'text' && layer.inputName) {
       const value = normalizedContent[layer.inputName]
       if (value) values[layer.id] = value
     }
-    if (layer.type === 'image' && layer.requiresInput) {
-      const url = (layer.inputName ? normalizedContent[layer.inputName] : undefined)
-        || normalizedContent['image']
-        || normalizedContent.image_url
-        || sourceImageUrl
-        || ''
-      if (url) values[layer.id] = url
+    if (layer.type === 'image') {
+      if (layer.requiresInput) {
+        const url = (layer.inputName ? normalizedContent[layer.inputName] : undefined)
+          || normalizedContent['image']
+          || normalizedContent.image_url
+          || sourceImageUrl
+          || ''
+        if (url) { values[layer.id] = url; imageMapped = true }
+      }
     }
+  }
+  // Fallback: if no requiresInput image layer was found, apply sourceImageUrl
+  // to the first image layer (covers templates with non-input background images)
+  if (!imageMapped && sourceImageUrl) {
+    const firstImageLayer = template.layers.find(l => l.type === 'image')
+    if (firstImageLayer) values[firstImageLayer.id] = sourceImageUrl
   }
 
   // Scale template to container
