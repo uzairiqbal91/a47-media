@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef, forwardRef, useImperativeHandle } from 'react'
 import { toast } from 'sonner'
-import { Sparkles, Zap, ImagePlus, X as XIcon, Volume2 } from 'lucide-react'
+import { Sparkles, Zap, ImagePlus, X as XIcon, Volume2, Music, ChevronDown, Upload, Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { Spinner } from '@/components/ui/spinner'
@@ -311,6 +311,12 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   const [r2vImageUrls, setR2vImageUrls] = useState<string[]>([])
   const [isUploadingR2v, setIsUploadingR2v] = useState(false)
 
+  // Audio upload (T2V + I2V)
+  const [audioUrl, setAudioUrl] = useState<string | null>(null)
+  const [audioFileName, setAudioFileName] = useState<string | null>(null)
+  const [isUploadingAudio, setIsUploadingAudio] = useState(false)
+  const [showAdvanced, setShowAdvanced] = useState(false)
+
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
   useImperativeHandle(ref, () => ({
@@ -334,6 +340,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     setLastFrameUrl(null)
     setI2vImageUrl(null)
     setR2vImageUrls([])
+    setAudioUrl(null)
+    setAudioFileName(null)
   }
 
   // Apply prefill data when "Try Again" is clicked
@@ -352,6 +360,11 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       if (prefillData.options?.imgUrl) setI2vImageUrl(prefillData.options.imgUrl as string)
       // R2V
       if (Array.isArray(prefillData.options?.media)) setR2vImageUrls((prefillData.options.media as Array<{ url: string }>).map(m => m.url))
+      // Audio
+      if (prefillData.options?.audioUrl) {
+        setAudioUrl(prefillData.options.audioUrl as string)
+        setAudioFileName('audio (retry)')
+      }
     }
   }, [prefillData])
 
@@ -440,7 +453,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     if (isSubmitting || promptLength === 0 || promptLength > maxPromptChars) return
-    if (isUploadingFirst || isUploadingLast || isUploadingI2v || isUploadingR2v) return
+    if (isUploadingFirst || isUploadingLast || isUploadingI2v || isUploadingR2v || isUploadingAudio) return
 
     // I2V requires an image
     if (selectedModelId === 'wan2.7-i2v' && !i2vImageUrl) {
@@ -472,6 +485,11 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       submitOptions.media = r2vImageUrls.map((url, i) => ({ type: 'image', url, name: `ref_${i + 1}.jpg` }))
     }
 
+    // Audio (T2V + I2V)
+    if (audioUrl && (selectedModelId === 'wan2.7-t2v' || selectedModelId === 'wan2.7-i2v')) {
+      submitOptions.audioUrl = audioUrl
+    }
+
     await onSubmit({
       prompt,
       negativePrompt: negativePrompt.trim() || undefined,
@@ -486,6 +504,40 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     setLastFrameUrl(null)
     setI2vImageUrl(null)
     setR2vImageUrls([])
+    setAudioUrl(null)
+    setAudioFileName(null)
+  }
+
+  async function handleAudioUpload(file: File) {
+    const MAX_AUDIO_SIZE = 15 * 1024 * 1024
+    if (file.size > MAX_AUDIO_SIZE) {
+      toast.error(`Audio file is too large (${(file.size / (1024 * 1024)).toFixed(1)} MB). Maximum is 15 MB.`)
+      return
+    }
+    const validTypes = ['audio/mpeg', 'audio/wav', 'audio/x-wav']
+    if (!validTypes.includes(file.type)) {
+      toast.error('Audio must be WAV or MP3.')
+      return
+    }
+
+    setIsUploadingAudio(true)
+    try {
+      const formData = new FormData()
+      formData.append('file', file)
+      const res = await fetch('/api/ai-videos/upload-audio', { method: 'POST', body: formData })
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({ error: 'Upload failed' }))
+        toast.error(data.error || 'Failed to upload audio')
+        return
+      }
+      const { url } = await res.json()
+      setAudioUrl(url)
+      setAudioFileName(file.name)
+    } catch {
+      toast.error('Failed to upload audio')
+    } finally {
+      setIsUploadingAudio(false)
+    }
   }
 
   const durationSec = Number(options.duration ?? 5)
@@ -507,6 +559,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   const isSeedance = selectedModelId === 'seedance-1-5'
   const isI2V = selectedModelId === 'wan2.7-i2v'
   const isR2V = selectedModelId === 'wan2.7-r2v'
+  const supportsAudio = 'supportsAudio' in modelConfig && modelConfig.supportsAudio === true
 
   return (
     <form onSubmit={handleSubmit} className="flex flex-col h-full">
@@ -709,19 +762,79 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           </div>
         )}
 
-        {/* Auto-enhance prompt toggle (Wan models) */}
+        {/* Prompt extend toggle (Wan models — DashScope native) */}
         {hasPromptExtend && (
           <div className="flex items-center justify-between">
             <div>
-              <label className="text-xs text-muted-foreground">Auto-enhance prompt</label>
-              <p className="text-[10px] text-muted-foreground/60">DashScope expands your prompt for better results</p>
+              <label className="text-xs text-muted-foreground">Prompt Extend</label>
+              <p className="text-[10px] text-muted-foreground/60">DashScope expands your prompt automatically</p>
             </div>
             <ToggleSwitch
               checked={Boolean(options.promptExtend)}
               onChange={(v) => handleOptionChange('promptExtend', v)}
-              label="Auto-enhance prompt"
+              label="Prompt Extend"
             />
           </div>
+        )}
+
+        {/* Advanced Settings (audio upload) */}
+        {supportsAudio && (
+          <>
+            <button
+              type="button"
+              onClick={() => setShowAdvanced(prev => !prev)}
+              className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors w-full"
+            >
+              <ChevronDown className={cn('h-3.5 w-3.5 transition-transform', showAdvanced && 'rotate-180')} />
+              Advanced Settings
+              {audioUrl && <Music className="h-3 w-3 text-primary ml-auto" />}
+            </button>
+
+            {showAdvanced && (
+              <div className="space-y-3 pl-1">
+                <div>
+                  <label className="text-xs text-muted-foreground mb-1.5 block">Custom audio track</label>
+                  <p className="text-[10px] text-muted-foreground/60 mb-2">
+                    WAV or MP3, max 15 MB. Replaces AI-generated audio.
+                  </p>
+
+                  {audioUrl ? (
+                    <div className="flex items-center gap-2 rounded-lg border border-border bg-muted/50 px-3 py-2">
+                      <Music className="h-3.5 w-3.5 text-primary shrink-0" />
+                      <span className="text-xs text-foreground truncate flex-1">{audioFileName}</span>
+                      <button
+                        type="button"
+                        onClick={() => { setAudioUrl(null); setAudioFileName(null) }}
+                        className="text-muted-foreground hover:text-destructive transition-colors"
+                      >
+                        <XIcon className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ) : isUploadingAudio ? (
+                    <div className="flex items-center gap-2 rounded-lg border border-dashed border-border px-3 py-3">
+                      <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+                      <span className="text-xs text-muted-foreground">Uploading audio...</span>
+                    </div>
+                  ) : (
+                    <label className="flex flex-col items-center gap-1.5 rounded-lg border border-dashed border-border px-3 py-3 cursor-pointer hover:border-primary/50 hover:bg-muted/30 transition-colors">
+                      <Upload className="h-4 w-4 text-muted-foreground" />
+                      <span className="text-xs text-muted-foreground">Drop audio file or click to browse</span>
+                      <input
+                        type="file"
+                        accept="audio/mpeg,audio/wav,audio/x-wav,.mp3,.wav"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0]
+                          if (file) handleAudioUpload(file)
+                          e.target.value = ''
+                        }}
+                      />
+                    </label>
+                  )}
+                </div>
+              </div>
+            )}
+          </>
         )}
 
         <div className="border-b border-border" />
@@ -837,6 +950,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
             isUploadingLast ||
             isUploadingI2v ||
             isUploadingR2v ||
+            isUploadingAudio ||
             (isI2V && !i2vImageUrl) ||
             (isR2V && r2vImageUrls.length === 0) ||
             availableSlots === 0

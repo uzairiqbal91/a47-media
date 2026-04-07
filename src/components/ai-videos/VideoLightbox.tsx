@@ -214,8 +214,9 @@ export function VideoLightbox({
               <video
                 src={pinnedUrl}
                 controls
+                autoPlay
                 playsInline
-                preload="metadata"
+                preload="auto"
                 className={isRefining
                   ? 'max-w-full max-h-[60vh] object-contain rounded-lg'
                   : 'max-w-[90vw] max-h-[70vh] object-contain rounded-lg'

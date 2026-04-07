@@ -13,13 +13,14 @@ export default async function AiVideosPage() {
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/auth')
 
-  const [{ data: videos }, { data: publisher }, { data: credits }] = await Promise.all([
+  const PAGE_SIZE = 50
+  const [{ data: videos, count: totalCount }, { data: publisher }, { data: credits }] = await Promise.all([
     supabase
       .from('ai_video_generations')
-      .select('*')
+      .select('*', { count: 'exact' })
       .eq('publisher_id', user.id)
       .order('created_at', { ascending: false })
-      .limit(50),
+      .limit(PAGE_SIZE),
     supabase
       .from('publishers')
       .select('full_platform_access')
@@ -41,6 +42,7 @@ export default async function AiVideosPage() {
       <LowCreditBanner creditBalance={creditBalance} />
       <AiVideoStudio
         initialVideos={(videos ?? []) as AiVideoGeneration[]}
+        initialHasMore={(totalCount ?? 0) > PAGE_SIZE}
         maxConcurrent={maxConcurrent}
         creditBalance={creditBalance}
       />

@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import { Video } from 'lucide-react'
+import { Video, Loader2 } from 'lucide-react'
 import { VideoCard } from './VideoCard'
 import { VideoLightbox } from './VideoLightbox'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
@@ -12,9 +12,12 @@ interface VideoHistoryListProps {
   onRefine: (video: AiVideoGeneration) => void
   onSubmitRefined: (video: AiVideoGeneration, prompt: string, options: Record<string, unknown>) => void
   availableSlots: number
+  hasMore?: boolean
+  isLoadingMore?: boolean
+  onLoadMore?: () => void
 }
 
-export function VideoHistoryList({ videos, onDelete, onRetry, onRefine, onSubmitRefined, availableSlots }: VideoHistoryListProps) {
+export function VideoHistoryList({ videos, onDelete, onRetry, onRefine, onSubmitRefined, availableSlots, hasMore, isLoadingMore, onLoadMore }: VideoHistoryListProps) {
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
 
   if (videos.length === 0) {
@@ -46,6 +49,25 @@ export function VideoHistoryList({ videos, onDelete, onRetry, onRefine, onSubmit
           </div>
         ))}
       </div>
+
+      {hasMore && onLoadMore && (
+        <div className="flex justify-center mt-6">
+          <button
+            onClick={onLoadMore}
+            disabled={isLoadingMore}
+            className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-muted-foreground hover:text-foreground bg-muted/50 hover:bg-muted rounded-lg border border-border transition-colors disabled:opacity-50"
+          >
+            {isLoadingMore ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Loading...
+              </>
+            ) : (
+              'Load more videos'
+            )}
+          </button>
+        </div>
+      )}
 
       {lightboxIndex !== null && (
         <VideoLightbox

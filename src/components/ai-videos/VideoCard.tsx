@@ -43,7 +43,9 @@ function MetadataBadges({ video }: { video: AiVideoGeneration }) {
   const duration = video.options?.duration as number | undefined
   const resolution = video.options?.resolution as string | undefined
   const ratio = video.options?.ratio as string | undefined
-  const badges = [duration && `${duration}s`, resolution, ratio].filter(Boolean)
+  const promptExtend = video.options?.prompt_extend === true
+  const hasAudio = Boolean(video.options?.audioUrl)
+  const badges = [duration && `${duration}s`, resolution, ratio, promptExtend ? 'Extend' : null, hasAudio ? 'Audio' : null].filter((b): b is string => Boolean(b))
   if (badges.length === 0) return null
   return (
     <div className="flex items-center gap-1.5 mt-1.5">

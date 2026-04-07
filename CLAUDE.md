@@ -66,10 +66,13 @@ npm run build              # Production build
 - **CSP for new providers**: When adding a video provider, update THREE places: (1) SSRF allowlist in `ai-video-providers.ts`, (2) `media-src` in `next.config.js`, (3) `connect-src` in `next.config.js`. Missing any one causes silent failure.
 - **DashScope media types**: I2V requires `media[].type = 'first_frame'`, R2V requires `'reference_image'` — NOT `'image'`.
 - **DashScope no webhook**: Poll-only. Server cron `/api/cron/poll-dashscope` (every 60s) is the primary completion mechanism. **TODO**: Evaluate scale impact — at 500+ concurrent Wan jobs, polling may hit DashScope rate limits.
-- **Prompt enhancement gating**: Seedance uses our Claude Sonnet enhance button. Wan models use DashScope's native `prompt_extend` (default true). Never both — causes double enhancement. See `docs/solutions/integration-issues/dual-prompt-enhancement-seedance-wan-gating.md`.
+- **Prompt enhancement gating**: Seedance uses our Claude Sonnet enhance button (with vision pre-pass, web search pre-pass, and duration-aware context). Wan models have a separate LLM enhance (no pre-passes — raw prompt only) and DashScope's native `prompt_extend` toggle (default **false** — tested Apr 2026, `prompt_extend: true` produced worse video quality). UI label: "Prompt Extend". Never combine our enhance with `prompt_extend` — causes double enhancement. See `docs/solutions/integration-issues/dual-prompt-enhancement-seedance-wan-gating.md`.
 - **Hidden models**: `hidden: true` in `ai-video-models.ts` hides a model from the UI dropdown (`ModelTabSelector.tsx` filters it out). Backend still accepts hidden models — existing videos and API calls work. Seedance 1.5 hidden since Apr 2026 (Wan 2.7 preferred).
 - **Negative prompt**: Supported by all models (Seedance + all Wan). Passed via `input.negative_prompt` for DashScope, `req_params.negative_prompt` for Seedance. Max 500 chars.
 - **Frame URL validation**: `firstFrameUrl`/`lastFrameUrl` validated via `isValidFrameUrl()` — accepts user-scoped Supabase uploads OR BytePlus CDN URLs only (via `isBytePlusCdnHost`, excludes Supabase hostname to prevent cross-user access).
+- **HeyGen Engine IV (I2V)**: `PRESENTER_PROVIDER=heygen` (default) or `omnihuman`. Provider dispatcher in `scene-processor.ts` auto-falls back to OmniHuman on 429/5xx. Auth errors (401/402/403) fail immediately. Talking photo IDs pre-uploaded: Ali=`352f7fe68c6a4b63a53a187e3cee21ee`, Aisha=`cddc5c1478e94d0cb7e7f661a4fae47a`. Module: `worker/pipeline/heygen.ts`. Solution doc: `docs/solutions/integration-issues/heygen-omnihuman-presenter-avatar-api-migration.md`.
+- **HeyGen API gotcha**: `talking_photo.list` returns `id` field, NOT `talking_photo_id` — use fallback accessor. Photo upload flow: binary → `upload.heygen.com/v1/asset` → `image_key` → `/v2/photo_avatar/avatar_group/create` → poll until completed.
+- **Presenter dual data source**: Frontend loads from Supabase `presenters` table (`thumbnail_url`, `default_voice`). Worker uses `worker/presenters.ts`. Update BOTH when changing presenter config. Portraits must exist in BOTH `A47` and `video_gen_A47` buckets.
 - **Credit billing**: Upfront `deduct_credits` RPC → refund on failure. 402 response for insufficient credits.
 - **Idempotency guard**: Both webhook and polling use CAS transition `processing → downloading` to claim the row. Only one handler proceeds.
 - **Swap-frame timeouts**: `maxDuration=120`, bail-out at 90s, per-fetch 30s. Img2img with reference frame is slower than text-only — old 45s/20s values caused "Request is taking too long" errors.
@@ -109,8 +112,8 @@ npm run build              # Production build
 | Search | Grok 4.1 Fast `:online` |
 | TTS (stock) | Qwen3-TTS-Instruct-Flash (DashScope) |
 | TTS (custom) | Qwen3-TTS-VD-2026-01-26 (Ali/Aisha) |
-| TTS (ElevenLabs) | eleven_multilingual_v2 |
-| I2V | BytePlus OmniHuman 1.5 |
+| TTS (ElevenLabs) | eleven_multilingual_v2 (Ali=Liam `TX3LPaxmHKxFdv7VOQHJ`, Aisha=Chelsie) |
+| I2V | HeyGen Engine IV ($0.10/sec, 1080x1920) — OmniHuman 1.5 fallback via `PRESENTER_PROVIDER` env var |
 | T2V (Seedance) | BytePlus Seedance 1.5 via ModelArk (`seedance-1-5-pro-251215`) — **hidden from UI** (Apr 2026) |
 | T2V (Wan) | DashScope wan2.7-t2v (poll-only, no webhook) |
 | I2V (Wan) | DashScope wan2.7-i2v (media type: `first_frame`) |
