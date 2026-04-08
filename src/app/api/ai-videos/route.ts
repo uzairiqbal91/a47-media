@@ -73,18 +73,21 @@ async function cleanupStaleJobs(
 }
 
 // GET /api/ai-videos — list user's videos (newest first) + available concurrent slots
-export async function GET() {
+export async function GET(request: NextRequest) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const [{ data, error }, { count: activeCount }] = await Promise.all([
+  const PAGE_SIZE = 50
+  const offset = Math.max(0, parseInt(request.nextUrl.searchParams.get('offset') ?? '0', 10) || 0)
+
+  const [{ data, error, count: totalCount }, { count: activeCount }] = await Promise.all([
     supabase
       .from('ai_video_generations')
-      .select('*')
+      .select('*', { count: 'exact' })
       .eq('publisher_id', user.id)
       .order('created_at', { ascending: false })
-      .limit(50),
+      .range(offset, offset + PAGE_SIZE - 1),
     supabase
       .from('ai_video_generations')
       .select('*', { count: 'exact', head: true })
@@ -101,7 +104,9 @@ export async function GET() {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const videos = (data ?? []).map(({ account_index, provider, ...rest }: Record<string, unknown>) => rest)
 
-  return NextResponse.json({ videos, availableSlots, maxConcurrent })
+  const hasMore = (totalCount ?? 0) > offset + PAGE_SIZE
+
+  return NextResponse.json({ videos, availableSlots, maxConcurrent, hasMore, total: totalCount ?? 0 })
 }
 
 // POST /api/ai-videos — submit a new generation job
@@ -374,7 +379,7 @@ export async function POST(req: NextRequest) {
       duration,
       resolution,
       watermark: false,
-      prompt_extend: typeof safeOptions.promptExtend === 'boolean' ? safeOptions.promptExtend : true,
+      prompt_extend: typeof safeOptions.promptExtend === 'boolean' ? safeOptions.promptExtend : false,
     }
 
     // Ratio — only for T2V and R2V (I2V derives from image)
@@ -389,6 +394,15 @@ export async function POST(req: NextRequest) {
     if (safeOptions.imgUrl) opts.imgUrl = safeOptions.imgUrl
     if (safeOptions.img_url) opts.imgUrl = safeOptions.img_url
     if (Array.isArray(safeOptions.media)) opts.media = safeOptions.media
+
+    // Audio URL (T2V + I2V only)
+    if (safeOptions.audioUrl && (model === 'wan2.7-t2v' || model === 'wan2.7-i2v')) {
+      const audioUrl = String(safeOptions.audioUrl)
+      if (!audioUrl.startsWith(`${FRAME_URL_PREFIX}${user.id}/uploads/`)) {
+        return NextResponse.json({ error: 'Invalid audio URL' }, { status: 400 })
+      }
+      opts.audioUrl = audioUrl
+    }
 
     providerOpts = opts
   }

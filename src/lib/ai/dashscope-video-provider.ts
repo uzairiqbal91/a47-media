@@ -41,11 +41,13 @@ export interface WanOptions {
 export interface WanT2VInput {
   prompt: string
   negative_prompt?: string
+  audio_url?: string
 }
 
 export interface WanI2VInput {
   prompt: string
   negative_prompt?: string
+  audio_url?: string
   media: Array<{ type: 'first_frame' | 'last_frame' | 'driving_audio'; url: string; name: string }>
 }
 
@@ -105,8 +107,11 @@ export function buildWanInput(
   opts?: Record<string, unknown>
 ): WanInput {
   const safeOpts = opts ?? {}
+  const audioUrl = (model === 'wan2.7-t2v' || model === 'wan2.7-i2v') && typeof safeOpts.audioUrl === 'string'
+    ? safeOpts.audioUrl : undefined
+
   if (model === 'wan2.7-i2v' && typeof safeOpts.imgUrl === 'string') {
-    return { prompt, negative_prompt: negativePrompt, media: [{ type: 'first_frame', url: safeOpts.imgUrl, name: 'input.jpg' }] }
+    return { prompt, negative_prompt: negativePrompt, ...(audioUrl && { audio_url: audioUrl }), media: [{ type: 'first_frame', url: safeOpts.imgUrl, name: 'input.jpg' }] }
   }
   if (model === 'wan2.7-r2v' && Array.isArray(safeOpts.media)) {
     const rawMedia = safeOpts.media as Array<{ type: string; url: string; name: string }>
@@ -116,7 +121,7 @@ export function buildWanInput(
     })
     return { prompt, negative_prompt: negativePrompt, media }
   }
-  return { prompt, negative_prompt: negativePrompt }
+  return { prompt, negative_prompt: negativePrompt, ...(audioUrl && { audio_url: audioUrl }) }
 }
 
 export function buildWanOptions(opts: Record<string, unknown>): WanOptions {
@@ -124,7 +129,7 @@ export function buildWanOptions(opts: Record<string, unknown>): WanOptions {
     duration: Number(opts.duration ?? 5),
     resolution: String(opts.resolution ?? '720P'),
     watermark: false,
-    prompt_extend: typeof opts.prompt_extend === 'boolean' ? opts.prompt_extend : (typeof opts.promptExtend === 'boolean' ? opts.promptExtend : true),
+    prompt_extend: typeof opts.prompt_extend === 'boolean' ? opts.prompt_extend : (typeof opts.promptExtend === 'boolean' ? opts.promptExtend : false),
     ratio: typeof opts.ratio === 'string' ? opts.ratio : undefined,
   }
 }

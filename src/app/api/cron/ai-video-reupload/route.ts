@@ -10,6 +10,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { downloadAndUploadVideo, deleteVideoFromStorage } from '@/lib/storage/upload-video'
 import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
+import { pollWanJob } from '@/lib/ai/dashscope-video-provider'
 
 export const maxDuration = 120
 
@@ -20,6 +21,8 @@ const REUPLOAD_UPLOADING = 'uploading' as const
 const MAX_REUPLOAD_AGE_MS = 12 * 60 * 60 * 1000
 
 export async function GET(request: NextRequest) {
+  const cronStartMs = Date.now()
+
   // Auth: verify Vercel Cron secret
   const cronSecret = process.env.CRON_SECRET
   const authHeader = request.headers.get('authorization')
@@ -169,6 +172,87 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  console.log(`[reupload] batch: ${processed} processed, ${failed} failed, ${skipped} skipped`)
-  return NextResponse.json({ ok: true, processed, failed, skipped })
+  // Retry failed DashScope reuploads — re-poll for fresh signed URL
+  // DashScope tasks may return fresh URLs for several days after completion.
+  // Only retry videos completed within last 7 days to avoid wasting cycles.
+  // Time budget: skip retries if main batch consumed >90s of the 120s maxDuration.
+  let retryRecovered = 0
+  const elapsedMs = Date.now() - cronStartMs
+  const RETRY_TIME_BUDGET_MS = 90_000
+
+  if (elapsedMs < RETRY_TIME_BUDGET_MS) {
+    const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString()
+    const { data: failedDashscope } = await serviceClient
+      .from('ai_video_generations')
+      .select('id, publisher_id, external_task_id, credit_cost')
+      .eq('provider', 'dashscope')
+      .eq('reupload_status', 'failed')
+      .eq('status', 'completed')
+      .not('external_task_id', 'is', null)
+      .gt('completed_at', sevenDaysAgo)
+      .limit(2) // Conservative — 1-2 retries per cron cycle
+
+    for (const row of failedDashscope ?? []) {
+      if (!row.external_task_id) continue // Defensive guard (query filters null but TS doesn't narrow)
+
+      // CAS: claim row before re-polling (prevents duplicate work on overlapping cron invocations)
+      const { data: claimed } = await serviceClient
+        .from('ai_video_generations')
+        .update({ reupload_status: REUPLOAD_UPLOADING })
+        .eq('id', row.id)
+        .eq('reupload_status', 'failed')
+        .select('id')
+        .maybeSingle()
+
+      if (!claimed) continue
+
+      try {
+        const pollResult = await pollWanJob(row.external_task_id)
+        if (pollResult.status !== 'completed' || !pollResult.videoUrl) {
+          console.log(`[reupload] retry ${row.id}: no fresh URL (status=${pollResult.status})`)
+          // Reset back to failed for next cycle
+          await serviceClient.from('ai_video_generations').update({ reupload_status: 'failed' }).eq('id', row.id)
+          continue
+        }
+
+        // Got a fresh URL — attempt download + reupload
+        const result = await downloadAndUploadVideo({
+          videoUrl: pollResult.videoUrl,
+          publisherId: row.publisher_id,
+          rowId: row.id,
+          serviceClient,
+        })
+
+        if (!result.ok) {
+          console.log(`[reupload] retry ${row.id}: download failed — ${result.reason}`)
+          await serviceClient.from('ai_video_generations').update({ reupload_status: 'failed' }).eq('id', row.id)
+          continue
+        }
+
+        await serviceClient
+          .from('ai_video_generations')
+          .update({
+            video_url: result.videoUrl,
+            provider_video_url: pollResult.videoUrl,
+            storage_path: result.storagePath,
+            storage_provider: result.storageProvider,
+            reupload_status: 'completed',
+            reupload_completed_at: new Date().toISOString(),
+          })
+          .eq('id', row.id)
+
+        console.log(`[reupload] retry RECOVERED ${row.id}`)
+        retryRecovered++
+      } catch (err) {
+        console.error(`[reupload] retry ${row.id} error:`, err instanceof Error ? err.message : err)
+        // Reset back to failed for next cycle
+        await serviceClient.from('ai_video_generations').update({ reupload_status: 'failed' }).eq('id', row.id)
+      }
+    }
+  } else {
+    console.log(`[reupload] skipping retry recovery — main batch took ${elapsedMs}ms (budget: ${RETRY_TIME_BUDGET_MS}ms)`)
+  }
+
+  console.log(`[reupload] batch: ${processed} processed, ${failed} failed, ${skipped} skipped, ${retryRecovered} recovered`)
+  return NextResponse.json({ ok: true, processed, failed, skipped, retryRecovered })
 }

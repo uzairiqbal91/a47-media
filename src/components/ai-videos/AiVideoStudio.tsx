@@ -39,12 +39,16 @@ function cancellableSleep(ms: number, signal: AbortSignal): Promise<void> {
 
 interface AiVideoStudioProps {
   initialVideos: AiVideoGeneration[]
+  initialHasMore?: boolean
   maxConcurrent: number
   creditBalance: number | null
 }
 
-export function AiVideoStudio({ initialVideos, maxConcurrent, creditBalance }: AiVideoStudioProps) {
+export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcurrent, creditBalance }: AiVideoStudioProps) {
   const [videos, setVideos] = useState<AiVideoGeneration[]>(initialVideos)
+  const [hasMore, setHasMore] = useState(initialHasMore)
+  const [isLoadingMore, setIsLoadingMore] = useState(false)
+  const [serverVideoCount, setServerVideoCount] = useState(initialVideos.length)
   const [displayCredits, setDisplayCredits] = useState<number | null>(creditBalance)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [retryData, setRetryData] = useState<Partial<SubmitFormData> | null>(null)
@@ -244,6 +248,29 @@ export function AiVideoStudio({ initialVideos, maxConcurrent, creditBalance }: A
     )
   }
 
+  async function handleLoadMore() {
+    if (isLoadingMore || !hasMore) return
+    setIsLoadingMore(true)
+    try {
+      const res = await fetch(`/api/ai-videos?offset=${serverVideoCount}`)
+      if (!res.ok) throw new Error('Failed to load more')
+      const data = await res.json()
+      const newVideos = (data.videos ?? []) as AiVideoGeneration[]
+      // Deduplicate — new videos from submit may overlap with paginated results
+      setVideos(prev => {
+        const existingIds = new Set(prev.map(v => v.id))
+        const unique = newVideos.filter(v => !existingIds.has(v.id))
+        return [...prev, ...unique]
+      })
+      setHasMore(data.hasMore ?? false)
+      setServerVideoCount(prev => prev + newVideos.length)
+    } catch {
+      toast.error('Failed to load more videos')
+    } finally {
+      setIsLoadingMore(false)
+    }
+  }
+
   function handleRefineComplete(prompt: string, options: Record<string, unknown>, action: 'prefill' | 'generate') {
     if (!refinementVideo) return
 
@@ -323,6 +350,9 @@ export function AiVideoStudio({ initialVideos, maxConcurrent, creditBalance }: A
             onRefine={handleRefine}
             onSubmitRefined={handleSubmitRefined}
             availableSlots={availableSlots}
+            hasMore={hasMore}
+            isLoadingMore={isLoadingMore}
+            onLoadMore={handleLoadMore}
           />
         </div>
 

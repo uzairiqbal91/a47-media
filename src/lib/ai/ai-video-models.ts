@@ -63,6 +63,9 @@ export const AI_VIDEO_MODELS = {
     maxNegativePromptChars: 500,
     requiresImage: false as const,
     requiresReferences: false as const,
+    supportsAudio: true,
+    audioMinDuration: 2,  // TODO: validate uploaded audio duration against these bounds (server-side)
+    audioMaxDuration: 30,
     options: {
       ratio: {
         label: 'Aspect Ratio',
@@ -96,10 +99,10 @@ export const AI_VIDEO_MODELS = {
       },
       // No generateAudio — wan2.7 always generates audio natively (no API toggle)
       promptExtend: {
-        label: 'Auto-enhance prompt',
+        label: 'Prompt Extend',
         type: 'boolean' as const,
-        default: true,
-        help: 'DashScope auto-expands your prompt for better results',
+        default: false,
+        help: 'DashScope expands your prompt automatically',
       },
     },
   },
@@ -112,6 +115,9 @@ export const AI_VIDEO_MODELS = {
     maxNegativePromptChars: 500,
     requiresImage: true as const,
     requiresReferences: false as const,
+    supportsAudio: true,
+    audioMinDuration: 3,
+    audioMaxDuration: 30,
     options: {
       // No ratio — DashScope derives from input image dimensions
       duration: {
@@ -130,10 +136,10 @@ export const AI_VIDEO_MODELS = {
         default: '720P',
       },
       promptExtend: {
-        label: 'Auto-enhance prompt',
+        label: 'Prompt Extend',
         type: 'boolean' as const,
-        default: true,
-        help: 'DashScope auto-expands your prompt for better results',
+        default: false,
+        help: 'DashScope expands your prompt automatically',
       },
     },
   },
@@ -169,10 +175,10 @@ export const AI_VIDEO_MODELS = {
         default: '720P',
       },
       promptExtend: {
-        label: 'Auto-enhance prompt',
+        label: 'Prompt Extend',
         type: 'boolean' as const,
-        default: true,
-        help: 'DashScope auto-expands your prompt for better results',
+        default: false,
+        help: 'DashScope expands your prompt automatically',
       },
     },
   },
