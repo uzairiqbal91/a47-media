@@ -1,6 +1,14 @@
 /**
  * Standalone HeyGen API client for the comparison script.
- * No codebase dependencies — pure fetch-based.
+ *
+ * NOTE: This intentionally duplicates some logic from worker/pipeline/heygen.ts.
+ * The production client only supports Engine IV, but this script needs Engine III/IV
+ * toggling (useAvatarIvModel flag) for comparison benchmarks. It also adds
+ * verifyApiKey(), listTalkingPhotos(), and downloadVideo() which are not needed
+ * in the production pipeline.
+ *
+ * Timeout: 16 minutes (vs 10 min in production) — comparison runs may include
+ * slower Engine III generation which can take up to 12 minutes.
  *
  * Endpoints used:
  *   POST /v2/video/generate         — create avatar video

@@ -184,7 +184,9 @@ function probeVideo(videoPath: string): { resolution: string; duration: number; 
     return {
       resolution: videoStream ? `${videoStream.width}x${videoStream.height}` : 'unknown',
       duration: parseFloat(videoStream?.duration || probe.format?.duration || '0'),
-      fps: videoStream?.r_frame_rate ? eval(videoStream.r_frame_rate) : 0,
+      fps: videoStream?.r_frame_rate
+        ? (() => { const [n, d] = videoStream.r_frame_rate.split('/').map(Number); return d ? n / d : n; })()
+        : 0,
     };
   } catch {
     return { resolution: 'unknown', duration: 0, fps: 0 };
@@ -387,10 +389,7 @@ async function main(): Promise<void> {
   const configs = buildTestConfigs();
   const results: RunResult[] = [];
 
-  const totalRuns = configs.reduce(
-    (sum, c) => sum + RUNS_PER_CONFIG,
-    0,
-  );
+  const totalRuns = configs.length * RUNS_PER_CONFIG;
   console.log(`=== Starting ${totalRuns} Runs ===`);
   console.log(`  Configs: ${configs.map((c) => c.label).join(', ')}`);
   console.log(`  Runs per config: ${RUNS_PER_CONFIG}`);

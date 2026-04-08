@@ -29,7 +29,6 @@ import { logger } from './logger.js';
 const FPS = 30;
 const WIDTH = 720;
 const HEIGHT = 1280;
-const PRESENTER_PROVIDER = (process.env.PRESENTER_PROVIDER || 'heygen').toLowerCase();
 const MIN_BROLL_SEC = 1.0;
 const MIN_BROLL_GUARANTEED_SEC = 3.0; // minimum b-roll to be visually meaningful
 const MIN_ONCAM_SEC = 2.0; // presenter must appear briefly
@@ -68,6 +67,10 @@ function computeOnCamDuration(ttsDuration: number, requestedOnCamSec: number): n
 }
 
 // ── Provider dispatcher: HeyGen primary, OmniHuman fallback ─────────
+// Cumulative time budget: 15 minutes max for the entire presenter video generation.
+// Prevents worst-case compounding (HeyGen retries + OmniHuman fallback = 44min without budget).
+
+const PRESENTER_TIME_BUDGET_MS = 15 * 60 * 1_000; // 15 minutes
 
 interface PresenterVideoResult {
   taskId: string;
@@ -80,8 +83,11 @@ async function generatePresenterVideo(
   presenter: PresenterConfig,
   audioUrl: string,
 ): Promise<PresenterVideoResult> {
+  const presenterProvider = (process.env.PRESENTER_PROVIDER || 'heygen').toLowerCase();
+  const startMs = Date.now();
+
   // ── HeyGen primary ──
-  if (PRESENTER_PROVIDER === 'heygen') {
+  if (presenterProvider === 'heygen') {
     if (!presenter.heygenPhotoId) {
       logger.warn({ presenter: presenter.name }, 'No heygenPhotoId, falling back to OmniHuman');
       return omniFallback(presenter, audioUrl);
@@ -93,12 +99,24 @@ async function generatePresenterVideo(
         audioUrl,
       });
       return { ...result, provider: 'heygen' };
-    } catch (err: any) {
+    } catch (err) {
       // Non-retryable auth/billing errors — don't waste time on fallback
-      if (err.statusCode === 401 || err.statusCode === 402 || err.statusCode === 403) {
-        throw err;
+      if (err instanceof Error && 'statusCode' in err) {
+        const statusCode = (err as { statusCode: number }).statusCode;
+        if (statusCode === 401 || statusCode === 402 || statusCode === 403) {
+          throw err;
+        }
       }
-      logger.warn({ err: err.message, presenter: presenter.name }, 'HeyGen failed, falling back to OmniHuman');
+      const message = err instanceof Error ? err.message : String(err);
+      const elapsedMs = Date.now() - startMs;
+
+      // If HeyGen consumed most of the time budget, skip OmniHuman fallback
+      if (elapsedMs > PRESENTER_TIME_BUDGET_MS * 0.8) {
+        logger.error({ err: message, elapsedMs, presenter: presenter.name }, 'HeyGen failed and time budget nearly exhausted, not falling back');
+        throw err instanceof Error ? err : new Error(message);
+      }
+
+      logger.warn({ err: message, elapsedMs, presenter: presenter.name }, 'HeyGen failed, falling back to OmniHuman');
       return omniFallback(presenter, audioUrl);
     }
   }

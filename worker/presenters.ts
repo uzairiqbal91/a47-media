@@ -19,7 +19,7 @@ export const PRESENTERS: Record<'ali' | 'aisha', PresenterConfig> = {
       'A young Arab man with short black hair and neat fade, wearing a dark navy blazer over a white crew-neck t-shirt, standing and speaking directly to camera in a podcast studio, warm cinematic lighting from left, half-body framing from waist up, straight-on angle, 9:16 vertical, camera fixed',
     negativePrompt:
       'over-sharpened skin, waxy skin, extra teeth, double chin, crossed eyes, flickering, jittering, frame skipping, identity drift between frames, morphing face, warping background, temporal noise, abrupt motion, blurry transitions, phone visible, hand visible, selfie stick',
-    heygenPhotoId: process.env.HEYGEN_PHOTO_ID_ALI || '352f7fe68c6a4b63a53a187e3cee21ee',
+    heygenPhotoId: process.env.HEYGEN_PHOTO_ID_ALI || '352f7fe68c6a4b63a53a187e3cee21ee', // Production HeyGen account — override via env var in other environments
   },
   aisha: {
     name: 'Aisha',
@@ -29,7 +29,7 @@ export const PRESENTERS: Record<'ali' | 'aisha', PresenterConfig> = {
       'A young Arab woman with dark brown eyes and black hair in a low neat bun, wearing a tailored beige blazer over a cream silk blouse, standing and speaking directly to camera in a podcast studio, warm cinematic lighting from right, half-body framing from waist up, straight-on angle, 9:16 vertical, camera fixed',
     negativePrompt:
       'over-sharpened skin, waxy skin, extra teeth, double chin, crossed eyes, flickering, jittering, frame skipping, identity drift between frames, morphing face, warping background, temporal noise, abrupt motion, blurry transitions, phone visible, hand visible, selfie stick',
-    heygenPhotoId: process.env.HEYGEN_PHOTO_ID_AISHA || 'cddc5c1478e94d0cb7e7f661a4fae47a',
+    heygenPhotoId: process.env.HEYGEN_PHOTO_ID_AISHA || 'cddc5c1478e94d0cb7e7f661a4fae47a', // Production HeyGen account — override via env var in other environments
   },
 };
 

@@ -54,7 +54,17 @@ class HeyGenApiError extends Error {
     super(message);
     this.name = 'HeyGenApiError';
     this.statusCode = statusCode;
+    Object.setPrototypeOf(this, HeyGenApiError.prototype);
   }
+}
+
+// ── Response types ─────────────────────────────────────────────────
+
+interface HeyGenResponseEnvelope {
+  code?: number;
+  data?: Record<string, unknown>;
+  error?: { message?: string };
+  message?: string;
 }
 
 // ── HTTP helper ─────────────────────────────────────────────────────
@@ -64,37 +74,45 @@ async function heygenFetch(
   method: string,
   path: string,
   body?: Record<string, unknown>,
-): Promise<any> {
+): Promise<HeyGenResponseEnvelope> {
   const url = `${HEYGEN_API_BASE}${path}`;
-  const res = await fetch(url, {
-    method,
-    headers: {
-      'x-api-key': apiKey,
-      'Content-Type': 'application/json',
-    },
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 30_000); // 30s per-request timeout
 
-  const text = await res.text();
-  let json: any;
   try {
-    json = JSON.parse(text);
-  } catch {
-    throw new HeyGenApiError(
-      `HeyGen ${method} ${path}: non-JSON response (${res.status}): ${text.slice(0, 500)}`,
-      res.status,
-    );
-  }
+    const res = await fetch(url, {
+      method,
+      headers: {
+        'x-api-key': apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: controller.signal,
+    });
 
-  if (!res.ok) {
-    const errMsg = json?.error?.message || json?.message || text.slice(0, 500);
-    throw new HeyGenApiError(
-      `HeyGen ${method} ${path} failed (${res.status}): ${errMsg}`,
-      res.status,
-    );
-  }
+    const text = await res.text();
+    let json: HeyGenResponseEnvelope;
+    try {
+      json = JSON.parse(text) as HeyGenResponseEnvelope;
+    } catch {
+      throw new HeyGenApiError(
+        `HeyGen ${method} ${path}: non-JSON response (${res.status}): ${text.slice(0, 500)}`,
+        res.status,
+      );
+    }
 
-  return json;
+    if (!res.ok) {
+      const errMsg = json?.error?.message || json?.message || text.slice(0, 500);
+      throw new HeyGenApiError(
+        `HeyGen ${method} ${path} failed (${res.status}): ${errMsg}`,
+        res.status,
+      );
+    }
+
+    return json;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 // ── Submit video generation ─────────────────────────────────────────
@@ -125,7 +143,7 @@ async function submitVideo(apiKey: string, params: HeyGenParams): Promise<string
   };
 
   const res = await heygenFetch(apiKey, 'POST', '/v2/video/generate', body);
-  const videoId = res?.data?.video_id;
+  const videoId = res?.data?.video_id as string | undefined;
 
   if (!videoId) {
     throw new Error(`HeyGen generate: no video_id in response: ${JSON.stringify(res)}`);
@@ -155,11 +173,11 @@ async function pollStatus(
       `/v1/video_status.get?video_id=${encodeURIComponent(videoId)}`,
     );
 
-    const status = res?.data?.status;
+    const status = res?.data?.status as string | undefined;
     const elapsed = ((Date.now() - start) / 1000).toFixed(0);
 
     if (status === 'completed') {
-      const videoUrl = res.data.video_url;
+      const videoUrl = res.data?.video_url as string | undefined;
       if (!videoUrl) {
         throw new Error(`HeyGen: status=completed but no video_url: ${JSON.stringify(res.data)}`);
       }
@@ -221,8 +239,8 @@ export async function generateHeyGen(
       const elapsedMs = Date.now() - start;
 
       return { taskId: videoId, videoUrl, elapsedMs };
-    } catch (err: any) {
-      lastError = err;
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error(String(err));
 
       // Non-retryable: auth/billing errors — throw immediately
       if (err instanceof HeyGenApiError && [401, 402, 403].includes(err.statusCode)) {
@@ -233,7 +251,7 @@ export async function generateHeyGen(
       if (attempt < maxRetries) {
         const delay = RETRY_DELAYS[attempt] ?? 20_000;
         logger.warn(
-          { err: err.message, attempt: attempt + 1, maxRetries, delayMs: delay },
+          { err: lastError.message, attempt: attempt + 1, maxRetries, delayMs: delay },
           `HeyGen: retrying after error in ${delay / 1000}s...`,
         );
         await new Promise((r) => setTimeout(r, delay));
@@ -245,75 +263,5 @@ export async function generateHeyGen(
   throw lastError || new Error('HeyGen: exhausted retries with no result');
 }
 
-// ── Photo Upload & Avatar Group Creation ────────────────────────────
-
-export interface UploadPhotoResult {
-  imageKey: string;
-  talkingPhotoId: string;
-}
-
-/**
- * Upload a portrait image to HeyGen and create a talking photo avatar group.
- *
- * Flow: upload binary → create avatar group → poll until "completed" → return IDs.
- * Use the returned `talkingPhotoId` in env var HEYGEN_PHOTO_ID_ALI / HEYGEN_PHOTO_ID_AISHA.
- */
-export async function uploadTalkingPhoto(
-  imageBuffer: Buffer,
-  name: string,
-  contentType = 'image/png',
-): Promise<UploadPhotoResult> {
-  const apiKey = process.env.HEYGEN_API_KEY;
-  if (!apiKey) throw new Error('HEYGEN_API_KEY environment variable not set');
-
-  // Step 1: Upload image to HeyGen asset store
-  logger.info({ name, size: imageBuffer.length }, 'HeyGen: uploading photo asset');
-  const uploadRes = await fetch('https://upload.heygen.com/v1/asset', {
-    method: 'POST',
-    headers: {
-      'x-api-key': apiKey,
-      'Content-Type': contentType,
-    },
-    body: imageBuffer,
-  });
-
-  const uploadText = await uploadRes.text();
-  let uploadJson: any;
-  try { uploadJson = JSON.parse(uploadText); } catch {
-    throw new Error(`HeyGen upload: non-JSON response (${uploadRes.status}): ${uploadText.slice(0, 500)}`);
-  }
-  if (uploadJson.code !== 100) {
-    throw new Error(`HeyGen upload failed: ${JSON.stringify(uploadJson)}`);
-  }
-
-  const imageKey = uploadJson.data.image_key;
-  logger.info({ imageKey }, 'HeyGen: image uploaded');
-
-  // Step 2: Create avatar group from uploaded image
-  const createRes = await heygenFetch(apiKey, 'POST', '/v2/photo_avatar/avatar_group/create', {
-    image_key: imageKey,
-    name,
-  });
-
-  const talkingPhotoId = createRes?.data?.id;
-  if (!talkingPhotoId) {
-    throw new Error(`HeyGen avatar group: no id in response: ${JSON.stringify(createRes)}`);
-  }
-  logger.info({ talkingPhotoId }, 'HeyGen: avatar group created, waiting for processing');
-
-  // Step 3: Poll until status is "completed"
-  for (let i = 0; i < 30; i++) {
-    await new Promise((r) => setTimeout(r, 2_000));
-    const statusRes = await heygenFetch(apiKey, 'GET', `/v2/photo_avatar/${talkingPhotoId}`);
-    const status = statusRes?.data?.status;
-    if (status === 'completed') {
-      logger.info({ talkingPhotoId, imageKey }, 'HeyGen: photo avatar ready');
-      return { imageKey, talkingPhotoId };
-    }
-    if (status === 'failed') {
-      throw new Error(`HeyGen photo avatar processing failed: ${JSON.stringify(statusRes.data)}`);
-    }
-  }
-
-  throw new Error(`HeyGen photo avatar processing timed out for ${talkingPhotoId}`);
-}
+// Note: uploadTalkingPhoto() utility moved to worker/scripts/upload-heygen-photo.ts
+// It is a one-time setup tool, not part of the production pipeline.
