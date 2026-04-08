@@ -452,13 +452,22 @@ export default function LibraryPage() {
                             <FormatIcon format={format?.format} />
                           </div>
                         )}
-                        <div className="absolute top-2 left-2">
+                        <div className="absolute top-2 left-2 flex items-center gap-1.5">
                           <Badge
                             variant="secondary"
                             className="bg-black/70 hover:bg-black/75 text-white border-white/20 shadow-sm backdrop-blur-sm text-[10px] rounded-[16px]"
                           >
                             {format?.spec_name ?? 'Unknown'}
                           </Badge>
+                          {currentOutput?.generated_image_urls &&
+                            currentOutput.generated_image_urls.length > 1 && (
+                            <Badge
+                              variant="secondary"
+                              className="bg-black/70 hover:bg-black/75 text-white border-white/20 shadow-sm backdrop-blur-sm text-[10px] rounded-[16px]"
+                            >
+                              {currentOutput.generated_image_urls.length} slides
+                            </Badge>
+                          )}
                         </div>
                       </div>
 

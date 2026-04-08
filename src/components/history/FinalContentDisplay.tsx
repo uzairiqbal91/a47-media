@@ -147,7 +147,7 @@ export function FinalContentDisplay({
       if (isFigmaMode && exportRefsRef.current.length > 0) {
         // Figma mode: export from Konva renderers (full template design)
         for (let i = 0; i < exportRefsRef.current.length; i++) {
-          const dataUrl = exportRefsRef.current[i]?.current?.exportPng(1)
+          const dataUrl = exportRefsRef.current[i]?.current?.exportPng(2)
           if (dataUrl) {
             const base64 = dataUrl.split(',')[1]
             zip.file(`slide-${i + 1}.png`, base64, { base64: true })
@@ -487,7 +487,7 @@ export function FinalContentDisplay({
                   onClick={() => {
                     if (isFigmaMode) {
                       // Export from Konva renderer
-                      const dataUrl = exportRefsRef.current[modalImageIndex]?.current?.exportPng(1)
+                      const dataUrl = exportRefsRef.current[modalImageIndex]?.current?.exportPng(2)
                       if (dataUrl) {
                         const a = document.createElement('a')
                         a.href = dataUrl

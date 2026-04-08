@@ -10,7 +10,9 @@ export async function GET() {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    // Query templates directly from DB (RLS ensures only user's own)
+    // Query templates directly from DB (RLS ensures only user's own).
+    // Exclude auto-generated carousel templates (slug starts with 'auto-') —
+    // those are created silently for carousel rendering and shouldn't clutter the picker.
     const { data: templates, error } = await supabase
       .from('figma_templates')
       .select(`
@@ -23,6 +25,7 @@ export async function GET() {
         created_at,
         updated_at
       `)
+      .not('template_slug', 'like', 'auto-%')
       .order('created_at', { ascending: false })
 
     if (error) {

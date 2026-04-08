@@ -48,8 +48,14 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
 
   // ── Carousel state ──
   const [carouselTemplateId, setCarouselTemplateId] = useState<string | null>(null)
+  const isManualTemplateRef = useRef(false) // true if user picked from TemplatePicker
   const [carouselSlideCount, setCarouselSlideCount] = useState<number>(5)
-  const [carouselImageMode, setCarouselImageMode] = useState<'direct' | 'ai'>('direct')
+  // Always use AI to generate carousel images — when product images are uploaded,
+  // they're passed as reference so Seedream generates images featuring the exact same product
+  const carouselImageMode = 'ai' as const
+
+  // Derive text mode from template selection — no separate toggle needed
+  const carouselTextMode = carouselTemplateId ? 'with_text' : 'no_text' as const
 
   // Fetch brand-based creative direction suggestions on mount
   useEffect(() => {
@@ -88,7 +94,6 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
     setModelDetails('')
     setCarouselTemplateId(null)
     setCarouselSlideCount(5)
-    setCarouselImageMode('direct')
   }, [])
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -107,7 +112,8 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
     console.log(`[SocialPost UI] Generating scripts: contentType=${contentType}, platform=${platform}, postType=${postType}, productImages=${productImageUrls.length}`)
 
     try {
-      const res = await fetch('/api/social-post/generate-script', {
+      // Build the script generation promise
+      const scriptPromise = fetch('/api/social-post/generate-script', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -120,6 +126,34 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
           ...(isCarouselFlow ? { slideCount: carouselSlideCount } : {}),
         }),
       })
+
+      // Auto-generate a FRESH template for carousel flow when user hasn't manually picked one.
+      // Reset any previous auto-generated template so we always get a new one.
+      if (isCarouselFlow && !isManualTemplateRef.current) {
+        setCarouselTemplateId(null)
+      }
+      const shouldAutoGenTemplate = isCarouselFlow && !isManualTemplateRef.current
+      const templatePromise = shouldAutoGenTemplate
+        ? fetch('/api/social-post/generate-template', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) })
+            .then(async (res) => {
+              if (!res.ok) return null
+              const data = await res.json()
+              return data.templateId || null
+            })
+            .catch((err) => {
+              console.error('[SocialPost UI] Auto-generate template failed (non-blocking):', err)
+              return null
+            })
+        : Promise.resolve(null)
+
+      // Run both in parallel
+      const [res, autoTemplateId] = await Promise.all([scriptPromise, templatePromise])
+
+      // Set auto-generated template (silently — no error if it failed)
+      if (autoTemplateId) {
+        setCarouselTemplateId(autoTemplateId)
+        isManualTemplateRef.current = false
+      }
 
       if (!res.ok) {
         const errData = await res.json().catch(() => ({ error: 'Failed to generate scripts' }))
@@ -169,6 +203,7 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
       })
     } else if (contentType === 'carousel') {
       // Carousel flow: skip appearance, submit with template + slide config
+      // Text mode is derived: template selected → with_text, no template → no_text
       onSubmit({
         platform,
         postType,
@@ -180,12 +215,13 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
         templateId: carouselTemplateId || undefined,
         slideCount: carouselSlideCount,
         carouselImageMode,
+        carouselTextMode,
       })
     } else {
       // Video flow: go to appearance step
       setVideoStep('appearance')
     }
-  }, [contentType, trimmedTopic, creativeDirection, productImageUrls, onSubmit, carouselTemplateId, carouselSlideCount, carouselImageMode])
+  }, [contentType, trimmedTopic, creativeDirection, productImageUrls, onSubmit, carouselTemplateId, carouselSlideCount, carouselImageMode, carouselTextMode])
 
   // ── Final video submit with script + appearance ──
   const handleVideoSubmit = useCallback(() => {
@@ -650,7 +686,7 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
         )}
       </div>
 
-      {/* Carousel config: slide count + template + image mode */}
+      {/* Carousel config: slide count + template (optional) */}
       {isCarouselFlow && (
         <div className="space-y-4">
           {/* Slide Count */}
@@ -674,57 +710,46 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
             </div>
           </div>
 
-          {/* Template Picker (optional) */}
-          <div>
-            <label className="text-sm font-semibold text-foreground font-sans mb-2 block">
-              Custom Template <span className="text-muted-foreground font-normal">(optional)</span>
-            </label>
-            <div className="rounded-lg border border-border max-h-60 overflow-y-auto">
-              <TemplatePicker
-                currentTemplateId={carouselTemplateId || undefined}
-                onSelect={(id) => setCarouselTemplateId(id)}
-              />
+          {/* Template — optional. Selecting a template enables text overlay on slides. */}
+          <div className="space-y-3">
+            <div>
+              <label className="text-sm font-semibold text-foreground font-sans mb-1 block">
+                Template <span className="text-muted-foreground font-normal">(optional)</span>
+              </label>
+              <p className="text-xs text-muted-foreground font-sans mb-2">
+                {carouselTemplateId
+                  ? 'Text will be overlaid on images using the selected template.'
+                  : 'A branded template will be auto-generated when you generate ideas. Or pick a saved template below.'}
+              </p>
             </div>
-            {carouselTemplateId && (
-              <button
-                onClick={() => setCarouselTemplateId(null)}
-                className="text-xs text-muted-foreground hover:text-foreground font-sans mt-1.5 transition-colors"
-              >
-                Clear template selection
-              </button>
-            )}
-          </div>
 
-          {/* Image Mode Toggle */}
-          <div>
-            <label className="text-sm font-semibold text-foreground font-sans mb-2 block">
-              Image Mode
-            </label>
-            <div className="flex gap-2">
-              <button
-                onClick={() => setCarouselImageMode('direct')}
-                className={`flex-1 px-3 py-2.5 rounded-lg border-2 text-xs font-sans font-medium transition-all text-center ${carouselImageMode === 'direct'
-                    ? 'border-primary bg-primary/5 text-foreground ring-1 ring-primary/30'
-                    : 'border-border hover:border-primary/40 hover:bg-muted/50 text-muted-foreground'
-                  }`}
-              >
-                Use product images directly
-              </button>
-              <button
-                onClick={() => setCarouselImageMode('ai')}
-                className={`flex-1 px-3 py-2.5 rounded-lg border-2 text-xs font-sans font-medium transition-all text-center ${carouselImageMode === 'ai'
-                    ? 'border-primary bg-primary/5 text-foreground ring-1 ring-primary/30'
-                    : 'border-border hover:border-primary/40 hover:bg-muted/50 text-muted-foreground'
-                  }`}
-              >
-                AI-generate styled images
-              </button>
+            {/* Saved templates */}
+            <div>
+              <label className="text-xs font-medium text-muted-foreground font-sans mb-1.5 block">
+                Pick a saved template
+              </label>
+              <div className="rounded-lg border border-border max-h-48 overflow-y-auto">
+                <TemplatePicker
+                  currentTemplateId={carouselTemplateId || undefined}
+                  onSelect={(id) => { setCarouselTemplateId(id); isManualTemplateRef.current = true }}
+                />
+              </div>
             </div>
-            <p className="text-xs text-muted-foreground font-sans mt-1">
-              {carouselImageMode === 'direct'
-                ? 'Your uploaded images will be placed directly into template image slots.'
-                : 'AI will generate a styled image for each slide using your product photos as reference.'}
-            </p>
+
+            {carouselTemplateId && (
+              <div className="flex items-center justify-between rounded-lg border border-green-200 dark:border-green-900/50 bg-green-50 dark:bg-green-950/20 px-3 py-2">
+                <div className="flex items-center gap-2">
+                  <Check className="w-4 h-4 text-green-600 dark:text-green-400" />
+                  <span className="text-xs font-medium text-green-700 dark:text-green-400 font-sans">Template selected — text will overlay images</span>
+                </div>
+                <button
+                  onClick={() => { setCarouselTemplateId(null); isManualTemplateRef.current = false }}
+                  className="text-xs text-green-600 dark:text-green-400 hover:text-green-800 dark:hover:text-green-300 font-sans font-medium transition-colors"
+                >
+                  Remove
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -821,7 +846,7 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
           {contentType === 'video'
             ? 'Upload real product photos — the model will wear these in the video. Makes the video look much more realistic.'
             : contentType === 'carousel'
-              ? 'Upload product photos to use in carousel slides. One image per slide recommended.'
+              ? 'Upload your product photos. AI will generate unique slide images featuring your exact product in different scenes.'
               : 'Upload product photos as reference for the generated visual.'}
         </p>
 
