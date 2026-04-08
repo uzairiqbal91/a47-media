@@ -171,11 +171,6 @@ export async function POST(request: NextRequest) {
 
       userPrompt = `${audioContext}\n${durationContext}${imageContext ? '\n' + imageContext : ''}${webSearchContext}\n\nUser's video idea:\n${prompt.trim()}`
     }
-    // DEBUG: log what's being sent to the LLM for enhancement
-    console.log(`[enhance-prompt] model=${modelStr} isWan=${isWanModel}`)
-    console.log(`[enhance-prompt] RAW user prompt:\n${prompt.trim()}`)
-    console.log(`[enhance-prompt] userPrompt sent to LLM:\n${userPrompt}`)
-
     let enhanced = await callOpenRouter(systemPrompt, userPrompt, {
       temperature: 0.7,
       maxTokens: isWanModel ? 800 : 600,
@@ -184,8 +179,6 @@ export async function POST(request: NextRequest) {
 
     // Condense if AI exceeds model limit (Wan: 5000, Seedance: 1500)
     enhanced = await condensePromptIfNeeded(enhanced.trim(), isWanModel ? 5000 : undefined)
-
-    console.log(`[enhance-prompt] ENHANCED prompt:\n${enhanced}`)
 
     return NextResponse.json({ enhancedPrompt: enhanced })
   } catch (error) {

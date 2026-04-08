@@ -158,8 +158,9 @@ export async function submitWanJob(
     },
   }
 
-  // DEBUG: log full request body to compare enhanced vs non-enhanced prompts
-  console.log('[dashscope] submitWanJob request:', JSON.stringify(requestBody, null, 2))
+  if (process.env.NODE_ENV !== 'production') {
+    console.log('[dashscope] submitWanJob request:', JSON.stringify(requestBody, null, 2))
+  }
 
   let lastError: Error | null = null
 

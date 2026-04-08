@@ -64,7 +64,7 @@ export const AI_VIDEO_MODELS = {
     requiresImage: false as const,
     requiresReferences: false as const,
     supportsAudio: true,
-    audioMinDuration: 2,
+    audioMinDuration: 2,  // TODO: validate uploaded audio duration against these bounds (server-side)
     audioMaxDuration: 30,
     options: {
       ratio: {

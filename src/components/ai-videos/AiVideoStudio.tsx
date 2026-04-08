@@ -48,6 +48,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
   const [videos, setVideos] = useState<AiVideoGeneration[]>(initialVideos)
   const [hasMore, setHasMore] = useState(initialHasMore)
   const [isLoadingMore, setIsLoadingMore] = useState(false)
+  const [serverVideoCount, setServerVideoCount] = useState(initialVideos.length)
   const [displayCredits, setDisplayCredits] = useState<number | null>(creditBalance)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [retryData, setRetryData] = useState<Partial<SubmitFormData> | null>(null)
@@ -251,7 +252,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
     if (isLoadingMore || !hasMore) return
     setIsLoadingMore(true)
     try {
-      const res = await fetch(`/api/ai-videos?offset=${videos.length}`)
+      const res = await fetch(`/api/ai-videos?offset=${serverVideoCount}`)
       if (!res.ok) throw new Error('Failed to load more')
       const data = await res.json()
       const newVideos = (data.videos ?? []) as AiVideoGeneration[]
@@ -262,6 +263,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
         return [...prev, ...unique]
       })
       setHasMore(data.hasMore ?? false)
+      setServerVideoCount(prev => prev + newVideos.length)
     } catch {
       toast.error('Failed to load more videos')
     } finally {

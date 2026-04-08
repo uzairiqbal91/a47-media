@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 
+export const maxDuration = 30
+
 const BUCKET = 'ai_videos'
 const MAX_FILE_SIZE = 15 * 1024 * 1024   // 15MB — DashScope audio limit
 const ALLOWED_TYPES = ['audio/mpeg', 'audio/wav', 'audio/x-wav']
