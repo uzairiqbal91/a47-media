@@ -1,20 +1,29 @@
 # Video Model Pricing Reference
 
-**Last updated:** 2026-04-04
-**Sources:** Alibaba Cloud Model Studio pricing page, BytePlus ModelArk dashboard
+**Last updated:** 2026-04-08
+**Sources:** BytePlus ModelArk pricing page (token-based), Alibaba Cloud DashScope pricing page
 
 ## API Costs (What We Pay)
 
-### Seedance 1.5 (BytePlus ModelArk)
+### Seedance 1.5 Pro (BytePlus ModelArk — `seedance-1-5-pro-251215`)
 
-| Config | Cost |
-|--------|------|
-| 720p 5s no audio | $0.13 (flat) |
-| 720p 5s with audio | $0.26 (flat) |
-| 1080p 5s no audio | $0.29 (flat) |
-| 1080p 5s with audio | $0.58 (flat) |
+Token-based pricing: **$2.4 USD/M tokens** (with audio), **$1.2 USD/M tokens** (without audio).
 
-Effective per-second: ~$0.026/s (720p) to ~$0.058/s (1080p), audio roughly doubles cost.
+Token formula: `Width × Height × Frame Rate × Duration / 1024`
+
+| Resolution | With Audio /s | Without Audio /s |
+|-----------|--------------|-----------------|
+| 720p (1280×720) | **$0.052** | $0.026 |
+| 1080p (1920×1080) | **$0.116** | $0.058 |
+
+**Note:** Our app defaults to `generateAudio: true`, so the "with audio" column is the actual cost.
+
+Per-job examples (5s, 16:9):
+
+| Config | With Audio | Without Audio |
+|--------|-----------|--------------|
+| 720p 5s | $0.26 | $0.13 |
+| 1080p 5s | $0.58 | $0.29 |
 
 ### Wan 2.7 (DashScope — Alibaba Cloud)
 
@@ -25,78 +34,61 @@ Applies to: `wan2.7-t2v`, `wan2.7-i2v`, `wan2.7-r2v`, `wan2.7-videoedit`
 | 720P | **$0.10** |
 | 1080P | **$0.15** |
 
-- Flat rate — no separate audio/no-audio pricing (unlike wan2.6-flash)
+- Flat rate — no separate audio/no-audio pricing
 - R2V bills **input video duration + output video duration** (e.g., 5s ref + 10s output = 15s billed)
 - Only successful generations are charged by DashScope
-
-### Wan 2.6-R2V-Flash (DashScope — for reference only)
-
-| Config | Cost/second |
-|--------|------------|
-| 720P with audio | $0.05 |
-| 1080P with audio | $0.075 |
-| 720P no audio | $0.025 |
-| 1080P no audio | $0.0375 |
-
-Wan 2.7 is 2x the price of wan2.6-flash.
 
 ---
 
 ## Credit Pricing (What Users Pay)
 
-### Base Rate
+### Credit Packages
 
-~**$0.025-0.029 per credit** (derived from Seedance pricing as the anchor).
+| Package | Credits | Price | $/credit |
+|---------|---------|-------|----------|
+| Starter | 60 | $15 | $0.250 |
+| Basic | 300 | $60 | $0.200 |
+| Standard | 600 | $110 | $0.183 |
+| Pro | 1,800 | $310 | $0.172 |
+| Enterprise | 3,600 | $600 | $0.167 |
 
-### Credit Rates Per Model
+### Credit Rates (All Models)
 
-**Seedance (confirmed):**
+**1 credit = 1 second of 720p video. 1080p uses 2 credits per second.**
 
-| Model | Resolution | API Cost/s | Credits/s | 5s video | 10s video |
-|-------|-----------|-----------|-----------|----------|-----------|
-| Seedance 1.5 | 720p | ~$0.026 | **1** | 5 cr | 10 cr |
-| Seedance 1.5 | 1080p | ~$0.058 | **2** | 10 cr | 20 cr |
-
-Note: Seedance is flat-rate per job (5s and 10s cost the same from BytePlus), but we charge per-second. Longer videos = more margin.
-
-**Wan 2.7 (PENDING — awaiting business decision):**
-
-Proposed option (break-even):
-
-| Model | Resolution | API Cost/s | Credits/s | 5s video | 10s video | 15s video | $/credit |
-|-------|-----------|-----------|-----------|----------|-----------|-----------|----------|
-| Wan 2.7 | 720P | $0.10 | **4** | 20 cr | 40 cr | 60 cr | $0.025 |
-| Wan 2.7 | 1080P | $0.15 | **6** | 30 cr | 60 cr | 90 cr | $0.025 |
-
-> **TODO:** Revisit Wan credit rates before production launch. Using 4/6 cr/s (break-even) for now.
-> Seedance has hidden margin (flat API cost but per-second credits), Wan does not (per-second API cost).
-> May need to adjust after initial usage data — check unit economics after first 100 Wan generations.
-
-### Formula
-
-```
-credits = duration_seconds × CREDITS_PER_SECOND[model][resolution]
-```
+| Resolution | Credits/s |
+|-----------|-----------|
+| 720p | **1** |
+| 1080p | **2** |
 
 ```typescript
-// PENDING — rates subject to change
 const CREDITS_PER_SECOND = {
-  'seedance-1-5': { '720p': 1, '1080p': 2 },
-  'wan2.7-t2v':   { '720P': 4, '1080P': 6 },  // TBD
-  'wan2.7-i2v':   { '720P': 4, '1080P': 6 },  // TBD
-  'wan2.7-r2v':   { '720P': 4, '1080P': 6 },  // TBD
+  '720p': 1,
+  '1080p': 2,
 }
+// credits = duration_seconds × CREDITS_PER_SECOND[resolution]
 ```
 
-### R2V Billing (V1 Simplification)
+### Margin Analysis (at Enterprise tier — $0.167/credit)
 
-DashScope bills R2V for **input + output** video duration. We simplify for users in V1:
+| Model | Res | API Cost/s | Revenue/s | Margin |
+|-------|-----|-----------|-----------|--------|
+| Wan 2.7 | 720p | $0.10 | $0.167 | **40%** |
+| Wan 2.7 | 1080p | $0.15 | $0.334 | **55%** |
+| Seedance 1.5 | 720p | $0.052 | $0.167 | **69%** |
+| Seedance 1.5 | 1080p | $0.116 | $0.334 | **65%** |
 
-- **User pays:** output duration only (e.g., 10s video at 720P = 40 credits)
+At Starter tier ($0.25/credit), margins are 60-79%.
+
+### R2V Billing (Subsidized)
+
+DashScope bills R2V for **input + output** video duration. We charge output only:
+
+- **User pays:** output duration only (e.g., 10s video at 720P = 10 credits)
 - **We pay:** input + output (e.g., 5s ref + 10s output = 15s × $0.10 = $1.50)
-- **Our cost:** $1.50 vs user pays 40 credits × $0.025 = $1.00
+- **User pays:** 10 credits × $0.167 = $1.67 (Enterprise) to $2.50 (Starter)
 
-This means R2V with video references is **subsidized** — we absorb the input duration cost. Monitor usage and adjust in V2 if needed.
+R2V is profitable at all tiers except extreme cases (long reference + short output).
 
 ---
 
@@ -104,16 +96,17 @@ This means R2V with video references is **subsidized** — we absorb the input d
 
 | Model | 720P | 1080P |
 |-------|------|-------|
-| Seedance 1.5 | 5 cr ($0.13) | 10 cr ($0.29) |
-| Wan 2.7 | 20 cr ($0.50) | 30 cr ($0.75) |
-| **Wan is** | **4x credits** | **3x credits** |
+| Seedance 1.5 | 5 cr | 10 cr |
+| Wan 2.7 | 5 cr | 10 cr |
 
 ---
 
 ## Notes
 
+- Seedance 1.5 is **hidden from UI** since Apr 2026 (Wan 2.7 preferred)
 - Seedance max duration: 12 seconds
 - Wan T2V/I2V max duration: 15 seconds
 - Wan R2V max duration: 10 seconds
 - Wan video URLs expire in 24 hours (reupload cron handles persistence)
 - DashScope only charges for successful generations
+- Default signup credits: 30 (in `src/lib/credits/constants.ts`)

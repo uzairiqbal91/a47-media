@@ -226,13 +226,12 @@ export function getModelProvider(modelId: string): Provider | undefined {
 
 /**
  * Calculate credit cost for a single video.
- * Seedance: duration × {720p:1, 1080p:2}
- * Wan:      duration × {720P:4, 1080P:6}
+ * All models: duration × {720p:1, 1080p:2}
+ * 1 credit = 1 second of 720p video, 2 credits = 1 second of 1080p video.
  */
 export function calculateVideoCreditCost(model: string, duration: number, resolution: string): number {
-  const isWan = model.startsWith('wan')
   const is1080 = resolution === '1080P' || resolution === '1080p'
-  const rate = isWan ? (is1080 ? 6 : 4) : (is1080 ? 2 : 1)
+  const rate = is1080 ? 2 : 1
   return duration * rate
 }
 
