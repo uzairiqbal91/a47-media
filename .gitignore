@@ -1,3 +1,6 @@
+# Comparison test outputs
+comparison-results/
+
 # Logs
 logs
 *.log

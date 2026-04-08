@@ -48,6 +48,7 @@ export interface BrollLog {
 
 export interface I2VLog {
   model: string;
+  provider?: 'heygen' | 'omnihuman';
   prompt: string;
   negativePrompt: string;
   portraitUrl: string;
