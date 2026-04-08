@@ -100,7 +100,7 @@ export type Step1State =
   | { view: 'research-brief'; researchBrief: WizardArticle }
   | { view: 'social-input' }
   | { view: 'social-generating'; config: SocialPostConfig }
-  | { view: 'social-results'; config: SocialPostConfig; variations: SocialPostVariation[]; imageUrl: string | null; videoUrl: string | null; videoTaskId: string | null; brandKnowledgeUsed: BrandKnowledgeSource[]; mediaError?: string | null; carouselRunId?: string | null; carouselPreview?: { templateId: string; slides: { content: Record<string, string>; imageUrl?: string }[] } | null }
+  | { view: 'social-results'; config: SocialPostConfig; variations: SocialPostVariation[]; imageUrl: string | null; videoUrl: string | null; videoTaskId: string | null; brandKnowledgeUsed: BrandKnowledgeSource[]; mediaError?: string | null; carouselRunId?: string | null; carouselCopy?: Record<string, unknown> | null; carouselGeneratedImageUrls?: string[] | null }
 
 export type Step1ActiveTile = 'browse' | 'research' | 'social'
 
@@ -148,6 +148,7 @@ export interface SocialPostConfig {
   templateId?: string
   slideCount?: number
   carouselImageMode?: 'direct' | 'ai'
+  carouselTextMode?: 'no_text' | 'with_text'
 }
 
 /** Generated social post variation */
@@ -167,6 +168,7 @@ export interface VideoScript {
   videoPrompt: string
   imagePrompt?: string
   slideTexts?: { headline: string; body: string }[]
+  slideImagePrompts?: string[]
 }
 
 /** Model appearance configuration for AI video generation */

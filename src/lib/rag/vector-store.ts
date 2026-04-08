@@ -143,14 +143,15 @@ export async function searchBrandKnowledge(
   queryEmbedding: number[],
   userId: string,
   matchCount: number = 5,
-  matchThreshold: number = 0.3
+  matchThreshold: number = 0.3,
+  metadataFilter?: Record<string, string>
 ): Promise<RAGSearchResult[]> {
   const index = await getVectorIndex()
 
   const { data, error } = await index.queryVectors({
     queryVector: { float32: queryEmbedding },
     topK: matchCount,
-    filter: { uid: userId },
+    filter: { uid: userId, ...metadataFilter },
     returnDistance: true,
     returnMetadata: true,
   })

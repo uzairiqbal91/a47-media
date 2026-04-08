@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useRef, type ReactNode } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
-import { Newspaper, Search, Loader2, Share2, Download, Pencil, ChevronLeft, ChevronRight } from 'lucide-react'
+import { Newspaper, Search, Loader2, Share2 } from 'lucide-react'
 import { ArticleListView } from './right-panels/ArticleListView'
 import { BrowseArticleDetail } from './right-panels/BrowseArticleDetail'
 import { ResearchInputPanel } from './right-panels/ResearchInputPanel'
@@ -11,7 +11,7 @@ import { ResearchBriefView } from './right-panels/ResearchBriefView'
 import { SocialPostInputPanel } from './right-panels/SocialPostInputPanel'
 import { SocialPostResultsPanel } from './right-panels/SocialPostResultsPanel'
 import { RightPanelLayout } from './right-panels/RightPanelLayout'
-import { FigmaSlideDisplay } from '@/components/figma/FigmaSlideDisplay'
+import { FinalContentDisplay } from '@/components/history/FinalContentDisplay'
 import { detectInputType } from '@/lib/search/detect-input-type'
 import type { WizardData, WizardArticle, Step1State, Step1ActiveTile, SocialPostConfig, SocialPostVariation, BrandKnowledgeSource } from '@/types/wizard'
 
@@ -72,7 +72,6 @@ export function Step1SelectArticle({
     onSocialFlowChange?.(activeTile === 'social')
   }, [activeTile, onSocialFlowChange])
   const [viewState, setViewState] = useState<Step1State>({ view: 'empty' })
-  const [carouselPreviewIndex, setCarouselPreviewIndex] = useState(0)
   const isProcessing = viewState.view === 'research-processing' || viewState.view === 'social-generating'
 
   // ── Browse data ──
@@ -403,10 +402,10 @@ export function Step1SelectArticle({
       const brandKnowledgeUsed: BrandKnowledgeSource[] = data.brandKnowledgeUsed || []
       const mediaError: string | null = data.videoError || data.imageError || null
       const carouselRunId: string | null = data.carouselRunId || null
-      const carouselPreview = data.carouselPreview || null
-      setCarouselPreviewIndex(0)
+      const carouselCopy = data.carouselCopy || null
+      const carouselGeneratedImageUrls: string[] | null = data.carouselGeneratedImageUrls || null
       updateWizardData({ socialPostConfig: config, socialPostVariations: variations })
-      setViewState({ view: 'social-results', config, variations, imageUrl, videoUrl, videoTaskId, brandKnowledgeUsed, mediaError, carouselRunId, carouselPreview })
+      setViewState({ view: 'social-results', config, variations, imageUrl, videoUrl, videoTaskId, brandKnowledgeUsed, mediaError, carouselRunId, carouselCopy, carouselGeneratedImageUrls })
 
       // Start polling for video if a task was submitted
       if (videoTaskId) {
@@ -545,135 +544,19 @@ export function Step1SelectArticle({
                 </div>
               )}
 
-              {/* Carousel preview — single slide with prev/next navigation */}
-              {viewState.carouselRunId && viewState.carouselPreview && (() => {
-                const slides = viewState.carouselPreview!.slides
-                const total = slides.length
-                const idx = Math.min(carouselPreviewIndex, total - 1)
-                const slide = slides[idx]
-                return (
-                  <div className="space-y-3">
-                    {/* Slide display with navigation arrows */}
-                    <div className="relative rounded-xl overflow-hidden border border-border bg-black">
-                      <div data-carousel-slide>
-                        {viewState.carouselPreview!.templateId ? (
-                          <FigmaSlideDisplay
-                            templateId={viewState.carouselPreview!.templateId}
-                            slideContent={slide.content}
-                            sourceImageUrl={slide.imageUrl}
-                            containerWidth={420}
-                          />
-                        ) : (
-                          <div className="relative w-full aspect-square bg-gradient-to-br from-muted to-muted/60 flex flex-col items-center justify-center p-8 text-center" style={{ width: 420 }}>
-                            {slide.imageUrl && (
-                              <img src={slide.imageUrl} alt={`Slide ${idx + 1}`} className="absolute inset-0 w-full h-full object-cover opacity-30" />
-                            )}
-                            <div className="relative z-10 space-y-3">
-                              {slide.content.headline && (
-                                <h3 className="text-xl font-bold text-foreground font-sans">{slide.content.headline}</h3>
-                              )}
-                              {slide.content.body && (
-                                <p className="text-sm text-muted-foreground font-sans leading-relaxed">{slide.content.body}</p>
-                              )}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                      {/* Prev arrow */}
-                      {idx > 0 && (
-                        <button
-                          onClick={() => setCarouselPreviewIndex(idx - 1)}
-                          className="absolute left-2 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-black/50 hover:bg-black/70 flex items-center justify-center text-white transition-colors"
-                        >
-                          <ChevronLeft className="w-5 h-5" />
-                        </button>
-                      )}
-                      {/* Next arrow */}
-                      {idx < total - 1 && (
-                        <button
-                          onClick={() => setCarouselPreviewIndex(idx + 1)}
-                          className="absolute right-2 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-black/50 hover:bg-black/70 flex items-center justify-center text-white transition-colors"
-                        >
-                          <ChevronRight className="w-5 h-5" />
-                        </button>
-                      )}
-                    </div>
-
-                    {/* Slide counter + actions */}
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-semibold text-foreground font-sans">
-                        {idx + 1} / {total}
-                      </span>
-                      <div className="flex gap-2">
-                        <button
-                          onClick={async () => {
-                            try {
-                              const canvas = document.querySelector<HTMLCanvasElement>('[data-carousel-slide] canvas')
-                              if (!canvas) return
-                              // Need to render all slides — mount them temporarily
-                              const JSZip = (await import('jszip')).default
-                              const zip = new JSZip()
-                              // Export the currently visible canvas
-                              const dataUrl = canvas.toDataURL('image/png')
-                              const base64 = dataUrl.split(',')[1]
-                              if (base64) zip.file(`slide-${idx + 1}.png`, base64, { base64: true })
-                              // For other slides, download from Supabase if available
-                              for (let i = 0; i < total; i++) {
-                                if (i === idx) continue
-                                const slideImg = slides[i].imageUrl
-                                if (slideImg) {
-                                  try {
-                                    const resp = await fetch(slideImg)
-                                    const blob = await resp.blob()
-                                    zip.file(`slide-${i + 1}.png`, blob)
-                                  } catch { /* skip */ }
-                                }
-                              }
-                              const blob = await zip.generateAsync({ type: 'blob' })
-                              const url = URL.createObjectURL(blob)
-                              const a = document.createElement('a')
-                              a.href = url
-                              a.download = `carousel-${viewState.carouselRunId}.zip`
-                              a.click()
-                              URL.revokeObjectURL(url)
-                            } catch (err) {
-                              console.error('ZIP download failed:', err)
-                            }
-                          }}
-                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border text-xs font-sans font-medium text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          Download ZIP
-                        </button>
-                        <a
-                          href={`/dashboard/carousel/${viewState.carouselRunId}/edit`}
-                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-white text-xs font-sans font-medium hover:bg-primary/90 transition-colors"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                          Edit
-                        </a>
-                      </div>
-                    </div>
-
-                    {/* Slide strip thumbnails */}
-                    <div className="flex gap-1.5 overflow-x-auto pb-1">
-                      {slides.map((_, i) => (
-                        <button
-                          key={i}
-                          onClick={() => setCarouselPreviewIndex(i)}
-                          className={`flex-shrink-0 w-10 h-10 rounded-md border-2 flex items-center justify-center text-xs font-bold font-sans transition-all ${
-                            i === idx
-                              ? 'border-primary bg-primary/10 text-primary'
-                              : 'border-border bg-muted/30 text-muted-foreground hover:border-primary/40'
-                          }`}
-                        >
-                          {i + 1}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )
-              })()}
+              {/* Carousel preview — reuses the same widget as library detail screen */}
+              {viewState.carouselRunId && viewState.carouselCopy && (
+                <FinalContentDisplay
+                  contentData={null}
+                  infographicImage={null}
+                  carouselStructure={null}
+                  carouselCopy={viewState.carouselCopy}
+                  generatedImageUrls={viewState.carouselGeneratedImageUrls || null}
+                  formatSpecName="graphic"
+                  isEditable={!!viewState.carouselCopy?.figma_template_mode}
+                  runId={viewState.carouselRunId}
+                />
+              )}
 
               {/* Video player */}
               {viewState.videoUrl && (

@@ -22,6 +22,7 @@ import {
   Instagram,
   Camera,
   ShoppingBag,
+  Wand2,
 } from 'lucide-react'
 import type { DocumentAnalysis, DocumentVisualAnalysis, SocialPostVisualAnalysis } from '@/types/brand-rag'
 
@@ -67,7 +68,7 @@ function Section({ title, icon: Icon, children, defaultOpen = true }: {
 }
 
 export function DocumentAnalysisView({ analysis, onClose }: DocumentAnalysisViewProps) {
-  const { synthesis, visual_analysis, text_content, text_stats } = analysis
+  const { synthesis, visual_analysis, text_content, text_stats, recreation_prompts } = analysis
   const fileConfig = FILE_TYPE_LABELS[analysis.file_type] || FILE_TYPE_LABELS.pdf
   const FileIcon = fileConfig.icon
   const isPost = isSocialPostAnalysis(analysis)
@@ -463,6 +464,29 @@ export function DocumentAnalysisView({ analysis, onClose }: DocumentAnalysisView
             </Section>
             )
           })()}
+
+          {/* Recreation Prompts (AI-generated from visual analysis) */}
+          {recreation_prompts && (recreation_prompts.image_prompt || recreation_prompts.video_prompt) && (
+            <Section title="Recreation Prompts" icon={Wand2}>
+              <div className="space-y-3">
+                {recreation_prompts.image_prompt && (
+                  <div className="bg-muted/50 rounded-lg p-3">
+                    <span className="text-xs font-medium text-muted-foreground block mb-1">Image Prompt</span>
+                    <p className="text-sm text-foreground leading-relaxed">{recreation_prompts.image_prompt}</p>
+                  </div>
+                )}
+                {recreation_prompts.video_prompt && (
+                  <div className="bg-muted/50 rounded-lg p-3">
+                    <span className="text-xs font-medium text-muted-foreground block mb-1">Video Prompt</span>
+                    <p className="text-sm text-foreground leading-relaxed">{recreation_prompts.video_prompt}</p>
+                  </div>
+                )}
+                <p className="text-xs text-muted-foreground italic">
+                  These prompts are stored in the vector database and will be used as style reference when generating social posts.
+                </p>
+              </div>
+            </Section>
+          )}
 
           {/* Topics */}
           {synthesis?.key_topics && synthesis.key_topics.length > 0 && (

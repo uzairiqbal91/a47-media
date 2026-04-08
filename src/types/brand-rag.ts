@@ -203,5 +203,6 @@ export interface DocumentAnalysis {
   text_stats: { characters: number; words: number } | null
   visual_analysis: DocumentVisualAnalysis | SocialPostVisualAnalysis | null
   synthesis: DocumentSynthesis | null
+  recreation_prompts?: { image_prompt?: string; video_prompt?: string } | null
   analyzed_at: string
 }
