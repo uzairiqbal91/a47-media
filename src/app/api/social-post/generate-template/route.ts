@@ -3,6 +3,25 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 
 export const maxDuration = 30
 
+interface TemplateLayerDef {
+  name: string
+  type: string
+  x: number; y: number; width: number; height: number
+  opacity: number
+  requiresInput?: boolean
+  inputName?: string
+  fillColor?: string
+  gradientStops?: { position: number; color: string }[]
+  fontFamily?: string
+  fontWeight?: number
+  fontSize?: number
+  textColor?: string
+  textAlign?: string
+  lineHeight?: number
+  maxWords?: number
+  maxCharacters?: number
+}
+
 /**
  * POST /api/social-post/generate-template
  * Creates a branded 1080x1350 (4:5 portrait) carousel template using brand colors.
@@ -39,7 +58,7 @@ export async function POST() {
 
     // Build deterministic template — fixed layout, brand colors only
     const templateName = 'Brand Carousel Template'
-    const layers = [
+    const layers: TemplateLayerDef[] = [
       {
         name: 'Background Image',
         type: 'image',
@@ -94,8 +113,23 @@ export async function POST() {
       },
     ]
 
-    // Insert into DB
+    // Clean up previous auto-generated templates for this user (prevent accumulation)
     const serviceClient = await createServiceClient()
+    try {
+      const { data: oldTemplates } = await serviceClient
+        .from('figma_templates')
+        .select('id')
+        .eq('publisher_id', user.id)
+        .like('template_slug', 'auto-%')
+      if (oldTemplates && oldTemplates.length > 0) {
+        const oldIds = oldTemplates.map(t => t.id)
+        await serviceClient.from('figma_template_layers').delete().in('template_id', oldIds)
+        await serviceClient.from('figma_templates').delete().in('id', oldIds)
+      }
+    } catch {
+      // Non-critical — proceed with creating new template
+    }
+
     const slug = `auto-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
 
     const { data: templateRow, error: insertError } = await serviceClient
@@ -134,25 +168,25 @@ export async function POST() {
       opacity: layer.opacity,
       rotation: 0,
       visible: true,
-      requires_input: !!(layer as any).requiresInput,
-      input_name: (layer as any).inputName || null,
+      requires_input: !!layer.requiresInput,
+      input_name: layer.inputName || null,
       asset_url: null,
       clip_mask_url: null,
       clip_bounds: null,
-      fill_color: (layer as any).fillColor || null,
+      fill_color: layer.fillColor || null,
       border_radius: null,
-      gradient_stops: (layer as any).gradientStops || null,
-      font_family: (layer as any).fontFamily || null,
-      font_weight: (layer as any).fontWeight || null,
-      font_size: (layer as any).fontSize || null,
-      text_color: (layer as any).textColor || null,
-      text_align: (layer as any).textAlign || null,
-      line_height: (layer as any).lineHeight || null,
+      gradient_stops: layer.gradientStops || null,
+      font_family: layer.fontFamily || null,
+      font_weight: layer.fontWeight || null,
+      font_size: layer.fontSize || null,
+      text_color: layer.textColor || null,
+      text_align: layer.textAlign || null,
+      line_height: layer.lineHeight || null,
       letter_spacing: null,
       text_content: null,
       min_words: null,
-      max_words: (layer as any).maxWords || null,
-      max_characters: (layer as any).maxCharacters || null,
+      max_words: layer.maxWords || null,
+      max_characters: layer.maxCharacters || null,
     }))
 
     const { error: layersError } = await serviceClient
@@ -175,7 +209,7 @@ export async function POST() {
   } catch (error) {
     console.error('[generate-template] Error:', error)
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Failed to generate template' },
+      { error: 'Failed to generate template' },
       { status: 500 },
     )
   }

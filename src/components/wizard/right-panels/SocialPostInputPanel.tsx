@@ -40,11 +40,10 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
   const [scriptsLoading, setScriptsLoading] = useState(false)
   const [scriptsError, setScriptsError] = useState<string | null>(null)
   const [selectedScriptId, setSelectedScriptId] = useState<string | null>(null)
-  const [modelGender, setModelGender] = useState('')
-  const [modelLook, setModelLook] = useState('')
-  const [modelOutfit, setModelOutfit] = useState('')
-  const [modelSetting, setModelSetting] = useState('')
-  const [modelDetails, setModelDetails] = useState('')
+  const [modelAppearance, setModelAppearance] = useState({ gender: '', look: '', outfit: '', setting: '', details: '' })
+  const updateAppearance = useCallback((field: string, value: string) => {
+    setModelAppearance(prev => ({ ...prev, [field]: value }))
+  }, [])
 
   // ── Carousel state ──
   const [carouselTemplateId, setCarouselTemplateId] = useState<string | null>(null)
@@ -87,11 +86,7 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
     setAppearanceSuggestions(null)
     setScriptsError(null)
     setSelectedScriptId(null)
-    setModelGender('')
-    setModelLook('')
-    setModelOutfit('')
-    setModelSetting('')
-    setModelDetails('')
+    setModelAppearance({ gender: '', look: '', outfit: '', setting: '', details: '' })
     setCarouselTemplateId(null)
     setCarouselSlideCount(5)
   }, [])
@@ -171,10 +166,13 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
       // Pre-fill appearance with first suggestion
       const sug = data.appearanceSuggestions as AppearanceSuggestions | null
       if (sug) {
-        if (sug.genderOptions?.[0]) setModelGender(sug.genderOptions[0])
-        if (sug.lookOptions?.[0]) setModelLook(sug.lookOptions[0])
-        if (sug.outfitSuggestions?.[0]) setModelOutfit(sug.outfitSuggestions[0])
-        if (sug.settingSuggestions?.[0]) setModelSetting(sug.settingSuggestions[0])
+        setModelAppearance({
+          gender: sug.genderOptions?.[0] || '',
+          look: sug.lookOptions?.[0] || '',
+          outfit: sug.outfitSuggestions?.[0] || '',
+          setting: sug.settingSuggestions?.[0] || '',
+          details: '',
+        })
       }
 
       setVideoStep('scripts')
@@ -228,11 +226,11 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
     if (!selectedScript) return
 
     const appearance: ModelAppearance = {
-      gender: modelGender,
-      look: modelLook,
-      outfit: modelOutfit,
-      setting: modelSetting,
-      additionalDetails: modelDetails.trim() || undefined,
+      gender: modelAppearance.gender,
+      look: modelAppearance.look,
+      outfit: modelAppearance.outfit,
+      setting: modelAppearance.setting,
+      additionalDetails: modelAppearance.details.trim() || undefined,
     }
 
     onSubmit({
@@ -245,7 +243,7 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
       videoScript: selectedScript,
       modelAppearance: appearance,
     })
-  }, [selectedScript, modelGender, modelLook, modelOutfit, modelSetting, modelDetails, trimmedTopic, creativeDirection, productImageUrls, onSubmit])
+  }, [selectedScript, modelAppearance, trimmedTopic, creativeDirection, productImageUrls, onSubmit])
 
   const handleFileUpload = useCallback(async (files: FileList | null) => {
     if (!files || files.length === 0) return
@@ -406,13 +404,13 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
             {(sug?.genderOptions || ['Female', 'Male']).map((opt) => (
               <button
                 key={opt}
-                onClick={() => setModelGender(opt)}
-                className={`px-4 py-2 rounded-lg border text-sm font-sans font-medium transition-all ${modelGender === opt
+                onClick={() => updateAppearance('gender',opt)}
+                className={`px-4 py-2 rounded-lg border text-sm font-sans font-medium transition-all ${modelAppearance.gender ===opt
                     ? 'border-primary bg-primary/5 text-foreground ring-1 ring-primary/30'
                     : 'border-border hover:border-primary/40 hover:bg-muted/50 text-muted-foreground'
                   }`}
               >
-                {modelGender === opt && <Check className="w-3.5 h-3.5 inline mr-1.5" />}
+                {modelAppearance.gender ===opt && <Check className="w-3.5 h-3.5 inline mr-1.5" />}
                 {opt}
               </button>
             ))}
@@ -429,8 +427,8 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
               {sug.lookOptions.map((opt) => (
                 <button
                   key={opt}
-                  onClick={() => setModelLook(opt)}
-                  className={`text-xs font-sans font-medium px-2.5 py-1 rounded-md transition-colors ${modelLook === opt
+                  onClick={() => updateAppearance('look', opt)}
+                  className={`text-xs font-sans font-medium px-2.5 py-1 rounded-md transition-colors ${modelAppearance.look === opt
                       ? 'bg-primary text-white'
                       : 'bg-primary/10 text-primary hover:bg-primary/20'
                     }`}
@@ -442,8 +440,8 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
           )}
           <input
             type="text"
-            value={modelLook}
-            onChange={(e) => setModelLook(e.target.value)}
+            value={modelAppearance.look}
+            onChange={(e) => updateAppearance('look', e.target.value)}
             placeholder="e.g. Elegant & Polished, Casual Chic"
             className="w-full px-4 py-2.5 rounded-lg border bg-background text-foreground placeholder:text-muted-foreground text-sm font-sans focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
           />
@@ -459,8 +457,8 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
               {sug.outfitSuggestions.map((opt) => (
                 <button
                   key={opt}
-                  onClick={() => setModelOutfit(opt)}
-                  className={`text-xs font-sans font-medium px-2.5 py-1 rounded-md transition-colors ${modelOutfit === opt
+                  onClick={() => updateAppearance('outfit', opt)}
+                  className={`text-xs font-sans font-medium px-2.5 py-1 rounded-md transition-colors ${modelAppearance.outfit === opt
                       ? 'bg-primary text-white'
                       : 'bg-primary/10 text-primary hover:bg-primary/20'
                     }`}
@@ -472,8 +470,8 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
           )}
           <input
             type="text"
-            value={modelOutfit}
-            onChange={(e) => setModelOutfit(e.target.value)}
+            value={modelAppearance.outfit}
+            onChange={(e) => updateAppearance('outfit', e.target.value)}
             placeholder="e.g. Summer floral midi dress, Black sequin evening gown"
             className="w-full px-4 py-2.5 rounded-lg border bg-background text-foreground placeholder:text-muted-foreground text-sm font-sans focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
           />
@@ -489,8 +487,8 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
               {sug.settingSuggestions.map((opt) => (
                 <button
                   key={opt}
-                  onClick={() => setModelSetting(opt)}
-                  className={`text-xs font-sans font-medium px-2.5 py-1 rounded-md transition-colors ${modelSetting === opt
+                  onClick={() => updateAppearance('setting', opt)}
+                  className={`text-xs font-sans font-medium px-2.5 py-1 rounded-md transition-colors ${modelAppearance.setting === opt
                       ? 'bg-primary text-white'
                       : 'bg-primary/10 text-primary hover:bg-primary/20'
                     }`}
@@ -502,8 +500,8 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
           )}
           <input
             type="text"
-            value={modelSetting}
-            onChange={(e) => setModelSetting(e.target.value)}
+            value={modelAppearance.setting}
+            onChange={(e) => updateAppearance('setting', e.target.value)}
             placeholder="e.g. Modern showroom, Outdoor terrace, Urban street"
             className="w-full px-4 py-2.5 rounded-lg border bg-background text-foreground placeholder:text-muted-foreground text-sm font-sans focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
           />
@@ -516,8 +514,8 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
           </label>
           <input
             type="text"
-            value={modelDetails}
-            onChange={(e) => setModelDetails(e.target.value)}
+            value={modelAppearance.details}
+            onChange={(e) => updateAppearance('details', e.target.value)}
             placeholder="e.g. Hair up, gold accessories, warm lighting"
             className="w-full px-4 py-2.5 rounded-lg border bg-background text-foreground placeholder:text-muted-foreground text-sm font-sans focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
           />
@@ -584,7 +582,7 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
         <Button
           variant="default"
           onClick={handleVideoSubmit}
-          disabled={!modelGender || !modelLook || !modelOutfit || !modelSetting}
+          disabled={!modelAppearance.gender || !modelAppearance.look || !modelAppearance.outfit || !modelAppearance.setting}
           className="w-full"
           size="lg"
         >

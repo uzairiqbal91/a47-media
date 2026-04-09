@@ -100,7 +100,22 @@ export type Step1State =
   | { view: 'research-brief'; researchBrief: WizardArticle }
   | { view: 'social-input' }
   | { view: 'social-generating'; config: SocialPostConfig }
-  | { view: 'social-results'; config: SocialPostConfig; variations: SocialPostVariation[]; imageUrl: string | null; videoUrl: string | null; videoTaskId: string | null; brandKnowledgeUsed: BrandKnowledgeSource[]; mediaError?: string | null; carouselRunId?: string | null; carouselCopy?: Record<string, unknown> | null; carouselGeneratedImageUrls?: string[] | null }
+  | SocialResultsState
+
+/** Extracted for readability — the social-results view state */
+export interface SocialResultsState {
+  view: 'social-results'
+  config: SocialPostConfig
+  variations: SocialPostVariation[]
+  imageUrl: string | null
+  videoUrl: string | null
+  videoTaskId: string | null
+  brandKnowledgeUsed: BrandKnowledgeSource[]
+  mediaError?: string | null
+  carouselRunId?: string | null
+  carouselCopy?: Record<string, unknown> | null
+  carouselGeneratedImageUrls?: string[] | null
+}
 
 export type Step1ActiveTile = 'browse' | 'research' | 'social'
 
@@ -132,7 +147,7 @@ export const SOCIAL_POST_TYPES: Record<SocialPlatform, { value: string; label: s
 }
 
 /** Content output type for social posts */
-export type SocialContentType = 'image' | 'video' | 'upload_video' | 'carousel'
+export type SocialContentType = 'image' | 'video' | 'carousel'
 
 /** Configuration for a social post creation request */
 export interface SocialPostConfig {
@@ -142,7 +157,6 @@ export interface SocialPostConfig {
   contentType: SocialContentType
   creativeDirection?: string
   productImageUrls?: string[]
-  uploadedVideoUrl?: string
   videoScript?: VideoScript
   modelAppearance?: ModelAppearance
   templateId?: string

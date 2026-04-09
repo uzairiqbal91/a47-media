@@ -151,7 +151,7 @@ export async function searchBrandKnowledge(
   const { data, error } = await index.queryVectors({
     queryVector: { float32: queryEmbedding },
     topK: matchCount,
-    filter: { uid: userId, ...metadataFilter },
+    filter: { ...metadataFilter, uid: userId },
     returnDistance: true,
     returnMetadata: true,
   })

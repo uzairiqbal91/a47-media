@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { fetchBrandContext } from '@/lib/rag/brand-context'
+import type { LensData } from '@/components/lens/StructuredLensEditor'
 import type { SocialPlatform, SocialContentType } from '@/types/wizard'
 
 export const maxDuration = 60
@@ -31,6 +32,14 @@ export async function POST(request: NextRequest) {
 
     if (!platform || !postType || !topic) {
       return NextResponse.json({ error: 'Missing required fields' }, { status: 400 })
+    }
+
+    // Input length validation
+    if (topic.length > 1000) {
+      return NextResponse.json({ error: 'Topic too long (max 1000 chars)' }, { status: 400 })
+    }
+    if (creativeDirection && creativeDirection.length > 2000) {
+      return NextResponse.json({ error: 'Creative direction too long (max 2000 chars)' }, { status: 400 })
     }
 
     // ── Fetch brand knowledge in parallel ──
@@ -79,12 +88,13 @@ export async function POST(request: NextRequest) {
     // Extract lens markdown
     let lensMarkdown: string | null = null
     if (lensResult.data) {
-      const versions = (lensResult.data as any).lens_versions
+      const lens = lensResult.data as unknown as { lens_versions: { json_payload: Record<string, unknown> }[] | { json_payload: Record<string, unknown> } }
+      const versions = lens.lens_versions
       const payload = Array.isArray(versions)
         ? versions[0]?.json_payload
         : versions?.json_payload
       if (payload) {
-        lensMarkdown = lensDataToMarkdown(payload)
+        lensMarkdown = lensDataToMarkdown(payload as unknown as LensData)
       }
     }
 
@@ -360,7 +370,7 @@ RULES:
   } catch (error) {
     console.error('Error generating video scripts:', error)
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Failed to generate scripts' },
+      { error: 'Failed to generate scripts' },
       { status: 500 },
     )
   }

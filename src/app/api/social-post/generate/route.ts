@@ -2,13 +2,39 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
+import type { LensData } from '@/components/lens/StructuredLensEditor'
 import { fetchBrandContext } from '@/lib/rag/brand-context'
 import { generateSingleImage, downloadAndReupload, isSeedreamConfigured } from '@/lib/ai/seedream'
 import { submitSeedanceJob } from '@/lib/ai/ai-video-providers'
-import { STORAGE_BUCKET } from '@/lib/ai/ai-image-models'
+import { STORAGE_BUCKET, isAllowedImageHost } from '@/lib/ai/ai-image-models'
 import type { SocialPlatform, SocialContentType, VideoScript, ModelAppearance } from '@/types/wizard'
 
-export const maxDuration = 180
+export const maxDuration = 300
+
+const MAX_TOPIC_LENGTH = 1000
+const MAX_DIRECTION_LENGTH = 2000
+
+/** Minimal type for figma_template_layers rows used in carousel generation */
+interface TemplateLayerRow {
+  layer_key: string
+  name: string
+  layer_type: string
+  input_name: string | null
+  font_size: number | null
+}
+
+/** Supabase lens query result shape */
+interface LensWithVersions {
+  id: string
+  name: string
+  lens_versions: { id: string; json_payload: Record<string, unknown> }[] | { id: string; json_payload: Record<string, unknown> }
+}
+
+/** Supabase lens version query result shape */
+interface LensVersionResult {
+  json_payload: Record<string, unknown>
+  lenses: { name: string } | null
+}
 
 interface GenerateRequest {
   platform: SocialPlatform
@@ -18,7 +44,6 @@ interface GenerateRequest {
   contentType?: SocialContentType
   creativeDirection?: string
   productImageUrls?: string[]
-  uploadedVideoUrl?: string
   videoScript?: VideoScript
   modelAppearance?: ModelAppearance
   templateId?: string
@@ -27,7 +52,7 @@ interface GenerateRequest {
   carouselTextMode?: 'no_text' | 'with_text'
 }
 
-const PLATFORM_RULES: Record<SocialPlatform, string> = {
+const PLATFORM_RULES: Partial<Record<SocialPlatform, string>> = {
   instagram: `INSTAGRAM RULES:
 - Max 2200 characters for captions
 - Use line breaks for readability
@@ -36,51 +61,14 @@ const PLATFORM_RULES: Record<SocialPlatform, string> = {
 - Emojis welcome but don't overdo
 - CTA: Ask a question or invite action
 - Visual language: describe what the accompanying image should convey`,
-
-  linkedin: `LINKEDIN RULES:
-- Max 3000 characters
-- Professional yet personable tone
-- Hook in first 2 lines (shown before "see more")
-- Use line breaks generously (one idea per line)
-- Minimal hashtags (3-5 max, at the end)
-- No emojis in professional context (occasional OK for personal brands)
-- Structure: Hook → Story/Insight → Takeaway → CTA
-- Formats that work: personal story, contrarian take, lesson learned, industry insight`,
-
-  x: `X (TWITTER) RULES:
-- Max 280 characters per tweet
-- For threads: each tweet must stand alone but connect to next
-- Be concise, punchy, direct
-- Hashtags: 1-2 max (in-line, not stacked)
-- No emojis unless brand voice uses them
-- Formats: hot take, observation, data point, question, thread narrative`,
-
-  facebook: `FACEBOOK RULES:
-- Optimal length: 80-100 characters for engagement (but can go longer)
-- Conversational, community-building tone
-- Questions drive comments
-- Link previews: keep caption short when sharing links
-- Emojis moderate use`,
-
-  tiktok: `TIKTOK RULES:
-- Max 4000 characters for captions
-- Casual, Gen-Z friendly tone (but match brand voice)
-- Hashtags: 3-5 trending/relevant
-- Hook immediately — first line matters
-- Use trending language/references when appropriate
-- CTA: Follow, comment, share`,
 }
 
 // Seedream only supports '2K' size (min 3,686,400 pixels).
 const IMAGE_SIZE = '2K'
 
 // Platform-specific video aspect ratios for Seedance
-const PLATFORM_VIDEO_RATIOS: Record<SocialPlatform, string> = {
+const PLATFORM_VIDEO_RATIOS: Partial<Record<SocialPlatform, string>> = {
   instagram: '9:16',
-  tiktok: '9:16',
-  facebook: '1:1',
-  linkedin: '16:9',
-  x: '16:9',
 }
 
 function buildSystemPrompt(
@@ -108,7 +96,7 @@ function buildSystemPrompt(
   let prompt = `### Role: Brand Content Architect & Creative Engineer
 You are an expert Content Strategist specializing in "Brand Cloning." Your task is to analyze the Brand Knowledge and Brand Summary below to generate high-fidelity production briefs for ${platform} ${postType}.
 
-${PLATFORM_RULES[platform]}
+${PLATFORM_RULES[platform] || `${platform.toUpperCase()} post`}
 
 POST TYPE: ${postType}
 `
@@ -174,9 +162,8 @@ POST TYPE: ${postType}
       if (Array.isArray(voice.donts)) {
         prompt += `- DON'T: ${voice.donts.join('; ')}\n`
       }
-      if (Array.isArray(voice.characteristics)) {
-        const style = voice.characteristics as string[]
-        prompt += `- If brand uses "${style[0] || 'casual'}" terminology, NEVER use "${style.includes('formal') ? 'casual' : 'corporate'}" terminology.\n`
+      if (Array.isArray(voice.characteristics) && voice.characteristics.length > 0) {
+        prompt += `- Voice style: ${(voice.characteristics as string[]).join(', ')}. Match this tone exactly.\n`
       }
     }
   }
@@ -269,25 +256,7 @@ ABSOLUTE RULES:
 - Every word must earn its place — no filler
 - Match the brand's emoji density (if brand uses none, use none)`
 
-  // For upload_video, skip image prompt — user has their own video
-  if (contentType === 'upload_video') {
-    prompt += `
-NOTE: The user has already filmed their own video. Focus ONLY on writing captions.
-
-${captionRules}
-
-OUTPUT FORMAT — return valid JSON:
-{
-  "variations": [
-    {
-      "text": "The post text (ready to copy-paste)",
-      "hashtags": ["relevant", "hashtags", "without_hash_symbol"],
-      "tone": "Short & Punchy | Storytelling | Engagement-Focused"
-    }
-  ]
-}
-`
-  } else {
+  {
     // ════════════════════════════════════════════════════════════
     // PILLAR 2: Visual Logic & Aesthetic Continuity
     // ════════════════════════════════════════════════════════════
@@ -357,10 +326,27 @@ export async function POST(request: NextRequest) {
     }
 
     const body: GenerateRequest = await request.json()
-    const { platform, postType, topic, lensId, contentType = 'image', creativeDirection, productImageUrls, uploadedVideoUrl, videoScript, modelAppearance, templateId, slideCount = 5, carouselImageMode = 'direct', carouselTextMode = 'no_text' } = body
+    const { platform, postType, topic, lensId, contentType = 'image', creativeDirection, productImageUrls, videoScript, modelAppearance, templateId, slideCount = 5, carouselImageMode = 'direct', carouselTextMode = 'no_text' } = body
 
     if (!platform || !postType || !topic) {
       return NextResponse.json({ error: 'Missing required fields' }, { status: 400 })
+    }
+
+    // Input length validation (prevent cost amplification via massive prompts)
+    if (topic.length > MAX_TOPIC_LENGTH) {
+      return NextResponse.json({ error: `Topic too long (max ${MAX_TOPIC_LENGTH} chars)` }, { status: 400 })
+    }
+    if (creativeDirection && creativeDirection.length > MAX_DIRECTION_LENGTH) {
+      return NextResponse.json({ error: `Creative direction too long (max ${MAX_DIRECTION_LENGTH} chars)` }, { status: 400 })
+    }
+
+    // SSRF prevention: validate all product image URLs against allowlist
+    if (productImageUrls?.length) {
+      for (const url of productImageUrls) {
+        if (!isAllowedImageHost(url)) {
+          return NextResponse.json({ error: 'Product image URLs must be uploaded through the platform' }, { status: 400 })
+        }
+      }
     }
 
     // ── CAROUSEL FAST PATH — skip AI caption generation, just create DB rows ──
@@ -368,12 +354,12 @@ export async function POST(request: NextRequest) {
       try {
         const serviceClient = await createServiceClient()
         const hasTemplate = !!templateId
-        const slideTexts: { headline: string; body: string }[] = (videoScript as any).slideTexts || []
+        const slideTexts: { headline: string; body: string }[] = videoScript.slideTexts ?? []
 
         // Fetch template (if selected) + user's lens/format in parallel
         const [tplResult, layersResult, userLens, graphicFormat] = await Promise.all([
           hasTemplate
-            ? serviceClient.from('figma_templates').select('id, name, width, height').eq('id', templateId).single()
+            ? serviceClient.from('figma_templates').select('id, name, width, height').eq('id', templateId).eq('publisher_id', user.id).single()
             : Promise.resolve({ data: null, error: null }),
           hasTemplate
             ? serviceClient.from('figma_template_layers').select('layer_key, name, layer_type, input_name, font_size').eq('template_id', templateId).order('layer_order', { ascending: true })
@@ -396,18 +382,18 @@ export async function POST(request: NextRequest) {
         ])
 
         const tpl = tplResult.data
-        const layers = (layersResult.data as any[]) || []
-        const textLayers = layers.filter((l: any) => l.layer_type === 'text')
-        const imageLayers = layers.filter((l: any) => l.layer_type === 'image')
+        const layers = (layersResult.data as TemplateLayerRow[] | null) ?? []
+        const textLayers = layers.filter(l => l.layer_type === 'text')
+        const imageLayers = layers.filter(l => l.layer_type === 'image')
 
         // Semantic matching for text layers (when template exists)
         // Priority: exact match on input_name → exact match on layer_key/name → contains match → fallback to position
-        let headlineLayer: any = null
-        let bodyLayer: any = null
+        let headlineLayer: TemplateLayerRow | null = null
+        let bodyLayer: TemplateLayerRow | null = null
         if (hasTemplate && textLayers.length > 0) {
           const headlineAliases = ['headline', 'title', 'heading', 'maintext', 'slidetitle']
           const bodyAliases = ['body', 'bodytext', 'copy', 'paragraph', 'subheadline', 'subtitle', 'subheading', 'description', 'subtext', 'content', 'text']
-          function findLayerByRole(layerList: any[], aliases: string[]): any | null {
+          function findLayerByRole(layerList: TemplateLayerRow[], aliases: string[]): TemplateLayerRow | null {
             // Pass 1: exact match on input_name
             for (const layer of layerList) {
               const inputName = (layer.input_name || '').toLowerCase().replace(/[_\s-]/g, '')
@@ -427,8 +413,8 @@ export async function POST(request: NextRequest) {
           }
           headlineLayer = findLayerByRole(textLayers, headlineAliases) || textLayers[0]
           // For body, exclude the headline layer from candidates
-          const bodyCandiates = textLayers.filter((l: any) => l !== headlineLayer)
-          bodyLayer = findLayerByRole(bodyCandiates, bodyAliases) || bodyCandiates[0] || null
+          const bodyCandidates = textLayers.filter(l => l !== headlineLayer)
+          bodyLayer = findLayerByRole(bodyCandidates, bodyAliases) || bodyCandidates[0] || null
         }
 
         // Slide images:
@@ -622,8 +608,9 @@ export async function POST(request: NextRequest) {
         // Generated image URLs — from product images or AI-generated
         const generatedImageUrls: string[] = carouselSlides.map(s => s.image_url || '')
 
-        const lensVersionId = userLens.data
-          ? ((userLens.data as any).lens_versions?.[0]?.id || (userLens.data as any).lens_versions?.id)
+        const lensData = userLens.data as LensWithVersions | null
+        const lensVersionId = lensData
+          ? (Array.isArray(lensData.lens_versions) ? lensData.lens_versions[0]?.id : lensData.lens_versions?.id)
           : null
         const formatSpecId = graphicFormat.data?.id || null
 
@@ -753,17 +740,18 @@ export async function POST(request: NextRequest) {
     // Extract lens markdown
     let lensMarkdown: string | null = null
     if (lensId && lensResult.data) {
-      const payload = (lensResult.data as any).json_payload
-      if (payload) {
-        lensMarkdown = lensDataToMarkdown(payload)
+      const lensVersion = lensResult.data as unknown as LensVersionResult
+      if (lensVersion.json_payload) {
+        lensMarkdown = lensDataToMarkdown(lensVersion.json_payload as unknown as LensData)
       }
     } else if (!lensId && lensResult.data) {
-      const versions = (lensResult.data as any).lens_versions
+      const lens = lensResult.data as unknown as LensWithVersions
+      const versions = lens.lens_versions
       const payload = Array.isArray(versions)
         ? versions[0]?.json_payload
         : versions?.json_payload
       if (payload) {
-        lensMarkdown = lensDataToMarkdown(payload)
+        lensMarkdown = lensDataToMarkdown(payload as unknown as LensData)
       }
     }
 
@@ -783,8 +771,8 @@ export async function POST(request: NextRequest) {
     const brandKnowledgeUsed: { key: string; label: string; detail?: string }[] = []
     if (lensMarkdown) {
       const lensName = lensId
-        ? ((lensResult.data as any)?.lenses?.name || 'House Lens')
-        : ((lensResult.data as any)?.name || 'House Lens')
+        ? ((lensResult.data as unknown as LensVersionResult)?.lenses?.name || 'House Lens')
+        : ((lensResult.data as unknown as LensWithVersions)?.name || 'House Lens')
       brandKnowledgeUsed.push({ key: 'lens', label: 'Brand Voice (Lens)', detail: lensName })
     }
     if (brandGuidelines) {
@@ -855,18 +843,6 @@ export async function POST(request: NextRequest) {
       characterCount: (v.text || '').length,
       tone: v.tone || `Variation ${idx + 1}`,
     }))
-
-    // For upload_video, skip all image/video generation — return the uploaded URL
-    if (contentType === 'upload_video') {
-      return NextResponse.json({
-        success: true,
-        variations,
-        imageUrl: null,
-        videoUrl: uploadedVideoUrl || null,
-        videoTaskId: null,
-        brandKnowledgeUsed,
-      })
-    }
 
     let imageUrl: string | null = null
     let videoTaskId: string | null = null
@@ -985,7 +961,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     console.error('Error generating social post:', error)
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Failed to generate social post' },
+      { error: 'Failed to generate social post' },
       { status: 500 },
     )
   }

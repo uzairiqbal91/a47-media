@@ -298,63 +298,68 @@ export function Step1SelectArticle({
   // Cleanup video polling on unmount
   useEffect(() => {
     return () => {
-      if (videoPollRef.current) clearInterval(videoPollRef.current)
+      if (videoPollRef.current) clearTimeout(videoPollRef.current)
     }
   }, [])
 
-  // ── Poll for video completion ──
+  // ── Poll for video completion with backoff ──
   const startVideoPolling = useCallback((taskId: string) => {
-    if (videoPollRef.current) clearInterval(videoPollRef.current)
+    if (videoPollRef.current) clearTimeout(videoPollRef.current)
     videoPollStartRef.current = Date.now()
 
-    videoPollRef.current = setInterval(async () => {
-      // Timeout — stop polling after 5 minutes
-      if (Date.now() - videoPollStartRef.current > VIDEO_POLL_TIMEOUT_MS) {
-        if (videoPollRef.current) clearInterval(videoPollRef.current)
-        videoPollRef.current = null
-        console.warn(`[SocialPost] Video polling timed out after 5 min for task ${taskId}`)
-        setViewState(prev => {
-          if (prev.view === 'social-results') {
-            return { ...prev, videoTaskId: null }
-          }
-          return prev
-        })
-        return
-      }
-
-      try {
-        const res = await fetch(`/api/social-post/video-status?taskId=${encodeURIComponent(taskId)}`)
-        if (!res.ok) return
-
-        const data = await res.json()
-        console.log(`[SocialPost] Video poll: taskId=${taskId}, status=${data.status}`)
-
-        if (data.status === 'succeeded' && data.videoUrl) {
-          if (videoPollRef.current) clearInterval(videoPollRef.current)
+    const poll = (delayMs: number) => {
+      videoPollRef.current = setTimeout(async () => {
+        // Timeout — stop polling after 5 minutes
+        if (Date.now() - videoPollStartRef.current > VIDEO_POLL_TIMEOUT_MS) {
           videoPollRef.current = null
-          // Update state with the video URL
-          setViewState(prev => {
-            if (prev.view === 'social-results') {
-              return { ...prev, videoUrl: data.videoUrl, videoTaskId: null }
-            }
-            return prev
-          })
-        } else if (data.status === 'failed') {
-          if (videoPollRef.current) clearInterval(videoPollRef.current)
-          videoPollRef.current = null
-          console.error('Video generation failed:', data.errorMessage)
+          console.warn(`[SocialPost] Video polling timed out after 5 min for task ${taskId}`)
           setViewState(prev => {
             if (prev.view === 'social-results') {
               return { ...prev, videoTaskId: null }
             }
             return prev
           })
+          return
         }
-        // pending/processing — keep polling
-      } catch {
-        // Network error — keep polling
-      }
-    }, 5000)
+
+        try {
+          const res = await fetch(`/api/social-post/video-status?taskId=${encodeURIComponent(taskId)}`)
+          if (!res.ok) { poll(10_000); return }
+
+          const data = await res.json()
+          console.log(`[SocialPost] Video poll: taskId=${taskId}, status=${data.status}`)
+
+          if (data.status === 'succeeded' && data.videoUrl) {
+            videoPollRef.current = null
+            setViewState(prev => {
+              if (prev.view === 'social-results') {
+                return { ...prev, videoUrl: data.videoUrl, videoTaskId: null }
+              }
+              return prev
+            })
+          } else if (data.status === 'failed') {
+            videoPollRef.current = null
+            console.error('Video generation failed:', data.errorMessage)
+            setViewState(prev => {
+              if (prev.view === 'social-results') {
+                return { ...prev, videoTaskId: null }
+              }
+              return prev
+            })
+          } else {
+            // Backoff: 5s for first 60s, then 10s
+            const elapsed = Date.now() - videoPollStartRef.current
+            poll(elapsed > 60_000 ? 10_000 : 5_000)
+          }
+        } catch {
+          // Network error — retry with longer delay
+          poll(10_000)
+        }
+      }, delayMs)
+    }
+
+    // Initial delay of 15s — Seedance rarely completes faster
+    poll(15_000)
   }, [])
 
   // ── Social post generation ──
@@ -376,7 +381,6 @@ export function Step1SelectArticle({
           contentType: config.contentType,
           creativeDirection: config.creativeDirection,
           productImageUrls: config.productImageUrls,
-          uploadedVideoUrl: config.uploadedVideoUrl,
           videoScript: config.videoScript,
           modelAppearance: config.modelAppearance,
           templateId: config.templateId,
@@ -562,7 +566,7 @@ export function Step1SelectArticle({
               {viewState.videoUrl && (
                   <>
                     <h3 className="text-sm font-semibold text-foreground font-sans">
-                      {viewState.config.contentType === 'upload_video' ? 'Your Video' : 'Generated Video'}
+                      Generated Video
                     </h3>
                     <div className="rounded-xl overflow-hidden border border-border bg-black">
                       <video
@@ -831,8 +835,6 @@ export function Step1SelectArticle({
               ? 'Creating carousel...'
               : viewState.config.contentType === 'video'
               ? 'Generating post, image & video...'
-              : viewState.config.contentType === 'upload_video'
-              ? 'Generating captions...'
               : 'Generating your post...'}
           </h3>
           <p className="text-sm text-muted-foreground font-sans">
