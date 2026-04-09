@@ -7,6 +7,7 @@ interface BrandContextOptions {
   matchThreshold?: number  // default: 0.30
   maxContextChars?: number // default: 6000
   timeoutMs?: number       // default: 5000
+  metadataFilter?: Record<string, string> // additional metadata filters (e.g. { stype: 'visual_prompt' })
 }
 
 /**
@@ -24,6 +25,7 @@ export async function fetchBrandContext(
     matchThreshold = 0.30,
     maxContextChars = 6000,
     timeoutMs = 5000,
+    metadataFilter,
   } = options || {}
 
   try {
@@ -45,7 +47,7 @@ export async function fetchBrandContext(
 
     let ragResults
     try {
-      ragResults = await searchBrandKnowledge(queryEmbedding, userId, matchCount, matchThreshold)
+      ragResults = await searchBrandKnowledge(queryEmbedding, userId, matchCount, matchThreshold, metadataFilter)
     } catch (err) {
       console.warn('[BrandContext] Vector search failed:', err instanceof Error ? err.message : err)
       return ''

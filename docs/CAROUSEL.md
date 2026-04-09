@@ -2,18 +2,19 @@
 
 Reference for carousel image generation and the live text editor. For general architecture, see [ARCHITECTURE.md](./ARCHITECTURE.md).
 
-**Last Updated**: March 31, 2026
+**Last Updated**: April 8, 2026
 
 ---
 
-## Two Rendering Flows
+## Three Rendering Flows
 
 | Flow | Templates | Image Gen | Composition | Editor |
 |------|-----------|-----------|-------------|--------|
 | **A47 System Templates** | 27 system templates in `system_templates` DB table (rebuilt from Figma JSONs via `scripts/rebuild-system-templates.ts`) | Seedream 5.0 (direct BytePlus API) | Server-side sharp (`composeSlideServer`) | Konva `FigmaSlideDisplay` |
 | **Custom Figma Templates** | User-uploaded Figma templates (UUID IDs in `figma_templates` table) | Seedream 5.0 (direct BytePlus API) | Server-side sharp (`composeSlideServer`) | Konva `FigmaSlideDisplay` |
+| **Social Post Creator** | Auto-generated branded template (1080x1350, brand colors) or user-selected saved template | Seedream 5.0 with **reference images** (uploaded product photos as ref) + brand visual context | Client-side Konva only (no server composition) | Konva `FigmaSlideDisplay` + `CarouselEditor` |
 
-Both flows use the **same rendering pipeline** — no VPS, no n8n, no ComfyUI. The only difference is which DB table the template is loaded from.
+All flows use the **same rendering pipeline** — no VPS, no n8n, no ComfyUI. The only difference is which DB table the template is loaded from and how images are generated.
 
 ---
 
@@ -247,6 +248,82 @@ When loading a template by ID/slug:
 - **Credit fields**: Always "A47 News" (forced server-side, excluded from trimming).
 - **Carousel storage**: Uses `carousel_structure` + `carousel_copy` JSONB columns (`content` column is null).
 - **Figma mode flag**: `carousel_copy.figma_template_mode === true` and `carousel_structure.figma_template_mode === true` distinguish custom template carousels.
+
+---
+
+## Social Post Creator Carousel Flow
+
+### Overview
+The Social Post Creator (`/dashboard/create` → Social Post tab) provides a streamlined carousel creation flow. Unlike the standard wizard flow (which uses server-side composition), this path is fully client-side rendered via Konva.
+
+### Pipeline
+```
+1. User picks article/topic + uploads product images (optional)
+2. User selects a saved Figma template OR lets the system auto-generate one
+3. "Generate Carousel Ideas" → /api/social-post/generate-script
+   → AI generates slide concepts (headline + body + image prompts per slide)
+   → If no template selected: auto-generates branded template in parallel
+      via /api/social-post/generate-template (1080x1350, brand accent colors)
+4. User picks a concept → "Create Carousel" → /api/social-post/generate
+   → Fetches brand visual context (brand kit + RAG visual style)
+   → Image generation (Seedream 5.0):
+     a) With product photos: uses them as REFERENCE IMAGES for AI generation
+        (each slide gets a unique AI image inspired by the product + slide concept)
+     b) Without product photos: generates from concept description + brand style
+   → Stores carousel_copy + carousel_structure + generated_image_urls
+5. Client renders slides via FigmaSlideDisplay (Konva)
+6. User can edit via CarouselEditor (/dashboard/carousel/[runId]/edit)
+```
+
+### Image Generation with Reference Images
+When the user uploads product photos, they are **not** copy-pasted into slides. Instead:
+- Each uploaded photo is passed as a `referenceImageUrls` parameter to Seedream
+- The prompt combines: slide-specific concept + brand visual context (guidelines + RAG)
+- Seedream generates a **new** image inspired by the reference, matching the slide's theme
+- Each slide gets a unique image with different angles/compositions
+- If AI generation fails for a slide, falls back to the original product photo
+- Brand visual context is fetched from `brand_kits.guidelines` + RAG visual style chunks
+
+### Smart Text Placement
+For templates with exactly 2 text input layers (typical headline + body layout):
+1. **fillColor heuristic**: If one text layer has `fillColor` (colored background), the shorter text (headline) goes there
+2. **Font size heuristic**: Otherwise, shorter text goes to the layer with the bigger `fontSize`
+3. Applied in both **display** (`FigmaSlideDisplay.tsx`) and **editor** (`carousel-layer-bridge.ts`) for consistency
+
+### Auto-Generated Template
+- Created via `/api/social-post/generate-template` (deterministic, no AI call)
+- 1080x1350 portrait (4:5 Instagram ratio)
+- Layers: full-bleed background image → gradient overlay → headline (72px, bold) → body text (30px)
+- Uses brand accent color from `brand_kits.colors` (first non-white/black color)
+- Template slug: `auto-{timestamp}-{random}` — filtered from template picker
+- Auto-generated silently during "Generate Ideas" step (parallel with script generation)
+
+### Template Picker
+- Shows user's saved Figma templates (excludes `auto-*` slugs)
+- Manual selection overrides auto-generation
+- "Remove" button clears selection and re-enables auto-generation
+
+### Export Resolution
+- Display: container width (e.g. 540px) scaled to fit
+- Download: `exportPng(2)` → 1080px wide (540 container x 2 pixelRatio)
+- ZIP download: all slides exported at full resolution
+
+### Key Files
+| File | Purpose |
+|------|---------|
+| `src/components/wizard/right-panels/SocialPostInputPanel.tsx` | Carousel creation UI (template selection, idea generation, create) |
+| `src/app/api/social-post/generate-script/route.ts` | AI generates slide concepts (headline + body + image prompts) |
+| `src/app/api/social-post/generate/route.ts` | Creates carousel: AI images (with ref) + DB rows |
+| `src/app/api/social-post/generate-template/route.ts` | Auto-generates branded 1080x1350 template |
+| `src/lib/carousel/carousel-layer-bridge.ts` | Converts between DB format and editor Layer[] (with smart text placement) |
+| `src/components/figma/FigmaSlideDisplay.tsx` | Client-side Konva renderer (with smart text placement) |
+| `src/app/api/figma/templates/route.ts` | Template list API (filters out auto-generated) |
+
+### DB Storage
+- **Template**: `figma_templates` + `figma_template_layers` (same as custom Figma templates)
+- **Content**: `content_outputs.carousel_copy` (with `figma_template_mode: true`)
+- **Images**: `content_outputs.generated_image_urls` (Supabase storage URLs)
+- **Slide content keys**: `content.headline`, `content.body`, `content.image`, `content.image_url`
 
 ---
 

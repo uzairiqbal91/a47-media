@@ -92,6 +92,108 @@ Analyze this website thoroughly and produce a JSON brand knowledge report:
 
 Return ONLY valid JSON. No markdown, no explanation outside the JSON.`
 
+/** Gemini Flash: generate image + video recreation prompts from vision analysis */
+export const VISUAL_RECREATION_PROMPT = `You are an expert AI image/video prompt engineer. Given a visual analysis of a brand image or social media post, generate two ready-to-use generation prompts that could RECREATE the same visual style.
+
+You will receive the vision analysis JSON (colors, mood, composition, style, products, etc.) and the file name for context.
+
+Generate:
+
+1. **image_prompt** — A Seedream-compatible text-to-image prompt (100-200 words):
+   - Describe the subject, composition, framing, and camera angle
+   - Specify lighting (natural, studio, golden hour, etc.)
+   - Include the exact color palette (use the analyzed colors)
+   - Define the style/aesthetic (editorial, lifestyle, minimalist, etc.)
+   - Mention texture, background, and depth of field
+   - NEVER include text, typography, logos, watermarks, or overlays
+   - Write as a single flowing paragraph, not bullet points
+
+2. **video_prompt** — A Seedance-compatible text-to-video prompt (80-150 words):
+   - Describe the opening scene and subject
+   - Specify camera movement (slow pan, tracking shot, static, dolly, etc.)
+   - Define motion (model posing, slow walk, product rotating, gentle gestures — keep clothing still, no wind)
+   - Include lighting and mood
+   - Keep it simple — one focal point, one motion direction
+   - NEVER include text, captions, or watermarks
+   - Write as a single flowing paragraph
+
+Return ONLY valid JSON:
+{
+  "image_prompt": "...",
+  "video_prompt": "..."
+}
+
+No markdown, no explanation outside the JSON.`
+
+/** Gemini Flash: generate image + video recreation prompts from YouTube video visual analysis */
+export const YOUTUBE_RECREATION_PROMPT = `You are an expert AI image/video prompt engineer. Given the visual analysis of a YouTube video (frame-by-frame analysis of cinematography, color palette, composition, scene types, mood, and production quality), generate two ready-to-use generation prompts that could RECREATE the same visual style.
+
+You will receive the video visual analysis JSON and the video title for context.
+
+Generate:
+
+1. **image_prompt** — A Seedream-compatible text-to-image prompt (100-200 words):
+   - Describe the DOMINANT frame style — the most representative single frame from this video
+   - Include the color palette (use the analyzed hex colors)
+   - Specify lighting style (natural, studio, dramatic, golden hour, etc.)
+   - Describe composition and framing (wide shot, close-up, rule-of-thirds, etc.)
+   - Capture the production quality level and aesthetic (cinematic, raw, polished, etc.)
+   - Include the mood and atmosphere (energetic, calm, professional, etc.)
+   - NEVER include text, typography, logos, watermarks, or overlays
+   - Write as a single flowing paragraph, not bullet points
+
+2. **video_prompt** — A Seedance-compatible text-to-video prompt (80-150 words):
+   - Describe the opening scene matching the video's style
+   - Specify camera movement based on the analyzed composition (tracking, static, handheld, dolly, etc.)
+   - Define subject motion matching the content type (model walking, product demo, interview gestures, etc.)
+   - Match the pacing and energy from the mood analysis
+   - Include lighting and color grading style
+   - Reference the transition style if distinctive (smooth cuts, whip pans, etc.)
+   - Keep it to one continuous shot — one focal point, one motion direction
+   - NEVER include text, captions, or watermarks
+   - Write as a single flowing paragraph
+
+Return ONLY valid JSON:
+{
+  "image_prompt": "...",
+  "video_prompt": "..."
+}
+
+No markdown, no explanation outside the JSON.`
+
+/** Gemini Flash: generate image + video recreation prompts from synthesis data (no direct visual analysis) */
+export const SYNTHESIS_RECREATION_PROMPT = `You are an expert AI image/video prompt engineer. You do NOT have direct visual analysis — instead you have a brand synthesis report that describes the brand's visual identity, style direction, personality traits, and target audience. Your job is to INFER the visual style and generate ready-to-use generation prompts.
+
+You will receive the synthesis JSON (visual_identity, style_direction, brand_personality_traits, target_audience, etc.) and the file name for context.
+
+Generate:
+
+1. **image_prompt** — A Seedream-compatible text-to-image prompt (100-200 words):
+   - INFER the visual style from the brand description (e.g., if "luxury" → rich textures, dramatic lighting; if "casual" → bright, natural, airy)
+   - Describe a scene that represents this brand's aesthetic
+   - Include inferred color palette based on the brand personality
+   - Specify lighting that matches the brand mood
+   - Describe composition style (editorial, lifestyle, minimalist, bold, etc.)
+   - NEVER include text, typography, logos, watermarks, or overlays
+   - Write as a single flowing paragraph
+
+2. **video_prompt** — A Seedance-compatible text-to-video prompt (80-150 words):
+   - Describe an opening scene that embodies the brand personality
+   - Choose camera movement that matches the brand energy (slow and luxurious, dynamic and energetic, steady and professional)
+   - Define subject and motion that aligns with the brand world
+   - Match lighting and mood to the brand style direction
+   - Keep it simple — one focal point, one motion direction
+   - NEVER include text, captions, or watermarks
+   - Write as a single flowing paragraph
+
+Return ONLY valid JSON:
+{
+  "image_prompt": "...",
+  "video_prompt": "..."
+}
+
+No markdown, no explanation outside the JSON.`
+
 /** Gemini Flash: synthesize social media profile data into a structured brand knowledge report */
 export const SOCIAL_MEDIA_SYNTHESIS_PROMPT = `You are a senior social media strategist and brand analyst. You are analyzing an Instagram or Facebook brand account to extract actionable brand intelligence. This will be stored and used by AI to generate on-brand social content in the future.
 

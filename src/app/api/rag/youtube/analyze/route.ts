@@ -2,11 +2,13 @@ export const maxDuration = 300
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { callOpenRouter, callOpenRouterVision, parseAIResponse, YOUTUBE_VISION_MODEL } from '@/lib/ai'
+import { callOpenRouter, callOpenRouterVision, parseAIResponse, YOUTUBE_VISION_MODEL, GEMINI_FLASH_MODEL } from '@/lib/ai'
 import { YOUTUBE_FRAME_ANALYSIS_PROMPT, YOUTUBE_SYNTHESIS_PROMPT } from '@/lib/ai/youtube-prompts'
+import { YOUTUBE_RECREATION_PROMPT } from '@/lib/ai/document-prompts'
 import { chunkText } from '@/lib/rag/chunker'
 import { generateEmbeddingsBatched } from '@/lib/rag/embeddings'
 import { storeChunkVectors } from '@/lib/rag/vector-store'
+import { smartChunkAnalysisTexts } from '@/lib/rag/analysis-chunks'
 import type { YouTubeVideoMetadata, YouTubeVisualAnalysis, YouTubeSynthesis, YouTubeAnalysis } from '@/types/brand-rag'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
@@ -646,10 +648,57 @@ async function indexYouTubeForRAG(
     file_type: 'youtube',
   })
 
+  let totalChunks = chunks.length
+
+  // Generate recreation prompts from visual analysis (if available)
+  if (analysis.visual_analysis) {
+    try {
+      console.log(`[YouTube RAG] Generating recreation prompts for "${title}"`)
+      const recreationInput = [
+        `Video: ${title}`,
+        `\n--- VISUAL ANALYSIS ---\n${JSON.stringify(analysis.visual_analysis, null, 2)}`,
+      ].join('\n')
+
+      const recreationResult = await callOpenRouter(
+        YOUTUBE_RECREATION_PROMPT,
+        recreationInput,
+        { maxTokens: 2048, temperature: 0.4, model: GEMINI_FLASH_MODEL }
+      )
+      const parsed = parseAIResponse(recreationResult) as { image_prompt?: string; video_prompt?: string } | null
+
+      if (parsed && (parsed.image_prompt || parsed.video_prompt)) {
+        // Build recreation chunks with [Visual/Video Recreation Prompt: ...] headers
+        // These get stype='visual_prompt' via SECTION_TYPE_MAP in analysis-chunks.ts
+        const recreationChunkTexts: string[] = []
+        if (parsed.image_prompt) {
+          recreationChunkTexts.push(`[Visual Recreation Prompt: YouTube: ${title}]\n${parsed.image_prompt}`)
+        }
+        if (parsed.video_prompt) {
+          recreationChunkTexts.push(`[Video Recreation Prompt: YouTube: ${title}]\n${parsed.video_prompt}`)
+        }
+
+        const recChunks = smartChunkAnalysisTexts(recreationChunkTexts, `YouTube: ${title}`)
+        const recEmbeddings = await generateEmbeddingsBatched(recChunks.map(c => c.content), 5)
+        const recStored = await storeChunkVectors(recChunks, recEmbeddings, {
+          document_id: documentId,
+          user_id: userId,
+          file_name: `YouTube: ${title}`,
+          file_type: 'youtube',
+        }, chunks.length, 'analysis')
+
+        totalChunks += recStored
+        console.log(`[YouTube RAG] Recreation prompts stored: ${recStored} chunks (image=${!!parsed.image_prompt}, video=${!!parsed.video_prompt})`)
+      }
+    } catch (recErr) {
+      // Recreation prompts are optional — don't fail YouTube indexing
+      console.warn('[YouTube RAG] Recreation prompt generation failed:', recErr instanceof Error ? recErr.message : recErr)
+    }
+  }
+
   await serviceClient
     .from('brand_documents')
-    .update({ status: 'completed', chunk_count: chunks.length })
+    .update({ status: 'completed', chunk_count: totalChunks })
     .eq('id', documentId)
 
-  console.log(`[YouTube RAG] Indexed ${chunks.length} chunks for "${title}"`)
+  console.log(`[YouTube RAG] Indexed ${totalChunks} chunks for "${title}"`)
 }

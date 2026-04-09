@@ -66,6 +66,9 @@ export function ContentWizard({
   const [currentStepIndex, setCurrentStepIndex] = useState(0)
   const [maxStepReached, setMaxStepReached] = useState(0)
 
+  // Track social post flow — hides all other steps
+  const [isSocialFlow, setIsSocialFlow] = useState(false)
+
   // Track which steps are currently generating (lifted from step components)
   const [generatingSteps, setGeneratingSteps] = useState<Set<string>>(new Set())
   const isAnyGenerating = generatingSteps.size > 0
@@ -93,6 +96,8 @@ export function ContentWizard({
     presenterConfig: null,
     articleDiscoveryStatus: null,
     slideTemplateAssignments: null,
+    socialPostConfig: null,
+    socialPostVariations: null,
   })
 
   // Right panel state
@@ -104,13 +109,16 @@ export function ContentWizard({
     setRightPanelKey(key)
   }, [])
 
-  // Compute active steps based on selected format
+  // Compute active steps based on selected format (or social flow)
   const steps = useMemo(() => {
+    if (isSocialFlow) {
+      return ALL_STEPS.filter(s => s.id === 'article')
+    }
     if (shouldSkipStoryboard(wizardData.format?.format)) {
       return ALL_STEPS.filter(s => s.id !== 'storyboard')
     }
     return ALL_STEPS
-  }, [wizardData.format])
+  }, [wizardData.format, isSocialFlow])
 
   const currentStep = steps[currentStepIndex]
 
@@ -226,6 +234,7 @@ export function ContentWizard({
             autoOpenSearch={autoOpenSearch}
             onRightPanelUpdate={updateRightPanel}
             isActive={currentStep?.id === 'article'}
+            onSocialFlowChange={setIsSocialFlow}
           />
         )
       case 'format':
@@ -315,7 +324,7 @@ export function ContentWizard({
             </span>
           )}
           <span className="text-xs font-sans font-semibold bg-muted px-3 py-1.5 rounded-full text-muted-foreground">
-            Step {currentStepIndex + 1} of {steps.length}
+            {isSocialFlow ? 'Social Post' : `Step ${currentStepIndex + 1} of ${steps.length}`}
           </span>
         </div>
       </div>

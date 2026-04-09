@@ -14,21 +14,69 @@ import type { CarouselSlideCopy, SlideLayerOverride } from '@/types/database'
  * Convert a carousel slide + its DB template into Layer[] for the editor.
  * Merges slide content (text values, image URLs) and layer_overrides onto
  * the template's base layers.
+ *
+ * Applies the same smart text placement as FigmaSlideDisplay:
+ * for exactly 2 text input layers, shorter text → visually prominent layer
+ * (fillColor layer first, then bigger font layer). This ensures the edit
+ * screen matches the display view.
  */
 export function carouselSlideToLayers(
   slide: CarouselSlideCopy,
   template: FigmaCanvasTemplate,
 ): Layer[] {
+  // First pass: collect text input layers and their content values
+  const textInputEntries: { layerIdx: number; layer: Layer; content: string }[] = []
+  for (let i = 0; i < template.layers.length; i++) {
+    const layer = template.layers[i]
+    if (layer.type === 'text' && layer.requiresInput && layer.inputName) {
+      const val = slide.content?.[layer.inputName]
+      if (val !== undefined && val !== null && String(val).length > 0) {
+        textInputEntries.push({ layerIdx: i, layer, content: String(val) })
+      }
+    }
+  }
+
+  // Smart placement: for exactly 2 text layers, assign shorter text to the
+  // visually prominent layer (fillColor or bigger font) — matches FigmaSlideDisplay logic.
+  let textSwapMap: Record<string, string> | null = null
+  if (textInputEntries.length === 2) {
+    const [a, b] = textInputEntries
+    const [shorter, longer] = a.content.length <= b.content.length
+      ? [a.content, b.content]
+      : [b.content, a.content]
+
+    const withFill = textInputEntries.find(e => e.layer.fillColor)
+    const withoutFill = textInputEntries.find(e => !e.layer.fillColor)
+
+    if (withFill && withoutFill) {
+      // Colored container = headline (shorter text) position
+      textSwapMap = {
+        [withFill.layer.id]: shorter,
+        [withoutFill.layer.id]: longer,
+      }
+    } else {
+      // No fillColor → bigger font = headline (shorter text) position
+      const bigger = a.layer.fontSize! >= (b.layer.fontSize || 0) ? a : b
+      const smaller = bigger === a ? b : a
+      textSwapMap = {
+        [bigger.layer.id]: shorter,
+        [smaller.layer.id]: longer,
+      }
+    }
+  }
+
   return template.layers.map(layer => {
     const override = slide.layer_overrides?.[layer.name] ?? {}
 
-    // Determine text value: from slide.content using the layer's inputName/contentKey.
-    // Only set textValue if the key actually exists in content — otherwise let the
-    // template's default textContent show through (prevents blank text after template change).
+    // Determine text value: use smart placement if available, else direct inputName mapping.
     let textValue: string | undefined
     if (layer.type === 'text' && layer.inputName) {
-      const contentVal = slide.content?.[layer.inputName]
-      textValue = contentVal !== undefined && contentVal !== null ? String(contentVal) : undefined
+      if (textSwapMap && textSwapMap[layer.id] !== undefined) {
+        textValue = textSwapMap[layer.id]
+      } else {
+        const contentVal = slide.content?.[layer.inputName]
+        textValue = contentVal !== undefined && contentVal !== null ? String(contentVal) : undefined
+      }
     }
 
     return {

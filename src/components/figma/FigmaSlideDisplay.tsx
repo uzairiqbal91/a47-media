@@ -34,8 +34,8 @@ interface FigmaSlideDisplayProps {
 }
 
 // Cache templates in memory to avoid re-fetching between slides.
-// TTL: 5 minutes. Max 50 entries (LRU eviction by insertion order).
-const CACHE_TTL_MS = 5 * 60 * 1000
+// TTL: 1 minute. Max 50 entries (LRU eviction by insertion order).
+const CACHE_TTL_MS = 60 * 1000 // 1 minute — short TTL so new templates take effect quickly
 const CACHE_MAX_SIZE = 50
 const templateCache = new Map<string, { template: FigmaCanvasTemplate; cachedAt: number }>()
 
@@ -176,11 +176,14 @@ export const FigmaSlideDisplay = forwardRef<FigmaSlideDisplayHandle, FigmaSlideD
     return normalizeFigmaSlideContent(slideContent, inputLayers)
   }, [slideContent, template])
 
+  // Default to 4:5 portrait ratio for loading/error states (matches 1080x1350 carousel template)
+  const placeholderHeight = Math.round(containerWidth * (5 / 4))
+
   if (loading) {
     return (
       <div
         className="flex items-center justify-center bg-muted/30 rounded-lg"
-        style={{ width: containerWidth, height: containerWidth }}
+        style={{ width: containerWidth, height: placeholderHeight }}
       >
         <div className="animate-spin w-6 h-6 border-2 border-primary border-t-transparent rounded-full" />
       </div>
@@ -191,7 +194,7 @@ export const FigmaSlideDisplay = forwardRef<FigmaSlideDisplayHandle, FigmaSlideD
     return (
       <div
         className="flex items-center justify-center bg-muted/30 rounded-lg text-sm text-muted-foreground"
-        style={{ width: containerWidth, height: containerWidth }}
+        style={{ width: containerWidth, height: placeholderHeight }}
       >
         Template unavailable
       </div>
@@ -199,25 +202,68 @@ export const FigmaSlideDisplay = forwardRef<FigmaSlideDisplayHandle, FigmaSlideD
   }
 
   // Build values map: layer.id → content value
-  // Priority for images (highest to lowest):
-  // 1. content[inputName] — per-layer Seedream image (custom templates with named inputs)
-  // 2. content['image'] — generic Seedream image for system templates (inputName=null)
-  // 3. content.image_url — backward-compat Seedream image from render-figma-slides
-  // 4. sourceImageUrl — original article image (passed from parent as fallback)
+  //
+  // For exactly 2 text input layers: smart placement based on visual hierarchy.
+  //   1. If one has fillColor → shorter text (headline) goes to the fillColor layer
+  //   2. Otherwise → shorter text (headline) goes to the BIGGER font layer
+  // This ensures headline always renders in the visually prominent position,
+  // regardless of how the template's inputNames are labeled.
+  // For 1 or 3+ text layers: direct inputName mapping.
   const values: Record<string, string> = {}
+  let imageMapped = false
+
+  const textEntries: { layer: typeof template.layers[0]; content: string }[] = []
   for (const layer of template.layers) {
     if (layer.type === 'text' && layer.requiresInput && layer.inputName) {
       const value = normalizedContent[layer.inputName]
-      if (value) values[layer.id] = value
+      if (value) textEntries.push({ layer, content: value })
     }
-    if (layer.type === 'image' && layer.requiresInput) {
-      const url = (layer.inputName ? normalizedContent[layer.inputName] : undefined)
-        || normalizedContent['image']
-        || normalizedContent.image_url
-        || sourceImageUrl
-        || ''
-      if (url) values[layer.id] = url
+  }
+
+  if (textEntries.length === 2) {
+    // Identify shorter (headline) and longer (body) content
+    const [shorter, longer] = textEntries[0].content.length <= textEntries[1].content.length
+      ? [textEntries[0].content, textEntries[1].content]
+      : [textEntries[1].content, textEntries[0].content]
+
+    const withFill = textEntries.find(e => e.layer.fillColor)
+    const withoutFill = textEntries.find(e => !e.layer.fillColor)
+
+    if (withFill && withoutFill) {
+      // Colored container = headline position
+      values[withFill.layer.id] = shorter
+      values[withoutFill.layer.id] = longer
+    } else {
+      // No fillColor distinction — bigger font = headline position
+      const bigger = textEntries[0].layer.fontSize! >= (textEntries[1].layer.fontSize || 0)
+        ? textEntries[0] : textEntries[1]
+      const smaller = bigger === textEntries[0] ? textEntries[1] : textEntries[0]
+      values[bigger.layer.id] = shorter
+      values[smaller.layer.id] = longer
     }
+  } else {
+    for (const entry of textEntries) {
+      values[entry.layer.id] = entry.content
+    }
+  }
+
+  for (const layer of template.layers) {
+    if (layer.type === 'image') {
+      if (layer.requiresInput) {
+        const url = (layer.inputName ? normalizedContent[layer.inputName] : undefined)
+          || normalizedContent['image']
+          || normalizedContent.image_url
+          || sourceImageUrl
+          || ''
+        if (url) { values[layer.id] = url; imageMapped = true }
+      }
+    }
+  }
+  // Fallback: if no requiresInput image layer was found, apply sourceImageUrl
+  // to the first image layer (covers templates with non-input background images)
+  if (!imageMapped && sourceImageUrl) {
+    const firstImageLayer = template.layers.find(l => l.type === 'image')
+    if (firstImageLayer) values[firstImageLayer.id] = sourceImageUrl
   }
 
   // Scale template to container

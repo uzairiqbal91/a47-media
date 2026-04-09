@@ -8,7 +8,7 @@ import { chunkText } from '@/lib/rag/chunker'
 import { generateEmbeddingsBatched } from '@/lib/rag/embeddings'
 import { storeChunkVectors, deleteDocumentVectors } from '@/lib/rag/vector-store'
 import { callOpenRouter, callOpenRouterVision, parseAIResponse, VISION_MODEL, GEMINI_FLASH_MODEL } from '@/lib/ai/openrouter'
-import { DOCUMENT_IMAGE_ANALYSIS_PROMPT, DOCUMENT_SYNTHESIS_PROMPT, WEB_PAGE_SYNTHESIS_PROMPT, SOCIAL_MEDIA_SYNTHESIS_PROMPT, SOCIAL_POST_VISION_PROMPT, SOCIAL_POST_SYNTHESIS_PROMPT } from '@/lib/ai/document-prompts'
+import { DOCUMENT_IMAGE_ANALYSIS_PROMPT, DOCUMENT_SYNTHESIS_PROMPT, WEB_PAGE_SYNTHESIS_PROMPT, SOCIAL_MEDIA_SYNTHESIS_PROMPT, SOCIAL_POST_VISION_PROMPT, SOCIAL_POST_SYNTHESIS_PROMPT, VISUAL_RECREATION_PROMPT, SYNTHESIS_RECREATION_PROMPT } from '@/lib/ai/document-prompts'
 import { buildAnalysisChunks, smartChunkAnalysisTexts } from '@/lib/rag/analysis-chunks'
 import type { DocumentFileType } from '@/types/brand-rag'
 import type { DocumentVisualAnalysis, DocumentSynthesis, DocumentAnalysis } from '@/types/brand-rag'
@@ -358,8 +358,56 @@ async function analyzeDocument(
   )
   const synthesis = parseAIResponse(synthesisResult) as DocumentSynthesis
 
+  // --- Generate visual recreation prompts (image + video) from vision analysis ---
+  let recreationPrompts: { image_prompt?: string; video_prompt?: string } | null = null
+  if (visualAnalysis) {
+    try {
+      console.log(`[RAG Analyze] Generating recreation prompts for: ${doc.file_name}`)
+      const recreationInput = [
+        `File: ${doc.file_name}`,
+        `\n--- VISUAL ANALYSIS ---\n${JSON.stringify(visualAnalysis, null, 2)}`,
+      ].join('\n')
+
+      const recreationResult = await callOpenRouter(
+        VISUAL_RECREATION_PROMPT,
+        recreationInput,
+        { maxTokens: 2048, temperature: 0.4, model: GEMINI_FLASH_MODEL }
+      )
+      const parsed = parseAIResponse(recreationResult) as { image_prompt?: string; video_prompt?: string } | null
+      if (parsed && (parsed.image_prompt || parsed.video_prompt)) {
+        recreationPrompts = parsed
+        console.log(`[RAG Analyze] Recreation prompts generated: image=${!!parsed.image_prompt}, video=${!!parsed.video_prompt}`)
+      }
+    } catch (recErr) {
+      // Recreation prompts are optional — don't fail the whole process
+      console.warn('[RAG Analyze] Recreation prompt generation failed:', recErr instanceof Error ? recErr.message : recErr)
+    }
+  } else if (synthesis && hasSynthesisVisualData(synthesis)) {
+    // Fallback: generate recreation prompts from synthesis data (social profiles, URLs)
+    try {
+      console.log(`[RAG Analyze] Generating recreation prompts from synthesis for: ${doc.file_name}`)
+      const recreationInput = [
+        `File: ${doc.file_name}`,
+        `\n--- SYNTHESIS ---\n${JSON.stringify(synthesis, null, 2)}`,
+      ].join('\n')
+
+      const recreationResult = await callOpenRouter(
+        SYNTHESIS_RECREATION_PROMPT,
+        recreationInput,
+        { maxTokens: 2048, temperature: 0.4, model: GEMINI_FLASH_MODEL }
+      )
+      const parsed = parseAIResponse(recreationResult) as { image_prompt?: string; video_prompt?: string } | null
+      if (parsed && (parsed.image_prompt || parsed.video_prompt)) {
+        recreationPrompts = parsed
+        console.log(`[RAG Analyze] Synthesis-based recreation prompts generated: image=${!!parsed.image_prompt}, video=${!!parsed.video_prompt}`)
+      }
+    } catch (recErr) {
+      console.warn('[RAG Analyze] Synthesis recreation prompt generation failed:', recErr instanceof Error ? recErr.message : recErr)
+    }
+  }
+
   // --- Store analysis insights as vector chunks for RAG search ---
-  const analysisChunks = buildAnalysisChunks(doc.file_name, synthesis, visualAnalysis)
+  const analysisChunks = buildAnalysisChunks(doc.file_name, synthesis, visualAnalysis, recreationPrompts)
 
   let analysisChunksStored = 0
   if (analysisChunks.length > 0) {
@@ -394,7 +442,22 @@ async function analyzeDocument(
     text_stats: textStats,
     visual_analysis: visualAnalysis,
     synthesis,
+    recreation_prompts: recreationPrompts,
     analyzed_at: new Date().toISOString(),
     _analysis_chunks_stored: analysisChunksStored,
   }
+}
+
+/**
+ * Check if synthesis data contains enough visual information to generate recreation prompts.
+ * Returns true if visual_identity is meaningful AND has style_direction or brand_personality_traits.
+ */
+function hasSynthesisVisualData(synthesis: DocumentSynthesis): boolean {
+  const be = synthesis.brand_elements
+  if (!be) return false
+  const hasVisualIdentity = !!be.visual_identity && be.visual_identity !== 'Not applicable'
+  if (!hasVisualIdentity) return false
+  const hasStyleDirection = !!synthesis.style_direction
+  const hasPersonality = Array.isArray(synthesis.brand_personality_traits) && synthesis.brand_personality_traits.length > 0
+  return hasStyleDirection || hasPersonality
 }

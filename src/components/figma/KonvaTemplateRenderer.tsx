@@ -788,11 +788,11 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                 const lineHeightVal = layer.lineHeight || 1.2
                 const fontStyle = fontWeight >= 700 ? 'bold' : fontWeight >= 500 ? String(fontWeight) : 'normal'
 
-                // Auto-scale text to fit box
+                // Auto-scale text to fit box (only shrinks — never grows beyond designed font size)
                 const cacheKey = `${layer.id}:${text}:${lw}:${lh}:${fontFamily}:${fontStyle}:${baseFontSize}`
                 let fontSize = autoScaleCacheRef.current.get(cacheKey)
                 if (fontSize === undefined) {
-                  const maxFs = Math.round(baseFontSize * 1.5)
+                  const maxFs = baseFontSize
                   const minFs = Math.max(8, Math.round(baseFontSize * 0.3))
                   fontSize = fitTextToBox(
                     text,

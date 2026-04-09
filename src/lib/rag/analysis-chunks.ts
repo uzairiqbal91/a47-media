@@ -13,6 +13,8 @@ export const SECTION_TYPE_MAP: Record<string, string> = {
   'recommendations': 'recommendations',
   'takeaways': 'takeaways',
   'visual analysis': 'visual_analysis',
+  'visual recreation prompt': 'visual_prompt',
+  'video recreation prompt': 'visual_prompt',
 }
 
 /**
@@ -79,7 +81,8 @@ export function smartChunkAnalysisTexts(
 export function buildAnalysisChunks(
   fileName: string,
   synthesis: DocumentSynthesis | null,
-  visualAnalysis: DocumentVisualAnalysis | SocialPostVisualAnalysis | null
+  visualAnalysis: DocumentVisualAnalysis | SocialPostVisualAnalysis | null,
+  recreationPrompts?: { image_prompt?: string; video_prompt?: string } | null,
 ): string[] {
   const chunks: string[] = []
 
@@ -194,6 +197,16 @@ export function buildAnalysisChunks(
 
     if (stdParts.length > 0) {
       chunks.push(`[Visual Analysis: ${fileName}]\n${stdParts.join('\n')}`)
+    }
+  }
+
+  // --- Recreation Prompts (generated from visual analysis) ---
+  if (recreationPrompts) {
+    if (recreationPrompts.image_prompt) {
+      chunks.push(`[Visual Recreation Prompt: ${fileName}]\n${recreationPrompts.image_prompt}`)
+    }
+    if (recreationPrompts.video_prompt) {
+      chunks.push(`[Video Recreation Prompt: ${fileName}]\n${recreationPrompts.video_prompt}`)
     }
   }
 
