@@ -22,7 +22,6 @@ import {
 
 interface ArticlePageProps {
   params: Promise<{ id: string }>
-  searchParams: Promise<{ from?: string }>
 }
 
 function getRelativeTime(dateStr: string): string {
@@ -83,9 +82,8 @@ function extractFirstSentence(text: string | null | undefined): string | null {
   return text.length > 150 ? text.substring(0, 150) + '...' : text
 }
 
-export default async function ArticlePage({ params, searchParams }: ArticlePageProps) {
+export default async function ArticlePage({ params }: ArticlePageProps) {
   const { id } = await params
-  const resolvedSearchParams = await searchParams
   const supabase = await createClient()
 
   // Auth check for privacy filter
@@ -109,14 +107,8 @@ export default async function ArticlePage({ params, searchParams }: ArticlePageP
     notFound()
   }
 
-  const backHref = resolvedSearchParams?.from === 'video'
-    ? '/dashboard/video'
-    : resolvedSearchParams?.from === 'dashboard'
-    ? '/dashboard'
-    : '/dashboard'
-  const backLabel = resolvedSearchParams?.from === 'video'
-    ? 'Back to Video'
-    : 'Back to Dashboard'
+  const backHref = '/dashboard'
+  const backLabel = 'Back to Dashboard'
 
   const relativeTime = getRelativeTime(article.date || article.created_at)
   const trendingLabel = getTrendingLabel(article.trending_velocity)
