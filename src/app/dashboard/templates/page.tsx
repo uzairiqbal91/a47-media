@@ -15,7 +15,8 @@ import { DEFAULT_BRAND_COLORS } from '@/types/brand-kit'
 import type { BrandKit, BrandColors, BrandKitTemplate } from '@/types/brand-kit'
 import { VoicesHub } from '@/components/voices/VoicesHub'
 import Link from 'next/link'
-import { Download, Upload, AlertCircle, LayoutGrid, Loader2, Trash2 } from 'lucide-react'
+import { Download, Upload, AlertCircle, LayoutGrid, Loader2, Trash2, Sparkles } from 'lucide-react'
+import { GenerateTemplateDialog } from '@/components/figma/GenerateTemplateDialog'
 
 export default function TemplatesPage() {
   const searchParams = useSearchParams()
@@ -31,6 +32,9 @@ export default function TemplatesPage() {
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null)
   const [showDeleteAll, setShowDeleteAll] = useState(false)
   const [isDeleting, setIsDeleting] = useState(false)
+
+  // Generate dialog state
+  const [showGenerateDialog, setShowGenerateDialog] = useState(false)
 
   // Brand kit state
   const [brandKit, setBrandKit] = useState<BrandKit | null>(null)
@@ -175,6 +179,15 @@ export default function TemplatesPage() {
                   Get Plugin
                 </Button>
               </Link>
+              <Button
+                variant="outline"
+                size="sm"
+                className="gap-2"
+                onClick={() => setShowGenerateDialog(true)}
+              >
+                <Sparkles className="w-4 h-4" />
+                Generate Template
+              </Button>
               <Link href="/dashboard/templates/upload">
                 <Button size="sm" className="gap-2">
                   <Upload className="w-4 h-4" />
@@ -215,9 +228,20 @@ export default function TemplatesPage() {
               <p className="text-sm text-muted-foreground mb-6 text-center max-w-md">
                 Upload a Figma plugin export to create your first template for automated graphic generation.
               </p>
-              <Link href="/dashboard/templates/upload">
-                <Button size="sm">Upload Your First Template</Button>
-              </Link>
+              <div className="flex items-center gap-3">
+                <Link href="/dashboard/templates/upload">
+                  <Button size="sm">Upload Your First Template</Button>
+                </Link>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="gap-2"
+                  onClick={() => setShowGenerateDialog(true)}
+                >
+                  <Sparkles className="w-4 h-4" />
+                  Generate from Brand
+                </Button>
+              </div>
             </div>
           )}
 
@@ -233,6 +257,8 @@ export default function TemplatesPage() {
                   previewUrl={template.preview_url}
                   dimensions={`${template.width}x${template.height}`}
                   onDelete={handleDeleteOne}
+                  preloadedLayers={(template as any).layers}
+                  backgroundColor={(template as any).background_color}
                 />
               ))}
             </div>
@@ -301,6 +327,13 @@ export default function TemplatesPage() {
           </div>
         </div>
       )}
+
+      {/* Generate Template Dialog */}
+      <GenerateTemplateDialog
+        open={showGenerateDialog}
+        onOpenChange={setShowGenerateDialog}
+        onTemplateCreated={loadTemplates}
+      />
 
       {/* Delete All Confirmation Modal */}
       {showDeleteAll && (

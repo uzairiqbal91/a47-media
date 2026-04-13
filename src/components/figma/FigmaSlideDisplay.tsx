@@ -249,21 +249,15 @@ export const FigmaSlideDisplay = forwardRef<FigmaSlideDisplayHandle, FigmaSlideD
 
   for (const layer of template.layers) {
     if (layer.type === 'image') {
-      if (layer.requiresInput) {
-        const url = (layer.inputName ? normalizedContent[layer.inputName] : undefined)
-          || normalizedContent['image']
-          || normalizedContent.image_url
-          || sourceImageUrl
-          || ''
-        if (url) { values[layer.id] = url; imageMapped = true }
-      }
+      // Look up image URL for ALL image layers (not just requiresInput)
+      // AI-generated templates may omit requiresInput but still need images
+      const url = (layer.inputName ? normalizedContent[layer.inputName] : undefined)
+        || normalizedContent['image']
+        || normalizedContent.image_url
+        || sourceImageUrl
+        || ''
+      if (url) { values[layer.id] = url; imageMapped = true }
     }
-  }
-  // Fallback: if no requiresInput image layer was found, apply sourceImageUrl
-  // to the first image layer (covers templates with non-input background images)
-  if (!imageMapped && sourceImageUrl) {
-    const firstImageLayer = template.layers.find(l => l.type === 'image')
-    if (firstImageLayer) values[firstImageLayer.id] = sourceImageUrl
   }
 
   // Scale template to container

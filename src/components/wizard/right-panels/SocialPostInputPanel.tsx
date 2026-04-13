@@ -118,6 +118,7 @@ export function SocialPostInputPanel({ onSubmit }: SocialPostInputPanelProps) {
           creativeDirection: creativeDirection.trim() || undefined,
           contentType,
           hasProductImages: productImageUrls.length > 0,
+          productImageUrls: productImageUrls.length > 0 ? productImageUrls.slice(0, 3) : undefined,
           ...(isCarouselFlow ? { slideCount: carouselSlideCount } : {}),
         }),
       })
