@@ -51,40 +51,6 @@ export async function GET() {
       }
     }
 
-    // For templates without a preview_url (e.g. AI-generated), include layer data
-    // so the frontend can render an inline preview without extra API calls.
-    const noPreviewIds = (templates || []).filter(t => !t.preview_url).map(t => t.id)
-    const layerDataMap: Record<string, any[]> = {}
-
-    if (noPreviewIds.length > 0) {
-      const { data: allLayers } = await supabase
-        .from('figma_template_layers')
-        .select('template_id, layer_key, name, layer_type, layer_order, x, y, width, height, opacity, fill_color, text_color, font_family, font_weight, font_size, text_align, line_height, gradient_stops, asset_url, input_name, border_radius, requires_input')
-        .in('template_id', noPreviewIds)
-        .order('layer_order')
-
-      if (allLayers) {
-        for (const lr of allLayers) {
-          ;(layerDataMap[lr.template_id] ??= []).push(lr)
-        }
-      }
-    }
-
-    // Also fetch background_color for templates (needed for inline preview)
-    const bgMap: Record<string, string | null> = {}
-    if (noPreviewIds.length > 0) {
-      const { data: tplDetails } = await supabase
-        .from('figma_templates')
-        .select('id, background_color')
-        .in('id', noPreviewIds)
-
-      if (tplDetails) {
-        for (const t of tplDetails) {
-          bgMap[t.id] = t.background_color
-        }
-      }
-    }
-
     const result = (templates || []).map(t => ({
       id: t.id,
       name: t.name,
@@ -95,11 +61,6 @@ export async function GET() {
       input_field_count: inputCounts[t.id] || 0,
       created_at: t.created_at,
       updated_at: t.updated_at,
-      // Include for inline preview rendering (only for templates without preview_url)
-      ...(layerDataMap[t.id] ? {
-        background_color: bgMap[t.id] || null,
-        layers: layerDataMap[t.id],
-      } : {}),
     }))
 
     return NextResponse.json({ templates: result })

@@ -15,7 +15,6 @@ interface GenerateScriptRequest {
   creativeDirection?: string
   contentType?: SocialContentType
   hasProductImages?: boolean
-  productImageUrls?: string[]
   slideCount?: number
 }
 
@@ -29,7 +28,7 @@ export async function POST(request: NextRequest) {
     }
 
     const body: GenerateScriptRequest = await request.json()
-    const { platform, postType, topic, creativeDirection, contentType = 'video', hasProductImages = false, productImageUrls, slideCount = 5 } = body
+    const { platform, postType, topic, creativeDirection, contentType = 'video', hasProductImages = false, slideCount = 5 } = body
 
     if (!platform || !postType || !topic) {
       return NextResponse.json({ error: 'Missing required fields' }, { status: 400 })
@@ -108,35 +107,6 @@ export async function POST(request: NextRequest) {
     const isImageFlow = contentType === 'image'
     const isCarouselFlow = contentType === 'carousel'
 
-    // ── Analyze product images via vision AI (if provided) ──
-    let imageAnalysis = ''
-    if (productImageUrls && productImageUrls.length > 0) {
-      try {
-        const imageUrl = productImageUrls[0] // Analyze first image
-        const visionResponse = await callOpenRouter(
-          'You are a product analyst. Analyze this image and return a concise JSON description.',
-          [
-            { type: 'text', text: 'Analyze this product image. Return JSON with: category (e.g. "fashion", "food", "tech", "beauty", "home"), product_type (e.g. "dress", "sneakers", "perfume"), description (1-2 sentences describing the product, colors, materials, style), mood (e.g. "luxury", "casual", "festive", "minimal"), target_audience (e.g. "young women", "men 25-40"). Return ONLY the JSON.' },
-            { type: 'image_url', image_url: { url: imageUrl } },
-          ] as any,
-          { temperature: 0.3, maxTokens: 500, model: 'meta-llama/llama-4-maverick:free' }
-        )
-        const parsed = parseAIResponse<Record<string, string>>(visionResponse)
-        if (parsed) {
-          const parts: string[] = []
-          if (parsed.category) parts.push(`Category: ${parsed.category}`)
-          if (parsed.product_type) parts.push(`Product: ${parsed.product_type}`)
-          if (parsed.description) parts.push(`Description: ${parsed.description}`)
-          if (parsed.mood) parts.push(`Mood: ${parsed.mood}`)
-          if (parsed.target_audience) parts.push(`Target: ${parsed.target_audience}`)
-          imageAnalysis = parts.join('. ')
-          console.log(`[SocialPost Script] Image analysis: ${imageAnalysis.slice(0, 200)}`)
-        }
-      } catch (err) {
-        console.error('[SocialPost Script] Image analysis failed (non-critical):', err)
-      }
-    }
-
     // ── Build prompt using Brand Content Architect framework ──
     let systemPrompt = `### Role: Brand Content Architect & Creative Engineer
 You are an expert Content Strategist specializing in "Brand Cloning." Analyze the Brand Knowledge below to generate high-fidelity ${isCarouselFlow ? 'carousel' : isImageFlow ? 'image post' : 'video production'} briefs for ${platform} ${postType}.
@@ -211,15 +181,9 @@ Summarize the Brand Summary into a "Creative Filter." Every concept must pass:
         ? `\nCRITICAL: The user has uploaded REAL product images. Your slide concepts MUST reference the EXACT same products — same color, same fabric, same design, same pattern.`
         : ''
 
-      const imageAnalysisNote = imageAnalysis
-        ? `\n\nPRODUCT IMAGE ANALYSIS (from AI vision):
-${imageAnalysis}
-Use this analysis to generate text that is SPECIFIC to the actual product. Reference the product category, type, style, and mood in your headlines and body text. Do NOT write generic marketing copy — write about THIS specific product.`
-        : ''
-
       systemPrompt += `
 ### PILLAR 3 — CAROUSEL CONCEPTS (${slideCount}-Slide Storytelling)
-Generate 3 creative carousel concepts. Each concept should tell a cohesive story across ${slideCount} slides with a clear narrative arc.${productImageNote}${imageAnalysisNote}
+Generate 3 creative carousel concepts. Each concept should tell a cohesive story across ${slideCount} slides with a clear narrative arc.${productImageNote}
 
 Each concept MUST also include a "slideImagePrompts" array — one image generation prompt per slide. Each prompt should describe a UNIQUE visual scene for that specific slide (different angle, different composition, different moment). The prompts should create visual variety across slides while maintaining a cohesive brand look.
 
@@ -233,12 +197,12 @@ OUTPUT FORMAT — return valid JSON:
       "imagePrompt": "",
       "slideTexts": [
         {
-          "headline": "The New Collection Just Dropped And It's Everything",
-          "body": "Fresh styles, premium quality, delivered in minutes."
+          "headline": "Hook",
+          "body": "One sentence that sets up the story and grabs attention."
         },
         {
-          "headline": "Designed to Move With Your Life",
-          "body": "Versatile enough for work, bold enough for night."
+          "headline": "Next Point",
+          "body": "One sentence that builds on slide 1."
         }
       ],
       "slideImagePrompts": [
@@ -250,10 +214,10 @@ OUTPUT FORMAT — return valid JSON:
   "appearanceSuggestions": null
 }
 
-HEADLINE vs BODY — THIS IS CRITICAL:
-- "headline" = the BOLD title text that fills the large text area on each slide. Write 6-12 words per headline so it fills 1-2 lines in large font. Think newspaper headline or Instagram news post style. Examples: "The New Collection Just Dropped And It's Everything", "Designed to Move With Your Life", "Premium Fabrics That Feel As Good As They Look", "Three Reasons This Changes Everything"
-- "body" = the shorter supporting text (1 sentence, 8-15 words). Renders in smaller font below the headline. Keep it punchy and concise. Examples: "Fresh styles, premium quality, delivered in minutes.", "Every piece crafted for the modern wardrobe."
-- Headlines should be DESCRIPTIVE and INFORMATIVE, not just 1-2 vague words. Fill the space.
+HEADLINE vs BODY — THIS IS CRITICAL, DO NOT SWAP THEM:
+- "headline" = the SHORT, BOLD title text (2-5 words MAXIMUM). This renders in LARGE BOLD FONT. Examples: "Fresh Start", "Made for You", "The Collection", "New Season Drop"
+- "body" = the longer descriptive text (1-2 sentences). This renders in SMALLER font below the headline. Examples: "Every piece is designed to move with your life. Versatile enough for work, bold enough for night.", "Crafted from premium fabrics that feel as good as they look."
+- If you put long text in "headline", it will look broken. KEEP HEADLINES SHORT.
 
 SLIDE IMAGE PROMPTS — CRITICAL RULES:
 - Each slide MUST have a DIFFERENT image prompt describing a UNIQUE visual
@@ -288,15 +252,9 @@ STRUCTURE RULES:
         ? `\nCRITICAL: The user has uploaded REAL product images. Your image prompts MUST describe the EXACT same product — same color, same fabric, same design, same pattern. DO NOT invent different clothes or different colors. The uploaded product is the STAR of every concept.`
         : ''
 
-      const imageFlowAnalysis = imageAnalysis
-        ? `\n\nPRODUCT IMAGE ANALYSIS (from AI vision):
-${imageAnalysis}
-Use this analysis to write concepts that are SPECIFIC to this product. Reference the actual product type, style, colors, and mood.`
-        : ''
-
       systemPrompt += `
 ### PILLAR 3 — VISUAL CONCEPTS (Image Post Ideas)
-Generate 3 creative image post concepts. Each should describe a distinct visual approach to showcase the product/topic.${productImageNote}${imageFlowAnalysis}
+Generate 3 creative image post concepts. Each should describe a distinct visual approach to showcase the product/topic.${productImageNote}
 
 OUTPUT FORMAT — return valid JSON:
 {
