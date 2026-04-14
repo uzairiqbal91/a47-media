@@ -143,3 +143,14 @@ export {
   ASPECT_RATIOS,
   DEFAULT_WIZARD_DATA,
 } from './video'
+
+// ============================================
+// VIDEO OVERLAY TEMPLATE TYPES
+// ============================================
+export type {
+  VideoOverlayTemplate,
+  VideoOverlayTemplateCategory,
+  VideoOverlayTemplateStatus,
+  VideoOverlayTemplateField,
+  VideoTemplateSelection,
+} from './ae-template'

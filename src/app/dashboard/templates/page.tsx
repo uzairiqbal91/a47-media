@@ -14,13 +14,30 @@ import { BrandKitFigmaLinks } from '@/components/brand-kit/BrandKitFigmaLinks'
 import { DEFAULT_BRAND_COLORS } from '@/types/brand-kit'
 import type { BrandKit, BrandColors, BrandKitTemplate } from '@/types/brand-kit'
 import { VoicesHub } from '@/components/voices/VoicesHub'
+import { VideoTemplateCatalog } from '@/components/video-templates/VideoTemplateCatalog'
+import { createClient } from '@/lib/supabase/client'
 import Link from 'next/link'
 import { Download, Upload, AlertCircle, LayoutGrid, Loader2, Trash2 } from 'lucide-react'
+
+const VALID_TABS = ['design-templates', 'brand-kit', 'voices', 'video-templates'] as const
+type TabValue = typeof VALID_TABS[number]
 
 export default function TemplatesPage() {
   const searchParams = useSearchParams()
   const tabParam = searchParams.get('tab')
-  const initialTab = tabParam === 'brand-kit' ? 'brand-kit' : tabParam === 'voices' ? 'voices' : 'design-templates'
+  const initialTab: TabValue = (VALID_TABS as readonly string[]).includes(tabParam || '')
+    ? (tabParam as TabValue)
+    : 'design-templates'
+
+  // Current user (needed for video templates tab)
+  const [userId, setUserId] = useState<string | null>(null)
+  useEffect(() => {
+    createClient().auth.getUser().then(({ data }) => {
+      setUserId(data.user?.id || null)
+    })
+  }, [])
+  const adminIds = (process.env.NEXT_PUBLIC_ADMIN_USER_IDS || '').split(',').map(s => s.trim()).filter(Boolean)
+  const isAdmin = Boolean(userId && adminIds.includes(userId))
 
   // Figma templates state
   const [templates, setTemplates] = useState<TemplateListItem[]>([])
@@ -130,7 +147,7 @@ export default function TemplatesPage() {
 
       {/* Tabs */}
       <Tabs defaultValue={initialTab} className="space-y-6">
-        <TabsList className="bg-card p-1 rounded-lg border grid grid-cols-3 w-full max-w-md">
+        <TabsList className="bg-card p-1 rounded-lg border grid grid-cols-4 w-full max-w-2xl">
           <TabsTrigger
             value="design-templates"
             className="data-[state=active]:bg-primary data-[state=active]:text-white rounded-md"
@@ -148,6 +165,12 @@ export default function TemplatesPage() {
             className="data-[state=active]:bg-primary data-[state=active]:text-white rounded-md"
           >
             Voices
+          </TabsTrigger>
+          <TabsTrigger
+            value="video-templates"
+            className="data-[state=active]:bg-primary data-[state=active]:text-white rounded-md"
+          >
+            Video Templates
           </TabsTrigger>
         </TabsList>
 
@@ -266,6 +289,17 @@ export default function TemplatesPage() {
         {/* Voices Tab */}
         <TabsContent value="voices" className="space-y-8">
           <VoicesHub />
+        </TabsContent>
+
+        {/* Video Templates Tab */}
+        <TabsContent value="video-templates" className="space-y-6">
+          {userId ? (
+            <VideoTemplateCatalog userId={userId} isAdmin={isAdmin} />
+          ) : (
+            <div className="flex items-center justify-center h-64">
+              <Loader2 className="w-8 h-8 animate-spin text-primary" />
+            </div>
+          )}
         </TabsContent>
       </Tabs>
 
