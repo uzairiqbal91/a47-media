@@ -359,7 +359,7 @@ export async function POST(request: NextRequest) {
         // Fetch template (if selected) + user's lens/format in parallel
         const [tplResult, layersResult, userLens, graphicFormat] = await Promise.all([
           hasTemplate
-            ? serviceClient.from('figma_templates').select('id, name, width, height').eq('id', templateId).eq('publisher_id', user.id).single()
+            ? serviceClient.from('figma_templates').select('id, name, width, height').eq('id', templateId).or(`publisher_id.eq.${user.id},publisher_id.eq.00000000-0000-0000-0000-000000000000`).single()
             : Promise.resolve({ data: null, error: null }),
           hasTemplate
             ? serviceClient.from('figma_template_layers').select('layer_key, name, layer_type, input_name, font_size').eq('template_id', templateId).order('layer_order', { ascending: true })
@@ -381,8 +381,21 @@ export async function POST(request: NextRequest) {
             .single(),
         ])
 
-        const tpl = tplResult.data
-        const layers = (layersResult.data as TemplateLayerRow[] | null) ?? []
+        let tpl = tplResult.data
+        let layers = (layersResult.data as TemplateLayerRow[] | null) ?? []
+
+        // Fallback: try system_templates / system_template_layers if not in figma_templates
+        if (hasTemplate && !tpl) {
+          const [sysTpl, sysLayers] = await Promise.all([
+            serviceClient.from('system_templates').select('id, name, width, height').eq('id', templateId).single(),
+            serviceClient.from('system_template_layers').select('layer_key, name, layer_type, input_name, font_size').eq('template_id', templateId).order('layer_order', { ascending: true }),
+          ])
+          if (sysTpl.data) {
+            tpl = sysTpl.data
+            layers = (sysLayers.data as TemplateLayerRow[] | null) ?? []
+          }
+        }
+
         const textLayers = layers.filter(l => l.layer_type === 'text')
         const imageLayers = layers.filter(l => l.layer_type === 'image')
 

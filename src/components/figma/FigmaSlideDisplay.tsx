@@ -165,11 +165,13 @@ export const FigmaSlideDisplay = forwardRef<FigmaSlideDisplayHandle, FigmaSlideD
   const normalizedContent = useMemo(() => {
     if (!template) return slideContent
 
+    // Include ALL text layers with inputName (not just requiresInput) for normalization
+    // This ensures content maps to layers even if requiresInput was incorrectly set to false
     const inputLayers = template.layers
-      .filter(l => l.requiresInput && l.inputName)
+      .filter(l => l.inputName)
       .map(l => ({
         input_name: l.inputName!,
-        requires_input: true,
+        requires_input: true, // treat all layers with inputName as input for normalization
         layer_type: l.type,
       } as unknown as DbFigmaTemplateLayer))
 
@@ -212,16 +214,59 @@ export const FigmaSlideDisplay = forwardRef<FigmaSlideDisplayHandle, FigmaSlideD
   const values: Record<string, string> = {}
   let imageMapped = false
 
+  // Collect all slide content values (excluding metadata keys)
+  const contentValues = Object.entries(normalizedContent)
+    .filter(([k, v]) => v && !['position', 'template_id', 'image', 'image_url'].includes(k))
+    .map(([, v]) => v)
+
   const textEntries: { layer: typeof template.layers[0]; content: string }[] = []
   for (const layer of template.layers) {
-    if (layer.type === 'text' && layer.requiresInput && layer.inputName) {
-      const value = normalizedContent[layer.inputName]
+    if (layer.type === 'text' && layer.inputName) {
+      // Try exact match on inputName first
+      let value = normalizedContent[layer.inputName]
+      // Fallback: try common generic keys based on layer role
+      if (!value) {
+        const nameLower = (layer.inputName || layer.name || '').toLowerCase()
+        if (/headline|title|heading|text.?box|main/i.test(nameLower)) {
+          value = normalizedContent['headline'] || normalizedContent['title'] || normalizedContent['heading']
+        } else if (/body|subtitle|sub|desc|copy|content/i.test(nameLower)) {
+          value = normalizedContent['body'] || normalizedContent['subtitle'] || normalizedContent['body_text'] || normalizedContent['description']
+        } else if (/credit|source/i.test(nameLower)) {
+          value = normalizedContent['credit'] || normalizedContent['source']
+        } else if (/banner/i.test(nameLower)) {
+          value = normalizedContent['banner_text'] || normalizedContent['banner']
+        }
+      }
       if (value) textEntries.push({ layer, content: value })
     }
   }
 
-  if (textEntries.length === 2) {
-    // Identify shorter (headline) and longer (body) content
+  // Safety net: if we have content but no text entries matched, try positional assignment
+  // (largest font gets headline, next gets body — prevents textContent placeholder from showing)
+  if (textEntries.length === 0 && contentValues.length > 0) {
+    const inputTextLayers = template.layers
+      .filter(l => l.type === 'text' && l.requiresInput && l.inputName)
+      .sort((a, b) => (b.fontSize || 0) - (a.fontSize || 0))
+    // headline = largest font, body = second largest
+    const headlineValue = normalizedContent['headline'] || normalizedContent['title'] || contentValues[0]
+    const bodyValue = normalizedContent['body'] || normalizedContent['subtitle'] || contentValues[1]
+    if (inputTextLayers[0] && headlineValue) {
+      textEntries.push({ layer: inputTextLayers[0], content: headlineValue })
+    }
+    if (inputTextLayers[1] && bodyValue) {
+      textEntries.push({ layer: inputTextLayers[1], content: bodyValue })
+    }
+  }
+
+  // Check if both entries matched their layer's exact inputName — if so, use direct mapping
+  // (prevents swapping: e.g., credit="A47 News" would get swapped into the headline position
+  //  by the length-based heuristic because it's shorter)
+  const allExactMatch = textEntries.every(e =>
+    e.layer.inputName && normalizedContent[e.layer.inputName] === e.content
+  )
+
+  if (textEntries.length === 2 && !allExactMatch) {
+    // Only apply smart length-based placement when keys didn't map directly
     const [shorter, longer] = textEntries[0].content.length <= textEntries[1].content.length
       ? [textEntries[0].content, textEntries[1].content]
       : [textEntries[1].content, textEntries[0].content]
@@ -242,8 +287,21 @@ export const FigmaSlideDisplay = forwardRef<FigmaSlideDisplayHandle, FigmaSlideD
       values[smaller.layer.id] = longer
     }
   } else {
+    // Direct mapping — each layer gets its matched content
     for (const entry of textEntries) {
       values[entry.layer.id] = entry.content
+    }
+  }
+
+  // When rendering slide content, prevent template placeholder text (e.g. "A47 News")
+  // from showing on input text layers that didn't get a value.
+  // Only blank layers with inputName (static/CTA layers without inputName keep their textContent).
+  // Only blank when at least one text entry matched (end slides with no matched text keep CTA text).
+  if (textEntries.length > 0) {
+    for (const layer of template.layers) {
+      if (layer.type === 'text' && layer.inputName && !values[layer.id]) {
+        values[layer.id] = ''
+      }
     }
   }
 

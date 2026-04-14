@@ -779,7 +779,9 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
 
               // --- Text layer ---
               if (layer.type === 'text') {
-                const inputValue = layer.requiresInput ? values[layer.id] : undefined
+                // Use provided value if available (regardless of requiresInput),
+                // otherwise fall back to textContent for template preview mode
+                const inputValue = values[layer.id] !== undefined ? values[layer.id] : undefined
                 const text = inputValue ?? layer.textContent ?? ''
 
                 const fontFamily = normalizeFont(layer.fontFamily || 'Inter')

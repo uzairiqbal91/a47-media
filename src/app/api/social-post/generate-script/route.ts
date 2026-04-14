@@ -331,9 +331,13 @@ RULES:
 
     const userPrompt = `Create 3 ${isCarouselFlow ? `${slideCount}-slide carousel concepts` : isImageFlow ? 'image post concepts' : 'video script concepts'} for a ${platform} ${postType} about: ${topic}`
 
+    // Carousel with 5-7 slides × 3 concepts needs 8192+ tokens to avoid truncation
+    // (at 4096, jsonrepair silently fills in empty slideTexts)
+    const tokenLimit = isCarouselFlow ? 8192 : 4096
+
     const raw = await callOpenRouter(systemPrompt, userPrompt, {
       temperature: 0.8,
-      maxTokens: 4096,
+      maxTokens: tokenLimit,
       responseFormat: { type: 'json_object' },
     })
 

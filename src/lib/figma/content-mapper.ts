@@ -73,7 +73,9 @@ function getAliases(varName: string): string[] {
   const aliasMap: Record<string, string[]> = {
     headline: ['title', 'heading', 'main_text', 'slide_title'],
     subheadline: ['subtitle', 'sub_heading', 'description', 'sub_text'],
-    body: ['content', 'text', 'body_text', 'copy', 'paragraph'],
+    subtitle: ['body', 'subheadline', 'sub_heading', 'description', 'sub_text', 'body_text'],
+    body: ['content', 'text', 'body_text', 'copy', 'paragraph', 'subtitle', 'subheadline'],
+    body_text: ['body', 'content', 'text', 'copy', 'paragraph', 'subtitle'],
     cta: ['call_to_action', 'button_text', 'action'],
     image: ['image_url', 'photo', 'background_image', 'bg_image'],
     author: ['author_name', 'byline', 'writer'],

@@ -6,9 +6,10 @@
  * while keeping carousel_copy as the source of truth in the database.
  */
 
-import type { Layer } from '@/lib/figma/types'
+import type { Layer, DbFigmaTemplateLayer } from '@/lib/figma/types'
 import type { FigmaCanvasTemplate } from '@/lib/figma/types'
 import type { CarouselSlideCopy, SlideLayerOverride } from '@/types/database'
+import { normalizeFigmaSlideContent } from '@/lib/figma/content-mapper'
 
 /**
  * Convert a carousel slide + its DB template into Layer[] for the editor.
@@ -24,22 +25,41 @@ export function carouselSlideToLayers(
   slide: CarouselSlideCopy,
   template: FigmaCanvasTemplate,
 ): Layer[] {
-  // First pass: collect text input layers and their content values
+  // Normalize content field names to match template layer inputNames
+  // (same normalization as FigmaSlideDisplay — handles body→subtitle, title→headline, etc.)
+  const inputLayers = template.layers
+    .filter(l => l.inputName)
+    .map(l => ({
+      input_name: l.inputName!,
+      requires_input: true,
+      layer_type: l.type,
+    } as unknown as DbFigmaTemplateLayer))
+  const content = normalizeFigmaSlideContent(slide.content || {}, inputLayers)
+
+  // First pass: collect text layers with inputName and their content values
+  // (includes all text layers with inputName, not just requiresInput — matches FigmaSlideDisplay)
   const textInputEntries: { layerIdx: number; layer: Layer; content: string }[] = []
   for (let i = 0; i < template.layers.length; i++) {
     const layer = template.layers[i]
-    if (layer.type === 'text' && layer.requiresInput && layer.inputName) {
-      const val = slide.content?.[layer.inputName]
+    if (layer.type === 'text' && layer.inputName) {
+      const val = content[layer.inputName]
       if (val !== undefined && val !== null && String(val).length > 0) {
         textInputEntries.push({ layerIdx: i, layer, content: String(val) })
       }
     }
   }
 
-  // Smart placement: for exactly 2 text layers, assign shorter text to the
-  // visually prominent layer (fillColor or bigger font) — matches FigmaSlideDisplay logic.
+  // Check if all entries matched their layer's exact inputName — if so, skip smart swap.
+  // (prevents swapping: e.g., credit="A47 News" would get swapped into the headline position
+  //  by the length-based heuristic because it's shorter)
+  const allExactMatch = textInputEntries.every(e =>
+    e.layer.inputName && content[e.layer.inputName] === e.content
+  )
+
+  // Smart placement: for exactly 2 text layers where keys didn't match directly,
+  // assign shorter text to the visually prominent layer (fillColor or bigger font).
   let textSwapMap: Record<string, string> | null = null
-  if (textInputEntries.length === 2) {
+  if (textInputEntries.length === 2 && !allExactMatch) {
     const [a, b] = textInputEntries
     const [shorter, longer] = a.content.length <= b.content.length
       ? [a.content, b.content]
@@ -69,14 +89,22 @@ export function carouselSlideToLayers(
     const override = slide.layer_overrides?.[layer.name] ?? {}
 
     // Determine text value: use smart placement if available, else direct inputName mapping.
+    // Blank out unmatched text layers when slide content exists (prevents template placeholder text).
     let textValue: string | undefined
     if (layer.type === 'text' && layer.inputName) {
       if (textSwapMap && textSwapMap[layer.id] !== undefined) {
         textValue = textSwapMap[layer.id]
       } else {
-        const contentVal = slide.content?.[layer.inputName]
+        const contentVal = content[layer.inputName]
         textValue = contentVal !== undefined && contentVal !== null ? String(contentVal) : undefined
       }
+    }
+    // If at least one text entry matched and this input layer didn't get a value, blank it out
+    // to prevent template placeholder text (e.g. "A47 News") from showing.
+    // Only blank layers WITH inputName — static/CTA layers (no inputName) keep their textContent.
+    // Only blank when textInputEntries matched — end slides with no matched text keep CTA text.
+    if (layer.type === 'text' && layer.inputName && textValue === undefined && textInputEntries.length > 0) {
+      textValue = ''
     }
 
     return {

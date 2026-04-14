@@ -619,7 +619,9 @@ export function CarouselEditor({
     const v: Record<string, string> = {}
     const layers = currentLayers.length > 0 ? currentLayers : (currentTemplate?.layers ?? [])
     for (const layer of layers) {
-      if (layer.type === 'image' && layer.requiresInput) {
+      if (layer.type === 'image') {
+        // Look up image URL for ALL image layers (not just requiresInput)
+        // AI-generated templates may omit requiresInput but still need images
         const imageUrl = (layer.inputName ? currentSlide.content?.[layer.inputName] : undefined)
           || currentSlide.content?.['image']
           || currentSlide.content?.image_url
@@ -636,7 +638,7 @@ export function CarouselEditor({
   const handleLayerUpdate = useCallback((layerId: string, updates: Partial<Layer>) => {
     if (updates.assetUrl !== undefined) {
       const layer = currentLayers.find(l => l.id === layerId)
-      if (layer?.type === 'image' && layer.requiresInput) {
+      if (layer?.type === 'image') {
         // Store the user's image URL in slide.image_url AND content so it persists on save/reload
         const newImageUrl = updates.assetUrl
         const inputKey = layer.inputName || 'image'
@@ -674,7 +676,7 @@ export function CarouselEditor({
   // instead of the template's assetUrl (mask/clip PNG) in the properties panel.
   // Uses same priority as values map: content-level URLs first (Seedream / user-replaced).
   const displaySelectedLayer = useMemo(() => {
-    if (!selectedLayer || selectedLayer.type !== 'image' || !selectedLayer.requiresInput) {
+    if (!selectedLayer || selectedLayer.type !== 'image') {
       return selectedLayer
     }
     const displayUrl = (selectedLayer.inputName ? currentSlide?.content?.[selectedLayer.inputName] : undefined)

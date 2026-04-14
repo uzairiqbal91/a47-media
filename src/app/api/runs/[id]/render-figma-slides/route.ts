@@ -205,7 +205,9 @@ export async function POST(
         imageTasks.push({ slideIdx: i, layerId: '__fallback__', inputName: 'image', layerIndex: 0 })
         continue
       }
-      const imageLayers = template.layers.filter(l => l.type === 'image' && l.requiresInput)
+      // Include ALL image layers with inputName (not just requiresInput)
+      // AI-generated templates may omit requiresInput but still need images
+      const imageLayers = template.layers.filter(l => l.type === 'image' && (l.requiresInput || l.inputName))
       imageLayers.forEach((layer, idx) => {
         const baseName = layer.inputName || 'image'
         const inputName = idx === 0 ? baseName : `${baseName}_${idx + 1}`
