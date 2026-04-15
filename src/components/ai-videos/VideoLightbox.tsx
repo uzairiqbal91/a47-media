@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useCallback, useState, useRef } from 'react'
+import { useEffect, useCallback, useState, useRef, memo } from 'react'
 import {
   X,
   ChevronLeft,
@@ -31,6 +31,54 @@ interface Props {
   onSubmitRefined: (video: AiVideoGeneration, prompt: string, options: Record<string, unknown>) => void
   availableSlots: number
 }
+
+/** Renders a video's first frame as a thumbnail image via canvas capture */
+const VideoFrameThumbnail = memo(function VideoFrameThumbnail({ url, alt, className }: { url: string; alt: string; className?: string }) {
+  const [thumbUrl, setThumbUrl] = useState<string | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    const video = document.createElement('video')
+    video.crossOrigin = 'anonymous'
+    video.preload = 'metadata'
+    video.muted = true
+
+    video.onloadeddata = () => {
+      // Seek to 0.1s to avoid black first frame
+      video.currentTime = 0.1
+    }
+    video.onseeked = () => {
+      if (cancelled) return
+      try {
+        const canvas = document.createElement('canvas')
+        canvas.width = video.videoWidth
+        canvas.height = video.videoHeight
+        const ctx = canvas.getContext('2d')
+        if (ctx) {
+          ctx.drawImage(video, 0, 0)
+          setThumbUrl(canvas.toDataURL('image/jpeg', 0.7))
+        }
+      } catch {
+        // CORS or other error — fall back to icon
+      }
+    }
+    video.onerror = () => { /* fall back to icon */ }
+    video.src = url
+
+    return () => { cancelled = true }
+  }, [url])
+
+  if (!thumbUrl) {
+    return (
+      <div className={`bg-white/5 flex items-center justify-center ${className ?? ''}`}>
+        <span className="text-white/40 text-[10px]">🎬</span>
+      </div>
+    )
+  }
+
+  /* eslint-disable-next-line @next/next/no-img-element */
+  return <img src={thumbUrl} alt={alt} className={className} />
+})
 
 export function VideoLightbox({
   videos,
@@ -233,9 +281,12 @@ export function VideoLightbox({
                 const opts = video.options as Record<string, unknown> | undefined
                 const firstFrame = (opts?.firstFrameUrl || opts?.referenceImageUrl) as string | undefined
                 const lastFrame = opts?.lastFrameUrl as string | undefined
-                if (!firstFrame && !lastFrame) return null
+                const refs = Array.isArray(opts?.references) ? opts.references as Array<{ type: string; url: string; role: string; fileName?: string }> : []
+
+                if (!firstFrame && !lastFrame && refs.length === 0) return null
                 return (
-                  <div className="shrink-0 flex gap-1.5">
+                  <div className="shrink-0 flex gap-1.5 flex-wrap">
+                    {/* Legacy Seedance 1.5 frames */}
                     {firstFrame && (
                       <a href={firstFrame} target="_blank" rel="noopener noreferrer" className="flex flex-col items-center gap-0.5" title="First frame">
                         <img src={firstFrame} alt="First frame" className="w-10 h-14 object-cover rounded border border-white/20 hover:border-white/40 transition-colors" />
@@ -248,6 +299,29 @@ export function VideoLightbox({
                         <span className="text-[8px] text-white/40">Last</span>
                       </a>
                     )}
+                    {/* Seedance 2.0 references */}
+                    {refs.map((ref, i) => {
+                      const label = ref.role === 'first_frame' ? 'First'
+                        : ref.role === 'last_frame' ? 'Last'
+                        : ref.type === 'video' ? `Vid ${i + 1}`
+                        : ref.type === 'audio' ? `Aud ${i + 1}`
+                        : `Img ${i + 1}`
+                      return (
+                        <a key={i} href={ref.url} target="_blank" rel="noopener noreferrer" className="flex flex-col items-center gap-0.5" title={ref.fileName ?? label}>
+                          {ref.type === 'image' ? (
+                            /* eslint-disable-next-line @next/next/no-img-element */
+                            <img src={ref.url} alt={label} className="w-10 h-14 object-cover rounded border border-white/20 hover:border-white/40 transition-colors" />
+                          ) : ref.type === 'video' ? (
+                            <VideoFrameThumbnail url={ref.url} alt={label} className="w-10 h-14 object-cover rounded border border-white/20 hover:border-white/40 transition-colors" />
+                          ) : (
+                            <div className="w-10 h-14 rounded border border-white/20 hover:border-white/40 transition-colors bg-white/5 flex items-center justify-center">
+                              <span className="text-white/40 text-[10px]">🎵</span>
+                            </div>
+                          )}
+                          <span className="text-[8px] text-white/40">{label}</span>
+                        </a>
+                      )
+                    })}
                   </div>
                 )
               })()}

@@ -11,8 +11,9 @@
  */
 
 import { SupabaseClient } from '@supabase/supabase-js'
-import { submitSeedanceJob } from '@/lib/ai/ai-video-providers'
-import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
+import { submitSeedanceJob, submitSeedance2Job } from '@/lib/ai/ai-video-providers'
+import type { SeedanceOptions, Seedance2Options } from '@/lib/ai/ai-video-providers'
+import { isSeedance2, AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import { submitWanJob, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
 import type { WanModel } from '@/lib/ai/dashscope-video-provider'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
@@ -101,12 +102,22 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         continue
       }
 
-      const seedanceOpts = (row.options && typeof row.options === 'object')
-        ? row.options as SeedanceOptions
-        : { ratio: '16:9', duration: 5, resolution: '720p', generate_audio: true, watermark: false } as SeedanceOptions
+      const opts = (row.options && typeof row.options === 'object')
+        ? row.options as Record<string, unknown>
+        : {}
 
       try {
-        const taskId = await submitSeedanceJob(row.prompt, seedanceOpts, row.negative_prompt, apiKey)
+        let taskId: string
+        if (isSeedance2(row.model)) {
+          const modelConfig = AI_VIDEO_MODELS[row.model as keyof typeof AI_VIDEO_MODELS]
+          if (!modelConfig) {
+            throw new Error(`Unknown Seedance 2.0 model slug: ${row.model}`)
+          }
+          taskId = await submitSeedance2Job(modelConfig.modelId, row.prompt, opts as unknown as Seedance2Options, apiKey)
+        } else {
+          const seedanceOpts = { ratio: '16:9', duration: 5, resolution: '720p', generate_audio: true, watermark: false, ...opts } as SeedanceOptions
+          taskId = await submitSeedanceJob(row.prompt, seedanceOpts, row.negative_prompt, apiKey)
+        }
         await client
           .from('ai_video_generations')
           .update({ external_task_id: taskId })

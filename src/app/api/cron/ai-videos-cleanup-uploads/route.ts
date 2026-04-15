@@ -1,0 +1,88 @@
+/**
+ * Orphan cleanup cron — deletes reference uploads in ai_videos/{uid}/uploads/
+ * older than ORPHAN_TTL_DAYS (default 7). Reference uploads (first/last frame,
+ * multimodal references, audio) are consumed at submission time and never
+ * referenced again after the generation completes.
+ *
+ * Runs daily. Batches to keep memory + runtime bounded.
+ * Auth: Vercel sends Authorization: Bearer <CRON_SECRET> automatically.
+ */
+
+import { NextRequest, NextResponse } from 'next/server'
+import { createServiceClient } from '@/lib/supabase/server'
+
+export const maxDuration = 120
+
+const BUCKET = 'ai_videos'
+const ORPHAN_TTL_DAYS = parseInt(process.env.AI_VIDEOS_ORPHAN_TTL_DAYS || '7', 10)
+const MAX_DELETES_PER_RUN = parseInt(process.env.AI_VIDEOS_CLEANUP_MAX || '500', 10)
+
+export async function GET(request: NextRequest) {
+  const cronSecret = process.env.CRON_SECRET
+  const authHeader = request.headers.get('authorization')
+  if (!cronSecret || authHeader !== `Bearer ${cronSecret}`) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+
+  const serviceClient = await createServiceClient()
+  const cutoff = Date.now() - ORPHAN_TTL_DAYS * 24 * 60 * 60 * 1000
+
+  // List every user folder under the bucket root (pagination).
+  const userFolders: string[] = []
+  const PAGE = 1000
+  let offset = 0
+  while (userFolders.length < 100_000) {
+    const { data, error } = await serviceClient.storage
+      .from(BUCKET)
+      .list('', { limit: PAGE, offset })
+    if (error) {
+      console.error('[cleanup-uploads] list root error:', error.message)
+      return NextResponse.json({ error: error.message }, { status: 500 })
+    }
+    if (!data || data.length === 0) break
+    for (const entry of data) {
+      if (entry.name && !entry.name.includes('.')) userFolders.push(entry.name)
+    }
+    if (data.length < PAGE) break
+    offset += PAGE
+  }
+
+  let scanned = 0
+  let deleted = 0
+  const toDelete: string[] = []
+
+  for (const userId of userFolders) {
+    if (toDelete.length >= MAX_DELETES_PER_RUN) break
+    const folder = `${userId}/uploads`
+    const { data: files, error } = await serviceClient.storage
+      .from(BUCKET)
+      .list(folder, { limit: 1000 })
+    if (error || !files) continue
+
+    for (const f of files) {
+      scanned++
+      const created = f.created_at ? new Date(f.created_at).getTime() : 0
+      if (created > 0 && created < cutoff) {
+        toDelete.push(`${folder}/${f.name}`)
+        if (toDelete.length >= MAX_DELETES_PER_RUN) break
+      }
+    }
+  }
+
+  if (toDelete.length > 0) {
+    // Supabase remove() accepts up to ~1000 paths per call.
+    const CHUNK = 100
+    for (let i = 0; i < toDelete.length; i += CHUNK) {
+      const chunk = toDelete.slice(i, i + CHUNK)
+      const { error } = await serviceClient.storage.from(BUCKET).remove(chunk)
+      if (error) {
+        console.error('[cleanup-uploads] remove chunk failed:', error.message)
+        continue
+      }
+      deleted += chunk.length
+    }
+  }
+
+  console.log(`[cleanup-uploads] scanned=${scanned} deleted=${deleted} ttlDays=${ORPHAN_TTL_DAYS}`)
+  return NextResponse.json({ scanned, deleted, ttlDays: ORPHAN_TTL_DAYS })
+}

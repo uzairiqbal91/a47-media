@@ -7,8 +7,9 @@ import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
-import { AI_VIDEO_MODELS, getDefaultOptions, calculateVideoCreditCost, type ModelId } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, getDefaultOptions, calculateVideoCreditCost, isSeedance2, type ModelId } from '@/lib/ai/ai-video-models'
 import { ModelTabSelector } from './ModelTabSelector'
+import { ReferenceUploadZone, type UploadedReference, type Seedance2Mode } from './ReferenceUploadZone'
 import type { SubmitFormData } from './AiVideoStudio'
 
 interface VideoGeneratorFormProps {
@@ -239,6 +240,7 @@ function RatioIcon({ ratio, className }: { ratio: string; className?: string }) 
     '1:1':      { w: 1,  h: 1  },
     '3:4':      { w: 3,  h: 4  },
     '9:16':     { w: 9,  h: 16 },
+    '21:9':     { w: 21, h: 9  },
     'adaptive': { w: 10, h: 10 },
   }
   const d = dims[ratio] ?? { w: 1, h: 1 }
@@ -291,10 +293,10 @@ function ToggleSwitch({ checked, onChange, label }: { checked: boolean; onChange
 
 export const VideoGeneratorForm = forwardRef<VideoGeneratorFormHandle, VideoGeneratorFormProps>(
 function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlots }, ref) {
-  const [selectedModelId, setSelectedModelId] = useState<ModelId>('wan2.7-t2v')
+  const [selectedModelId, setSelectedModelId] = useState<ModelId>('seedance-2-0')
   const [prompt, setPrompt] = useState('')
   const [negativePrompt, setNegativePrompt] = useState('')
-  const [options, setOptions] = useState<Record<string, unknown>>(getDefaultOptions('wan2.7-t2v'))
+  const [options, setOptions] = useState<Record<string, unknown>>(getDefaultOptions('seedance-2-0'))
   const [isEnhancing, setIsEnhancing] = useState(false)
 
   // Seedance-specific frame uploads
@@ -310,6 +312,10 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   // R2V reference images (up to 5)
   const [r2vImageUrls, setR2vImageUrls] = useState<string[]>([])
   const [isUploadingR2v, setIsUploadingR2v] = useState(false)
+
+  // Seedance 2.0 multimodal references
+  const [s2Mode, setS2Mode] = useState<Seedance2Mode>('none')
+  const [s2References, setS2References] = useState<UploadedReference[]>([])
 
   // Audio upload (T2V + I2V)
   const [audioUrl, setAudioUrl] = useState<string | null>(null)
@@ -340,6 +346,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     setLastFrameUrl(null)
     setI2vImageUrl(null)
     setR2vImageUrls([])
+    setS2Mode('none')
+    setS2References([])
     setAudioUrl(null)
     setAudioFileName(null)
   }
@@ -364,6 +372,23 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       if (prefillData.options?.audioUrl) {
         setAudioUrl(prefillData.options.audioUrl as string)
         setAudioFileName('audio (retry)')
+      }
+      // Seedance 2.0 references
+      if (Array.isArray(prefillData.options?.references)) {
+        const refs = prefillData.options.references as Array<{ type: string; url: string; role: string; fileName?: string }>
+        const restored = refs.map(r => ({
+          type: r.type as 'image' | 'video' | 'audio',
+          url: r.url,
+          role: r.role as UploadedReference['role'],
+          fileName: r.fileName ?? `${r.type} (reuse)`,
+        }))
+        setS2References(restored)
+        // Auto-detect mode from restored references
+        if (restored.some(r => r.role === 'first_frame' || r.role === 'last_frame')) {
+          setS2Mode('first_last_frame')
+        } else if (restored.length > 0) {
+          setS2Mode('reference')
+        }
       }
     }
   }, [prefillData])
@@ -434,6 +459,9 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           firstFrameUrl: firstFrameUrl || undefined,
           lastFrameUrl: lastFrameUrl || undefined,
           referenceImageUrl: undefined,
+          ...(isSeedance2Model && s2References.length > 0 && {
+            references: s2References.map(r => ({ type: r.type, url: r.url, role: r.role })),
+          }),
         }),
       })
       if (!res.ok) {
@@ -469,10 +497,20 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
 
     const submitOptions: Record<string, unknown> = { ...options }
 
-    // Seedance-specific frame URLs
+    // Seedance 1.5 frame URLs
     if (selectedModelId === 'seedance-1-5') {
       if (firstFrameUrl) submitOptions.firstFrameUrl = firstFrameUrl
       if (lastFrameUrl) submitOptions.lastFrameUrl = lastFrameUrl
+    }
+
+    // Seedance 2.0 multimodal references
+    if (isSeedance2Model && s2References.length > 0) {
+      submitOptions.references = s2References.map(r => ({
+        type: r.type,
+        url: r.url,
+        role: r.role,
+        fileName: r.fileName,
+      }))
     }
 
     // I2V image
@@ -492,7 +530,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
 
     await onSubmit({
       prompt,
-      negativePrompt: negativePrompt.trim() || undefined,
+      negativePrompt: isSeedance2Model ? undefined : (negativePrompt.trim() || undefined),
       model: selectedModelId,
       options: submitOptions,
     })
@@ -504,6 +542,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     setLastFrameUrl(null)
     setI2vImageUrl(null)
     setR2vImageUrls([])
+    setS2Mode('none')
+    setS2References([])
     setAudioUrl(null)
     setAudioFileName(null)
   }
@@ -557,6 +597,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   const hasGenerateAudio = 'generateAudio' in modelOptions
   const hasPromptExtend = 'promptExtend' in modelOptions
   const isSeedance = selectedModelId === 'seedance-1-5'
+  const isSeedance2Model = isSeedance2(selectedModelId)
   const isI2V = selectedModelId === 'wan2.7-i2v'
   const isR2V = selectedModelId === 'wan2.7-r2v'
   const supportsAudio = 'supportsAudio' in modelConfig && modelConfig.supportsAudio === true
@@ -574,16 +615,28 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           <label htmlFor="prompt" className="text-sm font-semibold text-foreground">
             {isI2V ? 'Describe the motion' : isR2V ? 'Describe the scene' : 'Describe your video'}
           </label>
-          {promptLength > 0 && (
-            <span className={cn(
-              'text-xs tabular-nums',
-              promptPercentage >= 100 ? 'text-destructive font-medium' :
-              promptPercentage >= 90  ? 'text-amber-500' :
-              'text-muted-foreground'
-            )}>
-              {promptLength} / {maxPromptChars}
-            </span>
-          )}
+          <div className="flex items-center gap-2">
+            {isSeedance2Model && (
+              <a
+                href="https://docs.byteplus.com/en/docs/ModelArk/2222480"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[10px] text-muted-foreground/50 hover:text-primary transition-colors"
+              >
+                Prompt guide ↗
+              </a>
+            )}
+            {promptLength > 0 && (
+              <span className={cn(
+                'text-xs tabular-nums',
+                promptPercentage >= 100 ? 'text-destructive font-medium' :
+                promptPercentage >= 90  ? 'text-amber-500' :
+                'text-muted-foreground'
+              )}>
+                {promptLength} / {maxPromptChars}
+              </span>
+            )}
+          </div>
         </div>
         <textarea
           ref={textareaRef}
@@ -607,30 +660,40 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
         />
 
         {/* Enhance prompt button — Seedance only (Wan uses DashScope's native prompt_extend) */}
-        {isSeedance && prompt.trim().length > 0 && (
-          <div className="flex justify-end mt-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={handleEnhancePrompt}
-              disabled={isEnhancing || isSubmitting}
-              className="gap-1.5 text-primary border-primary/30 hover:bg-primary/10 hover:text-primary"
-            >
-              {isEnhancing ? (
-                <>
-                  <Spinner className="h-3 w-3" />
-                  Enhancing...
-                </>
-              ) : (
-                <>
-                  <Sparkles className="h-3 w-3" />
-                  Enhance prompt
-                </>
+        {/* Disabled when video/audio refs are attached — can't analyze those, would produce blind guesses */}
+        {(isSeedance || isSeedance2Model) && prompt.trim().length > 0 && (() => {
+          const hasVideoOrAudioRefs = s2References.some(r => r.type === 'video' || r.type === 'audio')
+          return (
+            <div className="flex items-center justify-end gap-2 mt-2">
+              {hasVideoOrAudioRefs && (
+                <span className="text-[10px] text-muted-foreground/60">
+                  Use [Video 1], [Audio 1] in your prompt
+                </span>
               )}
-            </Button>
-          </div>
-        )}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={handleEnhancePrompt}
+                disabled={isEnhancing || isSubmitting || hasVideoOrAudioRefs}
+                className="gap-1 text-[10px] h-6 px-1.5 text-primary border-primary/30 hover:bg-primary/10 hover:text-primary disabled:opacity-40"
+                title={hasVideoOrAudioRefs ? 'Enhance is not available when video or audio references are attached' : undefined}
+              >
+                {isEnhancing ? (
+                  <>
+                    <Spinner className="h-3 w-3" />
+                    Enhancing...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="h-3 w-3" />
+                    {isSeedance2Model ? 'Enhance (Seedance 2.0)' : isSeedance ? 'Enhance (1.5)' : 'Enhance'}
+                  </>
+                )}
+              </Button>
+            </div>
+          )
+        })()}
       </div>
 
       {/* ── ZONE 2: Scrollable settings ── */}
@@ -671,7 +734,18 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           </div>
         )}
 
-        {/* Seedance: Frame guides */}
+        {/* Seedance 2.0: Mode selector + references */}
+        {isSeedance2Model && (
+          <ReferenceUploadZone
+            references={s2References}
+            onChange={setS2References}
+            mode={s2Mode}
+            onModeChange={setS2Mode}
+            disabled={isSubmitting}
+          />
+        )}
+
+        {/* Seedance 1.5: Frame guides */}
         {isSeedance && (
           <div>
             <label className="text-xs text-muted-foreground mb-2 block">Frame guides</label>
@@ -882,8 +956,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           </div>
         )}
 
-        {/* Negative prompt */}
-        <div>
+        {/* Negative prompt — not supported for Seedance 2.0 (undocumented) */}
+        {!isSeedance2Model && <div>
           <div className="flex items-center justify-between mb-1.5">
             <label htmlFor="negative-prompt" className="text-xs text-muted-foreground">
               Negative prompt
@@ -912,7 +986,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
             )}
             maxLength={maxNegativeChars + 100}
           />
-        </div>
+        </div>}
       </div>
 
       {/* ── ZONE 3: Pinned generate button ── */}

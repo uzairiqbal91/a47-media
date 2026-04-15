@@ -54,6 +54,108 @@ export const AI_VIDEO_MODELS = {
       },
     },
   },
+  'seedance-2-0': {
+    label: 'Seedance 2.0',
+    provider: 'byteplus' as const,
+    modelId: 'dreamina-seedance-2-0-260128',
+    description: 'BytePlus — multimodal references (images, video, audio), native audio',
+    maxPromptChars: 1000,
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: false as const,
+    supportsMultimodalRefs: true,
+    supportsFirstLastFrame: true,
+    options: {
+      ratio: {
+        label: 'Aspect Ratio',
+        type: 'icon-grid' as const,
+        choices: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'adaptive'] as const,
+        labels: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'Smart'] as const,
+        default: 'adaptive',
+      },
+      duration: {
+        label: 'Duration',
+        type: 'range' as const,
+        min: 4,
+        max: 15,
+        step: 1,
+        default: 5,
+        suffix: 's',
+      },
+      resolution: {
+        label: 'Resolution',
+        type: 'pill-group' as const,
+        choices: ['720p'] as const,
+        default: '720p',
+      },
+      quantity: {
+        label: 'Videos',
+        type: 'range' as const,
+        min: 1,
+        max: 2,
+        step: 1,
+        default: 1,
+        suffix: '',
+      },
+      generateAudio: {
+        label: 'Output sound',
+        type: 'boolean' as const,
+        default: true,
+        help: 'AI-generated sound effects, voice, and background music',
+      },
+    },
+  },
+  'seedance-2-0-fast': {
+    label: 'Seedance 2.0 Fast',
+    provider: 'byteplus' as const,
+    modelId: 'dreamina-seedance-2-0-fast-260128',
+    description: 'BytePlus — faster generation, ~20% cheaper',
+    maxPromptChars: 1000,
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: false as const,
+    supportsMultimodalRefs: true,
+    supportsFirstLastFrame: true,
+    options: {
+      ratio: {
+        label: 'Aspect Ratio',
+        type: 'icon-grid' as const,
+        choices: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'adaptive'] as const,
+        labels: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'Smart'] as const,
+        default: 'adaptive',
+      },
+      duration: {
+        label: 'Duration',
+        type: 'range' as const,
+        min: 4,
+        max: 15,
+        step: 1,
+        default: 5,
+        suffix: 's',
+      },
+      resolution: {
+        label: 'Resolution',
+        type: 'pill-group' as const,
+        choices: ['720p'] as const,
+        default: '720p',
+      },
+      quantity: {
+        label: 'Videos',
+        type: 'range' as const,
+        min: 1,
+        max: 2,
+        step: 1,
+        default: 1,
+        suffix: '',
+      },
+      generateAudio: {
+        label: 'Output sound',
+        type: 'boolean' as const,
+        default: true,
+        help: 'AI-generated sound effects, voice, and background music',
+      },
+    },
+  },
   'wan2.7-t2v': {
     label: 'Wan 2.7 T2V',
     provider: 'dashscope' as const,
@@ -190,6 +292,8 @@ export type Provider = (typeof AI_VIDEO_MODELS)[ModelId]['provider']
 /** Display labels for video cards — includes legacy models for historical rows */
 export const MODEL_LABELS: Record<string, string> = {
   'seedance-1-5': 'Seedance 1.5',
+  'seedance-2-0': 'Seedance 2.0',
+  'seedance-2-0-fast': 'Seedance 2.0 Fast',
   'wan-2-6-t2v': 'Wan 2.6',
   'wan2.7-t2v': 'Wan 2.7 T2V',
   'wan2.7-i2v': 'Wan 2.7 I2V',
@@ -237,6 +341,11 @@ export function calculateVideoCreditCost(model: string, duration: number, resolu
 
 export function isValidModelId(id: string): id is ModelId {
   return id in AI_VIDEO_MODELS
+}
+
+/** Check if a model is Seedance 2.0 (standard or fast) */
+export function isSeedance2(modelId: string): boolean {
+  return modelId === 'seedance-2-0' || modelId === 'seedance-2-0-fast'
 }
 
 export function getDefaultOptions(modelId: ModelId): Record<string, unknown> {

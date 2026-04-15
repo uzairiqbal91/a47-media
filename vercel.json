@@ -19,6 +19,10 @@
     {
       "path": "/api/cron/classify-articles",
       "schedule": "*/10 * * * *"
+    },
+    {
+      "path": "/api/cron/ai-videos-cleanup-uploads",
+      "schedule": "0 6 * * *"
     }
   ]
 }

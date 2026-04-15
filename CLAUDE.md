@@ -67,6 +67,12 @@ npm run build              # Production build
 - **DashScope media types**: I2V requires `media[].type = 'first_frame'`, R2V requires `'reference_image'` — NOT `'image'`.
 - **DashScope no webhook**: Poll-only. Server cron `/api/cron/poll-dashscope` (every 60s) is the primary completion mechanism. **TODO**: Evaluate scale impact — at 500+ concurrent Wan jobs, polling may hit DashScope rate limits.
 - **Prompt enhancement gating**: Seedance uses our Claude Sonnet enhance button (with vision pre-pass, web search pre-pass, and duration-aware context). Wan models have a separate LLM enhance (no pre-passes — raw prompt only) and DashScope's native `prompt_extend` toggle (default **false** — tested Apr 2026, `prompt_extend: true` produced worse video quality). UI label: "Prompt Extend". Never combine our enhance with `prompt_extend` — causes double enhancement. See `docs/solutions/integration-issues/dual-prompt-enhancement-seedance-wan-gating.md`.
+- **DB model CHECK constraint**: `ai_video_generations_model_check` restricts allowed values in the `model` column. When adding a new model, you MUST update this constraint via migration AND run the SQL on Supabase, or inserts will fail with 500. Migration: `supabase/migrations/20260414_add_seedance2_models.sql`.
+- **Seedance 2.0 content array**: Uses `content[]` array with typed roles (`first_frame`, `last_frame`, `reference_image`, `reference_video`, `reference_audio`) — NOT flat params like 1.5. Builder: `buildSeedance2Content()` in `ai-video-providers.ts`. Submitter: `submitSeedance2Job()` (takes `modelId` as first arg). Mutual exclusivity: first/last frame roles cannot mix with reference_* roles.
+- **Seedance 2.0 constraints**: 720p only (no 1080p), duration 4-15s (supports -1 for smart), ratio includes `21:9`, no `camera_fixed`, real faces NOT supported in multimodal reference mode.
+- **Video upload >4.5MB**: Reference videos (up to 50MB) use Supabase signed upload URLs to bypass Vercel body limit. Endpoint: `/api/ai-videos/upload-video` returns `signedUrl` + `publicUrl`, client uploads directly to Supabase.
+- **Enhance prompt model-aware**: `loadSeedanceGuide('1.5' | '2.0')` loads version-specific guide. Enhance endpoint detects `seedance-2-0*` models and uses 2.0 guide with multimodal reference syntax (`[Image N]`, `[Video N]`, `[Audio N]`). Seedance has NO native prompt enhance (unlike Wan's `prompt_extend`).
+- **Drain queue Seedance 2.0**: `drain-pending-jobs.ts` detects `isSeedance2()` and calls `submitSeedance2Job()` with correct modelId. Falls back to `submitSeedanceJob()` for 1.5.
 - **Hidden models**: `hidden: true` in `ai-video-models.ts` hides a model from the UI dropdown (`ModelTabSelector.tsx` filters it out). Backend still accepts hidden models — existing videos and API calls work. Seedance 1.5 hidden since Apr 2026 (Wan 2.7 preferred).
 - **Negative prompt**: Supported by all models (Seedance + all Wan). Passed via `input.negative_prompt` for DashScope, `req_params.negative_prompt` for Seedance. Max 500 chars.
 - **Frame URL validation**: `firstFrameUrl`/`lastFrameUrl` validated via `isValidFrameUrl()` — accepts user-scoped Supabase uploads OR BytePlus CDN URLs only (via `isBytePlusCdnHost`, excludes Supabase hostname to prevent cross-user access).
@@ -115,6 +121,7 @@ npm run build              # Production build
 | TTS (ElevenLabs) | eleven_multilingual_v2 (Ali=Liam `TX3LPaxmHKxFdv7VOQHJ`, Aisha=Chelsie) |
 | I2V | HeyGen Engine IV ($0.10/sec, 1080x1920) — OmniHuman 1.5 fallback via `PRESENTER_PROVIDER` env var |
 | T2V (Seedance) | BytePlus Seedance 1.5 via ModelArk (`seedance-1-5-pro-251215`) — **hidden from UI** (Apr 2026) |
+| T2V (Seedance 2.0) | BytePlus Seedance 2.0 (`dreamina-seedance-2-0-260128`) + Fast (`dreamina-seedance-2-0-fast-260128`) — multimodal refs (images+video+audio), 720p only, content array API |
 | T2V (Wan) | DashScope wan2.7-t2v (poll-only, no webhook) |
 | I2V (Wan) | DashScope wan2.7-i2v (media type: `first_frame`) |
 | R2V (Wan) | DashScope wan2.7-r2v (media type: `reference_image`) |

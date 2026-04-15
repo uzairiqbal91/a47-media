@@ -1,18 +1,21 @@
 import fs from 'fs'
 import path from 'path'
 
-let cachedGuide: string | undefined = undefined // undefined sentinel (empty string is valid)
+const guideCache: Record<string, string> = {}
 
-export function loadSeedanceGuide(): string {
-  if (cachedGuide === undefined) {
-    const guidePath = path.join(process.cwd(), 'docs', 'seedance-1.5-pro-prompt-guide.md')
+export function loadSeedanceGuide(version: '1.5' | '2.0' = '1.5'): string {
+  if (!guideCache[version]) {
+    const fileName = version === '2.0'
+      ? 'seedance-2.0-prompt-guide.md'
+      : 'seedance-1.5-pro-prompt-guide.md'
+    const guidePath = path.join(process.cwd(), 'docs', fileName)
     try {
-      cachedGuide = fs.readFileSync(guidePath, 'utf-8')
+      guideCache[version] = fs.readFileSync(guidePath, 'utf-8')
     } catch {
       throw new Error(
-        'Seedance prompt guide not found. Ensure docs/seedance-1.5-pro-prompt-guide.md exists.'
+        `Seedance prompt guide not found. Ensure docs/${fileName} exists.`
       )
     }
   }
-  return cachedGuide
+  return guideCache[version]
 }

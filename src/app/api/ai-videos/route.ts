@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { submitSeedanceJob } from '@/lib/ai/ai-video-providers'
+import { submitSeedanceJob, submitSeedance2Job } from '@/lib/ai/ai-video-providers'
+import type { Seedance2Options, Seedance2Reference, Seedance2ReferenceRole } from '@/lib/ai/ai-video-providers'
 import { submitWanJob, getDashScopeUserMessage, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
 import type { WanModel, WanOptions } from '@/lib/ai/dashscope-video-provider'
-import { AI_VIDEO_MODELS, isValidModelId, calculateVideoCreditCost, isSeedanceResolution, getModelProvider } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, isValidModelId, calculateVideoCreditCost, isSeedanceResolution, getModelProvider, isSeedance2 } from '@/lib/ai/ai-video-models'
 import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
@@ -111,6 +112,7 @@ export async function GET(request: NextRequest) {
 
 // POST /api/ai-videos — submit a new generation job
 export async function POST(req: NextRequest) {
+  try {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -313,14 +315,77 @@ export async function POST(req: NextRequest) {
   const maxGlobalConcurrent = getMaxGlobalConcurrent()
   const shouldQueue = provider === 'byteplus' && globalActiveCount !== null && globalActiveCount >= maxGlobalConcurrent
 
+  // Validate Seedance 2.0 multimodal references
+  const isSeedance2Model = isSeedance2(model)
+  let validatedReferences: Seedance2Reference[] = []
+
+  if (isSeedance2Model && Array.isArray(safeOptions.references)) {
+    const refs = safeOptions.references as Array<Record<string, unknown>>
+    const VALID_ROLES: Seedance2ReferenceRole[] = ['first_frame', 'last_frame', 'reference_image', 'reference_video', 'reference_audio']
+
+    // Count by type
+    let imageCount = 0, videoCount = 0, audioCount = 0
+    let hasFirstLastFrame = false
+    let hasReferenceRoles = false
+
+    for (const ref of refs) {
+      if (!ref.url || typeof ref.url !== 'string') {
+        return NextResponse.json({ error: 'Each reference must have a URL' }, { status: 400 })
+      }
+      if (!ref.role || !VALID_ROLES.includes(ref.role as Seedance2ReferenceRole)) {
+        return NextResponse.json({ error: `Invalid reference role: ${ref.role}` }, { status: 400 })
+      }
+      // SSRF: validate URL is user's own upload or BytePlus CDN
+      if (!isValidFrameUrl(ref.url as string, user.id)) {
+        return NextResponse.json({ error: 'Reference URLs must be uploaded through the upload endpoint' }, { status: 400 })
+      }
+
+      const role = ref.role as Seedance2ReferenceRole
+      if (role === 'first_frame' || role === 'last_frame') hasFirstLastFrame = true
+      if (role === 'reference_image' || role === 'reference_video' || role === 'reference_audio') hasReferenceRoles = true
+
+      if (ref.type === 'image' || role === 'first_frame' || role === 'last_frame' || role === 'reference_image') imageCount++
+      if (ref.type === 'video' || role === 'reference_video') videoCount++
+      if (ref.type === 'audio' || role === 'reference_audio') audioCount++
+    }
+
+    // Mutual exclusivity: first/last frame cannot mix with reference_* roles
+    if (hasFirstLastFrame && hasReferenceRoles) {
+      return NextResponse.json({ error: 'First/last frame mode and multimodal reference mode cannot be combined' }, { status: 400 })
+    }
+
+    // Count limits
+    if (imageCount > 9) return NextResponse.json({ error: 'Maximum 9 reference images allowed' }, { status: 400 })
+    if (videoCount > 3) return NextResponse.json({ error: 'Maximum 3 reference videos allowed' }, { status: 400 })
+    if (audioCount > 3) return NextResponse.json({ error: 'Maximum 3 reference audio files allowed' }, { status: 400 })
+    if (refs.length > 12) return NextResponse.json({ error: 'Maximum 12 total references allowed' }, { status: 400 })
+
+    // Audio requires at least one image or video
+    if (audioCount > 0 && imageCount === 0 && videoCount === 0) {
+      return NextResponse.json({ error: 'Audio references require at least one image or video' }, { status: 400 })
+    }
+
+    validatedReferences = refs.map(r => ({
+      type: r.type as 'image' | 'video' | 'audio',
+      url: r.url as string,
+      role: r.role as Seedance2ReferenceRole,
+    }))
+  }
+
   // Validate and clamp duration/resolution for cost calculation
-  const duration = Math.min(Math.max(Math.round(Number(safeOptions.duration ?? 5)),
-    provider === 'byteplus' ? 4 : 2),
-    provider === 'byteplus' ? 12 : 15)
+  const maxDurationForModel = isSeedance2Model ? 15 : (provider === 'byteplus' ? 12 : 15)
+  const minDurationForModel = provider === 'byteplus' ? 4 : 2
+  // Seedance 2.0 supports -1 for smart duration
+  const rawDuration = Number(safeOptions.duration ?? 5)
+  const duration = (isSeedance2Model && rawDuration === -1)
+    ? -1
+    : Math.min(Math.max(Math.round(rawDuration), minDurationForModel), maxDurationForModel)
   const resolution = String(safeOptions.resolution ?? (provider === 'byteplus' ? '720p' : '720P'))
 
   // Calculate total credit cost (model-aware)
-  const perVideoCost = calculateVideoCreditCost(model, duration, resolution)
+  // Smart duration (-1): charge for max duration (15s) upfront, actual cost adjusted after completion
+  const billableDuration = duration === -1 ? 15 : duration
+  const perVideoCost = calculateVideoCreditCost(model, billableDuration, resolution)
   const totalCost = perVideoCost * quantity
 
   // Upfront credit deduction
@@ -347,29 +412,48 @@ export async function POST(req: NextRequest) {
   // Build provider-specific options for DB storage
   let providerOpts: Record<string, unknown>
 
-  if (provider === 'byteplus') {
+  // Build webhook callback URL (shared by both Seedance 1.5 and 2.0)
+  let callbackUrl: string | undefined
+  const webhookSecret = process.env.BYTEPLUS_WEBHOOK_SECRET
+  if (webhookSecret) {
+    const siteUrl = process.env.NEXT_PUBLIC_SITE_URL
+      || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '')
+    if (siteUrl) {
+      callbackUrl = `${siteUrl}/api/webhook/byteplus-video?token=${webhookSecret}`
+    }
+  }
+
+  const generateAudio = typeof safeOptions.generateAudio === 'boolean' ? safeOptions.generateAudio
+    : typeof safeOptions.generate_audio === 'boolean' ? safeOptions.generate_audio : true
+
+  if (provider === 'byteplus' && isSeedance2Model) {
+    // Seedance 2.0 — content array format
+    const validRatios = ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'adaptive']
+    const seedance2Opts: Seedance2Options = {
+      ratio: validRatios.includes(safeOptions.ratio as string) ? safeOptions.ratio as string : 'adaptive',
+      duration,
+      resolution,
+      generate_audio: generateAudio,
+      watermark: false,
+      callbackUrl,
+      references: validatedReferences,
+      safetyIdentifier: user.id.replace(/-/g, '').slice(0, 64),
+    }
+    providerOpts = seedance2Opts as unknown as Record<string, unknown>
+  } else if (provider === 'byteplus') {
+    // Seedance 1.5 — flat params format
     const seedanceOpts: SeedanceOptions = {
       ratio: (['16:9', '4:3', '1:1', '3:4', '9:16', 'adaptive'].includes(safeOptions.ratio as string)
         ? safeOptions.ratio as string
         : '16:9'),
       duration,
       resolution,
-      generate_audio: typeof safeOptions.generateAudio === 'boolean' ? safeOptions.generateAudio
-        : typeof safeOptions.generate_audio === 'boolean' ? safeOptions.generate_audio : true,
+      generate_audio: generateAudio,
       watermark: false,
       firstFrameUrl: (typeof safeOptions.firstFrameUrl === 'string' && safeOptions.firstFrameUrl) || undefined,
       lastFrameUrl: (typeof safeOptions.lastFrameUrl === 'string' && safeOptions.lastFrameUrl) || undefined,
       referenceImageUrl: (typeof safeOptions.referenceImageUrl === 'string' && safeOptions.referenceImageUrl) || undefined,
-    }
-
-    // Webhook callback URL
-    const webhookSecret = process.env.BYTEPLUS_WEBHOOK_SECRET
-    if (webhookSecret) {
-      const siteUrl = process.env.NEXT_PUBLIC_SITE_URL
-        || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '')
-      if (siteUrl) {
-        seedanceOpts.callbackUrl = `${siteUrl}/api/webhook/byteplus-video?token=${webhookSecret}`
-      }
+      callbackUrl,
     }
 
     providerOpts = seedanceOpts as unknown as Record<string, unknown>
@@ -472,7 +556,12 @@ export async function POST(req: NextRequest) {
             return
           }
           const apiKey = getKeyForAccount(accountIndex)
-          const taskId = await submitSeedanceJob(prompt.trim(), providerOpts as unknown as SeedanceOptions, negativePromptStr, apiKey)
+          let taskId: string
+          if (isSeedance2Model) {
+            taskId = await submitSeedance2Job(modelConfig.modelId, prompt.trim(), providerOpts as unknown as Seedance2Options, apiKey)
+          } else {
+            taskId = await submitSeedanceJob(prompt.trim(), providerOpts as unknown as SeedanceOptions, negativePromptStr, apiKey)
+          }
           await serviceClient
             .from('ai_video_generations')
             .update({ status: 'processing', external_task_id: taskId, account_index: accountIndex, processing_started_at: new Date().toISOString() })
@@ -480,7 +569,15 @@ export async function POST(req: NextRequest) {
         } catch (err) {
           console.error('[ai-videos] Seedance submission error for row', rowId, ':', err)
           const errDetail = err instanceof Error ? err.message : 'Unknown error'
-          const errMsg = `Failed to submit: ${errDetail}`.slice(0, 200)
+          // Parse BytePlus error codes into user-friendly messages
+          let errMsg = `Failed to submit: ${errDetail}`.slice(0, 200)
+          if (errDetail.includes('InvalidParameter') && errDetail.includes('pixel count')) {
+            errMsg = 'Video resolution not supported. Reference videos must be 480p–720p (640×640 to ~834×1112 pixels).'
+          } else if (errDetail.includes('InputImageSensitiveContentDetected') || errDetail.includes('PrivacyInformation')) {
+            errMsg = 'Real person faces are not supported in reference mode. Use first & last frame mode instead, or use non-photorealistic images.'
+          } else if (errDetail.includes('resource download failed')) {
+            errMsg = 'Failed to download reference file. The URL may have expired — please re-upload and try again.'
+          }
           await serviceClient
             .from('ai_video_generations')
             .update({ status: 'failed', error_message: errMsg })
@@ -526,4 +623,8 @@ export async function POST(req: NextRequest) {
   }
 
   return NextResponse.json({ ids: rowIds, status: 'processing' }, { status: 202 })
+  } catch (err: unknown) {
+    console.error('[ai-videos] Unhandled POST error:', err instanceof Error ? err.stack : err)
+    return NextResponse.json({ error: err instanceof Error ? err.message : 'Internal server error' }, { status: 500 })
+  }
 }

@@ -6,7 +6,7 @@
  * Status values: submitted (→ pending), processing, succeeded, failed
  */
 
-import { AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, isSeedance2 } from '@/lib/ai/ai-video-models'
 
 // ============================================================
 // SSRF Protection — allowlist of trusted video CDN hostnames
@@ -53,6 +53,134 @@ export interface SeedanceOptions {
 }
 // Note: quantity is deliberately excluded — it controls how many times route.ts
 // calls submitSeedanceJob(), not anything the provider needs to know.
+
+// ============================================================
+// Seedance 2.0 — multimodal reference content array builder
+// ============================================================
+
+export type Seedance2ReferenceRole = 'first_frame' | 'last_frame' | 'reference_image' | 'reference_video' | 'reference_audio'
+
+export interface Seedance2Reference {
+  type: 'image' | 'video' | 'audio'
+  url: string
+  role: Seedance2ReferenceRole
+}
+
+export interface Seedance2Options {
+  ratio: string
+  duration: number        // 4–15, or -1 for smart
+  resolution: string      // '720p' only
+  generate_audio: boolean
+  watermark: boolean
+  callbackUrl?: string
+  references?: Seedance2Reference[]
+  safetyIdentifier?: string  // hashed user ID
+}
+
+/**
+ * Build the `content[]` array for Seedance 2.0 API.
+ * Order: images (first_frame → last_frame → reference_image) → videos → audio → text
+ * Mutual exclusivity: first/last frame roles cannot mix with reference_* roles (enforced by caller).
+ * Note: Seedance 2.0 does not document a negative_prompt field — it is intentionally not
+ * emitted here even when callers pass one, to avoid polluting the prompt with `--negative_prompt`.
+ */
+function buildSeedance2Content(
+  prompt: string,
+  references: Seedance2Reference[]
+): object[] {
+  const content: object[] = []
+
+  // First frame
+  const firstFrame = references.find(r => r.role === 'first_frame')
+  if (firstFrame) {
+    content.push({ type: 'image_url', image_url: { url: firstFrame.url }, role: 'first_frame' })
+  }
+
+  // Last frame
+  const lastFrame = references.find(r => r.role === 'last_frame')
+  if (lastFrame) {
+    content.push({ type: 'image_url', image_url: { url: lastFrame.url }, role: 'last_frame' })
+  }
+
+  // Reference images
+  for (const ref of references.filter(r => r.role === 'reference_image')) {
+    content.push({ type: 'image_url', image_url: { url: ref.url }, role: 'reference_image' })
+  }
+
+  // Reference videos
+  for (const ref of references.filter(r => r.role === 'reference_video')) {
+    content.push({ type: 'video_url', video_url: { url: ref.url }, role: 'reference_video' })
+  }
+
+  // Reference audio
+  for (const ref of references.filter(r => r.role === 'reference_audio')) {
+    content.push({ type: 'audio_url', audio_url: { url: ref.url }, role: 'reference_audio' })
+  }
+
+  // Text prompt last (BytePlus convention)
+  content.push({ type: 'text', text: prompt })
+
+  return content
+}
+
+export async function submitSeedance2Job(
+  modelId: string,
+  prompt: string,
+  options: Seedance2Options,
+  apiKeyOverride?: string
+): Promise<string> {
+  const apiKey = apiKeyOverride || process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
+  if (!apiKey) throw new Error('BYTEPLUS_MODELARK_API_KEY / BYTEPLUS_API_KEY not configured')
+
+  const content = buildSeedance2Content(prompt, options.references ?? [])
+
+  const requestBody = JSON.stringify({
+    model: modelId,
+    content,
+    ratio: options.ratio,
+    duration: options.duration,
+    resolution: options.resolution,
+    generate_audio: options.generate_audio,
+    watermark: options.watermark,
+    ...(options.callbackUrl && { callback_url: options.callbackUrl }),
+    ...(options.safetyIdentifier && { safety_identifier: options.safetyIdentifier }),
+  })
+
+  let lastError: Error | null = null
+
+  for (let attempt = 0; attempt <= SUBMIT_MAX_RETRIES; attempt++) {
+    if (attempt > 0) {
+      const delay = SUBMIT_BASE_DELAY_MS * Math.pow(2, attempt - 1)
+      console.warn(`[seedance2] retry ${attempt}/${SUBMIT_MAX_RETRIES} after ${delay}ms base delay`)
+      await sleepWithJitter(delay)
+    }
+
+    const res = await fetch(`${ARK_BASE}/contents/generations/tasks`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: requestBody,
+      signal: AbortSignal.timeout(30_000),
+    })
+
+    if (res.ok) {
+      const data = await res.json()
+      if (!data.id) throw new Error('Seedance 2.0: no task id in response')
+      return data.id
+    }
+
+    const body = await res.text().catch(() => '')
+    lastError = new Error(`Seedance 2.0 submit failed: ${res.status} ${body.slice(0, 200)}`)
+
+    if (!isRetryableStatus(res.status)) {
+      throw lastError
+    }
+  }
+
+  throw lastError ?? new Error('Seedance 2.0 submit failed after retries')
+}
 
 // Retry config for transient failures (429 rate-limit, 5xx server errors)
 const SUBMIT_MAX_RETRIES = 3
