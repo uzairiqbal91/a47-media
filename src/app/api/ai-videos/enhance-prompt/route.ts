@@ -57,7 +57,7 @@ You are running as an API enhance button, NOT an interactive chat. Skip all heur
 2. Apply the eight core elements, three-paragraph structure, and all mandatory constraints
 3. Return ONLY the optimized prompt text — no explanations, no markdown headers, no "Optimization" or "Relevant principles" sections
 4. Use [Image N], [Video N], [Audio N] syntax (with square brackets) when references are provided — always follow with a noun/descriptor
-5. Keep the prompt under 1000 characters
+5. Keep the prompt under 1000 words (roughly 5000 characters). Shorter is usually better — don't pad unnecessarily
 6. Always include anti-distortion constraints and image quality enhancement at the end`
   }
 
@@ -82,7 +82,7 @@ The model produces BETTER results with simple, clear prompts than overloaded one
 6. **Shot Transitions**: ONLY for 6+ second videos. Use "Shot 1: ... Shot 2: Cut to ..." structure. For 4-5s videos, use a single continuous shot — NO multi-shot structure.
 7. **Style**: Add aesthetic/style references only when it improves output (e.g., "cinematic", "Pixar-style", "documentary-style"). Prefix style references to maintain consistency.
 8. **Preserve intent**: Enhance what's there — don't completely rewrite the user's idea. If the user wrote something simple, keep it simple but add structure.
-9. **Length**: Keep the enhanced prompt concise — under 1000 characters. Shorter is usually better.
+9. **Length**: Keep the enhanced prompt concise — under 1000 words. Shorter is usually better.
 10. **Topic Awareness**: When topic context is provided from research, use those specific visual details (e.g., specific game maps, character appearances, equipment, environments) to make the prompt authentic.
 
 ## Anti-Patterns (NEVER do these)
@@ -235,7 +235,7 @@ export async function POST(request: NextRequest) {
     })
 
     // Condense if AI exceeds model limit (Wan: 5000, Seedance 2.0: 1000, Seedance 1.5: 1500)
-    const charLimit = isWanModel ? 5000 : isSeedance2 ? 1000 : 1500
+    const charLimit = isWanModel ? 5000 : isSeedance2 ? 5000 : 1500
     enhanced = await condensePromptIfNeeded(enhanced.trim(), charLimit)
 
     return NextResponse.json({ enhancedPrompt: enhanced })
