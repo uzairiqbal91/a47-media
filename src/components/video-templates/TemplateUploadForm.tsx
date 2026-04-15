@@ -89,6 +89,7 @@ export function TemplateUploadForm({ userId, onUploaded }: TemplateUploadFormPro
   const [source, setSource] = useState('custom')
   const [aepFile, setAepFile] = useState<File | null>(null)
   const [previewFile, setPreviewFile] = useState<File | null>(null)
+  const [previewVideoFile, setPreviewVideoFile] = useState<File | null>(null)
   const [fields, setFields] = useState<Record<string, { type: string; default: string }>>({})
   const [dimensions, setDimensions] = useState<{ width: number; height: number } | null>(null)
   const [isUploading, setIsUploading] = useState(false)
@@ -210,6 +211,22 @@ export function TemplateUploadForm({ userId, onUploaded }: TemplateUploadFormPro
         previewUrl = previewSigned.publicUrl
       }
 
+      // 3. Upload preview video to PUBLIC bucket
+      let previewVideoUrl: string | null = null
+      if (previewVideoFile) {
+        const videoPath = `${templateId}/preview.mp4`
+        const { error: vidError } = await supabase.storage
+          .from('video_overlay_previews')
+          .upload(videoPath, previewVideoFile, { upsert: true })
+
+        if (vidError) throw new Error(`Failed to upload preview video: ${vidError.message}`)
+
+        const { data: vidUrlData } = supabase.storage
+          .from('video_overlay_previews')
+          .getPublicUrl(videoPath)
+        previewVideoUrl = vidUrlData.publicUrl
+      }
+
       const aepBucketPath = `${templateId}/${aepFileName}`
 
       // 4. POST metadata to API route
@@ -223,6 +240,7 @@ export function TemplateUploadForm({ userId, onUploaded }: TemplateUploadFormPro
           category,
           tags: tags.split(',').map(t => t.trim()).filter(Boolean),
           preview_url: previewUrl,
+          preview_video_url: previewVideoUrl,
           thumbnail_url: previewUrl,
           dimensions: dimensions || {},
           duration: duration ? parseFloat(duration) : null,
@@ -249,6 +267,7 @@ export function TemplateUploadForm({ userId, onUploaded }: TemplateUploadFormPro
       setFontsRequired('')
       setAepFile(null)
       setPreviewFile(null)
+      setPreviewVideoFile(null)
       setFields({})
       setDimensions(null)
       setScanJson('')
@@ -514,6 +533,24 @@ export function TemplateUploadForm({ userId, onUploaded }: TemplateUploadFormPro
           onChange={e => setPreviewFile(e.target.files?.[0] || null)}
           className="w-full text-sm font-sans file:mr-2 file:py-1 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-primary/10 file:text-primary hover:file:bg-primary/20"
         />
+      </div>
+
+      {/* Preview video */}
+      <div>
+        <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider font-sans block mb-1">
+          Preview Video — MP4 (optional)
+        </label>
+        <input
+          type="file"
+          accept="video/mp4"
+          onChange={e => setPreviewVideoFile(e.target.files?.[0] || null)}
+          className="w-full text-sm font-sans file:mr-2 file:py-1 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-primary/10 file:text-primary hover:file:bg-primary/20"
+        />
+        {previewVideoFile && (
+          <p className="text-xs text-muted-foreground font-sans mt-1">
+            {(previewVideoFile.size / 1024 / 1024).toFixed(1)} MB
+          </p>
+        )}
       </div>
 
       {/* Error / Success */}

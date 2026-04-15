@@ -155,9 +155,28 @@ export function VideoTemplateCatalog({ userId, isAdmin = false }: VideoTemplateC
                             : 'bg-background/60 border border-border hover:bg-muted/50 hover:border-muted-foreground/20'
                         }`}
                       >
-                        {/* Thumbnail */}
-                        <div className="aspect-video bg-muted/30 flex items-center justify-center overflow-hidden">
-                          {template.thumbnail_url ? (
+                        {/* Preview: hover-to-play video, fallback to image, fallback to icon */}
+                        <div
+                          className="aspect-video bg-muted/30 flex items-center justify-center overflow-hidden"
+                          onMouseEnter={(e) => {
+                            const video = e.currentTarget.querySelector('video')
+                            video?.play()
+                          }}
+                          onMouseLeave={(e) => {
+                            const video = e.currentTarget.querySelector('video')
+                            if (video) { video.pause(); video.currentTime = 0 }
+                          }}
+                        >
+                          {template.preview_video_url ? (
+                            <video
+                              src={template.preview_video_url}
+                              muted
+                              loop
+                              playsInline
+                              preload="metadata"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : template.thumbnail_url ? (
                             // eslint-disable-next-line @next/next/no-img-element
                             <img
                               src={template.thumbnail_url}

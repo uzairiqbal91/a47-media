@@ -15,6 +15,7 @@ export interface VideoOverlayTemplate {
   category: VideoOverlayTemplateCategory
   tags: string[]
   preview_url: string | null
+  preview_video_url: string | null
   thumbnail_url: string | null
   dimensions: { width: number; height: number }
   duration: number | null
