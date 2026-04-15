@@ -17,7 +17,8 @@ import { VoicesHub } from '@/components/voices/VoicesHub'
 import { VideoTemplateCatalog } from '@/components/video-templates/VideoTemplateCatalog'
 import { createClient } from '@/lib/supabase/client'
 import Link from 'next/link'
-import { Download, Upload, AlertCircle, LayoutGrid, Loader2, Trash2 } from 'lucide-react'
+import { Download, Upload, AlertCircle, LayoutGrid, Loader2, Trash2, Sparkles, Wand2, CheckCircle2 } from 'lucide-react'
+import { GenerateTemplateDialog } from '@/components/figma/GenerateTemplateDialog'
 
 const VALID_TABS = ['design-templates', 'brand-kit', 'voices', 'video-templates'] as const
 type TabValue = typeof VALID_TABS[number]
@@ -49,6 +50,9 @@ export default function TemplatesPage() {
   const [showDeleteAll, setShowDeleteAll] = useState(false)
   const [isDeleting, setIsDeleting] = useState(false)
 
+  // Generate dialog state
+  const [showGenerateDialog, setShowGenerateDialog] = useState(false)
+
   // Brand kit state
   const [brandKit, setBrandKit] = useState<BrandKit | null>(null)
   const [brandKitLoading, setBrandKitLoading] = useState(true)
@@ -56,6 +60,10 @@ export default function TemplatesPage() {
   const [brandKitTemplates, setBrandKitTemplates] = useState<BrandKitTemplate[]>([])
   const [guidelines, setGuidelines] = useState('')
   const [avatarUrl, setAvatarUrl] = useState('')
+
+  // Auto-populate state
+  const [isAutoPopulating, setIsAutoPopulating] = useState(false)
+  const [autoPopulateMessage, setAutoPopulateMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null)
 
   // Load Figma templates
   useEffect(() => {
@@ -96,6 +104,48 @@ export default function TemplatesPage() {
       // Brand kit not found is fine — user hasn't created one yet
     } finally {
       setBrandKitLoading(false)
+    }
+  }
+
+  const handleAutoPopulate = async () => {
+    setIsAutoPopulating(true)
+    setAutoPopulateMessage(null)
+    try {
+      const response = await fetch('/api/brand-kit/auto-populate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ save: true }),
+      })
+      const data = await response.json()
+
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to extract brand data')
+      }
+
+      if (!data.hasData) {
+        setAutoPopulateMessage({
+          type: 'info',
+          text: data.message || 'No brand knowledge found. Upload brand documents first.',
+        })
+        return
+      }
+
+      // Update local state with extracted data
+      if (data.colors) setColors(data.colors)
+      if (data.guidelines) setGuidelines(data.guidelines)
+      if (data.logoUrl) setAvatarUrl(data.logoUrl)
+
+      setAutoPopulateMessage({
+        type: 'success',
+        text: `Brand kit updated from ${data.fonts?.length || 0} fonts and ${Object.values(data.colors || {}).filter((c: unknown) => typeof c === 'string' && c !== '#000000' && c !== '#666666' && c !== '#FFFFFF' && c !== '#1F2937' && c !== '#3B82F6').length || 0} brand colors detected.`,
+      })
+    } catch (error) {
+      setAutoPopulateMessage({
+        type: 'error',
+        text: error instanceof Error ? error.message : 'Failed to auto-populate brand kit',
+      })
+    } finally {
+      setIsAutoPopulating(false)
     }
   }
 
@@ -198,6 +248,15 @@ export default function TemplatesPage() {
                   Get Plugin
                 </Button>
               </Link>
+              <Button
+                variant="outline"
+                size="sm"
+                className="gap-2"
+                onClick={() => setShowGenerateDialog(true)}
+              >
+                <Sparkles className="w-4 h-4" />
+                Generate Template
+              </Button>
               <Link href="/dashboard/templates/upload">
                 <Button size="sm" className="gap-2">
                   <Upload className="w-4 h-4" />
@@ -238,9 +297,20 @@ export default function TemplatesPage() {
               <p className="text-sm text-muted-foreground mb-6 text-center max-w-md">
                 Upload a Figma plugin export to create your first template for automated graphic generation.
               </p>
-              <Link href="/dashboard/templates/upload">
-                <Button size="sm">Upload Your First Template</Button>
-              </Link>
+              <div className="flex items-center gap-3">
+                <Link href="/dashboard/templates/upload">
+                  <Button size="sm">Upload Your First Template</Button>
+                </Link>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="gap-2"
+                  onClick={() => setShowGenerateDialog(true)}
+                >
+                  <Sparkles className="w-4 h-4" />
+                  Generate from Brand
+                </Button>
+              </div>
             </div>
           )}
 
@@ -256,6 +326,8 @@ export default function TemplatesPage() {
                   previewUrl={template.preview_url}
                   dimensions={`${template.width}x${template.height}`}
                   onDelete={handleDeleteOne}
+                  preloadedLayers={(template as any).layers}
+                  backgroundColor={(template as any).background_color}
                 />
               ))}
             </div>
@@ -279,6 +351,50 @@ export default function TemplatesPage() {
             </div>
           ) : (
             <>
+              {/* Auto-populate from Brand Knowledge */}
+              <div className="rounded-lg border bg-card overflow-hidden">
+                <div className="p-6">
+                  <div className="flex items-start justify-between gap-4">
+                    <div className="flex-1">
+                      <h3 className="text-lg font-display font-bold text-foreground mb-1">Auto-populate from Brand Knowledge</h3>
+                      <p className="text-muted-foreground text-sm">
+                        Automatically extract colors, fonts, and guidelines from your uploaded brand documents, social media posts, and website analysis.
+                      </p>
+                    </div>
+                    <Button
+                      onClick={handleAutoPopulate}
+                      disabled={isAutoPopulating}
+                      size="sm"
+                      variant="outline"
+                      className="gap-2 shrink-0"
+                    >
+                      {isAutoPopulating ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Wand2 className="w-4 h-4" />
+                      )}
+                      {isAutoPopulating ? 'Extracting...' : 'Auto-populate'}
+                    </Button>
+                  </div>
+                  {autoPopulateMessage && (
+                    <div className={`mt-4 flex items-start gap-2 text-sm font-medium ${
+                      autoPopulateMessage.type === 'success' ? 'text-green-700' :
+                      autoPopulateMessage.type === 'error' ? 'text-destructive' :
+                      'text-muted-foreground'
+                    }`}>
+                      {autoPopulateMessage.type === 'success' ? (
+                        <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" />
+                      ) : autoPopulateMessage.type === 'error' ? (
+                        <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+                      ) : (
+                        <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+                      )}
+                      {autoPopulateMessage.text}
+                    </div>
+                  )}
+                </div>
+              </div>
+
               <BrandKitColors colors={colors} onColorsChange={setColors} />
               <BrandKitGuidelines guidelines={guidelines} onGuidelinesChange={setGuidelines} />
               <BrandKitAvatar avatarUrl={avatarUrl} onAvatarUrlChange={setAvatarUrl} />
@@ -335,6 +451,13 @@ export default function TemplatesPage() {
           </div>
         </div>
       )}
+
+      {/* Generate Template Dialog */}
+      <GenerateTemplateDialog
+        open={showGenerateDialog}
+        onOpenChange={setShowGenerateDialog}
+        onTemplateCreated={loadTemplates}
+      />
 
       {/* Delete All Confirmation Modal */}
       {showDeleteAll && (

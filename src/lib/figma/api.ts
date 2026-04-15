@@ -13,6 +13,10 @@ export interface TemplateListItem {
   input_field_count: number
   created_at: string
   updated_at: string
+  /** Only populated for templates without a rendered preview_url. */
+  background_color?: string | null
+  /** Only populated for templates without a rendered preview_url. */
+  layers?: DbFigmaTemplateLayer[]
 }
 
 export interface ConvertResponse {

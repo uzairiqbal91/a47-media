@@ -458,57 +458,13 @@ export async function POST(request: NextRequest) {
           }
         }
 
-        if (hasProducts && isSeedreamConfigured()) {
-          // Use uploaded photos as REFERENCE for AI to generate new, slide-specific images
-          try {
-            const conceptDesc = videoScript.description || topic
-            const perSlidePrompts: string[] = videoScript.slideImagePrompts || []
-            const negPrompt = 'text, words, letters, captions, titles, watermarks, logos, headings, bad hands, extra fingers, deformed hands, mutated hands, wrong anatomy'
-
-            const batchSize = 3
-            for (let batch = 0; batch < slideCount; batch += batchSize) {
-              const batchIndices = Array.from({ length: Math.min(batchSize, slideCount - batch) }, (_, j) => batch + j)
-              const batchResults = await Promise.all(
-                batchIndices.map(async (slideIdx) => {
-                  // Cycle through uploaded product photos as reference
-                  const refUrl = productImageUrls![slideIdx % productImageUrls!.length]
-                  const perSlidePrompt = perSlidePrompts[slideIdx]
-                  const slidePrompt = perSlidePrompt
-                    ? `${perSlidePrompt}. ${brandVisualHint ? `Brand style: ${brandVisualHint}.` : ''} Professional product photography, editorial quality, unique composition for slide ${slideIdx + 1}. No text, no words, no letters, no watermarks.`.slice(0, 1200)
-                    : `${conceptDesc}. Slide ${slideIdx + 1} of ${slideCount}, unique angle and creative composition inspired by the reference product. ${brandVisualHint ? `Brand aesthetic: ${brandVisualHint}.` : ''} Professional editorial photography, premium lighting, clean background. No text, no words, no letters, no watermarks.`.slice(0, 1200)
-                  try {
-                    const { tempUrl } = await generateSingleImage(
-                      slidePrompt,
-                      IMAGE_SIZE,
-                      false,
-                      negPrompt,
-                      [refUrl],
-                    )
-                    const storagePath = `${user.id}/carousel-slide-${Date.now()}-${slideIdx}.png`
-                    return await downloadAndReupload(tempUrl, storagePath, serviceClient, STORAGE_BUCKET)
-                  } catch (imgErr) {
-                    console.error(`[SocialPost] Carousel ref-image slide ${slideIdx + 1} failed:`, imgErr)
-                    // Fallback: use the original product photo if AI generation fails
-                    return refUrl
-                  }
-                })
-              )
-              aiImageUrls.push(...batchResults)
-            }
-            console.log(`[SocialPost] Generated ${aiImageUrls.filter(Boolean).length}/${slideCount} AI images with product references`)
-          } catch (aiImgErr) {
-            console.error('[SocialPost] AI carousel ref-image generation failed, falling back to product photos:', aiImgErr)
-            // Fallback: use product photos directly if the entire batch fails
-            aiImageUrls = Array.from({ length: slideCount }, (_, i) =>
-              productImageUrls![i % productImageUrls!.length]
-            )
-          }
-        } else if (hasProducts && !isSeedreamConfigured()) {
-          // Seedream not configured — use product photos directly as fallback
+        if (hasProducts) {
+          // User uploaded product photos — use them DIRECTLY as carousel backgrounds
+          // Cycle through uploaded photos to fill all slides
           aiImageUrls = Array.from({ length: slideCount }, (_, i) =>
             productImageUrls![i % productImageUrls!.length]
           )
-          console.log(`[SocialPost] Seedream not configured, using ${productImageUrls!.length} product photos directly`)
+          console.log(`[SocialPost] Using ${productImageUrls!.length} uploaded product photos directly for ${slideCount} slides`)
         } else if (carouselImageMode === 'ai' && isSeedreamConfigured()) {
           try {
             const conceptDesc = videoScript.description || topic

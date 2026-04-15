@@ -219,7 +219,7 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
       const urls: Record<string, string> = {}
       for (const l of layers) {
         if (l.assetUrl) urls[l.id] = l.assetUrl
-        if (l.type === 'image' && l.requiresInput && values[l.id]) {
+        if (l.type === 'image' && values[l.id]) {
           urls[`input_${l.id}`] = values[l.id]
         }
       }
