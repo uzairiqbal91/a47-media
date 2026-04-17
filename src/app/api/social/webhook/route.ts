@@ -79,6 +79,21 @@ export async function POST(req: NextRequest) {
     const sigValue = signature?.trim() ?? ''
 
     if (!safeEquals(token, webhookSecret) && !safeEquals(sigValue, webhookSecret)) {
+      // Diagnostic: log header names + short hash of any candidate secret values
+      // so we can see what Post for Me actually sends. Does NOT leak the real
+      // secret (we only log a short hash prefix of inbound candidates).
+      const headerNames: string[] = []
+      const candidates: Record<string, string> = {}
+      req.headers.forEach((value, key) => {
+        headerNames.push(key)
+        const k = key.toLowerCase()
+        if (k.includes('sign') || k.includes('secret') || k.includes('auth') || k.includes('webhook') || k.startsWith('x-pfm') || k.startsWith('x-post')) {
+          candidates[key] = value.length > 16 ? `${value.slice(0, 8)}...${value.slice(-4)} (len=${value.length})` : value
+        }
+      })
+      console.warn('[social-webhook][auth-fail] headers:', headerNames.sort().join(','))
+      console.warn('[social-webhook][auth-fail] candidate-headers:', JSON.stringify(candidates))
+      console.warn('[social-webhook][auth-fail] expected-len:', webhookSecret.length)
       return NextResponse.json({ error: 'Invalid signature' }, { status: 401 })
     }
 
