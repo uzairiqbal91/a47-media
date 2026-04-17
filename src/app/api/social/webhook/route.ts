@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { timingSafeEqual } from 'crypto'
+import { createHmac, timingSafeEqual } from 'crypto'
 import { createServiceClient } from '@/lib/supabase/server'
 import {
   markPostCompleted,
@@ -44,11 +44,64 @@ function isUrlAllowedForPlatform(url: string, platform: string): boolean {
   }
 }
 
-function safeEquals(a: string, b: string): boolean {
-  const ab = Buffer.from(a)
-  const bb = Buffer.from(b)
-  if (ab.length !== bb.length) return false
-  return timingSafeEqual(ab, bb)
+/**
+ * Verify a Svix-format webhook signature.
+ *
+ * Post for Me uses Svix (https://svix.com) to sign webhook deliveries. Svix
+ * sends three headers on every request:
+ *   - svix-id:         unique delivery id
+ *   - svix-timestamp:  unix seconds when the event was signed
+ *   - svix-signature:  one or more space-separated signatures in the form
+ *                      "v1,<base64-hmac-sha256>"
+ *
+ * The signing secret is prefixed with `whsec_` and, after stripping the
+ * prefix, is a base64-encoded symmetric key. The signed payload is the
+ * literal string `{svix-id}.{svix-timestamp}.{raw-body}`.
+ *
+ * Returns true when at least one signature in the header matches the
+ * computed HMAC within the freshness window. Constant-time compare throughout.
+ */
+function verifySvixSignature(
+  secret: string,
+  svixId: string,
+  svixTimestamp: string,
+  rawBody: string,
+  svixSignatureHeader: string
+): boolean {
+  // Reject replayed deliveries — 5-minute window on either side of now.
+  const ts = Number(svixTimestamp)
+  if (!Number.isFinite(ts)) return false
+  const nowSec = Math.floor(Date.now() / 1000)
+  const SKEW_SEC = 5 * 60
+  if (Math.abs(nowSec - ts) > SKEW_SEC) return false
+
+  // whsec_ prefix → base64 raw key
+  const keyB64 = secret.replace(/^whsec_/, '')
+  let keyBytes: Buffer
+  try {
+    keyBytes = Buffer.from(keyB64, 'base64')
+  } catch {
+    return false
+  }
+  if (keyBytes.length === 0) return false
+
+  const toSign = `${svixId}.${svixTimestamp}.${rawBody}`
+  const expectedB64 = createHmac('sha256', keyBytes).update(toSign).digest('base64')
+  const expectedBuf = Buffer.from(expectedB64, 'base64')
+
+  // Header may contain multiple signatures separated by spaces, each prefixed `v1,`
+  for (const part of svixSignatureHeader.split(/\s+/).filter(Boolean)) {
+    const sig = part.startsWith('v1,') ? part.slice(3) : part
+    try {
+      const sigBuf = Buffer.from(sig, 'base64')
+      if (sigBuf.length === expectedBuf.length && timingSafeEqual(sigBuf, expectedBuf)) {
+        return true
+      }
+    } catch {
+      continue
+    }
+  }
+  return false
 }
 
 /**
@@ -73,31 +126,32 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Webhook not configured' }, { status: 503 })
     }
 
-    const authHeader = req.headers.get('authorization')
-    const signature = req.headers.get('x-webhook-secret') || req.headers.get('x-signature')
-    const token = authHeader?.replace('Bearer ', '').trim() ?? ''
-    const sigValue = signature?.trim() ?? ''
+    // Read raw body first — the Svix HMAC is computed over the exact bytes,
+    // so we can't pre-parse as JSON (that would reserialise and break the
+    // signature). We parse manually below after verification.
+    const rawBody = await req.text()
 
-    if (!safeEquals(token, webhookSecret) && !safeEquals(sigValue, webhookSecret)) {
-      // Diagnostic: log header names + short hash of any candidate secret values
-      // so we can see what Post for Me actually sends. Does NOT leak the real
-      // secret (we only log a short hash prefix of inbound candidates).
-      const headerNames: string[] = []
-      const candidates: Record<string, string> = {}
-      req.headers.forEach((value, key) => {
-        headerNames.push(key)
-        const k = key.toLowerCase()
-        if (k.includes('sign') || k.includes('secret') || k.includes('auth') || k.includes('webhook') || k.startsWith('x-pfm') || k.startsWith('x-post')) {
-          candidates[key] = value.length > 16 ? `${value.slice(0, 8)}...${value.slice(-4)} (len=${value.length})` : value
-        }
-      })
-      console.warn('[social-webhook][auth-fail] headers:', headerNames.sort().join(','))
-      console.warn('[social-webhook][auth-fail] candidate-headers:', JSON.stringify(candidates))
-      console.warn('[social-webhook][auth-fail] expected-len:', webhookSecret.length)
+    const svixId = req.headers.get('svix-id')
+    const svixTimestamp = req.headers.get('svix-timestamp')
+    const svixSignature = req.headers.get('svix-signature')
+
+    if (!svixId || !svixTimestamp || !svixSignature) {
+      return NextResponse.json(
+        { error: 'Missing Svix signature headers' },
+        { status: 401 }
+      )
+    }
+
+    if (!verifySvixSignature(webhookSecret, svixId, svixTimestamp, rawBody, svixSignature)) {
       return NextResponse.json({ error: 'Invalid signature' }, { status: 401 })
     }
 
-    const body = await req.json()
+    let body: unknown
+    try {
+      body = JSON.parse(rawBody)
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
+    }
     const { event, data } = body as {
       event: string
       data: Record<string, unknown>
