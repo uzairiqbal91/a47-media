@@ -7,7 +7,7 @@ import { Badge } from '@/components/ui/badge'
 import { VideoCreateTab } from './VideoCreateTab'
 import { VideoLibraryGrid } from './VideoLibraryGrid'
 import { VideoWizardModal } from './VideoWizardModal'
-import { TikTokPostModal } from '@/components/wizard/TikTokPostModal'
+import { UnifiedPostModal } from '@/components/library/UnifiedPostModal'
 import { createClient } from '@/lib/supabase/client'
 import { useSocialConnections } from '@/hooks/use-social-connections'
 import { cn } from '@/lib/utils/cn'
@@ -568,15 +568,16 @@ const handleShareToYoutube = async (video: VideoRecord) => {
 
       {/* TikTok Upload Modal */}
       {tiktokUploadVideo && (
-        <TikTokPostModal
+        <UnifiedPostModal
           open={showTiktokModal}
           onOpenChange={(open) => {
             setShowTiktokModal(open)
             if (!open) setTiktokUploadVideo(null)
           }}
           contentOutputId={tiktokUploadVideo.id}
-          videoUrl={tiktokUploadVideo.video_url}
-          videoTitle={tiktokUploadVideo.title}
+          platform="tiktok"
+          postType="video"
+          articleTitle={tiktokUploadVideo.title}
           onPosted={() => {
             setShowTiktokModal(false)
             setTiktokUploadVideo(null)

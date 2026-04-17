@@ -6,8 +6,7 @@ import { verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
 import { downloadImageBuffer } from "@/lib/social/image-utils"
 import {
   getErrorMessage,
-  isPostAlreadyInProgress,
-  markPostUploading,
+  tryClaimPostUpload,
   markPostCompleted,
   notifyPublisher,
   handlePostFailure,
@@ -92,14 +91,8 @@ async function postSingleImageToLinkedIn(
   imageUrl: string
 ) {
   const serviceClient = await createServiceClient()
-
-  await markPostUploading(serviceClient, {
-    publisherId: userId,
-    contentOutputId,
-    platform: "linkedin",
-    postType: "single_image_li",
-    payload: { text, visibility, kind: "single_image" },
-  })
+  // The uploading slot was already claimed atomically by the synchronous
+  // handler via tryClaimPostUpload before this background task was scheduled.
 
   try {
     const token_data = await downloadTokenData(serviceClient, userId, "linkedin")
@@ -157,11 +150,13 @@ async function postSingleImageToLinkedIn(
       throw new Error(textBody || "LinkedIn image post failed")
     }
 
+    const postUrl = externalId ? `https://www.linkedin.com/feed/update/${externalId}` : null
+
     await markPostCompleted(serviceClient, {
       contentOutputId,
       platform: "linkedin",
       externalId,
-      url: null,
+      url: postUrl,
       postType: "single_image_li",
     })
 
@@ -217,8 +212,22 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "No images found on this content output" }, { status: 400 })
     }
 
-    if (await isPostAlreadyInProgress(serviceClient, String(content_output_id), "linkedin")) {
-      return NextResponse.json({ error: "A LinkedIn post is already in progress for this content." }, { status: 409 })
+    const claimed = await tryClaimPostUpload(serviceClient, {
+      publisherId: user.id,
+      contentOutputId: String(content_output_id),
+      platform: "linkedin",
+      postType: "single_image_li",
+      payload: {
+        text: typeof text === "string" ? text : "",
+        visibility: visibility === "CONNECTIONS" ? "CONNECTIONS" : "PUBLIC",
+        kind: "single_image",
+      },
+    })
+    if (!claimed) {
+      return NextResponse.json(
+        { error: "A LinkedIn post is already in progress for this content." },
+        { status: 409 }
+      )
     }
 
     after(

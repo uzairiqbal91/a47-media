@@ -1,15 +1,7 @@
 import { NextResponse } from "next/server"
 import { createClient } from "@/lib/supabase/server"
 import { cookies } from "next/headers"
-import { createHash, randomBytes } from "crypto"
-
-function base64url(input: Buffer) {
-  return input
-    .toString("base64")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/g, "")
-}
+import { randomBytes } from "crypto"
 
 export async function GET() {
   try {
@@ -26,8 +18,6 @@ export async function GET() {
     }
 
     const state = randomBytes(32).toString("hex")
-    const codeVerifier = base64url(randomBytes(32))
-    const codeChallenge = base64url(createHash("sha256").update(codeVerifier).digest())
 
     const cookieStore = await cookies()
     cookieStore.set("linkedin_oauth_state", state, {
@@ -37,15 +27,10 @@ export async function GET() {
       maxAge: 600,
       path: "/",
     })
-    cookieStore.set("linkedin_code_verifier", codeVerifier, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      maxAge: 600,
-      path: "/",
-    })
 
-    // Authorization code flow with PKCE (defense-in-depth alongside client_secret).
+    // Confidential-client authorization code flow (client_secret, no PKCE).
+    // LinkedIn rejects client_secret + code_verifier together at the token step
+    // with a misleading "Client authentication failed" — keep this secret-only.
     // openid + profile + email: Sign In with LinkedIn OpenID Connect (member id via /v2/userinfo).
     // w_member_social: posting permission.
     const params = new URLSearchParams({
@@ -54,8 +39,6 @@ export async function GET() {
       redirect_uri: redirectUri,
       state,
       scope: "openid profile email w_member_social",
-      code_challenge: codeChallenge,
-      code_challenge_method: "S256",
     })
 
     const auth_url = `https://www.linkedin.com/oauth/v2/authorization?${params.toString()}`

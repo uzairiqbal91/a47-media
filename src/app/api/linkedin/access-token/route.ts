@@ -3,11 +3,6 @@ import { OAUTH_TOKENS_BUCKET } from "@/lib/social/oauth-tokens-storage"
 import { NextRequest, NextResponse } from "next/server"
 import { cookies } from "next/headers"
 
-function getErrorMessage(err: unknown): string {
-  if (err instanceof Error) return err.message
-  return String(err)
-}
-
 export async function POST(req: NextRequest) {
   try {
     const supabase = await createClient()
@@ -18,14 +13,10 @@ export async function POST(req: NextRequest) {
 
     const cookieStore = await cookies()
     const savedState = cookieStore.get("linkedin_oauth_state")?.value
-    const codeVerifier = cookieStore.get("linkedin_code_verifier")?.value
     const { code, state } = await req.json()
 
     if (!savedState || savedState !== state) {
       return NextResponse.json({ error: "Invalid state parameter" }, { status: 403 })
-    }
-    if (!codeVerifier) {
-      return NextResponse.json({ error: "Missing code verifier" }, { status: 403 })
     }
     if (!code) {
       return NextResponse.json({ error: "code is required" }, { status: 400 })
@@ -38,7 +29,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "LinkedIn OAuth is not configured" }, { status: 500 })
     }
 
-    // Token exchange with both client_secret and PKCE code_verifier (defense-in-depth).
+    // Confidential-client token exchange (client_secret only, no PKCE).
+    // LinkedIn rejects the request with a misleading "Client authentication failed"
+    // when both client_secret and code_verifier are sent together — pick one.
     // https://learn.microsoft.com/en-us/linkedin/shared/authentication/authorization-code-flow
     const tokenRes = await fetch("https://www.linkedin.com/oauth/v2/accessToken", {
       method: "POST",
@@ -49,7 +42,6 @@ export async function POST(req: NextRequest) {
         client_id: clientId,
         client_secret: clientSecret,
         redirect_uri: redirectUri,
-        code_verifier: codeVerifier,
       }).toString(),
     })
 
@@ -110,7 +102,6 @@ export async function POST(req: NextRequest) {
       )
 
     cookieStore.set("linkedin_oauth_state", "", { maxAge: 0, path: "/" })
-    cookieStore.set("linkedin_code_verifier", "", { maxAge: 0, path: "/" })
 
     return NextResponse.json({ message: "LinkedIn connected successfully!" })
   } catch (err) {

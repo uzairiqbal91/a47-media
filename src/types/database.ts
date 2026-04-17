@@ -34,6 +34,7 @@ export interface SocialConnection {
   connected: boolean
   platform_user_id: string | null
   platform_username: string | null
+  postforme_account_id: string | null
   connected_at: string | null
   expires_at: string | null
   created_at: string

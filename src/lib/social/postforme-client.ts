@@ -1,0 +1,312 @@
+/**
+ * Thin Post for Me API client.
+ *
+ * Post for Me (postforme.dev) is our unified social posting provider.
+ * We use their Quickstart mode (managed app) — they provide pre-approved
+ * developer apps on each platform, so we don't need our own OAuth credentials.
+ *
+ * Auth: Bearer API key via POSTFORME_API_KEY env var.
+ * Docs: https://api.postforme.dev/docs
+ *
+ * Endpoints discovered via source code + spike testing (2026-04-16):
+ *   POST /v1/social-accounts/auth-url      → generate OAuth URL
+ *   GET  /v1/social-accounts               → list connected accounts
+ *   GET  /v1/social-accounts/:id           → get account details
+ *   POST /v1/social-accounts/:id/disconnect → disconnect account
+ *   POST /v1/social-posts                  → create post
+ *   GET  /v1/social-posts/:id              → get post status
+ *   POST /v1/webhooks                      → register webhook
+ *   GET  /v1/webhooks                      → list webhooks
+ *
+ * Quickstart redirect: Cannot override per-request — must set project-level
+ * redirect URL in the Post for Me dashboard. After OAuth, Post for Me redirects
+ * to that URL with account info as query params.
+ */
+
+const POSTFORME_BASE_URL = 'https://api.postforme.dev/v1'
+
+function getApiKey(): string {
+  const key = process.env.POSTFORME_API_KEY?.trim()
+  if (!key) throw new Error('POSTFORME_API_KEY is not configured')
+  return key
+}
+
+function isNonRetryable(status: number): boolean {
+  return status >= 400 && status < 500
+}
+
+export interface PostForMeError {
+  status: number
+  message: string
+  isAuthError: boolean
+}
+
+/**
+ * Make an authenticated request to Post for Me's API.
+ * Retries up to 2 times on transient (5xx) failures.
+ */
+async function request<T>(
+  method: string,
+  path: string,
+  body?: object,
+  timeoutMs: number = 30_000
+): Promise<T> {
+  const maxRetries = 3
+  let lastError: Error | null = null
+
+  for (let attempt = 0; attempt < maxRetries; attempt++) {
+    try {
+      const headers: Record<string, string> = {
+        'Authorization': `Bearer ${getApiKey()}`,
+      }
+      if (body) headers['Content-Type'] = 'application/json'
+
+      const response = await fetch(`${POSTFORME_BASE_URL}${path}`, {
+        method,
+        headers,
+        body: body ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}))
+        const message = (errorData as Record<string, unknown>).message
+          || (errorData as Record<string, unknown>).error
+          || `HTTP ${response.status}`
+        const err: PostForMeError = {
+          status: response.status,
+          message: String(message),
+          isAuthError: response.status === 401 || response.status === 403,
+        }
+        throw Object.assign(new Error(`Post for Me API error: ${err.message}`), { pfmError: err })
+      }
+
+      if (response.status === 204) return {} as T
+      return (await response.json()) as T
+    } catch (error) {
+      lastError = error as Error
+      const pfmErr = (error as { pfmError?: PostForMeError }).pfmError
+      if (pfmErr && isNonRetryable(pfmErr.status)) throw error
+
+      if (attempt < maxRetries - 1) {
+        await new Promise(resolve => setTimeout(resolve, 1000 * (attempt + 1)))
+      }
+    }
+  }
+
+  throw lastError || new Error('Post for Me API request failed')
+}
+
+// ─── Account Connection ──────────────────────────────────────
+
+export interface AuthUrlParams {
+  platform: string
+  /** Platform-specific data (e.g. Instagram connection_type, LinkedIn connection_type) */
+  platform_data?: Record<string, Record<string, unknown>>
+  /** Optional external ID to track this connection in your system */
+  external_id?: string
+}
+
+export interface AuthUrlResponse {
+  url: string
+  platform: string
+}
+
+/**
+ * Generate an OAuth URL for the user to connect a social account.
+ *
+ * Quickstart mode: redirect URL is set project-wide in the Post for Me
+ * dashboard (redirect_url_override is not allowed).
+ *
+ * Platform-specific data goes in `platform_data`:
+ *   - Instagram: `{ instagram: { connection_type: 'facebook' | 'instagram' } }`
+ *   - LinkedIn: `{ linkedin: { connection_type: 'personal' | 'organization' } }`
+ *
+ * After OAuth, Post for Me redirects to your project redirect URL with
+ * the new social account info as query parameters.
+ */
+export async function getAuthUrl(params: AuthUrlParams): Promise<AuthUrlResponse> {
+  return request<AuthUrlResponse>('POST', '/social-accounts/auth-url', params)
+}
+
+export interface SocialAccount {
+  id: string
+  platform: string
+  platform_user_id: string | null
+  platform_username: string | null
+  status: string
+  /**
+   * Optional external identifier we supplied at auth-url creation
+   * (we pass the user's publisher_id). Used in `/api/social/callback`
+   * to scope the global account list to the user completing OAuth
+   * — critical to prevent cross-tenant account hijacking.
+   */
+  external_id?: string | null
+}
+
+export interface PaginatedResponse<T> {
+  data: T[]
+  meta: {
+    total: number
+    offset: number
+    limit: number
+    next: string | null
+  }
+}
+
+/** List all connected social accounts. */
+export async function listAccounts(): Promise<SocialAccount[]> {
+  const result = await request<PaginatedResponse<SocialAccount>>('GET', '/social-accounts')
+  return result.data
+}
+
+/** Get a specific social account by ID. */
+export async function getAccount(accountId: string): Promise<SocialAccount> {
+  return request<SocialAccount>('GET', `/social-accounts/${accountId}`)
+}
+
+/** Disconnect a social account. */
+export async function disconnectAccount(accountId: string): Promise<void> {
+  await request<unknown>('POST', `/social-accounts/${accountId}/disconnect`)
+}
+
+// ─── Posting ─────────────────────────────────────────────────
+
+export interface PostMediaItem {
+  url: string
+  thumbnail_url?: string | null
+  thumbnail_timestamp_ms?: number | null
+  skip_processing?: boolean | null
+}
+
+/** Platform-specific configurations for posts. */
+export interface PlatformConfigurations {
+  youtube?: {
+    title?: string
+    privacy_status?: 'public' | 'private' | 'unlisted'
+    made_for_kids?: boolean
+  }
+  tiktok?: {
+    title?: string
+    privacy_status?: string
+    is_ai_generated?: boolean
+    allow_comment?: boolean
+    allow_duet?: boolean
+    allow_stitch?: boolean
+    auto_add_music?: boolean
+  }
+  facebook?: {
+    placement?: 'reels' | 'stories' | 'timeline'
+    caption?: string
+  }
+  instagram?: {
+    placement?: 'reels' | 'stories' | 'timeline'
+    caption?: string
+    collaborators?: string[]
+  }
+  linkedin?: {
+    caption?: string
+  }
+  x?: {
+    caption?: string
+    reply_settings?: 'following' | 'mentionedUsers' | 'subscribers' | 'verified'
+  }
+}
+
+export interface CreatePostParams {
+  caption: string
+  social_accounts: string[]
+  media?: PostMediaItem[] | null
+  platform_configurations?: PlatformConfigurations | null
+  scheduled_at?: string | null
+  external_id?: string | null
+}
+
+export interface PostResult {
+  id: string
+  platform: string
+  status: string
+  url?: string | null
+  error?: string | null
+}
+
+export interface SocialPost {
+  id: string
+  caption: string
+  status: string
+  social_accounts: string[]
+  results?: PostResult[]
+}
+
+/** Create a social post via Post for Me. */
+export async function createPost(params: CreatePostParams): Promise<SocialPost> {
+  return request<SocialPost>('POST', '/social-posts', params, 60_000)
+}
+
+/** Get the status of a post by ID. */
+export async function getPost(postId: string): Promise<SocialPost> {
+  return request<SocialPost>('GET', `/social-posts/${postId}`)
+}
+
+// ─── Webhooks ────────────────────────────────────────────────
+
+/**
+ * Available webhook event types:
+ *   social.post.created        — post was submitted
+ *   social.post.updated        — post status changed (e.g. published, failed)
+ *   social.post.deleted        — post was deleted
+ *   social.post.result.created — per-platform result available (published URL, error)
+ *   social.account.created     — new social account connected
+ *   social.account.updated     — social account status changed
+ */
+export type WebhookEventType =
+  | 'social.post.created'
+  | 'social.post.updated'
+  | 'social.post.deleted'
+  | 'social.post.result.created'
+  | 'social.account.created'
+  | 'social.account.updated'
+
+export interface CreateWebhookParams {
+  url: string
+  event_types: WebhookEventType[]
+}
+
+export interface Webhook {
+  id: string
+  url: string
+  event_types: string[]
+}
+
+/** Register a webhook endpoint. */
+export async function createWebhook(params: CreateWebhookParams): Promise<Webhook> {
+  return request<Webhook>('POST', '/webhooks', params)
+}
+
+/** List all registered webhooks. */
+export async function listWebhooks(): Promise<Webhook[]> {
+  const result = await request<PaginatedResponse<Webhook>>('GET', '/webhooks')
+  return result.data
+}
+
+/** Delete a webhook. */
+export async function deleteWebhook(webhookId: string): Promise<void> {
+  await request<unknown>('DELETE', `/webhooks/${webhookId}`)
+}
+
+// ─── Error Helpers ───────────────────────────────────────────
+
+/** Extract Post for Me error info from a caught error. */
+export function extractPfmError(error: unknown): PostForMeError | null {
+  return (error as { pfmError?: PostForMeError })?.pfmError ?? null
+}
+
+/** Check if an error indicates an expired/revoked social account token. */
+export function isTokenExpiredError(error: unknown): boolean {
+  const pfm = extractPfmError(error)
+  if (!pfm) return false
+  return pfm.isAuthError
+    || pfm.message.toLowerCase().includes('token expired')
+    || pfm.message.toLowerCase().includes('token revoked')
+    || pfm.message.toLowerCase().includes('reconnect')
+}

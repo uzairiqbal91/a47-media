@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -13,12 +13,7 @@ import { extractBestText } from '@/lib/social/post-capabilities'
 import { getPostablePlatforms } from '@/lib/social/posting-registry'
 import { toast } from 'sonner'
 import { Copy, Download } from 'lucide-react'
-import { YouTubePostModal } from '@/components/wizard/YouTubePostModal'
-import { TikTokPostModal } from '@/components/wizard/TikTokPostModal'
-import { FacebookPostModal } from '@/components/wizard/FacebookPostModal'
-import { XPostModal } from '@/components/library/XPostModal'
-import { InstagramPostModal } from '@/components/library/InstagramPostModal'
-import { LinkedInPostModal } from '@/components/library/LinkedInPostModal'
+import { UnifiedPostModal } from '@/components/library/UnifiedPostModal'
 import { PlatformButton } from '@/components/library/PlatformButton'
 import type { SocialPlatform, PostType } from '@/lib/social/posting-registry'
 import type { ContentOutputDetails } from '@/types/content-output'
@@ -154,6 +149,25 @@ export function PublishModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, contentOutputId])
 
+  // Auto-poll while any post is in 'uploading' state so the button
+  // transitions from "Posting..." to "Posted" without manual refresh.
+  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const hasUploading = Object.values(postsByPlatform).some(p => p.status === 'uploading')
+
+  useEffect(() => {
+    if (pollRef.current) clearInterval(pollRef.current)
+    if (!open || !hasUploading) return
+
+    pollRef.current = setInterval(() => {
+      void refresh({ background: true })
+    }, 5000)
+
+    return () => {
+      if (pollRef.current) clearInterval(pollRef.current)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, hasUploading])
+
   const handleCopy = async () => {
     if (!bestText) return
     try {
@@ -266,6 +280,8 @@ export function PublishModal({
                                   ? linkedinPosted
                                   : !!post?.status && post.status === 'completed'
 
+                    const isUploading = !posted && post?.status === 'uploading'
+
                     return (
                       <PlatformButton
                         key={platform}
@@ -273,6 +289,7 @@ export function PublishModal({
                         label={entry.label}
                         connected={isConnected(platform)}
                         posted={posted}
+                        uploading={isUploading}
                         postUrl={post?.url}
                         onClick={() => handleOpenModal(entry.platform, entry.postType)}
                       />
@@ -319,107 +336,20 @@ export function PublishModal({
               </div>
             </section>
 
-            {/* Posting modals */}
+            {/* Unified posting modal */}
             {details && activeModal && (
-              <>
-                {activeModal.platform === 'youtube' && details.video_url && (
-                  <YouTubePostModal
-                    open={true}
-                    onOpenChange={(open) => {
-                      if (!open) setActiveModal(null)
-                    }}
-                    wizardData={undefined}
-                    videoUrl={details.video_url}
-                    contentOutputId={details.id}
-                    videoTitle={articleTitle || undefined}
-                    summary={articleSummary || undefined}
-                    category={articleCategory || undefined}
-                    onPosted={() => refresh({ background: true })}
-                  />
-                )}
-
-                {activeModal.platform === 'tiktok' && details.video_url && (
-                  <TikTokPostModal
-                    open={true}
-                    onOpenChange={(open) => {
-                      if (!open) setActiveModal(null)
-                    }}
-                    videoUrl={details.video_url}
-                    contentOutputId={details.id}
-                    videoTitle={articleTitle || undefined}
-                    onPosted={() => refresh({ background: true })}
-                  />
-                )}
-
-                {activeModal.platform === 'facebook' && details.video_url && (
-                  <FacebookPostModal
-                    open={true}
-                    onOpenChange={(open) => {
-                      if (!open) setActiveModal(null)
-                    }}
-                    wizardData={undefined}
-                    videoUrl={details.video_url}
-                    contentOutputId={details.id}
-                    videoTitle={articleTitle || undefined}
-                    summary={articleSummary || undefined}
-                    category={articleCategory || undefined}
-                    onPosted={() => refresh({ background: true })}
-                  />
-                )}
-
-                {activeModal.platform === 'instagram' && (
-                  <InstagramPostModal
-                    open={true}
-                    onOpenChange={(open) => {
-                      if (!open) setActiveModal(null)
-                    }}
-                    contentOutputId={details.id}
-                    defaultCaption={
-                      articleTitle ? `${articleTitle}\n\nProduced with A47 Media Workbench` : undefined
-                    }
-                    postType={activeModal.postType === 'carousel' ? 'carousel' : activeModal.postType === 'single_image' ? 'single_image' : 'reel'}
-                    onPosted={() => refresh({ background: true })}
-                  />
-                )}
-
-                {activeModal.platform === 'x' && (
-                  <XPostModal
-                    open={true}
-                    onOpenChange={(open) => {
-                      if (!open) setActiveModal(null)
-                    }}
-                    contentOutputId={details.id}
-                    defaultText={
-                      articleTitle
-                        ? `${articleTitle}\n\nProduced with A47 Media Workbench`
-                        : bestText || undefined
-                    }
-                    onPosted={() => refresh({ background: true })}
-                  />
-                )}
-
-                {activeModal.platform === 'linkedin' && (
-                  <LinkedInPostModal
-                    open={true}
-                    onOpenChange={(open) => {
-                      if (!open) setActiveModal(null)
-                    }}
-                    contentOutputId={details.id}
-                    defaultText={bestText}
-                    postType={
-                      activeModal.postType === 'single_image_li' || activeModal.postType === 'multi_image_li'
-                        ? activeModal.postType
-                        : 'text'
-                    }
-                    title={
-                      registryEntries.find(
-                        (e) => e.platform === activeModal.platform && e.postType === activeModal.postType
-                      )?.label
-                    }
-                    onPosted={() => refresh({ background: true })}
-                  />
-                )}
-              </>
+              <UnifiedPostModal
+                open={true}
+                onOpenChange={(isOpen) => {
+                  if (!isOpen) setActiveModal(null)
+                }}
+                contentOutputId={details.id}
+                platform={activeModal.platform}
+                postType={activeModal.postType}
+                defaultText={bestText || undefined}
+                articleTitle={articleTitle || undefined}
+                onPosted={() => refresh({ background: true })}
+              />
             )}
           </div>
         )}

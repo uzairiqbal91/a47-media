@@ -114,21 +114,9 @@ export const POSTING_REGISTRY: Record<string, PostingRegistryEntry[]> = {
         validator: hasCarouselImages,
       },
       {
-        platform: 'x',
-        postType: 'image_tweet',
-        label: 'Post carousel to X',
-        validator: hasCarouselImages,
-      },
-      {
         platform: 'instagram',
         postType: 'carousel',
         label: 'Publish as Instagram carousel',
-        validator: hasCarouselImages,
-      },
-      {
-        platform: 'linkedin',
-        postType: 'multi_image_li',
-        label: 'Post multi-image to LinkedIn',
         validator: hasCarouselImages,
       },
     ]
@@ -148,27 +136,15 @@ export const POSTING_REGISTRY: Record<string, PostingRegistryEntry[]> = {
         validator: hasSingleImage,
       },
       {
-        platform: 'x',
-        postType: 'image_tweet',
-        label: 'Post image to X',
-        validator: hasSingleImage,
-      },
-      {
         platform: 'instagram',
         postType: 'single_image',
         label: 'Publish image to Instagram',
         validator: hasSingleImage,
       },
-      {
-        platform: 'linkedin',
-        postType: 'single_image_li',
-        label: 'Post to LinkedIn',
-        validator: hasSingleImage,
-      },
     ]
   }
 
-  // Tweet threads only: X thread + LinkedIn (fallback 'text' covers e.g. Tweet Thread 3, Tweet Thread 5)
+  // Tweet threads only: X (fallback 'text' covers e.g. Tweet Thread 3, Tweet Thread 5)
   const tweetThreadKey = 'text' as const
   POSTING_REGISTRY[tweetThreadKey] = [
     {
@@ -176,18 +152,6 @@ export const POSTING_REGISTRY: Record<string, PostingRegistryEntry[]> = {
       postType: 'text_thread',
       label: 'Post thread to X',
       validator: hasAnyText,
-    },
-    {
-      platform: 'linkedin',
-      postType: 'text',
-      label: 'Post text to LinkedIn',
-      validator: hasAnyText,
-    },
-    {
-      platform: 'linkedin',
-      postType: 'single_image_li',
-      label: 'Post to LinkedIn',
-      validator: hasSingleImageIncludingHero,
     },
   ]
 

@@ -29,7 +29,13 @@ export function sanitizeErrorForUser(rawError: string): string {
 
 /**
  * Check if a post is already in-progress for this content output + platform.
- * Returns true if an upload is already running (caller should return 409).
+ * Returns true if an upload is already running.
+ *
+ * Prefer `tryClaimPostUpload` for new call sites — it does the CAS atomically.
+ * This read-only check is kept for endpoints that want a fast 409 before
+ * doing any expensive setup work (e.g. ownership lookups), but it must NOT
+ * be relied on for concurrency safety: two concurrent callers can both
+ * observe false. The atomic claim via `tryClaimPostUpload` is the source of truth.
  */
 export async function isPostAlreadyInProgress(
   serviceClient: SupabaseClient,
@@ -48,7 +54,47 @@ export async function isPostAlreadyInProgress(
 }
 
 /**
+ * Atomically claim the "uploading" slot for a (content_output_id, platform) pair.
+ *
+ * Returns true if the caller now owns the upload (row transitioned to
+ * `uploading`), false if another request already owns it (row is already
+ * `uploading` or `completed`).
+ *
+ * Race-safe: uses the `try_claim_post_upload` Postgres function, which does
+ * INSERT ... ON CONFLICT DO UPDATE ... WHERE status NOT IN ('uploading','completed')
+ * in a single statement. Two concurrent requests cannot both win.
+ */
+export async function tryClaimPostUpload(
+  serviceClient: SupabaseClient,
+  opts: {
+    publisherId: string
+    contentOutputId: string
+    platform: SocialPlatform
+    postType?: string
+    payload?: Record<string, unknown>
+  }
+): Promise<boolean> {
+  const { data, error } = await serviceClient.rpc("try_claim_post_upload", {
+    p_publisher_id: opts.publisherId,
+    p_content_output_id: opts.contentOutputId,
+    p_platform: opts.platform,
+    p_post_type: opts.postType ?? null,
+    p_payload: opts.payload ?? null,
+  })
+
+  if (error) {
+    console.error("[tryClaimPostUpload] RPC error:", error)
+    throw error
+  }
+  return data === true
+}
+
+/**
  * Insert or update a content_output_posts row to "uploading" status.
+ *
+ * @deprecated prefer `tryClaimPostUpload` — this function is NOT race-safe
+ *   (two concurrent callers both succeed, producing duplicate posts).
+ *   Kept for migration; remove once all callers are updated.
  */
 export async function markPostUploading(
   serviceClient: SupabaseClient,

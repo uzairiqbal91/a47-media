@@ -1002,7 +1002,6 @@ graph TB
 | `INSTAGRAM_APP_ID/SECRET/REDIRECT_URI` | Instagram OAuth |
 | `LINKEDIN_CLIENT_ID/SECRET/REDIRECT_URI` | LinkedIn OAuth |
 | `X_CLIENT_ID/SECRET/REDIRECT_URI` | X/Twitter OAuth |
-| `META_APP_ID/SECRET` | Meta token debug (used alongside Facebook OAuth) |
 | `ENABLE_BUNDLE_CACHE` | Remotion bundle cache (default: true) (VPS) |
 | `SCENE_CONCURRENCY` | Parallel scene processing limit (default: 2) (VPS) |
 | `DASHSCOPE_CONCURRENCY` | DashScope API call limit (default: 4) (VPS) |

@@ -34,6 +34,7 @@ npm run build              # Production build
 - **Soft-delete (lenses)**: Always add `.is('archived_at', null)` to lens queries.
 - **Social posting status**: DO NOT read/write `content_outputs.{youtube,tiktok,facebook}_*` columns (dropped on 2026-03-12). Use `content_output_posts` table as source of truth.
 - **LinkedIn OAuth env**: Requires `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET`, `LINKEDIN_REDIRECT_URI` (points to `/dashboard/settings/linkedin-callback`).
+- **LinkedIn OAuth — no PKCE with client_secret**: LinkedIn's `/oauth/v2/accessToken` rejects `client_secret` + `code_verifier` together with a misleading `"Client authentication failed"` error. Stay confidential-client only: send secret, do NOT include `code_challenge` on authorize or `code_verifier` on token. Do NOT re-add PKCE "for defense-in-depth" — it breaks the flow.
 - **Workspace model**: `client_workspaces` table — single-owner (`created_by = auth.uid()`). See [Workspace Model](docs/WORKSPACE-MODEL.md).
 - **Workspace service client**: Use `createWorkspaceScopedClient(workspaceId, userId)` from `src/lib/workspace/workspace-scoped-client.ts`. Never pass raw `createServiceClient()` to agent tool executors.
 - **Agent chat rate limit**: Max 3 concurrent agent tasks per workspace. 10K char message limit. Agent loop max 15 iterations.

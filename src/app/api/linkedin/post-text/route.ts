@@ -5,8 +5,7 @@ import { downloadTokenData } from "@/lib/social/oauth-tokens-storage"
 import { verifyContentOutputOwnership } from "@/lib/social/verify-ownership"
 import {
   getErrorMessage,
-  isPostAlreadyInProgress,
-  markPostUploading,
+  tryClaimPostUpload,
   markPostCompleted,
   notifyPublisher,
   handlePostFailure,
@@ -22,14 +21,8 @@ async function postToLinkedInPostsApi(
   visibility: "PUBLIC" | "CONNECTIONS" = "PUBLIC"
 ) {
   const serviceClient = await createServiceClient()
-
-  await markPostUploading(serviceClient, {
-    publisherId: userId,
-    contentOutputId,
-    platform: "linkedin",
-    postType: "text",
-    payload: { text, visibility },
-  })
+  // The uploading slot was already claimed atomically by the synchronous
+  // handler via tryClaimPostUpload before this background task was scheduled.
 
   try {
     const token_data = await downloadTokenData(serviceClient, userId, "linkedin")
@@ -80,11 +73,13 @@ async function postToLinkedInPostsApi(
       throw new Error(textBody || "LinkedIn post failed")
     }
 
+    const postUrl = externalId ? `https://www.linkedin.com/feed/update/${externalId}` : null
+
     await markPostCompleted(serviceClient, {
       contentOutputId,
       platform: "linkedin",
       externalId,
-      url: null,
+      url: postUrl,
       postType: "text",
     })
 
@@ -121,8 +116,18 @@ export async function POST(req: NextRequest) {
     const owned = await verifyContentOutputOwnership(serviceClient, String(content_output_id), user.id)
     if (!owned) return NextResponse.json({ error: "Content output not found" }, { status: 404 })
 
-    if (await isPostAlreadyInProgress(serviceClient, String(content_output_id), "linkedin")) {
-      return NextResponse.json({ error: "A LinkedIn post is already in progress for this content." }, { status: 409 })
+    const claimed = await tryClaimPostUpload(serviceClient, {
+      publisherId: user.id,
+      contentOutputId: String(content_output_id),
+      platform: "linkedin",
+      postType: "text",
+      payload: { text: String(text), visibility: visibility === "CONNECTIONS" ? "CONNECTIONS" : "PUBLIC" },
+    })
+    if (!claimed) {
+      return NextResponse.json(
+        { error: "A LinkedIn post is already in progress for this content." },
+        { status: 409 }
+      )
     }
 
     after(

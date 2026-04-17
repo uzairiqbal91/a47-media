@@ -23,6 +23,7 @@ interface SettingsFormProps {
   formats: { id: string; format: string; spec_name: string; is_active: boolean }[]
   socialConnections: SocialConnection[]
   creditBalance: number | null
+  isUnlocked: boolean
 }
 
 const TABS = [
@@ -40,9 +41,11 @@ export function SettingsForm({
   formats,
   socialConnections,
   creditBalance,
+  isUnlocked,
 }: SettingsFormProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
+  const visibleTabs = isUnlocked ? TABS : TABS.filter(t => t.value !== 'integrations')
   const defaultTab = searchParams.get('tab') || 'billing'
 
   const handleTabChange = (value: string) => {
@@ -52,8 +55,8 @@ export function SettingsForm({
   return (
     <div className="space-y-6">
       <Tabs defaultValue={defaultTab} onValueChange={handleTabChange} className="space-y-6">
-        <TabsList className="bg-muted p-1 rounded-lg w-full grid grid-cols-4 h-auto">
-          {TABS.map(tab => (
+        <TabsList className={`bg-muted p-1 rounded-lg w-full grid h-auto ${visibleTabs.length === 4 ? 'grid-cols-4' : 'grid-cols-3'}`}>
+          {visibleTabs.map(tab => (
             <TabsTrigger
               key={tab.value}
               value={tab.value}
@@ -79,13 +82,15 @@ export function SettingsForm({
           />
         </TabsContent>
 
-        <TabsContent value="integrations">
-          <IntegrationsTab
-            user={user}
-            publisher_id={publisher?.id ?? user.id}
-            socialConnections={socialConnections}
-          />
-        </TabsContent>
+        {isUnlocked && (
+          <TabsContent value="integrations">
+            <IntegrationsTab
+              user={user}
+              publisher_id={publisher?.id ?? user.id}
+              socialConnections={socialConnections}
+            />
+          </TabsContent>
+        )}
 
         <TabsContent value="profile">
           <ProfileTab

@@ -47,9 +47,11 @@ const SOCIAL_PLATFORMS = [
   },
 ]
 
-export function IntegrationsTab({ user, publisher_id, socialConnections }: IntegrationsTabProps) {
+export function IntegrationsTab({ publisher_id, socialConnections }: IntegrationsTabProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
+
+  const COMING_SOON_PLATFORMS = new Set<string>()
 
   const [connectModal, setConnectModal] = useState<{ open: boolean; platform: typeof SOCIAL_PLATFORMS[0] | null }>({
     open: false,
@@ -58,7 +60,7 @@ export function IntegrationsTab({ user, publisher_id, socialConnections }: Integ
   const [disconnectingPlatform, setDisconnectingPlatform] = useState<string | null>(null)
   const [localConnections, setLocalConnections] = useState(socialConnections)
 
-  // Handle social platform OAuth success redirects
+  // Handle Post for Me OAuth callback redirects and refresh connections
   useEffect(() => {
     const platformNames: Record<string, string> = {
       youtube: 'YouTube',
@@ -79,72 +81,41 @@ export function IntegrationsTab({ user, publisher_id, socialConnections }: Integ
       if (data) setLocalConnections(data)
     }
 
-    // Ensure we always refresh connections on mount so UI reflects current state
-    const code = searchParams.get('code')
-    const state = searchParams.get('state')
-
-    if (code) {
-      const exchangeAndRefresh = async () => {
-        const pendingPlatform = sessionStorage.getItem('oauth_pending_platform') || 'youtube'
-        const displayName = platformNames[pendingPlatform] ?? pendingPlatform
-        try {
-          sessionStorage.removeItem('oauth_pending_platform')
-
-          const endpointMap: Record<string, string> = {
-            youtube: '/api/youtube/access-token',
-            tiktok: '/api/tiktok/access-token',
-            facebook: '/api/facebook/access-token',
-          }
-
-          const endpoint = endpointMap[pendingPlatform] ?? '/api/youtube/access-token'
-
-          const res = await fetch(endpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ code, state }),
-          })
-          if (res.ok) {
-            toast.success(`${displayName} connected successfully!`)
-            await refreshConnections()
-          } else {
-            toast.error(`${displayName} connection failed. Please try again.`)
-          }
-        } catch {
-          toast.error(`${displayName} connection failed. Please try again.`)
-        } finally {
-          router.replace('/dashboard/settings?tab=integrations')
-        }
-      }
-      exchangeAndRefresh()
-      return
-    }
-
-    // Normal mount — refresh connections to reflect current state
-    refreshConnections()
-
+    // Check for ?{platform}=connected from /api/social/callback redirect
     let didMatch = false
     for (const [platformId, platformName] of Object.entries(platformNames)) {
       if (searchParams.get(platformId) === 'connected') {
         toast.success(`${platformName} connected successfully!`)
-        setTimeout(() => refreshConnections(), 500)
+        refreshConnections()
         didMatch = true
         break
       }
     }
 
-    if (!didMatch && searchParams.get('tab') === 'integrations') {
-      refreshConnections()
+    // Check for error from callback
+    const callbackError = searchParams.get('error')
+    if (callbackError) {
+      toast.error('Connection failed. Please try again.')
+      didMatch = true
     }
 
     if (didMatch) {
       router.replace('/dashboard/settings?tab=integrations')
+      return
     }
+
+    // Normal mount — refresh connections
+    refreshConnections()
   }, [searchParams, router, publisher_id])
 
   const handleDisconnect = async (platformId: string) => {
     setDisconnectingPlatform(platformId)
     try {
-      const res = await fetch(`/api/${platformId}/disconnect`, { method: 'DELETE' })
+      const res = await fetch('/api/social/disconnect', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ platform: platformId }),
+      })
       if (!res.ok) {
         const data = await res.json()
         throw new Error(data.error || 'Disconnect failed')
@@ -231,8 +202,8 @@ export function IntegrationsTab({ user, publisher_id, socialConnections }: Integ
                       size="sm"
                       onClick={() => setConnectModal({ open: true, platform })}
                       disabled={isComingSoon}
+                      className={isComingSoon ? 'text-xs' : 'bg-primary hover:bg-primary/85 text-white text-xs'}
                       variant={isComingSoon ? 'outline' : 'default'}
-                      className="bg-primary hover:bg-primary/85 text-white text-xs"
                       title={isComingSoon ? `${platform.name} integration is coming soon` : `Connect ${platform.name}`}
                     >
                       <LinkIcon className="w-3.5 h-3.5 mr-1.5" />

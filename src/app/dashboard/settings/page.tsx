@@ -49,6 +49,7 @@ export default async function SettingsPage() {
         formats={formatsResult.data || []}
         socialConnections={socialResult.data || []}
         creditBalance={creditsResult.data?.balance ?? null}
+        isUnlocked={publisherResult.data?.full_platform_access ?? false}
       />
     </div>
   )

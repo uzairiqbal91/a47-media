@@ -1,20 +1,20 @@
 import { SupabaseClient } from '@supabase/supabase-js'
 
 /**
- * Mark stale social posts (stuck at `uploading` for >15 minutes) as failed.
+ * Mark stale social posts (stuck at `uploading` for >30 minutes) as failed.
  *
- * This mirrors the pattern used by cleanupStaleJobs() in the AI Videos flow,
- * but without any credit-refund semantics. It is safe to call on every
- * PublishModal mount before showing posting state.
+ * Timeout is 30 minutes (increased from 15) to account for Post for Me
+ * intermediary latency on large video uploads. This is the safety net
+ * when webhooks are delayed or lost.
  */
 export async function cleanupStalePosts(supabase: SupabaseClient): Promise<void> {
-  const fifteenMinutesAgo = new Date(Date.now() - 15 * 60 * 1000).toISOString()
+  const thirtyMinutesAgo = new Date(Date.now() - 30 * 60 * 1000).toISOString()
 
   const { data: stale } = await supabase
     .from('content_output_posts')
     .select('id')
     .eq('status', 'uploading')
-    .lt('updated_at', fifteenMinutesAgo)
+    .lt('updated_at', thirtyMinutesAgo)
 
   if (!stale || stale.length === 0) return
 

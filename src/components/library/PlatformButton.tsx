@@ -1,5 +1,5 @@
 import { Button } from '@/components/ui/button'
-import { Youtube, Facebook, Twitter, Instagram, Linkedin } from 'lucide-react'
+import { Youtube, Facebook, Twitter, Instagram, Linkedin, Loader2 } from 'lucide-react'
 import type { SocialPlatform } from '@/lib/social/posting-registry'
 
 interface PlatformButtonProps {
@@ -7,6 +7,7 @@ interface PlatformButtonProps {
   label: string
   connected: boolean
   posted: boolean
+  uploading?: boolean
   postUrl?: string | null
   onClick?: () => void
 }
@@ -57,34 +58,54 @@ function getPlatformName(platform: SocialPlatform): string {
   }
 }
 
-export function PlatformButton({ platform, label, connected, posted, postUrl, onClick }: PlatformButtonProps) {
+export function PlatformButton({ platform, label, connected, posted, uploading, postUrl, onClick }: PlatformButtonProps) {
   const platformName = getPlatformName(platform)
-  const disabled = !connected || posted
+  const canPost = connected && !posted && !uploading
 
   let title = `Post to ${platformName}`
-  if (posted) {
+  if (uploading) {
+    title = `Posting to ${platformName}...`
+  } else if (posted) {
     title = `Already posted to ${platformName}`
   } else if (!connected) {
     title = `Connect ${platformName} in Settings > Integrations`
   }
 
+  // When posted with a URL, avoid `disabled` on the button so the View link
+  // remains clickable (disabled suppresses pointer events on children).
+  const hasViewLink = posted && !!postUrl
+
   return (
     <Button
       type="button"
       variant="outline"
-      className="w-full justify-start gap-2 items-start whitespace-normal h-auto py-2 text-left"
-      disabled={disabled}
+      className={`w-full justify-start gap-2 items-start whitespace-normal h-auto py-2 text-left${
+        hasViewLink ? ' opacity-80 cursor-default' : ''
+      }`}
+      disabled={!canPost && !hasViewLink}
       title={title}
       onClick={() => {
-        if (!disabled) onClick?.()
+        if (canPost) onClick?.()
       }}
     >
-      {getPlatformIcon(platform)}
+      {uploading ? (
+        <Loader2 className="w-4 h-4 animate-spin text-muted-foreground" />
+      ) : (
+        getPlatformIcon(platform)
+      )}
       <span className="min-w-0 flex-1 whitespace-normal break-words leading-snug">
-        {posted ? 'Posted' : label}
+        {uploading ? 'Posting...' : posted ? 'Posted' : label}
       </span>
-      {posted && postUrl && (
-        <span className="ml-auto text-[10px] uppercase tracking-wide text-muted-foreground">View</span>
+      {hasViewLink && (
+        <a
+          href={postUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(e) => e.stopPropagation()}
+          className="ml-auto text-[10px] uppercase tracking-wide text-primary hover:text-primary/80 hover:underline"
+        >
+          View ↗
+        </a>
       )}
     </Button>
   )
