@@ -9,6 +9,7 @@ import { CardSlider } from './right-panels/CardSlider'
 import { RightPanelLayout } from './right-panels/RightPanelLayout'
 import { TemplateAssigner } from './TemplateAssigner'
 import type { SlideTemplateAssignment } from './TemplateAssigner'
+import { getTemplates as fetchTemplates } from '@/lib/figma/api'
 import type { WizardData, WizardArticle, WizardFormatSpec, VideoType, PresenterConfig } from '@/types/wizard'
 import type { Presenter, PresenterBackground, PresenterComposite, TtsVoice } from '@/types/database'
 
@@ -365,16 +366,11 @@ export function Step3SelectFormat({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedCategory, selectedFormatId, selectedVideoTypeId, activeCardIndex, onRightPanelUpdate])
 
-  // Check if user has Figma templates when graphic category is selected
+  // Prefetch Figma template availability on mount so the toggle appears instantly
   useEffect(() => {
-    if (selectedCategory !== 'graphic') {
-      setHasFigmaTemplates(null)
-      return
-    }
     let cancelled = false
     async function check() {
       try {
-        const { getTemplates: fetchTemplates } = await import('@/lib/figma/api')
         const templates = await fetchTemplates()
         if (!cancelled) setHasFigmaTemplates(templates.length > 0)
       } catch {
@@ -383,7 +379,7 @@ export function Step3SelectFormat({
     }
     check()
     return () => { cancelled = true }
-  }, [selectedCategory])
+  }, [])
 
   // Reset template assignments and mode when format changes
   useEffect(() => {

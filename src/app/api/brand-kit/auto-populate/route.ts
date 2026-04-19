@@ -112,7 +112,24 @@ export async function POST(req: Request) {
     if (extractedFonts.length > 0) {
       uniqueParts.unshift(`Fonts: ${extractedFonts.join(', ')}`)
     }
-    const guidelines = uniqueParts.join('\n\n').slice(0, 5000)
+    // Truncate at the last complete sentence within the limit
+    let guidelines = uniqueParts.join('\n\n')
+    if (guidelines.length > 5000) {
+      const truncated = guidelines.slice(0, 5000)
+      // Find the last sentence-ending punctuation
+      const lastSentenceEnd = Math.max(
+        truncated.lastIndexOf('. '),
+        truncated.lastIndexOf('.\n'),
+        truncated.lastIndexOf('.)'),
+      )
+      if (lastSentenceEnd > 3000) {
+        guidelines = truncated.slice(0, lastSentenceEnd + 1)
+      } else {
+        // Fallback: cut at last newline
+        const lastNewline = truncated.lastIndexOf('\n')
+        guidelines = lastNewline > 3000 ? truncated.slice(0, lastNewline) : truncated
+      }
+    }
 
     let layoutStyle = 'modern and clean'
     const fullText = (guidelineParts.join(' ') + ' ' + ragContext).toLowerCase()

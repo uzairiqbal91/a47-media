@@ -137,7 +137,7 @@ export default function TemplatesPage() {
 
       setAutoPopulateMessage({
         type: 'success',
-        text: `Brand kit updated from ${data.fonts?.length || 0} fonts and ${Object.values(data.colors || {}).filter((c: unknown) => typeof c === 'string' && c !== '#000000' && c !== '#666666' && c !== '#FFFFFF' && c !== '#1F2937' && c !== '#3B82F6').length || 0} brand colors detected.`,
+        text: 'Colors, guidelines, and fonts extracted and saved automatically.',
       })
     } catch (error) {
       setAutoPopulateMessage({

@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, useRef, useEffect, useCallback } from 'react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { MAX_GUIDELINES_LENGTH } from '@/types/brand-kit'
@@ -14,6 +14,19 @@ interface BrandKitGuidelinesProps {
 export function BrandKitGuidelines({ guidelines, onGuidelinesChange }: BrandKitGuidelinesProps) {
   const [isSaving, setIsSaving] = useState(false)
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+
+  const autoResize = useCallback(() => {
+    const el = textareaRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    const minHeight = 200 // ~12 rows
+    el.style.height = `${Math.max(minHeight, el.scrollHeight)}px`
+  }, [])
+
+  useEffect(() => {
+    autoResize()
+  }, [guidelines, autoResize])
 
   const handleSave = async () => {
     setIsSaving(true)
@@ -52,9 +65,12 @@ export function BrandKitGuidelines({ guidelines, onGuidelinesChange }: BrandKitG
 
         <div>
           <textarea
+            ref={textareaRef}
             value={guidelines}
-            onChange={(e) => onGuidelinesChange(e.target.value)}
-            rows={12}
+            onChange={(e) => {
+              onGuidelinesChange(e.target.value)
+              autoResize()
+            }}
             maxLength={MAX_GUIDELINES_LENGTH}
             placeholder="Enter your brand guidelines here. Include information about:
 
@@ -63,11 +79,14 @@ export function BrandKitGuidelines({ guidelines, onGuidelinesChange }: BrandKitG
 - Visual style (photography style, illustration style)
 - Do's and don'ts for brand representation
 - Any specific design requirements"
-            className="w-full px-4 py-3 border rounded-xl focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent resize-none"
+            className="w-full px-4 py-3 border rounded-xl focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent resize-vertical"
+            style={{ minHeight: 200 }}
           />
-          <p className="text-sm text-muted-foreground mt-2">
-            {guidelines.length} / {MAX_GUIDELINES_LENGTH} characters
-          </p>
+          {guidelines.length > 0 && (
+            <p className="text-sm text-muted-foreground mt-2">
+              {guidelines.length.toLocaleString()} / {MAX_GUIDELINES_LENGTH.toLocaleString()} characters
+            </p>
+          )}
         </div>
       </div>
 

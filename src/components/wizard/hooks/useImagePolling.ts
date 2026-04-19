@@ -4,7 +4,7 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import { createClient } from '@/lib/supabase/client'
 
 const POLL_INTERVAL_MS = 5000
-const POLL_TIMEOUT_MS = 180000
+const POLL_TIMEOUT_MS = 300000 // 5 min — matches render-figma-slides maxDuration
 
 export type ImagePollingState = 'idle' | 'polling' | 'ready' | 'timeout'
 

@@ -552,6 +552,7 @@ ${brandContext ? `\n${brandContext}\n` : ''}
 3. Respect word count and character limits strictly
 4. Tell a coherent story across all slides
 5. Do NOT include image_url — images are generated separately by the system
+6. For the LAST slide (end slide): the "cta_text" or "subtitle" field MUST be a story-specific call-to-action of at least 10-15 words that references the article topic. Do NOT write a generic short CTA like "Follow for research". Write something like "Follow for the latest updates on [specific topic from this article]". The headline on end slides is handled by the template — skip or leave blank.
 
 ## OUTPUT FORMAT
 Return JSON:

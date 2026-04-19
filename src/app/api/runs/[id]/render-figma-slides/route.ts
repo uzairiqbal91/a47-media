@@ -316,7 +316,7 @@ export async function POST(
 
           const { error: uploadError } = await serviceClient.storage
             .from('A47')
-            .upload(storagePath, new Uint8Array(imageBuffer), {
+            .upload(storagePath, imageBuffer, {
               contentType: 'image/png',
               upsert: true,
             })
@@ -382,10 +382,32 @@ export async function POST(
       // Build values map: layer.id → content
       const values: Record<string, string> = {}
       const slideContent = (slide.content || {}) as Record<string, string>
+      const isEndSlide = /end[_\s-]?slide/i.test(template.name)
+      if (isEndSlide) {
+        console.log(`[render-figma-slides] END SLIDE detected: "${template.name}" (slide ${i + 1})`)
+      }
 
       for (const layer of template.layers) {
         if (layer.type === 'text' && layer.requiresInput && layer.inputName) {
-          const value = slideContent[layer.inputName]
+          let value = ''
+          if (isEndSlide) {
+            if (layer.inputName === 'headline') {
+              // Always use template default ("FOLLOW US FOR MORE NEWS & STORIES")
+              value = layer.textContent || ''
+            } else if (layer.inputName === 'subtitle') {
+              // AI puts the CTA in "cta_text" not "subtitle" — map it
+              let ctaText = slideContent.cta_text || slideContent.subtitle || layer.textContent || ''
+              // Ensure CTA is at least 2 lines (~8+ words) for visual balance
+              if (ctaText && ctaText.split(/\s+/).length < 8) {
+                ctaText = ctaText.replace(/\.?\s*$/, '') + ' and stay updated on the latest stories'
+              }
+              value = ctaText
+            } else {
+              value = slideContent[layer.inputName] || layer.textContent || ''
+            }
+          } else {
+            value = slideContent[layer.inputName] || ''
+          }
           if (value) values[layer.id] = value
         }
         if (layer.type === 'image' && layer.requiresInput) {
@@ -399,7 +421,7 @@ export async function POST(
       try {
         console.log(`[render-figma-slides] Composing slide ${i + 1}: "${template.name}" (${template.width}x${template.height}, ${template.layers.length} layers)`)
 
-        const composedBuffer = await composeSlideServer({
+        let composedBuffer: Buffer | null = await composeSlideServer({
           width: template.width,
           height: template.height,
           layers: template.layers,
@@ -407,14 +429,17 @@ export async function POST(
           background: template.background,
         })
 
-        // Upload composed slide
+        // Upload composed slide — use buffer directly (no Uint8Array copy)
         const storagePath = `Graphic/${runId}/slide-${i + 1}-composed.png`
         const { error: uploadError } = await serviceClient.storage
           .from('A47')
-          .upload(storagePath, new Uint8Array(composedBuffer), {
+          .upload(storagePath, composedBuffer, {
             contentType: 'image/png',
             upsert: true,
           })
+
+        // Release the buffer immediately after upload to free memory
+        composedBuffer = null
 
         if (uploadError) {
           console.error(`[render-figma-slides] Compose upload failed slide ${i + 1}:`, uploadError.message)
@@ -433,6 +458,14 @@ export async function POST(
         console.error(`[render-figma-slides] Slide ${i + 1} compose failed:`, err instanceof Error ? err.message : err)
         const firstLayerUrl = slideImageMap.get(i)?.values().next().value?.url || ''
         composedUrls.push(firstLayerUrl)
+      }
+
+      // Progressive save: update DB after each slide so frontend polling sees progress
+      if (composedUrls.filter(u => u).length > 0) {
+        await serviceClient
+          .from('content_outputs')
+          .update({ generated_image_urls: composedUrls })
+          .eq('id', contentOutput.id)
       }
     }
 

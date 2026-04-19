@@ -203,6 +203,32 @@ export const FigmaSlideDisplay = forwardRef<FigmaSlideDisplayHandle, FigmaSlideD
     )
   }
 
+  // Detect end slides — same logic as render-figma-slides/route.ts and carousel-layer-bridge.ts
+  const isEndSlide = /end[_\s-]?slide/i.test(template.name)
+
+  // For end slides, override normalizedContent so CTA text layers keep template defaults:
+  // - headline: always use template default ("FOLLOW US FOR MORE NEWS & STORIES")
+  // - subtitle: map from cta_text if AI didn't provide subtitle directly
+  const displayContent = isEndSlide ? { ...normalizedContent } : normalizedContent
+  if (isEndSlide) {
+    for (const layer of template.layers) {
+      if (layer.type === 'text' && layer.inputName) {
+        if (layer.inputName === 'headline' && layer.textContent) {
+          // Force template default ("FOLLOW US FOR MORE NEWS & STORIES")
+          displayContent[layer.inputName] = layer.textContent
+        } else if (layer.inputName === 'subtitle') {
+          // AI generates story-specific CTA in "cta_text" — prefer it over subtitle
+          let ctaText = displayContent['cta_text'] || displayContent['subtitle'] || ''
+          // Ensure CTA is at least 2 lines (~8+ words) for visual balance
+          if (ctaText && ctaText.split(/\s+/).length < 8) {
+            ctaText = ctaText.replace(/\.?\s*$/, '') + ' and stay updated on the latest stories'
+          }
+          displayContent['subtitle'] = ctaText
+        }
+      }
+    }
+  }
+
   // Build values map: layer.id → content value
   //
   // For exactly 2 text input layers: smart placement based on visual hierarchy.
@@ -215,7 +241,7 @@ export const FigmaSlideDisplay = forwardRef<FigmaSlideDisplayHandle, FigmaSlideD
   let imageMapped = false
 
   // Collect all slide content values (excluding metadata keys)
-  const contentValues = Object.entries(normalizedContent)
+  const contentValues = Object.entries(displayContent)
     .filter(([k, v]) => v && !['position', 'template_id', 'image', 'image_url'].includes(k))
     .map(([, v]) => v)
 
@@ -223,18 +249,18 @@ export const FigmaSlideDisplay = forwardRef<FigmaSlideDisplayHandle, FigmaSlideD
   for (const layer of template.layers) {
     if (layer.type === 'text' && layer.inputName) {
       // Try exact match on inputName first
-      let value = normalizedContent[layer.inputName]
+      let value = displayContent[layer.inputName]
       // Fallback: try common generic keys based on layer role
       if (!value) {
         const nameLower = (layer.inputName || layer.name || '').toLowerCase()
         if (/headline|title|heading|text.?box|main/i.test(nameLower)) {
-          value = normalizedContent['headline'] || normalizedContent['title'] || normalizedContent['heading']
+          value = displayContent['headline'] || displayContent['title'] || displayContent['heading']
         } else if (/body|subtitle|sub|desc|copy|content/i.test(nameLower)) {
-          value = normalizedContent['body'] || normalizedContent['subtitle'] || normalizedContent['body_text'] || normalizedContent['description']
+          value = displayContent['body'] || displayContent['subtitle'] || displayContent['body_text'] || displayContent['description']
         } else if (/credit|source/i.test(nameLower)) {
-          value = normalizedContent['credit'] || normalizedContent['source']
+          value = displayContent['credit'] || displayContent['source']
         } else if (/banner/i.test(nameLower)) {
-          value = normalizedContent['banner_text'] || normalizedContent['banner']
+          value = displayContent['banner_text'] || displayContent['banner']
         }
       }
       if (value) textEntries.push({ layer, content: value })
@@ -248,8 +274,8 @@ export const FigmaSlideDisplay = forwardRef<FigmaSlideDisplayHandle, FigmaSlideD
       .filter(l => l.type === 'text' && l.requiresInput && l.inputName)
       .sort((a, b) => (b.fontSize || 0) - (a.fontSize || 0))
     // headline = largest font, body = second largest
-    const headlineValue = normalizedContent['headline'] || normalizedContent['title'] || contentValues[0]
-    const bodyValue = normalizedContent['body'] || normalizedContent['subtitle'] || contentValues[1]
+    const headlineValue = displayContent['headline'] || displayContent['title'] || contentValues[0]
+    const bodyValue = displayContent['body'] || displayContent['subtitle'] || contentValues[1]
     if (inputTextLayers[0] && headlineValue) {
       textEntries.push({ layer: inputTextLayers[0], content: headlineValue })
     }
@@ -262,7 +288,7 @@ export const FigmaSlideDisplay = forwardRef<FigmaSlideDisplayHandle, FigmaSlideD
   // (prevents swapping: e.g., credit="A47 News" would get swapped into the headline position
   //  by the length-based heuristic because it's shorter)
   const allExactMatch = textEntries.every(e =>
-    e.layer.inputName && normalizedContent[e.layer.inputName] === e.content
+    e.layer.inputName && displayContent[e.layer.inputName] === e.content
   )
 
   if (textEntries.length === 2 && !allExactMatch) {

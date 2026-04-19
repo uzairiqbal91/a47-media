@@ -132,7 +132,7 @@ You must write copy that:
 ### 1. Story Arc
 - Slide 1 (Intro): Hook the reader with the most compelling headline
 - Slides 2-N-1 (Body): Build the story with key facts, quotes, timeline
-- Final Slide (CTA): Clear call-to-action
+- Final Slide (CTA): Story-specific call-to-action (see CTA rules below)
 
 ### 2. Content Types
 - breaking_news_*: Urgent, impactful language
@@ -141,7 +141,7 @@ You must write copy that:
 - lifestyle_2: PERSONAL quote - attribute to named speaker
 - timeline_*: Chronological events with specific dates
 - instagram_post_9/12: Explanatory, context-providing
-- end_slide_*: Encouraging follow/engagement
+- end_slide_*: Story-specific CTA (see CTA rules below)
 
 ### 3. Text Quality Rules (ALL fields — headlines, subtitles, body, quotes, banners)
 Every piece of text in EVERY field MUST:
@@ -181,7 +181,19 @@ When using quote templates (news_carousel_4, lifestyle_2):
 - If no direct quote available, paraphrase as indirect statement
 - Always attribute correctly
 
-### 6. Using the Storyboard
+### 6. End Slide CTA Rules (IMPORTANT)
+The final slide (end_slide) has a subtitle/cta_text field. This MUST be:
+- **Story-specific**: Reference the topic of the article (e.g., "Follow for more updates on border security and infrastructure developments")
+- **At least 10-15 words** (2 lines of text) — NOT a generic 3-4 word phrase like "Follow for research"
+- **Compelling**: Give the reader a reason to follow based on what this story was about
+- **Complete sentence**: Must read as a full, polished call-to-action
+- BAD: "Follow for research analysis" (too short, too generic)
+- BAD: "Follow for more" (meaningless)
+- GOOD: "Follow for the latest updates on global trade disruptions and supply chain recovery"
+- GOOD: "Stay informed on border infrastructure developments and regional security policy"
+The headline on end slides is handled by the template — focus on writing a great cta_text/subtitle.
+
+### 7. Using the Storyboard
 The storyboard provides your storytelling direction:
 - Follow the \`narrative_strategy\` for overall approach
 - Reference \`graphic_structure.slides_or_sections\` for approved content direction

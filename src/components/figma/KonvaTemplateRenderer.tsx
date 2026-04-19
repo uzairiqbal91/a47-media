@@ -332,13 +332,27 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
       }
     }, [interactive, onLayerSelect])
 
-    const handleDragEnd = useCallback((layerId: string, e: Konva.KonvaEventObject<DragEvent>) => {
+    const dragStartRef = useRef<{ x: number; y: number } | null>(null)
+
+    const handleDragStart = useCallback((e: Konva.KonvaEventObject<DragEvent>) => {
+      dragStartRef.current = { x: e.target.x(), y: e.target.y() }
+    }, [])
+
+    const handleDragEnd = useCallback((layerId: string, canvasX: number, canvasY: number, e: Konva.KonvaEventObject<DragEvent>) => {
       if (!interactive || !onLayerChange) return
       const node = e.target
+      const start = dragStartRef.current
+      if (!start) {
+        onLayerChange(layerId, { x: Math.round(canvasX), y: Math.round(canvasY) })
+        return
+      }
+      const deltaX = node.x() - start.x
+      const deltaY = node.y() - start.y
       onLayerChange(layerId, {
-        x: Math.round(node.x()),
-        y: Math.round(node.y()),
+        x: Math.round(canvasX + deltaX),
+        y: Math.round(canvasY + deltaY),
       })
+      dragStartRef.current = null
     }, [interactive, onLayerChange])
 
 
@@ -519,12 +533,13 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                       height={lh}
                       opacity={layer.opacity}
                       rotation={layer.rotation || 0}
-                      draggable={interactive}
+                      draggable={isSelected}
                       stroke={isSelected ? '#007367' : undefined}
                       strokeWidth={isSelected ? 2 : 0}
                       onClick={() => onLayerSelect?.(layer.id)}
                       onTap={() => onLayerSelect?.(layer.id)}
-                      onDragEnd={(e) => handleDragEnd(layer.id, e)}
+                      onDragStart={handleDragStart}
+                      onDragEnd={(e) => handleDragEnd(layer.id, lx, ly, e)}
                     />
                   )
                 }
@@ -541,12 +556,13 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                     opacity={layer.opacity}
                     cornerRadius={layer.borderRadius ? Math.round(layer.borderRadius * (a ? Math.min(lw / layer.width, lh / layer.height) : 1)) : 0}
                     rotation={layer.rotation || 0}
-                    draggable={interactive}
+                    draggable={isSelected}
                     stroke={isSelected ? '#007367' : undefined}
                     strokeWidth={isSelected ? 2 : 0}
                     onClick={() => onLayerSelect?.(layer.id)}
                     onTap={() => onLayerSelect?.(layer.id)}
-                    onDragEnd={(e) => handleDragEnd(layer.id, e)}
+                    onDragStart={handleDragStart}
+                    onDragEnd={(e) => handleDragEnd(layer.id, lx, ly, e)}
                   />
                 )
               }
@@ -567,12 +583,13 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                       height={lh}
                       opacity={layer.opacity}
                       rotation={layer.rotation || 0}
-                      draggable={interactive}
+                      draggable={isSelected}
                       stroke={isSelected ? '#007367' : undefined}
                       strokeWidth={isSelected ? 2 : 0}
                       onClick={() => onLayerSelect?.(layer.id)}
                       onTap={() => onLayerSelect?.(layer.id)}
-                      onDragEnd={(e) => handleDragEnd(layer.id, e)}
+                      onDragStart={handleDragStart}
+                      onDragEnd={(e) => handleDragEnd(layer.id, lx, ly, e)}
                     />
                   )
                 }
@@ -604,12 +621,13 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                   <Rect
                     key={layer.id}
                     {...overlayProps}
-                    draggable={interactive}
+                    draggable={isSelected}
                     stroke={isSelected ? '#007367' : undefined}
                     strokeWidth={isSelected ? 2 : 0}
                     onClick={() => onLayerSelect?.(layer.id)}
                     onTap={() => onLayerSelect?.(layer.id)}
-                    onDragEnd={(e) => handleDragEnd(layer.id, e)}
+                    onDragStart={handleDragStart}
+                    onDragEnd={(e) => handleDragEnd(layer.id, lx, ly, e)}
                   />
                 )
               }
@@ -627,10 +645,11 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                       height={lh}
                       opacity={0}
                       listening={interactive}
-                      draggable={interactive}
+                      draggable={isSelected}
                       onClick={() => onLayerSelect?.(layer.id)}
                       onTap={() => onLayerSelect?.(layer.id)}
-                      onDragEnd={(e) => handleDragEnd(layer.id, e)}
+                      onDragStart={handleDragStart}
+                      onDragEnd={(e) => handleDragEnd(layer.id, lx, ly, e)}
                     />
                   )
                 }
@@ -647,12 +666,13 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                     height={lh}
                     opacity={layer.opacity}
                     rotation={layer.rotation || 0}
-                    draggable={interactive}
+                    draggable={isSelected}
                     stroke={isSelected ? '#9CA3AF' : undefined}
                     strokeWidth={isSelected ? 2 : 0}
                     onClick={() => onLayerSelect?.(layer.id)}
                     onTap={() => onLayerSelect?.(layer.id)}
-                    onDragEnd={(e) => handleDragEnd(layer.id, e)}
+                    onDragStart={handleDragStart}
+                    onDragEnd={(e) => handleDragEnd(layer.id, lx, ly, e)}
                   />
                 )
               }
@@ -688,10 +708,11 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                       stroke={isSelected ? '#16a34a' : '#D1D5DB'}
                       strokeWidth={isSelected ? 2 : 1}
                       dash={isSelected ? undefined : [6, 3]}
-                      draggable={interactive}
+                      draggable={isSelected}
                       onClick={() => onLayerSelect?.(layer.id)}
                       onTap={() => onLayerSelect?.(layer.id)}
-                      onDragEnd={(e) => handleDragEnd(layer.id, e)}
+                      onDragStart={handleDragStart}
+                      onDragEnd={(e) => handleDragEnd(layer.id, lx, ly, e)}
                     />
                   )
                 }
@@ -710,10 +731,11 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                         width={masked.visW}
                         height={masked.visH}
                         opacity={layer.opacity}
-                        draggable={interactive}
+                        draggable={isSelected}
                         onClick={() => onLayerSelect?.(layer.id)}
                         onTap={() => onLayerSelect?.(layer.id)}
-                        onDragEnd={(e) => handleDragEnd(layer.id, e)}
+                        onDragStart={handleDragStart}
+                        onDragEnd={(e) => handleDragEnd(layer.id, lx, ly, e)}
                       />
                     )
                   }
@@ -730,10 +752,17 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                   return (
                     <Group
                       key={layer.id}
+                      x={0}
+                      y={0}
                       clipX={visX}
                       clipY={visY}
                       clipWidth={visW}
                       clipHeight={visH}
+                      draggable={isSelected}
+                      onClick={() => onLayerSelect?.(layer.id)}
+                      onTap={() => onLayerSelect?.(layer.id)}
+                      onDragStart={handleDragStart}
+                      onDragEnd={(e) => handleDragEnd(layer.id, lx, ly, e)}
                     >
                       <KonvaImage
                         image={img}
@@ -742,10 +771,6 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                         width={imgW}
                         height={imgH}
                         opacity={layer.opacity}
-                        draggable={interactive}
-                        onClick={() => onLayerSelect?.(layer.id)}
-                        onTap={() => onLayerSelect?.(layer.id)}
-                        onDragEnd={(e) => handleDragEnd(layer.id, e)}
                       />
                     </Group>
                   )
@@ -756,10 +781,17 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                 return (
                   <Group
                     key={layer.id}
+                    x={0}
+                    y={0}
                     clipX={visX}
                     clipY={visY}
                     clipWidth={visW}
                     clipHeight={visH}
+                    draggable={isSelected}
+                    onClick={() => onLayerSelect?.(layer.id)}
+                    onTap={() => onLayerSelect?.(layer.id)}
+                    onDragStart={handleDragStart}
+                    onDragEnd={(e) => handleDragEnd(layer.id, lx, ly, e)}
                   >
                     <KonvaImage
                       image={img}
@@ -768,10 +800,6 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                       width={lw}
                       height={lh}
                       opacity={layer.opacity}
-                      draggable={interactive}
-                      onClick={() => onLayerSelect?.(layer.id)}
-                      onTap={() => onLayerSelect?.(layer.id)}
-                      onDragEnd={(e) => handleDragEnd(layer.id, e)}
                     />
                   </Group>
                 )
@@ -824,10 +852,11 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
                     clipWidth={lw}
                     clipHeight={lh}
                     rotation={layer.rotation || 0}
-                    draggable={interactive}
+                    draggable={isSelected}
                     onClick={() => onLayerSelect?.(layer.id)}
                     onTap={() => onLayerSelect?.(layer.id)}
-                    onDragEnd={(e) => handleDragEnd(layer.id, e)}
+                    onDragStart={handleDragStart}
+                    onDragEnd={(e) => handleDragEnd(layer.id, lx, ly, e)}
                   >
                     {layer.fillColor && (
                       <Rect
