@@ -13,6 +13,8 @@ npm run dev                 # Dev server (http://localhost:3000)
 npm run build              # Production build
 ```
 
+> **Note**: `npm run dev` intentionally uses `--webpack` (not Turbopack) and bumps Node heap to 8GB. Turbopack OOMs on this codebase with the current Figma/Konva deps. Inline `NODE_OPTIONS` is Unix-only — Windows devs need `cross-env`.
+
 **Key URLs**: `/dashboard`, `/dashboard/create`, `/dashboard/templates` (`?tab=brand-kit`), `/dashboard/library`, `/dashboard/ai-videos`, `/dashboard/ai-images`, `/dashboard/help`, `/mission-control`, `/w/[workspaceId]`, `/(marketing)` (landing page, solutions, platform, about, contact)
 
 ### Branding & Meta

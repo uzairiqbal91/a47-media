@@ -10,6 +10,7 @@ import type { Layer, DbFigmaTemplateLayer } from '@/lib/figma/types'
 import type { FigmaCanvasTemplate } from '@/lib/figma/types'
 import type { CarouselSlideCopy, SlideLayerOverride } from '@/types/database'
 import { normalizeFigmaSlideContent } from '@/lib/figma/content-mapper'
+import { applyEndSlideOverrides } from '@/lib/carousel/end-slide'
 
 /**
  * Convert a carousel slide + its DB template into Layer[] for the editor.
@@ -34,32 +35,7 @@ export function carouselSlideToLayers(
       requires_input: true,
       layer_type: l.type,
     } as unknown as DbFigmaTemplateLayer))
-  const content = normalizeFigmaSlideContent(slide.content || {}, inputLayers)
-
-  // Detect end slides — same logic as render-figma-slides/route.ts
-  const isEndSlide = /end[_\s-]?slide/i.test(template.name)
-
-  // For end slides, override content so CTA text layers keep template defaults:
-  // - headline: always use template default ("FOLLOW US FOR MORE NEWS & STORIES")
-  // - subtitle: map from cta_text if AI didn't provide subtitle directly
-  if (isEndSlide) {
-    for (const layer of template.layers) {
-      if (layer.type === 'text' && layer.inputName) {
-        if (layer.inputName === 'headline' && layer.textContent) {
-          // Force template default ("FOLLOW US FOR MORE NEWS & STORIES")
-          content[layer.inputName] = layer.textContent
-        } else if (layer.inputName === 'subtitle') {
-          // AI generates story-specific CTA in "cta_text" — prefer it over subtitle
-          let ctaText = content['cta_text'] || content['subtitle'] || ''
-          // Ensure CTA is at least 2 lines (~8+ words) for visual balance
-          if (ctaText && ctaText.split(/\s+/).length < 8) {
-            ctaText = ctaText.replace(/\.?\s*$/, '') + ' and stay updated on the latest stories'
-          }
-          content['subtitle'] = ctaText
-        }
-      }
-    }
-  }
+  const content = applyEndSlideOverrides(template, normalizeFigmaSlideContent(slide.content || {}, inputLayers))
 
   // First pass: collect text layers with inputName and their content values
   // (includes all text layers with inputName, not just requiresInput — matches FigmaSlideDisplay)

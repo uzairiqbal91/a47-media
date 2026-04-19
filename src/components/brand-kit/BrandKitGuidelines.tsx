@@ -11,21 +11,31 @@ interface BrandKitGuidelinesProps {
   onGuidelinesChange: (guidelines: string) => void
 }
 
+const MIN_TEXTAREA_HEIGHT_PX = 200 // ~12 rows
+
 export function BrandKitGuidelines({ guidelines, onGuidelinesChange }: BrandKitGuidelinesProps) {
   const [isSaving, setIsSaving] = useState(false)
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const rafRef = useRef<number | null>(null)
 
+  // RAF-debounced to coalesce rapid keystrokes into one layout pass per frame.
   const autoResize = useCallback(() => {
-    const el = textareaRef.current
-    if (!el) return
-    el.style.height = 'auto'
-    const minHeight = 200 // ~12 rows
-    el.style.height = `${Math.max(minHeight, el.scrollHeight)}px`
+    if (rafRef.current !== null) cancelAnimationFrame(rafRef.current)
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null
+      const el = textareaRef.current
+      if (!el) return
+      el.style.height = 'auto'
+      el.style.height = `${Math.max(MIN_TEXTAREA_HEIGHT_PX, el.scrollHeight)}px`
+    })
   }, [])
 
   useEffect(() => {
     autoResize()
+    return () => {
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current)
+    }
   }, [guidelines, autoResize])
 
   const handleSave = async () => {
@@ -67,10 +77,7 @@ export function BrandKitGuidelines({ guidelines, onGuidelinesChange }: BrandKitG
           <textarea
             ref={textareaRef}
             value={guidelines}
-            onChange={(e) => {
-              onGuidelinesChange(e.target.value)
-              autoResize()
-            }}
+            onChange={(e) => onGuidelinesChange(e.target.value)}
             maxLength={MAX_GUIDELINES_LENGTH}
             placeholder="Enter your brand guidelines here. Include information about:
 
@@ -80,7 +87,7 @@ export function BrandKitGuidelines({ guidelines, onGuidelinesChange }: BrandKitG
 - Do's and don'ts for brand representation
 - Any specific design requirements"
             className="w-full px-4 py-3 border rounded-xl focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent resize-vertical"
-            style={{ minHeight: 200 }}
+            style={{ minHeight: MIN_TEXTAREA_HEIGHT_PX }}
           />
           {guidelines.length > 0 && (
             <p className="text-sm text-muted-foreground mt-2">

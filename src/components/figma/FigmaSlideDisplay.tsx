@@ -13,6 +13,7 @@ import { createClient } from '@/lib/supabase/client'
 import { mapDbToTemplate } from '@/lib/figma/types'
 import type { DbFigmaTemplate, DbFigmaTemplateLayer, FigmaCanvasTemplate } from '@/lib/figma/types'
 import { normalizeFigmaSlideContent } from '@/lib/figma/content-mapper'
+import { applyEndSlideOverrides } from '@/lib/carousel/end-slide'
 import dynamic from 'next/dynamic'
 import type { KonvaTemplateRendererHandle } from './KonvaTemplateRenderer'
 
@@ -203,31 +204,7 @@ export const FigmaSlideDisplay = forwardRef<FigmaSlideDisplayHandle, FigmaSlideD
     )
   }
 
-  // Detect end slides — same logic as render-figma-slides/route.ts and carousel-layer-bridge.ts
-  const isEndSlide = /end[_\s-]?slide/i.test(template.name)
-
-  // For end slides, override normalizedContent so CTA text layers keep template defaults:
-  // - headline: always use template default ("FOLLOW US FOR MORE NEWS & STORIES")
-  // - subtitle: map from cta_text if AI didn't provide subtitle directly
-  const displayContent = isEndSlide ? { ...normalizedContent } : normalizedContent
-  if (isEndSlide) {
-    for (const layer of template.layers) {
-      if (layer.type === 'text' && layer.inputName) {
-        if (layer.inputName === 'headline' && layer.textContent) {
-          // Force template default ("FOLLOW US FOR MORE NEWS & STORIES")
-          displayContent[layer.inputName] = layer.textContent
-        } else if (layer.inputName === 'subtitle') {
-          // AI generates story-specific CTA in "cta_text" — prefer it over subtitle
-          let ctaText = displayContent['cta_text'] || displayContent['subtitle'] || ''
-          // Ensure CTA is at least 2 lines (~8+ words) for visual balance
-          if (ctaText && ctaText.split(/\s+/).length < 8) {
-            ctaText = ctaText.replace(/\.?\s*$/, '') + ' and stay updated on the latest stories'
-          }
-          displayContent['subtitle'] = ctaText
-        }
-      }
-    }
-  }
+  const displayContent = applyEndSlideOverrides(template, normalizedContent)
 
   // Build values map: layer.id → content value
   //

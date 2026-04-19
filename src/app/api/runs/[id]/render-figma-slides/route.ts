@@ -24,6 +24,7 @@ import { mapDbToTemplate } from '@/lib/figma/types'
 import type { DbFigmaTemplate, DbFigmaTemplateLayer } from '@/lib/figma/types'
 import { resolveTemplates } from '@/lib/figma/template-resolver'
 import { composeSlideServer } from '@/lib/figma/compose-slide-server'
+import { applyEndSlideOverrides } from '@/lib/carousel/end-slide'
 
 /** System prompt for image prompt generation (matches n8n Image Prompter workflow) */
 const IMAGE_PROMPTER_SYSTEM = `You are an image prompt generator for Seedream, a text-to-image AI model. You receive news copy along with a brand's tone style, brand voice, content goals, target audience, and editorial perspective. Your job is to return a single image prompt that matches both the story content and the brand's visual identity.
@@ -367,6 +368,8 @@ export async function POST(
     // 7. Compose final template slides using sharp (server-side)
     console.log(`[render-figma-slides] Composing ${slides.length} template slides...`)
     const composedUrls: string[] = []
+    // Progressive-save guard: only write when the count of successful URLs grows.
+    let lastSavedCount = 0
 
     for (let i = 0; i < slides.length; i++) {
       const slide = slides[i]
@@ -379,35 +382,13 @@ export async function POST(
         continue
       }
 
-      // Build values map: layer.id → content
+      // Build values map: layer.id → content. End-slide CTA overrides applied via shared helper.
       const values: Record<string, string> = {}
-      const slideContent = (slide.content || {}) as Record<string, string>
-      const isEndSlide = /end[_\s-]?slide/i.test(template.name)
-      if (isEndSlide) {
-        console.log(`[render-figma-slides] END SLIDE detected: "${template.name}" (slide ${i + 1})`)
-      }
+      const slideContent = applyEndSlideOverrides(template, (slide.content || {}) as Record<string, string>)
 
       for (const layer of template.layers) {
         if (layer.type === 'text' && layer.requiresInput && layer.inputName) {
-          let value = ''
-          if (isEndSlide) {
-            if (layer.inputName === 'headline') {
-              // Always use template default ("FOLLOW US FOR MORE NEWS & STORIES")
-              value = layer.textContent || ''
-            } else if (layer.inputName === 'subtitle') {
-              // AI puts the CTA in "cta_text" not "subtitle" — map it
-              let ctaText = slideContent.cta_text || slideContent.subtitle || layer.textContent || ''
-              // Ensure CTA is at least 2 lines (~8+ words) for visual balance
-              if (ctaText && ctaText.split(/\s+/).length < 8) {
-                ctaText = ctaText.replace(/\.?\s*$/, '') + ' and stay updated on the latest stories'
-              }
-              value = ctaText
-            } else {
-              value = slideContent[layer.inputName] || layer.textContent || ''
-            }
-          } else {
-            value = slideContent[layer.inputName] || ''
-          }
+          const value = slideContent[layer.inputName] || layer.textContent || ''
           if (value) values[layer.id] = value
         }
         if (layer.type === 'image' && layer.requiresInput) {
@@ -421,7 +402,7 @@ export async function POST(
       try {
         console.log(`[render-figma-slides] Composing slide ${i + 1}: "${template.name}" (${template.width}x${template.height}, ${template.layers.length} layers)`)
 
-        let composedBuffer: Buffer | null = await composeSlideServer({
+        const composedBuffer = await composeSlideServer({
           width: template.width,
           height: template.height,
           layers: template.layers,
@@ -429,7 +410,6 @@ export async function POST(
           background: template.background,
         })
 
-        // Upload composed slide — use buffer directly (no Uint8Array copy)
         const storagePath = `Graphic/${runId}/slide-${i + 1}-composed.png`
         const { error: uploadError } = await serviceClient.storage
           .from('A47')
@@ -437,9 +417,6 @@ export async function POST(
             contentType: 'image/png',
             upsert: true,
           })
-
-        // Release the buffer immediately after upload to free memory
-        composedBuffer = null
 
         if (uploadError) {
           console.error(`[render-figma-slides] Compose upload failed slide ${i + 1}:`, uploadError.message)
@@ -460,12 +437,18 @@ export async function POST(
         composedUrls.push(firstLayerUrl)
       }
 
-      // Progressive save: update DB after each slide so frontend polling sees progress
-      if (composedUrls.filter(u => u).length > 0) {
-        await serviceClient
+      // Progressive save: only write when count of successful URLs grew since last write.
+      // Skips redundant updates when an iteration only pushed an empty fallback.
+      const successCount = composedUrls.filter(u => u).length
+      if (successCount > lastSavedCount) {
+        const { error: progressError } = await serviceClient
           .from('content_outputs')
           .update({ generated_image_urls: composedUrls })
           .eq('id', contentOutput.id)
+        if (progressError) {
+          console.error(`[render-figma-slides] Progressive save failed at slide ${i + 1}:`, progressError.message)
+        }
+        lastSavedCount = successCount
       }
     }
 

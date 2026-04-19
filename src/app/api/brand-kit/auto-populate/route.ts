@@ -112,23 +112,21 @@ export async function POST(req: Request) {
     if (extractedFonts.length > 0) {
       uniqueParts.unshift(`Fonts: ${extractedFonts.join(', ')}`)
     }
-    // Truncate at the last complete sentence within the limit
+    // Prefer sentence boundary for readability; fall back to word boundary if the
+    // nearest sentence break is too aggressive (i.e. would discard >40% of content).
+    const MAX_GUIDELINES_CHARS = 5000
+    const MIN_KEEP_ON_SENTENCE_BREAK = Math.round(MAX_GUIDELINES_CHARS * 0.6)
     let guidelines = uniqueParts.join('\n\n')
-    if (guidelines.length > 5000) {
-      const truncated = guidelines.slice(0, 5000)
-      // Find the last sentence-ending punctuation
+    if (guidelines.length > MAX_GUIDELINES_CHARS) {
+      const truncated = guidelines.slice(0, MAX_GUIDELINES_CHARS)
       const lastSentenceEnd = Math.max(
         truncated.lastIndexOf('. '),
         truncated.lastIndexOf('.\n'),
         truncated.lastIndexOf('.)'),
       )
-      if (lastSentenceEnd > 3000) {
-        guidelines = truncated.slice(0, lastSentenceEnd + 1)
-      } else {
-        // Fallback: cut at last newline
-        const lastNewline = truncated.lastIndexOf('\n')
-        guidelines = lastNewline > 3000 ? truncated.slice(0, lastNewline) : truncated
-      }
+      guidelines = lastSentenceEnd >= MIN_KEEP_ON_SENTENCE_BREAK
+        ? truncated.slice(0, lastSentenceEnd + 1)
+        : truncated.replace(/\s+\S*$/, '')
     }
 
     let layoutStyle = 'modern and clean'

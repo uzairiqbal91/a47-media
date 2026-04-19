@@ -339,9 +339,11 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
     }, [])
 
     const handleDragEnd = useCallback((layerId: string, canvasX: number, canvasY: number, e: Konva.KonvaEventObject<DragEvent>) => {
+      // Always clear start ref so a cancelled or no-op drag doesn't leak state into the next drag.
+      const start = dragStartRef.current
+      dragStartRef.current = null
       if (!interactive || !onLayerChange) return
       const node = e.target
-      const start = dragStartRef.current
       if (!start) {
         onLayerChange(layerId, { x: Math.round(canvasX), y: Math.round(canvasY) })
         return
@@ -352,7 +354,6 @@ export const KonvaTemplateRenderer = forwardRef<KonvaTemplateRendererHandle, Kon
         x: Math.round(canvasX + deltaX),
         y: Math.round(canvasY + deltaY),
       })
-      dragStartRef.current = null
     }, [interactive, onLayerChange])
 
 
