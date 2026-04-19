@@ -50,6 +50,7 @@ export function InternalTemplateCard({ template }: InternalTemplateCardProps) {
         <a
           href={template.downloadUrl}
           download
+          rel="noopener noreferrer"
           className="inline-flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-[8px] font-semibold hover:brightness-110 transition-all duration-300 text-sm"
         >
           <Download className="w-4 h-4" />

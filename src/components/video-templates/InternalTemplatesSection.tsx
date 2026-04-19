@@ -8,8 +8,6 @@ import { InternalTemplateCard } from './InternalTemplateCard'
 export function InternalTemplatesSection() {
   const [expanded, setExpanded] = useState(false)
 
-  if (A47_INTERNAL_TEMPLATES.length === 0) return null
-
   return (
     <div className="border-t border-border pt-6">
       <button

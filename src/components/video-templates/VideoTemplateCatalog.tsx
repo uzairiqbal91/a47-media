@@ -161,7 +161,7 @@ export function VideoTemplateCatalog({ userId, isAdmin = false }: VideoTemplateC
                       >
                         {/* Preview: hover-to-play video, fallback to image, fallback to icon */}
                         <div
-                          className="group/card relative aspect-video bg-muted/30 flex items-center justify-center overflow-hidden"
+                          className="group relative aspect-video bg-muted/30 flex items-center justify-center overflow-hidden"
                           onMouseEnter={(e) => {
                             const video = e.currentTarget.querySelector('video')
                             video?.play()
@@ -179,7 +179,7 @@ export function VideoTemplateCatalog({ userId, isAdmin = false }: VideoTemplateC
                               <img
                                 src={template.thumbnail_url}
                                 alt={template.name}
-                                className="absolute inset-0 w-full h-full object-cover z-10 pointer-events-none transition-opacity duration-200 group-hover/card:opacity-0"
+                                className="absolute inset-0 w-full h-full object-cover z-10 pointer-events-none transition-opacity duration-200 group-hover:opacity-0"
                               />
                             )}
                             <video

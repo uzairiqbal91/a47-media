@@ -86,5 +86,4 @@ ffmpeg -i preview.mp4 -ss 2 -frames:v 1 -vf "scale=480:-2" thumbnail.png
 
 - Template card: `src/components/video-templates/VideoTemplateCatalog.tsx`
 - VideoCard hover pattern (original): `src/components/ai-videos/VideoCard.tsx:171-189`
-- Contamination mitigation plan: `/Users/kenooimh/Documents/ComfyUI/docs/plans/2026-04-14-video-supabase-contamination-mitigation-plan.md`
 - Brainstorm: `docs/brainstorms/2026-04-15-template-preview-video-brainstorm.md`
