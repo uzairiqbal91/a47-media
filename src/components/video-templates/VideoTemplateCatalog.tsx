@@ -6,6 +6,7 @@ import { Film, Check, AlertTriangle, Copy, CheckCheck, ChevronDown, ChevronUp } 
 import { Button } from '@/components/ui/button'
 import { ArticleCombobox } from './ArticleCombobox'
 import { TemplateUploadForm } from './TemplateUploadForm'
+import { InternalTemplatesSection } from './InternalTemplatesSection'
 import type { VideoOverlayTemplate, VideoOverlayTemplateCategory } from '@/types'
 
 interface VideoTemplateCatalogProps {
@@ -114,6 +115,9 @@ export function VideoTemplateCatalog({ userId, isAdmin = false }: VideoTemplateC
 
   return (
     <div className="space-y-8">
+      {/* A47 Internal Templates */}
+      <InternalTemplatesSection />
+
       {/* Article Combobox */}
       <ArticleCombobox
         userId={userId}
@@ -157,7 +161,7 @@ export function VideoTemplateCatalog({ userId, isAdmin = false }: VideoTemplateC
                       >
                         {/* Preview: hover-to-play video, fallback to image, fallback to icon */}
                         <div
-                          className="aspect-video bg-muted/30 flex items-center justify-center overflow-hidden"
+                          className="group/card relative aspect-video bg-muted/30 flex items-center justify-center overflow-hidden"
                           onMouseEnter={(e) => {
                             const video = e.currentTarget.querySelector('video')
                             video?.play()
@@ -168,6 +172,16 @@ export function VideoTemplateCatalog({ userId, isAdmin = false }: VideoTemplateC
                           }}
                         >
                           {template.preview_video_url ? (
+                            <>
+                            {/* Thumbnail overlay — fades out on hover to reveal video */}
+                            {template.thumbnail_url && (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={template.thumbnail_url}
+                                alt={template.name}
+                                className="absolute inset-0 w-full h-full object-cover z-10 pointer-events-none transition-opacity duration-200 group-hover/card:opacity-0"
+                              />
+                            )}
                             <video
                               src={template.preview_video_url}
                               muted
@@ -176,6 +190,7 @@ export function VideoTemplateCatalog({ userId, isAdmin = false }: VideoTemplateC
                               preload="metadata"
                               className="w-full h-full object-cover"
                             />
+                            </>
                           ) : template.thumbnail_url ? (
                             // eslint-disable-next-line @next/next/no-img-element
                             <img

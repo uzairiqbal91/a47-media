@@ -27,6 +27,7 @@ npm run build              # Production build
 ## Critical Gotchas
 
 ### Database
+- **Table naming**: Project has 7+ "templates" tables. NEVER create a new table named just `*_templates` without checking for collisions first. Use domain prefix: `video_`, `figma_`, `podcast_`, etc.
 - **publishers table**: Query with `.eq('id', user.id)` -- NOT `.eq('publisher_id', user.id)`. The `publisher_id` column on `publishers` is unused (always NULL).
 - **brand_kits**: MUST include `.eq('publisher_id', user.id)`. Handle PGRST116 -- `.single()` without filter causes 406.
 - **Privacy filters**: `.or('source_type.eq.editorial,publisher_id.eq.${user.id}')` for article queries.
@@ -100,13 +101,21 @@ npm run build              # Production build
 - **Enhanced monitor-queue.ts (Mar 25, 2026)**: Per-video completion events with timing breakdown (queue wait vs generation), rolling P50/P95, reupload status tracking, slot utilization %. Reads from `test-users.json` first, paginated auth API fallback. All `.in()` queries batched at 50.
 
 ### AE Template Catalog (Video Overlay Templates)
-- **Page**: `/dashboard/video-templates` — browse, upload, and select AE templates for video overlay generation.
+- **Page**: `/dashboard/templates?tab=video-templates` (tab under Templates, NOT a separate sidebar page).
 - **Table**: `video_overlay_templates` (renamed from `ae_templates` to avoid contamination with 8 other "templates" tables).
-- **Storage**: Split buckets — `video_overlay_templates` (private, licensed .aep files) + `video_overlay_previews` (public, preview images).
-- **API**: POST `/api/ae-templates` — service_role for writes, anon client with RLS for reads.
+- **Storage**: Split buckets — `video_overlay_templates` (private, licensed .aep files) + `video_overlay_previews` (public, preview images/videos). Licensed .aep files must NEVER be in a public bucket.
+- **API**: POST `/api/ae-templates` — admin-gated via `NEXT_PUBLIC_ADMIN_USER_IDS` env var, service_role for writes, anon client with RLS for reads.
 - **Upload flow**: Drag .aep → optional `scan_ae_template` JSON paste auto-fills metadata → .aep to private bucket, preview to public bucket → service_role INSERT.
 - **Command generator**: Generates `/video news-presenter --overlay <template>` commands with shell-escaped URLs (C3 security fix).
-- **Preview video**: Hover-to-play video previews on template cards via HTML5 `<video>` with `preload="metadata"`.
+- **Preview video**: Hover-to-play on cards. Thumbnail PNG overlay with `group-hover/card:opacity-0` fade (`poster` attr doesn't work after first play). Preview generation: `ffmpeg -i render.mp4 -vf "scale=480:-2" -crf 28 -an -t 5 preview.mp4`
+
+### A47 Internal Downloadable Templates (Apr 2026)
+- **Location**: Collapsible "A47 Internal Templates" section at the top of Video Templates tab (`/dashboard/templates?tab=video-templates`)
+- **Config**: `src/components/video-templates/a47-internal-templates.ts` — hardcoded `A47_INTERNAL_TEMPLATES` array. To add a template, edit this file only.
+- **Components**: `InternalTemplatesSection.tsx` (collapsible wrapper) → `InternalTemplateCard.tsx` (download card with ZIP button + copyable Claude Code command)
+- **Storage**: Templates live in public bucket `video_gen_A47/A47/templates/` — direct `<a href download>`, no API route needed.
+- **Current templates**: `weekly-replay-template-latest.zip` (`/video weekly-replay` command)
+- **Not DB-driven**: No table, no migration, no RLS. Pure frontend config.
 
 ### AI Images (safety-critical only — full details in [ARCHITECTURE.md](docs/ARCHITECTURE.md))
 - **Seedream `image` parameter**: Reference image URL passed as `image` field in API body.
