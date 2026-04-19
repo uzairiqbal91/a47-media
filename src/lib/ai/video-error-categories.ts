@@ -6,46 +6,67 @@ export interface VideoError {
 }
 
 const ERROR_PATTERNS: Array<{ patterns: string[]; label: string; suggestion: string }> = [
+  // Face rejection — MUST be before content policy (face errors contain 'sensitive')
   {
-    patterns: ['content policy', 'moderation', 'safety', 'prohibited', 'sensitive', 'nsfw', 'violat'],
+    patterns: ['sensitivecontent', 'sensitive content detected', 'privacyinformation', 'real person face', 'face detected'],
+    label: 'Real faces not supported',
+    suggestion: 'Seedance 2.0 does not allow real human faces in reference uploads. Use illustrated, cartoon, or non-photorealistic images instead.',
+  },
+  {
+    patterns: ['content policy', 'moderation', 'safety', 'prohibited', 'nsfw', 'violat', 'datainspectionfailed', 'ip infringement'],
     label: 'Content policy violation',
-    suggestion: 'Try rephrasing — avoid restricted subjects.',
+    suggestion: 'Your prompt or reference image was flagged. Remove any violence, nudity, or copyrighted characters and try again.',
   },
   {
     patterns: ['timed out', 'timeout', 'timed_out'],
     label: 'Generation timed out',
-    suggestion: 'Try a simpler prompt or shorter duration.',
+    suggestion: 'Generation took too long. Try a shorter duration (5s), simpler scene, or switch to a different model.',
   },
   {
     patterns: ['rate limit', '429', 'too many', 'throttl'],
     label: 'Service busy',
-    suggestion: 'Please try again in a few minutes.',
+    suggestion: 'Too many requests right now. Wait a minute and try again, or switch to a different model.',
   },
   {
     patterns: ['expired'],
     label: 'Job expired',
-    suggestion: 'Please try again.',
+    suggestion: 'This job expired before completing. Try again — if it keeps happening, try a shorter duration.',
   },
   {
     patterns: ['model', 'unsupported', 'no longer supported'],
     label: 'Model unavailable',
-    suggestion: 'Try a different model.',
+    suggestion: 'This model is currently unavailable. Switch to Wan 2.7 T2V or another available model.',
   },
   {
-    patterns: ['invalid', 'ssrf', 'video url', 'download failed'],
-    label: 'Download error',
-    suggestion: 'Please try again.',
+    patterns: ['pixel count', 'resolution not supported'],
+    label: 'Invalid resolution',
+    suggestion: 'Reference video resolution must be 480p–720p. Resize your video and try again.',
+  },
+  {
+    patterns: ['resource download failed', 'download failed', 'video url'],
+    label: 'Reference file expired',
+    suggestion: 'A reference file couldn\'t be downloaded (URL may have expired). Re-upload your reference and try again.',
+  },
+  {
+    patterns: ['too large', '413', 'payload too large', 'file size'],
+    label: 'File too large',
+    suggestion: 'Your uploaded file exceeds the size limit. Compress or resize it and try again.',
+  },
+  {
+    patterns: ['invalid', 'ssrf'],
+    label: 'Invalid input',
+    suggestion: 'One of your inputs was rejected. Check your reference files and prompt, then try again.',
   },
   {
     patterns: ['submit', 'failed to submit'],
     label: 'Submission failed',
-    suggestion: 'Check your prompt and try again.',
+    suggestion: 'Failed to submit to the AI provider. Check your prompt and try again.',
   },
 ]
 
 const DEFAULT_ERROR: VideoError = {
   label: 'Generation failed',
-  suggestion: 'Try again or simplify your prompt.',
+  suggestion: 'Something went wrong. Check the technical details below, or try a different prompt/model.',
 }
 
 export function categorizeVideoError(errorMessage: string | null | undefined): VideoError {

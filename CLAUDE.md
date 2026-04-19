@@ -61,6 +61,12 @@ npm run build              # Production build
 - **sourceImageUrls must use `/public/`**: Supabase storage URLs must include `/public/` segment.
 - **Do NOT inject `news.image_scrape_url`** -- external URLs unreachable from VPS. Only Seedream URLs from callback.
 
+### AI Videos — Error Messaging (Apr 2026)
+- **Error categories**: `src/lib/ai/video-error-categories.ts` — pattern-matched categories with actionable suggestions. Order matters: face rejection BEFORE generic content policy.
+- **Face rejection**: Seedance 2.0 rejects real human faces in reference uploads (`InputImageSensitiveContentDetected` / `PrivacyInformation`). Separate from generic "content policy" — tells users to use illustrated/non-photorealistic images.
+- **413 handling**: Caught in `ReferenceUploadZone.tsx`, `VideoGeneratorForm.tsx`, `AiVideoStudio.tsx` — shows file size vs limit.
+- **Refine button**: Hidden via `{false && ...}` in `VideoLightbox.tsx` — code stays, not shown to users yet.
+
 ### AI Videos (safety-critical only — full details in [AI-VIDEOS.md](docs/AI-VIDEOS.md))
 - **Seedance poll response path**: `data.content.video_url` (NOT `data.output.video_url`).
 - **SSRF allowlist**: `ALLOWED_VIDEO_HOSTS` in `ai-video-providers.ts` — must include `volces.com` (Seedance) and `oss-accelerate.aliyuncs.com` (DashScope). Uses `hostname === h || hostname.endsWith('.'+h)`. DashScope uses variable subdomains (`dashscope-{hash}.oss-accelerate.aliyuncs.com`) — use base domain wildcarding.

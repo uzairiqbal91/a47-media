@@ -375,7 +375,8 @@ export function VideoLightbox({
                 <RotateCcw className="h-3.5 w-3.5 mr-1.5" />
                 Reuse Prompt
               </Button>
-              {(isCompleted || isFailed) && (
+              {/* Refine button hidden — feature not ready for users yet */}
+              {false && (isCompleted || isFailed) && (
                 <Button
                   size="sm"
                   variant="ghost"

@@ -574,7 +574,7 @@ export async function POST(req: NextRequest) {
           if (errDetail.includes('InvalidParameter') && errDetail.includes('pixel count')) {
             errMsg = 'Video resolution not supported. Reference videos must be 480p–720p (640×640 to ~834×1112 pixels).'
           } else if (errDetail.includes('InputImageSensitiveContentDetected') || errDetail.includes('PrivacyInformation')) {
-            errMsg = 'Real person faces are not supported in reference mode. Use first & last frame mode instead, or use non-photorealistic images.'
+            errMsg = 'Real person faces detected. Seedance 2.0 does not allow real human faces in reference uploads. Use illustrated or non-photorealistic images instead.'
           } else if (errDetail.includes('resource download failed')) {
             errMsg = 'Failed to download reference file. The URL may have expired — please re-upload and try again.'
           }

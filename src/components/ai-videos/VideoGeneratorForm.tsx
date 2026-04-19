@@ -430,6 +430,10 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       formData.append('file', file)
       const res = await fetch('/api/ai-videos/upload-frame', { method: 'POST', body: formData })
       if (!res.ok) {
+        if (res.status === 413) {
+          toast.error(`Image too large (${(file.size / 1024 / 1024).toFixed(1)}MB). Maximum is 4MB. Resize or compress the image.`)
+          return
+        }
         const { error } = await res.json().catch(() => ({ error: 'Upload failed' }))
         toast.error(error ?? 'Failed to upload image')
         return

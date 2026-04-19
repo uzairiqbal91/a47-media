@@ -160,6 +160,13 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
         return
       }
 
+      if (res.status === 413) {
+        toast.error('Upload too large', {
+          description: 'One of your files exceeds the size limit. Compress or resize it and try again.',
+        })
+        return
+      }
+
       if (!res.ok) {
         const { error } = await res.json().catch(() => ({ error: 'Unknown error' }))
         toast.error(error ?? 'Failed to start generation')

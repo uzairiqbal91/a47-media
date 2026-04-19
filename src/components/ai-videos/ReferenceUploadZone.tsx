@@ -181,6 +181,9 @@ export function ReferenceUploadZone({ references, onChange, mode, onModeChange, 
     try {
       const res = await fetch('/api/ai-videos/upload-frame', { method: 'POST', body: formData })
       if (!res.ok) {
+        if (res.status === 413) {
+          throw new Error(`Image too large (${(file.size / 1024 / 1024).toFixed(1)}MB). Maximum is 4MB. Resize or compress the image.`)
+        }
         const data = await res.json().catch(() => ({}))
         throw new Error(data.error || 'Upload failed')
       }
@@ -198,6 +201,9 @@ export function ReferenceUploadZone({ references, onChange, mode, onModeChange, 
     try {
       const res = await fetch('/api/ai-videos/upload-audio', { method: 'POST', body: formData })
       if (!res.ok) {
+        if (res.status === 413) {
+          throw new Error(`Audio too large (${(file.size / 1024 / 1024).toFixed(1)}MB). Maximum is 15MB.`)
+        }
         const data = await res.json().catch(() => ({}))
         throw new Error(data.error || 'Upload failed')
       }
@@ -226,7 +232,12 @@ export function ReferenceUploadZone({ references, onChange, mode, onModeChange, 
         headers: { 'Content-Type': file.type },
         body: file,
       })
-      if (!uploadRes.ok) throw new Error('Direct upload to storage failed')
+      if (!uploadRes.ok) {
+        if (uploadRes.status === 413) {
+          throw new Error(`Video too large (${(file.size / 1024 / 1024).toFixed(1)}MB). Maximum is 50MB.`)
+        }
+        throw new Error('Direct upload to storage failed')
+      }
       return publicUrl
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to upload video')
