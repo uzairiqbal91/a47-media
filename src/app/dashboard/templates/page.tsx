@@ -408,9 +408,11 @@ export default function TemplatesPage() {
         </TabsContent>
 
         {/* Video Templates Tab */}
-        <TabsContent value="video-templates" className="space-y-6">
+        <TabsContent value="video-templates" className="space-y-8">
           {userId ? (
-            <VideoTemplateCatalog userId={userId} isAdmin={isAdmin} />
+            <>
+              <VideoTemplateCatalog userId={userId} isAdmin={isAdmin} />
+            </>
           ) : (
             <div className="flex items-center justify-center h-64">
               <Loader2 className="w-8 h-8 animate-spin text-primary" />

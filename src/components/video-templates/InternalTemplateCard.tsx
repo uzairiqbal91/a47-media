@@ -1,63 +1,112 @@
 'use client'
 
-import { Download } from 'lucide-react'
-import { CopyButton } from '@/components/ui/CopyButton'
+import { ExternalLink } from 'lucide-react'
+import { cn } from '@/lib/utils'
 import type { DownloadableTemplate } from './a47-internal-templates'
 
 interface InternalTemplateCardProps {
   template: DownloadableTemplate
+  isSelected: boolean
+  onSelect: () => void
 }
 
-export function InternalTemplateCard({ template }: InternalTemplateCardProps) {
-  return (
-    <div className="rounded-lg border bg-card p-6 shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)] hover:shadow-[0px_30px_40px_0px_rgba(0,0,0,0.1)] hover:-translate-y-1 transition-all duration-300">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h3 className="text-sm font-bold text-foreground font-display truncate">
-            {template.name}
-          </h3>
-          <p className="text-xs text-muted-foreground font-sans mt-1 line-clamp-2">
-            {template.description}
-          </p>
-        </div>
-        {template.fileSize && (
-          <span className="text-xs bg-muted rounded-full px-2 py-0.5 text-muted-foreground font-sans whitespace-nowrap">
-            {template.fileSize}
-          </span>
-        )}
-      </div>
+export function InternalTemplateCard({ template, isSelected, onSelect }: InternalTemplateCardProps) {
+  const hasPreview = template.previewVideoUrl || template.previewImageUrl
 
-      {template.tags && template.tags.length > 0 && (
-        <div className="flex flex-wrap gap-1.5 mt-3">
-          {template.tags.map(tag => (
-            <span
-              key={tag}
-              className="text-xs bg-muted rounded-full px-2 py-0.5 text-muted-foreground font-sans"
-            >
-              {tag}
-            </span>
-          ))}
+  return (
+    <button
+      type="button"
+      onClick={onSelect}
+      className={cn(
+        'relative flex flex-col rounded-xl text-left transition-all overflow-hidden w-full',
+        isSelected
+          ? 'ring-2 ring-primary border-2 border-primary bg-primary/5'
+          : 'border border-border bg-background/60 hover:bg-muted/50 hover:border-muted-foreground/20'
+      )}
+    >
+      {/* Preview — hover to play, loops silently */}
+      {hasPreview && (
+        <div
+          className="group relative aspect-video bg-muted overflow-hidden"
+          onMouseEnter={(e) => { e.currentTarget.querySelector('video')?.play() }}
+          onMouseLeave={(e) => {
+            const video = e.currentTarget.querySelector('video')
+            if (video) { video.pause(); video.currentTime = 0 }
+          }}
+        >
+          {template.previewVideoUrl ? (
+            <>
+              {template.previewImageUrl && (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={template.previewImageUrl}
+                  alt={`${template.name} preview`}
+                  className="absolute inset-0 w-full h-full object-cover z-10 pointer-events-none transition-opacity duration-200 group-hover:opacity-0"
+                />
+              )}
+              <video
+                src={template.previewVideoUrl}
+                muted
+                loop
+                playsInline
+                preload="metadata"
+                className="w-full h-full object-cover"
+              />
+            </>
+          ) : (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={template.previewImageUrl}
+              alt={`${template.name} preview`}
+              className="w-full h-full object-cover"
+            />
+          )}
         </div>
       )}
 
-      <div className="mt-4 rounded-xl border border-border bg-muted/20 p-3">
-        <pre className="text-xs font-mono text-foreground whitespace-pre-wrap break-all">
-          {template.command}
-        </pre>
+      {/* Info */}
+      <div className="p-3 flex-1">
+        <p className="text-sm font-bold text-foreground font-display truncate">{template.name}</p>
+        {template.description && (
+          <p className="text-xs text-muted-foreground font-sans mt-0.5 line-clamp-2">
+            {template.description}
+          </p>
+        )}
+        {template.tags && template.tags.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 mt-2">
+            {template.tags.map(tag => (
+              <span
+                key={tag}
+                className="text-xs bg-muted rounded-full px-2 py-0.5 text-muted-foreground font-sans"
+              >
+                {tag}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {template.previewLinkUrl && (
+          <a
+            href={template.previewLinkUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            className="inline-flex items-center gap-1 mt-2 text-xs text-primary hover:underline font-sans"
+          >
+            {template.previewLinkLabel ?? 'View full'}
+            <ExternalLink className="w-3 h-3" />
+          </a>
+        )}
       </div>
 
-      <div className="mt-4 flex items-center gap-3">
-        <a
-          href={template.downloadUrl}
-          download
-          rel="noopener noreferrer"
-          className="inline-flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-[8px] font-semibold hover:brightness-110 transition-all duration-300 text-sm"
-        >
-          <Download className="w-4 h-4" />
-          Download ZIP
-        </a>
-        <CopyButton text={template.command} className="text-sm" />
-      </div>
-    </div>
+      {/* Selected checkmark */}
+      {isSelected && (
+        <div className="absolute top-2 right-2 w-5 h-5 rounded-full bg-primary flex items-center justify-center z-20">
+          <svg className="w-3 h-3 text-primary-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+          </svg>
+        </div>
+      )}
+    </button>
   )
 }

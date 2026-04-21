@@ -118,6 +118,18 @@ export type {
 } from './database'
 
 // ============================================
+// PRESENTER / VOICE TYPES
+// ============================================
+export type {
+  Presenter,
+  PresenterBackground,
+  PresenterComposite,
+  TtsVoice,
+  ElevenLabsModel,
+  VideoVoice,
+} from './database'
+
+// ============================================
 // VIDEO TYPES
 // ============================================
 export type {

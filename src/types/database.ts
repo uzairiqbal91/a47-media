@@ -298,9 +298,12 @@ export interface Presenter {
   video_prompt_base: string
   negative_prompt: string
   thumbnail_url: string | null
+  heygen_image_key: string | null
+  heygen_talking_photo_id: string | null
   is_active: boolean
   sort_order: number
   created_at: string
+  updated_at: string
 }
 
 export interface PresenterBackground {
@@ -331,6 +334,26 @@ export interface TtsVoice {
   description: string | null
   sample_url: string | null
   is_active: boolean
+}
+
+// ============================================
+// VIDEO VOICES (ElevenLabs voice registry)
+// ============================================
+
+export type ElevenLabsModel = 'eleven_multilingual_v2' | 'eleven_flash_v2_5'
+
+export interface VideoVoice {
+  id: string
+  name: string
+  slug: string
+  elevenlabs_voice_id: string
+  elevenlabs_model: ElevenLabsModel
+  sample_url: string | null
+  created_by: string | null
+  is_default: boolean
+  status: 'active' | 'inactive'
+  created_at: string
+  updated_at: string
 }
 
 // ============================================

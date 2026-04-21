@@ -102,6 +102,22 @@ npm run build              # Production build
 - **Stress test status endpoint**: `/api/stress-test-status` — env-var gated (no production guard). Set `STRESS_TEST_STATUS_TOKEN` on Vercel to enable, remove to disable (returns 404). Access: `?token=<value>` or `Authorization: Bearer <value>`. Shows video/image stats, timing P50/P95, account distribution, webhook vs poll split. Reads test user IDs from `test-users.json` (fast) or falls back to paginated `listUsers`. Queries batched at 50 IDs via `queryInChunks()`.
 - **Enhanced monitor-queue.ts (Mar 25, 2026)**: Per-video completion events with timing breakdown (queue wait vs generation), rolling P50/P95, reupload status tracking, slot utilization %. Reads from `test-users.json` first, paginated auth API fallback. All `.in()` queries batched at 50.
 
+### Presenter & Voice Registry + Command Builder (Apr 20, 2026)
+- **Page**: `/dashboard/templates?tab=video-templates` — `VideoCommandBuilder` component rendered below `VideoTemplateCatalog` (separated by a divider).
+- **DB**: `presenters` table extended with `heygen_image_key`, `heygen_talking_photo_id`, `updated_at`. New `video_voices` table stores ElevenLabs voices (slug, name, model, `elevenlabs_voice_id` — server-only). Migration: `supabase/migrations/20260420_presenter_voice_registry.sql`.
+- **System vs custom presenters**: `SYSTEM_PRESENTER_SLUGS = new Set(['ali', 'aisha'])`. System presenters use `--presenter slug` in generated command. Custom presenters use `--presenter "portrait_url"` (SKILL.md Step 1 downloads from URL). Never use portrait URL for system presenters — they have pre-uploaded HeyGen talking photo IDs.
+- **Voice ID security**: `elevenlabs_voice_id` is NEVER returned to the client. Command builder fetches it on-demand via `GET /api/video-voices/[slug]/resolve` (auth-gated) just before copying the command. Client state only holds slug + display name.
+- **Dual-bucket portrait upload**: New presenters upload portrait to BOTH `A47` bucket (frontend display) AND `video_gen_A47` bucket (worker access). Both uploads run in parallel. On INSERT failure, `Promise.allSettled` cleans up both. Portraits go to `presenters/<slug>/portrait.<ext>` in each bucket.
+- **Slug immutability**: DB trigger `prevent_slug_change()` on both `presenters` and `video_voices` tables prevents slug changes after creation (slugs are used in command output and storage paths).
+- **API routes**:
+  - `POST /api/presenters` — FormData upload (4MB limit), dual-bucket parallel upload, returns `{ id, slug, name, thumbnail_url }`. Uses `createServiceClient()` for slug uniqueness check before upload.
+  - `POST /api/video-voices` — JSON body with Zod validation, validates ElevenLabs voice ID against ElevenLabs API before insert, returns voice without `elevenlabs_voice_id`.
+  - `GET /api/video-voices/[slug]/resolve` — returns `{ voiceId }` only. Used by command builder at copy time.
+- **Components**: `PresenterSelector.tsx` (grid, `ring-2 ring-primary` selection), `VoiceSelector.tsx` (list), `AddPresenterDialog.tsx` (drag-drop portrait upload + AbortController on close), `AddVoiceDialog.tsx` (ElevenLabs ID + model picker), `VideoCommandBuilder.tsx` (assembles full command).
+- **SKILL.md fix (Apr 20)**: Step 4 `VOICE_ID` was hardcoded to Liam (`TX3LPaxmHKxFdv7VOQHJ`). Fixed to reference `<voice_id_from_step1>` so `--voice` flag is honoured. File: `~/.claude/skills/video/SKILL.md`.
+- **Seeded voices**: Liam (`TX3LPaxmHKxFdv7VOQHJ`, `eleven_multilingual_v2`) seeded as system default (`created_by = NULL`). Shown as "Default" badge.
+- **Default presenter/voice in command**: Ali + Liam are excluded from flags (SKILL.md defaults). Only non-default selections add `--presenter` / `--voice` flags.
+
 ### AE Template Catalog (Video Overlay Templates)
 - **Page**: `/dashboard/templates?tab=video-templates` (tab under Templates, NOT a separate sidebar page).
 - **Table**: `video_overlay_templates` (renamed from `ae_templates` to avoid contamination with 8 other "templates" tables).
@@ -111,13 +127,21 @@ npm run build              # Production build
 - **Command generator**: Generates `/video news-presenter --overlay <template>` commands with shell-escaped URLs (C3 security fix).
 - **Preview video**: Hover-to-play on cards. Thumbnail PNG overlay with `group-hover/card:opacity-0` fade (`poster` attr doesn't work after first play). Preview generation: `ffmpeg -i render.mp4 -vf "scale=480:-2" -crf 28 -an -t 5 preview.mp4`
 
-### A47 Internal Downloadable Templates (Apr 2026)
-- **Location**: Collapsible "A47 Internal Templates" section at the top of Video Templates tab (`/dashboard/templates?tab=video-templates`)
-- **Config**: `src/components/video-templates/a47-internal-templates.ts` — hardcoded `A47_INTERNAL_TEMPLATES` array. To add a template, edit this file only.
-- **Components**: `InternalTemplatesSection.tsx` (collapsible wrapper) → `InternalTemplateCard.tsx` (download card with ZIP button + copyable Claude Code command)
-- **Storage**: Templates live in public bucket `video_gen_A47/A47/templates/` — direct `<a href download>`, no API route needed.
-- **Current templates**: `weekly-replay-template-latest.zip` (`/video weekly-replay` command)
+### A47 Internal Downloadable Templates (Apr 2026, updated Apr 20)
+- **Location**: "A47 Internal Templates" section at the top of Video Templates tab (`/dashboard/templates?tab=video-templates`)
+- **Config**: `src/components/video-templates/a47-internal-templates.ts` — hardcoded `A47_INTERNAL_TEMPLATES` array. To add a template, edit this file only. Fields: `id`, `name`, `description`, `downloadUrl`, `command`, `commandTrailingFlags?`, `minUrls?`, `maxUrls?`, `fileSize?`, `tags?`, `previewVideoUrl?`, `previewImageUrl?`, `previewLinkUrl?`, `previewLinkLabel?`.
+- **Flow**: User selects a template card → sub-section expands below with Article URL(s) + Presenter + Voice + generated command. Nothing shows until a template is selected.
+- **Components**: `InternalTemplatesSection.tsx` → `InternalTemplateCard.tsx` (selectable, hover-to-play preview) + `InternalTemplateSubSection.tsx` (config panel) → `VideoCommandBuilder.tsx`
+- **ZIP download**: "Download ZIP" button in section header (disabled until card selected). Opens `DownloadPasswordModal.tsx` → `POST /api/internal-templates/download` validates password server-side → returns `{ downloadUrl }` → `<a download>` click (avoids popup blocker). Password in `INTERNAL_TEMPLATE_PASSWORD` env var (current: `a47media`). **Never** use `NEXT_PUBLIC_` for this — server-side only.
+- **Preview**: Hover-to-play video (muted, looping, resets on mouse-leave). Thumbnail fades on hover (`group-hover:opacity-0`). Upload previews to `video_gen_A47/A47/templates/<id>-preview.mp4` and `.jpg`.
+- **Weekly Replay command format**: `/video news-presenter "url1" "url2" ... --format weekly-replay` — takes **2–4 article URLs** (from SKILL.md). Config: `minUrls: 2, maxUrls: 4`. `VideoCommandBuilder` shows multi-URL input rows when `maxUrls > 1`.
+- **Video Templates tab**: Overlay/Caption/Intro/Outro catalog and Article combobox are **hidden** — too confusing. Only `InternalTemplatesSection` + admin upload shown.
+- **Admin overlay upload**: `VideoTemplateCatalog` renders a password-gated "Upload Overlay Template (Admin)" accordion (admin user IDs only). Password in `NEXT_PUBLIC_ADMIN_UPLOAD_PASSWORD` env var (current: `admin`).
+- **Voice preview**: `VoiceSelector` shows a speaker icon per voice when `sample_url` is set. Click plays ElevenLabs `preview_url` MP3 (hosted on `storage.googleapis.com`). One-at-a-time via shared `audioRef`. New voices auto-get `sample_url` from ElevenLabs API on insert. `storage.googleapis.com` must be in `media-src` CSP (see `next.config.js`).
+- **CSP**: `next.config.js` `media-src` includes `https://storage.googleapis.com` — required for ElevenLabs voice previews. Changes to `next.config.js` require `npm run dev` restart.
+- **Storage**: Templates live in public bucket `video_gen_A47/A47/templates/`.
 - **Not DB-driven**: No table, no migration, no RLS. Pure frontend config.
+- **Env vars to set on Vercel**: `INTERNAL_TEMPLATE_PASSWORD=a47media`, `NEXT_PUBLIC_ADMIN_UPLOAD_PASSWORD=admin`
 
 ### AI Images (safety-critical only — full details in [ARCHITECTURE.md](docs/ARCHITECTURE.md))
 - **Seedream `image` parameter**: Reference image URL passed as `image` field in API body.
