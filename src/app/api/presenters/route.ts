@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { SLUG_REGEX } from '@/lib/validation/presenter-voice'
 
 export const maxDuration = 30
 export const dynamic = 'force-dynamic'
 
-const SLUG_REGEX = /^[a-z0-9][a-z0-9-]{0,28}[a-z0-9]$/
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 const ALLOWED_EXTS = ['jpg', 'jpeg', 'png', 'webp']
 const MAX_SIZE = 4 * 1024 * 1024 // 4MB (Vercel API route limit is 4.5MB; margin for FormData overhead)

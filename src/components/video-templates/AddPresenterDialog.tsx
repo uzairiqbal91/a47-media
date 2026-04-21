@@ -8,28 +8,19 @@ import { Label } from '@/components/ui/label'
 import { Avatar, AvatarImage, AvatarFallback } from '@/components/ui/avatar'
 import { Loader2, Upload, X, Info } from 'lucide-react'
 import { toast } from 'sonner'
+import { SLUG_REGEX, generateSlug } from '@/lib/validation/presenter-voice'
 
-const SLUG_REGEX = /^[a-z0-9][a-z0-9-]{0,28}[a-z0-9]$/
 const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 const ALLOWED_EXTS = ['jpg', 'jpeg', 'png', 'webp']
 const MAX_SIZE = 4 * 1024 * 1024
-
-function generateSlug(name: string): string {
-  return name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-|-$/g, '')
-    .slice(0, 30)
-}
 
 interface AddPresenterDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   onSuccess: (presenter: { slug: string; name: string; thumbnail_url: string }) => void
-  userId: string
 }
 
-export function AddPresenterDialog({ open, onOpenChange, onSuccess, userId }: AddPresenterDialogProps) {
+export function AddPresenterDialog({ open, onOpenChange, onSuccess }: AddPresenterDialogProps) {
   const [name, setName] = useState('')
   const [slug, setSlug] = useState('')
   const [slugManual, setSlugManual] = useState(false)

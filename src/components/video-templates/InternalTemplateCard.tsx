@@ -1,5 +1,6 @@
 'use client'
 
+import { useRef } from 'react'
 import { ExternalLink } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { DownloadableTemplate } from './a47-internal-templates'
@@ -12,6 +13,24 @@ interface InternalTemplateCardProps {
 
 export function InternalTemplateCard({ template, isSelected, onSelect }: InternalTemplateCardProps) {
   const hasPreview = template.previewVideoUrl || template.previewImageUrl
+  const videoRef = useRef<HTMLVideoElement>(null)
+
+  function playPreview() {
+    const video = videoRef.current
+    if (!video) return
+    // Upgrade preload lazily so we don't fetch N × metadata requests on mount.
+    if (video.preload !== 'metadata') video.preload = 'metadata'
+    video.play().catch(() => {
+      // Autoplay policy or interrupted load — nothing to do, poster stays visible.
+    })
+  }
+
+  function stopPreview() {
+    const video = videoRef.current
+    if (!video) return
+    video.pause()
+    video.currentTime = 0
+  }
 
   return (
     <button
@@ -23,16 +42,15 @@ export function InternalTemplateCard({ template, isSelected, onSelect }: Interna
           ? 'ring-2 ring-primary border-2 border-primary bg-primary/5'
           : 'border border-border bg-background/60 hover:bg-muted/50 hover:border-muted-foreground/20'
       )}
+      onFocus={hasPreview ? playPreview : undefined}
+      onBlur={hasPreview ? stopPreview : undefined}
     >
-      {/* Preview — hover to play, loops silently */}
+      {/* Preview — hover/focus to play, loops silently */}
       {hasPreview && (
         <div
           className="group relative aspect-video bg-muted overflow-hidden"
-          onMouseEnter={(e) => { e.currentTarget.querySelector('video')?.play() }}
-          onMouseLeave={(e) => {
-            const video = e.currentTarget.querySelector('video')
-            if (video) { video.pause(); video.currentTime = 0 }
-          }}
+          onMouseEnter={playPreview}
+          onMouseLeave={stopPreview}
         >
           {template.previewVideoUrl ? (
             <>
@@ -45,11 +63,12 @@ export function InternalTemplateCard({ template, isSelected, onSelect }: Interna
                 />
               )}
               <video
+                ref={videoRef}
                 src={template.previewVideoUrl}
                 muted
                 loop
                 playsInline
-                preload="metadata"
+                preload="none"
                 className="w-full h-full object-cover"
               />
             </>

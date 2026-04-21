@@ -69,17 +69,16 @@ const VoiceRow = memo(function VoiceRow({ voice, isSelected, isPlaying, onSelect
 interface VoiceSelectorProps {
   selected: string
   onSelect: (slug: string) => void
-  userId: string
 }
 
-export function VoiceSelector({ selected, onSelect, userId }: VoiceSelectorProps) {
+export function VoiceSelector({ selected, onSelect }: VoiceSelectorProps) {
   const [voices, setVoices] = useState<VoiceListItem[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [addDialogOpen, setAddDialogOpen] = useState(false)
   const [playingSlug, setPlayingSlug] = useState<string | null>(null)
   const audioRef = useRef<HTMLAudioElement | null>(null)
 
-  const loadVoices = useCallback(async () => {
+  const loadVoices = useCallback(async (signal?: AbortSignal) => {
     setIsLoading(true)
     const supabase = createClient()
     const { data, error } = await supabase
@@ -89,6 +88,7 @@ export function VoiceSelector({ selected, onSelect, userId }: VoiceSelectorProps
       .order('is_default', { ascending: false })
       .order('name')
       .limit(50)
+    if (signal?.aborted) return
     if (error) {
       console.warn('[VoiceSelector] Fetch error:', error.message)
       setIsLoading(false)
@@ -99,40 +99,58 @@ export function VoiceSelector({ selected, onSelect, userId }: VoiceSelectorProps
   }, [])
 
   useEffect(() => {
-    let cancelled = false
-    loadVoices().then(() => { if (cancelled) return })
-    return () => { cancelled = true }
+    const ac = new AbortController()
+    loadVoices(ac.signal)
+    return () => ac.abort()
   }, [loadVoices])
 
-  // Stop playback on unmount
+  // Stop playback + release audio handlers on unmount
   useEffect(() => {
-    return () => { audioRef.current?.pause() }
+    return () => {
+      const audio = audioRef.current
+      if (!audio) return
+      audio.pause()
+      audio.onended = null
+      audio.onerror = null
+      audio.src = ''
+    }
   }, [])
 
   function handlePlayToggle(slug: string, sampleUrl: string) {
+    // Tear down whatever's currently playing so leftover onended/onerror
+    // handlers can't fire on a stale Audio and reset the wrong slug.
+    const previous = audioRef.current
+    if (previous) {
+      previous.pause()
+      previous.onended = null
+      previous.onerror = null
+      previous.src = ''
+    }
+
     if (playingSlug === slug) {
-      audioRef.current?.pause()
       setPlayingSlug(null)
       return
     }
-    audioRef.current?.pause()
+
     const audio = new Audio(sampleUrl)
     audioRef.current = audio
-    audio.play().catch(() => {}) // ignore autoplay policy errors
-    audio.onended = () => setPlayingSlug(null)
+    audio.onended = () => {
+      if (audioRef.current === audio) setPlayingSlug(null)
+    }
+    audio.onerror = () => {
+      if (audioRef.current === audio) setPlayingSlug(null)
+    }
+    audio.play().catch(() => {
+      // Autoplay policy blocked us, or the element was torn down before
+      // the promise resolved. Either way, reset UI so the button isn't stuck.
+      if (audioRef.current === audio) setPlayingSlug(null)
+    })
     setPlayingSlug(slug)
   }
 
   function handleVoiceCreated(voice: { slug: string; name: string }) {
-    setVoices(prev => [...prev, {
-      id: 'temp-' + voice.slug,
-      slug: voice.slug,
-      name: voice.name,
-      elevenlabs_model: 'eleven_multilingual_v2' as const,
-      is_default: false,
-      created_by: userId,
-      sample_url: null,
-    }])
+    // Refresh from server so the canonical row replaces any stale entry,
+    // then auto-select the newly created voice.
     onSelect(voice.slug)
     loadVoices()
   }
@@ -181,7 +199,6 @@ export function VoiceSelector({ selected, onSelect, userId }: VoiceSelectorProps
         open={addDialogOpen}
         onOpenChange={setAddDialogOpen}
         onSuccess={handleVoiceCreated}
-        userId={userId}
       />
     </div>
   )

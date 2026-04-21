@@ -14,7 +14,6 @@ const SYSTEM_PRESENTER_SLUGS = new Set(['ali', 'aisha'])
 const DEFAULT_TRAILING_FLAGS = ['--broll ai', '--layout black-bars']
 
 interface VideoCommandBuilderProps {
-  userId: string
   /** Base command (default: '/video news-presenter') */
   baseCommand?: string
   /** Flags appended after presenter/voice. Default: ['--broll ai', '--layout black-bars']. Pass [] to omit. */
@@ -25,7 +24,7 @@ interface VideoCommandBuilderProps {
   maxUrls?: number
 }
 
-export function VideoCommandBuilder({ userId, baseCommand, trailingFlags, minUrls = 1, maxUrls = 1 }: VideoCommandBuilderProps) {
+export function VideoCommandBuilder({ baseCommand, trailingFlags, minUrls = 1, maxUrls = 1 }: VideoCommandBuilderProps) {
   const isMultiUrl = maxUrls > 1
   const [articleUrl, setArticleUrl] = useState('')
   const [articleUrls, setArticleUrls] = useState<string[]>(['', '']) // start with 2 for multi-url mode
@@ -211,12 +210,10 @@ export function VideoCommandBuilder({ userId, baseCommand, trailingFlags, minUrl
         <PresenterSelector
           selected={selectedPresenter}
           onSelect={handlePresenterSelect}
-          userId={userId}
         />
         <VoiceSelector
           selected={selectedVoice}
           onSelect={handleVoiceSelect}
-          userId={userId}
         />
       </div>
 

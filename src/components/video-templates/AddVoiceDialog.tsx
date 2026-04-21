@@ -9,26 +9,15 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Loader2, ExternalLink } from 'lucide-react'
 import { toast } from 'sonner'
 import type { ElevenLabsModel } from '@/types/database'
-
-const SLUG_REGEX = /^[a-z0-9][a-z0-9-]{0,28}[a-z0-9]$/
-const VOICE_ID_REGEX = /^[a-zA-Z0-9]{15,30}$/
-
-function generateSlug(name: string): string {
-  return name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-|-$/g, '')
-    .slice(0, 30)
-}
+import { SLUG_REGEX, VOICE_ID_REGEX, generateSlug } from '@/lib/validation/presenter-voice'
 
 interface AddVoiceDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   onSuccess: (voice: { slug: string; name: string }) => void
-  userId: string
 }
 
-export function AddVoiceDialog({ open, onOpenChange, onSuccess, userId }: AddVoiceDialogProps) {
+export function AddVoiceDialog({ open, onOpenChange, onSuccess }: AddVoiceDialogProps) {
   const [name, setName] = useState('')
   const [slug, setSlug] = useState('')
   const [slugManual, setSlugManual] = useState(false)

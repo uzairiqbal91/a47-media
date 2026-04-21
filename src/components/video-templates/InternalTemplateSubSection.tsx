@@ -6,10 +6,9 @@ import { VideoCommandBuilder } from './VideoCommandBuilder'
 
 interface InternalTemplateSubSectionProps {
   template: DownloadableTemplate
-  userId: string
 }
 
-export function InternalTemplateSubSection({ template, userId }: InternalTemplateSubSectionProps) {
+export function InternalTemplateSubSection({ template }: InternalTemplateSubSectionProps) {
   return (
     <div className="mt-5 rounded-xl border border-border bg-muted/20 p-6 space-y-6">
       <div className="flex items-center justify-between">
@@ -29,7 +28,6 @@ export function InternalTemplateSubSection({ template, userId }: InternalTemplat
         )}
       </div>
       <VideoCommandBuilder
-        userId={userId}
         baseCommand={template.command}
         trailingFlags={template.commandTrailingFlags}
         minUrls={template.minUrls}

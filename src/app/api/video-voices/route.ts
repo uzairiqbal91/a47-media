@@ -1,14 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { z } from 'zod'
+import { SLUG_REGEX, VOICE_ID_REGEX } from '@/lib/validation/presenter-voice'
 
 export const maxDuration = 30
 export const dynamic = 'force-dynamic'
 
 const createVoiceSchema = z.object({
   name: z.string().min(1, 'Name is required').max(100),
-  slug: z.string().regex(/^[a-z0-9][a-z0-9-]{0,28}[a-z0-9]$/, 'Slug must be 2-30 characters, lowercase letters, numbers, and hyphens only'),
-  elevenlabs_voice_id: z.string().regex(/^[a-zA-Z0-9]{15,30}$/, 'Invalid ElevenLabs voice ID format'),
+  slug: z.string().regex(SLUG_REGEX, 'Slug must be 2-30 characters, lowercase letters, numbers, and hyphens only'),
+  elevenlabs_voice_id: z.string().regex(VOICE_ID_REGEX, 'Invalid ElevenLabs voice ID format'),
   elevenlabs_model: z.enum(['eleven_multilingual_v2', 'eleven_flash_v2_5']),
 })
 

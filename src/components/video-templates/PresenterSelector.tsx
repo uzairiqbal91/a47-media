@@ -49,15 +49,14 @@ const PresenterCard = memo(function PresenterCard({ presenter, isSelected, isSys
 interface PresenterSelectorProps {
   selected: string
   onSelect: (slug: string, thumbnailUrl: string | null) => void
-  userId: string
 }
 
-export function PresenterSelector({ selected, onSelect, userId }: PresenterSelectorProps) {
+export function PresenterSelector({ selected, onSelect }: PresenterSelectorProps) {
   const [presenters, setPresenters] = useState<PresenterListItem[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [addDialogOpen, setAddDialogOpen] = useState(false)
 
-  const loadPresenters = useCallback(async () => {
+  const loadPresenters = useCallback(async (signal?: AbortSignal) => {
     setIsLoading(true)
     const supabase = createClient()
     const { data, error } = await supabase
@@ -67,6 +66,7 @@ export function PresenterSelector({ selected, onSelect, userId }: PresenterSelec
       .order('sort_order')
       .order('name')
       .limit(100)
+    if (signal?.aborted) return
     if (error) {
       console.warn('[PresenterSelector] Fetch error:', error.message)
       setIsLoading(false)
@@ -77,23 +77,15 @@ export function PresenterSelector({ selected, onSelect, userId }: PresenterSelec
   }, [])
 
   useEffect(() => {
-    let cancelled = false
-    loadPresenters().then(() => { if (cancelled) return })
-    return () => { cancelled = true }
+    const ac = new AbortController()
+    loadPresenters(ac.signal)
+    return () => ac.abort()
   }, [loadPresenters])
 
   function handlePresenterCreated(presenter: { slug: string; name: string; thumbnail_url: string }) {
-    // Optimistic: add to local list + auto-select
-    setPresenters(prev => [...prev, {
-      id: 'temp-' + presenter.slug,
-      slug: presenter.slug,
-      name: presenter.name,
-      thumbnail_url: presenter.thumbnail_url,
-      is_active: true,
-      publisher_id: userId,
-    }])
+    // Refresh from server so the canonical row replaces any stale entry,
+    // then auto-select the newly created presenter.
     onSelect(presenter.slug, presenter.thumbnail_url)
-    // Then refresh from server for canonical data
     loadPresenters()
   }
 
@@ -119,7 +111,7 @@ export function PresenterSelector({ selected, onSelect, userId }: PresenterSelec
               key={p.id}
               presenter={p}
               isSelected={selected === p.slug}
-              isSystemDefault={p.publisher_id === null && p.slug === 'ali'}
+              isSystemDefault={p.publisher_id === null}
               onSelect={() => onSelect(p.slug, p.thumbnail_url)}
             />
           ))}
@@ -139,7 +131,6 @@ export function PresenterSelector({ selected, onSelect, userId }: PresenterSelec
         open={addDialogOpen}
         onOpenChange={setAddDialogOpen}
         onSuccess={handlePresenterCreated}
-        userId={userId}
       />
     </div>
   )

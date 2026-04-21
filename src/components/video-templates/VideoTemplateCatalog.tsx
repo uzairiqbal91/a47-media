@@ -1,13 +1,11 @@
 'use client'
 
-import { useState, useEffect, useMemo, useCallback } from 'react'
-import { createClient } from '@/lib/supabase/client'
+import { useState } from 'react'
 import { ChevronDown, ChevronUp, Lock } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { TemplateUploadForm } from './TemplateUploadForm'
 import { InternalTemplatesSection } from './InternalTemplatesSection'
-import type { VideoOverlayTemplate, VideoOverlayTemplateCategory } from '@/types'
 
 interface VideoTemplateCatalogProps {
   userId: string
@@ -17,25 +15,10 @@ interface VideoTemplateCatalogProps {
 const ADMIN_UPLOAD_PASSWORD = process.env.NEXT_PUBLIC_ADMIN_UPLOAD_PASSWORD ?? 'admin'
 
 export function VideoTemplateCatalog({ userId, isAdmin = false }: VideoTemplateCatalogProps) {
-  const [templates, setTemplates] = useState<VideoOverlayTemplate[]>([])
   const [showUpload, setShowUpload] = useState(false)
   const [uploadPasswordInput, setUploadPasswordInput] = useState('')
   const [uploadUnlocked, setUploadUnlocked] = useState(false)
   const [uploadPasswordError, setUploadPasswordError] = useState(false)
-
-  const loadTemplates = useCallback(async () => {
-    const supabase = createClient()
-    const { data } = await supabase
-      .from('video_overlay_templates')
-      .select('*')
-      .eq('status', 'active')
-      .order('created_at', { ascending: false })
-    if (data) setTemplates(data as VideoOverlayTemplate[])
-  }, [])
-
-  useEffect(() => {
-    loadTemplates().catch(() => {})
-  }, [loadTemplates])
 
   function handleUploadUnlock(e: React.FormEvent) {
     e.preventDefault()
@@ -51,7 +34,7 @@ export function VideoTemplateCatalog({ userId, isAdmin = false }: VideoTemplateC
   return (
     <div className="space-y-8">
       {/* A47 Internal Templates */}
-      <InternalTemplatesSection userId={userId} />
+      <InternalTemplatesSection />
 
       {/* Upload Section — admin only, password-protected */}
       {isAdmin && (
@@ -68,7 +51,8 @@ export function VideoTemplateCatalog({ userId, isAdmin = false }: VideoTemplateC
           {showUpload && (
             <div className="mt-4">
               {uploadUnlocked ? (
-                <TemplateUploadForm userId={userId} onUploaded={loadTemplates} />
+                // Overlay grid is intentionally hidden — no-op after upload (nothing to refresh).
+                <TemplateUploadForm userId={userId} onUploaded={() => {}} />
               ) : (
                 <form onSubmit={handleUploadUnlock} className="flex items-center gap-3 max-w-sm">
                   <Input

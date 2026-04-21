@@ -7,11 +7,7 @@ import { InternalTemplateCard } from './InternalTemplateCard'
 import { DownloadPasswordModal } from './DownloadPasswordModal'
 import { InternalTemplateSubSection } from './InternalTemplateSubSection'
 
-interface InternalTemplatesSectionProps {
-  userId: string
-}
-
-export function InternalTemplatesSection({ userId }: InternalTemplatesSectionProps) {
+export function InternalTemplatesSection() {
   const [expanded, setExpanded] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [showDownloadModal, setShowDownloadModal] = useState(false)
@@ -62,10 +58,7 @@ export function InternalTemplatesSection({ userId }: InternalTemplatesSectionPro
 
           {/* Sub-section: appears after template selection */}
           {selectedTemplate && (
-            <InternalTemplateSubSection
-              template={selectedTemplate}
-              userId={userId}
-            />
+            <InternalTemplateSubSection template={selectedTemplate} />
           )}
         </>
       )}
