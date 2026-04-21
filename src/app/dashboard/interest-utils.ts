@@ -1,4 +1,5 @@
 import { PRESET_CATEGORIES } from '@/components/settings/HybridInterestsSelector'
+import type { WizardArticle } from '@/types/wizard'
 
 /**
  * Maps each of the 18 preset interest labels to the matching news.category values
@@ -62,4 +63,29 @@ export function splitInterests(interests: string[]): {
  */
 export function sanitizeInterestForFilter(interest: string): string {
   return interest.replace(/[,{}().]/g, '').trim()
+}
+
+/**
+ * Client-side mirror of the server's "matchedArticles" OR filter:
+ *   category IN mappedCategories  OR  topic_tags OVERLAPS lowercased interests.
+ * Used to partition search results into For You / More Stories tiers.
+ */
+export function isInterestMatch(article: WizardArticle, interests: string[]): boolean {
+  if (interests.length === 0) return false
+  const { mappedCategories, customInterests, presetInterests } = splitInterests(interests)
+
+  if (article.category && mappedCategories.includes(article.category)) {
+    return true
+  }
+
+  if (article.topic_tags && article.topic_tags.length > 0) {
+    const tagTargets = new Set(
+      [...presetInterests, ...customInterests].map((i) => i.toLowerCase()),
+    )
+    if (article.topic_tags.some((t) => tagTargets.has(t.toLowerCase()))) {
+      return true
+    }
+  }
+
+  return false
 }

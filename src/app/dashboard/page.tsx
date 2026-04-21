@@ -8,7 +8,8 @@ import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { DashboardArticleCard } from '@/components/dashboard/DashboardArticleCard'
 import { OnboardingChecklist } from '@/components/dashboard/OnboardingChecklist'
-import { splitInterests, sanitizeInterestForFilter } from './interest-utils'
+import { splitInterests, sanitizeInterestForFilter, isInterestMatch } from './interest-utils'
+import { useNewsSearch, type SearchScope } from '@/hooks/useNewsSearch'
 import type { WizardArticle } from '@/types/wizard'
 import {
   Search,
@@ -35,10 +36,21 @@ export default function DashboardPage() {
 
   // Search & filter state
   const [searchQuery, setSearchQuery] = useState('')
+  const [searchScope, setSearchScope] = useState<SearchScope>(7)
   const [selectedCategories, setSelectedCategories] = useState<Set<string>>(new Set())
   const [selectedRegions, setSelectedRegions] = useState<Set<string>>(new Set())
   const [showFilters, setShowFilters] = useState(false)
   const [visibleCount, setVisibleCount] = useState(ARTICLES_PER_PAGE)
+
+  // Server-side search (Postgres FTS over news).
+  const search = useNewsSearch(searchQuery, searchScope)
+  const isSearching = searchQuery.trim().length >= 2
+
+  // New queries always start in the 7-day window.
+  useEffect(() => {
+    setSearchScope(7)
+    setVisibleCount(ARTICLES_PER_PAGE)
+  }, [searchQuery])
 
   useEffect(() => {
     fetchData()
@@ -119,17 +131,29 @@ export default function DashboardPage() {
     setLoading(false)
   }
 
-  // Compute "For You" and "More Stories" tiers
+  // Compute "For You" and "More Stories" tiers.
+  // When searching: partition the ranked server results by interest match,
+  // preserving server order (rank DESC, date DESC) within each tier.
+  // When browsing: use matched/unmatched from the feed fetch as before.
   const { forYouArticles, moreStoriesArticles } = useMemo(() => {
+    if (isSearching) {
+      const results = search.results ?? []
+      if (userInterests.length === 0) {
+        return { forYouArticles: [], moreStoriesArticles: results }
+      }
+      const forYou = results.filter((a) => isInterestMatch(a, userInterests))
+      const forYouIds = new Set(forYou.map((a) => a.news_id))
+      const more = results.filter((a) => !forYouIds.has(a.news_id))
+      return { forYouArticles: forYou, moreStoriesArticles: more }
+    }
+
     if (userInterests.length === 0 || matchedArticles.length === 0) {
       return { forYouArticles: [], moreStoriesArticles: allArticles }
     }
-
-    const matchedIds = new Set(matchedArticles.map(a => a.news_id))
-    const moreStories = allArticles.filter(a => !matchedIds.has(a.news_id))
-
+    const matchedIds = new Set(matchedArticles.map((a) => a.news_id))
+    const moreStories = allArticles.filter((a) => !matchedIds.has(a.news_id))
     return { forYouArticles: matchedArticles, moreStoriesArticles: moreStories }
-  }, [matchedArticles, allArticles, userInterests])
+  }, [isSearching, search.results, matchedArticles, allArticles, userInterests])
 
   // Combine for filtering and pagination
   const combinedArticles = useMemo(() => {
@@ -147,17 +171,15 @@ export default function DashboardPage() {
     return Array.from(regs).sort()
   }, [combinedArticles])
 
-  // Shared filter predicate for both tiers
+  // Shared filter predicate for both tiers.
+  // Search is handled server-side when active; filters apply on top.
   const filterArticle = useCallback((article: WizardArticle) => {
-    const matchesSearch = searchQuery === '' ||
-      article.title?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      article.summary?.toLowerCase().includes(searchQuery.toLowerCase())
     const matchesCategory = selectedCategories.size === 0 ||
       (article.category && selectedCategories.has(article.category))
     const matchesRegion = selectedRegions.size === 0 ||
       (article['Geo region'] && selectedRegions.has(article['Geo region']))
-    return matchesSearch && matchesCategory && matchesRegion
-  }, [searchQuery, selectedCategories, selectedRegions])
+    return matchesCategory && matchesRegion
+  }, [selectedCategories, selectedRegions])
 
   const filteredForYou = useMemo(() => {
     return forYouArticles.filter(filterArticle)
@@ -282,7 +304,11 @@ export default function DashboardPage() {
 
         <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
           <div className="relative flex-1 md:w-64">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+            {search.loading ? (
+              <Loader2 className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-primary animate-spin" />
+            ) : (
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+            )}
             <Input
               value={searchQuery}
               onChange={(e) => {
@@ -399,10 +425,33 @@ export default function DashboardPage() {
       </div>
 
       {/* Article Grid — Two-Tier Feed */}
-      {allFilteredArticles.length === 0 ? (
-        <div className="py-16 text-center">
-          <p className="text-muted-foreground text-sm font-sans">No articles found</p>
-          {activeFilterCount > 0 && (
+      {isSearching && search.results === null && search.loading ? (
+        <div className="py-16 flex items-center justify-center">
+          <Loader2 className="w-6 h-6 animate-spin text-primary" />
+        </div>
+      ) : allFilteredArticles.length === 0 ? (
+        <div className="py-16 text-center space-y-3">
+          {isSearching && search.error ? (
+            <p className="text-muted-foreground text-sm font-sans">Search failed. Please try again.</p>
+          ) : isSearching && search.scope === 7 ? (
+            <>
+              <p className="text-muted-foreground text-sm font-sans">
+                No results in the last 7 days.
+              </p>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setSearchScope(30)
+                  setVisibleCount(ARTICLES_PER_PAGE)
+                }}
+              >
+                Search last 30 days
+              </Button>
+            </>
+          ) : (
+            <p className="text-muted-foreground text-sm font-sans">No articles found</p>
+          )}
+          {!isSearching && activeFilterCount > 0 && (
             <button
               onClick={clearFilters}
               className="text-sm text-primary hover:text-primary/80 font-medium mt-2 transition-colors"
