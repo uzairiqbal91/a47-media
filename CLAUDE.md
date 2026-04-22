@@ -10,7 +10,8 @@ AI-powered content automation platform. News articles into multi-format content 
 
 ```bash
 npm run dev                 # Dev server (http://localhost:3000)
-npm run build              # Production build
+npm run prebuild            # Fetch manifest from GitHub (runs automatically before build)
+npm run build              # Production build (prebuild runs first)
 ```
 
 > **Note**: `npm run dev` intentionally uses `--webpack` (not Turbopack) and bumps Node heap to 8GB. Turbopack OOMs on this codebase with the current Figma/Konva deps. Inline `NODE_OPTIONS` is Unix-only — Windows devs need `cross-env`.
@@ -128,21 +129,28 @@ npm run build              # Production build
 - **Command generator**: Generates `/video news-presenter --overlay <template>` commands with shell-escaped URLs (C3 security fix).
 - **Preview video**: Hover-to-play on cards. Thumbnail PNG overlay with `group-hover/card:opacity-0` fade (`poster` attr doesn't work after first play). Preview generation: `ffmpeg -i render.mp4 -vf "scale=480:-2" -crf 28 -an -t 5 preview.mp4`
 
-### A47 Internal Downloadable Templates (Apr 2026, updated Apr 20)
+### A47 Internal Downloadable Templates (Apr 2026, updated Apr 22)
 - **Location**: "A47 Internal Templates" section at the top of Video Templates tab (`/dashboard/templates?tab=video-templates`)
-- **Config**: `src/components/video-templates/a47-internal-templates.ts` — hardcoded `A47_INTERNAL_TEMPLATES` array. To add a template, edit this file only. Fields: `id`, `name`, `description`, `downloadUrl`, `command`, `commandTrailingFlags?`, `minUrls?`, `maxUrls?`, `fileSize?`, `tags?`, `previewVideoUrl?`, `previewImageUrl?`, `previewLinkUrl?`, `previewLinkLabel?`.
-- **Flow**: User selects a template card → sub-section expands below with Article URL(s) + Presenter + Voice + generated command. Nothing shows until a template is selected.
-- **Components**: `InternalTemplatesSection.tsx` → `InternalTemplateCard.tsx` (selectable, hover-to-play preview) + `InternalTemplateSubSection.tsx` (config panel) → `VideoCommandBuilder.tsx`
-- **ZIP download**: "Download ZIP" button in section header (disabled until card selected). Opens `DownloadPasswordModal.tsx` → `POST /api/internal-templates/download` validates password server-side → returns `{ downloadUrl }` → `<a download>` click (avoids popup blocker). Password in `INTERNAL_TEMPLATE_PASSWORD` env var (current: `a47media`). **Never** use `NEXT_PUBLIC_` for this — server-side only.
-- **Preview**: Hover-to-play video (muted, looping, resets on mouse-leave). Thumbnail fades on hover (`group-hover:opacity-0`). Upload previews to `video_gen_A47/A47/templates/<id>-preview.mp4` and `.jpg`.
-- **Weekly Replay command format**: `/video news-presenter "url1" "url2" ... --format weekly-replay` — takes **2–4 article URLs** (from SKILL.md). Config: `minUrls: 2, maxUrls: 4`. `VideoCommandBuilder` shows multi-URL input rows when `maxUrls > 1`.
-- **Video Templates tab**: Overlay/Caption/Intro/Outro catalog and Article combobox are **hidden** — too confusing. Only `InternalTemplatesSection` + admin upload shown.
+- **Config (manifest-driven)**: Template metadata comes from `templates/manifest.json` in `S-W-Leong/a47-10x-team-plugins` GitHub repo (private). Prebuild script (`scripts/fetch-manifest.ts`) fetches via GitHub API → writes `src/lib/templates/manifest-data.ts`. Committed to git as fallback snapshot. **Two sources of truth**: manifest.json (metadata) + SKILL.md (pipeline instructions), both in same plugin repo.
+- **Types**: `DownloadableTemplate` interface in `src/components/video-templates/a47-internal-templates-types.ts` — includes `defaultFlags`, `options` (`supportsPresenter`, `supportsVoice`, `supportsBroll`, `supportsMode`, `supportsLipsyncResolution`, `supportsFromScript`).
+- **Re-export**: `a47-internal-templates.ts` is a 2-line re-export from `manifest-data.ts`. Do NOT add hardcoded templates here.
+- **VideoCommandBuilder**: Props-driven (no DB query). Accepts `baseCommand`, `trailingFlags`, `defaultFlags`, all `supports*` flags, `minUrls`, `maxUrls`. Presenter/voice selectors conditionally rendered. Pipeline option pill selectors for B-roll Source (AI/YouTube/Hybrid), Processing Mode (Checkpoint/Auto), Lipsync Resolution (720p/1080p). User selections override `defaultFlags` via merged flags (no duplicates). "Resume from Script Review" section appears in checkpoint mode for templates with `supportsFromScript: true`.
+- **`video_templates` DB table**: DEPRECATED (Apr 22). 2 rows still exist (`news-presenter`, `daily-highlight`) but no longer queried by any code. Created manually Apr 21, no migration. Left in place.
+- **Adding a template**: Edit `manifest.json` + `SKILL.md` in plugin repo → push → GitHub Action triggers Vercel redeploy → prebuild fetches manifest → new card appears. No website code change needed. No Supabase dashboard step. See `docs/solutions/integration-issues/template-manifest-sync-consolidation-prebuild-pipeline.md`.
+- **Prebuild auth**: Plugin repo is private. `GITHUB_TOKEN` env var (classic PAT with `repo` scope) required on Vercel for build-time fetch. Without it, falls back to committed snapshot. Guide: `docs/reference/github-token-setup-for-manifest-fetch.md`.
+- **Layout flag removed**: `--layout black-bars` removed from `defaultFlags` — irrelevant with native 1080x1920 HeyGen output (full-frame, no letterboxing needed).
+- **Templates**: `weekly-replay` (2-4 URLs, all options enabled) + `daily-highlight` (1 URL, voice + mode + from-script only, no presenter/broll/lipsync). Both have hover-to-play preview videos + "View full reel" Instagram links.
+- **Adding previews**: Download source → `ffmpeg -vf "scale=480:-2" -crf 28 -an -t 5 -movflags +faststart` for MP4 + first-frame JPG → upload to `video_gen_A47/A47/templates/<id>-preview.{mp4,jpg}` → update `manifest.json` `assets.previewVideoUrl`/`previewImageUrl` + `previewLinkUrl` → push to plugin repo → re-run `GITHUB_TOKEN=<pat> npx tsx scripts/fetch-manifest.ts`.
+- **Supabase storage upload gotcha**: `.env.local` has new-format key (`sb_secret_...`) which is rejected by storage API ("Invalid Compact JWS"). Use JWT-format `SUPABASE_SERVICE_ROLE_KEY` from `/Users/kenooimh/Documents/ComfyUI/.env` instead.
+- **Two GitHub repos**: `S-W-Leong/a47-10x-team` (plugin source, skills, agents) vs `S-W-Leong/a47-10x-team-plugins` (manifest + templates, what `fetch-manifest.ts` reads). They have separate `templates/manifest.json` files — update the `-plugins` repo for website changes.
+- **Flow**: User selects a template card → sub-section expands below with Article URL(s) + Presenter (if supported) + Voice (if supported) + generated command.
+- **Components**: `InternalTemplatesSection.tsx` → `InternalTemplateCard.tsx` (selectable, hover-to-play preview) + `InternalTemplateSubSection.tsx` (passes full template props) → `VideoCommandBuilder.tsx`
+- **ZIP download**: `DownloadPasswordModal.tsx` → `POST /api/internal-templates/download` validates password server-side → returns `{ downloadUrl }` from manifest data. Password in `INTERNAL_TEMPLATE_PASSWORD` env var (current: `a47media`). **Never** use `NEXT_PUBLIC_` for this.
+- **Storage**: Template ZIPs + previews in public bucket `video_gen_A47/A47/templates/`. Password gate is cosmetic (UX friction only — bucket is public).
+- **Video Templates tab**: Overlay/Caption/Intro/Outro catalog and Article combobox are **hidden**. Only `InternalTemplatesSection` + admin upload shown.
 - **Admin overlay upload**: `VideoTemplateCatalog` renders a password-gated "Upload Overlay Template (Admin)" accordion (admin user IDs only). Password in `NEXT_PUBLIC_ADMIN_UPLOAD_PASSWORD` env var (current: `admin`).
-- **Voice preview**: `VoiceSelector` shows a speaker icon per voice when `sample_url` is set. Click plays ElevenLabs `preview_url` MP3 (hosted on `storage.googleapis.com`). One-at-a-time via shared `audioRef`. New voices auto-get `sample_url` from ElevenLabs API on insert. `storage.googleapis.com` must be in `media-src` CSP (see `next.config.js`).
-- **CSP**: `next.config.js` `media-src` includes `https://storage.googleapis.com` — required for ElevenLabs voice previews. Changes to `next.config.js` require `npm run dev` restart.
-- **Storage**: Templates live in public bucket `video_gen_A47/A47/templates/`.
-- **Not DB-driven**: No table, no migration, no RLS. Pure frontend config.
-- **Env vars to set on Vercel**: `INTERNAL_TEMPLATE_PASSWORD=a47media`, `NEXT_PUBLIC_ADMIN_UPLOAD_PASSWORD=admin`
+- **Voice preview**: `VoiceSelector` shows a speaker icon per voice when `sample_url` is set. `storage.googleapis.com` must be in `media-src` CSP (see `next.config.js`).
+- **Env vars**: `INTERNAL_TEMPLATE_PASSWORD=a47media`, `NEXT_PUBLIC_ADMIN_UPLOAD_PASSWORD=admin`, `GITHUB_TOKEN=<classic PAT>` (Vercel build only).
 
 ### AI Images (safety-critical only — full details in [ARCHITECTURE.md](docs/ARCHITECTURE.md))
 - **Seedream `image` parameter**: Reference image URL passed as `image` field in API body.

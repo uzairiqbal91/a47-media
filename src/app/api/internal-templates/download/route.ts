@@ -47,7 +47,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Template not found' }, { status: 404 })
     }
 
-    // Client triggers <a download> click with this URL to avoid popup blocker
+    // downloadUrl is now populated from manifest storagePath → full public URL
     return NextResponse.json({ downloadUrl: template.downloadUrl })
   } catch (err) {
     console.error('[internal-templates/download] Error:', err)
