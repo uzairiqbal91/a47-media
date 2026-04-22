@@ -6,6 +6,8 @@ import { MissionControlHeader } from '@/components/mission-control/MissionContro
 import { WorkspaceProvider } from '@/components/workspace/WorkspaceProvider'
 import { WorkspaceTabs } from '@/components/workspace/WorkspaceTabs'
 import { ChatPanelWrapper } from '@/components/workspace/ChatPanelWrapper'
+import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvider'
+import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceErrorBoundary'
 import { getCreditsWithAutoInit } from '@/lib/workspace/init-credits'
 
 export default async function WorkspaceLayout({
@@ -73,24 +75,27 @@ export default async function WorkspaceLayout({
       <WorkspaceSidebar workspaces={sidebarWorkspaces} />
 
       <div className="flex-1 flex flex-col h-screen overflow-hidden">
-        <MissionControlHeader
-          user={user}
-          creditBalance={creditBalance}
-          title={workspace.name}
-          subtitle="Client Workspace"
-        />
+        <CreditBalanceErrorBoundary>
+          <CreditBalanceProvider userId={user.id} initialBalance={creditBalance}>
+            <MissionControlHeader
+              user={user}
+              title={workspace.name}
+              subtitle="Client Workspace"
+            />
 
-        <WorkspaceTabs workspaceId={workspaceId} />
+            <WorkspaceTabs workspaceId={workspaceId} />
 
-        <WorkspaceProvider workspace={workspace} stats={stats}>
-          <div className="flex-1 flex overflow-hidden">
-            {/* ChatPanel persists across tab navigation (hidden via CSS when not on chat tab) */}
-            <ChatPanelWrapper workspaceId={workspaceId} />
-            <main className="flex-1 overflow-hidden">
-              {children}
-            </main>
-          </div>
-        </WorkspaceProvider>
+            <WorkspaceProvider workspace={workspace} stats={stats}>
+              <div className="flex-1 flex overflow-hidden">
+                {/* ChatPanel persists across tab navigation (hidden via CSS when not on chat tab) */}
+                <ChatPanelWrapper workspaceId={workspaceId} />
+                <main className="flex-1 overflow-hidden">
+                  {children}
+                </main>
+              </div>
+            </WorkspaceProvider>
+          </CreditBalanceProvider>
+        </CreditBalanceErrorBoundary>
       </div>
 
       <Toaster position="bottom-right" richColors closeButton />

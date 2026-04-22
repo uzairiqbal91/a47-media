@@ -16,13 +16,22 @@ import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/s
 import { Settings, User, LogOut, Zap, Eye, Menu } from 'lucide-react'
 import { NotificationBell } from '@/components/notifications/NotificationBell'
 import { NavSheetContent } from '@/components/dashboard/NavSheetContent'
+import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import type { User as SupabaseUser } from '@supabase/supabase-js'
 
 interface DashboardHeaderProps {
   user: SupabaseUser
-  creditBalance?: number | null
   lensCount?: number | null
   isUnlocked?: boolean
+}
+
+const creditFormatter = new Intl.NumberFormat(
+  typeof navigator !== 'undefined' ? navigator.language : 'en-US'
+)
+
+function formatCredits(balance: number | null): string {
+  if (balance === null) return '—'
+  return creditFormatter.format(Math.max(0, balance))
 }
 
 const PAGE_TITLES: Record<string, string> = {
@@ -52,12 +61,13 @@ function getPageTitle(pathname: string | null): string {
   return match ? match[1] : 'Dashboard'
 }
 
-export function DashboardHeader({ user, creditBalance, lensCount, isUnlocked = false }: DashboardHeaderProps) {
+export function DashboardHeader({ user, lensCount, isUnlocked = false }: DashboardHeaderProps) {
   const router = useRouter()
   const pathname = usePathname()
   const pageTitle = getPageTitle(pathname)
   const [mobileOpen, setMobileOpen] = useState(false)
   const [isMounted, setIsMounted] = useState(false)
+  const { balance: creditBalance } = useCreditBalance()
 
   useEffect(() => {
     setIsMounted(true)
@@ -183,7 +193,12 @@ export function DashboardHeader({ user, creditBalance, lensCount, isUnlocked = f
                 className="flex items-center gap-1.5 text-gray-500 hover:text-primary transition-colors cursor-pointer"
               >
                 <Zap className="h-3.5 w-3.5" />
-                <span className="text-xs font-semibold tabular-nums">{creditBalance ?? '—'}</span>
+                <span
+                  className="text-xs font-semibold tabular-nums"
+                  aria-label={creditBalance === null ? 'Credits loading' : `${creditBalance} credits`}
+                >
+                  {formatCredits(creditBalance)}
+                </span>
                 <span className="text-[11px] text-gray-400 font-medium">Credits</span>
               </button>
               <button

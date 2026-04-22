@@ -6,6 +6,8 @@ import { DashboardHeader } from '@/components/dashboard/DashboardHeader'
 import { DashboardRouteGuard } from '@/components/dashboard/DashboardRouteGuard'
 import { FAQChatWidget } from '@/components/help/FAQChatWidget'
 import { BackgroundJobManager } from '@/components/BackgroundJobManager'
+import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvider'
+import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceErrorBoundary'
 import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
 
 export default async function DashboardLayout({
@@ -57,18 +59,21 @@ export default async function DashboardLayout({
 
       {/* Main Content Area — 80px offset for collapsed sidebar */}
       <div className="flex-1 flex flex-col h-screen overflow-hidden lg:pl-20 transition-all duration-300">
-        {/* Header */}
-        <DashboardHeader
-          user={user}
-          creditBalance={creditBalance}
-          lensCount={lensesResult.count ?? 0}
-          isUnlocked={isUnlocked}
-        />
+        <CreditBalanceErrorBoundary>
+          <CreditBalanceProvider userId={user.id} initialBalance={creditBalance}>
+            {/* Header */}
+            <DashboardHeader
+              user={user}
+              lensCount={lensesResult.count ?? 0}
+              isUnlocked={isUnlocked}
+            />
 
-        {/* Page Content */}
-        <main className="flex-1 overflow-y-auto px-4 lg:px-8 py-8">
-          {children}
-        </main>
+            {/* Page Content */}
+            <main className="flex-1 overflow-y-auto px-4 lg:px-8 py-8">
+              {children}
+            </main>
+          </CreditBalanceProvider>
+        </CreditBalanceErrorBoundary>
       </div>
 
       {/* Route guard — redirects gated users away from restricted pages */}

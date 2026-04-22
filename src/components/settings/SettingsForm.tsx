@@ -22,7 +22,6 @@ interface SettingsFormProps {
   lenses: { id: string; name: string; publisher_id: string; created_at: string }[]
   formats: { id: string; format: string; spec_name: string; is_active: boolean }[]
   socialConnections: SocialConnection[]
-  creditBalance: number | null
   isUnlocked: boolean
 }
 
@@ -40,7 +39,6 @@ export function SettingsForm({
   lenses,
   formats,
   socialConnections,
-  creditBalance,
   isUnlocked,
 }: SettingsFormProps) {
   const router = useRouter()
@@ -69,7 +67,7 @@ export function SettingsForm({
         </TabsList>
 
         <TabsContent value="billing">
-          <BillingTab initialBalance={creditBalance} />
+          <BillingTab />
         </TabsContent>
 
         <TabsContent value="preferences">

@@ -13,21 +13,19 @@ export default async function SettingsPage() {
     redirect('/auth/login')
   }
 
-  // Fetch all settings data in parallel
+  // Fetch all settings data in parallel (credit balance comes from CreditBalanceProvider at the layout level)
   const [
     publisherResult,
     preferencesResult,
     lensesResult,
     formatsResult,
     socialResult,
-    creditsResult,
   ] = await Promise.all([
     supabase.from('publishers').select('*').eq('id', user.id).single(),
     supabase.from('user_preferences').select('*').eq('publisher_id', user.id).single(),
     supabase.from('lenses').select('id, name, publisher_id, created_at').eq('publisher_id', user.id).is('archived_at', null),
     supabase.from('format_specs').select('id, format, spec_name, is_active').eq('is_active', true),
     supabase.from('social_connections').select('*').eq('publisher_id', user.id),
-    supabase.from('credits').select('*').eq('publisher_id', user.id).single(),
   ])
 
   return (
@@ -48,7 +46,6 @@ export default async function SettingsPage() {
         lenses={lensesResult.data || []}
         formats={formatsResult.data || []}
         socialConnections={socialResult.data || []}
-        creditBalance={creditsResult.data?.balance ?? null}
         isUnlocked={publisherResult.data?.full_platform_access ?? false}
       />
     </div>

@@ -13,24 +13,17 @@ export default async function AiImagesPage() {
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/auth')
 
-  const [{ data: images }, { data: credits }] = await Promise.all([
-    supabase
-      .from('ai_image_generations')
-      .select('*')
-      .eq('publisher_id', user.id)
-      .is('deleted_at', null)
-      .order('created_at', { ascending: false })
-      .limit(50),
-    supabase
-      .from('credits')
-      .select('balance')
-      .eq('publisher_id', user.id)
-      .single(),
-  ])
+  const { data: images } = await supabase
+    .from('ai_image_generations')
+    .select('*')
+    .eq('publisher_id', user.id)
+    .is('deleted_at', null)
+    .order('created_at', { ascending: false })
+    .limit(50)
 
   return (
     <div className="flex-1 overflow-auto">
-      <LowCreditBanner creditBalance={credits?.balance ?? null} />
+      <LowCreditBanner />
       <AiImageStudio
         initialImages={(images ?? []) as AiImageGeneration[]}
       />

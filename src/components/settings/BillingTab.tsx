@@ -10,15 +10,17 @@ import { Zap, ArrowUpRight, ArrowDownRight, Receipt, Sparkles, Loader2 } from 'l
 import { toast } from 'sonner'
 import { AnimatedCreditCounter } from './AnimatedCreditCounter'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
+import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import type { CreditTransaction } from '@/types/database'
 import { PRICING_TIERS } from '@/lib/credits/constants'
 
-interface BillingTabProps {
-  initialBalance: number | null
-}
+const creditFormatter = new Intl.NumberFormat(
+  typeof navigator !== 'undefined' ? navigator.language : 'en-US'
+)
 
-export function BillingTab({ initialBalance }: BillingTabProps) {
-  const [balance, setBalance] = useState(initialBalance ?? 0)
+export function BillingTab() {
+  const { balance: liveBalance } = useCreditBalance()
+  const balance = liveBalance ?? 0
   const [transactions, setTransactions] = useState<CreditTransaction[]>([])
   const [isLoadingTransactions, setIsLoadingTransactions] = useState(false)
   const [loadingTier, setLoadingTier] = useState<string | null>(null)
@@ -30,52 +32,33 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
   const router = useRouter()
   const reducedMotion = useReducedMotion()
   const zapRef = useRef<HTMLDivElement>(null)
-  const previousBalanceRef = useRef(initialBalance ?? 0)
+  const previousBalanceRef = useRef<number | null>(liveBalance)
 
-  // Poll for updated balance after Stripe purchase (webhook can take 3-15s)
-  const pollForBalance = useCallback(async () => {
-    const maxAttempts = 5
-    const intervalMs = 3000
-
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      await new Promise(r => setTimeout(r, intervalMs))
-      try {
-        const res = await fetch('/api/credits')
-        if (res.ok) {
-          const data = await res.json()
-          const newBalance = data.balance
-          if (newBalance !== previousBalanceRef.current) {
-            const added = newBalance - previousBalanceRef.current
-            setCelebrationCredits(added > 0 ? added : null)
-            setShouldAnimateCounter(true)
-            setBalance(newBalance)
-            fetchTransactions()
-            return
-          }
-        }
-      } catch {
-        // Continue polling
-      }
+  // Fire celebration whenever the live balance increases (Stripe, admin grant, refund).
+  useEffect(() => {
+    if (liveBalance === null) return
+    const prev = previousBalanceRef.current
+    if (prev !== null && liveBalance > prev) {
+      setCelebrationCredits(liveBalance - prev)
+      setShouldAnimateCounter(true)
+      fetchTransactions()
     }
+    previousBalanceRef.current = liveBalance
+  }, [liveBalance])
 
-    // Webhook didn't arrive in time — show toast as fallback
-    toast.success('Payment received! Your credits will appear shortly.')
-    fetchTransactions()
-  }, [])
-
-  // Handle success/cancel redirect from Stripe
+  // Handle success/cancel redirect from Stripe — balance updates flow via Realtime.
   useEffect(() => {
     const success = searchParams.get('success')
     const cancelled = searchParams.get('cancelled')
 
     if (success === 'true') {
       router.replace('/dashboard/settings?tab=billing')
-      pollForBalance()
+      fetchTransactions()
     } else if (cancelled === 'true') {
       toast('Purchase cancelled. No charges were made.')
       router.replace('/dashboard/settings?tab=billing')
     }
-  }, [searchParams, router, pollForBalance])
+  }, [searchParams, router])
 
   useEffect(() => {
     fetchTransactions()
@@ -83,7 +66,7 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
 
   const handleCounterComplete = useCallback(() => {
     setShouldAnimateCounter(false)
-    previousBalanceRef.current = balance
+    // previousBalanceRef is kept in sync by the balance-watching effect above.
 
     // Fire celebration effects
     setZapBurst(true)
@@ -110,7 +93,7 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
     setTimeout(() => setZapBurst(false), 500)
     // Dismiss powered up message after 3s
     setTimeout(() => setShowPoweredUp(false), 3000)
-  }, [balance, reducedMotion])
+  }, [reducedMotion])
 
   const handleBuyCredits = useCallback(async (tierName: string) => {
     setLoadingTier(tierName)
@@ -192,7 +175,7 @@ export function BillingTab({ initialBalance }: BillingTabProps) {
             exit={{ opacity: 0 }}
             transition={{ duration: 0.5, ease: [0.23, 1, 0.32, 1] }}
           >
-            Powered up! +{celebrationCredits.toLocaleString()} credits
+            Powered up! +{creditFormatter.format(celebrationCredits)} {celebrationCredits === 1 ? 'credit' : 'credits'}
           </motion.p>
         )}
 

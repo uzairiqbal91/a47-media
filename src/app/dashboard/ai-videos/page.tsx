@@ -14,7 +14,7 @@ export default async function AiVideosPage() {
   if (!user) redirect('/auth')
 
   const PAGE_SIZE = 50
-  const [{ data: videos, count: totalCount }, { data: publisher }, { data: credits }] = await Promise.all([
+  const [{ data: videos, count: totalCount }, { data: publisher }] = await Promise.all([
     supabase
       .from('ai_video_generations')
       .select('*', { count: 'exact' })
@@ -26,25 +26,18 @@ export default async function AiVideosPage() {
       .select('full_platform_access')
       .eq('id', user.id)
       .single(),
-    supabase
-      .from('credits')
-      .select('balance')
-      .eq('publisher_id', user.id)
-      .single(),
   ])
 
   const isUnlocked = publisher?.full_platform_access ?? false
-  const creditBalance = credits?.balance ?? null
   const maxConcurrent = parseInt(process.env.MAX_USER_CONCURRENT_JOBS ?? '2', 10) || 2
 
   return (
     <>
-      <LowCreditBanner creditBalance={creditBalance} />
+      <LowCreditBanner />
       <AiVideoStudio
         initialVideos={(videos ?? []) as AiVideoGeneration[]}
         initialHasMore={(totalCount ?? 0) > PAGE_SIZE}
         maxConcurrent={maxConcurrent}
-        creditBalance={creditBalance}
       />
     </>
   )

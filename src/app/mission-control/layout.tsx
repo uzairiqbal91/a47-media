@@ -3,6 +3,8 @@ import { redirect } from 'next/navigation'
 import { Toaster } from 'sonner'
 import { WorkspaceSidebar } from '@/components/workspace/WorkspaceSidebar'
 import { MissionControlHeader } from '@/components/mission-control/MissionControlHeader'
+import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvider'
+import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceErrorBoundary'
 import { getCreditsWithAutoInit } from '@/lib/workspace/init-credits'
 
 export default async function MissionControlLayout({
@@ -39,14 +41,15 @@ export default async function MissionControlLayout({
       <WorkspaceSidebar workspaces={workspaces} />
 
       <div className="flex-1 flex flex-col h-screen overflow-hidden">
-        <MissionControlHeader
-          user={user}
-          creditBalance={creditBalance}
-        />
+        <CreditBalanceErrorBoundary>
+          <CreditBalanceProvider userId={user.id} initialBalance={creditBalance}>
+            <MissionControlHeader user={user} />
 
-        <main className="flex-1 overflow-y-auto">
-          {children}
-        </main>
+            <main className="flex-1 overflow-y-auto">
+              {children}
+            </main>
+          </CreditBalanceProvider>
+        </CreditBalanceErrorBoundary>
       </div>
 
       <Toaster position="bottom-right" richColors closeButton />

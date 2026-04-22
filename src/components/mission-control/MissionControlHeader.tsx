@@ -12,23 +12,27 @@ import {
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Zap, Settings, LogOut } from 'lucide-react'
 import { NotificationBell } from '@/components/notifications/NotificationBell'
+import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import type { User as SupabaseUser } from '@supabase/supabase-js'
 
 interface MissionControlHeaderProps {
   user: SupabaseUser
-  creditBalance?: number | null
   title?: string
   subtitle?: string
 }
 
+const creditFormatter = new Intl.NumberFormat(
+  typeof navigator !== 'undefined' ? navigator.language : 'en-US'
+)
+
 export function MissionControlHeader({
   user,
-  creditBalance,
   title,
   subtitle,
 }: MissionControlHeaderProps) {
   const router = useRouter()
   const pathname = usePathname()
+  const { balance: creditBalance } = useCreditBalance()
 
   const displayTitle = title || (pathname === '/mission-control' ? 'Mission Control' : 'Mission Control')
 
@@ -57,13 +61,16 @@ export function MissionControlHeader({
 
       <div className="flex items-center gap-5">
         {/* Credits */}
-        {creditBalance !== null && creditBalance !== undefined && (
-          <div className="flex items-center gap-1.5 px-3 py-1.5 bg-[#F5F6FC] rounded-lg text-xs">
-            <Zap className="h-3.5 w-3.5 text-primary" />
-            <span className="font-bold">{creditBalance}</span>
-            <span className="text-muted-foreground text-[11px]">Credits</span>
-          </div>
-        )}
+        <div
+          className="flex items-center gap-1.5 px-3 py-1.5 bg-[#F5F6FC] rounded-lg text-xs"
+          aria-label={creditBalance === null ? 'Credits loading' : `${creditBalance} credits`}
+        >
+          <Zap className="h-3.5 w-3.5 text-primary" />
+          <span className="font-bold tabular-nums">
+            {creditBalance === null ? '—' : creditFormatter.format(Math.max(0, creditBalance))}
+          </span>
+          <span className="text-muted-foreground text-[11px]">Credits</span>
+        </div>
 
         {/* Notifications */}
         <NotificationBell />
