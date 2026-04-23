@@ -154,7 +154,8 @@ npm run build              # Production build (prebuild runs first)
 
 ### AI Images (safety-critical only — full details in [ARCHITECTURE.md](docs/ARCHITECTURE.md))
 - **Two models**: Seedream 5.0 (BytePlus) + GPT Image 2 (`openai/gpt-5.4-image-2` via OpenRouter). Dropdown selector in UI.
-- **GPT Image 2 timeout**: 280s fetch timeout, 1 attempt (no retries). OpenRouter streams whitespace keep-alive then delivers full JSON body after 120-170s. `AbortSignal.timeout` counts from `fetch()` call, NOT from body start.
+- **GPT Image 2 timeout**: 270s fetch timeout, 2 attempts (retries on 429/502/503). OpenRouter streams whitespace keep-alive then delivers full JSON body after 120-170s. `AbortSignal.timeout` counts from `fetch()` call, NOT from body start.
+- **OpenRouter 200-status errors**: OpenRouter wraps upstream OpenAI errors (429 rate limit, 502 unavailable) in HTTP 200 responses with `{"error": {...}}` in body. Code checks `data.error` before `choices` — surfaces actual error code + user-friendly hint. Auto-retries transient errors.
 - **GPT Image 2 batch limit**: 1 image per request (backend enforced). Single generation fills the time budget.
 - **GPT Image 2 quality/size**: `low`/`medium`/`high` quality, `1024x1024`/`1024x1536`/`1536x1024` sizes. All combos tested — ~140-170s each.
 - **GPT Image 2 content policy**: Refuses real political figures in sensitive contexts, returns text refusal instead of image. Error message now surfaces the refusal reason to the user.

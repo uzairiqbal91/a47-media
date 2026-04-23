@@ -337,7 +337,7 @@ export async function callOpenRouterImageGen(
   // 270s leaves ~30s post-success headroom under Vercel's 300s maxDuration for upload + DB write + refund path.
   const isGptImage = model === GPT_IMAGE_2_OPENROUTER_MODEL
   const timeoutMs = isGptImage ? 270_000 : 90_000   // 270s for GPT Image 2 (observed p99 ~164s), 90s for Gemini
-  const maxRetries = isGptImage ? 1 : MAX_RETRIES   // No retries for GPT (single attempt can take 2+ min)
+  const maxRetries = isGptImage ? 2 : MAX_RETRIES   // 2 retries for GPT (502s come back fast, worth retrying once)
 
   let lastError: Error | null = null
 
@@ -362,7 +362,42 @@ export async function callOpenRouterImageGen(
 
       const data = await response.json()
 
+      // Log raw response structure for debugging (keys only, no image data)
+      console.log('[OpenRouter Image] Response keys:', JSON.stringify({
+        id: data.id,
+        model: data.model,
+        hasChoices: !!data.choices,
+        choicesLength: data.choices?.length,
+        firstChoiceKeys: data.choices?.[0] ? Object.keys(data.choices[0]) : null,
+        messageKeys: data.choices?.[0]?.message ? Object.keys(data.choices[0].message) : null,
+        error: data.error,
+      }))
+
+      // OpenRouter sometimes returns errors with 200 HTTP status but error in body
+      if (data.error) {
+        const errCode = typeof data.error === 'object' ? data.error.code : undefined
+        const errMsg = typeof data.error === 'string' ? data.error : (data.error.message || JSON.stringify(data.error))
+        const isRetryable = errCode === 429 || errCode === 502 || errCode === 503
+        const userHint = errCode === 429
+          ? ' (rate limited — try again in a moment)'
+          : errCode === 502 || errCode === 503
+            ? ' (upstream provider temporarily unavailable — try again)'
+            : ''
+        console.error(`[OpenRouter Image] Error in response body: code=${errCode}, message=${errMsg}`)
+        const error = new Error(`OpenRouter error ${errCode || ''}: ${errMsg}${userHint}`)
+        if (isRetryable && attempt < maxRetries - 1) {
+          lastError = error
+          console.log(`[OpenRouter Image] Retryable error (${errCode}), attempt ${attempt + 1}/${maxRetries}`)
+          await new Promise(resolve => setTimeout(resolve, RETRY_DELAY * (attempt + 1)))
+          continue
+        }
+        throw error
+      }
+
       if (!data.choices || !data.choices[0] || !data.choices[0].message) {
+        // Log full response (truncated) to diagnose format issues
+        const debugStr = JSON.stringify(data).slice(0, 500)
+        console.error('[OpenRouter Image] Unexpected response structure:', debugStr)
         throw new Error('Invalid response format from OpenRouter Image API')
       }
 
