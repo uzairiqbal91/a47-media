@@ -3,16 +3,58 @@
  * Shared between frontend (form options) and backend (validation + API calls).
  */
 
-export type ImageSize = '2K'
+export type ImageSize = '2K' | '1024x1024' | '1024x1536' | '1536x1024'
 export type ImageStatus = 'pending' | 'processing' | 'completed' | 'failed'
 
 export const IMAGE_SIZE_LABELS: Record<ImageSize, string> = {
   '2K': '2K',
+  '1024x1024': 'Square (1024×1024)',
+  '1024x1536': 'Portrait (1024×1536)',
+  '1536x1024': 'Landscape (1536×1024)',
 }
 
 export const IMAGE_SIZES: ImageSize[] = ['2K']
 
-export const VALID_SIZES = new Set<string>(IMAGE_SIZES)
+export const VALID_SIZES = new Set<string>(['2K', '1024x1024', '1024x1536', '1536x1024'])
+
+// ── GPT Image 2 ──
+
+export const GPT_IMAGE_2_QUALITIES = {
+  low: 'Low — fastest, cheapest',
+  medium: 'Medium — balanced',
+  high: 'High — best quality',
+} as const
+
+export const GPT_IMAGE_2_SIZES = {
+  '1024x1024': 'Square (1024×1024)',
+  '1024x1536': 'Portrait (1024×1536)',
+  '1536x1024': 'Landscape (1536×1024)',
+} as const
+
+export type GptImage2Quality = keyof typeof GPT_IMAGE_2_QUALITIES
+export type GptImage2Size = keyof typeof GPT_IMAGE_2_SIZES
+export type ImageModelId = 'seedream' | 'gpt-image-2'
+
+export const AI_IMAGE_MODELS: Record<ImageModelId, {
+  label: string
+  provider: string
+  description: string
+}> = {
+  'seedream': {
+    label: 'Seedream 5.0',
+    provider: 'BytePlus',
+    description: 'Fast, high-res. Supports reference images.',
+  },
+  'gpt-image-2': {
+    label: 'GPT Image 2',
+    provider: 'OpenAI',
+    description: 'Multiple quality tiers. Strong prompt following.',
+  },
+}
+
+export const VALID_MODELS = ['seedream', 'gpt-image-2'] as const
+export const VALID_GPT_QUALITIES = ['low', 'medium', 'high'] as const
+export const VALID_GPT_SIZES = ['1024x1024', '1024x1536', '1536x1024'] as const
 
 export interface AiImageGeneration {
   id: string
@@ -20,6 +62,8 @@ export interface AiImageGeneration {
   prompt: string
   negative_prompt?: string | null
   size: ImageSize
+  model?: string | null
+  quality?: GptImage2Quality | null
   status: ImageStatus
   image_url?: string | null
   reference_image_url?: string | null

@@ -1,10 +1,10 @@
 /**
  * AI Image Generation API
- * POST: Generate 1-4 images via BytePlus Seedream 5.0
+ * POST: Generate 1-4 images via BytePlus Seedream 5.0 or GPT Image 2 (OpenRouter)
  * GET:  Fetch user's image history
  */
 
-export const maxDuration = 120 // 4 images × ~15s each + download/upload overhead
+export const maxDuration = 300 // GPT Image 2 via OpenRouter takes 60-130s per image
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
@@ -15,8 +15,14 @@ import {
   MAX_REFERENCE_IMAGES,
   VALID_SIZES,
   STORAGE_BUCKET,
+  VALID_MODELS,
+  VALID_GPT_QUALITIES,
+  VALID_GPT_SIZES,
 } from '@/lib/ai/ai-image-models'
+import type { GptImage2Quality, GptImage2Size } from '@/lib/ai/ai-image-models'
 import { isSeedreamConfigured, generateSingleImage, downloadAndReupload } from '@/lib/ai/seedream'
+import { generateGptImage2 } from '@/lib/ai/gpt-image'
+import { uploadImageToStorage } from '@/lib/ai/image-storage'
 
 /** Validate that a reference image URL comes from THIS project's Supabase storage */
 function isAllowedReferenceUrl(url: string): boolean {
@@ -39,10 +45,6 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    if (!isSeedreamConfigured()) {
-      return NextResponse.json({ error: 'Image generation not configured' }, { status: 503 })
-    }
-
     const body = await request.json()
     const {
       prompt,
@@ -52,11 +54,39 @@ export async function POST(request: NextRequest) {
       reference_image_url,
       reference_image_urls,
       watermark = false,
+      model = 'seedream',
+      quality = 'medium',
+      gpt_size = '1024x1024',
     } = body
 
+    // ── Validate model param FIRST (closed enum, before any credit deduction) ──
+    if (!(VALID_MODELS as readonly string[]).includes(model)) {
+      return NextResponse.json({ error: 'Invalid model' }, { status: 400 })
+    }
+
+    // GPT Image 2 specific validation
+    if (model === 'gpt-image-2') {
+      if (!(VALID_GPT_QUALITIES as readonly string[]).includes(quality)) {
+        return NextResponse.json({ error: 'Invalid quality' }, { status: 400 })
+      }
+      if (!(VALID_GPT_SIZES as readonly string[]).includes(gpt_size)) {
+        return NextResponse.json({ error: 'Invalid size' }, { status: 400 })
+      }
+    }
+
+    const isGpt = model === 'gpt-image-2'
+    const effectiveSize = isGpt ? gpt_size : size
+
+    // Check provider is configured
+    if (!isGpt && !isSeedreamConfigured()) {
+      return NextResponse.json({ error: 'Image generation not configured' }, { status: 503 })
+    }
+
     // Normalize reference images: accept both single URL and array
+    // GPT Image 2 supports up to 10 input images; Seedream up to 14
+    const maxRefs = isGpt ? 10 : MAX_REFERENCE_IMAGES
     const refUrls: string[] = Array.isArray(reference_image_urls)
-      ? reference_image_urls.slice(0, MAX_REFERENCE_IMAGES)
+      ? reference_image_urls.slice(0, maxRefs)
       : reference_image_url
         ? [reference_image_url]
         : []
@@ -69,20 +99,21 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: `Prompt must be ${MAX_PROMPT_LENGTH} characters or fewer` }, { status: 400 })
     }
 
-    // Validate size
-    if (!VALID_SIZES.has(size)) {
+    // Validate size (covers both Seedream and GPT sizes via expanded VALID_SIZES)
+    if (!VALID_SIZES.has(effectiveSize)) {
       return NextResponse.json({ error: 'Invalid size' }, { status: 400 })
     }
 
-    // Validate count
-    const batchCount = Math.min(Math.max(Math.floor(count), 1), MAX_BATCH_SIZE)
+    // Validate count — GPT Image 2 limited to 1 per request (takes 60-200s per image)
+    const maxBatch = isGpt ? 1 : MAX_BATCH_SIZE
+    const batchCount = Math.min(Math.max(Math.floor(count), 1), maxBatch)
 
     // Validate negative prompt
     if (negative_prompt && negative_prompt.length > MAX_NEGATIVE_PROMPT_LENGTH) {
       return NextResponse.json({ error: `Negative prompt must be ${MAX_NEGATIVE_PROMPT_LENGTH} characters or fewer` }, { status: 400 })
     }
 
-    // Validate reference image URLs (SSRF guard)
+    // Validate reference image URLs (SSRF guard) — Seedream only
     for (const refUrl of refUrls) {
       if (typeof refUrl !== 'string' || !isAllowedReferenceUrl(refUrl)) {
         return NextResponse.json({ error: 'All reference images must be from our storage' }, { status: 400 })
@@ -129,7 +160,9 @@ export async function POST(request: NextRequest) {
       publisher_id: user.id,
       prompt: prompt.trim(),
       negative_prompt: negative_prompt?.trim() || null,
-      size,
+      size: effectiveSize,
+      model: isGpt ? 'gpt-image-2' : 'seedream-5-0-260128',
+      quality: isGpt ? quality : null,
       status: 'pending' as const,
       reference_image_url: refUrls.length > 0 ? JSON.stringify(refUrls) : null,
     }))
@@ -167,16 +200,44 @@ export async function POST(request: NextRequest) {
             .update({ status: 'processing' })
             .eq('id', row.id)
 
-          const { tempUrl } = await generateSingleImage(
-            prompt.trim(),
-            size,
-            watermark,
-            negative_prompt?.trim(),
-            refUrls.length > 0 ? refUrls : undefined,
-          )
+          let permanentUrl: string
 
-          const ext = 'png'
-          const permanentUrl = await downloadAndReupload(tempUrl, `${user.id}/${row.id}.${ext}`, serviceClient, STORAGE_BUCKET)
+          if (isGpt) {
+            // GPT Image 2 path: download refs → base64 → generate → validate → upload
+            let refBase64s: Array<{ base64: string; mimeType: string }> | undefined
+            if (refUrls.length > 0) {
+              refBase64s = await Promise.all(
+                refUrls.map(async (url) => {
+                  const res = await fetch(url)
+                  if (!res.ok) throw new Error(`Failed to download reference image: ${res.status}`)
+                  const buf = Buffer.from(await res.arrayBuffer())
+                  const ct = res.headers.get('content-type') || 'image/png'
+                  return { base64: buf.toString('base64'), mimeType: ct }
+                })
+              )
+            }
+
+            const { buffer, contentType } = await generateGptImage2(
+              prompt.trim(),
+              quality as GptImage2Quality,
+              gpt_size as GptImage2Size,
+              refBase64s,
+            )
+            const ext = contentType.includes('png') ? 'png' : 'jpg'
+            permanentUrl = await uploadImageToStorage(
+              buffer, contentType, `${user.id}/${row.id}.${ext}`, serviceClient, STORAGE_BUCKET,
+            )
+          } else {
+            // Seedream path: CDN URL → download → reupload
+            const { tempUrl } = await generateSingleImage(
+              prompt.trim(),
+              effectiveSize,
+              watermark,
+              negative_prompt?.trim(),
+              refUrls.length > 0 ? refUrls : undefined,
+            )
+            permanentUrl = await downloadAndReupload(tempUrl, `${user.id}/${row.id}.png`, serviceClient, STORAGE_BUCKET)
+          }
 
           await serviceClient
             .from('ai_image_generations')

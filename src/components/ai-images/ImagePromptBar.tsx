@@ -11,8 +11,11 @@ import {
   MAX_BATCH_SIZE,
   MAX_REFERENCE_IMAGE_SIZE,
   MAX_REFERENCE_IMAGES,
+  GPT_IMAGE_2_QUALITIES,
+  GPT_IMAGE_2_SIZES,
 } from '@/lib/ai/ai-image-models'
-import type { ImageSize } from '@/lib/ai/ai-image-models'
+import type { ImageSize, ImageModelId, GptImage2Quality, GptImage2Size } from '@/lib/ai/ai-image-models'
+import { cn } from '@/lib/utils'
 
 interface Props {
   onGenerate: (opts: {
@@ -24,6 +27,11 @@ interface Props {
     reference_image_urls?: string[]
   }) => void
   isGenerating: boolean
+  model: ImageModelId
+  gptQuality: GptImage2Quality
+  gptSize: GptImage2Size
+  onQualityChange: (q: GptImage2Quality) => void
+  onSizeChange: (s: GptImage2Size) => void
   referenceImages: { url: string }[]
   onAddReference: (url: string) => void
   onRemoveReference: (index: number) => void
@@ -35,8 +43,9 @@ export interface ImagePromptBarHandle {
 }
 
 export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
-  function ImagePromptBar({ onGenerate, isGenerating, referenceImages, onAddReference, onRemoveReference, onClearAllReferences }, ref) {
+  function ImagePromptBar({ onGenerate, isGenerating, model, gptQuality, gptSize, onQualityChange, onSizeChange, referenceImages, onAddReference, onRemoveReference, onClearAllReferences }, ref) {
     const [prompt, setPrompt] = useState('')
+    const maxRefs = model === 'gpt-image-2' ? 10 : MAX_REFERENCE_IMAGES
     const size: ImageSize = '2K'
     const [count, setCount] = useState(1)
     const [negativePrompt, setNegativePrompt] = useState('')
@@ -53,12 +62,14 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
         toast.error('Only JPEG, PNG, and WebP images are accepted')
         return
       }
-      if (file.size > MAX_REFERENCE_IMAGE_SIZE) {
-        toast.error('Reference image must be 10MB or smaller')
+      // Vercel API routes have a 4.5MB hard limit on request body
+      const VERCEL_UPLOAD_LIMIT = 4.5 * 1024 * 1024
+      if (file.size > VERCEL_UPLOAD_LIMIT) {
+        toast.error('Reference image must be under 4.5MB (platform limit)')
         return
       }
-      if (referenceImages.length >= MAX_REFERENCE_IMAGES) {
-        toast.error(`Maximum ${MAX_REFERENCE_IMAGES} reference images`)
+      if (referenceImages.length >= maxRefs) {
+        toast.error(`Maximum ${maxRefs} reference images`)
         return
       }
       setIsUploading(true)
@@ -194,8 +205,8 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
             </div>
           )}
 
-          {/* Enhance prompt button */}
-          {prompt.trim().length > 0 && !pendingEnhancement && (
+          {/* Enhance prompt button — Seedream only (tuned for Seedream 5.0) */}
+          {model === 'seedream' && prompt.trim().length > 0 && !pendingEnhancement && (
             <div className="flex justify-end mt-2">
               <button
                 type="button"
@@ -226,121 +237,171 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
 
         {/* ── ZONE 2: Scrollable settings ── */}
         <div className="flex-1 overflow-y-auto min-h-0 px-6 py-5 space-y-4">
-          {/* Reference images (up to 14) */}
-          <div>
-            <div className="flex items-center justify-between mb-2">
-              <label className="text-xs text-muted-foreground">
-                Reference images{referenceImages.length > 0 && ` (${referenceImages.length}/${MAX_REFERENCE_IMAGES})`}
-              </label>
-              {referenceImages.length > 1 && (
-                <button
-                  type="button"
-                  onClick={onClearAllReferences}
-                  className="text-[10px] text-destructive hover:text-destructive/80 transition-colors"
-                >
-                  Clear all
-                </button>
-              )}
-            </div>
-
-            {/* Thumbnail grid */}
-            {referenceImages.length > 0 && (
-              <div className="grid grid-cols-4 gap-1.5 mb-2">
-                {referenceImages.map((img, index) => (
-                  <div key={index} className="relative group">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={img.url}
-                      alt={`Reference ${index + 1}`}
-                      className="h-16 w-full rounded-md object-cover border border-border"
-                    />
+          {/* GPT Image 2 quality + size controls */}
+          {model === 'gpt-image-2' && (
+            <div className="space-y-3">
+              <div>
+                <label className="text-xs text-muted-foreground mb-1.5 block">Quality</label>
+                <div className="flex gap-1.5">
+                  {(Object.entries(GPT_IMAGE_2_QUALITIES) as [GptImage2Quality, string][]).map(([q, label]) => (
                     <button
-                      type="button"
-                      onClick={() => onRemoveReference(index)}
-                      className="absolute -top-1 -right-1 h-4 w-4 rounded-full bg-destructive text-destructive-foreground flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
+                      key={q}
+                      onClick={() => onQualityChange(q)}
+                      disabled={isGenerating}
+                      className={cn(
+                        'px-2.5 py-1 rounded text-xs font-medium transition-colors',
+                        gptQuality === q
+                          ? 'bg-primary text-primary-foreground'
+                          : 'bg-muted text-muted-foreground hover:bg-muted/80',
+                        isGenerating && 'opacity-50 cursor-not-allowed',
+                      )}
                     >
-                      <X className="h-2.5 w-2.5" />
+                      {label.split(' — ')[0]}
                     </button>
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
-            )}
+              <div>
+                <label className="text-xs text-muted-foreground mb-1.5 block">Size</label>
+                <div className="flex gap-1.5">
+                  {(Object.entries(GPT_IMAGE_2_SIZES) as [GptImage2Size, string][]).map(([s, label]) => (
+                    <button
+                      key={s}
+                      onClick={() => onSizeChange(s)}
+                      disabled={isGenerating}
+                      className={cn(
+                        'px-2.5 py-1 rounded text-xs font-medium transition-colors',
+                        gptSize === s
+                          ? 'bg-primary text-primary-foreground'
+                          : 'bg-muted text-muted-foreground hover:bg-muted/80',
+                        isGenerating && 'opacity-50 cursor-not-allowed',
+                      )}
+                    >
+                      {label.split(' (')[0]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
 
-            {/* Upload area (click + drag-and-drop) */}
-            {referenceImages.length < MAX_REFERENCE_IMAGES && (
-              <label
-                className={`flex items-center gap-2 rounded-lg border-2 border-dashed px-4 py-2.5 cursor-pointer transition-colors ${
-                  isDragOver
-                    ? 'border-primary bg-primary/5'
-                    : 'border-border/50 hover:border-primary/50'
-                } ${isUploading ? 'opacity-50 pointer-events-none' : ''}`}
-                onDragOver={(e) => { e.preventDefault(); setIsDragOver(true) }}
-                onDragEnter={(e) => { e.preventDefault(); setIsDragOver(true) }}
-                onDragLeave={() => setIsDragOver(false)}
-                onDrop={async (e) => {
-                  e.preventDefault()
-                  setIsDragOver(false)
-                  const files = Array.from(e.dataTransfer.files)
-                  let added = 0
-                  for (const file of files) {
-                    if (referenceImages.length + added >= MAX_REFERENCE_IMAGES) break
-                    await uploadReferenceFile(file)
-                    added++
-                  }
-                }}
-              >
-                {isUploading ? (
-                  <Loader2 className="h-4 w-4 animate-spin text-muted-foreground/50" />
-                ) : (
-                  <Upload className="h-4 w-4 text-muted-foreground/50" />
+          {/* Reference images — Seedream up to 14, GPT Image 2 up to 10 */}
+          <div>
+              <div className="flex items-center justify-between mb-2">
+                <label className="text-xs text-muted-foreground">
+                  Reference images{referenceImages.length > 0 && ` (${referenceImages.length}/${maxRefs})`}
+                </label>
+                {referenceImages.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={onClearAllReferences}
+                    className="text-[10px] text-destructive hover:text-destructive/80 transition-colors"
+                  >
+                    Clear all
+                  </button>
                 )}
-                <span className="text-xs text-muted-foreground">
-                  {isDragOver
-                    ? 'Drop images here'
-                    : isUploading
-                      ? 'Uploading...'
-                      : referenceImages.length === 0
-                        ? 'Add reference image (optional)'
-                        : 'Add another reference'}
-                </span>
-                <input
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  multiple
-                  className="hidden"
-                  onChange={async (e) => {
-                    const files = Array.from(e.target.files || [])
+              </div>
+
+              {/* Thumbnail grid */}
+              {referenceImages.length > 0 && (
+                <div className="grid grid-cols-4 gap-1.5 mb-2">
+                  {referenceImages.map((img, index) => (
+                    <div key={index} className="relative group">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={img.url}
+                        alt={`Reference ${index + 1}`}
+                        className="h-16 w-full rounded-md object-cover border border-border"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => onRemoveReference(index)}
+                        className="absolute -top-1 -right-1 h-4 w-4 rounded-full bg-destructive text-destructive-foreground flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
+                      >
+                        <X className="h-2.5 w-2.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Upload area (click + drag-and-drop) */}
+              {referenceImages.length < maxRefs && (
+                <label
+                  className={`flex items-center gap-2 rounded-lg border-2 border-dashed px-4 py-2.5 cursor-pointer transition-colors ${
+                    isDragOver
+                      ? 'border-primary bg-primary/5'
+                      : 'border-border/50 hover:border-primary/50'
+                  } ${isUploading ? 'opacity-50 pointer-events-none' : ''}`}
+                  onDragOver={(e) => { e.preventDefault(); setIsDragOver(true) }}
+                  onDragEnter={(e) => { e.preventDefault(); setIsDragOver(true) }}
+                  onDragLeave={() => setIsDragOver(false)}
+                  onDrop={async (e) => {
+                    e.preventDefault()
+                    setIsDragOver(false)
+                    const files = Array.from(e.dataTransfer.files)
                     let added = 0
                     for (const file of files) {
-                      if (referenceImages.length + added >= MAX_REFERENCE_IMAGES) break
+                      if (referenceImages.length + added >= maxRefs) break
                       await uploadReferenceFile(file)
                       added++
                     }
-                    e.target.value = ''
                   }}
-                />
-              </label>
-            )}
-          </div>
-
-          {/* Quantity pills */}
-          <div>
-            <label className="text-xs text-muted-foreground mb-2 block">Quantity</label>
-            <div className="flex gap-1.5">
-              {Array.from({ length: MAX_BATCH_SIZE }, (_, i) => i + 1).map(n => (
-                <button key={n} type="button" onClick={() => setCount(n)}
-                  className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
-                    count === n
-                      ? 'border-primary bg-primary/10 text-primary'
-                      : 'border-border bg-background text-muted-foreground hover:border-primary/50'
-                  }`}>
-                  {n}
-                </button>
-              ))}
+                >
+                  {isUploading ? (
+                    <Loader2 className="h-4 w-4 animate-spin text-muted-foreground/50" />
+                  ) : (
+                    <Upload className="h-4 w-4 text-muted-foreground/50" />
+                  )}
+                  <span className="text-xs text-muted-foreground">
+                    {isDragOver
+                      ? 'Drop images here'
+                      : isUploading
+                        ? 'Uploading...'
+                        : referenceImages.length === 0
+                          ? 'Add reference image (optional)'
+                          : 'Add another reference'}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    multiple
+                    className="hidden"
+                    onChange={async (e) => {
+                      const files = Array.from(e.target.files || [])
+                      let added = 0
+                      for (const file of files) {
+                        if (referenceImages.length + added >= maxRefs) break
+                        await uploadReferenceFile(file)
+                        added++
+                      }
+                      e.target.value = ''
+                    }}
+                  />
+                </label>
+              )}
             </div>
-          </div>
 
-          {/* Negative prompt hidden — Seedream 5.0 doesn't support it */}
+          {/* Quantity pills — GPT Image 2 limited to 1 (takes 60-200s per image) */}
+          {model === 'gpt-image-2' ? (
+            <p className="text-xs text-muted-foreground">Generates 1 image per request — GPT Image 2 takes 2–3 minutes.</p>
+          ) : (
+            <div>
+              <label className="text-xs text-muted-foreground mb-2 block">Quantity</label>
+              <div className="flex gap-1.5">
+                {Array.from({ length: MAX_BATCH_SIZE }, (_, i) => i + 1).map(n => (
+                  <button key={n} type="button" onClick={() => setCount(n)}
+                    className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
+                      count === n
+                        ? 'border-primary bg-primary/10 text-primary'
+                        : 'border-border bg-background text-muted-foreground hover:border-primary/50'
+                    }`}>
+                    {n}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* ── ZONE 3: Pinned generate button ── */}

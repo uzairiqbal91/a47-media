@@ -276,26 +276,72 @@ export async function callOpenRouterStream(
 }
 
 /**
- * Call OpenRouter API for image generation using Gemini 3 Pro Image
+ * Call OpenRouter API for image generation.
+ * Supports Gemini 3 Pro Image (default) and GPT Image 2 via options object.
  */
 const IMAGE_MODEL = 'google/gemini-3-pro-image-preview'
+export const GPT_IMAGE_2_OPENROUTER_MODEL = 'openai/gpt-5.4-image-2'
 
-export async function callOpenRouterImageGen(prompt: string, aspectRatio: string = '9:16'): Promise<{
+export interface ImageGenOptions {
+  model?: string
+  aspectRatio?: string     // Gemini-specific
+  quality?: 'low' | 'medium' | 'high'  // GPT Image 2 only
+  size?: string            // GPT Image 2: '1024x1024' | '1024x1536' | '1536x1024'
+  referenceImageBase64s?: Array<{ base64: string; mimeType: string }>  // GPT Image 2: up to 10 input images
+}
+
+export async function callOpenRouterImageGen(
+  prompt: string,
+  optionsOrAspectRatio: ImageGenOptions | string = {},
+): Promise<{
   base64Data: string
   mimeType: string
   textResponse?: string
 }> {
+  // Backwards compat: accept string for aspectRatio (existing callers)
+  const options: ImageGenOptions = typeof optionsOrAspectRatio === 'string'
+    ? { aspectRatio: optionsOrAspectRatio }
+    : optionsOrAspectRatio
+
+  const { model = IMAGE_MODEL, aspectRatio = '9:16', quality, size, referenceImageBase64s } = options
+
+  // GPT Image 2 uses image_config.size/quality; Gemini uses image_config.aspect_ratio
+  const imageConfig = model === GPT_IMAGE_2_OPENROUTER_MODEL
+    ? { ...(size && { size }), ...(quality && { quality }) }
+    : { aspect_ratio: aspectRatio }
+
+  // Build message content: reference images (as base64 data URIs) + text prompt
+  const contentParts: Array<{ type: string; text?: string; image_url?: { url: string } }> = []
+
+  // Add reference images for GPT Image 2 (up to 10, sent as base64 data URIs)
+  if (model === GPT_IMAGE_2_OPENROUTER_MODEL && referenceImageBase64s?.length) {
+    for (const ref of referenceImageBase64s.slice(0, 10)) {
+      contentParts.push({
+        type: 'image_url',
+        image_url: { url: `data:${ref.mimeType};base64,${ref.base64}` },
+      })
+    }
+  }
+
+  contentParts.push({ type: 'text', text: prompt })
+
   const payload = {
-    model: IMAGE_MODEL,
-    messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+    model,
+    messages: [{ role: 'user', content: contentParts }],
     modalities: ['image', 'text'],
-    image_config: { aspect_ratio: aspectRatio },
+    image_config: imageConfig,
     stream: false,
   }
 
+  // GPT Image 2 needs longer timeout (high quality can take 60-120s) but fewer retries.
+  // 270s leaves ~30s post-success headroom under Vercel's 300s maxDuration for upload + DB write + refund path.
+  const isGptImage = model === GPT_IMAGE_2_OPENROUTER_MODEL
+  const timeoutMs = isGptImage ? 270_000 : 90_000   // 270s for GPT Image 2 (observed p99 ~164s), 90s for Gemini
+  const maxRetries = isGptImage ? 1 : MAX_RETRIES   // No retries for GPT (single attempt can take 2+ min)
+
   let lastError: Error | null = null
 
-  for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+  for (let attempt = 0; attempt < maxRetries; attempt++) {
     try {
       const response = await fetch(OPENROUTER_API_URL, {
         method: 'POST',
@@ -306,7 +352,7 @@ export async function callOpenRouterImageGen(prompt: string, aspectRatio: string
           'X-Title': 'Publisher Lens',
         },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(120_000), // 120s timeout (image gen can be slow)
+        signal: AbortSignal.timeout(timeoutMs),
       })
 
       if (!response.ok) {
@@ -335,19 +381,23 @@ export async function callOpenRouterImageGen(prompt: string, aspectRatio: string
         if (mimeMatch) mimeType = mimeMatch[1]
       }
 
-      if (!base64Data) {
-        throw new Error('No image data in OpenRouter response')
-      }
-
-      // Extract any text response
+      // Extract any text response (may contain refusal reason)
       let textResponse: string | undefined
       if (Array.isArray(message.content)) {
-        const textParts = message.content.filter((part: any) => part.type === 'text')
+        const textParts = (message.content as VisionContentPart[]).filter(
+          (part): part is Extract<VisionContentPart, { type: 'text' }> => part.type === 'text'
+        )
         if (textParts.length > 0) {
-          textResponse = textParts.map((part: any) => part.text).join('\n')
+          textResponse = textParts.map((part) => part.text).join('\n')
         }
       } else if (typeof message.content === 'string') {
         textResponse = message.content
+      }
+
+      if (!base64Data) {
+        // Content policy refusal — GPT Image 2 returns text instead of image
+        const reason = message.refusal || textResponse || 'No image data in OpenRouter response'
+        throw new Error(`Image generation refused: ${reason.slice(0, 200)}`)
       }
 
       return { base64Data, mimeType, textResponse }
@@ -355,14 +405,14 @@ export async function callOpenRouterImageGen(prompt: string, aspectRatio: string
       lastError = error as Error
       console.error(`OpenRouter Image attempt ${attempt + 1} failed:`, error)
 
-      if (attempt < MAX_RETRIES - 1) {
+      if (attempt < maxRetries - 1) {
         await new Promise(resolve => setTimeout(resolve, RETRY_DELAY * (attempt + 1)))
       }
     }
   }
 
   throw new Error(
-    `Failed to generate image after ${MAX_RETRIES} attempts. ${lastError?.message || ''}`
+    `Failed to generate image after ${maxRetries} attempts. ${lastError?.message || ''}`
   )
 }
 

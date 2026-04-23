@@ -153,11 +153,23 @@ npm run build              # Production build (prebuild runs first)
 - **Env vars**: `INTERNAL_TEMPLATE_PASSWORD=a47media`, `NEXT_PUBLIC_ADMIN_UPLOAD_PASSWORD=admin`, `GITHUB_TOKEN=<classic PAT>` (Vercel build only).
 
 ### AI Images (safety-critical only — full details in [ARCHITECTURE.md](docs/ARCHITECTURE.md))
-- **Seedream `image` parameter**: Reference image URL passed as `image` field in API body.
+- **Two models**: Seedream 5.0 (BytePlus) + GPT Image 2 (`openai/gpt-5.4-image-2` via OpenRouter). Dropdown selector in UI.
+- **GPT Image 2 timeout**: 280s fetch timeout, 1 attempt (no retries). OpenRouter streams whitespace keep-alive then delivers full JSON body after 120-170s. `AbortSignal.timeout` counts from `fetch()` call, NOT from body start.
+- **GPT Image 2 batch limit**: 1 image per request (backend enforced). Single generation fills the time budget.
+- **GPT Image 2 quality/size**: `low`/`medium`/`high` quality, `1024x1024`/`1024x1536`/`1536x1024` sizes. All combos tested — ~140-170s each.
+- **GPT Image 2 content policy**: Refuses real political figures in sensitive contexts, returns text refusal instead of image. Error message now surfaces the refusal reason to the user.
+- **GPT Image 2 reference images**: Supported — up to 10 input images (OpenAI limit). Images downloaded from Supabase → converted to base64 data URIs server-side (OpenAI can't download Supabase URLs directly). Seedream supports up to 14 refs.
+- **Reference upload size**: 4.5MB hard limit per file (Vercel API route platform constraint). Frontend shows toast error if exceeded. `MAX_REFERENCE_IMAGE_SIZE` in code is 10MB but Vercel's limit is lower.
+- **Enhance prompt**: Seedream only. Not wired up for GPT Image 2.
+- **Vercel maxDuration**: 300s on `/api/ai-images` route (was 120s — GPT Image 2 needs it).
+- **DB columns**: `model` (`seedream-5-0-260128` | `gpt-image-2`) and `quality` (`low`/`medium`/`high`, NULL for Seedream) on `ai_image_generations`.
+- **Seedream `image` parameter**: Reference image URL passed as `image` field in API body directly. GPT Image 2 uses base64 data URIs in messages array instead.
 - **Enhance prompt SSRF**: `IMAGE_URL_PREFIX` in `enhance-prompt/route.ts` must use bucket name `ai-generated-images` (not `ai_images`).
 - **Per-user concurrency**: Max 4 active images. `MAX_USER_CONCURRENT_IMAGES` env var (default 4).
-- **Credit cost**: 1 credit per image. Credits are the natural rate limiter (daily rate limit removed).
+- **Credit cost**: 1 credit per image regardless of model/quality. Credits are the natural rate limiter.
 - **SSRF guard**: `isAllowedImageHost()` in `ai-image-models.ts`.
+- **New files**: `gpt-image.ts` (provider wrapper + base64 validation), `image-storage.ts` (shared upload), `ImageModelSelector.tsx` (dropdown).
+- **Solution doc**: `docs/solutions/integration-issues/openrouter-gpt-image-2-timeout-and-db-migration.md`
 
 ### Git / Merge Safety
 - **After pulling upstream**: Always run `git diff HEAD~1 HEAD --stat` to check scope.
@@ -188,6 +200,7 @@ npm run build              # Production build (prebuild runs first)
 | I2V (Wan) | DashScope wan2.7-i2v (media type: `first_frame`) |
 | R2V (Wan) | DashScope wan2.7-r2v (media type: `reference_image`) |
 | T2I (Seedream) | BytePlus Seedream 5.0 Lite (`seedream-5-0-260128`) |
+| T2I (GPT Image 2) | OpenAI `openai/gpt-5.4-image-2` via OpenRouter — 280s timeout, no retries, 1 image/req |
 | Vision (enhance-prompt) | Gemini 2.0 Flash via OpenRouter |
 | Topic classifier | Claude Haiku 4.5 via OpenRouter |
 | Web search (enhance-prompt) | Perplexity Sonar via OpenRouter |

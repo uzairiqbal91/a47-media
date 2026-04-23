@@ -66,6 +66,13 @@ export function ImageCard({ image, onClick, onDelete, onRetry }: Props) {
         className="w-full h-auto block transition-transform duration-200 group-hover:scale-105"
       />
 
+      {/* Model badge */}
+      <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded text-[10px] font-medium bg-black/60 text-white z-10">
+        {image.model === 'gpt-image-2'
+          ? `GPT · ${image.quality ?? 'medium'}`
+          : 'Seedream'}
+      </span>
+
       {/* Hover overlay with quick actions */}
       <div className="absolute inset-0 bg-black/0 group-hover:bg-black/40 transition-colors duration-200 flex items-end">
         <div className="w-full p-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-200">

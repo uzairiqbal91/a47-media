@@ -2,8 +2,9 @@
 
 import { useState, useCallback, useRef, useMemo } from 'react'
 import { toast } from 'sonner'
-import type { AiImageGeneration, ImageSize } from '@/lib/ai/ai-image-models'
-import { MAX_REFERENCE_IMAGES, parseReferenceImageUrls } from '@/lib/ai/ai-image-models'
+import type { AiImageGeneration, ImageSize, ImageModelId, GptImage2Quality, GptImage2Size } from '@/lib/ai/ai-image-models'
+import { MAX_REFERENCE_IMAGES, parseReferenceImageUrls, AI_IMAGE_MODELS } from '@/lib/ai/ai-image-models'
+import { ImageModelSelector } from './ImageModelSelector'
 import { ImagePromptBar } from './ImagePromptBar'
 import { ImageGrid } from './ImageGrid'
 import { ImageLightbox } from './ImageLightbox'
@@ -20,6 +21,9 @@ export function AiImageStudio({ initialImages }: Props) {
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
   const [referenceImages, setReferenceImages] = useState<{ url: string }[]>([])
   const [viewMode, setViewMode] = useState<GalleryViewMode>(getInitialViewMode)
+  const [selectedModel, setSelectedModel] = useState<ImageModelId>('seedream')
+  const [gptQuality, setGptQuality] = useState<GptImage2Quality>('medium')
+  const [gptSize, setGptSize] = useState<GptImage2Size>('1024x1024')
   const promptBarRef = useRef<{ setPrompt: (p: string) => void } | null>(null)
   const galleryRef = useRef<HTMLDivElement>(null)
 
@@ -47,14 +51,23 @@ export function AiImageStudio({ initialImages }: Props) {
     watermark: boolean
     reference_image_urls?: string[]
   }) => {
+    // Capture model state at submission time — prevents stale closure
+    const modelOpts = {
+      model: selectedModel,
+      quality: gptQuality,
+      gpt_size: gptSize,
+    }
+
     setIsGenerating(true)
+
+    const effectiveSize = modelOpts.model === 'gpt-image-2' ? modelOpts.gpt_size as ImageSize : opts.size
 
     // Optimistic: prepend shimmer placeholders
     const placeholders: AiImageGeneration[] = Array.from({ length: opts.count }, (_, i) => ({
       id: `placeholder-${Date.now()}-${i}`,
       publisher_id: '',
       prompt: opts.prompt,
-      size: opts.size,
+      size: effectiveSize,
       status: 'processing' as const,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
@@ -72,6 +85,7 @@ export function AiImageStudio({ initialImages }: Props) {
           negative_prompt: opts.negative_prompt || undefined,
           watermark: opts.watermark,
           reference_image_urls: opts.reference_image_urls?.length ? opts.reference_image_urls : undefined,
+          ...modelOpts,
         }),
       })
 
@@ -105,7 +119,7 @@ export function AiImageStudio({ initialImages }: Props) {
     } finally {
       setIsGenerating(false)
     }
-  }, [])
+  }, [selectedModel, gptQuality, gptSize])
 
   const handleDelete = useCallback(async (id: string) => {
     const res = await fetch(`/api/ai-images/${id}`, { method: 'DELETE' })
@@ -147,10 +161,23 @@ export function AiImageStudio({ initialImages }: Props) {
     <div className="flex h-[calc(100vh-80px)] bg-background text-foreground">
       {/* ── LEFT PANEL ── */}
       <div className="w-[340px] flex-shrink-0 border-r border-border flex flex-col bg-background">
+        {/* Model selector dropdown */}
+        <div className="px-6 pt-4 pb-0">
+          <ImageModelSelector
+            selectedModel={selectedModel}
+            onSelect={(m) => !isGenerating && setSelectedModel(m)}
+          />
+        </div>
+
         <ImagePromptBar
           ref={promptBarRef}
           onGenerate={handleGenerate}
           isGenerating={isGenerating}
+          model={selectedModel}
+          gptQuality={gptQuality}
+          gptSize={gptSize}
+          onQualityChange={setGptQuality}
+          onSizeChange={setGptSize}
           referenceImages={referenceImages}
           onAddReference={(url) => setReferenceImages(prev =>
             prev.length >= MAX_REFERENCE_IMAGES ? prev : [...prev, { url }]
