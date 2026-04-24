@@ -20,6 +20,8 @@ export interface DownloadableTemplate {
     supportsMode?: boolean
     supportsLipsyncResolution?: boolean
     supportsFromScript?: boolean
+    supportsNoReview?: boolean
+    supportsNoPremiere?: boolean
   }
   fileSize?: string
   tags?: string[]

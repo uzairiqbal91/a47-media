@@ -52,6 +52,10 @@ interface VideoCommandBuilderProps {
   supportsLipsyncResolution?: boolean
   /** Whether to show the "Resume from script" section (for checkpoint-mode templates). */
   supportsFromScript?: boolean
+  /** Whether to show the "Skip review" toggle (--no-review flag). */
+  supportsNoReview?: boolean
+  /** Whether to show the "Skip Premiere" toggle (--no-premiere flag). */
+  supportsNoPremiere?: boolean
 }
 
 export function VideoCommandBuilder({
@@ -66,6 +70,8 @@ export function VideoCommandBuilder({
   supportsMode,
   supportsLipsyncResolution,
   supportsFromScript,
+  supportsNoReview,
+  supportsNoPremiere,
 }: VideoCommandBuilderProps) {
   const isMultiUrl = maxUrls > 1
   const [articleUrl, setArticleUrl] = useState('')
@@ -84,6 +90,8 @@ export function VideoCommandBuilder({
   const [brollMode, setBrollMode] = useState(defaultFlags?.broll ?? 'hybrid')
   const [processingMode, setProcessingMode] = useState('checkpoint')
   const [lipsyncResolution, setLipsyncResolution] = useState('1080p')
+  const [noReview, setNoReview] = useState(false)
+  const [noPremiere, setNoPremiere] = useState(false)
 
   const base = baseCommand ?? '/video news-presenter'
   const trailing = trailingFlags ?? []
@@ -120,9 +128,10 @@ export function VideoCommandBuilder({
     }
   }, [])
 
-  const validUrls = isMultiUrl
-    ? articleUrls.map(u => u.trim()).filter(Boolean)
-    : []
+  const validUrls = useMemo(
+    () => (isMultiUrl ? articleUrls.map(u => u.trim()).filter(Boolean) : []),
+    [isMultiUrl, articleUrls]
+  )
   const canGenerate = isMultiUrl
     ? validUrls.length >= minUrls
     : Boolean(articleUrl.trim())
@@ -177,9 +186,16 @@ export function VideoCommandBuilder({
       parts.push(`--${key} ${val}`)
     }
 
+    // Boolean flags (no value)
+    if (supportsNoReview && noReview) {
+      parts.push('--no-review')
+    }
+    if (supportsNoPremiere && noPremiere) {
+      parts.push('--no-premiere')
+    }
+
     return parts.join(' \\\n  ')
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [articleUrl, articleUrls, selectedPresenter, selectedPresenterUrl, selectedVoice, resolvedVoiceId, canGenerate, base, trailing, flags, supportsPresenter, supportsVoice, isMultiUrl, supportsBroll, supportsMode, supportsLipsyncResolution, brollMode, processingMode, lipsyncResolution])
+  }, [articleUrl, validUrls, selectedPresenter, selectedPresenterUrl, selectedVoice, resolvedVoiceId, canGenerate, base, trailing, flags, supportsPresenter, supportsVoice, isMultiUrl, supportsBroll, supportsMode, supportsLipsyncResolution, brollMode, processingMode, lipsyncResolution, supportsNoReview, noReview, supportsNoPremiere, noPremiere])
 
   const resumeCommand = useMemo(() => {
     if (!canGenerate || !fromScriptPath.trim()) return ''
@@ -195,8 +211,7 @@ export function VideoCommandBuilder({
     const safePath = fromScriptPath.trim().replace(/[\\"`$]/g, c => '\\' + c)
     parts.push(`--from-script "${safePath}"`)
     return parts.join(' \\\n  ')
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canGenerate, base, articleUrl, articleUrls, fromScriptPath, isMultiUrl])
+  }, [canGenerate, base, articleUrl, validUrls, fromScriptPath, isMultiUrl])
 
   const handleCopy = useCallback(async () => {
     if (!command) return
@@ -231,7 +246,7 @@ export function VideoCommandBuilder({
     setSelectedVoice(slug)
   }, [])
 
-  const showOptions = supportsBroll || supportsMode || supportsLipsyncResolution
+  const showOptions = supportsBroll || supportsMode || supportsLipsyncResolution || supportsNoReview || supportsNoPremiere
 
   return (
     <div className="space-y-6">
@@ -400,6 +415,40 @@ export function VideoCommandBuilder({
                   </button>
                 ))}
               </div>
+            </div>
+          )}
+
+          {/* Boolean toggle flags */}
+          {(supportsNoReview || supportsNoPremiere) && (
+            <div className="flex flex-wrap gap-3">
+              {supportsNoReview && (
+                <button
+                  type="button"
+                  onClick={() => setNoReview(v => !v)}
+                  className={cn(
+                    'rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
+                    noReview
+                      ? 'border-primary bg-primary/10 text-primary'
+                      : 'border-border bg-background text-muted-foreground hover:border-primary/50'
+                  )}
+                >
+                  Skip Review
+                </button>
+              )}
+              {supportsNoPremiere && (
+                <button
+                  type="button"
+                  onClick={() => setNoPremiere(v => !v)}
+                  className={cn(
+                    'rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
+                    noPremiere
+                      ? 'border-primary bg-primary/10 text-primary'
+                      : 'border-border bg-background text-muted-foreground hover:border-primary/50'
+                  )}
+                >
+                  Skip Premiere
+                </button>
+              )}
             </div>
           )}
         </div>

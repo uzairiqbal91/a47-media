@@ -39,6 +39,8 @@ export function InternalTemplateSubSection({ template }: InternalTemplateSubSect
         supportsMode={template.options?.supportsMode}
         supportsLipsyncResolution={template.options?.supportsLipsyncResolution}
         supportsFromScript={template.options?.supportsFromScript}
+        supportsNoReview={template.options?.supportsNoReview}
+        supportsNoPremiere={template.options?.supportsNoPremiere}
       />
     </div>
   )

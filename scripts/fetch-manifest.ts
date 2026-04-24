@@ -41,6 +41,8 @@ interface ManifestTemplate {
     supportsMode?: boolean
     supportsLipsyncResolution?: boolean
     supportsFromScript?: boolean
+    supportsNoReview?: boolean
+    supportsNoPremiere?: boolean
   }
   assets: {
     storagePath: string
@@ -50,6 +52,7 @@ interface ManifestTemplate {
   previewLinkUrl?: string | null
   previewLinkLabel?: string | null
   tags?: string[]
+  fileSize?: string
 }
 
 interface Manifest {
@@ -96,7 +99,10 @@ function manifestToTypeScript(manifest: Manifest): string {
       supportsMode: ${t.options?.supportsMode ?? false},
       supportsLipsyncResolution: ${t.options?.supportsLipsyncResolution ?? false},
       supportsFromScript: ${t.options?.supportsFromScript ?? false},
+      supportsNoReview: ${t.options?.supportsNoReview ?? false},
+      supportsNoPremiere: ${t.options?.supportsNoPremiere ?? false},
     },
+    fileSize: ${JSON.stringify(t.fileSize ?? undefined)},
     tags: ${JSON.stringify(t.tags ?? [])},
     previewVideoUrl: ${JSON.stringify(t.assets.previewVideoUrl ?? undefined)},
     previewImageUrl: ${JSON.stringify(t.assets.previewImageUrl ?? undefined)},
