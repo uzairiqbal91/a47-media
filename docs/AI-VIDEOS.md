@@ -131,3 +131,114 @@ Key files:
 | `src/app/api/cron/ai-video-queue/route.ts` | Queue drain cron (60s) |
 | `src/lib/ai/dashscope-video-provider.ts` | DashScope Wan 2.7 submit/poll + error mapping |
 | `src/app/api/cron/poll-dashscope/route.ts` | DashScope server-side polling cron (60s) |
+
+---
+
+## Implementation Details (extracted from CLAUDE.md, Apr 2026)
+
+### Error Categories (Apr 2026)
+- `src/lib/ai/video-error-categories.ts` — pattern-matched, order matters: face rejection BEFORE generic content policy.
+- **Face rejection**: Seedance 2.0 rejects real human faces in references (`InputImageSensitiveContentDetected` / `PrivacyInformation`). Tells users to use illustrated/non-photorealistic images.
+- **413 handling**: Caught in `ReferenceUploadZone.tsx`, `VideoGeneratorForm.tsx`, `AiVideoStudio.tsx`.
+- **Refine button**: Hidden via `{false && ...}` in `VideoLightbox.tsx`.
+
+### Seedance 2.0 specifics
+- **Content array**: Uses `content[]` with typed roles (`first_frame`, `last_frame`, `reference_image`, `reference_video`, `reference_audio`) — NOT flat params like 1.5. Builder: `buildSeedance2Content()`. Submitter: `submitSeedance2Job(modelId, ...)`. First/last frame roles cannot mix with reference_* roles.
+- **Constraints**: 720p only (no 1080p), duration 4-15s (-1 = smart), ratio includes `21:9`, no `camera_fixed`, real faces NOT supported, prompt limit 1000 words (~5000 chars), no negative prompt.
+- **Video upload >4.5MB**: Reference videos (up to 50MB) use Supabase signed URL upload via `/api/ai-videos/upload-video`.
+- **Video reference validation**: Client-side in `ReferenceUploadZone.tsx` — pixel count 409,600-927,408, duration 2-15s/video (total ≤15s), 300-6000px, 24-60 FPS.
+- **Drain queue**: `drain-pending-jobs.ts` detects `isSeedance2()` and dispatches `submitSeedance2Job()` vs `submitSeedanceJob()`.
+- **DB CHECK constraint**: Adding a new model requires a migration AND running the SQL on Supabase. Migration: `supabase/migrations/20260414_add_seedance2_models.sql`.
+
+### Enhance prompt model-aware
+- `loadSeedanceGuide('1.5' | '2.0')` loads version-specific guide. 2.0 uses BytePlus's official SKILL.md (`docs/seedance-2.0-prompt-guide.md`).
+- Disabled when video/audio refs attached.
+- Wan models have a separate LLM enhance (no pre-passes) plus DashScope's native `prompt_extend` (default false — `true` produced worse quality, tested Apr 2026). UI label: "Prompt Extend." Never combine our enhance with `prompt_extend`. See `docs/solutions/integration-issues/dual-prompt-enhancement-seedance-wan-gating.md`.
+
+### Hidden models / negative prompt / frame URL
+- **Hidden models**: `hidden: true` in `ai-video-models.ts` filters from UI dropdown. Backend still accepts them. Seedance 1.5 hidden since Apr 2026 (Wan 2.7 preferred).
+- **Negative prompt**: All models. `input.negative_prompt` for DashScope, `req_params.negative_prompt` for Seedance. Max 500 chars.
+- **Frame URL validation**: `isValidFrameUrl()` accepts user-scoped Supabase uploads OR BytePlus CDN URLs (via `isBytePlusCdnHost`, excludes Supabase hostname to prevent cross-user access).
+
+### Rebase verification
+After rebasing on upstream/main, ALWAYS run `grep -c` checks on critical patterns in `enhance-prompt/route.ts` and `load-seedance-guide.ts`. Upstream PRs touching the same files can silently revert changes during a clean rebase.
+
+### HeyGen Engine IV (I2V)
+- `PRESENTER_PROVIDER=heygen` (default) or `omnihuman`. Provider dispatcher in `scene-processor.ts` auto-falls back to OmniHuman on 429/5xx. Auth errors (401/402/403) fail immediately.
+- Talking photo IDs pre-uploaded: Ali=`352f7fe68c6a4b63a53a187e3cee21ee`, Aisha=`cddc5c1478e94d0cb7e7f661a4fae47a`. Module: `worker/pipeline/heygen.ts`.
+- **API gotcha**: `talking_photo.list` returns `id` field, NOT `talking_photo_id` — use fallback accessor. Photo upload: binary → `upload.heygen.com/v1/asset` → `image_key` → `/v2/photo_avatar/avatar_group/create` → poll until completed.
+- **Presenter dual data source**: Frontend reads Supabase `presenters` table; worker reads `worker/presenters.ts`. Update BOTH. Portraits must exist in `A47` AND `video_gen_A47` buckets.
+- Solution doc: `docs/solutions/integration-issues/heygen-omnihuman-presenter-avatar-api-migration.md`.
+
+### Credit billing & idempotency
+- Upfront `deduct_credits` RPC → refund on failure. 402 for insufficient credits.
+- **Unified rate**: 1 credit/s (720p), 2 credits/s (1080p) — all models. See [video-model-pricing.md](reference/video-model-pricing.md).
+- **Idempotency**: Both webhook and polling use CAS `processing → downloading` to claim the row.
+
+### Swap-frame
+- **Timeouts**: `maxDuration=120`, bail-out at 90s, per-fetch 30s. Img2img with reference frame is slower than text-only.
+- **CDN immediate serve**: Returns Seedream CDN URL immediately (saves 15-30s vs reupload). CDN URL (24h TTL) is consumed immediately as `firstFrameUrl` for Seedance. No Supabase reupload.
+- **No-text safeguard**: Generated frames must not contain text/captions. Enforced via (1) positive prompt suffix "No text, no words, no letters..." (most effective), (2) `negative_prompt`, (3) system prompt in `swap-frame/route.ts`, (4) system prompt in `refine-prompt/route.ts`, (5) `stripTextFromPrompt()` regex. If text was stripped from prompt, reference image is skipped.
+
+### Immediate CDN serve (Mar 24, 2026)
+- On completion, `video_url` is set to provider CDN URL immediately. Background cron `/api/cron/ai-video-reupload` reuploads to Supabase every 60s. `provider_video_url` stores original CDN URL permanently.
+- `reupload_status`: NULL → pending → uploading → completed/failed. CDN URL TTL ~24h.
+- Queue slot freed instantly. URL pinning in `VideoCard`/`VideoLightbox` prevents playback restart during URL swap.
+- Emergency rollback: `scripts/emergency-reupload.ts`. Test results: [cdn-immediate-serve-test-results.md](solutions/performance-issues/cdn-immediate-serve-test-results.md).
+
+### Concurrency control
+- `MAX_GLOBAL_CONCURRENT_JOBS` controls BOTH global and per-account limit. Per-account = global / num_accounts. Default 100 per account.
+- Code: `byteplus-accounts.ts` (`getMaxGlobalConcurrent()`, `getMaxPerAccount()`).
+- **Bug history**: per-account was hardcoded to 50, blocking even with env=100. Fixed in PR #150.
+
+### Reupload cron batching
+- `/api/cron/ai-video-reupload` processes `REUPLOAD_BATCH_SIZE` videos per 60s cycle (default 3, set to 10 on Vercel).
+- Sequential processing — one buffer in memory at a time. Safe on 512MB. For 1080p 12s (~30MB), max safe batch ~5-6 within 120s `maxDuration`.
+- 24h CDN TTL, 12h safety cutoff. Vercel crons only run on production deployment.
+
+### Stress test status / monitoring
+- `/api/stress-test-status`: env-var gated (`STRESS_TEST_STATUS_TOKEN`). Reads `test-users.json` (fast) or paginated `listUsers` fallback. Queries batched at 50 IDs.
+- `monitor-queue.ts` (Mar 25, 2026): per-video completion events with timing breakdown, rolling P50/P95, reupload status, slot utilization %. All `.in()` queries batched at 50.
+
+---
+
+## Presenter & Voice Registry + Command Builder (Apr 20, 2026)
+
+### Page
+- `/dashboard/templates?tab=video-templates` — `VideoCommandBuilder` rendered below `VideoTemplateCatalog` (separated by a divider).
+
+### DB
+- `presenters` table extended with `heygen_image_key`, `heygen_talking_photo_id`, `updated_at`.
+- New `video_voices` table stores ElevenLabs voices (slug, name, model, `elevenlabs_voice_id` — server-only).
+- Migration: `supabase/migrations/20260420_presenter_voice_registry.sql`.
+- **Slug immutability**: DB trigger `prevent_slug_change()` on both tables (slugs used in command output and storage paths).
+
+### System vs custom presenters
+- `SYSTEM_PRESENTER_SLUGS = new Set(['ali', 'aisha'])`.
+- System presenters use `--presenter slug`. Custom use `--presenter "portrait_url"` (SKILL.md Step 1 downloads from URL).
+- Never use portrait URL for system presenters — they have pre-uploaded HeyGen talking photo IDs.
+
+### Voice ID security
+- `elevenlabs_voice_id` is NEVER returned to the client. Command builder fetches it on-demand via `GET /api/video-voices/[slug]/resolve` (auth-gated) just before copying.
+- Client state holds slug + display name only.
+
+### Dual-bucket portrait upload
+- New presenters upload portrait to BOTH `A47` (frontend display) AND `video_gen_A47` (worker access) in parallel.
+- On INSERT failure, `Promise.allSettled` cleans up both. Path: `presenters/<slug>/portrait.<ext>` in each.
+
+### API routes
+- `POST /api/presenters` — FormData (4MB), dual-bucket parallel upload, returns `{ id, slug, name, thumbnail_url }`.
+- `POST /api/video-voices` — JSON body, Zod validation, validates ElevenLabs voice ID against ElevenLabs API before insert. Returns voice without `elevenlabs_voice_id`.
+- `GET /api/video-voices/[slug]/resolve` — returns `{ voiceId }` only.
+
+### Components
+- `PresenterSelector.tsx` (grid, `ring-2 ring-primary` selection)
+- `VoiceSelector.tsx` (list, speaker icon when `sample_url` set — `storage.googleapis.com` must be in `media-src` CSP)
+- `AddPresenterDialog.tsx` (drag-drop + AbortController on close)
+- `AddVoiceDialog.tsx` (ElevenLabs ID + model picker)
+- `VideoCommandBuilder.tsx` (assembles full command)
+
+### Defaults & SKILL.md
+- Liam (`TX3LPaxmHKxFdv7VOQHJ`, `eleven_multilingual_v2`) seeded as system default (`created_by = NULL`). "Default" badge.
+- Ali + Liam are excluded from flags (SKILL.md defaults). Only non-default selections add `--presenter`/`--voice`.
+- **SKILL.md fix (Apr 20)**: Step 4 `VOICE_ID` was hardcoded to Liam. Fixed to reference `<voice_id_from_step1>` so `--voice` flag is honoured. File: `~/.claude/skills/video/SKILL.md`.

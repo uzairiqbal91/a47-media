@@ -1257,4 +1257,130 @@ logger.warn('Slow response', { duration: 5000 })
 
 ---
 
+## AI Images Implementation (Apr 2026)
+
+### Models
+- **Two models**: Seedream 5.0 (BytePlus) + GPT Image 2 (`openai/gpt-5.4-image-2` via OpenRouter). Dropdown selector in `ImageModelSelector.tsx`.
+- **DB columns**: `model` (`seedream-5-0-260128` | `gpt-image-2`) and `quality` (`low`/`medium`/`high`, NULL for Seedream) on `ai_image_generations`.
+
+### GPT Image 2
+- **Timeout**: 270s fetch timeout, 2 attempts (retries on 429/502/503). OpenRouter streams whitespace keep-alive then delivers full JSON body after 120-170s. `AbortSignal.timeout` counts from `fetch()` call, NOT body start.
+- **OpenRouter 200-status errors**: Wraps upstream OpenAI errors (429, 502) in HTTP 200 with `{"error": {...}}` in body. Code checks `data.error` before `choices` — surfaces actual error code + user-friendly hint. Auto-retries transient errors.
+- **Batch limit**: 1 image per request (backend enforced). Single generation fills the time budget.
+- **Quality/size**: `low`/`medium`/`high`, `1024x1024`/`1024x1536`/`1536x1024`. All combos ~140-170s.
+- **Content policy**: Refuses real political figures in sensitive contexts, returns text refusal instead of image. Error message surfaces refusal reason to the user.
+- **Reference images**: Up to 10 input images (OpenAI limit). Downloaded from Supabase → converted to base64 data URIs server-side (OpenAI can't pull Supabase URLs directly).
+- **Enhance prompt**: Not wired up for GPT Image 2 (Seedream only).
+
+### Reference uploads
+- **Hard size limit**: 4.5MB per file (Vercel API route platform constraint). Frontend shows toast on overage. `MAX_REFERENCE_IMAGE_SIZE` in code says 10MB but Vercel wins.
+- **Seedream**: up to 14 refs, URL passed as `image` field directly.
+- **GPT Image 2**: base64 data URIs in messages array.
+
+### Limits & guards
+- **Vercel maxDuration**: 300s on `/api/ai-images` route (was 120s — GPT Image 2 needs it).
+- **Per-user concurrency**: `MAX_USER_CONCURRENT_IMAGES` env var (default 4).
+- **Credit cost**: 1 credit per image regardless of model/quality. Credits are the natural rate limiter.
+- **SSRF guard**: `isAllowedImageHost()` in `ai-image-models.ts`.
+- **Enhance prompt SSRF**: `IMAGE_URL_PREFIX` in `enhance-prompt/route.ts` must use bucket name `ai-generated-images` (not `ai_images`).
+
+### Files
+- `src/lib/ai/gpt-image.ts` — provider wrapper + base64 validation
+- `src/lib/ai/image-storage.ts` — shared upload
+- `src/components/ai-images/ImageModelSelector.tsx` — dropdown
+- Solution doc: `docs/solutions/integration-issues/openrouter-gpt-image-2-timeout-and-db-migration.md`
+
+---
+
+## Templates System (Apr 2026)
+
+### A47 Internal Downloadable Templates (manifest-driven)
+- **Location**: "A47 Internal Templates" section at top of `/dashboard/templates?tab=video-templates`.
+- **Source of truth**: `templates/manifest.json` in private GitHub repo `S-W-Leong/a47-10x-team-plugins`. Prebuild script (`scripts/fetch-manifest.ts`) fetches via GitHub API → writes `src/lib/templates/manifest-data.ts`. Committed snapshot is build-time fallback.
+- **Complementary sources**: manifest.json (template metadata) + SKILL.md (pipeline instructions for Claude Code), both in same plugin repo.
+- **Types**: `DownloadableTemplate` in `src/components/video-templates/a47-internal-templates-types.ts` — includes `defaultFlags`, `options` (`supportsPresenter`, `supportsVoice`, `supportsBroll`, `supportsMode`, `supportsLipsyncResolution`, `supportsFromScript`, `supportsNoReview`, `supportsNoPremiere`).
+- **Re-export**: `a47-internal-templates.ts` is a 2-line re-export from `manifest-data.ts`. NEVER add hardcoded templates.
+- **`video_templates` DB table**: DEPRECATED (Apr 22). 2 rows still exist but no code queries them. Created manually Apr 21, no migration. Left in place.
+
+### VideoCommandBuilder
+- Props-driven (no DB query). Accepts `baseCommand`, `trailingFlags`, `defaultFlags`, all `supports*` flags, `minUrls`, `maxUrls`.
+- Pipeline pill selectors: B-roll Source (AI/YouTube/Hybrid), Processing Mode (Checkpoint/Auto), Lipsync Resolution (720p/1080p).
+- Boolean toggles: Skip Review (`--no-review`), Skip Premiere (`--no-premiere`).
+- User selections override `defaultFlags` via merged flags (no duplicates).
+- "Resume from Script Review" section appears in checkpoint mode for templates with `supportsFromScript: true`.
+
+### Workflow
+- **Adding a template**: Edit `manifest.json` + `SKILL.md` in plugin repo → push → GitHub Action triggers Vercel redeploy → prebuild fetches manifest → new card. No website code change. No Supabase step. See `docs/solutions/integration-issues/template-manifest-sync-consolidation-prebuild-pipeline.md`.
+- **Prebuild auth**: Plugin repo is private. `GITHUB_TOKEN` (classic PAT, `repo` scope) required on Vercel. Without it, falls back to committed snapshot. Guide: `docs/reference/github-token-setup-for-manifest-fetch.md`.
+- **Adding previews**: Download source → `ffmpeg -vf "scale=480:-2" -crf 28 -an -t 5 -movflags +faststart` for MP4 + first-frame JPG → upload to `video_gen_A47/A47/templates/<id>-preview.{mp4,jpg}` → update `manifest.json` `assets.previewVideoUrl`/`previewImageUrl` + `previewLinkUrl` → push to plugin repo → re-run `GITHUB_TOKEN=<pat> npx tsx scripts/fetch-manifest.ts`.
+
+### Storage upload gotcha
+- `.env.local` has new-format key (`sb_secret_...`) which is rejected by storage API ("Invalid Compact JWS"). Use JWT-format `SUPABASE_SERVICE_ROLE_KEY` from `/Users/kenooimh/Documents/ComfyUI/.env`.
+
+### Repo conventions
+- Single repo `S-W-Leong/a47-10x-team-plugins` (canonical, formerly `a47-10x-team`). Local clone at `~/Documents/a47-10x-team/`.
+- **SKILL.md edit flow**: Source of truth is `~/.claude/skills/video/SKILL.md` (live, runs locally). NEVER edit the repo copy directly — use `/sync-video-plugin` to merge live → repo with sanitization. Repo copy at `~/Documents/a47-10x-team/plugins/a47-10x-team/skills/video/` is the adapted version (personal paths removed, Film template stripped).
+- **Manifest edit flow**: Edit `templates/manifest.json` in `~/Documents/a47-10x-team/` → commit to `feat/news-video-producer` → PR to master → merge → re-run `GITHUB_TOKEN=<pat> npx tsx scripts/fetch-manifest.ts`. Build-time fetch reads `?ref=master` only.
+
+### Components & flow
+- `InternalTemplatesSection.tsx` → `InternalTemplateCard.tsx` (selectable, hover-to-play preview) + `InternalTemplateSubSection.tsx` → `VideoCommandBuilder.tsx`.
+- User selects card → sub-section expands with Article URL(s) + Presenter (if supported) + Voice (if supported) + generated command.
+
+### Active templates
+- `weekly-replay`: 2-4 URLs, all options enabled.
+- `daily-highlight`: 1 URL, voice + mode + broll + from-script + no-review (no presenter/lipsync/no-premiere).
+- Both have hover-to-play preview videos + "View full reel" Instagram links.
+- **Layout flag removed**: `--layout black-bars` removed from `defaultFlags` — irrelevant with native 1080x1920 HeyGen output.
+
+### ZIP download
+- `DownloadPasswordModal.tsx` → `POST /api/internal-templates/download` validates password server-side → returns `{ downloadUrl }` from manifest data.
+- Password env: `INTERNAL_TEMPLATE_PASSWORD` (current: `a47media`). NEVER `NEXT_PUBLIC_`.
+- Storage: ZIPs + previews in public bucket `video_gen_A47/A47/templates/`. Password is cosmetic friction (bucket is public).
+
+### Video Templates tab visibility
+- Overlay/Caption/Intro/Outro catalog and Article combobox are HIDDEN. Only `InternalTemplatesSection` + admin upload shown.
+- **Admin overlay upload**: `VideoTemplateCatalog` renders a password-gated "Upload Overlay Template (Admin)" accordion (admin user IDs only). Password env: `NEXT_PUBLIC_ADMIN_UPLOAD_PASSWORD` (current: `admin`).
+
+### Env vars
+- `INTERNAL_TEMPLATE_PASSWORD=a47media`
+- `NEXT_PUBLIC_ADMIN_UPLOAD_PASSWORD=admin`
+- `GITHUB_TOKEN=<classic PAT>` (Vercel build only)
+
+---
+
+## AE Template Catalog (Video Overlay Templates)
+
+- **Page**: `/dashboard/templates?tab=video-templates` (tab under Templates).
+- **Table**: `video_overlay_templates` (renamed from `ae_templates` to avoid contamination with 8 other "templates" tables).
+- **Storage (split buckets)**:
+  - `video_overlay_templates` (private) — licensed `.aep` files. NEVER public.
+  - `video_overlay_previews` (public) — preview images/videos.
+- **API**: `POST /api/ae-templates` — admin-gated via `NEXT_PUBLIC_ADMIN_USER_IDS` env, service_role for writes, anon client with RLS for reads.
+- **Upload flow**: Drag `.aep` → optional `scan_ae_template` JSON paste auto-fills metadata → `.aep` to private bucket, preview to public bucket → service_role INSERT.
+- **Command generator**: `/video news-presenter --overlay <template>` with shell-escaped URLs (C3 security fix).
+- **Preview video**: Hover-to-play. Thumbnail PNG overlay with `group-hover/card:opacity-0` fade (`poster` attr doesn't work after first play). Preview generation: `ffmpeg -i render.mp4 -vf "scale=480:-2" -crf 28 -an -t 5 preview.mp4`.
+
+---
+
+## Branding & Meta
+- **Favicon**: `src/app/favicon.ico` (32x32), `src/app/icon.png` (32x32), `src/app/apple-icon.png` (180x180)
+- **OG image**: `src/app/opengraph-image.png` — static 1200x630 hero from Figma landing page
+- **Logo wordmark**: `public/a47-logo.png` — "A47 Media" text logo (red A47, navy Media)
+- **Metadata**: Title "A47 Media - AI Video Studio" in `src/app/layout.tsx`
+- **Default signup credits**: 30 (`src/lib/credits/constants.ts`)
+
+---
+
+## Stress Test & Realtime Operational Notes
+
+### Stress test cleanup
+- `scripts/stress-test/cleanup-safe.ts` — regex-validated cascading delete for test data (use `--dry-run` first).
+- **Last run: 2026-03-26** — removed 600 test users (`stress-*@a47-test.local`), 1,596 test videos, 600 credits, 1,132 credit transactions, 600 publishers, storage files. 389 real videos + 48 real images from 27+ real users preserved. Post-cleanup: 0 test artifacts remaining.
+
+### Realtime publication on `credits`
+- `credits` table is in `supabase_realtime` publication as of 2026-04-22 (`CreditBalanceProvider` subscribes to each user's own row).
+- Every column on UPDATE ships to the owning browser. Do NOT add sensitive columns (`stripe_customer_id`, `admin_note`, `fraud_flag`) without first running `ALTER PUBLICATION supabase_realtime DROP TABLE public.credits;`.
+
+---
+
 **Architecture Last Reviewed**: March 18, 2026
