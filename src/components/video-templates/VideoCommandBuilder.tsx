@@ -4,38 +4,23 @@ import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
+import { Slider } from '@/components/ui/slider'
 import { Copy, Check, LinkIcon, Plus, Minus } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { PresenterSelector } from './PresenterSelector'
 import { VoiceSelector } from './VoiceSelector'
+import type { PipelineFlag } from './a47-internal-templates-types'
 
 // System presenters that SKILL.md knows by slug (have full config: prompts, HeyGen IDs)
 const SYSTEM_PRESENTER_SLUGS = new Set(['ali', 'aisha'])
-
-const BROLL_OPTIONS = [
-  { value: 'ai', label: 'AI Generated' },
-  { value: 'youtube', label: 'YouTube' },
-  { value: 'hybrid', label: 'Hybrid' },
-] as const
-
-const MODE_OPTIONS = [
-  { value: 'checkpoint', label: 'Checkpoint' },
-  { value: 'auto', label: 'Auto' },
-] as const
-
-const LIPSYNC_OPTIONS = [
-  { value: '720p', label: '720p' },
-  { value: '1080p', label: '1080p' },
-] as const
 
 interface VideoCommandBuilderProps {
   /** Base command (default: '/video news-presenter') */
   baseCommand?: string
   /** Flags appended after presenter/voice (e.g. ['--format weekly-replay']). */
   trailingFlags?: string[]
-  /** Default flags from manifest (e.g. {broll: "ai"}). User selections override these. */
-  defaultFlags?: Record<string, string>
   /** Minimum number of article URLs required. Default: 1. */
   minUrls?: number
   /** Maximum number of article URLs allowed. Default: 1. When > 1, shows multi-URL input. */
@@ -44,38 +29,29 @@ interface VideoCommandBuilderProps {
   supportsPresenter?: boolean
   /** Whether to show voice selector. Default: true. */
   supportsVoice?: boolean
-  /** Whether to show B-roll mode selector. */
-  supportsBroll?: boolean
-  /** Whether to show processing mode selector. */
-  supportsMode?: boolean
-  /** Whether to show lipsync resolution selector. */
-  supportsLipsyncResolution?: boolean
   /** Whether to show the "Resume from script" section (for checkpoint-mode templates). */
   supportsFromScript?: boolean
-  /** Whether to show the "Skip review" toggle (--no-review flag). */
-  supportsNoReview?: boolean
-  /** Whether to show the "Skip Premiere" toggle (--no-premiere flag). */
-  supportsNoPremiere?: boolean
+  /** Dynamic pipeline flags from manifest — rendered as selects, sliders, or toggles. */
+  pipelineFlags?: PipelineFlag[]
 }
 
 export function VideoCommandBuilder({
   baseCommand,
   trailingFlags,
-  defaultFlags,
   minUrls = 1,
   maxUrls = 1,
   supportsPresenter = true,
   supportsVoice = true,
-  supportsBroll,
-  supportsMode,
-  supportsLipsyncResolution,
   supportsFromScript,
-  supportsNoReview,
-  supportsNoPremiere,
+  pipelineFlags: pipelineFlagsProp,
 }: VideoCommandBuilderProps) {
+  const pipelineFlags = useMemo(() => pipelineFlagsProp ?? [], [pipelineFlagsProp])
+
   const isMultiUrl = maxUrls > 1
   const [articleUrl, setArticleUrl] = useState('')
-  const [articleUrls, setArticleUrls] = useState<string[]>(['', '']) // start with 2 for multi-url mode
+  const [articleUrls, setArticleUrls] = useState<string[]>(
+    () => Array.from({ length: Math.max(minUrls, 2) }, () => '')
+  )
   const [selectedPresenter, setSelectedPresenter] = useState('ali')
   const [selectedPresenterUrl, setSelectedPresenterUrl] = useState<string | null>(null)
   const [selectedVoice, setSelectedVoice] = useState('liam')
@@ -86,16 +62,21 @@ export function VideoCommandBuilder({
   const copiedTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const copiedResumeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  // Pipeline option state
-  const [brollMode, setBrollMode] = useState(defaultFlags?.broll ?? 'hybrid')
-  const [processingMode, setProcessingMode] = useState('checkpoint')
-  const [lipsyncResolution, setLipsyncResolution] = useState('1080p')
-  const [noReview, setNoReview] = useState(false)
-  const [noPremiere, setNoPremiere] = useState(false)
+  // Unified state for all dynamic pipeline flags
+  const [flagState, setFlagState] = useState<Record<string, string | number | boolean>>(() => {
+    const initial: Record<string, string | number | boolean> = {}
+    for (const flag of pipelineFlags) {
+      initial[flag.key] = flag.default
+    }
+    return initial
+  })
+
+  const handleFlagChange = useCallback((key: string, value: string | number | boolean) => {
+    setFlagState(prev => ({ ...prev, [key]: value }))
+  }, [])
 
   const base = baseCommand ?? '/video news-presenter'
   const trailing = trailingFlags ?? []
-  const flags = defaultFlags ?? {}
 
   // Voice ID resolution: fetch ElevenLabs ID when custom voice is selected
   useEffect(() => {
@@ -136,9 +117,15 @@ export function VideoCommandBuilder({
     ? validUrls.length >= minUrls
     : Boolean(articleUrl.trim())
 
-  const command = useMemo(() => {
-    if (!canGenerate) return ''
-    const parts = [base]
+  /** Check if a flag's showWhen condition is met. */
+  const isFlagVisible = useCallback((flag: PipelineFlag): boolean => {
+    if (!flag.showWhen) return true
+    return flagState[flag.showWhen.key] === flag.showWhen.equals
+  }, [flagState])
+
+  /** Build the URL portion of a command (shared between main + resume). */
+  const buildUrlParts = useCallback((): string[] => {
+    const parts: string[] = []
     if (isMultiUrl) {
       for (const u of validUrls) {
         parts.push(`"${u.replace(/[\\"`$]/g, c => '\\' + c)}"`)
@@ -147,11 +134,12 @@ export function VideoCommandBuilder({
       const safeUrl = articleUrl.trim().replace(/[\\"`$]/g, c => '\\' + c)
       parts.push(`"${safeUrl}"`)
     }
+    return parts
+  }, [isMultiUrl, validUrls, articleUrl])
 
-    // Presenter (only if template supports it):
-    // - Ali (default) → omit flag entirely
-    // - Aisha (system) → use slug: --presenter aisha
-    // - Custom (user-created) → use portrait URL
+  /** Build presenter + voice flags (shared between main + resume). */
+  const buildPresenterVoiceParts = useCallback((): string[] => {
+    const parts: string[] = []
     if (supportsPresenter && selectedPresenter && selectedPresenter !== 'ali') {
       if (SYSTEM_PRESENTER_SLUGS.has(selectedPresenter)) {
         parts.push(`--presenter ${selectedPresenter}`)
@@ -160,58 +148,46 @@ export function VideoCommandBuilder({
         parts.push(`--presenter "${safePortraitUrl}"`)
       }
     }
-
-    // Voice (only if template supports it): output resolved ElevenLabs ID for custom, omit for Liam (default)
     if (supportsVoice && selectedVoice && selectedVoice !== 'liam' && resolvedVoiceId) {
       parts.push(`--voice ${resolvedVoiceId}`)
     }
+    return parts
+  }, [supportsPresenter, selectedPresenter, selectedPresenterUrl, supportsVoice, selectedVoice, resolvedVoiceId])
 
+  /** Build pipeline flag parts from dynamic flagState. */
+  const buildPipelineFlagParts = useCallback((): string[] => {
+    const parts: string[] = []
+    for (const flag of pipelineFlags) {
+      if (!isFlagVisible(flag)) continue
+      const value = flagState[flag.key]
+      if (flag.type === 'toggle') {
+        if (value === true) parts.push(flag.flag)
+      } else {
+        parts.push(`${flag.flag} ${value}`)
+      }
+    }
+    return parts
+  }, [pipelineFlags, flagState, isFlagVisible])
+
+  const command = useMemo(() => {
+    if (!canGenerate) return ''
+    const parts = [base, ...buildUrlParts(), ...buildPresenterVoiceParts()]
     // Trailing flags from template (e.g. --format weekly-replay)
     parts.push(...trailing)
-
-    // Merge defaultFlags with user-controlled option overrides
-    const mergedFlags = { ...flags }
-    if (supportsBroll) {
-      mergedFlags.broll = brollMode
-    }
-    if (supportsMode) {
-      mergedFlags.mode = processingMode
-    }
-    if (supportsLipsyncResolution) {
-      mergedFlags['lipsync-resolution'] = lipsyncResolution
-    }
-
-    // Emit all merged flags
-    for (const [key, val] of Object.entries(mergedFlags)) {
-      parts.push(`--${key} ${val}`)
-    }
-
-    // Boolean flags (no value)
-    if (supportsNoReview && noReview) {
-      parts.push('--no-review')
-    }
-    if (supportsNoPremiere && noPremiere) {
-      parts.push('--no-premiere')
-    }
-
+    // Dynamic pipeline flags
+    parts.push(...buildPipelineFlagParts())
     return parts.join(' \\\n  ')
-  }, [articleUrl, validUrls, selectedPresenter, selectedPresenterUrl, selectedVoice, resolvedVoiceId, canGenerate, base, trailing, flags, supportsPresenter, supportsVoice, isMultiUrl, supportsBroll, supportsMode, supportsLipsyncResolution, brollMode, processingMode, lipsyncResolution, supportsNoReview, noReview, supportsNoPremiere, noPremiere])
+  }, [canGenerate, base, buildUrlParts, buildPresenterVoiceParts, trailing, buildPipelineFlagParts])
 
   const resumeCommand = useMemo(() => {
     if (!canGenerate || !fromScriptPath.trim()) return ''
-    const parts = [base]
-    if (isMultiUrl) {
-      for (const u of validUrls) {
-        parts.push(`"${u.replace(/[\\"`$]/g, c => '\\' + c)}"`)
-      }
-    } else {
-      const safeUrl = articleUrl.trim().replace(/[\\"`$]/g, c => '\\' + c)
-      parts.push(`"${safeUrl}"`)
-    }
+    const parts = [base, ...buildUrlParts(), ...buildPresenterVoiceParts()]
+    parts.push(...trailing)
+    parts.push(...buildPipelineFlagParts())
     const safePath = fromScriptPath.trim().replace(/[\\"`$]/g, c => '\\' + c)
     parts.push(`--from-script "${safePath}"`)
     return parts.join(' \\\n  ')
-  }, [canGenerate, base, articleUrl, validUrls, fromScriptPath, isMultiUrl])
+  }, [canGenerate, base, buildUrlParts, buildPresenterVoiceParts, trailing, buildPipelineFlagParts, fromScriptPath])
 
   const handleCopy = useCallback(async () => {
     if (!command) return
@@ -246,7 +222,85 @@ export function VideoCommandBuilder({
     setSelectedVoice(slug)
   }, [])
 
-  const showOptions = supportsBroll || supportsMode || supportsLipsyncResolution || supportsNoReview || supportsNoPremiere
+  // Check if the mode flag exists and is set to 'checkpoint' (for fromScript visibility)
+  const modeValue = flagState['mode']
+  const showFromScript = supportsFromScript && canGenerate && modeValue === 'checkpoint'
+
+  /** Render a single dynamic pipeline flag control. */
+  function renderFlag(flag: PipelineFlag) {
+    if (!isFlagVisible(flag)) return null
+
+    switch (flag.type) {
+      case 'select':
+        return (
+          <div className="space-y-1.5" key={flag.key}>
+            <Label className="font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
+              {flag.label}
+            </Label>
+            <div className="flex flex-wrap gap-1.5">
+              {flag.choices.map(opt => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => handleFlagChange(flag.key, opt.value)}
+                  className={cn(
+                    'rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
+                    flagState[flag.key] === opt.value
+                      ? 'border-primary bg-primary/10 text-primary'
+                      : 'border-border bg-background text-muted-foreground hover:border-primary/50'
+                  )}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )
+
+      case 'toggle':
+        return (
+          <div className="flex items-center justify-between" key={flag.key}>
+            <Label className="font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
+              {flag.label}
+            </Label>
+            <Switch
+              checked={flagState[flag.key] === true}
+              onCheckedChange={(checked) => handleFlagChange(flag.key, checked)}
+            />
+          </div>
+        )
+
+      case 'slider':
+        return (
+          <div className="space-y-2" key={flag.key}>
+            <div className="flex items-center justify-between">
+              <Label className="font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
+                {flag.label}
+              </Label>
+              <span className="text-xs font-mono text-muted-foreground">
+                {Number(flagState[flag.key]).toFixed(1)}x
+              </span>
+            </div>
+            <Slider
+              value={[Number(flagState[flag.key])]}
+              min={flag.min}
+              max={flag.max}
+              step={flag.step}
+              onValueChange={([val]) => handleFlagChange(flag.key, val)}
+            />
+          </div>
+        )
+
+      default: {
+        // Exhaustiveness assertion — adding a new PipelineFlag variant must add a case.
+        const _exhaustive: never = flag
+        if (process.env.NODE_ENV === 'development') {
+          console.warn('Unknown pipelineFlag variant', _exhaustive)
+        }
+        return null
+      }
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -340,117 +394,10 @@ export function VideoCommandBuilder({
         </div>
       )}
 
-      {/* Pipeline Options — pill selectors for B-roll, mode, lipsync */}
-      {showOptions && (
+      {/* Dynamic Pipeline Options — rendered from pipelineFlags schema */}
+      {pipelineFlags.length > 0 && (
         <div className="space-y-4">
-          {supportsBroll && (
-            <div className="space-y-1.5">
-              <Label className="font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
-                B-Roll Source
-              </Label>
-              <div className="flex gap-1.5">
-                {BROLL_OPTIONS.map(opt => (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => setBrollMode(opt.value)}
-                    className={cn(
-                      'rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
-                      brollMode === opt.value
-                        ? 'border-primary bg-primary/10 text-primary'
-                        : 'border-border bg-background text-muted-foreground hover:border-primary/50'
-                    )}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {supportsMode && (
-            <div className="space-y-1.5">
-              <Label className="font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
-                Processing Mode
-              </Label>
-              <div className="flex gap-1.5">
-                {MODE_OPTIONS.map(opt => (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => setProcessingMode(opt.value)}
-                    className={cn(
-                      'rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
-                      processingMode === opt.value
-                        ? 'border-primary bg-primary/10 text-primary'
-                        : 'border-border bg-background text-muted-foreground hover:border-primary/50'
-                    )}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {supportsLipsyncResolution && (
-            <div className="space-y-1.5">
-              <Label className="font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
-                Lipsync Resolution
-              </Label>
-              <div className="flex gap-1.5">
-                {LIPSYNC_OPTIONS.map(opt => (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => setLipsyncResolution(opt.value)}
-                    className={cn(
-                      'rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
-                      lipsyncResolution === opt.value
-                        ? 'border-primary bg-primary/10 text-primary'
-                        : 'border-border bg-background text-muted-foreground hover:border-primary/50'
-                    )}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Boolean toggle flags */}
-          {(supportsNoReview || supportsNoPremiere) && (
-            <div className="flex flex-wrap gap-3">
-              {supportsNoReview && (
-                <button
-                  type="button"
-                  onClick={() => setNoReview(v => !v)}
-                  className={cn(
-                    'rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
-                    noReview
-                      ? 'border-primary bg-primary/10 text-primary'
-                      : 'border-border bg-background text-muted-foreground hover:border-primary/50'
-                  )}
-                >
-                  Skip Review
-                </button>
-              )}
-              {supportsNoPremiere && (
-                <button
-                  type="button"
-                  onClick={() => setNoPremiere(v => !v)}
-                  className={cn(
-                    'rounded-md border px-2.5 py-1 text-xs font-medium transition-colors',
-                    noPremiere
-                      ? 'border-primary bg-primary/10 text-primary'
-                      : 'border-border bg-background text-muted-foreground hover:border-primary/50'
-                  )}
-                >
-                  Skip Premiere
-                </button>
-              )}
-            </div>
-          )}
+          {pipelineFlags.map(renderFlag)}
         </div>
       )}
 
@@ -484,7 +431,7 @@ export function VideoCommandBuilder({
       )}
 
       {/* Resume from Script — only for templates with checkpoint script review */}
-      {supportsFromScript && canGenerate && processingMode === 'checkpoint' && (
+      {showFromScript && (
         <div className="space-y-3 rounded-xl border border-dashed border-border p-4">
           <div>
             <p className="font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">

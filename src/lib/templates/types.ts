@@ -1,0 +1,47 @@
+/**
+ * PipelineFlag schema — single source of truth for the manifest contract.
+ *
+ * Imported by:
+ *   - scripts/fetch-manifest.ts (build-time validation + codegen)
+ *   - src/components/video-templates/* (runtime renderer)
+ *
+ * Keep React types out of this file so the build script can import without
+ * pulling in 'use client' boundaries.
+ */
+
+/** A select-type pipeline flag rendered as pill buttons. */
+export type PipelineFlagSelect = {
+  key: string
+  flag: string
+  label: string
+  type: 'select'
+  choices: { value: string; label: string }[]
+  default: string
+  showWhen?: { key: string; equals: string | boolean }
+}
+
+/** A slider-type pipeline flag rendered as a range input. */
+export type PipelineFlagSlider = {
+  key: string
+  flag: string
+  label: string
+  type: 'slider'
+  min: number
+  max: number
+  step: number
+  default: number
+  showWhen?: { key: string; equals: string | boolean }
+}
+
+/** A toggle-type pipeline flag rendered as a switch (boolean --no-* flags). */
+export type PipelineFlagToggle = {
+  key: string
+  flag: string
+  label: string
+  type: 'toggle'
+  default: boolean
+  showWhen?: { key: string; equals: string | boolean }
+}
+
+/** Discriminated union — the runtime renderer narrows on `type`. */
+export type PipelineFlag = PipelineFlagSelect | PipelineFlagSlider | PipelineFlagToggle

@@ -58,7 +58,7 @@ export function InternalTemplatesSection() {
 
           {/* Sub-section: appears after template selection */}
           {selectedTemplate && (
-            <InternalTemplateSubSection template={selectedTemplate} />
+            <InternalTemplateSubSection key={selectedTemplate.id} template={selectedTemplate} />
           )}
         </>
       )}

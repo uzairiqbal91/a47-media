@@ -66,6 +66,15 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 - **Idempotency**: Webhook + polling use CAS `processing → downloading` to claim the row.
 - **Rebase verification**: After rebasing on upstream/main, run `grep -c` checks on critical patterns in `enhance-prompt/route.ts` and `load-seedance-guide.ts` — upstream PRs can silently revert changes.
 
+### A47 Internal Downloadable Templates (Apr 2026, updated Apr 28)
+- **Dynamic pipeline flags (Apr 28)**: Pipeline options (B-roll, mode, lipsync, speed, toggles) are rendered dynamically from `pipelineFlags` array in manifest — NOT hardcoded in `VideoCommandBuilder.tsx`. Adding a new flag = edit `manifest.json` only, zero website code changes. Three types supported: `select` (pill buttons), `slider` (Radix Slider), `toggle` (Switch). Conditional visibility via `showWhen: { key, equals }`. Unknown types silently skipped.
+- **VideoCommandBuilder (refactored Apr 28)**: Unified `flagState` replaces individual state vars. Shared helpers (`buildUrlParts`, `buildPresenterVoiceParts`, `buildPipelineFlagParts`) used by BOTH main command and resume command — resume now includes all pipeline flags. Toggle flags emit flag-only (`--no-review`), select/slider emit flag + value (`--speed 1.0`).
+- **Current pipelineFlags**: `--broll` (select), `--mode` (select), `--lipsync-resolution` (select, weekly-replay only), `--speed` (slider 0.5-2.0), `--no-review` (toggle), `--no-premiere` (toggle, weekly-replay only).
+- **Adding a new pipeline flag**: Edit `manifest.json` `pipelineFlags` array in plugin repo → push → Vercel redeploy → new option appears. No website code change needed. See `docs/solutions/integration-issues/video-command-builder-dynamic-pipeline-flags-from-manifest.md`.
+- **Slider component**: `src/components/ui/slider.tsx` (shadcn/Radix). Added Apr 28 for TTS Speed.
+- **Special-cased options**: Presenter, Voice, FromScript keep their own `supports*` booleans (custom UI too complex for generic schema).
+- Full details: see existing "A47 Internal Downloadable Templates" section further in this file.
+
 ### AI Images (safety-critical only — full details in [ARCHITECTURE.md](docs/ARCHITECTURE.md#ai-images-implementation-apr-2026))
 - **SSRF guard**: `isAllowedImageHost()` in `ai-image-models.ts`.
 - **Enhance prompt SSRF**: `IMAGE_URL_PREFIX` in `enhance-prompt/route.ts` must use bucket name `ai-generated-images` (not `ai_images`).

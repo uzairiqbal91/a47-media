@@ -30,17 +30,12 @@ export function InternalTemplateSubSection({ template }: InternalTemplateSubSect
       <VideoCommandBuilder
         baseCommand={template.command}
         trailingFlags={template.commandTrailingFlags}
-        defaultFlags={template.defaultFlags}
         minUrls={template.minUrls}
         maxUrls={template.maxUrls}
         supportsPresenter={template.options?.supportsPresenter}
         supportsVoice={template.options?.supportsVoice}
-        supportsBroll={template.options?.supportsBroll}
-        supportsMode={template.options?.supportsMode}
-        supportsLipsyncResolution={template.options?.supportsLipsyncResolution}
         supportsFromScript={template.options?.supportsFromScript}
-        supportsNoReview={template.options?.supportsNoReview}
-        supportsNoPremiere={template.options?.supportsNoPremiere}
+        pipelineFlags={template.options?.pipelineFlags}
       />
     </div>
   )

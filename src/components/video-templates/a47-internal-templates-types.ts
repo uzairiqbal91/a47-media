@@ -1,3 +1,15 @@
+// PipelineFlag schema lives in src/lib/templates/types.ts so the build script
+// can import it without crossing into 'use client' files. Re-export here for
+// callers already importing from this module.
+export type {
+  PipelineFlag,
+  PipelineFlagSelect,
+  PipelineFlagSlider,
+  PipelineFlagToggle,
+} from '@/lib/templates/types'
+
+import type { PipelineFlag } from '@/lib/templates/types'
+
 export interface DownloadableTemplate {
   id: string
   name: string
@@ -6,8 +18,6 @@ export interface DownloadableTemplate {
   command: string
   /** Flags appended after presenter/voice in the generated command. Empty array = no trailing flags. */
   commandTrailingFlags?: string[]
-  /** Default flags from the template format (e.g. {broll: "ai", layout: "black-bars"}) */
-  defaultFlags?: Record<string, string>
   /** Minimum number of article URLs required (default: 1). */
   minUrls?: number
   /** Maximum number of article URLs allowed (default: 1). When > 1, shows multi-URL input. */
@@ -16,12 +26,9 @@ export interface DownloadableTemplate {
   options?: {
     supportsPresenter?: boolean
     supportsVoice?: boolean
-    supportsBroll?: boolean
-    supportsMode?: boolean
-    supportsLipsyncResolution?: boolean
     supportsFromScript?: boolean
-    supportsNoReview?: boolean
-    supportsNoPremiere?: boolean
+    /** Dynamic pipeline flags rendered by VideoCommandBuilder. */
+    pipelineFlags?: PipelineFlag[]
   }
   fileSize?: string
   tags?: string[]

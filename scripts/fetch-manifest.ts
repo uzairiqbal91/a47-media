@@ -8,6 +8,7 @@
 
 import { writeFileSync, existsSync, readFileSync } from 'fs'
 import { resolve } from 'path'
+import type { PipelineFlag } from '../src/lib/templates/types'
 
 // Use GitHub API (not raw.githubusercontent.com) to support private repos with GITHUB_TOKEN
 const MANIFEST_API_URL =
@@ -31,18 +32,13 @@ interface ManifestTemplate {
   description: string
   command: string
   commandTrailingFlags?: string[]
-  defaultFlags?: Record<string, string>
   status: string
   inputs: ManifestInput[]
   options?: {
     supportsPresenter?: boolean
     supportsVoice?: boolean
-    supportsBroll?: boolean
-    supportsMode?: boolean
-    supportsLipsyncResolution?: boolean
     supportsFromScript?: boolean
-    supportsNoReview?: boolean
-    supportsNoPremiere?: boolean
+    pipelineFlags?: PipelineFlag[]
   }
   assets: {
     storagePath: string
@@ -75,32 +71,101 @@ function validate(data: unknown): data is Manifest {
   return true
 }
 
+/**
+ * Validate pipelineFlags. Shape violations throw (build fails fast → fallback to
+ * committed manifest-data.ts snapshot via the outer catch). Soft cross-flag
+ * issues warn only, since the renderer handles them at runtime.
+ */
+function validatePipelineFlags(
+  templateId: string,
+  flags: PipelineFlag[],
+  trailingFlags: string[]
+): void {
+  const flagKeys = new Set(flags.map((f) => f.key))
+  const trailingKeys = new Set(trailingFlags.map((f) => f.split(' ')[0].replace(/^--/, '')))
+  const SAFE_KEY = /^[a-z][a-z0-9-]*$/
+
+  for (const flag of flags) {
+    const ctx = `template "${templateId}" flag "${flag.key}"`
+
+    if (!SAFE_KEY.test(flag.key)) {
+      throw new Error(`[fetch-manifest] ${ctx}: key must match /^[a-z][a-z0-9-]*$/`)
+    }
+    if (typeof flag.flag !== 'string' || !flag.flag.startsWith('--')) {
+      throw new Error(`[fetch-manifest] ${ctx}: flag must be a string starting with "--"`)
+    }
+    // Defensive runtime check — JSON input may not match the typed union.
+    const runtimeType: string = (flag as { type: string }).type
+    if (runtimeType !== 'select' && runtimeType !== 'slider' && runtimeType !== 'toggle') {
+      throw new Error(`[fetch-manifest] ${ctx}: unknown type "${runtimeType}"`)
+    }
+
+    if (flag.type === 'select') {
+      if (!Array.isArray(flag.choices) || flag.choices.length === 0) {
+        throw new Error(`[fetch-manifest] ${ctx}: select requires non-empty "choices"`)
+      }
+      const choiceValues = new Set(flag.choices.map((c) => c.value))
+      if (typeof flag.default !== 'string' || !choiceValues.has(flag.default)) {
+        throw new Error(`[fetch-manifest] ${ctx}: default "${String(flag.default)}" not in choices`)
+      }
+    } else if (flag.type === 'slider') {
+      if (typeof flag.min !== 'number' || typeof flag.max !== 'number' || typeof flag.step !== 'number') {
+        throw new Error(`[fetch-manifest] ${ctx}: slider requires numeric min/max/step`)
+      }
+      if (flag.min >= flag.max) {
+        throw new Error(`[fetch-manifest] ${ctx}: slider min (${flag.min}) must be < max (${flag.max})`)
+      }
+      if (typeof flag.default !== 'number' || flag.default < flag.min || flag.default > flag.max) {
+        throw new Error(`[fetch-manifest] ${ctx}: default ${String(flag.default)} outside [${flag.min}, ${flag.max}]`)
+      }
+    } else if (flag.type === 'toggle') {
+      if (typeof flag.default !== 'boolean') {
+        throw new Error(`[fetch-manifest] ${ctx}: toggle default must be boolean`)
+      }
+    }
+
+    // Soft checks — runtime tolerates these
+    if (flag.showWhen && !flagKeys.has(flag.showWhen.key)) {
+      console.warn(
+        `[fetch-manifest] WARNING: ${ctx} showWhen references non-existent key "${flag.showWhen.key}"`
+      )
+    }
+    if (trailingKeys.has(flag.key)) {
+      console.warn(
+        `[fetch-manifest] WARNING: ${ctx} collides with trailingFlags`
+      )
+    }
+  }
+}
+
 function manifestToTypeScript(manifest: Manifest): string {
   const entries = manifest.templates
     .filter((t) => t.status === 'active')
     .map((t) => {
       const urlInput = t.inputs.find((i) => i.key === 'urls')
       const downloadUrl = `${SUPABASE_STORAGE_BASE}/${t.assets.storagePath}`
+      const pipelineFlags = t.options?.pipelineFlags ?? []
+      const trailingFlags = t.commandTrailingFlags ?? []
+
+      // Validate pipelineFlags
+      if (pipelineFlags.length > 0) {
+        validatePipelineFlags(t.id, pipelineFlags, trailingFlags)
+      }
 
       return `  {
     id: ${JSON.stringify(t.id)},
     name: ${JSON.stringify(t.name)},
     description: ${JSON.stringify(t.description)},
     command: ${JSON.stringify(t.command)},
-    commandTrailingFlags: ${JSON.stringify(t.commandTrailingFlags ?? [])},
-    defaultFlags: ${JSON.stringify(t.defaultFlags ?? {})},
+    commandTrailingFlags: ${JSON.stringify(trailingFlags)},
     downloadUrl: ${JSON.stringify(downloadUrl)},
     minUrls: ${urlInput?.min ?? 1},
     maxUrls: ${urlInput?.max ?? 1},
     options: {
       supportsPresenter: ${t.options?.supportsPresenter ?? true},
       supportsVoice: ${t.options?.supportsVoice ?? true},
-      supportsBroll: ${t.options?.supportsBroll ?? false},
-      supportsMode: ${t.options?.supportsMode ?? false},
-      supportsLipsyncResolution: ${t.options?.supportsLipsyncResolution ?? false},
       supportsFromScript: ${t.options?.supportsFromScript ?? false},
-      supportsNoReview: ${t.options?.supportsNoReview ?? false},
-      supportsNoPremiere: ${t.options?.supportsNoPremiere ?? false},
+      pipelineFlags: ${JSON.stringify(pipelineFlags)},
     },
     fileSize: ${JSON.stringify(t.fileSize ?? undefined)},
     tags: ${JSON.stringify(t.tags ?? [])},
