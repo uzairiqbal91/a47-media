@@ -284,9 +284,8 @@ export const GPT_IMAGE_2_OPENROUTER_MODEL = 'openai/gpt-5.4-image-2'
 
 export interface ImageGenOptions {
   model?: string
-  aspectRatio?: string     // Gemini-specific
+  aspectRatio?: string     // Both Gemini and GPT Image 2: '9:16' | '1:1' | '16:9' etc.
   quality?: 'low' | 'medium' | 'high'  // GPT Image 2 only
-  size?: string            // GPT Image 2: '1024x1024' | '1024x1536' | '1536x1024'
   referenceImageBase64s?: Array<{ base64: string; mimeType: string }>  // GPT Image 2: up to 10 input images
 }
 
@@ -303,11 +302,11 @@ export async function callOpenRouterImageGen(
     ? { aspectRatio: optionsOrAspectRatio }
     : optionsOrAspectRatio
 
-  const { model = IMAGE_MODEL, aspectRatio = '9:16', quality, size, referenceImageBase64s } = options
+  const { model = IMAGE_MODEL, aspectRatio = '9:16', quality, referenceImageBase64s } = options
 
-  // GPT Image 2 uses image_config.size/quality; Gemini uses image_config.aspect_ratio
+  // Both models use aspect_ratio in image_config. GPT Image 2 also requires image_size and supports quality.
   const imageConfig = model === GPT_IMAGE_2_OPENROUTER_MODEL
-    ? { ...(size && { size }), ...(quality && { quality }) }
+    ? { aspect_ratio: aspectRatio, image_size: '2K' as const, ...(quality && { quality }) }
     : { aspect_ratio: aspectRatio }
 
   // Build message content: reference images (as base64 data URIs) + text prompt

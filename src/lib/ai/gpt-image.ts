@@ -10,13 +10,13 @@ import type { GptImage2Quality, GptImage2Size } from './ai-image-models'
 export async function generateGptImage2(
   prompt: string,
   quality: GptImage2Quality = 'medium',
-  size: GptImage2Size = '1024x1024',
+  aspectRatio: GptImage2Size = '1:1',
   referenceImageBase64s?: Array<{ base64: string; mimeType: string }>,
 ): Promise<{ buffer: Buffer; contentType: string }> {
   const { base64Data, mimeType } = await callOpenRouterImageGen(prompt, {
     model: GPT_IMAGE_2_OPENROUTER_MODEL,
     quality,
-    size,
+    aspectRatio,
     referenceImageBase64s,
   })
 
@@ -42,10 +42,14 @@ function validateBase64Image(base64Data: string, mimeType: string): void {
   }
 
   // Magic-byte check on first decoded bytes
-  const header = Buffer.from(base64Data.slice(0, 16), 'base64')
+  const header = Buffer.from(base64Data.slice(0, 24), 'base64')
   const isPng = header[0] === 0x89 && header[1] === 0x50
   const isJpeg = header[0] === 0xff && header[1] === 0xd8
-  const isWebp = header.length > 9 && header[8] === 0x57 && header[9] === 0x45
+  // WEBP: bytes 0-3 = "RIFF", bytes 8-11 = "WEBP"
+  const isWebp =
+    header.length > 11 &&
+    header[0] === 0x52 && header[1] === 0x49 && header[2] === 0x46 && header[3] === 0x46 &&
+    header[8] === 0x57 && header[9] === 0x45 && header[10] === 0x42 && header[11] === 0x50
   if (!isPng && !isJpeg && !isWebp) {
     throw new Error('Provider image failed magic-byte check')
   }

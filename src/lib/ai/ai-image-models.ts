@@ -3,19 +3,25 @@
  * Shared between frontend (form options) and backend (validation + API calls).
  */
 
-export type ImageSize = '2K' | '1024x1024' | '1024x1536' | '1536x1024'
+export type ImageSize =
+  | '2K'                                            // Seedream
+  | '1:1' | '9:16' | '16:9'                         // GPT Image 2 aspect ratios
+  | '1024x1024' | '1024x1536' | '1536x1024'         // Legacy pixel sizes (existing DB rows)
+  | '720x1440' | '1440x720'                         // Undocumented legacy DB rows
 export type ImageStatus = 'pending' | 'processing' | 'completed' | 'failed'
 
 export const IMAGE_SIZE_LABELS: Record<ImageSize, string> = {
   '2K': '2K',
+  '1:1': 'Square (1:1)',
+  '9:16': 'Portrait (9:16)',
+  '16:9': 'Landscape (16:9)',
+  // Legacy pixel labels for existing DB rows
   '1024x1024': 'Square (1024×1024)',
   '1024x1536': 'Portrait (1024×1536)',
   '1536x1024': 'Landscape (1536×1024)',
+  '720x1440': 'Portrait (720×1440)',
+  '1440x720': 'Landscape (1440×720)',
 }
-
-export const IMAGE_SIZES: ImageSize[] = ['2K']
-
-export const VALID_SIZES = new Set<string>(['2K', '1024x1024', '1024x1536', '1536x1024'])
 
 // ── GPT Image 2 ──
 
@@ -26,9 +32,9 @@ export const GPT_IMAGE_2_QUALITIES = {
 } as const
 
 export const GPT_IMAGE_2_SIZES = {
-  '1024x1024': 'Square (1024×1024)',
-  '1024x1536': 'Portrait (1024×1536)',
-  '1536x1024': 'Landscape (1536×1024)',
+  '1:1': 'Square (1:1)',
+  '9:16': 'Portrait (9:16)',
+  '16:9': 'Landscape (16:9)',
 } as const
 
 export type GptImage2Quality = keyof typeof GPT_IMAGE_2_QUALITIES
@@ -54,7 +60,7 @@ export const AI_IMAGE_MODELS: Record<ImageModelId, {
 
 export const VALID_MODELS = ['seedream', 'gpt-image-2'] as const
 export const VALID_GPT_QUALITIES = ['low', 'medium', 'high'] as const
-export const VALID_GPT_SIZES = ['1024x1024', '1024x1536', '1536x1024'] as const
+export const VALID_GPT_SIZES = ['1:1', '9:16', '16:9'] as const
 
 export interface AiImageGeneration {
   id: string

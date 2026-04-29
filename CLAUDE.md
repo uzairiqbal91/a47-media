@@ -81,6 +81,8 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 - **Reference upload size**: 4.5MB hard limit per file (Vercel API constraint). `MAX_REFERENCE_IMAGE_SIZE` says 10MB but Vercel wins.
 - **Per-user concurrency**: Max 4 active. Credits are the natural rate limiter (1 credit/image).
 - **Vercel maxDuration**: 300s on `/api/ai-images` route — GPT Image 2 needs it.
+- **GPT Image 2 size param**: OpenRouter silently ignores OpenAI-native `size: '1024x1536'`. Must use `image_config: { aspect_ratio: '9:16', image_size: '2K' }`. UI/types use aspect ratios (`'1:1'`, `'9:16'`, `'16:9'`), NOT pixel sizes. Seedream still uses `size: '2K'` via BytePlus (unaffected). See `docs/solutions/integration-issues/openrouter-gpt-image-2-size-param-aspect-ratio-fix.md`.
+- **DB size constraint**: `ai_image_generations_size_check` includes legacy pixel values — always query `SELECT DISTINCT size FROM ai_image_generations` before adding new CHECK constraint values; undocumented legacy rows (`720x1440`, `1440x720`) exist.
 
 ### Internal Templates / Manifest (full details in [ARCHITECTURE.md](docs/ARCHITECTURE.md#templates-system-apr-2026))
 - **Manifest is source of truth**: `templates/manifest.json` in private repo `S-W-Leong/a47-10x-team-plugins`. Prebuild fetches; committed snapshot is fallback.

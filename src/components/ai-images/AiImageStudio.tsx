@@ -23,7 +23,7 @@ export function AiImageStudio({ initialImages }: Props) {
   const [viewMode, setViewMode] = useState<GalleryViewMode>(getInitialViewMode)
   const [selectedModel, setSelectedModel] = useState<ImageModelId>('seedream')
   const [gptQuality, setGptQuality] = useState<GptImage2Quality>('medium')
-  const [gptSize, setGptSize] = useState<GptImage2Size>('1024x1024')
+  const [gptSize, setGptSize] = useState<GptImage2Size>('1:1')
   const promptBarRef = useRef<{ setPrompt: (p: string) => void } | null>(null)
   const galleryRef = useRef<HTMLDivElement>(null)
 
@@ -60,7 +60,7 @@ export function AiImageStudio({ initialImages }: Props) {
 
     setIsGenerating(true)
 
-    const effectiveSize = modelOpts.model === 'gpt-image-2' ? modelOpts.gpt_size as ImageSize : opts.size
+    const effectiveSize: ImageSize = modelOpts.model === 'gpt-image-2' ? modelOpts.gpt_size : opts.size
 
     // Optimistic: prepend shimmer placeholders
     const placeholders: AiImageGeneration[] = Array.from({ length: opts.count }, (_, i) => ({

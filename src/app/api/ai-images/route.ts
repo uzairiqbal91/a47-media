@@ -13,7 +13,7 @@ import {
   MAX_NEGATIVE_PROMPT_LENGTH,
   MAX_BATCH_SIZE,
   MAX_REFERENCE_IMAGES,
-  VALID_SIZES,
+  MAX_REFERENCE_IMAGE_SIZE,
   STORAGE_BUCKET,
   VALID_MODELS,
   VALID_GPT_QUALITIES,
@@ -24,14 +24,22 @@ import { isSeedreamConfigured, generateSingleImage, downloadAndReupload } from '
 import { generateGptImage2 } from '@/lib/ai/gpt-image'
 import { uploadImageToStorage } from '@/lib/ai/image-storage'
 
-/** Validate that a reference image URL comes from THIS project's Supabase storage */
-function isAllowedReferenceUrl(url: string): boolean {
+/**
+ * Validate that a reference image URL comes from THIS project's Supabase storage
+ * AND is scoped to the authenticated user's own path. Prevents cross-user access
+ * via the public bucket (mirror of the AI-videos `isValidFrameUrl` pattern).
+ */
+function isAllowedReferenceUrl(url: string, userId: string): boolean {
   try {
-    const hostname = new URL(url).hostname
+    const parsed = new URL(url)
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
     if (!supabaseUrl) return false
     const expectedHost = new URL(supabaseUrl).hostname
-    return hostname === expectedHost
+    if (parsed.hostname !== expectedHost) return false
+    // Path: /storage/v1/object/(public|sign)/<bucket>/<userId>/...
+    const expectedPrefix = `/storage/v1/object/public/${STORAGE_BUCKET}/${userId}/`
+    const expectedSignedPrefix = `/storage/v1/object/sign/${STORAGE_BUCKET}/${userId}/`
+    return parsed.pathname.startsWith(expectedPrefix) || parsed.pathname.startsWith(expectedSignedPrefix)
   } catch {
     return false
   }
@@ -56,7 +64,7 @@ export async function POST(request: NextRequest) {
       watermark = false,
       model = 'seedream',
       quality = 'medium',
-      gpt_size = '1024x1024',
+      gpt_size = '1:1',
     } = body
 
     // ── Validate model param FIRST (closed enum, before any credit deduction) ──
@@ -76,6 +84,11 @@ export async function POST(request: NextRequest) {
 
     const isGpt = model === 'gpt-image-2'
     const effectiveSize = isGpt ? gpt_size : size
+
+    // Seedream only accepts '2K' — reject aspect ratio values intended for GPT Image 2
+    if (!isGpt && effectiveSize !== '2K') {
+      return NextResponse.json({ error: 'Invalid size for model' }, { status: 400 })
+    }
 
     // Check provider is configured
     if (!isGpt && !isSeedreamConfigured()) {
@@ -99,11 +112,6 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: `Prompt must be ${MAX_PROMPT_LENGTH} characters or fewer` }, { status: 400 })
     }
 
-    // Validate size (covers both Seedream and GPT sizes via expanded VALID_SIZES)
-    if (!VALID_SIZES.has(effectiveSize)) {
-      return NextResponse.json({ error: 'Invalid size' }, { status: 400 })
-    }
-
     // Validate count — GPT Image 2 limited to 1 per request (takes 60-200s per image)
     const maxBatch = isGpt ? 1 : MAX_BATCH_SIZE
     const batchCount = Math.min(Math.max(Math.floor(count), 1), maxBatch)
@@ -113,10 +121,10 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: `Negative prompt must be ${MAX_NEGATIVE_PROMPT_LENGTH} characters or fewer` }, { status: 400 })
     }
 
-    // Validate reference image URLs (SSRF guard) — Seedream only
+    // Validate reference image URLs (SSRF guard + cross-user scoping) — applies to both providers
     for (const refUrl of refUrls) {
-      if (typeof refUrl !== 'string' || !isAllowedReferenceUrl(refUrl)) {
-        return NextResponse.json({ error: 'All reference images must be from our storage' }, { status: 400 })
+      if (typeof refUrl !== 'string' || !isAllowedReferenceUrl(refUrl, user.id)) {
+        return NextResponse.json({ error: 'All reference images must be from your own storage' }, { status: 400 })
       }
     }
 
@@ -211,6 +219,9 @@ export async function POST(request: NextRequest) {
                   const res = await fetch(url)
                   if (!res.ok) throw new Error(`Failed to download reference image: ${res.status}`)
                   const buf = Buffer.from(await res.arrayBuffer())
+                  if (buf.byteLength > MAX_REFERENCE_IMAGE_SIZE) {
+                    throw new Error(`Reference image exceeds ${MAX_REFERENCE_IMAGE_SIZE} bytes`)
+                  }
                   const ct = res.headers.get('content-type') || 'image/png'
                   return { base64: buf.toString('base64'), mimeType: ct }
                 })
