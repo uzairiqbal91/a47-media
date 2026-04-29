@@ -108,6 +108,7 @@ export const AI_VIDEO_MODELS = {
   'seedance-2-0-fast': {
     label: 'Seedance 2.0 Fast',
     provider: 'byteplus' as const,
+    hidden: true as const,
     modelId: 'dreamina-seedance-2-0-fast-260128',
     description: 'BytePlus — faster generation, ~20% cheaper',
     maxPromptChars: 5000,
