@@ -61,6 +61,8 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 - **SSRF + CSP for new providers**: Update THREE places — SSRF allowlist in `ai-video-providers.ts`, `media-src`, AND `connect-src` in `next.config.js`. Missing any one fails silently.
 - **Frame URL validation**: `isValidFrameUrl()` accepts user-scoped Supabase uploads OR BytePlus CDN — excludes other Supabase paths to prevent cross-user access.
 - **DB model CHECK constraint**: Adding a new model requires a migration AND running the SQL on Supabase or inserts 500.
+- **Config-driven model flags**: `buildWanInput`, `VideoGeneratorForm`, AND `route.ts` (ratio + audio gating) use config flags (`requiresImage`, `requiresReferences`, `supportsAudio`, `provider`) — NEVER hardcode model ID strings. See `docs/solutions/integration-issues/happyhorse-1-0-video-models-ai-video-integration.md`.
+- **HappyHorse 1.0 (Apr 2026)**: `happyhorse-1.0-t2v`, `happyhorse-1.0-i2v`, `happyhorse-1.0-r2v`. Same DashScope endpoint + `DASHSCOPE_API_KEY` as Wan 2.7. No `promptExtend`.
 - **Prompt enhancement gating**: Never combine our Claude enhance with DashScope `prompt_extend` (default false) — causes double enhancement.
 - **Credit billing**: Upfront `deduct_credits` RPC → refund on failure. 1 credit/s (720p), 2 credits/s (1080p) all models.
 - **Idempotency**: Webhook + polling use CAS `processing → downloading` to claim the row.
@@ -119,6 +121,7 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 | T2V (Seedance 1.5) | BytePlus `seedance-1-5-pro-251215` — hidden from UI |
 | T2V (Seedance 2.0) | BytePlus `dreamina-seedance-2-0-260128` + Fast — multimodal refs, 720p only |
 | T2V/I2V/R2V (Wan) | DashScope `wan2.7-{t2v,i2v,r2v}` — poll-only, no webhook |
+| T2V/I2V/R2V (HappyHorse) | DashScope `happyhorse-1.0-{t2v,i2v,r2v}` — #1 ranked, native audio |
 | T2I (Seedream) | BytePlus `seedream-5-0-260128` |
 | T2I (GPT Image 2) | OpenAI `openai/gpt-5.4-image-2` via OpenRouter — 280s timeout, 1 image/req |
 

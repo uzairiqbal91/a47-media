@@ -282,23 +282,41 @@ export function VideoLightbox({
                 const firstFrame = (opts?.firstFrameUrl || opts?.referenceImageUrl) as string | undefined
                 const lastFrame = opts?.lastFrameUrl as string | undefined
                 const refs = Array.isArray(opts?.references) ? opts.references as Array<{ type: string; url: string; role: string; fileName?: string }> : []
+                // DashScope I2V: single image stored as imgUrl
+                const i2vImage = typeof opts?.imgUrl === 'string' ? opts.imgUrl as string : undefined
+                // DashScope R2V: reference images stored as media[]
+                const r2vMedia = Array.isArray(opts?.media) ? opts.media as Array<{ type: string; url: string; name?: string }> : []
 
-                if (!firstFrame && !lastFrame && refs.length === 0) return null
+                if (!firstFrame && !lastFrame && refs.length === 0 && !i2vImage && r2vMedia.length === 0) return null
                 return (
                   <div className="shrink-0 flex gap-1.5 flex-wrap">
                     {/* Legacy Seedance 1.5 frames */}
                     {firstFrame && (
                       <a href={firstFrame} target="_blank" rel="noopener noreferrer" className="flex flex-col items-center gap-0.5" title="First frame">
-                        <img src={firstFrame} alt="First frame" className="w-10 h-14 object-cover rounded border border-white/20 hover:border-white/40 transition-colors" />
+                        <img src={firstFrame} alt="First frame" loading="lazy" decoding="async" className="w-10 h-14 object-cover rounded border border-white/20 hover:border-white/40 transition-colors" />
                         <span className="text-[8px] text-white/40">First</span>
                       </a>
                     )}
                     {lastFrame && (
                       <a href={lastFrame} target="_blank" rel="noopener noreferrer" className="flex flex-col items-center gap-0.5" title="Last frame">
-                        <img src={lastFrame} alt="Last frame" className="w-10 h-14 object-cover rounded border border-white/20 hover:border-white/40 transition-colors" />
+                        <img src={lastFrame} alt="Last frame" loading="lazy" decoding="async" className="w-10 h-14 object-cover rounded border border-white/20 hover:border-white/40 transition-colors" />
                         <span className="text-[8px] text-white/40">Last</span>
                       </a>
                     )}
+                    {/* DashScope I2V: input image */}
+                    {i2vImage && (
+                      <a href={i2vImage} target="_blank" rel="noopener noreferrer" className="flex flex-col items-center gap-0.5" title="Input image">
+                        <img src={i2vImage} alt="Input image" loading="lazy" decoding="async" className="w-10 h-14 object-cover rounded border border-white/20 hover:border-white/40 transition-colors" />
+                        <span className="text-[8px] text-white/40">Input</span>
+                      </a>
+                    )}
+                    {/* DashScope R2V: reference images */}
+                    {r2vMedia.map((m, i) => (
+                      <a key={`r2v-${i}`} href={m.url} target="_blank" rel="noopener noreferrer" className="flex flex-col items-center gap-0.5" title={m.name ?? `Ref ${i + 1}`}>
+                        <img src={m.url} alt={`Ref ${i + 1}`} loading="lazy" decoding="async" className="w-10 h-14 object-cover rounded border border-white/20 hover:border-white/40 transition-colors" />
+                        <span className="text-[8px] text-white/40">Ref {i + 1}</span>
+                      </a>
+                    ))}
                     {/* Seedance 2.0 references */}
                     {refs.map((ref, i) => {
                       const label = ref.role === 'first_frame' ? 'First'
@@ -310,7 +328,7 @@ export function VideoLightbox({
                         <a key={i} href={ref.url} target="_blank" rel="noopener noreferrer" className="flex flex-col items-center gap-0.5" title={ref.fileName ?? label}>
                           {ref.type === 'image' ? (
                             /* eslint-disable-next-line @next/next/no-img-element */
-                            <img src={ref.url} alt={label} className="w-10 h-14 object-cover rounded border border-white/20 hover:border-white/40 transition-colors" />
+                            <img src={ref.url} alt={label} loading="lazy" decoding="async" className="w-10 h-14 object-cover rounded border border-white/20 hover:border-white/40 transition-colors" />
                           ) : ref.type === 'video' ? (
                             <VideoFrameThumbnail url={ref.url} alt={label} className="w-10 h-14 object-cover rounded border border-white/20 hover:border-white/40 transition-colors" />
                           ) : (

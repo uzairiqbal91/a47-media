@@ -156,6 +156,108 @@ export const AI_VIDEO_MODELS = {
       },
     },
   },
+  'happyhorse-1.0-t2v': {
+    label: 'HappyHorse T2V',
+    provider: 'dashscope' as const,
+    modelId: 'happyhorse-1.0-t2v',
+    description: 'DashScope — #1 ranked, native audio, cinematic quality',
+    maxPromptChars: 5000,
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: false as const,
+    options: {
+      ratio: {
+        label: 'Aspect Ratio',
+        type: 'pill-group' as const,
+        choices: ['16:9', '4:3', '1:1', '3:4', '9:16'] as const,
+        default: '16:9',
+      },
+      duration: {
+        label: 'Duration',
+        type: 'range' as const,
+        min: 2,
+        max: 15,
+        step: 1,
+        default: 5,
+        suffix: 's',
+      },
+      resolution: {
+        label: 'Resolution',
+        type: 'pill-group' as const,
+        choices: ['720P', '1080P'] as const,
+        default: '720P',
+      },
+      quantity: {
+        label: 'Videos',
+        type: 'range' as const,
+        min: 1,
+        max: 2,
+        step: 1,
+        default: 1,
+        suffix: '',
+      },
+    },
+  },
+  'happyhorse-1.0-i2v': {
+    label: 'HappyHorse I2V',
+    provider: 'dashscope' as const,
+    modelId: 'happyhorse-1.0-i2v',
+    description: 'DashScope — animate any image with native audio',
+    maxPromptChars: 5000,
+    maxNegativePromptChars: 500,
+    requiresImage: true as const,
+    requiresReferences: false as const,
+    options: {
+      duration: {
+        label: 'Duration',
+        type: 'range' as const,
+        min: 2,
+        max: 15,
+        step: 1,
+        default: 5,
+        suffix: 's',
+      },
+      resolution: {
+        label: 'Resolution',
+        type: 'pill-group' as const,
+        choices: ['720P', '1080P'] as const,
+        default: '720P',
+      },
+    },
+  },
+  'happyhorse-1.0-r2v': {
+    label: 'HappyHorse R2V',
+    provider: 'dashscope' as const,
+    modelId: 'happyhorse-1.0-r2v',
+    description: 'DashScope — multi-reference character-consistent generation',
+    maxPromptChars: 5000,
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: true as const,
+    options: {
+      ratio: {
+        label: 'Aspect Ratio',
+        type: 'pill-group' as const,
+        choices: ['16:9', '4:3', '1:1', '3:4', '9:16'] as const,
+        default: '16:9',
+      },
+      duration: {
+        label: 'Duration',
+        type: 'range' as const,
+        min: 2,
+        max: 15,
+        step: 1,
+        default: 5,
+        suffix: 's',
+      },
+      resolution: {
+        label: 'Resolution',
+        type: 'pill-group' as const,
+        choices: ['720P', '1080P'] as const,
+        default: '720P',
+      },
+    },
+  },
   'wan2.7-t2v': {
     label: 'Wan 2.7 T2V',
     provider: 'dashscope' as const,
@@ -289,15 +391,11 @@ export const AI_VIDEO_MODELS = {
 export type ModelId = keyof typeof AI_VIDEO_MODELS
 export type Provider = (typeof AI_VIDEO_MODELS)[ModelId]['provider']
 
-/** Display labels for video cards — includes legacy models for historical rows */
+/** Display labels for video cards — derived from AI_VIDEO_MODELS, plus legacy entries for historical rows */
 export const MODEL_LABELS: Record<string, string> = {
-  'seedance-1-5': 'Seedance 1.5',
-  'seedance-2-0': 'Seedance 2.0',
-  'seedance-2-0-fast': 'Seedance 2.0 Fast',
+  ...Object.fromEntries(Object.entries(AI_VIDEO_MODELS).map(([id, m]) => [id, m.label])),
+  // Legacy model IDs that may appear in historical rows but no longer exist in AI_VIDEO_MODELS
   'wan-2-6-t2v': 'Wan 2.6',
-  'wan2.7-t2v': 'Wan 2.7 T2V',
-  'wan2.7-i2v': 'Wan 2.7 I2V',
-  'wan2.7-r2v': 'Wan 2.7 R2V',
 }
 
 /** Derive resolution type from model config for compile-time safety */

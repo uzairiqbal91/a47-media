@@ -77,8 +77,10 @@ const CREDITS_PER_SECOND = {
 | Wan 2.7 | 1080p | $0.15 | $0.334 | **55%** |
 | Seedance 1.5 | 720p | $0.052 | $0.167 | **69%** |
 | Seedance 1.5 | 1080p | $0.116 | $0.334 | **65%** |
+| HappyHorse 1.0 | 720p | $0.14 | $0.167 | **16%** |
+| HappyHorse 1.0 | 1080p | $0.24 | $0.334 | **28%** |
 
-At Starter tier ($0.25/credit), margins are 60-79%.
+At Starter tier ($0.25/credit), margins are 44-79%.
 
 ### R2V Billing (Subsidized)
 
@@ -92,12 +94,28 @@ R2V is profitable at all tiers except extreme cases (long reference + short outp
 
 ---
 
+### HappyHorse 1.0 (DashScope — Alibaba Cloud)
+
+Applies to: `happyhorse-1.0-t2v`, `happyhorse-1.0-i2v`, `happyhorse-1.0-r2v`, `happyhorse-1.0-video-edit`
+
+| Resolution | Cost/second |
+|-----------|------------|
+| 720P | **$0.14** |
+| 1080P | **$0.24** |
+
+- Flat rate — no separate audio/no-audio pricing (audio is native, always included)
+- Same `DASHSCOPE_API_KEY` as Wan 2.7
+- Most expensive model in our lineup (40% more than Wan 720P, 60% more at 1080P)
+
+---
+
 ## Cost Comparison (5-second video)
 
 | Model | 720P | 1080P |
 |-------|------|-------|
 | Seedance 1.5 | 5 cr | 10 cr |
 | Wan 2.7 | 5 cr | 10 cr |
+| HappyHorse 1.0 | 5 cr | 10 cr |
 
 ---
 

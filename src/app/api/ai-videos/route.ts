@@ -466,8 +466,8 @@ export async function POST(req: NextRequest) {
       prompt_extend: typeof safeOptions.promptExtend === 'boolean' ? safeOptions.promptExtend : false,
     }
 
-    // Ratio — only for T2V and R2V (I2V derives from image)
-    if (model !== 'wan2.7-i2v') {
+    // Ratio — only for T2V and R2V (I2V derives ratio from input image)
+    if (!modelConfig.requiresImage) {
       wanOpts.ratio = (['16:9', '4:3', '1:1', '3:4', '9:16'].includes(safeOptions.ratio as string)
         ? safeOptions.ratio as string
         : '16:9')
@@ -479,8 +479,9 @@ export async function POST(req: NextRequest) {
     if (safeOptions.img_url) opts.imgUrl = safeOptions.img_url
     if (Array.isArray(safeOptions.media)) opts.media = safeOptions.media
 
-    // Audio URL (T2V + I2V only)
-    if (safeOptions.audioUrl && (model === 'wan2.7-t2v' || model === 'wan2.7-i2v')) {
+    // Audio URL — only for models with supportsAudio flag (e.g. Wan 2.7 T2V/I2V)
+    const supportsAudio = 'supportsAudio' in modelConfig && modelConfig.supportsAudio === true
+    if (safeOptions.audioUrl && supportsAudio) {
       const audioUrl = String(safeOptions.audioUrl)
       if (!audioUrl.startsWith(`${FRAME_URL_PREFIX}${user.id}/uploads/`)) {
         return NextResponse.json({ error: 'Invalid audio URL' }, { status: 400 })

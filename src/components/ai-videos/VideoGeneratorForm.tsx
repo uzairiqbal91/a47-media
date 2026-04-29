@@ -27,8 +27,8 @@ export interface VideoGeneratorFormHandle {
 
 const MIN_IMAGE_PX = 300
 const MAX_IMAGE_PX = 6000
-const MAX_FILE_SIZE_MB_SEEDANCE = 4
-const MAX_FILE_SIZE_MB_WAN = 10
+const MAX_FILE_SIZE_MB_BYTEPLUS = 4
+const MAX_FILE_SIZE_MB_DASHSCOPE = 10
 const ACCEPTED_IMAGE_TYPES = 'image/jpeg,image/png,image/webp'
 
 function validateImageDimensions(file: File): Promise<{ valid: boolean; error?: string }> {
@@ -337,6 +337,13 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   const promptLength = prompt.length
   const promptPercentage = (promptLength / maxPromptChars) * 100
 
+  // Model capability flags — declared early so handlers below can reference them
+  const isSeedance = selectedModelId === 'seedance-1-5'
+  const isSeedance2Model = isSeedance2(selectedModelId)
+  const isI2V = 'requiresImage' in modelConfig && modelConfig.requiresImage === true
+  const isR2V = 'requiresReferences' in modelConfig && modelConfig.requiresReferences === true
+  const supportsAudio = 'supportsAudio' in modelConfig && modelConfig.supportsAudio === true
+
   // Reset options when model changes
   function handleModelChange(newModelId: ModelId) {
     setSelectedModelId(newModelId)
@@ -397,8 +404,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     setOptions(prev => ({ ...prev, [key]: value }))
   }
 
-  const isWanModel = selectedModelId.startsWith('wan')
-  const maxFileSizeMB = isWanModel ? MAX_FILE_SIZE_MB_WAN : MAX_FILE_SIZE_MB_SEEDANCE
+  const isDashScopeModel = modelConfig.provider === 'dashscope'
+  const maxFileSizeMB = isDashScopeModel ? MAX_FILE_SIZE_MB_DASHSCOPE : MAX_FILE_SIZE_MB_BYTEPLUS
 
   // Multi-file upload handler for ImageDropZone (I2V + R2V)
   async function handleMultiFileUpload(slot: 'i2v' | 'r2v', files: File[]) {
@@ -488,13 +495,13 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     if (isUploadingFirst || isUploadingLast || isUploadingI2v || isUploadingR2v || isUploadingAudio) return
 
     // I2V requires an image
-    if (selectedModelId === 'wan2.7-i2v' && !i2vImageUrl) {
+    if (isI2V && !i2vImageUrl) {
       toast.error('Please upload an image to animate.')
       return
     }
 
     // R2V requires at least one reference
-    if (selectedModelId === 'wan2.7-r2v' && r2vImageUrls.length === 0) {
+    if (isR2V && r2vImageUrls.length === 0) {
       toast.error('Please upload at least one reference image.')
       return
     }
@@ -518,17 +525,17 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     }
 
     // I2V image
-    if (selectedModelId === 'wan2.7-i2v' && i2vImageUrl) {
+    if (isI2V && i2vImageUrl) {
       submitOptions.imgUrl = i2vImageUrl
     }
 
     // R2V references
-    if (selectedModelId === 'wan2.7-r2v' && r2vImageUrls.length > 0) {
+    if (isR2V && r2vImageUrls.length > 0) {
       submitOptions.media = r2vImageUrls.map((url, i) => ({ type: 'image', url, name: `ref_${i + 1}.jpg` }))
     }
 
     // Audio (T2V + I2V)
-    if (audioUrl && (selectedModelId === 'wan2.7-t2v' || selectedModelId === 'wan2.7-i2v')) {
+    if (audioUrl && supportsAudio) {
       submitOptions.audioUrl = audioUrl
     }
 
@@ -593,18 +600,13 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   const perVideoCost = calculateVideoCreditCost(selectedModelId, durationSec, resolution)
   const totalCreditCost = perVideoCost * quantity
 
-  // Check which options this model has
+  // Check which options this model has (isSeedance/isSeedance2Model/isI2V/isR2V/supportsAudio declared above)
   const hasRatio = 'ratio' in modelOptions
   const hasDuration = 'duration' in modelOptions
   const hasResolution = 'resolution' in modelOptions
   const hasQuantity = 'quantity' in modelOptions
   const hasGenerateAudio = 'generateAudio' in modelOptions
   const hasPromptExtend = 'promptExtend' in modelOptions
-  const isSeedance = selectedModelId === 'seedance-1-5'
-  const isSeedance2Model = isSeedance2(selectedModelId)
-  const isI2V = selectedModelId === 'wan2.7-i2v'
-  const isR2V = selectedModelId === 'wan2.7-r2v'
-  const supportsAudio = 'supportsAudio' in modelConfig && modelConfig.supportsAudio === true
 
   return (
     <form onSubmit={handleSubmit} className="flex flex-col h-full">
@@ -714,7 +716,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
               isUploading={isUploadingI2v}
               onUpload={(files) => handleMultiFileUpload('i2v', files)}
               onClear={() => setI2vImageUrl(null)}
-              maxSizeMB={MAX_FILE_SIZE_MB_WAN}
+              maxSizeMB={maxFileSizeMB}
               helpText="Upload an image to animate. Aspect ratio is derived from image dimensions."
             />
           </div>
@@ -732,7 +734,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
               isUploading={isUploadingR2v}
               onUpload={(files) => handleMultiFileUpload('r2v', files)}
               onClear={(i) => setR2vImageUrls(prev => prev.filter((_, j) => j !== i))}
-              maxSizeMB={MAX_FILE_SIZE_MB_WAN}
+              maxSizeMB={maxFileSizeMB}
               helpText="Upload 1–5 reference images for character-consistent generation."
             />
           </div>
@@ -1006,9 +1008,9 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
                 {totalCreditCost} credit{totalCreditCost !== 1 ? 's' : ''}
               </span>
             </div>
-            {isWanModel && (
+            {isDashScopeModel && (
               <p className="text-[10px] text-muted-foreground/70 mt-0.5">
-                Wan models use more credits than Seedance
+                DashScope models use more credits than Seedance
               </p>
             )}
           </div>

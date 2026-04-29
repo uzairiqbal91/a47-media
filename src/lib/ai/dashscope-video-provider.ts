@@ -1,12 +1,14 @@
 /**
- * DashScope Video Provider — Wan 2.7 (T2V, I2V, R2V)
+ * DashScope Video Provider — Wan 2.7 + HappyHorse 1.0
  *
  * Async task flow:
  *   POST /video-synthesis (X-DashScope-Async: enable) → task_id
  *   GET  /tasks/{task_id} → poll status
  *
- * HTTP only — no SDK support for wan2.7.
+ * HTTP only — no SDK. Same endpoint for all DashScope video models.
  */
+
+import { AI_VIDEO_MODELS } from './ai-video-models'
 
 const DASHSCOPE_BASE = 'https://dashscope-intl.aliyuncs.com/api/v1'
 
@@ -27,7 +29,11 @@ function sleepWithJitter(ms: number): Promise<void> {
 // Types
 // ============================================================
 
-export type WanModel = 'wan2.7-t2v' | 'wan2.7-i2v' | 'wan2.7-r2v'
+// Covers all DashScope video models (Wan 2.7 + HappyHorse 1.0)
+// Derived from AI_VIDEO_MODELS keys to prevent drift
+export type WanModel = {
+  [K in keyof typeof AI_VIDEO_MODELS]: (typeof AI_VIDEO_MODELS)[K]['provider'] extends 'dashscope' ? K : never
+}[keyof typeof AI_VIDEO_MODELS]
 
 export interface WanOptions {
   ratio?: string           // '16:9' | '4:3' | '1:1' | '3:4' | '9:16' — T2V/R2V only (I2V derives from image)
@@ -107,13 +113,19 @@ export function buildWanInput(
   opts?: Record<string, unknown>
 ): WanInput {
   const safeOpts = opts ?? {}
-  const audioUrl = (model === 'wan2.7-t2v' || model === 'wan2.7-i2v') && typeof safeOpts.audioUrl === 'string'
+  const modelConfig = model in AI_VIDEO_MODELS
+    ? AI_VIDEO_MODELS[model as keyof typeof AI_VIDEO_MODELS]
+    : null
+  const hasAudioSupport = modelConfig && 'supportsAudio' in modelConfig && modelConfig.supportsAudio === true
+  const audioUrl = hasAudioSupport && typeof safeOpts.audioUrl === 'string'
     ? safeOpts.audioUrl : undefined
 
-  if (model === 'wan2.7-i2v' && typeof safeOpts.imgUrl === 'string') {
+  // I2V: any model with requiresImage (wan2.7-i2v, happyhorse-1.0-i2v, ...)
+  if (modelConfig && 'requiresImage' in modelConfig && modelConfig.requiresImage && typeof safeOpts.imgUrl === 'string') {
     return { prompt, negative_prompt: negativePrompt, ...(audioUrl && { audio_url: audioUrl }), media: [{ type: 'first_frame', url: safeOpts.imgUrl, name: 'input.jpg' }] }
   }
-  if (model === 'wan2.7-r2v' && Array.isArray(safeOpts.media)) {
+  // R2V: any model with requiresReferences (wan2.7-r2v, happyhorse-1.0-r2v, ...)
+  if (modelConfig && 'requiresReferences' in modelConfig && modelConfig.requiresReferences && Array.isArray(safeOpts.media)) {
     const rawMedia = safeOpts.media as Array<{ type: string; url: string; name: string }>
     const media = rawMedia.map(m => {
       const mappedType = m.type === 'image' ? 'reference_image' : m.type
@@ -121,6 +133,7 @@ export function buildWanInput(
     })
     return { prompt, negative_prompt: negativePrompt, media }
   }
+  // T2V fallback (all other models)
   return { prompt, negative_prompt: negativePrompt, ...(audioUrl && { audio_url: audioUrl }) }
 }
 
