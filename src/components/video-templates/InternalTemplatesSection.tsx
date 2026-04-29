@@ -1,16 +1,14 @@
 'use client'
 
 import { useState } from 'react'
-import { ChevronDown, ChevronUp, Download } from 'lucide-react'
+import { ChevronDown, ChevronUp } from 'lucide-react'
 import { A47_INTERNAL_TEMPLATES } from './a47-internal-templates'
 import { InternalTemplateCard } from './InternalTemplateCard'
-import { DownloadPasswordModal } from './DownloadPasswordModal'
 import { InternalTemplateSubSection } from './InternalTemplateSubSection'
 
 export function InternalTemplatesSection() {
   const [expanded, setExpanded] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [showDownloadModal, setShowDownloadModal] = useState(false)
 
   const selectedTemplate = A47_INTERNAL_TEMPLATES.find(t => t.id === selectedId) ?? null
 
@@ -29,17 +27,6 @@ export function InternalTemplatesSection() {
           {expanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
           A47 Internal Templates
         </button>
-
-        {expanded && (
-          <button
-            onClick={() => setShowDownloadModal(true)}
-            disabled={!selectedId}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-all font-sans disabled:opacity-40 disabled:cursor-not-allowed enabled:hover:bg-primary enabled:hover:text-primary-foreground enabled:hover:border-primary border-border text-muted-foreground"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Download ZIP
-          </button>
-        )}
       </div>
 
       {expanded && (
@@ -62,13 +49,6 @@ export function InternalTemplatesSection() {
           )}
         </>
       )}
-
-      <DownloadPasswordModal
-        open={showDownloadModal}
-        templateId={selectedId}
-        templateName={selectedTemplate?.name}
-        onClose={() => setShowDownloadModal(false)}
-      />
     </div>
   )
 }

@@ -17,7 +17,7 @@ import { VoicesHub } from '@/components/voices/VoicesHub'
 import { VideoTemplateCatalog } from '@/components/video-templates/VideoTemplateCatalog'
 import { createClient } from '@/lib/supabase/client'
 import Link from 'next/link'
-import { Download, Upload, AlertCircle, LayoutGrid, Loader2, Trash2, Sparkles, Wand2, CheckCircle2 } from 'lucide-react'
+import { Download, Upload, AlertCircle, LayoutGrid, Loader2, Trash2, Sparkles, Wand2, CheckCircle2, BookOpen } from 'lucide-react'
 import { GenerateTemplateDialog } from '@/components/figma/GenerateTemplateDialog'
 
 const VALID_TABS = ['design-templates', 'brand-kit', 'voices', 'video-templates'] as const
@@ -409,6 +409,16 @@ export default function TemplatesPage() {
 
         {/* Video Templates Tab */}
         <TabsContent value="video-templates" className="space-y-8">
+          {/* Handbook link — scoped to this tab only */}
+          <div className="flex items-center justify-end">
+            <Link
+              href="/dashboard/handbook"
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground transition-colors"
+            >
+              <BookOpen className="w-4 h-4" />
+              Template Handbook
+            </Link>
+          </div>
           {userId ? (
             <>
               <VideoTemplateCatalog userId={userId} isAdmin={isAdmin} />

@@ -37,4 +37,6 @@ export interface DownloadableTemplate {
   /** Optional link shown as "View full →" on the card */
   previewLinkUrl?: string
   previewLinkLabel?: string
+  /** Raw markdown guide content fetched from references/guides/{id}.md at build time */
+  guideMarkdown?: string
 }

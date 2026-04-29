@@ -15,7 +15,7 @@ npm run dev      # Dev server on :3000 — uses --webpack + 8GB heap (Turbopack 
 npm run build    # `prebuild` fetches manifest from GitHub first
 ```
 
-**Key URLs**: `/dashboard`, `/dashboard/create`, `/dashboard/templates`, `/dashboard/library`, `/dashboard/ai-videos`, `/dashboard/ai-images`, `/mission-control`, `/w/[workspaceId]`, `/(marketing)`
+**Key URLs**: `/dashboard`, `/dashboard/create`, `/dashboard/templates`, `/dashboard/library`, `/dashboard/ai-videos`, `/dashboard/ai-images`, `/dashboard/handbook`, `/mission-control`, `/w/[workspaceId]`, `/(marketing)`
 
 **Default signup credits**: 30 (`src/lib/credits/constants.ts`).
 
@@ -76,6 +76,15 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 - **Slider component**: `src/components/ui/slider.tsx` (shadcn/Radix). Added Apr 28 for TTS Speed.
 - **Special-cased options**: Presenter, Voice, FromScript keep their own `supports*` booleans (custom UI too complex for generic schema).
 - Full details: see existing "A47 Internal Downloadable Templates" section further in this file.
+
+### Video Template Handbook (Apr 29, 2026)
+- **Route**: `/dashboard/handbook` — auth-gated (inside dashboard layout, middleware protects it).
+- **Two tabs**: "Usage Guide" (`VIDEO_SKILL_USAGE_GUIDE.md`) + "Onboarding Handbook" (`VIDEO_EDITOR_ONBOARDING_HANDBOOK.md`). Both fetched at build time from `S-W-Leong/a47-10x-team-plugins` `docs/` path on `master`.
+- **Build-time fetch**: `fetch-manifest.ts` fetches both docs via GitHub API → emitted as `USAGE_GUIDE_MARKDOWN` / `ONBOARDING_HANDBOOK_MARKDOWN` string exports in `src/lib/templates/manifest-data.ts`. Update docs in plugin repo → rebuild website. No code change needed.
+- **Search**: Client-side filter splits on `## ` headings; only sections containing the query are shown. Suggestion pills toggle common queries.
+- **GuideRenderer**: `src/components/handbook/GuideRenderer.tsx` — uses Tailwind arbitrary variants (`[&_h2]:...`); does NOT require `@tailwindcss/typography`. Strips YAML frontmatter + leading H1.
+- **Entry point**: "Template Handbook" link in the Video Templates tab header only (`/dashboard/templates?tab=video-templates`).
+- **ZIP download removed**: `DownloadPasswordModal` and Download ZIP button removed from `InternalTemplatesSection`. `DownloadPasswordModal.tsx` and `POST /api/internal-templates/download` still exist but are no longer surfaced in the UI.
 
 ### AI Images (safety-critical only — full details in [ARCHITECTURE.md](docs/ARCHITECTURE.md#ai-images-implementation-apr-2026))
 - **SSRF guard**: `isAllowedImageHost()` in `ai-image-models.ts`.

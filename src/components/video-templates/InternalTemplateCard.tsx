@@ -116,6 +116,7 @@ export function InternalTemplateCard({ template, isSelected, onSelect }: Interna
             <ExternalLink className="w-3 h-3" />
           </a>
         )}
+
       </div>
 
       {/* Selected checkmark */}
