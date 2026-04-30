@@ -117,8 +117,9 @@ export function VideoCommandBuilder({
     ? validUrls.length >= minUrls
     : Boolean(articleUrl.trim())
 
-  /** Check if a flag's showWhen condition is met. */
+  /** Check if a flag's showWhen/hideWhen conditions are met. */
   const isFlagVisible = useCallback((flag: PipelineFlag): boolean => {
+    if (flag.hideWhen && flagState[flag.hideWhen.key] === flag.hideWhen.equals) return false
     if (!flag.showWhen) return true
     return flagState[flag.showWhen.key] === flag.showWhen.equals
   }, [flagState])
@@ -226,6 +227,16 @@ export function VideoCommandBuilder({
   const modeValue = flagState['mode']
   const showFromScript = supportsFromScript && canGenerate && modeValue === 'checkpoint'
 
+  /** Tooltip shown on label hover when a description is present. */
+  function FlagTooltip({ description }: { description?: string }) {
+    if (!description) return null
+    return (
+      <div className="pointer-events-none absolute bottom-full left-0 z-50 mb-1.5 hidden w-60 rounded-lg border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md group-hover:block">
+        {description}
+      </div>
+    )
+  }
+
   /** Render a single dynamic pipeline flag control. */
   function renderFlag(flag: PipelineFlag) {
     if (!isFlagVisible(flag)) return null
@@ -234,9 +245,12 @@ export function VideoCommandBuilder({
       case 'select':
         return (
           <div className="space-y-1.5" key={flag.key}>
-            <Label className="font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
-              {flag.label}
-            </Label>
+            <div className="group relative inline-block">
+              <Label className="cursor-default font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
+                {flag.label}
+              </Label>
+              <FlagTooltip description={flag.description} />
+            </div>
             <div className="flex flex-wrap gap-1.5">
               {flag.choices.map(opt => (
                 <button
@@ -260,9 +274,12 @@ export function VideoCommandBuilder({
       case 'toggle':
         return (
           <div className="flex items-center justify-between" key={flag.key}>
-            <Label className="font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
-              {flag.label}
-            </Label>
+            <div className="group relative">
+              <Label className="cursor-default font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
+                {flag.label}
+              </Label>
+              <FlagTooltip description={flag.description} />
+            </div>
             <Switch
               checked={flagState[flag.key] === true}
               onCheckedChange={(checked) => handleFlagChange(flag.key, checked)}
@@ -274,9 +291,12 @@ export function VideoCommandBuilder({
         return (
           <div className="space-y-2" key={flag.key}>
             <div className="flex items-center justify-between">
-              <Label className="font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
-                {flag.label}
-              </Label>
+              <div className="group relative">
+                <Label className="cursor-default font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
+                  {flag.label}
+                </Label>
+                <FlagTooltip description={flag.description} />
+              </div>
               <span className="text-xs font-mono text-muted-foreground">
                 {Number(flagState[flag.key]).toFixed(1)}x
               </span>

@@ -17,7 +17,9 @@ export type PipelineFlagSelect = {
   type: 'select'
   choices: { value: string; label: string }[]
   default: string
+  description?: string
   showWhen?: { key: string; equals: string | boolean }
+  hideWhen?: { key: string; equals: string | boolean }
 }
 
 /** A slider-type pipeline flag rendered as a range input. */
@@ -30,7 +32,9 @@ export type PipelineFlagSlider = {
   max: number
   step: number
   default: number
+  description?: string
   showWhen?: { key: string; equals: string | boolean }
+  hideWhen?: { key: string; equals: string | boolean }
 }
 
 /** A toggle-type pipeline flag rendered as a switch (boolean --no-* flags). */
@@ -40,7 +44,9 @@ export type PipelineFlagToggle = {
   label: string
   type: 'toggle'
   default: boolean
+  description?: string
   showWhen?: { key: string; equals: string | boolean }
+  hideWhen?: { key: string; equals: string | boolean }
 }
 
 /** Discriminated union — the runtime renderer narrows on `type`. */

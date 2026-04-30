@@ -25,11 +25,13 @@ const VoiceRow = memo(function VoiceRow({ voice, isSelected, isPlaying, onSelect
   const modelLabel = voice.elevenlabs_model === 'eleven_multilingual_v2' ? 'v2' : 'flash'
 
   return (
-    <button
-      type="button"
+    <div
+      role="button"
+      tabIndex={0}
       onClick={onSelect}
+      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect() } }}
       className={cn(
-        'flex items-center gap-3 w-full px-3 py-2.5 rounded-lg border transition-all text-left',
+        'flex items-center gap-3 w-full px-3 py-2.5 rounded-lg border transition-all text-left cursor-pointer',
         'hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
         isSelected ? 'ring-2 ring-primary border-primary bg-primary/5' : 'border-border bg-background'
       )}
@@ -62,7 +64,7 @@ const VoiceRow = memo(function VoiceRow({ voice, isSelected, isPlaying, onSelect
       {voice.is_default && (
         <Badge variant="secondary" className="text-[10px]">Default</Badge>
       )}
-    </button>
+    </div>
   )
 })
 
