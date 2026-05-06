@@ -49,5 +49,28 @@ export type PipelineFlagToggle = {
   hideWhen?: { key: string; equals: string | boolean }
 }
 
+/**
+ * A number-input pipeline flag rendered as a number input.
+ * `default: null` means "auto" — the flag is omitted from the command unless
+ * the user enters a value, and the input renders empty with a placeholder.
+ */
+export type PipelineFlagNumber = {
+  key: string
+  flag: string
+  label: string
+  type: 'number'
+  default: number | null
+  min?: number
+  max?: number
+  step?: number
+  description?: string
+  showWhen?: { key: string; equals: string | boolean }
+  hideWhen?: { key: string; equals: string | boolean }
+}
+
 /** Discriminated union — the runtime renderer narrows on `type`. */
-export type PipelineFlag = PipelineFlagSelect | PipelineFlagSlider | PipelineFlagToggle
+export type PipelineFlag =
+  | PipelineFlagSelect
+  | PipelineFlagSlider
+  | PipelineFlagToggle
+  | PipelineFlagNumber

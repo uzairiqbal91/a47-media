@@ -32,6 +32,7 @@ export function InternalTemplateSubSection({ template }: InternalTemplateSubSect
         trailingFlags={template.commandTrailingFlags}
         minUrls={template.minUrls}
         maxUrls={template.maxUrls}
+        textPrompt={template.textPrompt}
         supportsPresenter={template.options?.supportsPresenter}
         supportsVoice={template.options?.supportsVoice}
         supportsFromScript={template.options?.supportsFromScript}

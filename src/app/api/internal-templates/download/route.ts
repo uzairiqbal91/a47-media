@@ -47,6 +47,13 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Template not found' }, { status: 404 })
     }
 
+    // Skill-based templates have no asset bundle — fetch-manifest emits
+    // downloadUrl: '' for these. Guard so the client doesn't get an empty
+    // string that would navigate the browser to the current page.
+    if (!template.downloadUrl) {
+      return NextResponse.json({ error: 'No downloadable assets for this template' }, { status: 404 })
+    }
+
     // downloadUrl is now populated from manifest storagePath → full public URL
     return NextResponse.json({ downloadUrl: template.downloadUrl })
   } catch (err) {

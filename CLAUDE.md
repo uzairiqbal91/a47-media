@@ -69,17 +69,19 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 - **Rebase verification**: After rebasing on upstream/main, run `grep -c` checks on critical patterns in `enhance-prompt/route.ts` and `load-seedance-guide.ts` — upstream PRs can silently revert changes.
 
 ### A47 Internal Downloadable Templates (Apr 2026, updated Apr 28)
-- **Dynamic pipeline flags (Apr 28)**: Pipeline options (B-roll, mode, lipsync, speed, toggles) are rendered dynamically from `pipelineFlags` array in manifest — NOT hardcoded in `VideoCommandBuilder.tsx`. Adding a new flag = edit `manifest.json` only, zero website code changes. Three types supported: `select` (pill buttons), `slider` (Radix Slider), `toggle` (Switch). Conditional visibility via `showWhen: { key, equals }`. Unknown types silently skipped.
+- **Dynamic pipeline flags (Apr 28)**: Pipeline options (B-roll, mode, lipsync, speed, toggles) are rendered dynamically from `pipelineFlags` array in manifest — NOT hardcoded in `VideoCommandBuilder.tsx`. Adding a new flag = edit `manifest.json` only, zero website code changes. Four types supported: `select` (pill buttons), `slider` (Radix Slider), `toggle` (Switch), `number` (number input — `default: null` means auto, flag omitted when empty). Conditional visibility via `showWhen: { key, equals }`. Unknown types silently skipped.
+- **`number` flag constraints**: `min`, `max`, and `step` should be ≥ `1e-6` to avoid JS scientific-notation in emitted commands (e.g., `1e-7` would render as `--flag 1e-7`, which most CLI parsers reject).
 - **VideoCommandBuilder (refactored Apr 28)**: Unified `flagState` replaces individual state vars. Shared helpers (`buildUrlParts`, `buildPresenterVoiceParts`, `buildPipelineFlagParts`) used by BOTH main command and resume command — resume now includes all pipeline flags. Toggle flags emit flag-only (`--no-review`), select/slider emit flag + value (`--speed 1.0`).
 - **Current pipelineFlags**: `--broll` (select), `--mode` (select), `--lipsync-resolution` (select, weekly-replay only), `--speed` (slider 0.5-2.0), `--no-review` (toggle), `--no-premiere` (toggle, weekly-replay only).
 - **Adding a new pipeline flag**: Edit `manifest.json` `pipelineFlags` array in plugin repo → push → Vercel redeploy → new option appears. No website code change needed. See `docs/solutions/integration-issues/video-command-builder-dynamic-pipeline-flags-from-manifest.md`.
 - **Slider component**: `src/components/ui/slider.tsx` (shadcn/Radix). Added Apr 28 for TTS Speed.
 - **Special-cased options**: Presenter, Voice, FromScript keep their own `supports*` booleans (custom UI too complex for generic schema).
+- **Text-prompt mode**: Manifest inputs of `type: 'text-prompt'` (e.g. `film` template) cause `VideoCommandBuilder` to render a `<Textarea>` instead of URL inputs; the trimmed prompt becomes the positional command argument. Text-prompt inputs are always required (must have ≥1 character, or `minLength` if set) — the manifest `required` field has been removed (YAGNI). Newlines are collapsed to spaces during escape.
 - Full details: see existing "A47 Internal Downloadable Templates" section further in this file.
 
 ### Video Template Handbook (Apr 29, 2026)
 - **Route**: `/dashboard/handbook` — auth-gated (inside dashboard layout, middleware protects it).
-- **Two tabs**: "Usage Guide" (`VIDEO_SKILL_USAGE_GUIDE.md`) + "Onboarding Handbook" (`VIDEO_EDITOR_ONBOARDING_HANDBOOK.md`). Both fetched at build time from `S-W-Leong/a47-10x-team-plugins` `docs/` path on `master`.
+- **Two tabs**: "Usage Guide" (`VIDEO_SKILL_USAGE_GUIDE.md`) + "Onboarding Handbook" (`VIDEO_EDITOR_ONBOARDING_HANDBOOK.md`). Both fetched at build time from `S-W-Leong/a47-10x-team` `docs/` path on `master`.
 - **Build-time fetch**: `fetch-manifest.ts` fetches both docs via GitHub API → emitted as `USAGE_GUIDE_MARKDOWN` / `ONBOARDING_HANDBOOK_MARKDOWN` string exports in `src/lib/templates/manifest-data.ts`. Update docs in plugin repo → rebuild website. No code change needed.
 - **Search**: Client-side filter splits on `## ` headings; only sections containing the query are shown. Suggestion pills toggle common queries.
 - **GuideRenderer**: `src/components/handbook/GuideRenderer.tsx` — uses Tailwind arbitrary variants (`[&_h2]:...`); does NOT require `@tailwindcss/typography`. Strips YAML frontmatter + leading H1.
@@ -96,12 +98,13 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 - **DB size constraint**: `ai_image_generations_size_check` includes legacy pixel values — always query `SELECT DISTINCT size FROM ai_image_generations` before adding new CHECK constraint values; undocumented legacy rows (`720x1440`, `1440x720`) exist.
 
 ### Internal Templates / Manifest (full details in [ARCHITECTURE.md](docs/ARCHITECTURE.md#templates-system-apr-2026))
-- **Manifest is source of truth**: `templates/manifest.json` in private repo `S-W-Leong/a47-10x-team-plugins`. Prebuild fetches; committed snapshot is fallback.
+- **Manifest is source of truth**: `templates/manifest.json` in private repo `S-W-Leong/a47-10x-team`. Prebuild fetches; committed snapshot is fallback.
 - **Prebuild auth**: `GITHUB_TOKEN` (classic PAT, `repo` scope) required on Vercel.
 - **`INTERNAL_TEMPLATE_PASSWORD`**: server-only — NEVER `NEXT_PUBLIC_`. Bucket is public; the gate is cosmetic.
 - **AE template buckets**: `video_overlay_templates` (private, licensed `.aep`) + `video_overlay_previews` (public). Licensed files MUST NOT go to a public bucket.
 - **Voice ID security**: `elevenlabs_voice_id` is server-only — fetched on-demand via `GET /api/video-voices/[slug]/resolve`. Client state holds slug + display name only.
 - **Slug immutability**: DB trigger blocks slug changes on `presenters` and `video_voices` (slugs are used in commands and storage paths).
+- **Optional assets**: Skill-based templates (e.g. `news-presenter`, `film`) have no `assets` block; `fetch-manifest` emits `downloadUrl: ''` and the `/api/internal-templates/download` route returns 404 for them. Do not assume `DownloadableTemplate.downloadUrl` is non-empty.
 
 ### Git / Merge Safety
 - After pulling upstream, run `git diff HEAD~1 HEAD --stat` to check scope.

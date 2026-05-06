@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
@@ -11,10 +12,13 @@ import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { PresenterSelector } from './PresenterSelector'
 import { VoiceSelector } from './VoiceSelector'
-import type { PipelineFlag } from './a47-internal-templates-types'
+import type { PipelineFlag, TextPromptInput } from './a47-internal-templates-types'
 
 // System presenters that SKILL.md knows by slug (have full config: prompts, HeyGen IDs)
 const SYSTEM_PRESENTER_SLUGS = new Set(['ali', 'aisha'])
+
+// `null` means "auto" — used by PipelineFlagNumber when no value is entered.
+type FlagValue = string | number | boolean | null
 
 interface VideoCommandBuilderProps {
   /** Base command (default: '/video news-presenter') */
@@ -25,6 +29,11 @@ interface VideoCommandBuilderProps {
   minUrls?: number
   /** Maximum number of article URLs allowed. Default: 1. When > 1, shows multi-URL input. */
   maxUrls?: number
+  /**
+   * Free-text prompt input. When provided, replaces URL inputs with a textarea
+   * and the prompt becomes the positional command argument.
+   */
+  textPrompt?: TextPromptInput
   /** Whether to show presenter selector. Default: true. */
   supportsPresenter?: boolean
   /** Whether to show voice selector. Default: true. */
@@ -40,6 +49,7 @@ export function VideoCommandBuilder({
   trailingFlags,
   minUrls = 1,
   maxUrls = 1,
+  textPrompt,
   supportsPresenter = true,
   supportsVoice = true,
   supportsFromScript,
@@ -47,11 +57,13 @@ export function VideoCommandBuilder({
 }: VideoCommandBuilderProps) {
   const pipelineFlags = useMemo(() => pipelineFlagsProp ?? [], [pipelineFlagsProp])
 
-  const isMultiUrl = maxUrls > 1
+  const isTextPrompt = Boolean(textPrompt)
+  const isMultiUrl = !isTextPrompt && maxUrls > 1
   const [articleUrl, setArticleUrl] = useState('')
   const [articleUrls, setArticleUrls] = useState<string[]>(
     () => Array.from({ length: Math.max(minUrls, 2) }, () => '')
   )
+  const [promptText, setPromptText] = useState('')
   const [selectedPresenter, setSelectedPresenter] = useState('ali')
   const [selectedPresenterUrl, setSelectedPresenterUrl] = useState<string | null>(null)
   const [selectedVoice, setSelectedVoice] = useState('liam')
@@ -62,16 +74,17 @@ export function VideoCommandBuilder({
   const copiedTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const copiedResumeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  // Unified state for all dynamic pipeline flags
-  const [flagState, setFlagState] = useState<Record<string, string | number | boolean>>(() => {
-    const initial: Record<string, string | number | boolean> = {}
+  // Unified state for all dynamic pipeline flags. `null` represents an empty
+  // number input (the "auto" default for `type: 'number'` flags).
+  const [flagState, setFlagState] = useState<Record<string, FlagValue>>(() => {
+    const initial: Record<string, FlagValue> = {}
     for (const flag of pipelineFlags) {
       initial[flag.key] = flag.default
     }
     return initial
   })
 
-  const handleFlagChange = useCallback((key: string, value: string | number | boolean) => {
+  const handleFlagChange = useCallback((key: string, value: FlagValue) => {
     setFlagState(prev => ({ ...prev, [key]: value }))
   }, [])
 
@@ -113,9 +126,13 @@ export function VideoCommandBuilder({
     () => (isMultiUrl ? articleUrls.map(u => u.trim()).filter(Boolean) : []),
     [isMultiUrl, articleUrls]
   )
-  const canGenerate = isMultiUrl
-    ? validUrls.length >= minUrls
-    : Boolean(articleUrl.trim())
+  const promptMinLength = textPrompt?.minLength ?? 0
+  const trimmedPromptLength = promptText.trim().length
+  const canGenerate = isTextPrompt
+    ? trimmedPromptLength >= Math.max(promptMinLength, 1)
+    : isMultiUrl
+      ? validUrls.length >= minUrls
+      : Boolean(articleUrl.trim())
 
   /** Check if a flag's showWhen/hideWhen conditions are met. */
   const isFlagVisible = useCallback((flag: PipelineFlag): boolean => {
@@ -124,10 +141,13 @@ export function VideoCommandBuilder({
     return flagState[flag.showWhen.key] === flag.showWhen.equals
   }, [flagState])
 
-  /** Build the URL portion of a command (shared between main + resume). */
+  /** Build the positional argument(s) of a command (shared between main + resume). */
   const buildUrlParts = useCallback((): string[] => {
     const parts: string[] = []
-    if (isMultiUrl) {
+    if (isTextPrompt) {
+      const safePrompt = promptText.trim().replace(/\r?\n/g, ' ').replace(/[\\"`$]/g, c => '\\' + c)
+      parts.push(`"${safePrompt}"`)
+    } else if (isMultiUrl) {
       for (const u of validUrls) {
         parts.push(`"${u.replace(/[\\"`$]/g, c => '\\' + c)}"`)
       }
@@ -136,7 +156,7 @@ export function VideoCommandBuilder({
       parts.push(`"${safeUrl}"`)
     }
     return parts
-  }, [isMultiUrl, validUrls, articleUrl])
+  }, [isTextPrompt, promptText, isMultiUrl, validUrls, articleUrl])
 
   /** Build presenter + voice flags (shared between main + resume). */
   const buildPresenterVoiceParts = useCallback((): string[] => {
@@ -161,10 +181,27 @@ export function VideoCommandBuilder({
     for (const flag of pipelineFlags) {
       if (!isFlagVisible(flag)) continue
       const value = flagState[flag.key]
-      if (flag.type === 'toggle') {
-        if (value === true) parts.push(flag.flag)
-      } else {
-        parts.push(`${flag.flag} ${value}`)
+      switch (flag.type) {
+        case 'toggle':
+          if (value === true) parts.push(flag.flag)
+          break
+        case 'number':
+          // null / undefined / empty means "auto" — omit the flag entirely.
+          if (value === null || value === undefined || value === '') continue
+          parts.push(`${flag.flag} ${value}`)
+          break
+        case 'select':
+        case 'slider':
+          parts.push(`${flag.flag} ${value}`)
+          break
+        default: {
+          // Exhaustiveness assertion — adding a new PipelineFlag variant must add a case.
+          const _exhaustive: never = flag
+          if (process.env.NODE_ENV === 'development') {
+            console.warn('Unknown pipelineFlag in buildPipelineFlagParts', _exhaustive)
+          }
+          return parts
+        }
       }
     }
     return parts
@@ -311,6 +348,39 @@ export function VideoCommandBuilder({
           </div>
         )
 
+      case 'number': {
+        const raw = flagState[flag.key]
+        const inputValue = raw === null || raw === undefined ? '' : String(raw)
+        return (
+          <div className="space-y-1.5" key={flag.key}>
+            <div className="group relative inline-block">
+              <Label className="cursor-default font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
+                {flag.label}
+              </Label>
+              <FlagTooltip description={flag.description} />
+            </div>
+            <Input
+              type="number"
+              min={flag.min}
+              max={flag.max}
+              step={flag.step ?? 1}
+              placeholder={flag.default === null ? 'auto' : String(flag.default)}
+              value={inputValue}
+              onChange={(e) => {
+                const v = e.target.value
+                if (v === '') {
+                  handleFlagChange(flag.key, null)
+                } else {
+                  const n = Number(v)
+                  handleFlagChange(flag.key, Number.isNaN(n) ? null : n)
+                }
+              }}
+              className="h-10 max-w-[160px]"
+            />
+          </div>
+        )
+      }
+
       default: {
         // Exhaustiveness assertion — adding a new PipelineFlag variant must add a case.
         const _exhaustive: never = flag
@@ -324,8 +394,28 @@ export function VideoCommandBuilder({
 
   return (
     <div className="space-y-6">
-      {/* Article URL(s) */}
-      {isMultiUrl ? (
+      {/* Free-text prompt (e.g. film template) — supersedes URL inputs when present. */}
+      {textPrompt ? (
+        <div className="space-y-1.5">
+          <Label htmlFor="text-prompt" className="font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
+            {textPrompt.label}
+          </Label>
+          <Textarea
+            id="text-prompt"
+            placeholder={textPrompt.placeholder}
+            value={promptText}
+            onChange={(e) => setPromptText(e.target.value)}
+            minLength={textPrompt.minLength}
+            rows={5}
+            className="font-sans text-sm"
+          />
+          {promptMinLength > 0 && trimmedPromptLength > 0 && trimmedPromptLength < promptMinLength && (
+            <p className="text-xs text-amber-600 dark:text-amber-400">
+              Add at least {promptMinLength - trimmedPromptLength} more character{promptMinLength - trimmedPromptLength === 1 ? '' : 's'} to generate the command.
+            </p>
+          )}
+        </div>
+      ) : isMultiUrl ? (
         <div className="space-y-2">
           <div className="flex items-baseline justify-between">
             <Label className="font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">

@@ -8,22 +8,27 @@
 
 import { writeFileSync, existsSync, readFileSync } from 'fs'
 import { resolve } from 'path'
+import { createHash } from 'node:crypto'
 import type { PipelineFlag } from '../src/lib/templates/types'
 
 // Use GitHub API (not raw.githubusercontent.com) to support private repos with GITHUB_TOKEN
 const MANIFEST_API_URL =
-  'https://api.github.com/repos/S-W-Leong/a47-10x-team-plugins/contents/templates/manifest.json?ref=master'
+  'https://api.github.com/repos/S-W-Leong/a47-10x-team/contents/templates/manifest.json?ref=master'
 const OUTPUT_PATH = resolve(__dirname, '../src/lib/templates/manifest-data.ts')
 const SUPABASE_STORAGE_BASE =
   'https://cfsktcwxalknmohpuocg.supabase.co/storage/v1/object/public/video_gen_A47'
 
 interface ManifestInput {
   key: string
+  /** Currently 'url-list' | 'text-prompt'. Kept loose here to forward-tolerate new types. */
   type: string
   label: string
+  /** url-list */
   min?: number
   max?: number
-  required?: boolean
+  /** text-prompt */
+  placeholder?: string
+  minLength?: number
 }
 
 interface ManifestTemplate {
@@ -40,7 +45,11 @@ interface ManifestTemplate {
     supportsFromScript?: boolean
     pipelineFlags?: PipelineFlag[]
   }
-  assets: {
+  /**
+   * Asset bundle for downloadable templates. Optional — skill-based templates
+   * (e.g. news-presenter, film) run from `/video` and have no ZIP to download.
+   */
+  assets?: {
     storagePath: string
     previewVideoUrl?: string | null
     previewImageUrl?: string | null
@@ -58,6 +67,43 @@ interface Manifest {
   templates: ManifestTemplate[]
 }
 
+/**
+ * Per-input shape validation. Throws on a malformed input so the build fails
+ * loudly in CI (process.exit(1) in the outer catch) rather than emitting
+ * `undefined`/`NaN` into the generated TypeScript and breaking the renderer.
+ */
+function validateInputs(templateId: string, inputs: unknown[]): void {
+  for (const raw of inputs) {
+    if (!raw || typeof raw !== 'object') {
+      throw new Error(`[fetch-manifest] template "${templateId}" input: not an object`)
+    }
+    const input = raw as Record<string, unknown>
+    const key = input.key
+    const type = input.type
+
+    if (typeof key !== 'string' || key.length === 0) {
+      throw new Error(`[fetch-manifest] template "${templateId}" input: "key" must be a non-empty string`)
+    }
+    if (typeof type !== 'string' || type.length === 0) {
+      throw new Error(`[fetch-manifest] template "${templateId}" input "${key}": "type" must be a non-empty string`)
+    }
+
+    if (type === 'text-prompt') {
+      if (typeof input.label !== 'string') {
+        throw new Error(`[fetch-manifest] template "${templateId}" input "${key}": text-prompt requires string "label"`)
+      }
+      if (input.placeholder !== undefined && typeof input.placeholder !== 'string') {
+        throw new Error(`[fetch-manifest] template "${templateId}" input "${key}": text-prompt "placeholder" must be a string when set`)
+      }
+      if (input.minLength !== undefined) {
+        if (typeof input.minLength !== 'number' || !Number.isInteger(input.minLength) || input.minLength < 0) {
+          throw new Error(`[fetch-manifest] template "${templateId}" input "${key}": text-prompt "minLength" must be a non-negative integer`)
+        }
+      }
+    }
+  }
+}
+
 function validate(data: unknown): data is Manifest {
   if (!data || typeof data !== 'object') return false
   const m = data as Record<string, unknown>
@@ -68,15 +114,23 @@ function validate(data: unknown): data is Manifest {
       return false
     }
     if (!Array.isArray(t.inputs)) return false
-    if (!t.assets || typeof t.assets.storagePath !== 'string') return false
+    // Assets are optional (skill-based templates have no downloadable ZIP).
+    // When present, must be an object with a string storagePath. Reject
+    // non-object truthy or falsy-but-defined values like `false`/`0`/`''`.
+    if (t.assets !== undefined) {
+      if (typeof t.assets !== 'object' || t.assets === null || typeof (t.assets as { storagePath?: unknown }).storagePath !== 'string') return false
+    }
+    // Per-input shape — throws on violation so CI fails loudly.
+    validateInputs(t.id, t.inputs)
   }
   return true
 }
 
 /**
- * Validate pipelineFlags. Shape violations throw (build fails fast → fallback to
- * committed manifest-data.ts snapshot via the outer catch). Soft cross-flag
- * issues warn only, since the renderer handles them at runtime.
+ * Validate pipelineFlags. Shape violations throw — build fails LOUDLY in CI
+ * (process.exit(1) in the outer catch when VERCEL=1 / CI=1) and falls back to
+ * the committed manifest-data.ts snapshot in local dev. Soft cross-flag issues
+ * warn only, since the renderer handles them at runtime.
  */
 function validatePipelineFlags(
   templateId: string,
@@ -97,8 +151,13 @@ function validatePipelineFlags(
       throw new Error(`[fetch-manifest] ${ctx}: flag must be a string starting with "--"`)
     }
     // Defensive runtime check — JSON input may not match the typed union.
-    const runtimeType: string = (flag as { type: string }).type
-    if (runtimeType !== 'select' && runtimeType !== 'slider' && runtimeType !== 'toggle') {
+    const runtimeType = String((flag as { type?: unknown }).type)
+    if (
+      runtimeType !== 'select' &&
+      runtimeType !== 'slider' &&
+      runtimeType !== 'toggle' &&
+      runtimeType !== 'number'
+    ) {
       throw new Error(`[fetch-manifest] ${ctx}: unknown type "${runtimeType}"`)
     }
 
@@ -124,6 +183,30 @@ function validatePipelineFlags(
       if (typeof flag.default !== 'boolean') {
         throw new Error(`[fetch-manifest] ${ctx}: toggle default must be boolean`)
       }
+    } else if (flag.type === 'number') {
+      if (flag.default !== null && typeof flag.default !== 'number') {
+        throw new Error(`[fetch-manifest] ${ctx}: number default must be a number or null (got ${typeof flag.default})`)
+      }
+      if (flag.min !== undefined && typeof flag.min !== 'number') {
+        throw new Error(`[fetch-manifest] ${ctx}: number min must be numeric when set`)
+      }
+      if (flag.max !== undefined && typeof flag.max !== 'number') {
+        throw new Error(`[fetch-manifest] ${ctx}: number max must be numeric when set`)
+      }
+      if (flag.step !== undefined && typeof flag.step !== 'number') {
+        throw new Error(`[fetch-manifest] ${ctx}: number step must be numeric when set`)
+      }
+      if (typeof flag.min === 'number' && typeof flag.max === 'number' && flag.min >= flag.max) {
+        throw new Error(`[fetch-manifest] ${ctx}: number min (${flag.min}) must be < max (${flag.max})`)
+      }
+      if (typeof flag.default === 'number') {
+        if (typeof flag.min === 'number' && flag.default < flag.min) {
+          throw new Error(`[fetch-manifest] ${ctx}: default ${flag.default} below min ${flag.min}`)
+        }
+        if (typeof flag.max === 'number' && flag.default > flag.max) {
+          throw new Error(`[fetch-manifest] ${ctx}: default ${flag.default} above max ${flag.max}`)
+        }
+      }
     }
 
     // Soft checks — runtime tolerates these
@@ -144,8 +227,11 @@ function manifestToTypeScript(manifest: Manifest): { entries: string } {
   const entries = manifest.templates
     .filter((t) => t.status === 'active')
     .map((t) => {
-      const urlInput = t.inputs.find((i) => i.key === 'urls')
-      const downloadUrl = `${SUPABASE_STORAGE_BASE}/${t.assets.storagePath}`
+      const urlInput = t.inputs.find((i) => i.type === 'url-list' || i.key === 'urls')
+      const textPromptInput = t.inputs.find((i) => i.type === 'text-prompt')
+      // Skill-based templates may have no assets bundle — emit empty downloadUrl;
+      // the UI no longer surfaces a download button for these.
+      const downloadUrl = t.assets ? `${SUPABASE_STORAGE_BASE}/${t.assets.storagePath}` : ''
       const pipelineFlags = t.options?.pipelineFlags ?? []
       const trailingFlags = t.commandTrailingFlags ?? []
 
@@ -154,6 +240,15 @@ function manifestToTypeScript(manifest: Manifest): { entries: string } {
         validatePipelineFlags(t.id, pipelineFlags, trailingFlags)
       }
 
+      const textPromptLiteral = textPromptInput
+        ? JSON.stringify({
+            key: textPromptInput.key,
+            label: textPromptInput.label,
+            placeholder: textPromptInput.placeholder ?? '',
+            minLength: textPromptInput.minLength,
+          })
+        : 'undefined'
+
       return `  {
     id: ${JSON.stringify(t.id)},
     name: ${JSON.stringify(t.name)},
@@ -161,8 +256,9 @@ function manifestToTypeScript(manifest: Manifest): { entries: string } {
     command: ${JSON.stringify(t.command)},
     commandTrailingFlags: ${JSON.stringify(trailingFlags)},
     downloadUrl: ${JSON.stringify(downloadUrl)},
-    minUrls: ${urlInput?.min ?? 1},
-    maxUrls: ${urlInput?.max ?? 1},
+    minUrls: ${urlInput?.min ?? (textPromptInput ? 0 : 1)},
+    maxUrls: ${urlInput?.max ?? (textPromptInput ? 0 : 1)},
+    textPrompt: ${textPromptLiteral},
     options: {
       supportsPresenter: ${t.options?.supportsPresenter ?? true},
       supportsVoice: ${t.options?.supportsVoice ?? true},
@@ -171,8 +267,8 @@ function manifestToTypeScript(manifest: Manifest): { entries: string } {
     },
     fileSize: ${JSON.stringify(t.fileSize ?? undefined)},
     tags: ${JSON.stringify(t.tags ?? [])},
-    previewVideoUrl: ${JSON.stringify(t.assets.previewVideoUrl ?? undefined)},
-    previewImageUrl: ${JSON.stringify(t.assets.previewImageUrl ?? undefined)},
+    previewVideoUrl: ${JSON.stringify(t.assets?.previewVideoUrl ?? undefined)},
+    previewImageUrl: ${JSON.stringify(t.assets?.previewImageUrl ?? undefined)},
     previewLinkUrl: ${JSON.stringify(t.previewLinkUrl ?? undefined)},
     previewLinkLabel: ${JSON.stringify(t.previewLinkLabel ?? undefined)},
     guideMarkdown: ${t.guideMarkdown ? JSON.stringify(t.guideMarkdown) : 'undefined'},
@@ -184,6 +280,7 @@ function manifestToTypeScript(manifest: Manifest): { entries: string } {
 
 async function main() {
   const token = process.env.GITHUB_TOKEN
+  const isCI = process.env.VERCEL === '1' || process.env.CI === '1'
   console.log(`[fetch-manifest] Fetching manifest from GitHub API...${token ? ' (authenticated)' : ' (no GITHUB_TOKEN — will fail on private repos)'}`)
 
   try {
@@ -200,18 +297,35 @@ async function main() {
       throw new Error(`HTTP ${res.status}: ${res.statusText}`)
     }
 
-    const data = await res.json()
+    // Read as raw text first so we can hash the exact bytes the upstream
+    // server returned (deterministic across machines/Node versions). Parsing
+    // and re-stringifying would normalize whitespace and break the hash.
+    const rawManifestText = await res.text()
+    const manifestSha256 = createHash('sha256').update(rawManifestText).digest('hex')
+
+    let data: unknown
+    try {
+      data = JSON.parse(rawManifestText)
+    } catch (parseErr) {
+      throw new Error(`Manifest is not valid JSON: ${parseErr instanceof Error ? parseErr.message : String(parseErr)}`)
+    }
 
     if (!validate(data)) {
       throw new Error('Manifest validation failed — missing required fields')
     }
 
-    // Fetch guide markdown files per template
+    // Fetch guide markdown files per template — track success/failure counts
+    // so we can emit a summary and fail loudly in CI if any are missing.
     const guideBaseUrl = (id: string) =>
-      `https://api.github.com/repos/S-W-Leong/a47-10x-team-plugins/contents/plugins/a47-10x-team/skills/video/references/guides/${id}.md?ref=master`
+      `https://api.github.com/repos/S-W-Leong/a47-10x-team/contents/plugins/a47-10x-team/skills/video/references/guides/${id}.md?ref=master`
+
+    let guidesAttempted = 0
+    let guidesLoaded = 0
+    const failedGuideIds: string[] = []
 
     for (const template of data.templates) {
       if (!template.guide) continue
+      guidesAttempted += 1
       const guideId = template.guide.replace(/\.md$/, '')
       try {
         const guideRes = await fetch(guideBaseUrl(guideId), {
@@ -221,13 +335,24 @@ async function main() {
         if (guideRes.ok) {
           const guideData = await guideRes.json()
           template.guideMarkdown = Buffer.from(guideData.content, 'base64').toString('utf-8')
+          guidesLoaded += 1
           console.log(`[fetch-manifest] Loaded guide for ${template.id}`)
         } else {
+          failedGuideIds.push(template.id)
           console.warn(`[fetch-manifest] WARNING: no guide found for "${template.id}" (HTTP ${guideRes.status})`)
         }
       } catch (guideErr) {
+        failedGuideIds.push(template.id)
         console.warn(`[fetch-manifest] WARNING: failed to fetch guide for "${template.id}": ${guideErr instanceof Error ? guideErr.message : guideErr}`)
       }
+    }
+
+    const guidesFailed = guidesAttempted - guidesLoaded
+    console.log(`[fetch-manifest] guides loaded: ${guidesLoaded}/${guidesAttempted} (${guidesFailed} failed)`)
+    if (isCI && guidesFailed > 0) {
+      console.error(`[fetch-manifest] ${guidesFailed} guides failed in CI build — refusing silent omission. Failing build.`)
+      console.error(`[fetch-manifest] Failed guide template IDs: ${failedGuideIds.join(', ')}`)
+      process.exit(1)
     }
 
     // Warn about templates without guides
@@ -239,7 +364,7 @@ async function main() {
 
     // Fetch handbook docs from the plugin repo
     const docUrl = (filename: string) =>
-      `https://api.github.com/repos/S-W-Leong/a47-10x-team-plugins/contents/docs/${filename}?ref=master`
+      `https://api.github.com/repos/S-W-Leong/a47-10x-team/contents/docs/${filename}?ref=master`
 
     async function fetchDoc(filename: string): Promise<string | null> {
       try {
@@ -265,9 +390,22 @@ async function main() {
       fetchDoc('VIDEO_EDITOR_ONBOARDING_HANDBOOK.md'),
     ])
 
+    // CI loud-fallback: handbook docs are user-facing on /dashboard/handbook —
+    // shipping `null` silently is worse than a build break in CI.
+    if (isCI) {
+      const missingDocs: string[] = []
+      if (usageGuideMarkdown === null) missingDocs.push('VIDEO_SKILL_USAGE_GUIDE.md')
+      if (onboardingHandbookMarkdown === null) missingDocs.push('VIDEO_EDITOR_ONBOARDING_HANDBOOK.md')
+      if (missingDocs.length > 0) {
+        console.error(`[fetch-manifest] handbook docs missing in CI build — refusing silent fallback. Failing build.`)
+        console.error(`[fetch-manifest] Missing: ${missingDocs.join(', ')}`)
+        process.exit(1)
+      }
+    }
+
     const { entries } = manifestToTypeScript(data)
     const ts = `// AUTO-GENERATED by scripts/fetch-manifest.ts — do not edit manually
-// Last fetched: ${new Date().toISOString()}
+// Manifest SHA-256: ${manifestSha256}
 // Source: ${MANIFEST_API_URL}
 
 import type { DownloadableTemplate } from '@/components/video-templates/a47-internal-templates-types'
@@ -285,8 +423,11 @@ export const ONBOARDING_HANDBOOK_MARKDOWN: string | null = ${JSON.stringify(onbo
       `[fetch-manifest] Written ${data.templates.length} templates to ${OUTPUT_PATH}`
     )
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
-    console.warn(`[fetch-manifest] WARNING: ${msg}`)
+    console.error('[fetch-manifest] FETCH FAILED:', err instanceof Error ? err.message : String(err))
+    if (isCI) {
+      console.error('[fetch-manifest] In CI/Vercel build — refusing silent fallback. Failing build.')
+      process.exit(1)
+    }
 
     if (existsSync(OUTPUT_PATH)) {
       console.warn('[fetch-manifest] Keeping existing manifest-data.ts as fallback')

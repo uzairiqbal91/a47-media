@@ -6,9 +6,22 @@ export type {
   PipelineFlagSelect,
   PipelineFlagSlider,
   PipelineFlagToggle,
+  PipelineFlagNumber,
 } from '@/lib/templates/types'
 
 import type { PipelineFlag } from '@/lib/templates/types'
+
+/** Free-text prompt input — alternative to URL inputs (e.g. film template).
+ * Always required: the command builder enforces ≥1 character (or `minLength` if set)
+ * before generating the command. No explicit `required` flag — text-prompt inputs
+ * cannot be empty by design. */
+export interface TextPromptInput {
+  key: string
+  label: string
+  placeholder?: string
+  /** Minimum character length before the command can be generated. */
+  minLength?: number
+}
 
 export interface DownloadableTemplate {
   id: string
@@ -18,10 +31,16 @@ export interface DownloadableTemplate {
   command: string
   /** Flags appended after presenter/voice in the generated command. Empty array = no trailing flags. */
   commandTrailingFlags?: string[]
-  /** Minimum number of article URLs required (default: 1). */
+  /** Minimum number of article URLs required (default: 1, or 0 when textPrompt is set). */
   minUrls?: number
   /** Maximum number of article URLs allowed (default: 1). When > 1, shows multi-URL input. */
   maxUrls?: number
+  /**
+   * Free-text prompt input (e.g. film template). When set, the command builder
+   * renders a textarea instead of URL inputs and the prompt becomes the
+   * positional command argument.
+   */
+  textPrompt?: TextPromptInput
   /** Template capabilities — controls which selectors are shown */
   options?: {
     supportsPresenter?: boolean
