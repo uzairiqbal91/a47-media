@@ -1,8 +1,10 @@
 # A47 Media Workbench
 
+*Last Updated: May 8, 2026*
+
 AI-powered content automation platform. News articles into multi-format content (video, audio, text, graphic) via "House Lens" brand voice system.
 
-**Stack**: Next.js 14 + React 19 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
+**Stack**: Next.js 16 + React 19 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
 
 > **Reference docs**: [Design System](DESIGN.md) | [Architecture & File Paths](docs/ARCHITECTURE.md) | [Workspace Model](docs/WORKSPACE-MODEL.md) | [Agent Architecture](docs/AGENT-ARCHITECTURE.md) | [Video Pipeline](docs/VIDEO-PIPELINE.md) | [Carousel Rendering](docs/CAROUSEL.md) | [AI Videos](docs/AI-VIDEOS.md) | [Social Posting](docs/SOCIAL-POSTING.md) | [History](docs/HISTORY.md)
 
@@ -17,7 +19,7 @@ npm run dev      # Dev server on :3000 — uses --webpack + 8GB heap (Turbopack 
 npm run build    # `prebuild` fetches manifest from GitHub first
 ```
 
-**Key URLs**: `/dashboard`, `/dashboard/create`, `/dashboard/templates`, `/dashboard/library`, `/dashboard/ai-videos`, `/dashboard/ai-images`, `/dashboard/handbook`, `/mission-control`, `/w/[workspaceId]`, `/(marketing)`
+**Key URLs**: `/dashboard`, `/dashboard/create`, `/dashboard/templates`, `/dashboard/video-templates`, `/dashboard/library`, `/dashboard/ai-videos`, `/dashboard/ai-images`, `/dashboard/brand-rag`, `/dashboard/handbook`, `/mission-control`, `/w/[workspaceId]`, `/(marketing)`
 
 **Default signup credits**: 30 (`src/lib/credits/constants.ts`).
 
@@ -70,16 +72,18 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 - **Idempotency**: Webhook + polling use CAS `processing → downloading` to claim the row.
 - **Rebase verification**: After rebasing on upstream/main, run `grep -c` checks on critical patterns in `enhance-prompt/route.ts` and `load-seedance-guide.ts` — upstream PRs can silently revert changes.
 
-### A47 Internal Downloadable Templates (Apr 2026, updated Apr 28)
-- **Dynamic pipeline flags (Apr 28)**: Pipeline options (B-roll, mode, lipsync, speed, toggles) are rendered dynamically from `pipelineFlags` array in manifest — NOT hardcoded in `VideoCommandBuilder.tsx`. Adding a new flag = edit `manifest.json` only, zero website code changes. Four types supported: `select` (pill buttons), `slider` (Radix Slider), `toggle` (Switch), `number` (number input — `default: null` means auto, flag omitted when empty). Conditional visibility via `showWhen: { key, equals }`. Unknown types silently skipped.
+### A47 Internal Downloadable Templates (Apr–May 2026)
+- **Dynamic pipeline flags**: Pipeline options (B-roll, mode, lipsync, speed, toggles) are rendered dynamically from `pipelineFlags` array in manifest — NOT hardcoded in `VideoCommandBuilder.tsx`. Adding a new flag = edit `manifest.json` only, zero website code changes. Four types supported: `select` (pill buttons), `slider` (Radix Slider), `toggle` (Switch), `number` (number input — `default: null` means auto, flag omitted when empty). Unknown types silently skipped.
+- **Visibility predicates**: `showWhen` and `hideWhen` (both `{ key, equals }`) gate flags. Hidden flags are also excluded from the emitted command, not just the UI — `--video-model`/`--image-model` disappear when `--broll=none` (PR #218).
+- **Flag tooltips**: Every pipelineFlag accepts a `description` string that renders as a Tailwind group-hover tooltip on the label (no extra deps).
 - **`number` flag constraints**: `min`, `max`, and `step` should be ≥ `1e-6` to avoid JS scientific-notation in emitted commands (e.g., `1e-7` would render as `--flag 1e-7`, which most CLI parsers reject).
-- **VideoCommandBuilder (refactored Apr 28)**: Unified `flagState` replaces individual state vars. Shared helpers (`buildUrlParts`, `buildPresenterVoiceParts`, `buildPipelineFlagParts`) used by BOTH main command and resume command — resume now includes all pipeline flags. Toggle flags emit flag-only (`--no-review`), select/slider emit flag + value (`--speed 1.0`).
-- **Current pipelineFlags**: `--broll` (select), `--mode` (select), `--lipsync-resolution` (select, weekly-replay only), `--speed` (slider 0.5-2.0), `--no-review` (toggle), `--no-premiere` (toggle, weekly-replay only).
-- **Adding a new pipeline flag**: Edit `manifest.json` `pipelineFlags` array in plugin repo → push → Vercel redeploy → new option appears. No website code change needed. See `docs/solutions/integration-issues/video-command-builder-dynamic-pipeline-flags-from-manifest.md`.
-- **Slider component**: `src/components/ui/slider.tsx` (shadcn/Radix). Added Apr 28 for TTS Speed.
+- **VideoCommandBuilder**: Unified `flagState` replaces individual state vars. Shared helpers (`buildUrlParts`, `buildPresenterVoiceParts`, `buildPipelineFlagParts`) used by BOTH main command and resume command — resume includes all pipeline flags. Toggle flags emit flag-only (`--no-review`), select/slider/number emit flag + value (`--speed 1.0`).
+- **Current pipelineFlags** (weekly-replay has 11, daily-highlight has 9): `--broll` (select), `--mode` (select), `--lipsync-resolution` (select, weekly-replay only), `--speed` (slider 0.5-2.0), `--no-review` (toggle), `--no-premiere` (toggle, weekly-replay only), plus `--video-model`/`--image-model` gated by `hideWhen`.
+- **Adding a new pipeline flag**: Edit `manifest.json` `pipelineFlags` array in plugin repo → push → Vercel redeploy → new option appears. See `docs/solutions/integration-issues/video-command-builder-dynamic-pipeline-flags-from-manifest.md`.
+- **Slider component**: `src/components/ui/slider.tsx` (shadcn/Radix).
 - **Special-cased options**: Presenter, Voice, FromScript keep their own `supports*` booleans (custom UI too complex for generic schema).
+- **VoiceSelector hydration**: outer click target is `<div role="button">`, NOT `<button>`. Nesting `<button>` inside `<button>` (favorite icon inside row) is invalid HTML and crashes hydration in Next.js 16 (PR #218).
 - **Text-prompt mode**: Manifest inputs of `type: 'text-prompt'` (e.g. `film` template) cause `VideoCommandBuilder` to render a `<Textarea>` instead of URL inputs; the trimmed prompt becomes the positional command argument. Text-prompt inputs are always required (must have ≥1 character, or `minLength` if set) — the manifest `required` field has been removed (YAGNI). Newlines are collapsed to spaces during escape.
-- Full details: see existing "A47 Internal Downloadable Templates" section further in this file.
 
 ### Video Template Handbook (Apr 29, 2026)
 - **Route**: `/dashboard/handbook` — auth-gated (inside dashboard layout, middleware protects it).
@@ -101,6 +105,9 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 
 ### Internal Templates / Manifest (full details in [ARCHITECTURE.md](docs/ARCHITECTURE.md#templates-system-apr-2026))
 - **Manifest is source of truth**: `templates/manifest.json` in private repo `S-W-Leong/a47-10x-team-plugins` (canonical name — verify with `gh api repos/S-W-Leong/a47-10x-team-plugins --jq .full_name`). Prebuild fetches; committed snapshot is fallback.
+- **Do NOT use the `a47-10x-team` alias** — GitHub's web UI 301-redirects it, but `api.github.com` returns 404 for renames it doesn't know about. PR #221 reverted a switch to the alias after Vercel builds started shipping stale snapshots. Stick with `a47-10x-team-plugins`.
+- **Prebuild loud-fallback**: In CI (`process.env.CI || process.env.VERCEL`), `fetch-manifest.ts` refuses to silent-fallback to the committed snapshot — it `process.exit(1)`s instead. Local dev still falls back so contributors aren't blocked offline. Same rule for handbook docs (`VIDEO_SKILL_USAGE_GUIDE.md`, `VIDEO_EDITOR_ONBOARDING_HANDBOOK.md`).
+- **Manifest content hash**: `manifest-data.ts` carries a `// Manifest SHA-256: …` header derived from raw manifest text (was wall-clock timestamp), so identical manifests produce identical files — git only diffs when content actually changes.
 - **Prebuild auth**: `GITHUB_TOKEN` (classic PAT, `repo` scope) required on Vercel.
 - **`INTERNAL_TEMPLATE_PASSWORD`**: server-only — NEVER `NEXT_PUBLIC_`. Bucket is public; the gate is cosmetic.
 - **AE template buckets**: `video_overlay_templates` (private, licensed `.aep`) + `video_overlay_previews` (public). Licensed files MUST NOT go to a public bucket.
@@ -133,7 +140,7 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 | TTS (ElevenLabs) | eleven_multilingual_v2 (Ali=Liam, Aisha=Chelsie) |
 | I2V | HeyGen Engine IV ($0.10/s, 1080x1920) — OmniHuman 1.5 fallback via `PRESENTER_PROVIDER` |
 | T2V (Seedance 1.5) | BytePlus `seedance-1-5-pro-251215` — hidden from UI |
-| T2V (Seedance 2.0) | BytePlus `dreamina-seedance-2-0-260128` + Fast — multimodal refs, 720p only |
+| T2V (Seedance 2.0) | BytePlus `dreamina-seedance-2-0-260128` — multimodal refs, 720p only. `seedance-2-0-fast` is implemented but `hidden: true` pending BytePlus account activation. |
 | T2V/I2V/R2V (Wan) | DashScope `wan2.7-{t2v,i2v,r2v}` — poll-only, no webhook |
 | T2V/I2V/R2V (HappyHorse) | DashScope `happyhorse-1.0-{t2v,i2v,r2v}` — #1 ranked, native audio |
 | T2I (Seedream) | BytePlus `seedream-5-0-260128` |
@@ -162,5 +169,5 @@ All visual decisions follow [DESIGN.md](DESIGN.md) — colors, typography, spaci
 ## Active Issues
 
 - **DashScope webhook gap (P2)**: Wan completion relies on 60s polling cron — could hit rate limits at 500+ concurrent jobs. Prefer Seedance for hackathon-scale.
-- **API timeout handling (P2)**: Content/storyboard routes missing `maxDuration` export — Vercel may kill long AI calls.
+- **API timeout handling (P2)**: `src/app/api/runs/[id]/storyboard/route.ts` still lacks a `maxDuration` export — Vercel may kill long AI calls. Content route is patched.
 - **Mobile scroll perf (P3)**: No virtualization for large content lists.
