@@ -23,7 +23,7 @@ export function EmbeddedChart({
 }: Props) {
   return (
     <figure className={cn('flex flex-col gap-4', className)}>
-      <div className="overflow-hidden rounded-sm border border-editorial-rule bg-white">
+      <div className="overflow-hidden rounded-sm border border-editorial-rule">
         <Image
           src={src}
           alt={alt}

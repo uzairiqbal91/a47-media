@@ -211,6 +211,21 @@
     font-variant-numeric: tabular-nums;
     font-feature-settings: "tnum", "lnum";
   }
+
+  /* Global focus-visible for any interactive inside the editorial scope.
+     Two-color outline keeps the rust ring legible against both the warm
+     bg and the callout backgrounds. Components can opt out with
+     `focus-visible:shadow-none` if they need a different treatment. */
+  .theme-editorial a:focus-visible,
+  .theme-editorial button:focus-visible,
+  .theme-editorial [role="button"]:focus-visible,
+  .theme-editorial summary:focus-visible {
+    outline: none;
+    box-shadow:
+      0 0 0 2px var(--editorial-bg),
+      0 0 0 4px var(--editorial-rust);
+    border-radius: 2px;
+  }
 }
 
 @layer utilities {

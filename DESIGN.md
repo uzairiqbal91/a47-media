@@ -1,7 +1,9 @@
-# A47 Media — Design System
+# A47 Media — Product Design System
 
 > **Audience**: AI coding agents. This document is purely prescriptive — use these values for all new UI work.
-> **North star**: The homepage (`src/app/(marketing)/page.tsx`) is the visual benchmark. Every page should match its level of polish.
+> **Scope**: This document governs A47's **product surfaces** — `/dashboard`, `/dashboard/**`, `/mission-control`, `/w/[workspaceId]/**`, and `/auth/**`. It does **not** govern the public marketing site at `a47media.com` (`/`, `/how-it-works`, `/solutions`, `/customers`, `/company`, `/contact`).
+> **Marketing site**: see [DESIGN-MARKETING.md](DESIGN-MARKETING.md). The public site ships an editorial visual language by design (warm rust + Fraunces serif, magazine-grade restraint) that is intentionally distinct from this product system. The two share infrastructure (Next.js, Tailwind, Lucide) but ship different visual languages on purpose.
+> **North star**: For the product, the dashboard surfaces (`/dashboard`, `/mission-control`) are the visual benchmark — every product page should match their level of polish.
 > **Stack**: shadcn/ui (new-york) + Tailwind CSS + Radix primitives. Class merging: `cn()` from `@/lib/utils`.
 > **Theme**: Light mode only. Dark mode CSS variables exist in `globals.css` but are not actively used. Do not add `dark:` variants unless explicitly requested.
 
@@ -908,7 +910,8 @@ Test at: 320px, 768px, 1024px, 1440px, 2560px.
 | `"Loading..."` text | Skeleton with `animate-pulse bg-muted` | Silent loading via skeletons |
 | `next/dynamic` with `{ ssr: false }` | Direct import of `'use client'` component | Breaks in Server Components |
 | Copy classes from existing files | Follow DESIGN.md | This document is the source of truth |
-| `marketing-*` tokens in new code | `bg-primary`, `bg-background`, `text-foreground` | One unified token system |
+| `marketing-*` tokens in product code | `bg-primary`, `bg-background`, `text-foreground` | These are legacy tokens from the old marketing site, no longer used |
+| `editorial-*` tokens in product code | `bg-primary`, `bg-background`, `text-foreground` | Editorial tokens belong only inside `(marketing)/` — see DESIGN-MARKETING.md |
 | `<div onClick>` for actions | `<button>` or `<Button>` | Semantic HTML for accessibility |
 | Arbitrary z-index values | Use tiers from §6 | Predictable stacking order |
 

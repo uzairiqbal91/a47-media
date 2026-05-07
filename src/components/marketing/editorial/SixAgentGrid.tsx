@@ -30,7 +30,7 @@ export function SixAgentGrid({ className, highlight }: Props) {
             <Wrapper
               {...(wrapperProps as { href: string })}
               className={cn(
-                'group flex h-full flex-col gap-4 p-8 transition-colors duration-200 sm:p-10',
+                'group flex h-full flex-col gap-4 p-8 transition-colors duration-300 sm:p-10',
                 !isHighlight && 'hover:bg-editorial-callout',
               )}
             >
@@ -45,7 +45,7 @@ export function SixAgentGrid({ className, highlight }: Props) {
                   Read about {agent.name}
                   <ArrowRight
                     size={14}
-                    className="transition-transform duration-200 group-hover:translate-x-0.5"
+                    className="transition-transform duration-150 group-hover:translate-x-0.5"
                     aria-hidden
                   />
                 </span>

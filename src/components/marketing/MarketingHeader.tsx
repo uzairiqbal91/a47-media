@@ -109,7 +109,7 @@ export function MarketingHeader() {
                     <ChevronDown
                       size={14}
                       className={cn(
-                        'transition-transform duration-200',
+                        'transition-transform duration-150',
                         solutionsOpen && 'rotate-180',
                       )}
                       aria-hidden
@@ -195,7 +195,7 @@ export function MarketingHeader() {
             aria-label={mobileOpen ? 'Close menu' : 'Open menu'}
             aria-expanded={mobileOpen}
             onClick={() => setMobileOpen((v) => !v)}
-            className="flex h-10 w-10 items-center justify-center rounded-sm border border-editorial-rule text-editorial-ink hover:bg-editorial-callout"
+            className="flex h-11 w-11 items-center justify-center rounded-sm border border-editorial-rule text-editorial-ink hover:bg-editorial-callout"
           >
             {mobileOpen ? <X size={18} /> : <Menu size={18} />}
           </button>

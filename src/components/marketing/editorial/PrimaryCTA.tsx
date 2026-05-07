@@ -23,7 +23,7 @@ export function PrimaryCTA({
     size === 'lg' ? 'px-7 py-4 text-base' : 'px-6 py-3 text-[15px]'
 
   const classes = cn(
-    'group inline-flex items-center gap-2 rounded-sm bg-editorial-rust font-editorial-sans font-medium text-white shadow-sm transition-colors duration-200 hover:bg-editorial-rust-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-editorial-rust focus-visible:ring-offset-2 focus-visible:ring-offset-editorial-bg',
+    'group inline-flex items-center gap-2 rounded-sm bg-editorial-rust font-editorial-sans font-medium text-white shadow-sm transition-colors duration-300 hover:bg-editorial-rust-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-editorial-rust focus-visible:ring-offset-2 focus-visible:ring-offset-editorial-bg',
     sizeClasses,
     className,
   )
@@ -34,7 +34,7 @@ export function PrimaryCTA({
         {children}
         <ArrowUpRight
           size={size === 'lg' ? 18 : 16}
-          className="transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
+          className="transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
           aria-hidden
         />
       </a>
@@ -46,7 +46,7 @@ export function PrimaryCTA({
       {children}
       <ArrowUpRight
         size={size === 'lg' ? 18 : 16}
-        className="transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
+        className="transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
         aria-hidden
       />
     </Link>

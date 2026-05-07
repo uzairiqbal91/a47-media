@@ -14,7 +14,7 @@ export function ArrowLink({ children, href, external, className }: Props) {
   const Arrow = external ? ArrowUpRight : ArrowRight
 
   const classes = cn(
-    'group inline-flex items-baseline gap-1.5 font-editorial-sans text-[15px] font-medium text-editorial-ink underline-offset-4 transition-colors duration-200 hover:underline focus-visible:underline focus-visible:outline-none',
+    'group inline-flex items-baseline gap-1.5 font-editorial-sans text-[15px] font-medium text-editorial-ink underline-offset-4 transition-colors duration-300 hover:underline focus-visible:underline focus-visible:outline-none',
     className,
   )
 
@@ -24,7 +24,7 @@ export function ArrowLink({ children, href, external, className }: Props) {
         {children}
         <Arrow
           size={14}
-          className="self-center transition-transform duration-200 group-hover:translate-x-0.5"
+          className="self-center transition-transform duration-150 group-hover:translate-x-0.5"
           aria-hidden
         />
       </a>
@@ -36,7 +36,7 @@ export function ArrowLink({ children, href, external, className }: Props) {
       {children}
       <Arrow
         size={14}
-        className="self-center transition-transform duration-200 group-hover:translate-x-0.5"
+        className="self-center transition-transform duration-150 group-hover:translate-x-0.5"
         aria-hidden
       />
     </Link>
