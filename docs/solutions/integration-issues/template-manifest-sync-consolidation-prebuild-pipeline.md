@@ -148,7 +148,9 @@ manifest.json pushed to GitHub
 ## Gotchas
 
 ### GitHub token expiry
-The `GITHUB_TOKEN` on Vercel is a classic PAT that expires. Set a calendar reminder. If expired, builds fall back to the committed snapshot — no outage, just stale data until renewed. See `docs/reference/github-token-setup-for-manifest-fetch.md`.
+The `GITHUB_TOKEN` on Vercel is a classic PAT that expires. Set a calendar reminder. If expired, builds fall back to the committed snapshot — see `docs/reference/github-token-setup-for-manifest-fetch.md`.
+
+> ⚠️ **Updated 2026-05-07** — The original framing here ("no outage, just stale data") understated the failure mode. Stale data IS an invisible outage: new templates don't appear, repo renames cause permanent staleness, and operators get no signal. PR #220 implemented loud-fallback in CI so token-expiry-class failures now fail the build instead of shipping silently. See [`../best-practices/loud-fallback-ci-build-time-external-fetches.md`](../best-practices/loud-fallback-ci-build-time-external-fetches.md).
 
 ### Manifest pushed before assets uploaded
 If you push `manifest.json` with a new template before uploading the ZIP to Supabase, the website will show a template card whose download 404s. Always upload assets first.

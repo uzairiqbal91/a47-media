@@ -13,7 +13,7 @@ import type { PipelineFlag } from '../src/lib/templates/types'
 
 // Use GitHub API (not raw.githubusercontent.com) to support private repos with GITHUB_TOKEN
 const MANIFEST_API_URL =
-  'https://api.github.com/repos/S-W-Leong/a47-10x-team/contents/templates/manifest.json?ref=master'
+  'https://api.github.com/repos/S-W-Leong/a47-10x-team-plugins/contents/templates/manifest.json?ref=master'
 const OUTPUT_PATH = resolve(__dirname, '../src/lib/templates/manifest-data.ts')
 const SUPABASE_STORAGE_BASE =
   'https://cfsktcwxalknmohpuocg.supabase.co/storage/v1/object/public/video_gen_A47'
@@ -317,7 +317,7 @@ async function main() {
     // Fetch guide markdown files per template — track success/failure counts
     // so we can emit a summary and fail loudly in CI if any are missing.
     const guideBaseUrl = (id: string) =>
-      `https://api.github.com/repos/S-W-Leong/a47-10x-team/contents/plugins/a47-10x-team/skills/video/references/guides/${id}.md?ref=master`
+      `https://api.github.com/repos/S-W-Leong/a47-10x-team-plugins/contents/plugins/a47-10x-team/skills/video/references/guides/${id}.md?ref=master`
 
     let guidesAttempted = 0
     let guidesLoaded = 0
@@ -364,7 +364,7 @@ async function main() {
 
     // Fetch handbook docs from the plugin repo
     const docUrl = (filename: string) =>
-      `https://api.github.com/repos/S-W-Leong/a47-10x-team/contents/docs/${filename}?ref=master`
+      `https://api.github.com/repos/S-W-Leong/a47-10x-team-plugins/contents/docs/${filename}?ref=master`
 
     async function fetchDoc(filename: string): Promise<string | null> {
       try {

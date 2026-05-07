@@ -194,6 +194,8 @@ Commit `templates/manifest.fixture.json` containing every flag variant (`select`
 
 Today, validation failure logs `WARNING: Manifest validation failed` and reuses the snapshot. In CI environments (`process.env.CI === '1'`, `VERCEL === '1'`, or `NODE_ENV === 'production'`), promote that warning to `process.exit(1)`. Local dev keeps the soft-fallback for offline work; production never silently ships stale templates.
 
+> ✅ **Implemented in PR #220** (commit `8c44df63`, merged 2026-05-06). Generalised as a reusable pattern in [`../best-practices/loud-fallback-ci-build-time-external-fetches.md`](../best-practices/loud-fallback-ci-build-time-external-fetches.md). The same `isCI` gate now also covers the per-template guides fetch and handbook-docs fetch in the same script. Validator throws also bumped from `console.warn` to `console.error`.
+
 #### 4. TypeScript exhaustiveness as canonical pattern
 
 `VideoCommandBuilder.renderFlag()` already has a `const _exhaustive: never = flag` branch — that single line is what would have caught a new variant at `tsc --noEmit`. Mirror this pattern in every switch over `PipelineFlag['type']` and input `type`. Document it in CLAUDE.md as required for any discriminated union touching the manifest.

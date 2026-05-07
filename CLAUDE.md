@@ -4,7 +4,9 @@ AI-powered content automation platform. News articles into multi-format content 
 
 **Stack**: Next.js 14 + React 19 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
 
-> **Reference docs**: [Design System](DESIGN.md) | [Architecture & File Paths](docs/ARCHITECTURE.md) | [Workspace Model](docs/WORKSPACE-MODEL.md) | [Agent Architecture](docs/AGENT-ARCHITECTURE.md) | [Video Pipeline](docs/VIDEO-PIPELINE.md) | [Carousel Rendering](docs/CAROUSEL.md) | [AI Videos](docs/AI-VIDEOS.md) | [Social Posting](docs/SOCIAL-POSTING.md) | [History](docs/HISTORY.md) | [Solutions](docs/solutions/)
+> **Reference docs**: [Design System](DESIGN.md) | [Architecture & File Paths](docs/ARCHITECTURE.md) | [Workspace Model](docs/WORKSPACE-MODEL.md) | [Agent Architecture](docs/AGENT-ARCHITECTURE.md) | [Video Pipeline](docs/VIDEO-PIPELINE.md) | [Carousel Rendering](docs/CAROUSEL.md) | [AI Videos](docs/AI-VIDEOS.md) | [Social Posting](docs/SOCIAL-POSTING.md) | [History](docs/HISTORY.md)
+
+> **Solutions:** [`docs/solutions/`](docs/solutions/) — past problem writeups by category (build, runtime, integration, security, ui, perf, best-practices, etc.) with YAML frontmatter (`tags`, `components`, `related_features`). Relevant when implementing or debugging in documented areas — grep by component path or tag to find prior fixes.
 
 > **Coding posture**: Follow [karpathy-guidelines](https://github.com/forrestchang/andrej-karpathy-skills) — think before coding, simplicity first, surgical changes, goal-driven execution.
 
@@ -81,7 +83,7 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 
 ### Video Template Handbook (Apr 29, 2026)
 - **Route**: `/dashboard/handbook` — auth-gated (inside dashboard layout, middleware protects it).
-- **Two tabs**: "Usage Guide" (`VIDEO_SKILL_USAGE_GUIDE.md`) + "Onboarding Handbook" (`VIDEO_EDITOR_ONBOARDING_HANDBOOK.md`). Both fetched at build time from `S-W-Leong/a47-10x-team` `docs/` path on `master`.
+- **Two tabs**: "Usage Guide" (`VIDEO_SKILL_USAGE_GUIDE.md`) + "Onboarding Handbook" (`VIDEO_EDITOR_ONBOARDING_HANDBOOK.md`). Both fetched at build time from `S-W-Leong/a47-10x-team-plugins` `docs/` path on `master` (the canonical repo name; `a47-10x-team` is an alias that 301-redirects but isn't durable).
 - **Build-time fetch**: `fetch-manifest.ts` fetches both docs via GitHub API → emitted as `USAGE_GUIDE_MARKDOWN` / `ONBOARDING_HANDBOOK_MARKDOWN` string exports in `src/lib/templates/manifest-data.ts`. Update docs in plugin repo → rebuild website. No code change needed.
 - **Search**: Client-side filter splits on `## ` headings; only sections containing the query are shown. Suggestion pills toggle common queries.
 - **GuideRenderer**: `src/components/handbook/GuideRenderer.tsx` — uses Tailwind arbitrary variants (`[&_h2]:...`); does NOT require `@tailwindcss/typography`. Strips YAML frontmatter + leading H1.
@@ -98,7 +100,7 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 - **DB size constraint**: `ai_image_generations_size_check` includes legacy pixel values — always query `SELECT DISTINCT size FROM ai_image_generations` before adding new CHECK constraint values; undocumented legacy rows (`720x1440`, `1440x720`) exist.
 
 ### Internal Templates / Manifest (full details in [ARCHITECTURE.md](docs/ARCHITECTURE.md#templates-system-apr-2026))
-- **Manifest is source of truth**: `templates/manifest.json` in private repo `S-W-Leong/a47-10x-team`. Prebuild fetches; committed snapshot is fallback.
+- **Manifest is source of truth**: `templates/manifest.json` in private repo `S-W-Leong/a47-10x-team-plugins` (canonical name — verify with `gh api repos/S-W-Leong/a47-10x-team-plugins --jq .full_name`). Prebuild fetches; committed snapshot is fallback.
 - **Prebuild auth**: `GITHUB_TOKEN` (classic PAT, `repo` scope) required on Vercel.
 - **`INTERNAL_TEMPLATE_PASSWORD`**: server-only — NEVER `NEXT_PUBLIC_`. Bucket is public; the gate is cosmetic.
 - **AE template buckets**: `video_overlay_templates` (private, licensed `.aep`) + `video_overlay_previews` (public). Licensed files MUST NOT go to a public bucket.
