@@ -162,15 +162,23 @@ export function MarketingHeader() {
           })}
         </nav>
 
-        {/* Desktop CTA */}
-        <a
-          href={CAL_BOOKING_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="hidden items-center rounded-sm bg-editorial-rust px-5 py-2.5 font-editorial-sans text-[14px] font-medium text-white transition-colors hover:bg-editorial-rust-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-editorial-rust focus-visible:ring-offset-2 focus-visible:ring-offset-editorial-bg lg:inline-flex"
-        >
-          Book a paid pilot
-        </a>
+        {/* Desktop right cluster: Sign in (existing customers) + paid-pilot CTA. */}
+        <div className="hidden items-center gap-5 lg:flex">
+          <Link
+            href="/auth/login"
+            className="font-editorial-sans text-[14px] font-medium text-editorial-ink/70 transition-colors hover:text-editorial-ink"
+          >
+            Sign in
+          </Link>
+          <a
+            href={CAL_BOOKING_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center rounded-sm bg-editorial-rust px-5 py-2.5 font-editorial-sans text-[14px] font-medium text-white transition-colors hover:bg-editorial-rust-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-editorial-rust focus-visible:ring-offset-2 focus-visible:ring-offset-editorial-bg"
+          >
+            Book a paid pilot
+          </a>
+        </div>
 
         {/* Mobile actions: CTA stays visible (§5.7) + hamburger */}
         <div className="flex items-center gap-3 lg:hidden">
@@ -244,14 +252,22 @@ export function MarketingHeader() {
                 </ul>
               </li>
             </ul>
-            <a
-              href={CAL_BOOKING_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="mt-6 inline-flex w-full items-center justify-center rounded-sm bg-editorial-rust px-5 py-3.5 font-editorial-sans text-[15px] font-medium text-white"
-            >
-              Book a paid pilot
-            </a>
+            <div className="mt-6 flex flex-col gap-3">
+              <a
+                href={CAL_BOOKING_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex w-full items-center justify-center rounded-sm bg-editorial-rust px-5 py-3.5 font-editorial-sans text-[15px] font-medium text-white"
+              >
+                Book a paid pilot
+              </a>
+              <Link
+                href="/auth/login"
+                className="inline-flex w-full items-center justify-center rounded-sm border border-editorial-rule px-5 py-3 font-editorial-sans text-[15px] font-medium text-editorial-ink"
+              >
+                Sign in
+              </Link>
+            </div>
           </nav>
         </div>
       )}
