@@ -1,386 +1,260 @@
-'use client';
+'use client'
 
-import { useState, useRef, useEffect, useCallback } from 'react';
-import Link from 'next/link';
-import { usePathname } from 'next/navigation';
-import { ChevronDown, Menu, X, ArrowRight } from 'lucide-react';
-import { MobileMenu } from './MobileMenu';
+import { useState, useRef, useEffect, useCallback } from 'react'
+import Link from 'next/link'
+import { usePathname } from 'next/navigation'
+import { ChevronDown, Menu, X } from 'lucide-react'
+import { cn } from '@/lib/utils'
+import { CAL_BOOKING_URL, AGENTS, SOLUTIONS } from './editorial/constants'
 
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
-type DropdownId = 'platform' | 'solutions' | null;
-
-// ---------------------------------------------------------------------------
-// Data
-// ---------------------------------------------------------------------------
-
-const platformColumns = [
-  {
-    card: {
-      title: 'Content & Video',
-      href: '/platform/content-video',
-      bg: '#F4EDFF',
-      image: '/marketing/illustrations/corecast-canvas-card.png',
-      description: 'Every format from one input.',
-    },
-    links: [
-      {
-        title: 'Corecast',
-        href: '/platform/content-video/corecast',
-        description: 'Source monitoring',
-      },
-      {
-        title: 'Canvas',
-        href: '/platform/content-video/canvas',
-        description: 'Content generation',
-      },
-    ],
-  },
-  {
-    card: {
-      title: 'Social Branding',
-      href: '/platform/social-branding',
-      bg: '#FFEEED',
-      image: '/marketing/illustrations/imprint-resonance-card.png',
-      description: 'Your brand on autopilot.',
-    },
-    links: [
-      {
-        title: 'Imprint',
-        href: '/platform/social-branding/imprint',
-        description: 'Brand voice learning',
-      },
-      {
-        title: 'Resonance',
-        href: '/platform/social-branding/resonance',
-        description: 'Multi-platform distribution',
-      },
-    ],
-  },
-];
-
-const solutionsCards = [
-  {
-    title: 'Media Publishing',
-    href: '/solutions/media-publishing',
-    bg: '#F4EDFF',
-    image: '/marketing/illustrations/media-publishing-card.png',
-    description: 'AI-powered newsrooms at scale',
-  },
-  {
-    title: 'E-commerce & Retail',
-    href: '/solutions/ecommerce-retail',
-    bg: '#FFEEED',
-    image: '/marketing/illustrations/ecommerce-retail-card.png',
-    description: 'Your brand on autopilot.',
-  },
-  {
-    title: 'Corporate & Enterprise',
-    href: '/solutions/corporate-enterprise',
-    bg: '#ECFEF9',
-    image: '/marketing/illustrations/corporate-enterprise-card.png',
-    description: 'Every channel, Zero bottleneck',
-  },
-];
-
-// ---------------------------------------------------------------------------
-// Component
-// ---------------------------------------------------------------------------
+const NAV = [
+  { label: 'How it works', href: '/how-it-works' as const, kind: 'link' as const },
+  { label: 'Solutions', href: '/solutions' as const, kind: 'dropdown' as const },
+  { label: 'Customers', href: '/customers' as const, kind: 'link' as const },
+  { label: 'Company', href: '/company' as const, kind: 'link' as const },
+]
 
 export function MarketingHeader() {
-  const pathname = usePathname();
-  const [openDropdown, setOpenDropdown] = useState<DropdownId>(null);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const leaveTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const headerRef = useRef<HTMLElement>(null);
+  const pathname = usePathname()
+  const [solutionsOpen, setSolutionsOpen] = useState(false)
+  const [mobileOpen, setMobileOpen] = useState(false)
+  const leaveTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const headerRef = useRef<HTMLElement>(null)
 
-  // Close dropdown on Escape
   useEffect(() => {
-    function handleKeyDown(e: KeyboardEvent) {
+    function handleKey(e: KeyboardEvent) {
       if (e.key === 'Escape') {
-        setOpenDropdown(null);
+        setSolutionsOpen(false)
+        setMobileOpen(false)
       }
     }
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, []);
+    document.addEventListener('keydown', handleKey)
+    return () => document.removeEventListener('keydown', handleKey)
+  }, [])
 
-  // Close dropdown on click outside
   useEffect(() => {
-    function handleClickOutside(e: MouseEvent) {
+    function handleClick(e: MouseEvent) {
       if (headerRef.current && !headerRef.current.contains(e.target as Node)) {
-        setOpenDropdown(null);
+        setSolutionsOpen(false)
       }
     }
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
+    document.addEventListener('mousedown', handleClick)
+    return () => document.removeEventListener('mousedown', handleClick)
+  }, [])
 
-  // Close dropdowns and mobile menu on breakpoint transitions
+  // Close menus on route change
   useEffect(() => {
-    const mql = window.matchMedia('(min-width: 1024px)');
-    function handleChange() {
-      setOpenDropdown(null);
-      setMobileMenuOpen(false);
-    }
-    mql.addEventListener('change', handleChange);
-    return () => mql.removeEventListener('change', handleChange);
-  }, []);
+    setSolutionsOpen(false)
+    setMobileOpen(false)
+  }, [pathname])
 
-  const handleMouseEnter = useCallback((id: DropdownId) => {
+  const onEnter = useCallback(() => {
     if (leaveTimeout.current) {
-      clearTimeout(leaveTimeout.current);
-      leaveTimeout.current = null;
+      clearTimeout(leaveTimeout.current)
+      leaveTimeout.current = null
     }
-    setOpenDropdown(id);
-  }, []);
+    setSolutionsOpen(true)
+  }, [])
 
-  const handleMouseLeave = useCallback(() => {
-    leaveTimeout.current = setTimeout(() => {
-      setOpenDropdown(null);
-    }, 200);
-  }, []);
+  const onLeave = useCallback(() => {
+    leaveTimeout.current = setTimeout(() => setSolutionsOpen(false), 180)
+  }, [])
 
-  const isActive = (href: string) => pathname === href;
+  const isActive = (href: string) =>
+    href === '/' ? pathname === '/' : pathname.startsWith(href)
 
   return (
-    <>
     <header
       ref={headerRef}
-      className="sticky top-0 z-50 w-full backdrop-blur-[10px] bg-[rgba(255,255,255,0.9)]"
+      className="sticky top-0 z-50 border-b border-editorial-rule bg-editorial-bg/85 backdrop-blur-md"
     >
-      <div className="mx-auto flex h-[79px] items-center justify-between px-5 sm:px-8 md:px-12 lg:px-24">
-        {/* ---- Logo ---- */}
-        <Link href="/" className="flex items-center gap-2 p-2 shrink-0">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/marketing/logos/a47-vector.svg" alt="A47" className="h-[21px] w-[55px]" />
-          <span className="font-sans text-[30px] font-semibold leading-[20px] tracking-[0.372px] text-marketing-navy">
+      <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-6 sm:px-8 lg:h-20 lg:px-10">
+        {/* Logo / wordmark */}
+        <Link
+          href="/"
+          aria-label="A47 Media — home"
+          className="flex items-baseline gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-editorial-rust focus-visible:ring-offset-4 focus-visible:ring-offset-editorial-bg"
+        >
+          <span className="font-editorial-serif text-2xl font-medium tracking-tight text-editorial-ink lg:text-3xl">
+            A47
+          </span>
+          <span className="font-editorial-sans text-sm font-medium uppercase tracking-[0.18em] text-editorial-muted">
             Media
           </span>
         </Link>
 
-        {/* ---- Desktop Nav ---- */}
-        <nav className="hidden lg:flex items-center gap-12">
-          {/* Platform dropdown trigger */}
-          <div
-            className="relative"
-            onMouseEnter={() => handleMouseEnter('platform')}
-            onMouseLeave={handleMouseLeave}
-          >
-            <button
-              className={`flex items-center gap-1 rounded font-sans text-[16px] font-semibold tracking-[0.1984px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red ${
-                pathname.startsWith('/platform')
-                  ? 'text-marketing-red'
-                  : 'text-[#65677C] hover:text-marketing-navy'
-              }`}
-            >
-              Platform
-              <ChevronDown
-                size={16}
-                className={`transition-transform ${openDropdown === 'platform' ? 'rotate-180' : ''}`}
-              />
-            </button>
-          </div>
-
-          {/* Solutions dropdown trigger */}
-          <div
-            className="relative"
-            onMouseEnter={() => handleMouseEnter('solutions')}
-            onMouseLeave={handleMouseLeave}
-          >
-            <button
-              className={`flex items-center gap-1 rounded font-sans text-[16px] font-semibold tracking-[0.1984px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red ${
-                pathname.startsWith('/solutions')
-                  ? 'text-marketing-red'
-                  : 'text-[#65677C] hover:text-marketing-navy'
-              }`}
-            >
-              Solutions
-              <ChevronDown
-                size={16}
-                className={`transition-transform ${openDropdown === 'solutions' ? 'rotate-180' : ''}`}
-              />
-            </button>
-          </div>
-
-          {/* About */}
-          <Link
-            href="/about"
-            className={`rounded font-sans text-[16px] font-semibold tracking-[0.1984px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red ${
-              isActive('/about')
-                ? 'text-marketing-red'
-                : 'text-[#65677C] hover:text-marketing-navy'
-            }`}
-          >
-            About
-          </Link>
-
-          {/* Contact */}
-          <Link
-            href="/contact"
-            className={`rounded font-sans text-[16px] font-semibold tracking-[0.1984px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red ${
-              isActive('/contact')
-                ? 'text-marketing-red'
-                : 'text-[#65677C] hover:text-marketing-navy'
-            }`}
-          >
-            Contact
-          </Link>
-
-          {/* Sign In */}
-          <Link
-            href="/auth/login"
-            className="flex w-[96px] items-center justify-center rounded-[8px] border border-[rgba(18,18,46,0.05)] py-1.5 font-sans text-[14px] font-bold leading-[28px] tracking-[0.184px] text-[rgba(101,103,124,0.5)] transition-colors hover:border-[rgba(18,18,46,0.15)] hover:text-[#65677C] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red"
-            style={{ backgroundImage: 'linear-gradient(90deg, rgba(18,18,46,0.022) 0%, rgba(18,18,46,0.022) 100%), linear-gradient(90deg, rgba(255,255,255,0.2) 0%, rgba(255,255,255,0.2) 100%)' }}
-          >
-            Sign In
-          </Link>
+        {/* Desktop nav */}
+        <nav className="hidden items-center gap-9 lg:flex" aria-label="Primary">
+          {NAV.map((item) => {
+            if (item.kind === 'dropdown') {
+              return (
+                <div
+                  key={item.label}
+                  className="relative"
+                  onMouseEnter={onEnter}
+                  onMouseLeave={onLeave}
+                >
+                  <button
+                    type="button"
+                    aria-expanded={solutionsOpen}
+                    aria-haspopup="menu"
+                    className={cn(
+                      'flex items-center gap-1 font-editorial-sans text-[15px] font-medium transition-colors',
+                      isActive(item.href)
+                        ? 'text-editorial-ink'
+                        : 'text-editorial-ink/70 hover:text-editorial-ink',
+                    )}
+                  >
+                    {item.label}
+                    <ChevronDown
+                      size={14}
+                      className={cn(
+                        'transition-transform duration-200',
+                        solutionsOpen && 'rotate-180',
+                      )}
+                      aria-hidden
+                    />
+                  </button>
+                  {solutionsOpen && (
+                    <div
+                      role="menu"
+                      className="absolute left-1/2 top-full mt-3 w-[320px] -translate-x-1/2 overflow-hidden rounded-sm border border-editorial-rule bg-editorial-bg shadow-lg"
+                      onMouseEnter={onEnter}
+                      onMouseLeave={onLeave}
+                    >
+                      <ul className="flex flex-col">
+                        {SOLUTIONS.map((sol) => (
+                          <li key={sol.slug}>
+                            <Link
+                              href={`/solutions/${sol.slug}`}
+                              role="menuitem"
+                              className="flex flex-col gap-1 border-b border-editorial-rule px-5 py-4 transition-colors last:border-b-0 hover:bg-editorial-callout"
+                            >
+                              <span className="font-editorial-serif text-lg text-editorial-ink">
+                                {sol.name}
+                              </span>
+                              <span className="font-editorial-sans text-[13px] leading-snug text-editorial-muted">
+                                {sol.blurb.split('. ')[0]}.
+                              </span>
+                            </Link>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )
+            }
+            return (
+              <Link
+                key={item.label}
+                href={item.href}
+                className={cn(
+                  'font-editorial-sans text-[15px] font-medium transition-colors',
+                  isActive(item.href)
+                    ? 'text-editorial-ink'
+                    : 'text-editorial-ink/70 hover:text-editorial-ink',
+                )}
+              >
+                {item.label}
+              </Link>
+            )
+          })}
         </nav>
 
-        {/* ---- Mobile Hamburger ---- */}
-        <button
-          className="lg:hidden flex items-center justify-center w-11 h-11 rounded text-marketing-navy focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marketing-red"
-          onClick={() => setMobileMenuOpen((prev) => !prev)}
-          aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
+        {/* Desktop CTA */}
+        <a
+          href={CAL_BOOKING_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="hidden items-center rounded-sm bg-editorial-rust px-5 py-2.5 font-editorial-sans text-[14px] font-medium text-white transition-colors hover:bg-editorial-rust-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-editorial-rust focus-visible:ring-offset-2 focus-visible:ring-offset-editorial-bg lg:inline-flex"
         >
-          {mobileMenuOpen ? <X size={24} /> : <Menu size={24} />}
-        </button>
+          Book a paid pilot
+        </a>
+
+        {/* Mobile actions: CTA stays visible (§5.7) + hamburger */}
+        <div className="flex items-center gap-3 lg:hidden">
+          <a
+            href={CAL_BOOKING_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="hidden sm:inline-flex items-center rounded-sm bg-editorial-rust px-3.5 py-2 font-editorial-sans text-[13px] font-medium text-white transition-colors hover:bg-editorial-rust-hover"
+          >
+            Book a pilot
+          </a>
+          <button
+            type="button"
+            aria-label={mobileOpen ? 'Close menu' : 'Open menu'}
+            aria-expanded={mobileOpen}
+            onClick={() => setMobileOpen((v) => !v)}
+            className="flex h-10 w-10 items-center justify-center rounded-sm border border-editorial-rule text-editorial-ink hover:bg-editorial-callout"
+          >
+            {mobileOpen ? <X size={18} /> : <Menu size={18} />}
+          </button>
+        </div>
       </div>
 
-      {/* ---- Platform Dropdown ---- */}
-      {openDropdown === 'platform' && (
-        <div
-          className="absolute right-6 top-[87px] hidden max-w-[calc(100vw-2rem)] md:right-12 lg:block lg:right-24"
-          onMouseEnter={() => handleMouseEnter('platform')}
-          onMouseLeave={handleMouseLeave}
-        >
-          <div className="flex items-start overflow-hidden rounded-[20px] bg-card p-4 shadow-[0px_15px_30px_0px_rgba(10,10,31,0.05)]">
-            {platformColumns.map((col, colIdx) => (
-              <div key={col.card.href} className="flex items-start">
-                {/* Vertical divider between columns */}
-                {colIdx > 0 && (
-                  <div className="mx-0 w-px self-stretch bg-[#E8E8ED]" />
-                )}
-                <div className="flex w-[353px] flex-col gap-6 bg-card p-6">
-                  {/* Navigation Card */}
+      {/* Mobile menu */}
+      {mobileOpen && (
+        <div className="border-t border-editorial-rule bg-editorial-bg lg:hidden">
+          <nav className="mx-auto max-w-6xl px-6 py-6 sm:px-8" aria-label="Mobile">
+            <ul className="flex flex-col divide-y divide-editorial-rule">
+              {NAV.filter((n) => n.kind === 'link').map((item) => (
+                <li key={item.label}>
                   <Link
-                    href={col.card.href}
-                    className="group flex flex-col gap-4 overflow-hidden rounded-[10px] bg-marketing-bg pb-4 transition-shadow hover:shadow-md"
+                    href={item.href}
+                    className="block py-4 font-editorial-serif text-xl text-editorial-ink"
                   >
-                    <div
-                      className="relative h-[169px] w-full overflow-hidden"
-                      style={{ backgroundColor: col.card.bg }}
-                    >
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={col.card.image}
-                        alt={col.card.title}
-                        className="absolute inset-0 h-full w-full object-contain object-center"
-                      />
-                    </div>
-                    <div className="flex flex-col gap-2 px-4">
-                      <div className="flex items-center gap-1">
-                        <span className="font-sans text-[16px] font-semibold leading-[20px] tracking-[0.1984px] text-marketing-navy">
-                          {col.card.title}
-                        </span>
-                        <ArrowRight
-                          size={16}
-                          className="text-marketing-red transition-transform group-hover:translate-x-0.5"
-                        />
-                      </div>
-                      <p className="font-sans text-[14px] font-medium leading-[20px] tracking-[0.1736px] text-marketing-text-secondary">
-                        {col.card.description}
-                      </p>
-                    </div>
+                    {item.label}
                   </Link>
-
-                  {/* Sub-links */}
-                  <div className="flex flex-col gap-6">
-                    {col.links.map((link) => (
+                </li>
+              ))}
+              <li className="py-4">
+                <p className="mb-3 font-editorial-sans text-xs font-semibold uppercase tracking-[0.18em] text-editorial-muted">
+                  Solutions
+                </p>
+                <ul className="flex flex-col gap-3">
+                  {SOLUTIONS.map((sol) => (
+                    <li key={sol.slug}>
                       <Link
-                        key={link.href}
-                        href={link.href}
-                        className="group flex flex-col gap-2 px-4"
+                        href={`/solutions/${sol.slug}`}
+                        className="block font-editorial-serif text-lg text-editorial-ink"
                       >
-                        <div className="flex items-center gap-1">
-                          <span className="font-sans text-[16px] font-semibold leading-[20px] tracking-[0.1984px] text-marketing-navy">
-                            {link.title}
-                          </span>
-                          <ArrowRight
-                            size={16}
-                            className="text-marketing-red transition-transform group-hover:translate-x-0.5"
-                          />
-                        </div>
-                        <p className="font-sans text-[14px] font-medium leading-[20px] tracking-[0.1736px] text-marketing-text-secondary">
-                          {link.description}
-                        </p>
+                        {sol.name}
                       </Link>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
+                    </li>
+                  ))}
+                </ul>
+              </li>
+              <li className="py-4">
+                <p className="mb-3 font-editorial-sans text-xs font-semibold uppercase tracking-[0.18em] text-editorial-muted">
+                  Six agents
+                </p>
+                <ul className="grid grid-cols-2 gap-3">
+                  {AGENTS.map((a) => (
+                    <li key={a.slug}>
+                      <Link
+                        href={`/how-it-works/${a.slug}`}
+                        className="block font-editorial-serif text-base text-editorial-ink"
+                      >
+                        {a.name}
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              </li>
+            </ul>
+            <a
+              href={CAL_BOOKING_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-6 inline-flex w-full items-center justify-center rounded-sm bg-editorial-rust px-5 py-3.5 font-editorial-sans text-[15px] font-medium text-white"
+            >
+              Book a paid pilot
+            </a>
+          </nav>
         </div>
       )}
-
-      {/* ---- Solutions Dropdown ---- */}
-      {openDropdown === 'solutions' && (
-        <div
-          className="absolute right-6 top-[95px] hidden max-w-[calc(100vw-2rem)] md:right-12 lg:block lg:right-24"
-          onMouseEnter={() => handleMouseEnter('solutions')}
-          onMouseLeave={handleMouseLeave}
-        >
-          <div className="flex items-start overflow-hidden rounded-[20px] bg-card p-4 shadow-[0px_15px_30px_0px_rgba(10,10,31,0.05)]">
-            {solutionsCards.map((card, idx) => (
-              <div key={card.href} className="flex items-start">
-                {/* Vertical divider between columns */}
-                {idx > 0 && (
-                  <div className="mx-0 w-px self-stretch bg-[#E8E8ED]" />
-                )}
-                <div className="flex w-[320px] flex-col bg-card p-6">
-                  <Link
-                    href={card.href}
-                    className="group flex flex-col gap-4 overflow-hidden rounded-[10px] bg-marketing-bg pb-4 transition-shadow hover:shadow-md"
-                  >
-                    <div
-                      className="relative h-[169px] w-full overflow-hidden"
-                      style={{ backgroundColor: card.bg }}
-                    >
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={card.image}
-                        alt={card.title}
-                        className="absolute inset-0 h-full w-full object-contain object-center"
-                      />
-                    </div>
-                    <div className="flex flex-col gap-2 px-4">
-                      <div className="flex items-center gap-1">
-                        <span className="font-sans text-[16px] font-semibold leading-[20px] tracking-[0.1984px] text-marketing-navy">
-                          {card.title}
-                        </span>
-                        <ArrowRight
-                          size={16}
-                          className="text-marketing-red transition-transform group-hover:translate-x-0.5"
-                        />
-                      </div>
-                      <p className="font-sans text-[14px] font-medium leading-[20px] tracking-[0.1736px] text-marketing-text-secondary">
-                        {card.description}
-                      </p>
-                    </div>
-                  </Link>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
     </header>
-    {/* Mobile Menu rendered OUTSIDE header to avoid backdrop-blur containing block */}
-    <MobileMenu isOpen={mobileMenuOpen} onClose={() => setMobileMenuOpen(false)} />
-    </>
-  );
+  )
 }

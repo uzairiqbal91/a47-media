@@ -1,6 +1,6 @@
 import type { Metadata } from 'next'
 import { Analytics } from '@vercel/analytics/next'
-import { sairaSemiCondensed, montserrat } from './fonts'
+import { sairaSemiCondensed, montserrat, fraunces, inter } from './fonts'
 import './globals.css'
 
 export const metadata: Metadata = {
@@ -39,7 +39,7 @@ export default function RootLayout({
   children: React.ReactNode
 }) {
   return (
-    <html lang="en" className={`${sairaSemiCondensed.variable} ${montserrat.variable}`}>
+    <html lang="en" className={`${sairaSemiCondensed.variable} ${montserrat.variable} ${fraunces.variable} ${inter.variable}`}>
       <body className={`${montserrat.className} antialiased`}>
         {children}
         <Analytics />

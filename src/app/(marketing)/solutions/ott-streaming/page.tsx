@@ -1,0 +1,160 @@
+import type { Metadata } from 'next'
+import {
+  Container,
+  Section,
+  PrimaryCTA,
+  SectionHeading,
+  Prose,
+  PullQuote,
+  LogoStrip,
+  FinalCTA,
+} from '@/components/marketing/editorial'
+
+export const metadata: Metadata = {
+  title: 'OTT & Streaming — Every show. Thirty assets. Thirty seconds.',
+  description:
+    'A47 turns one episode into thirty marketing assets — clips, articles, social packages, newsletters, push — all in your platform’s voice, all on schedule.',
+  alternates: { canonical: '/solutions/ott-streaming' },
+}
+
+const HOW_A47 = [
+  {
+    title: 'Episode → assets, automatically.',
+    body: 'We ingest the episode (or just the script, if it’s pre-release). Studio generates every marketing format — clips, articles, carousels, newsletters, push copy.',
+  },
+  {
+    title: 'In your platform’s voice.',
+    body: 'Editorial learns your editorial voice across content categories — drama is written differently from comedy, premium differently from tentpole.',
+  },
+  {
+    title: 'Per-show, per-talent.',
+    body: 'Top talent get their own voice profile inside Editorial. We can write in their voice, with their cadence, when they need to weigh in via social or partner channels.',
+  },
+  {
+    title: 'Across every distribution surface.',
+    body: 'Press ships to your CMS, your social channels, your newsletter, your DSP, your partner aggregators.',
+  },
+]
+
+export default function OttStreamingPage() {
+  return (
+    <>
+      {/* HERO */}
+      <Section spacing="lg" className="border-b border-editorial-rule">
+        <Container>
+          <div className="flex flex-col gap-10">
+            <SectionHeading eyebrow="OTT & Streaming" as="h1">
+              Every show. Thirty pieces of content. Thirty seconds.
+            </SectionHeading>
+            <Prose size="lg" className="max-w-3xl">
+              <p>
+                OTT platforms produce more original content than they can
+                promote. A47 turns one episode into thirty marketing assets —
+                clips, articles, social packages, newsletters, push — all in
+                your platform&rsquo;s voice, all on schedule.
+              </p>
+            </Prose>
+            <div>
+              <PrimaryCTA size="lg">Book a paid pilot</PrimaryCTA>
+            </div>
+          </div>
+        </Container>
+      </Section>
+
+      {/* SECTION 1 — PROBLEM */}
+      <Section spacing="lg" className="border-b border-editorial-rule bg-editorial-callout">
+        <Container>
+          <div className="flex flex-col gap-8">
+            <SectionHeading eyebrow="The problem" as="h2">
+              Your content team is buried.
+            </SectionHeading>
+            <Prose size="lg">
+              <p>
+                Every original you greenlight needs a marketing surround:
+                trailers, social cuts, articles, newsletters, push
+                notifications, partner content, talent press. The bigger your
+                slate gets, the further behind your surround falls. You ship the
+                show; the surround ships two weeks late, or never. In-house
+                teams burn out. External agencies price per asset and miss your
+                brand. Either way, your retention metrics suffer because you
+                missed the launch window.
+              </p>
+            </Prose>
+          </div>
+        </Container>
+      </Section>
+
+      {/* SECTION 2 — HOW */}
+      <Section spacing="lg">
+        <Container size="wide">
+          <div className="flex flex-col gap-10">
+            <SectionHeading eyebrow="How A47 runs your content surround" as="h2">
+              Episode in. Marketing surround out.
+            </SectionHeading>
+            <ul className="grid grid-cols-1 gap-px overflow-hidden border border-editorial-rule bg-editorial-rule sm:grid-cols-2">
+              {HOW_A47.map((item) => (
+                <li
+                  key={item.title}
+                  className="flex flex-col gap-3 bg-editorial-bg p-8"
+                >
+                  <h3 className="font-editorial-serif text-2xl text-editorial-ink">
+                    {item.title}
+                  </h3>
+                  <p className="font-editorial-sans text-[15px] leading-relaxed text-editorial-ink/85">
+                    {item.body}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </Container>
+      </Section>
+
+      {/* SECTION 3 — TYPICAL ENGAGEMENT */}
+      <Section spacing="lg" className="border-y border-editorial-rule bg-editorial-callout">
+        <Container>
+          <div className="flex flex-col gap-8">
+            <SectionHeading eyebrow="Typical engagement" as="h2">
+              Marketing surround for every episode, on schedule, in your voice.
+            </SectionHeading>
+            <Prose size="lg">
+              <p>
+                Annual paid engagement, sized to slate volume and languages.
+                Onboarding runs four to six weeks: brand DNA capture, slate
+                ingestion, distribution integrations. From there, A47 produces
+                the marketing surround for every episode, on schedule. Your
+                team approves; we produce.
+              </p>
+            </Prose>
+          </div>
+        </Container>
+      </Section>
+
+      {/* SECTION 4 — PROOF */}
+      <Section spacing="lg">
+        <Container>
+          <div className="flex flex-col gap-10">
+            <SectionHeading eyebrow="Proof" as="h2">
+              In paid pilot with Myco.
+            </SectionHeading>
+            <LogoStrip label="In paid pilot with" partners={[{ name: 'Myco', slug: 'myco' }]} />
+            <PullQuote attribution="Myco — scope and outcome, awaiting confirmed copy">
+              [Myco scope statement — provided separately by A47.]
+            </PullQuote>
+          </div>
+        </Container>
+      </Section>
+
+      <FinalCTA
+        heading="Show us your slate. We&rsquo;ll show you the surround."
+        body={
+          <p>
+            Send a single episode or script. Inside 48 hours we ship a sample
+            marketing surround in your platform&rsquo;s voice — clips, social,
+            newsletter, push, partner blurbs. Use it or kill it.
+          </p>
+        }
+      />
+    </>
+  )
+}

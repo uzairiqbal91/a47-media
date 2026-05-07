@@ -18,6 +18,24 @@ const nextConfig = {
     },
     proxyClientMaxBodySize: '100mb',
   },
+  async redirects() {
+    // Marketing site IA migration (May 2026). All old URLs 301 to their new
+    // equivalents per docs/A47_Website_Implementation_Brief.md §3.4.
+    return [
+      { source: '/about', destination: '/company', permanent: true },
+      // Old /platform/* tree → consolidated /how-it-works tree.
+      { source: '/platform/content-video', destination: '/how-it-works', permanent: true },
+      { source: '/platform/content-video/corecast', destination: '/how-it-works/pulse', permanent: true },
+      { source: '/platform/content-video/canvas', destination: '/how-it-works/canvas', permanent: true },
+      { source: '/platform/social-branding', destination: '/how-it-works', permanent: true },
+      { source: '/platform/social-branding/imprint', destination: '/how-it-works/editorial', permanent: true },
+      { source: '/platform/social-branding/resonance', destination: '/how-it-works/press', permanent: true },
+      // Old solutions tree → publisher-focused solutions tree.
+      { source: '/solutions/corporate-enterprise', destination: '/solutions/news-publishing', permanent: true },
+      { source: '/solutions/ecommerce-retail', destination: '/solutions/news-publishing', permanent: true },
+      { source: '/solutions/media-publishing', destination: '/solutions/news-publishing', permanent: true },
+    ]
+  },
   async headers() {
     return [
       {

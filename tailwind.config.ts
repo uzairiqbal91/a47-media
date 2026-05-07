@@ -60,6 +60,16 @@ const config: Config = {
   				'text-tertiary': 'var(--marketing-text-tertiary)',
   				border: 'var(--marketing-border)',
   			},
+  			editorial: {
+  				bg: 'var(--editorial-bg)',
+  				ink: 'var(--editorial-ink)',
+  				muted: 'var(--editorial-muted)',
+  				rule: 'var(--editorial-rule)',
+  				rust: 'var(--editorial-rust)',
+  				'rust-hover': 'var(--editorial-rust-hover)',
+  				teal: 'var(--editorial-teal)',
+  				callout: 'var(--editorial-callout)',
+  			},
   			a47: {
   				red: '#FF3C51',
   				'red-hover': '#E7000B',
@@ -83,6 +93,17 @@ const config: Config = {
   				'var(--font-saira-sc)',
   				'system-ui',
   				'sans-serif'
+  			],
+  			'editorial-serif': [
+  				'var(--font-fraunces)',
+  				'Georgia',
+  				'"Times New Roman"',
+  				'serif',
+  			],
+  			'editorial-sans': [
+  				'var(--font-inter)',
+  				'system-ui',
+  				'sans-serif',
   			],
   		},
   		borderRadius: {
