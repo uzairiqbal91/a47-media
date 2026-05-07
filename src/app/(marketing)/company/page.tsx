@@ -1,4 +1,5 @@
 import type { Metadata } from 'next'
+import Image from 'next/image'
 import {
   Container,
   Section,
@@ -36,13 +37,13 @@ const FOUNDERS = [
     name: 'Ali Rizvi',
     title: 'Co-founder & CEO',
     bio: 'Founder and operator of Nukta, a digital-first media company. Previously Chief Growth & Partnerships Officer at Nukta, Influencer Marketing & Live Commerce at Alibaba Group, and at VEON. LSE, BSc Business Management. Prior AI ventures: Botwa.ai, STech.ai. 10+ years across AI, media, and technology.',
-    initials: 'AR',
+    image: '/marketing/about/ali-rizvi.png',
   },
   {
     name: 'Andre Teow',
     title: 'Co-founder & CPO',
     bio: 'Co-founder of Tiki, India’s #2 short-video platform — scaled to 30M monthly active users in under two years. Founder of BlueBolt Labs, an AI product studio. Founder of the Build with AI community. Co-Principal at Seastar Partners. Ex-Rocket Internet. BA Economics, University of Waikato.',
-    initials: 'AT',
+    image: '/marketing/about/andre-teow.jpg',
   },
 ]
 
@@ -109,17 +110,20 @@ export default function CompanyPage() {
             <SectionHeading eyebrow="Founders" as="h2">
               Two operators. One bet.
             </SectionHeading>
-            <ul className="grid grid-cols-1 gap-10 lg:grid-cols-2">
+            <ul className="grid grid-cols-1 gap-12 lg:grid-cols-2 lg:gap-16">
               {FOUNDERS.map((f) => (
                 <li
                   key={f.name}
                   className="flex flex-col gap-6 border-t border-editorial-rule pt-8"
                 >
-                  <div
-                    aria-hidden
-                    className="flex h-24 w-24 items-center justify-center rounded-full bg-editorial-callout font-editorial-serif text-3xl font-medium text-editorial-ink/60"
-                  >
-                    {f.initials}
+                  <div className="relative aspect-square w-full max-w-[320px] overflow-hidden rounded-sm bg-editorial-callout">
+                    <Image
+                      src={f.image}
+                      alt={`${f.name}, ${f.title}, A47 Media`}
+                      fill
+                      sizes="(max-width: 768px) 100vw, 320px"
+                      className="object-cover"
+                    />
                   </div>
                   <div className="flex flex-col gap-2">
                     <h3 className="font-editorial-serif text-3xl text-editorial-ink">
@@ -135,9 +139,6 @@ export default function CompanyPage() {
                 </li>
               ))}
             </ul>
-            <p className="font-editorial-sans text-sm italic text-editorial-muted">
-              Headshots provided separately by A47.
-            </p>
           </div>
         </Container>
       </Section>

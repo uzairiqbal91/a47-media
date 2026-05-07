@@ -9,7 +9,7 @@ export const metadata: Metadata = {
     template: '%s | A47 Media',
   },
   description:
-    "We run your newsroom's content operations on a team of six AI agents. Verified, on-brand, every format, every channel. Book a paid pilot.",
+    "We run your newsroom's content operations on a team of six AI agents. Verified, on-brand, every format, every channel. Book a pilot.",
   keywords:
     'AI newsroom, AI publishing, AI for media, vertical AI, agentic newsroom, news verification, AI fact-checking, multi-format publishing, editorial DNA',
   authors: [{ name: 'A47 Media' }],

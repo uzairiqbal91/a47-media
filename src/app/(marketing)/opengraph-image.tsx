@@ -96,7 +96,7 @@ export default async function OpenGraphImage() {
           }}
         >
           <span>a47media.com</span>
-          <span style={{ color: '#B8451E', fontWeight: 600 }}>Book a paid pilot →</span>
+          <span style={{ color: '#B8451E', fontWeight: 600 }}>Book a pilot →</span>
         </div>
       </div>
     ),

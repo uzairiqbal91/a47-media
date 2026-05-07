@@ -11,9 +11,9 @@ type Props = {
   size?: 'md' | 'lg'
 }
 
-// §6.1 Primary CTA. Always rust accent. Defaults to "Book a paid pilot" + Cal.com.
+// §6.1 Primary CTA. Always rust accent. Defaults to "Book a pilot" + Cal.com.
 export function PrimaryCTA({
-  children = 'Book a paid pilot',
+  children = 'Book a pilot',
   href = CAL_BOOKING_URL,
   external = true,
   className,

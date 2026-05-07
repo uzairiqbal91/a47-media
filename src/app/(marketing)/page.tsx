@@ -22,7 +22,7 @@ import {
 export const metadata: Metadata = {
   title: 'A47 Media — An AI-native service agency for publishers',
   description:
-    "We run your newsroom's content operations on a team of six AI agents. Verified, on-brand, every format, every channel. Book a paid pilot.",
+    "We run your newsroom's content operations on a team of six AI agents. Verified, on-brand, every format, every channel. Book a pilot.",
   alternates: { canonical: '/' },
 }
 
@@ -74,7 +74,7 @@ export default function HomePage() {
               </p>
             </Prose>
             <div className="flex flex-col gap-4 pt-2 sm:flex-row sm:items-center sm:gap-6">
-              <PrimaryCTA size="lg">Book a paid pilot</PrimaryCTA>
+              <PrimaryCTA size="lg">Book a pilot</PrimaryCTA>
               <ArrowLink href={A47_NEWS_URL} external>
                 See it run live
               </ArrowLink>

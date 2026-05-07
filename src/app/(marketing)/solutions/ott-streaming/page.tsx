@@ -55,7 +55,7 @@ export default function OttStreamingPage() {
               </p>
             </Prose>
             <div>
-              <PrimaryCTA size="lg">Book a paid pilot</PrimaryCTA>
+              <PrimaryCTA size="lg">Book a pilot</PrimaryCTA>
             </div>
           </div>
         </Container>
