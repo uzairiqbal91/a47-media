@@ -64,9 +64,45 @@ export const SOLUTIONS = [
   },
 ] as const
 
+// Per-partner scope copy. Source: A47 Customer Copy Update Brief (May 2026).
+// `engagement` is the small uppercase subtitle under the partner name.
+// `scope` is the two-sentence body paragraph; `outcome` is the punchline line.
+// LogoStrip and other consumers only read `name` / `slug` — extra fields are inert there.
 export const NAMED_PARTNERS = [
-  { name: 'Myco', slug: 'myco' },
-  { name: 'Daman Markets', slug: 'daman-markets' },
-  { name: 'MENA Fintech', slug: 'mena-fintech' },
-  { name: 'Timebeam', slug: 'timebeam' },
+  {
+    name: 'Myco',
+    slug: 'myco',
+    engagement: 'ICC × Myco — Sports Media Automation',
+    scope:
+      'Myco runs A47 across its sports streaming platform. We power the ICC × Myco AI Anthem, automate match-day social content across the cricket calendar (ICC and PSL Season 11), and operate a multi-region website content pipeline.',
+    outcome:
+      'Faster turnaround across every live event. One workflow, every match, every region.',
+  },
+  {
+    name: 'Daman Markets',
+    slug: 'daman-markets',
+    engagement: 'AI Market Intelligence Articles',
+    scope:
+      "Daman Markets uses A47 as the editorial production layer for its market analysis section — bilingual (English and Arabic) research-led articles, SEO-led topic selection, regulator-aligned sourcing, and drafts published directly into Daman's CMS.",
+    outcome:
+      'From discovery call to first published story in seven days — bilingual, compliant, and CMS-native by default.',
+  },
+  {
+    name: 'MENA Fintech',
+    slug: 'mena-fintech',
+    engagement: 'Website Content Automation',
+    scope:
+      'The MENA Fintech Association runs A47 as its full editorial engine. News article generation, source monitoring, and a verification layer built for the integrity demands of fintech reporting — running end-to-end from source to publish.',
+    outcome:
+      'A self-running editorial operation. The site now publishes itself.',
+  },
+  {
+    name: 'Timebeam',
+    slug: 'timebeam',
+    engagement: 'Brand Animation',
+    scope:
+      'Timebeam commissioned A47 for end-to-end creative production of a 2D brand spot — concept, character-led animation, and full sound design delivered as a finished master.',
+    outcome:
+      'A broadcast-ready brand asset, fully owned — produced inside one creative stack, with a forward roadmap into SEO and chatbot.',
+  },
 ] as const

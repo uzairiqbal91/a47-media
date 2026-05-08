@@ -213,10 +213,23 @@ export default function NewsPublishingPage() {
                 group. References available under NDA.
               </p>
             </Prose>
-            <PullQuote attribution="Head of newsroom — partner publication, name on request">
-              [Quote — head of newsroom at one of the named or anonymized
-              partners. ~25 words. Awaiting copy from A47.]
-            </PullQuote>
+            {/* Stats callout. Same warm-callout chrome as PullQuote (§6.6),
+                but stats in heavier weight, no attribution, italic editorial
+                close. Holds the proof slot until A47 secures a publisher
+                testimonial — see Customer Copy Update Brief, Update 4. */}
+            <figure className="border-t-2 border-editorial-ink bg-editorial-callout px-8 py-10 sm:px-12 sm:py-14">
+              <p className="font-editorial-serif text-2xl leading-relaxed text-editorial-ink sm:text-[28px] sm:leading-[1.4]">
+                <strong className="font-medium tabular-nums">50,000+</strong>{' '}
+                stories shipped on a47news.ai.{' '}
+                <strong className="font-medium tabular-nums">0.1%</strong>{' '}
+                manual correction across{' '}
+                <strong className="font-medium tabular-nums">400+</strong>{' '}
+                sources monitored.
+              </p>
+              <p className="mt-5 font-editorial-serif text-xl italic leading-snug text-editorial-muted sm:text-2xl">
+                We bet our own newsroom on it.
+              </p>
+            </figure>
           </div>
         </Container>
       </Section>

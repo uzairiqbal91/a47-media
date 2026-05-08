@@ -8,7 +8,10 @@ import {
   PullQuote,
   LogoStrip,
   FinalCTA,
+  NAMED_PARTNERS,
 } from '@/components/marketing/editorial'
+
+const MYCO = NAMED_PARTNERS.find((p) => p.slug === 'myco')!
 
 export const metadata: Metadata = {
   title: 'OTT & Streaming — Every show. Thirty assets. Thirty seconds.',
@@ -137,9 +140,34 @@ export default function OttStreamingPage() {
             <SectionHeading eyebrow="Proof" as="h2">
               In paid pilot with Myco.
             </SectionHeading>
-            <LogoStrip label="In paid pilot with" partners={[{ name: 'Myco', slug: 'myco' }]} />
-            <PullQuote attribution="Myco — scope and outcome, awaiting confirmed copy">
-              [Myco scope statement — provided separately by A47.]
+            <LogoStrip label="In paid pilot with" partners={[MYCO]} />
+
+            {/* Myco scope + outcome */}
+            <div className="flex flex-col gap-5">
+              <p className="font-editorial-sans text-xs font-semibold uppercase tracking-[0.18em] text-editorial-rust">
+                {MYCO.engagement}
+              </p>
+              <p className="font-editorial-sans text-base leading-relaxed text-editorial-ink/85">
+                Myco runs A47 across its sports streaming platform — anchored
+                by the ICC × Myco AI Anthem, match-day social content
+                automation across the cricket calendar (ICC and PSL Season 11),
+                and a multi-region website content pipeline.
+              </p>
+              <div className="flex flex-col gap-2 border-t border-editorial-rule pt-5">
+                <p className="font-editorial-sans text-xs font-semibold uppercase tracking-[0.18em] text-editorial-muted">
+                  Outcome
+                </p>
+                <p className="font-editorial-serif text-xl leading-snug text-editorial-ink">
+                  {MYCO.outcome}
+                </p>
+              </div>
+            </div>
+
+            {/* Abdul Rehman testimonial — currently the only customer
+                quote on the site. §6.6 PullQuote treatment. */}
+            <PullQuote attribution="Abdul Rehman, Marketing, Myco">
+              Thanks for your support during ICC CWC. Just like ICC, we&rsquo;d
+              like to automate the posts for the PSL season as well.
             </PullQuote>
           </div>
         </Container>

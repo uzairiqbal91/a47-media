@@ -57,14 +57,27 @@ export default function CustomersPage() {
               {NAMED_PARTNERS.map((p) => (
                 <li
                   key={p.slug}
-                  className="flex flex-col gap-5 bg-editorial-bg p-10"
+                  className="flex flex-col gap-6 bg-editorial-bg p-10"
                 >
-                  <span className="font-editorial-serif text-3xl font-medium text-editorial-ink">
-                    {p.name}
-                  </span>
-                  <p className="font-editorial-sans text-[15px] italic leading-relaxed text-editorial-muted">
-                    Scope and outcome — awaiting confirmed copy from A47.
+                  <div className="flex flex-col gap-2">
+                    <h3 className="font-editorial-serif text-3xl font-medium text-editorial-ink">
+                      {p.name}
+                    </h3>
+                    <p className="font-editorial-sans text-xs font-semibold uppercase tracking-[0.18em] text-editorial-rust">
+                      {p.engagement}
+                    </p>
+                  </div>
+                  <p className="font-editorial-sans text-[15px] leading-relaxed text-editorial-ink/85">
+                    {p.scope}
                   </p>
+                  <div className="mt-auto flex flex-col gap-2 border-t border-editorial-rule pt-5">
+                    <p className="font-editorial-sans text-xs font-semibold uppercase tracking-[0.18em] text-editorial-muted">
+                      Outcome
+                    </p>
+                    <p className="font-editorial-serif text-lg leading-snug text-editorial-ink">
+                      {p.outcome}
+                    </p>
+                  </div>
                 </li>
               ))}
             </ul>

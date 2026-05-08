@@ -5,10 +5,14 @@ import {
   PrimaryCTA,
   SectionHeading,
   Prose,
-  PullQuote,
   LogoStrip,
   FinalCTA,
+  NAMED_PARTNERS,
 } from '@/components/marketing/editorial'
+
+const FINANCIAL_PARTNERS = NAMED_PARTNERS.filter(
+  (p) => p.slug === 'daman-markets' || p.slug === 'mena-fintech',
+)
 
 export const metadata: Metadata = {
   title: 'Financial & Trade Media — Faster than the wire. Deeper than the desk.',
@@ -35,11 +39,6 @@ const HOW_A47 = [
     body: 'CMS, newsletter, push, terminal feeds, partner syndication. Subscribers get the alert in seconds, the explainer in minutes, the wrap by close.',
   },
 ]
-
-const PARTNERS = [
-  { name: 'Daman Markets', slug: 'daman-markets' },
-  { name: 'MENA Fintech', slug: 'mena-fintech' },
-] as const
 
 export default function FinancialTradePage() {
   return (
@@ -145,11 +144,37 @@ export default function FinancialTradePage() {
             <SectionHeading eyebrow="Proof" as="h2">
               In paid pilot with Daman Markets and MENA Fintech.
             </SectionHeading>
-            <LogoStrip label="In paid pilot with" partners={PARTNERS} />
-            <PullQuote attribution="Daman Markets + MENA Fintech — scope and outcome, awaiting confirmed copy">
-              [Daman Markets + MENA Fintech scope statements — provided
-              separately by A47.]
-            </PullQuote>
+            <LogoStrip label="In paid pilot with" partners={FINANCIAL_PARTNERS} />
+
+            {/* Two stacked scope+outcome entries — one per partner. */}
+            <ul className="flex flex-col divide-y divide-editorial-rule border-y border-editorial-rule">
+              {FINANCIAL_PARTNERS.map((p) => (
+                <li
+                  key={p.slug}
+                  className="flex flex-col gap-5 py-8 first:pt-8 last:pb-8"
+                >
+                  <div className="flex flex-col gap-2">
+                    <h3 className="font-editorial-serif text-2xl font-medium text-editorial-ink">
+                      {p.name}
+                    </h3>
+                    <p className="font-editorial-sans text-xs font-semibold uppercase tracking-[0.18em] text-editorial-rust">
+                      {p.engagement}
+                    </p>
+                  </div>
+                  <p className="font-editorial-sans text-base leading-relaxed text-editorial-ink/85">
+                    {p.scope}
+                  </p>
+                  <div className="flex flex-col gap-1.5">
+                    <p className="font-editorial-sans text-xs font-semibold uppercase tracking-[0.18em] text-editorial-muted">
+                      Outcome
+                    </p>
+                    <p className="font-editorial-serif text-lg leading-snug text-editorial-ink">
+                      {p.outcome}
+                    </p>
+                  </div>
+                </li>
+              ))}
+            </ul>
           </div>
         </Container>
       </Section>
