@@ -1,0 +1,56 @@
+'use client'
+
+import { ClientMetadataHeader } from './ClientMetadataHeader'
+import { PipelineStepper } from './PipelineStepper'
+import type { WorkspaceRow } from '@/lib/workspace/workspace-types'
+import type { ClientInterview } from '@/types/database'
+
+/**
+ * Shape returned by `getCurrentLensVersion` — duplicated here so the layout
+ * doesn't have to import the helper's return type.
+ */
+export interface LensVersionLite {
+  lensId: string
+  versionId: string
+  versionNumber: number
+  jsonPayload: Record<string, unknown>
+}
+
+export interface ClientDetailLayoutProps {
+  workspace: WorkspaceRow
+  amName: string | null
+  lastEditedByName: string | null
+  sampleLens: LensVersionLite | null
+  qaLens: LensVersionLite | null
+  masterLens: LensVersionLite | null
+  interview: ClientInterview | null
+  staffPublishers: Array<{ id: string; name: string }>
+}
+
+/**
+ * Top-level layout for the per-client detail page (U9). Renders the metadata
+ * header strip on top and the four-step pipeline stepper below.
+ *
+ * Both children are client components — this wrapper exists so the Server
+ * Component `page.tsx` only deals with data fetching, never JSX layout.
+ */
+export function ClientDetailLayout(props: ClientDetailLayoutProps) {
+  return (
+    <div className="max-w-6xl mx-auto space-y-6">
+      <ClientMetadataHeader
+        workspace={props.workspace}
+        amName={props.amName}
+        lastEditedByName={props.lastEditedByName}
+        staffPublishers={props.staffPublishers}
+      />
+      <PipelineStepper
+        workspaceId={props.workspace.id}
+        workspaceName={props.workspace.name}
+        sampleLens={props.sampleLens}
+        qaLens={props.qaLens}
+        masterLens={props.masterLens}
+        interview={props.interview}
+      />
+    </div>
+  )
+}
