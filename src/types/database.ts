@@ -12,6 +12,7 @@ export interface Publisher {
   default_format: string | null
   interests: string[]
   full_platform_access: boolean
+  is_staff: boolean
   created_at: string
   updated_at: string
 }
