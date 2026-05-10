@@ -46,6 +46,7 @@ export function ClientDetailLayout(props: ClientDetailLayoutProps) {
       <PipelineStepper
         workspaceId={props.workspace.id}
         workspaceName={props.workspace.name}
+        amName={props.amName}
         sampleLens={props.sampleLens}
         qaLens={props.qaLens}
         masterLens={props.masterLens}

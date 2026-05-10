@@ -3,10 +3,10 @@
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { WizardAccordion, type WizardStep } from '@/components/ui/wizard-accordion'
-import { StepPlaceholder } from './StepPlaceholder'
 import { SampleStep } from './SampleStep'
 import { InterviewStep } from './InterviewStep'
 import { QaLensStep } from './QaLensStep'
+import { MasterLensStep } from './MasterLensStep'
 import type { ClientInterview } from '@/types/database'
 import type { LensVersionLite } from './ClientDetailLayout'
 
@@ -15,8 +15,9 @@ import type { LensVersionLite } from './ClientDetailLayout'
  *
  * Wraps the general-purpose `WizardAccordion` primitive with pipeline
  * gating rules: downstream steps stay disabled until upstream input exists.
- * U10/U11 replace `<StepPlaceholder>` in `renderContent` with the real per-step
- * components — `PipelineStepper` itself does not change as those land.
+ * All four slots are now wired to real components (U10 + U11). `StepPlaceholder`
+ * is retained in the directory for potential future stepper additions but is
+ * no longer referenced here.
  */
 
 export const PIPELINE_STEPS: WizardStep[] = [
@@ -45,6 +46,7 @@ export const PIPELINE_STEPS: WizardStep[] = [
 export interface PipelineStepperProps {
   workspaceId: string
   workspaceName: string
+  amName: string | null
   sampleLens: LensVersionLite | null
   qaLens: LensVersionLite | null
   masterLens: LensVersionLite | null
@@ -143,8 +145,19 @@ export function PipelineStepper(props: PipelineStepperProps) {
         />
       )
     }
-    // Master step — U11 placeholder.
-    return <StepPlaceholder stepId={stepId} unit="U11" />
+    if (stepId === 'master') {
+      return (
+        <MasterLensStep
+          workspaceId={props.workspaceId}
+          workspaceName={props.workspaceName}
+          amName={props.amName}
+          qaLens={props.qaLens}
+          masterLens={props.masterLens}
+          onMasterUpdated={refresh}
+        />
+      )
+    }
+    return null
   }
 
   return (
