@@ -1,16 +1,33 @@
 /**
- * Tests for `<PipelineStepper>` (U9 scaffolding).
+ * Tests for `<PipelineStepper>` (U10 — steps 1-3 wired to real components,
+ * step 4 remains a U11 placeholder).
  *
  * Covers:
  *   - `computeMaxStepReached` per pipeline state (no sample / sample only /
  *     answers captured / Q&A done)
  *   - All four step titles render
- *   - Active step renders the U10/U11 placeholder content
+ *   - Each step slot renders its expected component (mocked) or placeholder
  *   - Click on a reachable step updates the active step
  *   - Click on a locked step is a no-op (button is disabled by accordion)
  */
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
+
+// Mock the three U10 step components with sentinels so this file stays a
+// stepper-routing test, not an integration test of the real steps.
+vi.mock('@/components/clients/SampleStep', () => ({
+  SampleStep: () => <div data-testid="sample-step-stub" />,
+}))
+vi.mock('@/components/clients/InterviewStep', () => ({
+  InterviewStep: () => <div data-testid="interview-step-stub" />,
+}))
+vi.mock('@/components/clients/QaLensStep', () => ({
+  QaLensStep: () => <div data-testid="qa-step-stub" />,
+}))
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }),
+}))
+
 import {
   PipelineStepper,
   computeMaxStepReached,
@@ -120,19 +137,15 @@ describe('<PipelineStepper>', () => {
   }
 
   /**
-   * The placeholder breaks its text across a `<strong>` + text node. Custom
-   * matcher walks the descendant text content to find the combined string.
+   * The Master placeholder breaks its text across a `<strong>` + text node.
+   * Custom matcher walks the descendant text content to find the combined
+   * string.
    */
   function placeholderTextMatcher(re: RegExp) {
     return (_content: string, node: Element | null) => {
       if (!node) return false
-      // Avoid the parent `<p>` matching its own children's combined text — pick
-      // only the leaf that actually contains the regex when serialised, which
-      // for these split nodes is the wrapper <p>.
       const own = (node.textContent ?? '').replace(/\s+/g, ' ').trim()
       if (!re.test(own)) return false
-      // Only assert on the wrapper <p>, never on ancestors that also contain
-      // the text (the dashed div, the accordion, the layout).
       const childOwn = Array.from(node.children).some(c =>
         re.test((c.textContent ?? '').replace(/\s+/g, ' ').trim())
       )
@@ -148,34 +161,21 @@ describe('<PipelineStepper>', () => {
     expect(screen.getByText('Master Lens')).toBeInTheDocument()
   })
 
-  it('makes Sample the active step on a brand-new client (no sample lens yet)', () => {
+  it('renders the SampleStep component as the active step on a brand-new client', () => {
     renderWith()
-    expect(
-      screen.getByText(
-        placeholderTextMatcher(/SAMPLE step content will be implemented in U10/i)
-      )
-    ).toBeInTheDocument()
+    expect(screen.getByTestId('sample-step-stub')).toBeInTheDocument()
   })
 
   it('locks steps beyond maxStepReached (Interview button disabled when no sample)', () => {
     renderWith()
-    // The Interview step header button is rendered but disabled because
-    // index 1 > maxStepReached (0). `getAllByRole` because the accordion
-    // renders the same accessible-name fragment in multiple buttons (circle +
-    // title) — we pick the wrapper button that contains the description.
     const interviewBtns = screen.getAllByRole('button', { name: /interview/i })
     expect(interviewBtns.length).toBeGreaterThan(0)
-    // Every Interview button on this step row is disabled when locked.
     interviewBtns.forEach(btn => expect(btn).toBeDisabled())
   })
 
-  it('unlocks Interview once a sample lens exists', () => {
+  it('renders the InterviewStep component once a sample lens exists', () => {
     renderWith({ sampleLens: makeLens() })
-    expect(
-      screen.getByText(
-        placeholderTextMatcher(/INTERVIEW step content will be implemented in U10/i)
-      )
-    ).toBeInTheDocument()
+    expect(screen.getByTestId('interview-step-stub')).toBeInTheDocument()
   })
 
   it('lets the user click back to a previously reached step', () => {
@@ -184,15 +184,23 @@ describe('<PipelineStepper>', () => {
     // header to navigate back.
     const sampleBtn = screen.getByRole('button', { name: /sample lens/i })
     fireEvent.click(sampleBtn)
-    expect(
-      screen.getByText(
-        placeholderTextMatcher(/SAMPLE step content will be implemented in U10/i)
-      )
-    ).toBeInTheDocument()
+    expect(screen.getByTestId('sample-step-stub')).toBeInTheDocument()
   })
 
-  it('uses U11 placeholder text for the Master step', () => {
+  it('renders the QaLensStep component when the Q&A step is active', () => {
+    // When both sample + qa exist, maxStepReached === 3 so the initial
+    // active step is Master. Click into Q&A explicitly.
     renderWith({ sampleLens: makeLens(), qaLens: makeLens() })
+    const qaBtn = screen.getByRole('button', { name: /q&a lens/i })
+    fireEvent.click(qaBtn)
+    expect(screen.getByTestId('qa-step-stub')).toBeInTheDocument()
+  })
+
+  it('still uses U11 placeholder text for the Master step', () => {
+    renderWith({ sampleLens: makeLens(), qaLens: makeLens() })
+    // Click into Master step.
+    const masterBtn = screen.getByRole('button', { name: /master lens/i })
+    fireEvent.click(masterBtn)
     expect(
       screen.getByText(
         placeholderTextMatcher(/MASTER step content will be implemented in U11/i)

@@ -1,8 +1,12 @@
 'use client'
 
 import { useState } from 'react'
+import { useRouter } from 'next/navigation'
 import { WizardAccordion, type WizardStep } from '@/components/ui/wizard-accordion'
 import { StepPlaceholder } from './StepPlaceholder'
+import { SampleStep } from './SampleStep'
+import { InterviewStep } from './InterviewStep'
+import { QaLensStep } from './QaLensStep'
 import type { ClientInterview } from '@/types/database'
 import type { LensVersionLite } from './ClientDetailLayout'
 
@@ -79,6 +83,7 @@ export function computeMaxStepReached(args: {
 }
 
 export function PipelineStepper(props: PipelineStepperProps) {
+  const router = useRouter()
   const maxStepReached = computeMaxStepReached({
     sampleLens: props.sampleLens,
     qaLens: props.qaLens,
@@ -89,12 +94,58 @@ export function PipelineStepper(props: PipelineStepperProps) {
   // freely; `WizardAccordion` clamps clicks to `index <= maxStepReached`.
   const [currentStepIndex, setCurrentStepIndex] = useState(maxStepReached)
 
-  const renderContent = (stepId: string) => (
-    <StepPlaceholder
-      stepId={stepId}
-      unit={stepId === 'master' ? 'U11' : 'U10'}
-    />
-  )
+  // Each step component calls this on success to re-fetch Server-Component
+  // data (lens versions, interview row). Wrapped so steps don't need to
+  // import `useRouter` themselves.
+  const refresh = () => {
+    router.refresh()
+  }
+
+  // Caller-visible map of stepId → index for `proceedToMaster` etc.
+  const stepIndexById = (id: string) =>
+    PIPELINE_STEPS.findIndex(s => s.id === id)
+
+  const renderContent = (stepId: string) => {
+    if (stepId === 'sample') {
+      return (
+        <SampleStep
+          workspaceId={props.workspaceId}
+          workspaceName={props.workspaceName}
+          currentLens={props.sampleLens}
+          onLensUpdated={refresh}
+        />
+      )
+    }
+    if (stepId === 'interview') {
+      return (
+        <InterviewStep
+          workspaceId={props.workspaceId}
+          workspaceName={props.workspaceName}
+          sampleLens={props.sampleLens}
+          qaLens={props.qaLens}
+          interview={props.interview}
+          onInterviewUpdated={refresh}
+          onQaLensGenerated={() => {
+            refresh()
+            setCurrentStepIndex(stepIndexById('qa'))
+          }}
+        />
+      )
+    }
+    if (stepId === 'qa') {
+      return (
+        <QaLensStep
+          workspaceId={props.workspaceId}
+          workspaceName={props.workspaceName}
+          qaLens={props.qaLens}
+          onQaLensUpdated={refresh}
+          onProceedToMaster={() => setCurrentStepIndex(stepIndexById('master'))}
+        />
+      )
+    }
+    // Master step — U11 placeholder.
+    return <StepPlaceholder stepId={stepId} unit="U11" />
+  }
 
   return (
     <div className="rounded-2xl border border-border bg-card shadow-sm">
