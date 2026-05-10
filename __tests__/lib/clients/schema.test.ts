@@ -1,10 +1,11 @@
 /**
- * Tests for the Clients-section schema migrations introduced in U2:
+ * Tests for the Clients-section schema migrations introduced in U2 + U4:
  *
  *   - supabase/migrations/20260511_extend_client_workspaces_for_clients_section.sql
  *   - supabase/migrations/20260511_create_client_interviews.sql
  *   - supabase/migrations/20260511_create_client_workspace_audit_log.sql
  *   - supabase/migrations/20260511_extend_lens_versions_for_clients_section.sql
+ *   - supabase/migrations/20260511_link_lenses_to_client_workspaces.sql (U4)
  *
  * Tables, triggers, RLS policies and CHECK constraints all live in Postgres,
  * so meaningful behavioural assertions require a real Supabase test DB.
@@ -42,6 +43,9 @@ const createAuditLogSql = readMigration(
 );
 const extendLensVersionsSql = readMigration(
   '20260511_extend_lens_versions_for_clients_section.sql',
+);
+const linkLensesToClientWorkspacesSql = readMigration(
+  '20260511_link_lenses_to_client_workspaces.sql',
 );
 
 describe('20260511_extend_client_workspaces_for_clients_section (SQL smoke checks)', () => {
@@ -264,6 +268,54 @@ describe('20260511_extend_lens_versions_for_clients_section (SQL smoke checks)',
   });
 });
 
+describe('20260511_link_lenses_to_client_workspaces (SQL smoke checks)', () => {
+  it('adds client_workspace_id with FK to client_workspaces and ON DELETE CASCADE', () => {
+    expect(linkLensesToClientWorkspacesSql).toMatch(
+      /ADD COLUMN IF NOT EXISTS client_workspace_id uuid REFERENCES client_workspaces\(id\) ON DELETE CASCADE/,
+    );
+  });
+
+  it('adds lens_type as a nullable text column (legacy rows stay NULL)', () => {
+    // Nullable — no NOT NULL — so existing operator-scoped lens rows are
+    // unaffected by the migration.
+    expect(linkLensesToClientWorkspacesSql).toMatch(
+      /ADD COLUMN IF NOT EXISTS lens_type text;/,
+    );
+  });
+
+  it('adds the lens_type CHECK constraint via an idempotent DO block', () => {
+    expect(linkLensesToClientWorkspacesSql).toMatch(
+      /lenses_lens_type_check[\s\S]+CHECK \(lens_type IS NULL OR lens_type IN \('sample','qa','master'\)\)/,
+    );
+    expect(linkLensesToClientWorkspacesSql).toMatch(
+      /IF NOT EXISTS \(\s*SELECT 1 FROM pg_constraint WHERE conname = 'lenses_lens_type_check'/,
+    );
+  });
+
+  it('creates a PARTIAL unique index on (client_workspace_id, lens_type)', () => {
+    // Partial — only applies to Clients-section lenses, so legacy
+    // operator-scoped rows are not constrained.
+    expect(linkLensesToClientWorkspacesSql).toMatch(
+      /CREATE UNIQUE INDEX IF NOT EXISTS idx_lenses_workspace_type_unique[\s\S]+\(client_workspace_id, lens_type\)[\s\S]+WHERE client_workspace_id IS NOT NULL AND lens_type IS NOT NULL/,
+    );
+  });
+
+  it('creates a (partial) lookup index on client_workspace_id', () => {
+    expect(linkLensesToClientWorkspacesSql).toMatch(
+      /CREATE INDEX IF NOT EXISTS idx_lenses_workspace_id[\s\S]+\(client_workspace_id\)[\s\S]+WHERE client_workspace_id IS NOT NULL/,
+    );
+  });
+
+  it('documents both new columns with COMMENT ON COLUMN', () => {
+    expect(linkLensesToClientWorkspacesSql).toMatch(
+      /COMMENT ON COLUMN lenses\.client_workspace_id IS/,
+    );
+    expect(linkLensesToClientWorkspacesSql).toMatch(
+      /COMMENT ON COLUMN lenses\.lens_type IS/,
+    );
+  });
+});
+
 // ─── DB-backed scenarios (require a Supabase test DB) ───
 
 describe('client_workspaces extensions (requires Supabase test DB)', () => {
@@ -292,4 +344,12 @@ describe('lens_versions extensions (requires Supabase test DB)', () => {
   it.todo("existing rows are backfilled to lens_type = 'qa'");
   it.todo("INSERT with lens_type='invalid' fails the CHECK constraint");
   it.todo('INSERT with lens_type in {sample, qa, master} succeeds');
+});
+
+describe('lenses → client_workspaces link (requires Supabase test DB)', () => {
+  it.todo('legacy operator-scoped rows keep client_workspace_id = NULL after migration');
+  it.todo('partial unique index allows multiple legacy rows with NULL client_workspace_id');
+  it.todo('partial unique index rejects duplicate (workspace_id, lens_type)');
+  it.todo("INSERT with lens_type='invalid' fails the CHECK constraint");
+  it.todo('DELETE on parent client_workspaces cascades to lenses');
 });

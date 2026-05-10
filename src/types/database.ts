@@ -82,6 +82,15 @@ export interface Lens {
   publisher_id: string
   name: string
   created_at: string
+  // ─── New (U4) ───
+  // Links the lens to a client workspace in the Clients section pipeline.
+  // NULL on legacy operator-scoped lenses; combined with `lens_type`
+  // uniquely identifies the lens row for a client.
+  client_workspace_id: string | null
+  // One of 'sample' | 'qa' | 'master' for Clients pipeline; NULL on legacy
+  // operator-scoped lenses. Mirrors lens_versions.lens_type so we don't
+  // have to join just to know what kind of lens we're dealing with.
+  lens_type: 'sample' | 'qa' | 'master' | null
 }
 
 export interface LensVersion {
