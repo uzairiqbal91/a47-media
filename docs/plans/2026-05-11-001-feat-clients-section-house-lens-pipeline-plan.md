@@ -2,7 +2,7 @@
 date: 2026-05-11
 type: feat
 origin: docs/brainstorms/2026-05-11-clients-section-house-lens-pipeline-requirements.md
-status: active
+status: completed
 ---
 
 # feat: Build Clients section with House Lens pipeline
