@@ -1,0 +1,191 @@
+/**
+ * Tests for `src/lib/clients/audit-log.ts` (U5).
+ *
+ * `writePatchAuditEntries` is a pure diff-then-INSERT helper:
+ *   - inspects `oldRow` vs `newRow` on the three protected fields
+ *     (`am_user_id`, `editorial_owner_name`, `next_refresh_due`)
+ *   - INSERTs one `client_workspace_audit_log` row per changed field
+ *   - swallows DB errors (best-effort: the primary UPDATE already succeeded)
+ *
+ * We mock the Supabase client at the call-chain level — same pattern as
+ * `lens-persistence.test.ts`.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { writePatchAuditEntries } from '@/lib/clients/audit-log'
+
+const WORKSPACE_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+const STAFF_USER_ID = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+const STAFF_A = 'cccccccc-cccc-cccc-cccc-cccccccccccc'
+const STAFF_B = 'dddddddd-dddd-dddd-dddd-dddddddddddd'
+
+beforeEach(() => {
+  vi.clearAllMocks()
+})
+
+/**
+ * Build a minimal mock for `.from('client_workspace_audit_log').insert(rows, opts)`.
+ * The insert call returns `{ error, count }` directly (no `.select().single()`
+ * chain because `writePatchAuditEntries` doesn't read the inserted rows back).
+ */
+function makeAuditMock(opts: {
+  error?: unknown
+  count?: number | null
+} = {}) {
+  const insert = vi.fn().mockResolvedValue({
+    error: opts.error ?? null,
+    count: opts.count ?? null,
+  })
+  return {
+    client: { from: vi.fn().mockReturnValue({ insert }) },
+    spies: { insert },
+  }
+}
+
+describe('writePatchAuditEntries', () => {
+  it('returns written: 0 and skips INSERT when no protected fields changed', async () => {
+    const { client, spies } = makeAuditMock()
+
+    const result = await writePatchAuditEntries(client as never, {
+      workspaceId: WORKSPACE_ID,
+      oldRow: {
+        am_user_id: STAFF_A,
+        editorial_owner_name: 'Alice',
+        next_refresh_due: '2026-06-01',
+      },
+      newRow: {
+        am_user_id: STAFF_A,
+        editorial_owner_name: 'Alice',
+        next_refresh_due: '2026-06-01',
+      },
+      changedByUserId: STAFF_USER_ID,
+    })
+
+    expect(result).toEqual({ written: 0 })
+    expect(spies.insert).not.toHaveBeenCalled()
+  })
+
+  it('writes one audit row when am_user_id changes', async () => {
+    const { client, spies } = makeAuditMock({ count: 1 })
+
+    const result = await writePatchAuditEntries(client as never, {
+      workspaceId: WORKSPACE_ID,
+      oldRow: { am_user_id: STAFF_A },
+      newRow: { am_user_id: STAFF_B },
+      changedByUserId: STAFF_USER_ID,
+    })
+
+    expect(result).toEqual({ written: 1 })
+    expect(client.from).toHaveBeenCalledWith('client_workspace_audit_log')
+    expect(spies.insert).toHaveBeenCalledTimes(1)
+    expect(spies.insert).toHaveBeenCalledWith(
+      [
+        {
+          client_workspace_id: WORKSPACE_ID,
+          field: 'am_user_id',
+          old_value: STAFF_A,
+          new_value: STAFF_B,
+          changed_by: STAFF_USER_ID,
+        },
+      ],
+      { count: 'exact' }
+    )
+  })
+
+  it('writes two audit rows when two protected fields change in one PATCH', async () => {
+    const { client, spies } = makeAuditMock({ count: 2 })
+
+    const result = await writePatchAuditEntries(client as never, {
+      workspaceId: WORKSPACE_ID,
+      oldRow: {
+        am_user_id: STAFF_A,
+        editorial_owner_name: 'Alice',
+        next_refresh_due: '2026-06-01',
+      },
+      newRow: {
+        am_user_id: STAFF_B,
+        editorial_owner_name: 'Bob',
+        next_refresh_due: '2026-06-01',
+      },
+      changedByUserId: STAFF_USER_ID,
+    })
+
+    expect(result).toEqual({ written: 2 })
+    const insertArg = spies.insert.mock.calls[0][0] as Array<{ field: string }>
+    expect(insertArg).toHaveLength(2)
+    const fields = insertArg.map(r => r.field).sort()
+    expect(fields).toEqual(['am_user_id', 'editorial_owner_name'])
+  })
+
+  it('writes an audit row when a field transitions from null to a value', async () => {
+    const { client, spies } = makeAuditMock({ count: 1 })
+
+    const result = await writePatchAuditEntries(client as never, {
+      workspaceId: WORKSPACE_ID,
+      oldRow: { editorial_owner_name: null },
+      newRow: { editorial_owner_name: 'Alice' },
+      changedByUserId: STAFF_USER_ID,
+    })
+
+    expect(result).toEqual({ written: 1 })
+    expect(spies.insert).toHaveBeenCalledWith(
+      [
+        expect.objectContaining({
+          field: 'editorial_owner_name',
+          old_value: null,
+          new_value: 'Alice',
+        }),
+      ],
+      { count: 'exact' }
+    )
+  })
+
+  it('does NOT write rows for changes to non-protected fields', async () => {
+    const { client, spies } = makeAuditMock()
+
+    const result = await writePatchAuditEntries(client as never, {
+      workspaceId: WORKSPACE_ID,
+      // Both rows include a `name` change but no protected-field change.
+      // The helper's PatchableRow type doesn't even include `name` — we add
+      // it via cast to prove the helper ignores unknown fields.
+      oldRow: { am_user_id: STAFF_A, ...(({ name: 'Old' }) as object) } as never,
+      newRow: { am_user_id: STAFF_A, ...(({ name: 'New' }) as object) } as never,
+      changedByUserId: STAFF_USER_ID,
+    })
+
+    expect(result).toEqual({ written: 0 })
+    expect(spies.insert).not.toHaveBeenCalled()
+  })
+
+  it('returns written: 0 on DB error without throwing', async () => {
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { client } = makeAuditMock({
+      error: { message: 'rls violation', code: '42501' },
+    })
+
+    const result = await writePatchAuditEntries(client as never, {
+      workspaceId: WORKSPACE_ID,
+      oldRow: { am_user_id: STAFF_A },
+      newRow: { am_user_id: STAFF_B },
+      changedByUserId: STAFF_USER_ID,
+    })
+
+    expect(result).toEqual({ written: 0 })
+    expect(consoleSpy).toHaveBeenCalled()
+    consoleSpy.mockRestore()
+  })
+
+  it('falls back to row count when insert returns null count', async () => {
+    // count: null is what Supabase returns when the caller forgets the
+    // `count: 'exact'` option, or in some PostgREST configs. Use rows.length.
+    const { client } = makeAuditMock({ count: null })
+
+    const result = await writePatchAuditEntries(client as never, {
+      workspaceId: WORKSPACE_ID,
+      oldRow: { am_user_id: STAFF_A, next_refresh_due: '2026-06-01' },
+      newRow: { am_user_id: STAFF_B, next_refresh_due: '2026-07-01' },
+      changedByUserId: STAFF_USER_ID,
+    })
+
+    expect(result).toEqual({ written: 2 })
+  })
+})
