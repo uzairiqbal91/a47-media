@@ -1,0 +1,165 @@
+import type { SupabaseClient } from '@supabase/supabase-js'
+import {
+  callOpenRouter,
+  parseAIResponse,
+  CLIENT_INTERVIEW_QUESTIONS_PROMPT,
+} from '@/lib/ai'
+import { getCurrentLensVersion } from '@/lib/clients/lens-persistence'
+import {
+  getOrCreateCurrentInterview,
+  updateInterview,
+} from './interview-persistence'
+
+/**
+ * Business logic for `POST /api/clients/[workspaceId]/interview/generate-questions` (U6).
+ *
+ * Seeds a personalised interview question set off the workspace's current
+ * Sample Lens. The AI gets:
+ *   - client metadata (publication name, editorial owner, beats)
+ *   - the markdown body of the current Sample Lens (so the questions probe
+ *     the gaps and assumptions the sample-extracted lens actually surfaced)
+ *
+ * Output is six sections, each with a non-empty `questions` array. The
+ * helper validates shape strictly so the AM doesn't see a half-built form
+ * if the model returns garbage — better to error and let them retry.
+ */
+
+const QUESTION_GEN_MAX_TOKENS = 8192
+const QUESTION_GEN_TEMPERATURE = 0.3
+
+/** The six sections the prompt is contractually required to return. */
+const REQUIRED_SECTIONS = [
+  'Brand Voice & Personality',
+  'Target Audience',
+  'Topics Covered',
+  'Tone & Style',
+  'Editorial Perspective',
+  'Content Goals',
+] as const
+
+export type GenerateQuestionsResult =
+  | {
+      status: 'ok'
+      questionSet: {
+        sections: { section: string; questions: string[] }[]
+      }
+      interviewId: string
+    }
+  | { status: 'no_sample_lens' }
+  | { status: 'ai_error'; message: string }
+  | { status: 'parse_error'; message: string }
+
+export async function generateInterviewQuestions(
+  client: SupabaseClient,
+  params: {
+    workspaceId: string
+    workspaceName: string
+    amUserId: string
+    clientMetadata: {
+      publication_name: string
+      editorial_owner_name: string | null
+      primary_beats: string[]
+    }
+  }
+): Promise<GenerateQuestionsResult> {
+  // 1. Need a Sample Lens to seed questions. If the AM hasn't run U4 yet,
+  //    bail with a status the route maps to 400 + actionable error message.
+  const sample = await getCurrentLensVersion(client, {
+    workspaceId: params.workspaceId,
+    lensType: 'sample',
+  })
+  if (!sample) return { status: 'no_sample_lens' }
+
+  const sampleMarkdown =
+    (sample.jsonPayload as { sample_lens_md?: string } | undefined)
+      ?.sample_lens_md ?? ''
+
+  // 2. Call AI
+  const userPrompt = buildQuestionUserPrompt(
+    params.clientMetadata,
+    sampleMarkdown
+  )
+  let aiOutput: string
+  try {
+    aiOutput = await callOpenRouter(
+      CLIENT_INTERVIEW_QUESTIONS_PROMPT,
+      userPrompt,
+      {
+        maxTokens: QUESTION_GEN_MAX_TOKENS,
+        temperature: QUESTION_GEN_TEMPERATURE,
+      }
+    )
+  } catch (err) {
+    return { status: 'ai_error', message: (err as Error).message }
+  }
+
+  // 3. Parse + validate shape
+  const parsed = parseAIResponse<{
+    sections: { section: string; questions: string[] }[]
+  }>(aiOutput)
+  if (
+    !parsed?.sections ||
+    !Array.isArray(parsed.sections) ||
+    parsed.sections.length === 0
+  ) {
+    return {
+      status: 'parse_error',
+      message: 'AI output did not contain a valid sections array',
+    }
+  }
+  // Each required section must be present AND have at least one question.
+  const missing = REQUIRED_SECTIONS.filter(
+    req =>
+      !parsed.sections.some(
+        s =>
+          s.section === req &&
+          Array.isArray(s.questions) &&
+          s.questions.length > 0
+      )
+  )
+  if (missing.length > 0) {
+    return {
+      status: 'parse_error',
+      message: `Missing sections: ${missing.join(', ')}`,
+    }
+  }
+
+  // 4. Persist on the current in-progress interview row, creating one if
+  //    needed. We persist the AI output verbatim — AM edits flow through
+  //    PATCH and overwrite this field (AE2: the stored question set
+  //    reflects the AM's edits, not the original AI output).
+  const interview = await getOrCreateCurrentInterview(client, {
+    workspaceId: params.workspaceId,
+    amUserId: params.amUserId,
+  })
+  const updated = await updateInterview(client, {
+    interviewId: interview.id,
+    interview_question_set: parsed,
+  })
+
+  return { status: 'ok', questionSet: parsed, interviewId: updated.id }
+}
+
+function buildQuestionUserPrompt(
+  meta: {
+    publication_name: string
+    editorial_owner_name: string | null
+    primary_beats: string[]
+  },
+  sampleMd: string
+): string {
+  return `CLIENT METADATA:
+- Publication name: ${meta.publication_name}
+- Editorial owner: ${meta.editorial_owner_name ?? 'unknown'}
+- Primary beats: ${
+    meta.primary_beats.length > 0 ? meta.primary_beats.join(', ') : 'unknown'
+  }
+
+SAMPLE_EXTRACTED_LENS (markdown):
+${sampleMd}
+
+CANONICAL_BASELINE_QUESTIONS (placeholder — empty in v1; do not synthesize from this):
+[]
+
+Produce the interview question set per the system prompt. JSON only.`
+}
