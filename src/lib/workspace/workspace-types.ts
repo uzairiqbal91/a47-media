@@ -29,6 +29,14 @@ export interface WorkspaceRow {
   created_at: string
   updated_at: string
   archived_at: string | null
+  // ─── New (Clients section, U2) ───
+  am_user_id: string | null
+  editorial_owner_name: string | null
+  interview_date: string | null
+  primary_beats: string[]
+  next_refresh_due: string | null
+  updated_by: string | null
+  version: number
 }
 
 // ─── API Input Types ───

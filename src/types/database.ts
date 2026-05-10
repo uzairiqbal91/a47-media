@@ -92,6 +92,9 @@ export interface LensVersion {
   is_current: boolean
   is_definitive?: boolean
   created_at: string
+  // ─── New (U2) ───
+  created_by: string | null
+  lens_type: 'sample' | 'qa' | 'master'
 }
 
 export interface LensJson {
@@ -129,6 +132,40 @@ export interface LensJson {
     uniqueValue: string
     recognizableElements: string[]
   }
+}
+
+// ============================================
+// CLIENTS SECTION (U2) — interview + audit log
+// ============================================
+
+export interface ClientInterview {
+  id: string
+  client_workspace_id: string
+  am_user_id: string | null
+  interview_date: string | null
+  transcript: string | null
+  interview_question_set: Record<string, unknown>
+  captured_answers: Record<string, unknown>
+  field_origin_flags: Record<string, boolean>
+  created_at: string
+  updated_at: string
+  archived_at: string | null
+}
+
+export type ClientWorkspaceAuditField =
+  | 'am_user_id'
+  | 'editorial_owner_name'
+  | 'next_refresh_due'
+  | 'definitive_transition'
+
+export interface ClientWorkspaceAuditEvent {
+  id: string
+  client_workspace_id: string
+  field: ClientWorkspaceAuditField
+  old_value: unknown
+  new_value: unknown
+  changed_by: string
+  changed_at: string
 }
 
 export interface NewsArticle {
