@@ -71,3 +71,4 @@ figmatic_handover.md
 
 # Infra usage dumps (saved dashboard HTML, billing CSVs) — keep out of git
 docs/Infra-usage/
+.compound-engineering/*.local.yaml
