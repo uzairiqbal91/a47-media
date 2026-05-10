@@ -47,6 +47,9 @@ const extendLensVersionsSql = readMigration(
 const linkLensesToClientWorkspacesSql = readMigration(
   '20260511_link_lenses_to_client_workspaces.sql',
 );
+const promoteMasterToDefinitiveSql = readMigration(
+  '20260511_create_promote_master_to_definitive_fn.sql',
+);
 
 describe('20260511_extend_client_workspaces_for_clients_section (SQL smoke checks)', () => {
   it('adds am_user_id with FK to publishers', () => {
@@ -316,6 +319,56 @@ describe('20260511_link_lenses_to_client_workspaces (SQL smoke checks)', () => {
   });
 });
 
+describe('20260511_create_promote_master_to_definitive_fn (SQL smoke checks)', () => {
+  it('creates the promote_master_to_definitive function via CREATE OR REPLACE (idempotent)', () => {
+    expect(promoteMasterToDefinitiveSql).toMatch(
+      /CREATE OR REPLACE FUNCTION promote_master_to_definitive\(/,
+    );
+  });
+
+  it('declares the three uuid parameters in order', () => {
+    expect(promoteMasterToDefinitiveSql).toMatch(
+      /p_lens_id uuid,\s*p_version_id uuid,\s*p_user_id uuid/,
+    );
+  });
+
+  it('returns a table with the documented status + metadata columns', () => {
+    expect(promoteMasterToDefinitiveSql).toMatch(/RETURNS TABLE \(/);
+    expect(promoteMasterToDefinitiveSql).toMatch(/status text/);
+    expect(promoteMasterToDefinitiveSql).toMatch(/definitive_version_id uuid/);
+    expect(promoteMasterToDefinitiveSql).toMatch(/am_name text/);
+    expect(promoteMasterToDefinitiveSql).toMatch(
+      /previous_definitive_version_id uuid/,
+    );
+  });
+
+  it('runs SECURITY DEFINER with a pinned search_path', () => {
+    expect(promoteMasterToDefinitiveSql).toMatch(/SECURITY DEFINER/);
+    expect(promoteMasterToDefinitiveSql).toMatch(
+      /SET search_path = public/,
+    );
+  });
+
+  it('locks the target version FOR UPDATE before mutating', () => {
+    expect(promoteMasterToDefinitiveSql).toMatch(/FOR UPDATE/);
+  });
+
+  it('inserts an audit row with field=definitive_transition', () => {
+    expect(promoteMasterToDefinitiveSql).toMatch(
+      /INSERT INTO client_workspace_audit_log[\s\S]+'definitive_transition'/,
+    );
+  });
+
+  it('grants EXECUTE to authenticated and service_role', () => {
+    expect(promoteMasterToDefinitiveSql).toMatch(
+      /GRANT EXECUTE ON FUNCTION promote_master_to_definitive\(uuid, uuid, uuid\) TO authenticated/,
+    );
+    expect(promoteMasterToDefinitiveSql).toMatch(
+      /GRANT EXECUTE ON FUNCTION promote_master_to_definitive\(uuid, uuid, uuid\) TO service_role/,
+    );
+  });
+});
+
 // ─── DB-backed scenarios (require a Supabase test DB) ───
 
 describe('client_workspaces extensions (requires Supabase test DB)', () => {
@@ -352,4 +405,19 @@ describe('lenses → client_workspaces link (requires Supabase test DB)', () => 
   it.todo('partial unique index rejects duplicate (workspace_id, lens_type)');
   it.todo("INSERT with lens_type='invalid' fails the CHECK constraint");
   it.todo('DELETE on parent client_workspaces cascades to lenses');
+});
+
+describe('promote_master_to_definitive behaviour (requires Supabase test DB)', () => {
+  // AE5 verbatim: Definitive on March 1 by Sarah → re-gen on April 15 creates
+  // a new draft; prior Definitive is preserved in history; lens_id pointer
+  // continues to reference the previous Definitive until the new draft is
+  // promoted. Exercises the function's "clear prior + set new + audit"
+  // contract end-to-end.
+  it.todo('AE5: re-gen on a Definitive lens keeps the prior Definitive flag cleared and the new draft non-Definitive');
+  it.todo('flips is_definitive atomically and writes one audit row with field=definitive_transition');
+  it.todo('updates client_workspaces.lens_id to the lens row');
+  it.todo('returns status=not_found when target version_id does not exist');
+  it.todo('returns status=stale when target version is not current');
+  it.todo('returns status=already_definitive when target is already promoted (idempotent no-op)');
+  it.todo('Two concurrent callers: exactly one writes the new Definitive (SELECT FOR UPDATE serialises)');
 });
