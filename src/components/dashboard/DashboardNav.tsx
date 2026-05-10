@@ -6,9 +6,10 @@ import { NavSheetContent } from '@/components/dashboard/NavSheetContent'
 
 interface DashboardNavProps {
   isUnlocked?: boolean
+  isStaff?: boolean
 }
 
-export function DashboardNav({ isUnlocked = false }: DashboardNavProps) {
+export function DashboardNav({ isUnlocked = false, isStaff = false }: DashboardNavProps) {
   const [expanded, setExpanded] = useState(false)
   const expandTimer = useRef<NodeJS.Timeout | null>(null)
   const collapseTimer = useRef<NodeJS.Timeout | null>(null)
@@ -34,7 +35,7 @@ export function DashboardNav({ isUnlocked = false }: DashboardNavProps) {
         expanded ? 'w-[280px]' : 'w-20'
       )}
     >
-      <NavSheetContent showLabels={expanded} isUnlocked={isUnlocked} />
+      <NavSheetContent showLabels={expanded} isUnlocked={isUnlocked} isStaff={isStaff} />
     </aside>
   )
 }

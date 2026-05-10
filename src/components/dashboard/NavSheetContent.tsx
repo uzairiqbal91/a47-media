@@ -17,6 +17,7 @@ import {
   Sparkles,
   ImageIcon,
   Settings,
+  UsersRound,
 } from 'lucide-react'
 import { ALLOWED_ROUTES_FOR_GATED_USERS } from '@/lib/constants/feature-gating'
 
@@ -33,6 +34,11 @@ export const navItems = [
   { label: 'Settings', href: '/dashboard/settings', icon: Settings },
 ]
 
+/** Staff-only nav entries — appended to the visible list when `isStaff` is true. */
+const staffOnlyNavItems = [
+  { label: 'Clients', href: '/dashboard/clients', icon: UsersRound },
+]
+
 function isRouteActive(pathname: string | null, href: string): boolean {
   if (!pathname) return false
   if (href === '/dashboard') return pathname === '/dashboard'
@@ -45,16 +51,32 @@ interface NavSheetContentProps {
   showLabels?: boolean
   /** When true, shows all nav items. When false, shows only allowed routes for gated users. */
   isUnlocked?: boolean
+  /** When true, appends staff-only entries (e.g. Clients CRM). Hidden otherwise. */
+  isStaff?: boolean
 }
 
 /**
  * Shared nav content used by both the desktop sidebar and mobile Sheet.
+ *
+ * Visibility:
+ *   - Gated users (full_platform_access=false) only see routes in `ALLOWED_ROUTES_FOR_GATED_USERS`
+ *   - Unlocked publishers see `navItems`
+ *   - Staff (`isStaff=true`) see `navItems` PLUS `staffOnlyNavItems` (Clients CRM, etc.)
+ *
+ * The staff Clients entry is intentionally NOT added to `ALLOWED_ROUTES_FOR_GATED_USERS`
+ * — staff that are also gated would be a misconfiguration, and the page-level redirect
+ * in `/dashboard/clients/page.tsx` is the defence-in-depth gate.
  */
-export function NavSheetContent({ onClose, showLabels = true, isUnlocked = false }: NavSheetContentProps) {
+export function NavSheetContent({
+  onClose,
+  showLabels = true,
+  isUnlocked = false,
+  isStaff = false,
+}: NavSheetContentProps) {
   const pathname = usePathname()
 
   const visibleItems = isUnlocked
-    ? navItems
+    ? [...navItems, ...(isStaff ? staffOnlyNavItems : [])]
     : navItems.filter(item => ALLOWED_ROUTES_FOR_GATED_USERS.includes(item.href))
 
   // Logo links to ai-videos for gated users, dashboard for unlocked
