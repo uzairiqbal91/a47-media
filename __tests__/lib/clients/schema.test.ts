@@ -1,11 +1,12 @@
 /**
- * Tests for the Clients-section schema migrations introduced in U2 + U4:
+ * Tests for the Clients-section schema migrations introduced in U2 + U4 + U5:
  *
  *   - supabase/migrations/20260511_extend_client_workspaces_for_clients_section.sql
  *   - supabase/migrations/20260511_create_client_interviews.sql
  *   - supabase/migrations/20260511_create_client_workspace_audit_log.sql
  *   - supabase/migrations/20260511_extend_lens_versions_for_clients_section.sql
  *   - supabase/migrations/20260511_link_lenses_to_client_workspaces.sql (U4)
+ *   - supabase/migrations/20260512_delete_test_client_workspaces.sql (U5)
  *
  * Tables, triggers, RLS policies and CHECK constraints all live in Postgres,
  * so meaningful behavioural assertions require a real Supabase test DB.
@@ -49,6 +50,9 @@ const linkLensesToClientWorkspacesSql = readMigration(
 );
 const promoteMasterToDefinitiveSql = readMigration(
   '20260511_create_promote_master_to_definitive_fn.sql',
+);
+const deleteTestClientWorkspacesSql = readMigration(
+  '20260512_delete_test_client_workspaces.sql',
 );
 
 describe('20260511_extend_client_workspaces_for_clients_section (SQL smoke checks)', () => {
@@ -366,6 +370,40 @@ describe('20260511_create_promote_master_to_definitive_fn (SQL smoke checks)', (
     expect(promoteMasterToDefinitiveSql).toMatch(
       /GRANT EXECUTE ON FUNCTION promote_master_to_definitive\(uuid, uuid, uuid\) TO service_role/,
     );
+  });
+});
+
+describe('20260512_delete_test_client_workspaces (SQL smoke checks)', () => {
+  it('deletes from client_workspaces (not TRUNCATE, not another table)', () => {
+    expect(deleteTestClientWorkspacesSql).toMatch(
+      /DELETE FROM client_workspaces/,
+    );
+  });
+
+  it('includes all 4 test workspace UUIDs', () => {
+    expect(deleteTestClientWorkspacesSql).toContain(
+      'f5755f71-4899-4558-93cd-fc87c20d2857',
+    );
+    expect(deleteTestClientWorkspacesSql).toContain(
+      '72337ee9-2312-4585-a175-9811179280cd',
+    );
+    expect(deleteTestClientWorkspacesSql).toContain(
+      '532fa39d-08df-46e7-8359-88f55f00039a',
+    );
+    expect(deleteTestClientWorkspacesSql).toContain(
+      'ec7511dc-310f-4097-8bbe-afdf0efab599',
+    );
+  });
+
+  it('includes the name-guard clause (AND name IN (...)) to defend against UUID seed reuse', () => {
+    expect(deleteTestClientWorkspacesSql).toContain('AND name IN (');
+  });
+
+  it('includes all 4 test workspace names in the name-guard', () => {
+    expect(deleteTestClientWorkspacesSql).toContain("'testing'");
+    expect(deleteTestClientWorkspacesSql).toContain("'test xxx brand'");
+    expect(deleteTestClientWorkspacesSql).toContain("'News site A47'");
+    expect(deleteTestClientWorkspacesSql).toContain("'Test Fashion Brand'");
   });
 });
 
