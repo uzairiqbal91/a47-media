@@ -1,0 +1,362 @@
+'use client'
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from '@/components/ui/accordion'
+import { Badge } from '@/components/ui/badge'
+import { EditorialGuidelineFieldControl } from './EditorialGuidelineFieldControl'
+import {
+  EDITORIAL_GUIDELINE_SECTION_SPEC,
+  type FieldDescriptor,
+  type SectionDescriptor,
+} from '@/lib/clients/editorial-guideline-schema'
+import type {
+  EditorialGuidelineFieldValueWithMarker,
+  EditorialGuidelinePayload,
+  EditorialGuidelineSectionValue,
+  StatusMarker,
+} from '@/lib/clients/editorial-guideline-types'
+import { cn } from '@/lib/utils'
+
+/**
+ * Schema-driven editorial guideline editor (U6).
+ *
+ * Iterates `EDITORIAL_GUIDELINE_SECTION_SPEC` from U2 and renders one
+ * Accordion item per section. Inside each section, one
+ * `EditorialGuidelineFieldControl` per declared field. Adding or removing
+ * fields requires zero code change here — only in the spec module.
+ *
+ * Persistence model:
+ *   1. Every user edit updates the local copy of `payload` immediately.
+ *   2. The same edit is merged into a `pendingPatch` ref (per-section,
+ *      per-field shape mirroring the server-side patch format).
+ *   3. A single 1000ms debounce schedules one POST to `.../save` carrying
+ *      ALL touched fields in one patch — coarse-grained to avoid version
+ *      churn.
+ *   4. On 200 success: bump local version, replace payload with the
+ *      server-returned shape, clear the pending patch.
+ *   5. On 409 / 400 / network: surface via `onError` so the parent can
+ *      toast / reload (R16 pattern, mirrored from `MasterLensEditor`).
+ *
+ * Debounce hazard guard (per `docs/solutions/ui-bugs/settings-command-
+ * center-cosmetic-ui-without-persistence.md`): the saver is read from a
+ * ref at fire time so we never close over a stale callback; the timer is
+ * a single `setTimeout`, not a `useEffect`-watching-array, so reference
+ * equality on the parent payload doesn't fight us.
+ *
+ * `readOnly` disables every control (used by "view past version" mode).
+ */
+
+export type EditorialGuidelineEditSource = 'am_inline' | 'extractor_apply'
+
+export type EditorialGuidelineSaveResult =
+  | { stale?: false; version: number; payload: EditorialGuidelinePayload }
+  | { stale: true; currentVersion: number }
+
+export type EditorialGuidelineEditorError =
+  | { type: 'stale'; message?: string; fieldKey?: string }
+  | { type: 'needs_tech_immutable'; message?: string; fieldKey?: string }
+  | { type: 'network'; message?: string; fieldKey?: string }
+
+export interface EditorialGuidelineEditorProps {
+  workspaceId: string
+  guidelineId: string
+  payload: EditorialGuidelinePayload
+  version: number
+  onPatch: (
+    patch: Record<string, Record<string, unknown>>,
+    source: EditorialGuidelineEditSource
+  ) => Promise<EditorialGuidelineSaveResult>
+  onError: (err: EditorialGuidelineEditorError) => void
+  readOnly?: boolean
+  /** Debounce window in ms. Default 1000. Override for tests. */
+  debounceMs?: number
+}
+
+export function EditorialGuidelineEditor({
+  workspaceId: _workspaceId,
+  guidelineId: _guidelineId,
+  payload,
+  version,
+  onPatch,
+  onError,
+  readOnly = false,
+  debounceMs = 1000,
+}: EditorialGuidelineEditorProps) {
+  // ─── Local state ───
+  // We hold the editor's authoritative view of the payload so typing
+  // doesn't round-trip through the parent on every keystroke. Re-sync to
+  // the prop when the server-bumped version arrives (parent re-fetch).
+  const [localPayload, setLocalPayload] =
+    useState<EditorialGuidelinePayload>(payload)
+  const [localVersion, setLocalVersion] = useState<number>(version)
+
+  // Patch accumulator + debounce machinery. Refs (not state) so we never
+  // close over a stale callback during the debounced fire.
+  const pendingPatchRef = useRef<Record<string, Record<string, unknown>>>({})
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const onPatchRef = useRef(onPatch)
+  const onErrorRef = useRef(onError)
+  const localVersionRef = useRef(localVersion)
+
+  // Keep refs aligned with the latest callbacks / version on every render.
+  onPatchRef.current = onPatch
+  onErrorRef.current = onError
+  localVersionRef.current = localVersion
+
+  // Re-sync from props when the server-bumped version arrives. The
+  // version comparison avoids clobbering local-only typing if the parent
+  // re-renders without a new server fetch.
+  useEffect(() => {
+    if (version > localVersionRef.current) {
+      setLocalPayload(payload)
+      setLocalVersion(version)
+      pendingPatchRef.current = {}
+      if (timerRef.current) {
+        clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+    }
+    // The `payload` reference may change without a version bump (parent
+    // re-render). In that case, leave local state untouched — the user
+    // may be mid-edit.
+  }, [version, payload])
+
+  // Clean up the timer on unmount.
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current)
+    }
+  }, [])
+
+  // ─── Save flow ───
+  const flushSave = useCallback(async () => {
+    const patch = pendingPatchRef.current
+    if (!patch || Object.keys(patch).length === 0) return
+    // Drain the pending patch BEFORE the await so further keystrokes in
+    // flight only re-arm a fresh debounce window. We retain a snapshot
+    // for the in-flight call.
+    const snapshot: Record<string, Record<string, unknown>> = {}
+    for (const [sectionId, fields] of Object.entries(patch)) {
+      snapshot[sectionId] = { ...fields }
+    }
+    pendingPatchRef.current = {}
+
+    try {
+      const res = await onPatchRef.current(snapshot, 'am_inline')
+      if ('stale' in res && res.stale) {
+        onErrorRef.current({ type: 'stale' })
+        return
+      }
+      // Success path: the server returns the canonical (validated +
+      // marker-transitioned) payload + new version. Adopt it wholesale.
+      setLocalPayload(res.payload)
+      setLocalVersion(res.version)
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Failed to save edits'
+      onErrorRef.current({ type: 'network', message })
+    }
+  }, [])
+
+  const scheduleSave = useCallback(() => {
+    if (timerRef.current) clearTimeout(timerRef.current)
+    timerRef.current = setTimeout(() => {
+      void flushSave()
+    }, debounceMs)
+  }, [flushSave, debounceMs])
+
+  // ─── Field-edit handler ───
+  // Mutates local payload + accumulates into pendingPatchRef + schedules
+  // the debounced save.
+  const handleFieldChange = useCallback(
+    (sectionId: string, fieldKey: string, newValue: unknown) => {
+      // Sanitize `field.key` (`section_3.banned_beats`) → short name
+      // (`banned_beats`) for the saver patch shape.
+      const shortKey = fieldKey.includes('.')
+        ? fieldKey.slice(fieldKey.indexOf('.') + 1)
+        : fieldKey
+
+      setLocalPayload(prev => {
+        const prevSection: EditorialGuidelineSectionValue =
+          prev.sections[sectionId] ?? { fields: {} }
+        const prevField: EditorialGuidelineFieldValueWithMarker = prevSection
+          .fields[shortKey] ?? { value: undefined, marker: 'INFERRED' }
+        const nextSection: EditorialGuidelineSectionValue = {
+          ...prevSection,
+          fields: {
+            ...prevSection.fields,
+            [shortKey]: { ...prevField, value: newValue },
+          },
+        }
+        return {
+          ...prev,
+          sections: { ...prev.sections, [sectionId]: nextSection },
+        }
+      })
+
+      const sectionPatch = pendingPatchRef.current[sectionId] ?? {}
+      sectionPatch[shortKey] = newValue
+      pendingPatchRef.current[sectionId] = sectionPatch
+
+      scheduleSave()
+    },
+    [scheduleSave]
+  )
+
+  // ─── Per-section NEEDS_INTERVIEW counts ───
+  const needsInterviewCounts = useMemo(() => {
+    const counts: Record<string, number> = {}
+    for (const section of EDITORIAL_GUIDELINE_SECTION_SPEC) {
+      const sectionValue = localPayload.sections[section.id]
+      let count = 0
+      for (const field of section.fields) {
+        const marker = resolveMarker(field, sectionValue)
+        if (marker === 'NEEDS_INTERVIEW') count += 1
+      }
+      counts[section.id] = count
+    }
+    return counts
+  }, [localPayload])
+
+  return (
+    <Accordion type="multiple" className="border rounded-lg bg-card">
+      {EDITORIAL_GUIDELINE_SECTION_SPEC.map(section => {
+        const sectionValue = localPayload.sections[section.id]
+        const needsInterviewCount = needsInterviewCounts[section.id] ?? 0
+        return (
+          <AccordionItem
+            key={section.id}
+            value={section.id}
+            className="border-b last:border-b-0"
+          >
+            <AccordionTrigger className="px-4">
+              <div className="flex items-center gap-2 text-sm">
+                <span className="font-semibold text-foreground">
+                  {section.number}. {section.title}
+                </span>
+                {needsInterviewCount > 0 && (
+                  <Badge
+                    variant="secondary"
+                    className={cn(
+                      'border-amber-200 bg-amber-50 text-amber-700',
+                      'text-[10px] uppercase tracking-wide'
+                    )}
+                  >
+                    {needsInterviewCount} needs interview
+                  </Badge>
+                )}
+              </div>
+            </AccordionTrigger>
+            <AccordionContent className="px-4">
+              <div className="space-y-5 py-2">
+                {section.fields.map(field => {
+                  const shortKey = field.key.slice(
+                    field.key.indexOf('.') + 1
+                  )
+                  const fieldValue =
+                    sectionValue?.fields[shortKey] ?? undefined
+                  const marker = resolveMarker(field, sectionValue)
+                  return (
+                    <EditorialGuidelineFieldControl
+                      key={field.key}
+                      section={section}
+                      field={field}
+                      value={fieldValue?.value}
+                      marker={marker}
+                      disabled={
+                        readOnly ||
+                        section.kind === 'needs_tech_section' ||
+                        section.kind === 'appendix' ||
+                        section.kind === 'read_only_metadata' ||
+                        field.control === 'read_only_static' ||
+                        field.control === 'needs_tech_only'
+                      }
+                      onChange={newValue =>
+                        handleFieldChange(section.id, field.key, newValue)
+                      }
+                    />
+                  )
+                })}
+              </div>
+            </AccordionContent>
+          </AccordionItem>
+        )
+      })}
+    </Accordion>
+  )
+}
+
+// ────────────────────────────────────────────────────────────
+// Helpers
+// ────────────────────────────────────────────────────────────
+
+/**
+ * Resolve the effective marker for a field, in priority order:
+ *   1. `alwaysMarker` (sticky, e.g. §13 NEEDS_TECH).
+ *   2. Saved marker on the payload (per-field, from server).
+ *   3. `defaultMarker` from the spec.
+ *   4. Final fallback: `'INFERRED'`.
+ */
+function resolveMarker(
+  field: FieldDescriptor,
+  sectionValue: EditorialGuidelineSectionValue | undefined
+): StatusMarker {
+  if (field.alwaysMarker) return field.alwaysMarker
+  const shortKey = field.key.slice(field.key.indexOf('.') + 1)
+  const fieldValue = sectionValue?.fields[shortKey]
+  if (fieldValue?.marker) return fieldValue.marker
+  if (field.defaultMarker) return field.defaultMarker
+  return 'INFERRED'
+}
+
+/**
+ * Helper for callers to build a save handler that POSTs to the
+ * editorial-guideline save endpoint. Kept here so the patch / version
+ * shape is centralized.
+ *
+ * The caller (U7/U8 step component) typically wires this in via a small
+ * closure that also bumps the parent's version state when it changes.
+ */
+export async function postEditorialGuidelineSave(
+  workspaceId: string,
+  guidelineId: string,
+  patch: Record<string, Record<string, unknown>>,
+  expectedVersion: number,
+  source: EditorialGuidelineEditSource
+): Promise<EditorialGuidelineSaveResult> {
+  const res = await fetch(
+    `/api/clients/${workspaceId}/editorial-guideline/${guidelineId}/save`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        json_payload_patch: { sections: patch },
+        expected_version: expectedVersion,
+        edit_source: source,
+      }),
+    }
+  )
+
+  if (res.status === 409) {
+    const body = (await res.json().catch(() => ({}))) as {
+      current_version?: number
+    }
+    return { stale: true, currentVersion: body.current_version ?? -1 }
+  }
+
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string }
+    throw new Error(body.error ?? `Save failed (${res.status})`)
+  }
+
+  const body = (await res.json()) as {
+    version: number
+    json_payload: EditorialGuidelinePayload
+  }
+  return { version: body.version, payload: body.json_payload }
+}
