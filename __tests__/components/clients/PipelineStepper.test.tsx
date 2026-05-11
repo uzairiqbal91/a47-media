@@ -226,4 +226,40 @@ describe('<PipelineStepper>', () => {
     fireEvent.click(masterBtn)
     expect(screen.getByTestId('master-step-stub')).toBeInTheDocument()
   })
+
+  // ────────────────────────────────────────────────────────────
+  // B7 / test-002: Step 5 gate — Editorial Guideline trigger is disabled
+  // when Master Lens is not Definitive, enabled when it is.
+  //
+  // `computeMaxStepReached` is unit-tested above; this exercises the
+  // rendered button so a future refactor that drops the `disabled` prop
+  // doesn't silently let AMs reach Step 5 without a Definitive lens.
+  // ────────────────────────────────────────────────────────────
+
+  it('Step 5 gate: Editorial Guideline trigger is disabled when masterLensDefinitiveSet=false', () => {
+    renderWith({
+      sampleLens: makeLens(),
+      qaLens: makeLens(),
+      masterLens: makeLens(),
+      masterLensDefinitiveSet: false,
+    })
+    const guidelineBtn = screen.getByRole('button', {
+      name: /editorial guideline/i,
+    })
+    expect(guidelineBtn).toBeDisabled()
+  })
+
+  it('Step 5 gate: Editorial Guideline trigger is enabled when masterLensDefinitiveSet=true', () => {
+    renderWith({
+      sampleLens: makeLens(),
+      qaLens: makeLens(),
+      masterLens: makeLens(),
+      masterLensDefinitiveSet: true,
+      masterLensDefinitiveAt: '2026-05-11T00:00:00Z',
+    })
+    const guidelineBtn = screen.getByRole('button', {
+      name: /editorial guideline/i,
+    })
+    expect(guidelineBtn).not.toBeDisabled()
+  })
 })

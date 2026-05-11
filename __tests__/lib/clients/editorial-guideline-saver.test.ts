@@ -542,6 +542,47 @@ describe('saveGuidelineInPlace', () => {
     expect(result).toEqual({ status: 'stale', currentVersion: 5 })
   })
 
+  it('B7 / test-005: realistic +1 race — concurrent saver landed first (expectedVersion=5, current=6)', async () => {
+    // The +4 jump above is an artificial "clearly stale" scenario. The
+    // realistic race in production is +1: two saves fired for the same
+    // expected_version=5, the other one landed first and bumped to 6, and
+    // this saver's CAS UPDATE returns 0 rows. The re-read must surface
+    // currentVersion=6 (not the local stale 5) so the client can decide
+    // whether to refetch or merge.
+    const initialPayload: EditorialGuidelinePayload = {
+      schema_version: 1,
+      sections: {},
+      question_set: null,
+      transcript_draft: null,
+      last_extraction_at: null,
+    }
+
+    const { client } = buildClient({
+      currentRow: {
+        id: VERSION_ID,
+        version: 5,
+        is_current: true,
+        editorial_guideline_id: GUIDELINE_ID,
+        json_payload: initialPayload,
+      },
+      casReturnRows: [], // CAS miss — other saver beat us by one tick
+      rereadAfterCas: {
+        version: 6, // exactly +1 from our expected
+        is_current: true,
+        editorial_guideline_id: GUIDELINE_ID,
+      },
+    })
+
+    const result = await saveGuidelineInPlace(client, {
+      versionId: VERSION_ID,
+      jsonPayloadPatch: { transcript_draft: 'second saver' },
+      expectedVersion: 5,
+      editSource: 'am_inline',
+    })
+
+    expect(result).toEqual({ status: 'stale', currentVersion: 6 })
+  })
+
   it('returns stale early when the read shows the version already moved past expectedVersion', async () => {
     const initialPayload: EditorialGuidelinePayload = {
       schema_version: 1,

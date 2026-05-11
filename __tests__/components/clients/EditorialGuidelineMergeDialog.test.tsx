@@ -198,6 +198,94 @@ describe('<EditorialGuidelineMergeDialog>', () => {
     ])
   })
 
+  // ────────────────────────────────────────────────────────────
+  // B7 / test-004: UnknownFieldCard defensive guard
+  //
+  // The extractor is an LLM. If it hallucinates a `field_key` that isn't
+  // in the spec, the dialog renders a guarded card with prose explaining
+  // the field can't be applied. The Accept affordance is omitted so the
+  // AM can't push an unknown key into the saver (which would drop it).
+  // ────────────────────────────────────────────────────────────
+
+  it('hallucinated field_key renders an UnknownFieldCard with no Accept affordance', () => {
+    const onApply = vi.fn()
+    render(
+      <EditorialGuidelineMergeDialog
+        open
+        onClose={vi.fn()}
+        overrides={[
+          {
+            field_key: 'section_99.nonexistent',
+            proposed_value: 'garbage',
+            evidence_snippet: 'transcript hallucinated this',
+            confidence: 'low',
+          },
+        ]}
+        currentPayload={emptyPayload()}
+        onApply={onApply}
+      />
+    )
+
+    // The guarded card surfaces the field key + a prose explanation.
+    expect(screen.getByText(/unknown field/i)).toBeInTheDocument()
+    expect(screen.getByText('section_99.nonexistent')).toBeInTheDocument()
+    expect(
+      screen.getByText(/not in the current spec/i)
+    ).toBeInTheDocument()
+
+    // Reject affordance is still present so the AM can dismiss the card.
+    expect(
+      screen.getByRole('button', { name: /^reject$/i })
+    ).toBeInTheDocument()
+
+    // No Accept affordance — the AM cannot opt this hallucinated key into
+    // the apply set. The only Accept-like button is the bulk "Accept all"
+    // (which we filter out by exact name).
+    expect(
+      screen.queryByRole('button', { name: /^accept$/i })
+    ).toBeNull()
+  })
+
+  it('UnknownFieldCard surfaces alongside valid overrides without crashing the dialog', () => {
+    // Mixed-batch test: a hallucinated key alongside a real one. The dialog
+    // must render both cards. The known field shows the normal Accept/Reject;
+    // the unknown shows the guarded "cannot apply" prose with Reject only.
+    render(
+      <EditorialGuidelineMergeDialog
+        open
+        onClose={vi.fn()}
+        overrides={[
+          {
+            field_key: 'section_6.headline_word_count_target',
+            proposed_value: '8-12',
+            evidence_snippet: 'evidence here',
+            confidence: 'high',
+          },
+          {
+            field_key: 'section_99.nonexistent',
+            proposed_value: 'garbage',
+            evidence_snippet: 'hallucinated',
+            confidence: 'low',
+          },
+        ]}
+        currentPayload={emptyPayload()}
+        onApply={vi.fn()}
+      />
+    )
+
+    // Real field renders the normal §-section label.
+    expect(
+      screen.getByText('§6 Voice operational constraints')
+    ).toBeInTheDocument()
+    // Unknown field renders the guarded card with the hallucinated key
+    // visible and the "not in the current spec" prose.
+    expect(screen.getByText(/unknown field/i)).toBeInTheDocument()
+    expect(screen.getByText('section_99.nonexistent')).toBeInTheDocument()
+    expect(
+      screen.getByText(/not in the current spec/i)
+    ).toBeInTheDocument()
+  })
+
   it('empty overrides array renders the empty-state copy', () => {
     render(
       <EditorialGuidelineMergeDialog

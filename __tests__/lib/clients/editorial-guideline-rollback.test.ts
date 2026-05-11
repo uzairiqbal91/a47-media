@@ -150,7 +150,11 @@ describe('rollbackToVersion', () => {
       }),
     )
 
-    // Audit row written.
+    // Audit row written — B7 / test-008 asserts both old_value AND new_value
+    // shapes so a future change can't silently drop either side. For
+    // rollback the captured shape is:
+    //   old_value: { source_version_id, source_version_number }
+    //   new_value: { new_version_id, new_version_number }
     expect(spies.auditInsert).toHaveBeenCalledWith(
       expect.objectContaining({
         client_workspace_id: WORKSPACE_ID,
@@ -162,6 +166,18 @@ describe('rollbackToVersion', () => {
         },
       }),
     )
+    const auditArg = spies.auditInsert.mock.calls[0][0] as {
+      old_value: Record<string, unknown>
+      new_value: Record<string, unknown>
+    }
+    expect(auditArg.old_value).toEqual({
+      source_version_id: SOURCE_VERSION_ID,
+      source_version_number: 1,
+    })
+    expect(auditArg.new_value).toEqual({
+      new_version_id: NEW_VERSION_ID,
+      new_version_number: 5,
+    })
   })
 
   it('returns the row shape produced by the RPC verbatim', async () => {

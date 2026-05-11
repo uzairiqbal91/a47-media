@@ -193,12 +193,29 @@ describe('approveCurrentVersion', () => {
     expect(spies.updateEq1).toHaveBeenCalledWith('id', VERSION_ID)
     expect(spies.updateEq2).toHaveBeenCalledWith('version', 5)
 
-    // Audit row written.
+    // Audit row written — B7 / test-008 asserts old_value/new_value shape
+    // so a future change can't silently drop the captured payload.
     expect(spies.auditInsert).toHaveBeenCalledWith(
       expect.objectContaining({
         client_workspace_id: WORKSPACE_ID,
         field: 'editorial_guideline_approved',
         changed_by: APPROVER_ID,
+      }),
+    )
+    const auditArg = spies.auditInsert.mock.calls[0][0] as {
+      old_value: unknown
+      new_value: Record<string, unknown>
+    }
+    // For approve, there is no prior approval state to preserve — old_value
+    // is null. new_value snapshots the version row id + monotonic number +
+    // approval timestamp + approver display name.
+    expect(auditArg.old_value).toBeNull()
+    expect(auditArg.new_value).toEqual(
+      expect.objectContaining({
+        version_id: VERSION_ID,
+        version_number: 2,
+        approved_at: expect.any(String),
+        approved_by_name: 'Andre',
       }),
     )
   })

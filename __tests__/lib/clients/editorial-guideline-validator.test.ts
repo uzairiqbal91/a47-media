@@ -114,6 +114,162 @@ describe('validateGuidelinePayload', () => {
     }
   })
 
+  // ────────────────────────────────────────────────────────────
+  // B7 / test-006: string-control type-mismatch coverage
+  //
+  // The validator collapses 5 string-control kinds into a single switch
+  // branch (`single_line_text | multi_line_text | free_text |
+  // read_only_static | needs_tech_only`). Each needs a mismatch test so a
+  // future refactor that splits the branch can't silently drop one of the
+  // kinds.
+  // ────────────────────────────────────────────────────────────
+
+  describe('string-control type mismatch (B7 / test-006)', () => {
+    function specWithControl(
+      control:
+        | 'single_line_text'
+        | 'multi_line_text'
+        | 'free_text'
+        | 'read_only_static'
+        | 'needs_tech_only',
+    ): ReadonlyArray<SectionDescriptor> {
+      const field: SectionDescriptor['fields'][number] =
+        control === 'needs_tech_only'
+          ? {
+              key: 'section_demo.field',
+              label: 'Field',
+              control,
+              alwaysMarker: 'NEEDS_TECH',
+            }
+          : { key: 'section_demo.field', label: 'Field', control }
+      return [
+        {
+          id: 'section_demo',
+          number: '1',
+          title: 'Demo',
+          kind: 'editable',
+          fields: [field],
+        },
+      ]
+    }
+
+    function payloadWith(value: unknown, marker = 'INFERRED'): unknown {
+      return {
+        schema_version: 1,
+        sections: {
+          section_demo: {
+            fields: {
+              'section_demo.field': { value, marker },
+            },
+          },
+        },
+        question_set: null,
+        transcript_draft: null,
+        last_extraction_at: null,
+      }
+    }
+
+    it('single_line_text: number value reports typeMismatch with expected=single_line_text', () => {
+      const result = validateGuidelinePayload(
+        payloadWith(123),
+        specWithControl('single_line_text'),
+      )
+      expect(result.valid).toBe(false)
+      if (!result.valid) {
+        expect(result.typeMismatches).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              key: 'section_demo.field',
+              expected: 'single_line_text',
+            }),
+          ]),
+        )
+      }
+    })
+
+    it('multi_line_text: boolean value reports typeMismatch with expected=multi_line_text', () => {
+      const result = validateGuidelinePayload(
+        payloadWith(true),
+        specWithControl('multi_line_text'),
+      )
+      expect(result.valid).toBe(false)
+      if (!result.valid) {
+        expect(result.typeMismatches).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              key: 'section_demo.field',
+              expected: 'multi_line_text',
+            }),
+          ]),
+        )
+      }
+    })
+
+    it('free_text: array value reports typeMismatch with expected=free_text', () => {
+      const result = validateGuidelinePayload(
+        payloadWith([]),
+        specWithControl('free_text'),
+      )
+      expect(result.valid).toBe(false)
+      if (!result.valid) {
+        expect(result.typeMismatches).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              key: 'section_demo.field',
+              expected: 'free_text',
+            }),
+          ]),
+        )
+      }
+    })
+
+    it('read_only_static: number value reports typeMismatch with expected=read_only_static', () => {
+      const result = validateGuidelinePayload(
+        payloadWith(42),
+        specWithControl('read_only_static'),
+      )
+      expect(result.valid).toBe(false)
+      if (!result.valid) {
+        expect(result.typeMismatches).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              key: 'section_demo.field',
+              expected: 'read_only_static',
+            }),
+          ]),
+        )
+      }
+    })
+
+    it('needs_tech_only: number value reports typeMismatch with expected=needs_tech_only (when marker stickiness allows it)', () => {
+      // needs_tech_only fields are sticky on the §13 invariant: marker must
+      // be NEEDS_TECH and the value must be null/empty. To isolate the
+      // type-mismatch branch we use a non-§13 section_id (so the §13
+      // value-stickiness rule doesn't fire) and a marker=NEEDS_TECH so
+      // the marker-stickiness rule doesn't fire either. Only the type
+      // mismatch should be reported.
+      //
+      // Note: the validator's §13 stickiness only triggers when the
+      // section_id is literally 'section_13', so using 'section_demo' here
+      // exercises the pure type-mismatch branch.
+      const result = validateGuidelinePayload(
+        payloadWith(42, 'NEEDS_TECH'),
+        specWithControl('needs_tech_only'),
+      )
+      expect(result.valid).toBe(false)
+      if (!result.valid) {
+        expect(result.typeMismatches).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              key: 'section_demo.field',
+              expected: 'needs_tech_only',
+            }),
+          ]),
+        )
+      }
+    })
+  })
+
   it('reports a type mismatch when a multi_string_list field is given a string', () => {
     const payload = wellFormed() as { sections: Record<string, { fields: Record<string, { value: unknown; marker: string }> }> }
     payload.sections.section_demo.fields['section_demo.list'] = {

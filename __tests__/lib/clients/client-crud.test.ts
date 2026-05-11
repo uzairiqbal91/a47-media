@@ -22,6 +22,7 @@ vi.mock('@/lib/clients/audit-log', () => ({
 import {
   computeLensStatus,
   listClientWorkspaces,
+  loadCurrentEditorialGuideline,
   patchClientWorkspace,
 } from '@/lib/clients/client-crud'
 import { writePatchAuditEntries } from '@/lib/clients/audit-log'
@@ -527,5 +528,184 @@ describe('patchClientWorkspace', () => {
     })
 
     expect(writePatchAuditEntries).toHaveBeenCalledTimes(1)
+  })
+})
+
+// ────────────────────────────────────────────────────────────
+// loadCurrentEditorialGuideline (U8) — B7 / test-003
+//
+// The loader does two queries:
+//   1. .from('editorial_guidelines').select('id')
+//        .eq('client_workspace_id', X).is('archived_at', null).maybeSingle()
+//   2. .from('editorial_guideline_versions').select('*')
+//        .eq('editorial_guideline_id', X).order('version_number', desc)
+//
+// It returns:
+//   - null when the parent row doesn't exist (AM hasn't run the seeder)
+//   - { currentVersion: null, versionHistory: [] } when the parent exists
+//     but no versions exist (rare race)
+//   - { currentVersion: <is_current=true row>, versionHistory: rows-sorted-DESC }
+//     when versions exist
+// ────────────────────────────────────────────────────────────
+
+function buildLoadGuidelineMock(opts: {
+  parent: { id: string } | null
+  parentError?: { message: string } | null
+  versions?: Array<Record<string, unknown>>
+  versionsError?: { message: string } | null
+}) {
+  // 1. editorial_guidelines parent — .select('id').eq(...).is(...).maybeSingle()
+  const parentMaybeSingle = vi.fn().mockResolvedValue({
+    data: opts.parent,
+    error: opts.parentError ?? null,
+  })
+  const parentIs = vi
+    .fn()
+    .mockReturnValue({ maybeSingle: parentMaybeSingle })
+  const parentEq = vi.fn().mockReturnValue({ is: parentIs })
+  const parentSelect = vi.fn().mockReturnValue({ eq: parentEq })
+
+  // 2. editorial_guideline_versions — .select('*').eq(...).order(...)
+  // `.order` returns the awaited resolution directly (no .then needed).
+  const versionsOrder = vi.fn().mockResolvedValue({
+    data: opts.versions ?? [],
+    error: opts.versionsError ?? null,
+  })
+  const versionsEq = vi.fn().mockReturnValue({ order: versionsOrder })
+  const versionsSelect = vi.fn().mockReturnValue({ eq: versionsEq })
+
+  const from = vi.fn((table: string) => {
+    if (table === 'editorial_guidelines') return { select: parentSelect }
+    if (table === 'editorial_guideline_versions')
+      return { select: versionsSelect }
+    throw new Error(`Unexpected .from(${table}) in load mock`)
+  })
+
+  return {
+    client: { from } as never,
+    spies: {
+      from,
+      parentEq,
+      parentIs,
+      versionsEq,
+      versionsOrder,
+    },
+  }
+}
+
+const GUIDELINE_ID = '77777777-7777-7777-7777-777777777777'
+const VERSION_ID_A = '88888888-8888-8888-8888-888888888888'
+const VERSION_ID_B = '99999999-9999-9999-9999-999999999999'
+const VERSION_ID_C = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+
+describe('loadCurrentEditorialGuideline (B7 / test-003)', () => {
+  it('returns null when no editorial_guidelines parent exists for the workspace', async () => {
+    const { client, spies } = buildLoadGuidelineMock({ parent: null })
+
+    const result = await loadCurrentEditorialGuideline(WORKSPACE_ID, client)
+
+    expect(result).toBeNull()
+    // Parent lookup ran; versions lookup short-circuited.
+    expect(spies.parentEq).toHaveBeenCalledWith(
+      'client_workspace_id',
+      WORKSPACE_ID,
+    )
+    expect(spies.parentIs).toHaveBeenCalledWith('archived_at', null)
+    expect(spies.versionsEq).not.toHaveBeenCalled()
+  })
+
+  it('returns currentVersion=null + empty history when parent exists but no version rows', async () => {
+    const { client, spies } = buildLoadGuidelineMock({
+      parent: { id: GUIDELINE_ID },
+      versions: [],
+    })
+
+    const result = await loadCurrentEditorialGuideline(WORKSPACE_ID, client)
+
+    expect(result).not.toBeNull()
+    expect(result?.guidelineId).toBe(GUIDELINE_ID)
+    expect(result?.currentVersion).toBeNull()
+    expect(result?.versionHistory).toEqual([])
+    expect(spies.versionsEq).toHaveBeenCalledWith(
+      'editorial_guideline_id',
+      GUIDELINE_ID,
+    )
+    expect(spies.versionsOrder).toHaveBeenCalledWith('version_number', {
+      ascending: false,
+    })
+  })
+
+  it('returns the is_current=true row + full history sorted DESC by version_number', async () => {
+    // The version_number ordering is enforced by the .order() call in the
+    // SELECT; the mock returns rows already in DESC order to mirror what
+    // PostgREST hands back. We assert the loader passes them through
+    // verbatim and picks the is_current row correctly.
+    const rowV3 = {
+      id: VERSION_ID_C,
+      editorial_guideline_id: GUIDELINE_ID,
+      version_number: 3,
+      version: 1,
+      is_current: true,
+      is_approved: false,
+      json_payload: { schema_version: 1, sections: {} },
+      created_at: '2026-05-11T00:00:00Z',
+    }
+    const rowV2 = {
+      id: VERSION_ID_B,
+      editorial_guideline_id: GUIDELINE_ID,
+      version_number: 2,
+      version: 4,
+      is_current: false,
+      is_approved: true,
+      json_payload: { schema_version: 1, sections: {} },
+      created_at: '2026-05-10T00:00:00Z',
+    }
+    const rowV1 = {
+      id: VERSION_ID_A,
+      editorial_guideline_id: GUIDELINE_ID,
+      version_number: 1,
+      version: 2,
+      is_current: false,
+      is_approved: false,
+      json_payload: { schema_version: 1, sections: {} },
+      created_at: '2026-05-09T00:00:00Z',
+    }
+
+    const { client } = buildLoadGuidelineMock({
+      parent: { id: GUIDELINE_ID },
+      versions: [rowV3, rowV2, rowV1],
+    })
+
+    const result = await loadCurrentEditorialGuideline(WORKSPACE_ID, client)
+
+    expect(result).not.toBeNull()
+    expect(result?.guidelineId).toBe(GUIDELINE_ID)
+    // Picks the is_current=true row, regardless of position in the list.
+    expect(result?.currentVersion?.id).toBe(VERSION_ID_C)
+    expect(result?.currentVersion?.version_number).toBe(3)
+    // Full history preserved in DESC order from the SELECT.
+    expect(result?.versionHistory.map(r => r.version_number)).toEqual([3, 2, 1])
+  })
+
+  it('throws when the parent lookup errors (so the route returns a useful 500)', async () => {
+    const { client } = buildLoadGuidelineMock({
+      parent: null,
+      parentError: { message: 'permission denied for relation editorial_guidelines' },
+    })
+
+    await expect(
+      loadCurrentEditorialGuideline(WORKSPACE_ID, client),
+    ).rejects.toThrow(/permission denied/)
+  })
+
+  it('throws when the versions SELECT errors', async () => {
+    const { client } = buildLoadGuidelineMock({
+      parent: { id: GUIDELINE_ID },
+      versionsError: { message: 'connection refused' },
+    })
+
+    await expect(
+      loadCurrentEditorialGuideline(WORKSPACE_ID, client),
+    ).rejects.toThrow(/connection refused/)
   })
 })
