@@ -1,0 +1,289 @@
+/**
+ * Tests for `src/lib/clients/editorial-guideline-approve.ts` (U3).
+ *
+ * The approve helper:
+ *   1. Reads the target version row
+ *   2. Returns 'already_approved' if is_approved=true
+ *   3. Returns 'not_current' if is_current=false
+ *   4. Renders markdown from json_payload
+ *   5. CAS UPDATEs to flip is_approved + snapshot approver + version_at_approval + bump version
+ *   6. Writes an audit row via writeAuditLog (best-effort)
+ *
+ * We assert:
+ *   - happy path: ok, fields set, markdown populated, audit written
+ *   - already_approved short-circuits without DB writes
+ *   - not_current short-circuits without DB writes
+ *   - stale: CAS UPDATE returns empty → re-read returns status='stale'
+ *   - not_found when no row matches
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { approveCurrentVersion } from '@/lib/clients/editorial-guideline-approve'
+import type { SectionDescriptor } from '@/lib/clients/editorial-guideline-schema'
+
+const VERSION_ID = '11111111-1111-1111-1111-111111111111'
+const GUIDELINE_ID = '22222222-2222-2222-2222-222222222222'
+const WORKSPACE_ID = '33333333-3333-3333-3333-333333333333'
+const APPROVER_ID = '44444444-4444-4444-4444-444444444444'
+
+const TINY_SECTIONS: ReadonlyArray<SectionDescriptor> = [
+  {
+    id: 'section_demo',
+    number: '1',
+    title: 'Demo',
+    kind: 'editable',
+    fields: [{ key: 'section_demo.text', label: 'Text', control: 'single_line_text' }],
+  },
+]
+
+beforeEach(() => {
+  vi.clearAllMocks()
+})
+
+/**
+ * Build a Supabase mock matching the approve helper's call chain. The helper
+ * issues up to four `.from(...)` calls in order:
+ *
+ *   1. .from('editorial_guideline_versions').select(...).eq('id', X).maybeSingle()    READ
+ *   2. .from('editorial_guideline_versions').update({...}).eq(...).eq(...).select('*') CAS
+ *   3. .from('editorial_guideline_versions').select('version').eq(...).maybeSingle()   (stale path) re-read
+ *   4. .from('editorial_guidelines').select('client_workspace_id').eq(...).maybeSingle()
+ *   5. .from('client_workspace_audit_log').insert(...)
+ *
+ * For the happy path, calls 1 → 2 → 4 → 5 fire. For the stale path, 1 → 2 → 3.
+ */
+function buildClient(opts: {
+  readRow: {
+    id: string
+    editorial_guideline_id: string
+    version: number
+    json_payload: unknown
+    is_current: boolean
+    is_approved: boolean
+  } | null
+  casReturnRows: Array<Record<string, unknown>> | null
+  rereadVersion?: number
+}) {
+  // Call 1: read
+  const readMaybe = vi.fn().mockResolvedValue({ data: opts.readRow, error: null })
+  const readEq = vi.fn().mockReturnValue({ maybeSingle: readMaybe })
+  const readSelect = vi.fn().mockReturnValue({ eq: readEq })
+
+  // Call 2: CAS UPDATE
+  const updateSelect = vi.fn().mockResolvedValue({
+    data: opts.casReturnRows,
+    error: null,
+  })
+  const updateEq2 = vi.fn().mockReturnValue({ select: updateSelect })
+  const updateEq1 = vi.fn().mockReturnValue({ eq: updateEq2 })
+  const update = vi.fn().mockReturnValue({ eq: updateEq1 })
+
+  // Call 3: re-read for stale path
+  const rereadMaybe = vi.fn().mockResolvedValue({
+    data: opts.rereadVersion ? { version: opts.rereadVersion } : null,
+    error: null,
+  })
+  const rereadEq = vi.fn().mockReturnValue({ maybeSingle: rereadMaybe })
+  const rereadSelect = vi.fn().mockReturnValue({ eq: rereadEq })
+
+  // Call 4: workspace lookup
+  const wsMaybe = vi.fn().mockResolvedValue({
+    data: { client_workspace_id: WORKSPACE_ID },
+    error: null,
+  })
+  const wsEq = vi.fn().mockReturnValue({ maybeSingle: wsMaybe })
+  const wsSelect = vi.fn().mockReturnValue({ eq: wsEq })
+
+  // Call 5: audit insert
+  const auditInsert = vi.fn().mockResolvedValue({ error: null })
+
+  // Track how many times we've handled each table — the same table is
+  // accessed multiple times in different ways.
+  let evgCallIndex = 0
+  const from = vi.fn().mockImplementation((tableName: string) => {
+    if (tableName === 'editorial_guideline_versions') {
+      const i = evgCallIndex
+      evgCallIndex++
+      if (i === 0) return { select: readSelect, update }
+      if (i === 1) return { select: readSelect, update }
+      // Subsequent calls are the re-read path
+      return { select: rereadSelect }
+    }
+    if (tableName === 'editorial_guidelines') {
+      return { select: wsSelect }
+    }
+    if (tableName === 'client_workspace_audit_log') {
+      return { insert: auditInsert }
+    }
+    throw new Error(`unexpected from(${tableName})`)
+  })
+
+  return {
+    client: { from } as never,
+    spies: { from, update, auditInsert, updateEq1, updateEq2 },
+  }
+}
+
+describe('approveCurrentVersion', () => {
+  it('happy path: flips is_approved + populates approver + writes audit row', async () => {
+    const updatedRow = {
+      id: VERSION_ID,
+      editorial_guideline_id: GUIDELINE_ID,
+      version_number: 2,
+      version: 6,
+      is_approved: true,
+      approved_by_name: 'Andre',
+      approved_at: '2026-05-11T10:00:00Z',
+      rendered_markdown: '## §1 Demo\n\n- **Text:** hello\n',
+      version_at_approval: 5,
+    }
+
+    const { client, spies } = buildClient({
+      readRow: {
+        id: VERSION_ID,
+        editorial_guideline_id: GUIDELINE_ID,
+        version: 5,
+        json_payload: {
+          schema_version: 1,
+          sections: {
+            section_demo: {
+              fields: {
+                'section_demo.text': { value: 'hello', marker: 'INFERRED' },
+              },
+            },
+          },
+          question_set: null,
+          transcript_draft: null,
+          last_extraction_at: null,
+        },
+        is_current: true,
+        is_approved: false,
+      },
+      casReturnRows: [updatedRow],
+    })
+
+    const result = await approveCurrentVersion(client, {
+      versionId: VERSION_ID,
+      approverUserId: APPROVER_ID,
+      approverDisplayName: 'Andre',
+      expectedVersion: 5,
+      sections: TINY_SECTIONS,
+    })
+
+    expect(result.status).toBe('ok')
+
+    // The UPDATE call should include is_approved, approved_by_name, version_at_approval, rendered_markdown.
+    const updateArg = spies.update.mock.calls[0][0] as Record<string, unknown>
+    expect(updateArg.is_approved).toBe(true)
+    expect(updateArg.approved_by_name).toBe('Andre')
+    expect(updateArg.approved_by).toBe(APPROVER_ID)
+    expect(updateArg.version_at_approval).toBe(5)
+    expect(updateArg.version).toBe(6)
+    expect(typeof updateArg.rendered_markdown).toBe('string')
+    expect(updateArg.rendered_markdown).toContain('hello')
+
+    // CAS predicate.
+    expect(spies.updateEq1).toHaveBeenCalledWith('id', VERSION_ID)
+    expect(spies.updateEq2).toHaveBeenCalledWith('version', 5)
+
+    // Audit row written.
+    expect(spies.auditInsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        client_workspace_id: WORKSPACE_ID,
+        field: 'editorial_guideline_approved',
+        changed_by: APPROVER_ID,
+      }),
+    )
+  })
+
+  it('returns already_approved when the row is already is_approved=true', async () => {
+    const { client, spies } = buildClient({
+      readRow: {
+        id: VERSION_ID,
+        editorial_guideline_id: GUIDELINE_ID,
+        version: 5,
+        json_payload: { schema_version: 1, sections: {}, question_set: null, transcript_draft: null, last_extraction_at: null },
+        is_current: true,
+        is_approved: true,
+      },
+      casReturnRows: [],
+    })
+
+    const result = await approveCurrentVersion(client, {
+      versionId: VERSION_ID,
+      approverUserId: APPROVER_ID,
+      approverDisplayName: 'Andre',
+      expectedVersion: 5,
+      sections: TINY_SECTIONS,
+    })
+
+    expect(result).toEqual({ status: 'already_approved' })
+    expect(spies.update).not.toHaveBeenCalled()
+  })
+
+  it('returns not_current when the target row is not the current draft', async () => {
+    const { client, spies } = buildClient({
+      readRow: {
+        id: VERSION_ID,
+        editorial_guideline_id: GUIDELINE_ID,
+        version: 5,
+        json_payload: { schema_version: 1, sections: {}, question_set: null, transcript_draft: null, last_extraction_at: null },
+        is_current: false,
+        is_approved: false,
+      },
+      casReturnRows: [],
+    })
+
+    const result = await approveCurrentVersion(client, {
+      versionId: VERSION_ID,
+      approverUserId: APPROVER_ID,
+      approverDisplayName: 'Andre',
+      expectedVersion: 5,
+      sections: TINY_SECTIONS,
+    })
+
+    expect(result).toEqual({ status: 'not_current' })
+    expect(spies.update).not.toHaveBeenCalled()
+  })
+
+  it('returns not_found when no row matches the versionId', async () => {
+    const { client } = buildClient({
+      readRow: null,
+      casReturnRows: [],
+    })
+
+    const result = await approveCurrentVersion(client, {
+      versionId: VERSION_ID,
+      approverUserId: APPROVER_ID,
+      approverDisplayName: 'Andre',
+      expectedVersion: 1,
+      sections: TINY_SECTIONS,
+    })
+
+    expect(result).toEqual({ status: 'not_found' })
+  })
+
+  it('CAS miss returns stale with the re-read current version', async () => {
+    const { client } = buildClient({
+      readRow: {
+        id: VERSION_ID,
+        editorial_guideline_id: GUIDELINE_ID,
+        version: 5,
+        json_payload: { schema_version: 1, sections: {}, question_set: null, transcript_draft: null, last_extraction_at: null },
+        is_current: true,
+        is_approved: false,
+      },
+      casReturnRows: [],
+      rereadVersion: 9,
+    })
+
+    const result = await approveCurrentVersion(client, {
+      versionId: VERSION_ID,
+      approverUserId: APPROVER_ID,
+      approverDisplayName: 'Andre',
+      expectedVersion: 5,
+      sections: TINY_SECTIONS,
+    })
+
+    expect(result).toEqual({ status: 'stale', currentVersion: 9 })
+  })
+})

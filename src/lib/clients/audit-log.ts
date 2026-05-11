@@ -4,19 +4,25 @@ import type { ClientWorkspaceAuditField } from '@/types/database'
 /**
  * App-level audit log for protected fields on `client_workspaces`.
  *
- * The migration `20260511_create_client_workspace_audit_log.sql` restricts the
- * `field` CHECK constraint to four values:
+ * The migration `20260511_create_client_workspace_audit_log.sql` initially
+ * restricted the `field` CHECK constraint to four values:
  *   `am_user_id`, `editorial_owner_name`, `next_refresh_due`,
  *   `definitive_transition`.
  *
- * This helper handles the first three — PATCH writes. The `definitive_transition`
- * row is written by U7's Definitive route (one row per promotion event, not
- * derived from a field diff).
+ * U1 of the editorial-guideline pipeline extended the CHECK with three more:
+ *   `editorial_guideline_generated`, `editorial_guideline_approved`,
+ *   `editorial_guideline_rolled_back`.
  *
- * Best-effort by design: the primary UPDATE has already succeeded by the time
- * we call this, so failure here logs but does not throw. Reverting the
- * primary mutation just because audit failed would be worse than the missing
- * audit row.
+ * `writePatchAuditEntries` below handles the diff-and-insert path for the
+ * `client_workspaces` PATCH route (am_user_id / editorial_owner_name /
+ * next_refresh_due). `writeAuditLog` is the generic single-row helper used by
+ * every other audit emitter (Definitive transition, editorial guideline
+ * generate / approve / rollback).
+ *
+ * Best-effort by design: the primary mutation has already succeeded by the
+ * time these helpers run, so failure here logs but does not throw. Reverting
+ * the primary mutation just because audit failed would be worse than the
+ * missing audit row.
  */
 
 const PROTECTED_FIELDS = [
@@ -88,3 +94,41 @@ export async function writePatchAuditEntries(
 }
 
 export { PROTECTED_FIELDS }
+
+// ────────────────────────────────────────────────────────────
+// writeAuditLog — generic single-row helper (U3+)
+// ────────────────────────────────────────────────────────────
+//
+// Used by code paths that emit one explicit audit row per event (not a diff
+// of a row). Examples: definitive promotion (in the RPC), editorial guideline
+// generate / approve / rollback.
+//
+// The `field` type union widens automatically as `ClientWorkspaceAuditField`
+// grows — DB CHECK extension is the source of truth (U1).
+
+export interface WriteAuditLogParams {
+  workspaceId: string
+  field: ClientWorkspaceAuditField
+  oldValue: unknown
+  newValue: unknown
+  changedByUserId: string
+}
+
+export async function writeAuditLog(
+  client: SupabaseClient,
+  params: WriteAuditLogParams,
+): Promise<{ written: number }> {
+  const { error } = await client.from('client_workspace_audit_log').insert({
+    client_workspace_id: params.workspaceId,
+    field: params.field,
+    old_value: params.oldValue,
+    new_value: params.newValue,
+    changed_by: params.changedByUserId,
+  })
+
+  if (error) {
+    console.error('[audit-log] writeAuditLog failed', error)
+    return { written: 0 }
+  }
+  return { written: 1 }
+}

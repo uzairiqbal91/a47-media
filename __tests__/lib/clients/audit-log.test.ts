@@ -11,7 +11,7 @@
  * `lens-persistence.test.ts`.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { writePatchAuditEntries } from '@/lib/clients/audit-log'
+import { writePatchAuditEntries, writeAuditLog } from '@/lib/clients/audit-log'
 
 const WORKSPACE_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
 const STAFF_USER_ID = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
@@ -187,5 +187,71 @@ describe('writePatchAuditEntries', () => {
     })
 
     expect(result).toEqual({ written: 2 })
+  })
+})
+
+describe('writeAuditLog (generic single-row helper, U3+)', () => {
+  it('inserts a single row with the given field/old/new/changed_by', async () => {
+    const insert = vi.fn().mockResolvedValue({ error: null })
+    const client = { from: vi.fn().mockReturnValue({ insert }) }
+
+    const result = await writeAuditLog(client as never, {
+      workspaceId: WORKSPACE_ID,
+      field: 'editorial_guideline_generated',
+      oldValue: null,
+      newValue: { version_id: 'v1', version_number: 1 },
+      changedByUserId: STAFF_USER_ID,
+    })
+
+    expect(result).toEqual({ written: 1 })
+    expect(client.from).toHaveBeenCalledWith('client_workspace_audit_log')
+    expect(insert).toHaveBeenCalledWith({
+      client_workspace_id: WORKSPACE_ID,
+      field: 'editorial_guideline_generated',
+      old_value: null,
+      new_value: { version_id: 'v1', version_number: 1 },
+      changed_by: STAFF_USER_ID,
+    })
+  })
+
+  it('accepts all three new editorial_guideline_* field values', async () => {
+    const insert = vi.fn().mockResolvedValue({ error: null })
+    const client = { from: vi.fn().mockReturnValue({ insert }) }
+
+    for (const field of [
+      'editorial_guideline_generated',
+      'editorial_guideline_approved',
+      'editorial_guideline_rolled_back',
+    ] as const) {
+      const r = await writeAuditLog(client as never, {
+        workspaceId: WORKSPACE_ID,
+        field,
+        oldValue: null,
+        newValue: null,
+        changedByUserId: STAFF_USER_ID,
+      })
+      expect(r).toEqual({ written: 1 })
+    }
+    expect(insert).toHaveBeenCalledTimes(3)
+  })
+
+  it('returns written: 0 on DB error without throwing', async () => {
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const insert = vi
+      .fn()
+      .mockResolvedValue({ error: { message: 'rls violation', code: '42501' } })
+    const client = { from: vi.fn().mockReturnValue({ insert }) }
+
+    const result = await writeAuditLog(client as never, {
+      workspaceId: WORKSPACE_ID,
+      field: 'editorial_guideline_approved',
+      oldValue: null,
+      newValue: null,
+      changedByUserId: STAFF_USER_ID,
+    })
+
+    expect(result).toEqual({ written: 0 })
+    expect(consoleSpy).toHaveBeenCalled()
+    consoleSpy.mockRestore()
   })
 })
