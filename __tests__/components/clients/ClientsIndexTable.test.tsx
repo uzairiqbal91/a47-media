@@ -15,6 +15,17 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
+
+// AddClientDialog (loaded transitively via ClientsIndexTable) uses
+// `useRouter` and `toast`; mock them so the table specs don't need real
+// app-router context.
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
+}))
+vi.mock('sonner', () => ({
+  toast: { success: vi.fn(), error: vi.fn() },
+}))
+
 import { ClientsIndexTable } from '@/components/clients/ClientsIndexTable'
 import type { ClientListItem } from '@/lib/clients/client-crud'
 

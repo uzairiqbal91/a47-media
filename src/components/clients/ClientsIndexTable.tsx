@@ -1,11 +1,14 @@
 'use client'
 
+import { useState } from 'react'
 import Link from 'next/link'
 import { formatDistanceToNowStrict } from 'date-fns'
-import { UsersRound, AlertTriangle, Clock } from 'lucide-react'
+import { UsersRound, AlertTriangle, Clock, Plus } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import type { ClientListItem, LensStatus } from '@/lib/clients/client-crud'
+import { AddClientDialog } from '@/components/clients/AddClientDialog'
 
 interface ClientsIndexTableProps {
   clients: ClientListItem[]
@@ -19,61 +22,88 @@ interface ClientsIndexTableProps {
  *   - Default sort is "overdue first, then next_refresh_due ASC, nulls last" — this is
  *     done server-side in `listClientWorkspaces`; we just render in the order received.
  *   - Empty array shows a navy hero card with copy explaining the CRM is staff-only.
+ *   - A header "Add client" button (and empty-state CTA) opens `AddClientDialog` (U3).
  *
  * Visuals follow DESIGN.md semantic tokens — no raw Tailwind palette colors except for
  * the status-badge scheme intentionally mirroring `LensDetailView.tsx` (emerald/amber/gray).
  */
 export function ClientsIndexTable({ clients }: ClientsIndexTableProps) {
+  const [isDialogOpen, setIsDialogOpen] = useState(false)
+
   if (clients.length === 0) {
-    return <ClientsEmptyState />
+    return (
+      <>
+        <ClientsEmptyState onAddClient={() => setIsDialogOpen(true)} />
+        <AddClientDialog
+          open={isDialogOpen}
+          onClose={() => setIsDialogOpen(false)}
+        />
+      </>
+    )
   }
 
   return (
-    <div className="rounded-lg border border-border bg-card shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)] overflow-hidden">
-      {/* Desktop / tablet table */}
-      <div className="overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead className="bg-muted/50">
-            <tr className="text-left">
-              <th
-                scope="col"
-                className="px-6 py-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground"
-              >
-                Client
-              </th>
-              <th
-                scope="col"
-                className="px-6 py-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground"
-              >
-                AM
-              </th>
-              <th
-                scope="col"
-                className="px-6 py-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground"
-              >
-                Lens
-              </th>
-              <th
-                scope="col"
-                className="px-6 py-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground"
-              >
-                Refresh due
-              </th>
-              <th
-                scope="col"
-                className="px-6 py-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground"
-              >
-                Last edited
-              </th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-border">
-            {clients.map(client => (
-              <ClientRow key={client.id} client={client} />
-            ))}
-          </tbody>
-        </table>
+    <div className="space-y-4">
+      <div className="flex justify-end">
+        <Button
+          onClick={() => setIsDialogOpen(true)}
+          className="gap-2"
+          data-testid="add-client-header-button"
+        >
+          <Plus className="w-4 h-4" />
+          Add client
+        </Button>
       </div>
+      <div className="rounded-lg border border-border bg-card shadow-[0px_15px_30px_0px_rgba(0,0,0,0.07)] overflow-hidden">
+        {/* Desktop / tablet table */}
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="bg-muted/50">
+              <tr className="text-left">
+                <th
+                  scope="col"
+                  className="px-6 py-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground"
+                >
+                  Client
+                </th>
+                <th
+                  scope="col"
+                  className="px-6 py-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground"
+                >
+                  AM
+                </th>
+                <th
+                  scope="col"
+                  className="px-6 py-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground"
+                >
+                  Lens
+                </th>
+                <th
+                  scope="col"
+                  className="px-6 py-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground"
+                >
+                  Refresh due
+                </th>
+                <th
+                  scope="col"
+                  className="px-6 py-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground"
+                >
+                  Last edited
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {clients.map(client => (
+                <ClientRow key={client.id} client={client} />
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <AddClientDialog
+        open={isDialogOpen}
+        onClose={() => setIsDialogOpen(false)}
+      />
     </div>
   )
 }
@@ -253,7 +283,7 @@ function formatRelative(iso: string): string | null {
 // Empty state
 // ────────────────────────────────────────────────────────────
 
-function ClientsEmptyState() {
+function ClientsEmptyState({ onAddClient }: { onAddClient: () => void }) {
   return (
     <div className="bg-secondary rounded-xl border border-white/5 shadow-xl p-6 lg:p-10 relative overflow-hidden">
       <UsersRound className="absolute -right-8 -bottom-8 h-48 w-48 text-white opacity-5" />
@@ -270,12 +300,14 @@ function ClientsEmptyState() {
             row tracks Sample Lens → Interview → Q&amp;A → Master Lens progress,
             plus AM ownership and refresh cadence.
           </p>
-          {/* TODO(U9+): wire up the "Add your first client" CTA once the workspace
-              creation flow is scoped. v1 leaves creation to the existing
-              `/w/[workspaceId]` setup path (Mission Control). */}
-          <p className="text-[#DDE0E3]/70 text-xs">
-            Create a client workspace via Mission Control to populate this list.
-          </p>
+          <Button
+            onClick={onAddClient}
+            className="gap-2"
+            data-testid="add-client-empty-state-button"
+          >
+            <Plus className="w-4 h-4" />
+            Add your first client
+          </Button>
         </div>
       </div>
     </div>

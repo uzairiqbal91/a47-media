@@ -52,10 +52,8 @@ export default async function ClientsPage() {
             Internal CRM for the House Lens pipeline. Overdue refreshes show first.
           </p>
         </div>
-        {/*
-          TODO(U9+): add "New client" CTA once the workspace creation flow is
-          scoped. v1 leans on the existing `/w/[workspaceId]` setup path.
-        */}
+        {/* "Add client" CTA lives inside `ClientsIndexTable` so the empty state
+            and populated table share the same dialog state (U3). */}
       </div>
 
       {/* Table or empty state */}
