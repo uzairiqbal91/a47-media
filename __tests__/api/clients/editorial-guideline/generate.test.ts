@@ -19,6 +19,16 @@ describe('POST /api/clients/[workspaceId]/editorial-guideline/generate', () => {
   )
   it.todo('201 with { guideline_id, version_id, version_number, json_payload } on success')
   it.todo('writes a client_workspace_audit_log row with field=editorial_guideline_generated on success')
+  // B4 / rel-003: advisory lock — a double-fire returns 409 immediately
+  // without launching a second LLM run.
+  it.todo(
+    '409 with { error: generate_in_progress } when another generate is already running for this workspace (B4 / rel-003)',
+  )
+  // B4 / rel-003 guardrail: lock must release on LLM error so the next
+  // attempt is not stuck.
+  it.todo(
+    'releases the advisory lock even when the Config Seeder throws (B4 / rel-003)',
+  )
 
   it('exports maxDuration = 300 for the long-running Config Seeder', async () => {
     const mod = await import(

@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { createStaffWorkspaceClient } from '@/lib/workspace/staff-workspace-client'
+import {
+  createStaffWorkspaceSession,
+  staffSessionErrorResponse,
+} from '@/lib/workspace/staff-workspace-client'
 import { saveMasterLens } from '@/lib/clients/master-lens-saver'
 import {
   requireNumber,
@@ -45,12 +48,9 @@ export async function POST(request: NextRequest, { params }: Params) {
   }
 
   // ─── Staff cross-access ───
-  const session = await createStaffWorkspaceClient(workspaceId, user.id)
-  if (!session) {
-    return NextResponse.json(
-      { error: 'Workspace not found or staff access denied' },
-      { status: 403 }
-    )
+  const session = await createStaffWorkspaceSession(workspaceId, user.id)
+  if (!session.ok) {
+    return staffSessionErrorResponse(session)
   }
 
   // ─── Body validation (B3 / api-007 — uniform helpers) ───

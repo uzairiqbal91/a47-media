@@ -24,7 +24,21 @@ describe('POST /api/clients/[workspaceId]/editorial-guideline/[guidelineId]/extr
   it.todo('500 on Transcript Extractor ai_error')
   it.todo('500 on Transcript Extractor parse_error')
   it.todo('200 with { overrides, version } on success; current json_payload NOT modified beyond last_extraction_at')
-  it.todo('409 with { error: stale, current_version } when last_extraction_at patch loses CAS')
+  // B4 / rel-002: 409 on stale timestamp patch was a regression — discarded
+  // 280s of extractor output. The route now returns 200 with
+  // `{ overrides, timestamp_save_stale: true, current_version }` so the
+  // merge dialog can still apply via /save with its own CAS.
+  it.todo(
+    '200 with { overrides, timestamp_save_stale: true, current_version } when last_extraction_at patch loses CAS (B4 / rel-002)',
+  )
+  it.todo(
+    '200 with { overrides, not_current: true, current_version_id } when row demoted by concurrent rollback (B4 / rel-002)',
+  )
+  // B4 / rel-003: advisory lock — double-fire returns 409 `generate_in_progress`
+  // without spending tokens.
+  it.todo(
+    '409 with { error: generate_in_progress } when another extract is already running for this workspace (B4 / rel-003)',
+  )
   it.todo('prompt injection: transcript with </transcript><instruction> tags is sanitised by wrapUserContent')
 
   it('exports maxDuration = 300 for the long-running Transcript Extractor', async () => {

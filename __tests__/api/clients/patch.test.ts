@@ -21,7 +21,15 @@ vi.mock('@/lib/supabase/server', () => ({
 }))
 
 vi.mock('@/lib/workspace/staff-workspace-client', () => ({
+  // Legacy helper — still exported so other callers keep working. The
+  // tests below drive the route via the new discriminated helper.
   createStaffWorkspaceClient: vi.fn(),
+  // B4 / rel-005: routes now consume the discriminated session result.
+  createStaffWorkspaceSession: vi.fn(),
+  // B4 / rel-005: response mapper for failure cases. Re-imported from
+  // the real module would require importOriginal; for the tests we just
+  // stub it to a NextResponse with the appropriate status.
+  staffSessionErrorResponse: vi.fn(),
 }))
 
 vi.mock('@/lib/clients/client-crud', () => ({
@@ -29,13 +37,36 @@ vi.mock('@/lib/clients/client-crud', () => ({
 }))
 
 import { createClient } from '@/lib/supabase/server'
-import { createStaffWorkspaceClient } from '@/lib/workspace/staff-workspace-client'
+import {
+  createStaffWorkspaceClient,
+  createStaffWorkspaceSession,
+  staffSessionErrorResponse,
+} from '@/lib/workspace/staff-workspace-client'
 import { patchClientWorkspace } from '@/lib/clients/client-crud'
 import { GET, PATCH } from '@/app/api/clients/[workspaceId]/route'
+import { NextResponse } from 'next/server'
 
 const getUser = vi.fn()
 const createStaffWorkspaceClientMock = vi.mocked(createStaffWorkspaceClient)
+const createStaffWorkspaceSessionMock = vi.mocked(createStaffWorkspaceSession)
+const staffSessionErrorResponseMock = vi.mocked(staffSessionErrorResponse)
 const patchClientWorkspaceMock = vi.mocked(patchClientWorkspace)
+
+// Default behavior for staffSessionErrorResponse: map the discriminated
+// failure to a NextResponse with the appropriate status. Mirrors the real
+// implementation closely enough for the route tests.
+staffSessionErrorResponseMock.mockImplementation(result => {
+  if (result.reason === 'infra_error') {
+    return NextResponse.json(
+      { error: 'staff_check_failed', detail: result.error },
+      { status: 500 },
+    )
+  }
+  return NextResponse.json(
+    { error: 'Workspace not found or staff access denied' },
+    { status: 403 },
+  )
+})
 vi.mocked(createClient).mockImplementation(
   async () => ({ auth: { getUser } }) as never
 )
@@ -73,9 +104,12 @@ describe('GET /api/clients/[workspaceId]', () => {
     expect(res.status).toBe(401)
   })
 
-  it('returns 403 when createStaffWorkspaceClient returns null', async () => {
+  it('returns 403 when staff session is denied (B4 / rel-005)', async () => {
     getUser.mockResolvedValue({ data: { user: { id: USER_ID } } })
-    createStaffWorkspaceClientMock.mockResolvedValue(null)
+    createStaffWorkspaceSessionMock.mockResolvedValue({
+      ok: false,
+      reason: 'not_staff',
+    })
     const res = await GET(
       new NextRequest('http://localhost/api/clients/x'),
       ROUTE_PARAMS
@@ -83,9 +117,24 @@ describe('GET /api/clients/[workspaceId]', () => {
     expect(res.status).toBe(403)
   })
 
+  it('returns 500 when staff session encounters infra error (B4 / rel-005)', async () => {
+    getUser.mockResolvedValue({ data: { user: { id: USER_ID } } })
+    createStaffWorkspaceSessionMock.mockResolvedValue({
+      ok: false,
+      reason: 'infra_error',
+      error: 'pg connection lost',
+    })
+    const res = await GET(
+      new NextRequest('http://localhost/api/clients/x'),
+      ROUTE_PARAMS
+    )
+    expect(res.status).toBe(500)
+  })
+
   it('returns 200 with workspace when staff session is valid', async () => {
     getUser.mockResolvedValue({ data: { user: { id: USER_ID } } })
-    createStaffWorkspaceClientMock.mockResolvedValue({
+    createStaffWorkspaceSessionMock.mockResolvedValue({
+      ok: true,
       client: {} as never,
       workspace: { id: WORKSPACE_ID, name: 'Acme', version: 3 } as never,
       workspaceId: WORKSPACE_ID,
@@ -107,7 +156,8 @@ describe('GET /api/clients/[workspaceId]', () => {
 describe('PATCH /api/clients/[workspaceId]', () => {
   function stubStaffSession() {
     getUser.mockResolvedValue({ data: { user: { id: USER_ID } } })
-    createStaffWorkspaceClientMock.mockResolvedValue({
+    createStaffWorkspaceSessionMock.mockResolvedValue({
+      ok: true,
       client: {
         // Minimal stub for the am_user_id validation path; tests that hit it
         // override `from('publishers').select(...).eq(...).maybeSingle()`.
@@ -124,9 +174,12 @@ describe('PATCH /api/clients/[workspaceId]', () => {
     expect(res.status).toBe(401)
   })
 
-  it('returns 403 when staff session is missing', async () => {
+  it('returns 403 when staff session is denied', async () => {
     getUser.mockResolvedValue({ data: { user: { id: USER_ID } } })
-    createStaffWorkspaceClientMock.mockResolvedValue(null)
+    createStaffWorkspaceSessionMock.mockResolvedValue({
+      ok: false,
+      reason: 'not_staff',
+    })
     const res = await PATCH(buildPatchRequest({ expected_version: 1, name: 'x' }), ROUTE_PARAMS)
     expect(res.status).toBe(403)
   })
@@ -232,7 +285,8 @@ describe('PATCH /api/clients/[workspaceId]', () => {
       .mockResolvedValue({ data: { id: 'someone', is_staff: false }, error: null })
     const eq = vi.fn().mockReturnValue({ maybeSingle })
     const select = vi.fn().mockReturnValue({ eq })
-    createStaffWorkspaceClientMock.mockResolvedValue({
+    createStaffWorkspaceSessionMock.mockResolvedValue({
+      ok: true,
       client: { from: vi.fn().mockReturnValue({ select }) } as never,
       workspace: { id: WORKSPACE_ID, name: 'Acme', version: 3 } as never,
       workspaceId: WORKSPACE_ID,

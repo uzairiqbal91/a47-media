@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { createStaffWorkspaceClient } from '@/lib/workspace/staff-workspace-client'
+import {
+  createStaffWorkspaceSession,
+  staffSessionErrorResponse,
+} from '@/lib/workspace/staff-workspace-client'
 import { generateEditorialGuidelineDraft } from '@/lib/clients/editorial-guideline-seeder'
 import {
   upsertEditorialGuideline,
@@ -9,6 +12,7 @@ import {
 import { writeAuditLog } from '@/lib/clients/audit-log'
 import { EDITORIAL_GUIDELINE_SECTION_SPEC } from '@/lib/clients/editorial-guideline-schema'
 import { getMasterLensMarkdown } from '@/lib/clients/lens-persistence'
+import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
 
 /**
  * POST /api/clients/[workspaceId]/editorial-guideline/generate
@@ -28,6 +32,10 @@ import { getMasterLensMarkdown } from '@/lib/clients/lens-persistence'
  * 400 → `{ error: 'no_definitive_master_lens' }` — gate failed
  * 401 → unauthenticated
  * 403 → not staff, or workspace missing / archived
+ * 409 → `{ error: 'generate_in_progress' }` — another generate is currently
+ *       running for this workspace (B4 / rel-003 advisory lock). The AM
+ *       should wait for the in-flight run to complete (or fail) before
+ *       retrying. Most often happens on a double-click of the button.
  * 422 → `{ error: 'validation_error', details: { missing, extra,
  *       type_mismatches } }` — Config Seeder output failed schema validation
  *       (permanent — do NOT retry; per B3 / api-010, 5xx implies retry-after
@@ -53,12 +61,9 @@ export async function POST(_req: NextRequest, { params }: Params) {
   }
 
   // ─── Staff cross-access ───
-  const session = await createStaffWorkspaceClient(workspaceId, user.id)
-  if (!session) {
-    return NextResponse.json(
-      { error: 'Workspace not found or staff access denied' },
-      { status: 403 },
-    )
+  const session = await createStaffWorkspaceSession(workspaceId, user.id)
+  if (!session.ok) {
+    return staffSessionErrorResponse(session)
   }
 
   const workspace = session.workspace as {
@@ -136,88 +141,105 @@ export async function POST(_req: NextRequest, { params }: Params) {
     primary_beats: workspace.primary_beats ?? [],
   }
 
-  // ─── Run the orchestrator ───
-  const result = await generateEditorialGuidelineDraft(session.client, {
-    workspaceId,
-    masterLensMarkdown: masterLensMd,
-    sampleInputs,
-    lensInterview: {
-      transcript: interview.transcript,
-      answers: interview.captured_answers,
-    },
-    clientMetadata,
-    createdByUserId: user.id,
-    sections: EDITORIAL_GUIDELINE_SECTION_SPEC,
-  })
-
-  if (result.status === 'ai_error') {
-    return NextResponse.json(
-      { error: 'ai_error', detail: result.message },
-      { status: 500 },
-    )
-  }
-  if (result.status === 'validation_error') {
-    // B3 / api-010: permanent schema-validation failures return 422
-    // (Unprocessable Entity). 5xx implies retry-after semantics, which is
-    // wrong here — the Config Seeder produced a payload that will never
-    // satisfy the spec without prompt + spec changes upstream.
-    return NextResponse.json(
-      {
-        error: 'validation_error',
-        details: {
-          missing: result.missing,
-          extra: result.extra,
-          type_mismatches: result.typeMismatches,
-        },
-      },
-      { status: 422 },
-    )
-  }
-
-  // ─── Persist: upsert parent + insert version ───
-  let guidelineId: string
-  let versionRow
-  try {
-    const upsert = await upsertEditorialGuideline(session.client, {
+  // ─── In-flight lock (B4 / rel-003): serialise concurrent generates per
+  //      workspace. The lock is keyed on (workspaceId, op) — separate ops
+  //      on the same workspace don't contend. A double-click here returns
+  //      409 `{error: 'generate_in_progress'}` without touching the LLM.
+  //      The lock is released by withAdvisoryLock's finally even on
+  //      throw, so a partial LLM failure doesn't strand the lock.
+  const lockKey = hashLockKey(`${workspaceId}:editorial_guideline:generate`)
+  const locked = await withAdvisoryLock(session.client, lockKey, async () => {
+    // ─── Run the orchestrator ───
+    const result = await generateEditorialGuidelineDraft(session.client, {
       workspaceId,
+      masterLensMarkdown: masterLensMd,
+      sampleInputs,
+      lensInterview: {
+        transcript: interview.transcript,
+        answers: interview.captured_answers,
+      },
+      clientMetadata,
       createdByUserId: user.id,
+      sections: EDITORIAL_GUIDELINE_SECTION_SPEC,
     })
-    guidelineId = upsert.id
 
-    versionRow = await insertGuidelineVersion(session.client, {
-      guidelineId,
-      jsonPayload: result.payload as unknown as Record<string, unknown>,
-      createdByUserId: user.id,
+    if (result.status === 'ai_error') {
+      return NextResponse.json(
+        { error: 'ai_error', detail: result.message },
+        { status: 500 },
+      )
+    }
+    if (result.status === 'validation_error') {
+      // B3 / api-010: permanent schema-validation failures return 422
+      // (Unprocessable Entity). 5xx implies retry-after semantics, which is
+      // wrong here — the Config Seeder produced a payload that will never
+      // satisfy the spec without prompt + spec changes upstream.
+      return NextResponse.json(
+        {
+          error: 'validation_error',
+          details: {
+            missing: result.missing,
+            extra: result.extra,
+            type_mismatches: result.typeMismatches,
+          },
+        },
+        { status: 422 },
+      )
+    }
+
+    // ─── Persist: upsert parent + insert version ───
+    let guidelineId: string
+    let versionRow
+    try {
+      const upsert = await upsertEditorialGuideline(session.client, {
+        workspaceId,
+        createdByUserId: user.id,
+      })
+      guidelineId = upsert.id
+
+      versionRow = await insertGuidelineVersion(session.client, {
+        guidelineId,
+        jsonPayload: result.payload as unknown as Record<string, unknown>,
+        createdByUserId: user.id,
+      })
+    } catch (err) {
+      return NextResponse.json(
+        {
+          error: 'Failed to persist editorial guideline version',
+          detail: (err as Error).message,
+        },
+        { status: 500 },
+      )
+    }
+
+    // ─── Audit row (best-effort) ───
+    await writeAuditLog(session.client, {
+      workspaceId,
+      field: 'editorial_guideline_generated',
+      oldValue: null,
+      newValue: {
+        version_id: versionRow.id,
+        version_number: versionRow.version_number,
+      },
+      changedByUserId: user.id,
     })
-  } catch (err) {
+
     return NextResponse.json(
       {
-        error: 'Failed to persist editorial guideline version',
-        detail: (err as Error).message,
+        guideline_id: guidelineId,
+        version_id: versionRow.id,
+        version_number: versionRow.version_number,
+        json_payload: versionRow.json_payload,
       },
-      { status: 500 },
+      { status: 201 },
     )
-  }
-
-  // ─── Audit row (best-effort) ───
-  await writeAuditLog(session.client, {
-    workspaceId,
-    field: 'editorial_guideline_generated',
-    oldValue: null,
-    newValue: {
-      version_id: versionRow.id,
-      version_number: versionRow.version_number,
-    },
-    changedByUserId: user.id,
   })
 
-  return NextResponse.json(
-    {
-      guideline_id: guidelineId,
-      version_id: versionRow.id,
-      version_number: versionRow.version_number,
-      json_payload: versionRow.json_payload,
-    },
-    { status: 201 },
-  )
+  if (!locked.acquired) {
+    return NextResponse.json(
+      { error: 'generate_in_progress' },
+      { status: 409 },
+    )
+  }
+  return locked.result
 }

@@ -138,10 +138,36 @@ export function EditorialGuidelineEditor({
     // may be mid-edit.
   }, [version, payload])
 
-  // Clean up the timer on unmount.
+  // Flush-on-unmount (rel-006 / B4). If the user navigates while a
+  // debounce window is open and a non-empty pendingPatchRef is sitting in
+  // memory, fire the save one final time before we tear down. We can't
+  // await inside a synchronous cleanup, so `void onPatchRef.current(...)`
+  // fire-and-forgets; the browser keeps the in-flight fetch alive briefly
+  // (best-effort — see use-debounced-save.ts JSDoc for the same trade-off
+  // discussion).
   useEffect(() => {
     return () => {
-      if (timerRef.current) clearTimeout(timerRef.current)
+      // Clear the timer first so the debounced fire doesn't double-send.
+      if (timerRef.current) {
+        clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+      const patch = pendingPatchRef.current
+      if (!patch || Object.keys(patch).length === 0) return
+      // Snapshot + drain so any later (extremely unlikely post-unmount)
+      // mutation cannot retain the same reference.
+      const snapshot: EditorialGuidelineSectionsPatch = {}
+      for (const [sectionId, sectionPatch] of Object.entries(patch)) {
+        snapshot[sectionId] = { fields: { ...sectionPatch.fields } }
+      }
+      pendingPatchRef.current = {}
+      // Fire-and-forget — errors swallowed; the next mount will re-fetch
+      // and surface any persisted-or-not divergence.
+      try {
+        void onPatchRef.current(snapshot, 'am_inline')
+      } catch {
+        // Defensive: a sync throw here would crash React's unmount path.
+      }
     }
   }, [])
 

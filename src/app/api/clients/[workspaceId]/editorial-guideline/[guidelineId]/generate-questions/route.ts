@@ -1,11 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { createStaffWorkspaceClient } from '@/lib/workspace/staff-workspace-client'
+import {
+  createStaffWorkspaceSession,
+  staffSessionErrorResponse,
+} from '@/lib/workspace/staff-workspace-client'
 import { generateOperationalQuestions } from '@/lib/clients/editorial-guideline-question-generator'
 import { saveGuidelineInPlace } from '@/lib/clients/editorial-guideline-saver'
 import { getMasterLensMarkdown } from '@/lib/clients/lens-persistence'
 import type { EditorialGuidelinePayload } from '@/lib/clients/editorial-guideline-types'
 import { requireNumber, invalidBodyResponse } from '@/lib/api/validate-body'
+import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
 
 /**
  * POST /api/clients/[workspaceId]/editorial-guideline/[guidelineId]/generate-questions
@@ -23,7 +27,12 @@ import { requireNumber, invalidBodyResponse } from '@/lib/api/validate-body'
  * 401 → unauthenticated
  * 403 → not staff, or workspace missing / archived
  * 409 → `{ error: 'stale', current_version }` — CAS lost on the save path
- * 500 → AI failure or parse failure
+ *       OR `{ error: 'generate_in_progress' }` — another generate-questions
+ *       call is already running for this workspace (B4 / rel-003).
+ * 500 → AI failure or parse failure. On AI/parse error, the route makes a
+ *       best-effort patch to write `last_question_set_attempt` on the
+ *       current draft so the AM has a trace (B4 / rel-007). The failure
+ *       still returns 500 — the question_set itself is unchanged.
  */
 
 export const maxDuration = 180
@@ -45,12 +54,9 @@ export async function POST(request: NextRequest, { params }: Params) {
   }
 
   // ─── Staff cross-access ───
-  const session = await createStaffWorkspaceClient(workspaceId, user.id)
-  if (!session) {
-    return NextResponse.json(
-      { error: 'Workspace not found or staff access denied' },
-      { status: 403 },
-    )
+  const session = await createStaffWorkspaceSession(workspaceId, user.id)
+  if (!session.ok) {
+    return staffSessionErrorResponse(session)
   }
 
   // ─── Verify guideline belongs to workspace ───
@@ -119,68 +125,114 @@ export async function POST(request: NextRequest, { params }: Params) {
         {},
     ) ?? ''
 
-  // ─── Run the orchestrator ───
-  const result = await generateOperationalQuestions(session.client, {
-    currentPayload: versionRow.json_payload,
-    masterLensMarkdown,
-  })
+  // ─── In-flight lock (B4 / rel-003) wraps both the LLM call AND the
+  //      failure-metadata persist so a double-click can't have one branch
+  //      stamping `last_question_set_attempt: ai_error` over the other's
+  //      successful `ok` status.
+  const lockKey = hashLockKey(
+    `${workspaceId}:editorial_guideline_questions:generate`,
+  )
+  const locked = await withAdvisoryLock(session.client, lockKey, async () => {
+    // ─── Run the orchestrator ───
+    const result = await generateOperationalQuestions(session.client, {
+      currentPayload: versionRow.json_payload,
+      masterLensMarkdown,
+    })
 
-  if (result.status === 'ai_error') {
-    return NextResponse.json(
-      { error: 'ai_error', detail: result.message },
-      { status: 500 },
-    )
-  }
-  if (result.status === 'parse_error') {
-    return NextResponse.json(
-      { error: 'parse_error', detail: result.message },
-      { status: 500 },
-    )
-  }
+    if (result.status === 'ai_error' || result.status === 'parse_error') {
+      // B4 / rel-007: persist the failure metadata so the AM has a trace
+      // when they reload. Best-effort — if the metadata-only save also
+      // fails (e.g. concurrent rollback bumped CAS), we still surface the
+      // original AI error. The patch only touches `last_question_set_attempt`,
+      // so a CAS race against a real edit is benign — at worst the AM
+      // doesn't see the failure trace on the next reload.
+      const attemptPatch = {
+        last_question_set_attempt: {
+          at: new Date().toISOString(),
+          status: result.status,
+          error: result.message.slice(0, 500),
+        },
+      }
+      const traceSaved = await saveGuidelineInPlace(session.client, {
+        versionId: versionRow.id,
+        jsonPayloadPatch: attemptPatch,
+        expectedVersion: expectedVersionResult.value,
+        editSource: 'am_inline',
+      })
+      if (traceSaved.status !== 'ok') {
+        // Log so ops can see if the trace-save loses CAS frequently;
+        // don't fail the route — the AI error is the actual story.
+        console.warn(
+          '[generate-questions] failed to persist last_question_set_attempt trace',
+          { versionId: versionRow.id, traceStatus: traceSaved.status },
+        )
+      }
+      return NextResponse.json(
+        { error: result.status, detail: result.message },
+        { status: 500 },
+      )
+    }
 
-  // ─── Patch question_set in-place via the CAS save path ───
-  const saved = await saveGuidelineInPlace(session.client, {
-    versionId: versionRow.id,
-    jsonPayloadPatch: { question_set: result.questionSet },
-    expectedVersion: expectedVersionResult.value,
-    editSource: 'am_inline',
-  })
-
-  if (saved.status === 'not_found') {
-    return NextResponse.json(
-      { error: 'Editorial guideline version not found' },
-      { status: 404 },
-    )
-  }
-  if (saved.status === 'stale') {
-    return NextResponse.json(
-      { error: 'stale', current_version: saved.currentVersion },
-      { status: 409 },
-    )
-  }
-  if (saved.status === 'not_current') {
-    // C-002: the row was demoted by a concurrent rollback. 409 + new row id
-    // so the client can navigate.
-    return NextResponse.json(
-      {
-        error: 'not_current',
-        current_version_id: saved.currentVersionId,
-        current_version: saved.currentVersion,
+    // ─── Patch question_set in-place via the CAS save path ───
+    // Clear the failure trace on success — `last_question_set_attempt: ok`
+    // overwrites any stale `ai_error` from a previous failed attempt.
+    const saved = await saveGuidelineInPlace(session.client, {
+      versionId: versionRow.id,
+      jsonPayloadPatch: {
+        question_set: result.questionSet,
+        last_question_set_attempt: {
+          at: new Date().toISOString(),
+          status: 'ok',
+        },
       },
+      expectedVersion: expectedVersionResult.value,
+      editSource: 'am_inline',
+    })
+
+    if (saved.status === 'not_found') {
+      return NextResponse.json(
+        { error: 'Editorial guideline version not found' },
+        { status: 404 },
+      )
+    }
+    if (saved.status === 'stale') {
+      return NextResponse.json(
+        { error: 'stale', current_version: saved.currentVersion },
+        { status: 409 },
+      )
+    }
+    if (saved.status === 'not_current') {
+      // C-002: the row was demoted by a concurrent rollback. 409 + new row id
+      // so the client can navigate.
+      return NextResponse.json(
+        {
+          error: 'not_current',
+          current_version_id: saved.currentVersionId,
+          current_version: saved.currentVersion,
+        },
+        { status: 409 },
+      )
+    }
+    if (saved.status === 'needs_tech_immutable') {
+      // Unreachable for question_set (top-level field, no §13 mapping) but
+      // typed-exhaustive: surface the same shape so we don't silently swallow.
+      return NextResponse.json(
+        { error: 'needs_tech_immutable', field_key: saved.fieldKey },
+        { status: 400 },
+      )
+    }
+
+    return NextResponse.json({
+      question_set: result.questionSet,
+      version: saved.newVersion,
+    })
+  })
+
+  if (!locked.acquired) {
+    return NextResponse.json(
+      { error: 'generate_in_progress' },
       { status: 409 },
     )
   }
-  if (saved.status === 'needs_tech_immutable') {
-    // Unreachable for question_set (top-level field, no §13 mapping) but
-    // typed-exhaustive: surface the same shape so we don't silently swallow.
-    return NextResponse.json(
-      { error: 'needs_tech_immutable', field_key: saved.fieldKey },
-      { status: 400 },
-    )
-  }
-
-  return NextResponse.json({
-    question_set: result.questionSet,
-    version: saved.newVersion,
-  })
+  return locked.result
 }

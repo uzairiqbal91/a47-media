@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { createStaffWorkspaceClient } from '@/lib/workspace/staff-workspace-client'
+import {
+  createStaffWorkspaceSession,
+  staffSessionErrorResponse,
+} from '@/lib/workspace/staff-workspace-client'
 import { approveCurrentVersion } from '@/lib/clients/editorial-guideline-approve'
 import { EDITORIAL_GUIDELINE_SECTION_SPEC } from '@/lib/clients/editorial-guideline-schema'
 import {
@@ -53,12 +56,9 @@ export async function POST(request: NextRequest, { params }: Params) {
   }
 
   // ─── Staff cross-access ───
-  const session = await createStaffWorkspaceClient(workspaceId, user.id)
-  if (!session) {
-    return NextResponse.json(
-      { error: 'Workspace not found or staff access denied' },
-      { status: 403 },
-    )
+  const session = await createStaffWorkspaceSession(workspaceId, user.id)
+  if (!session.ok) {
+    return staffSessionErrorResponse(session)
   }
 
   // ─── Verify guideline belongs to workspace ───

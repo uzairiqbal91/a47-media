@@ -271,6 +271,19 @@ export function EditorialGuidelineStep({
           },
         )
         if (res.status === 409) {
+          // 409 now exclusively means the in-flight advisory lock is held
+          // (B4 / rel-003). The "extractor lost CAS on the timestamp
+          // patch" path is no longer a 409 (B4 / rel-002 — overrides are
+          // returned as 200 with `timestamp_save_stale: true`).
+          const body = (await res.json().catch(() => ({}))) as {
+            error?: string
+          }
+          if (body.error === 'generate_in_progress') {
+            toast.error(
+              'Another extraction is in progress. Wait for it to finish before retrying.',
+            )
+            return
+          }
           toast.error(
             'Another staff member has edited. Reload to see latest.',
             {
@@ -291,11 +304,29 @@ export function EditorialGuidelineStep({
           toast.error(body.error ?? `Extraction failed (${res.status})`)
           return
         }
-        const body = (await res.json()) as { overrides: FieldOverride[] }
-        // Re-fetch in the background so the version-bump from
-        // `last_extraction_at` lands; do not block the merge dialog.
+        const body = (await res.json()) as {
+          overrides: FieldOverride[]
+          // B4 / rel-002: present and truthy when the extractor succeeded
+          // but the `last_extraction_at` patch lost CAS. Overrides are
+          // still actionable — the merge dialog's /save uses its own
+          // expected_version. We still re-fetch (router.refresh +
+          // version-history GET) so the AM sees the AM's concurrent edit
+          // landed during the extraction.
+          timestamp_save_stale?: boolean
+        }
+        // Always re-fetch so the version-bump from last_extraction_at AND
+        // any concurrent edit that landed during the 280s LLM run both
+        // surface. Do this BEFORE opening the merge dialog so the dialog's
+        // currentPayload reflects the latest state.
         await refetchEverything()
         setMergeDialogOverrides(body.overrides ?? [])
+        if (body.timestamp_save_stale) {
+          // Surface a hint so the AM knows their concurrent edit was
+          // picked up — without it the apply could feel surprising.
+          toast.info(
+            'Extracted overrides — a concurrent edit landed during extraction. Review against the latest draft.',
+          )
+        }
       } catch (err) {
         toast.error((err as Error).message || 'Extraction failed')
       } finally {
@@ -604,6 +635,15 @@ export function EditorialGuidelineStep({
     Array.isArray(
       (questionSet as { blocks?: unknown }).blocks,
     )
+  // B4 / rel-007: surface the last question-generator attempt outcome so the
+  // AM has a trace when the AI errored. Only render the failed-attempt
+  // banner when the most recent attempt failed AND the AM hasn't yet
+  // regenerated successfully.
+  const lastQuestionSetAttempt = payload.last_question_set_attempt
+  const lastAttemptFailed =
+    lastQuestionSetAttempt !== null &&
+    lastQuestionSetAttempt !== undefined &&
+    lastQuestionSetAttempt.status !== 'ok'
   const editsSinceApproval =
     version.is_approved &&
     version.version_at_approval !== null &&
@@ -722,6 +762,35 @@ export function EditorialGuidelineStep({
             )}
           </Button>
         </div>
+
+        {lastAttemptFailed && (
+          <div
+            className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive flex items-start gap-2"
+            role="status"
+          >
+            <AlertCircle
+              className="w-3.5 h-3.5 mt-0.5 shrink-0"
+              aria-hidden="true"
+            />
+            <div className="space-y-0.5">
+              <p className="font-semibold">
+                Last attempt failed
+                {lastQuestionSetAttempt?.at &&
+                  ` — ${formatApprovedAt(lastQuestionSetAttempt.at)}`}
+              </p>
+              <p className="text-destructive/80">
+                {lastQuestionSetAttempt?.status === 'ai_error'
+                  ? 'AI generation failed.'
+                  : 'AI output failed validation.'}
+                {lastQuestionSetAttempt?.error
+                  ? ` Detail: ${lastQuestionSetAttempt.error}`
+                  : ''}{' '}
+                Click {hasQuestionSet ? '"Regenerate questions"' : '"Generate operational questions"'}{' '}
+                to try again.
+              </p>
+            </div>
+          </div>
+        )}
 
         {hasQuestionSet && (
           <QuestionSetAccordion

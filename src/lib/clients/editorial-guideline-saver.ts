@@ -111,12 +111,18 @@ function isKnownFieldKey(fieldKey: string): boolean {
  * than merged into `json_payload`. `schema_version` is intentionally
  * read-only post-creation — bumping schema is a migration concern, not a
  * runtime patch.
+ *
+ * `last_question_set_attempt` (B4 / rel-007) is written by the
+ * generate-questions route on both success and failure so the AM has a
+ * trace when the Question Generator AI fails — without an allowlist
+ * entry the patch would be silently dropped.
  */
 const ALLOWED_TOP_LEVEL_KEYS = new Set<string>([
   'sections',
   'question_set',
   'transcript_draft',
   'last_extraction_at',
+  'last_question_set_attempt',
 ])
 
 /** `schema_version` is acknowledged but never overwritten via patch. */

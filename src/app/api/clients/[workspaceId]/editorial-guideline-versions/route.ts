@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { createStaffWorkspaceClient } from '@/lib/workspace/staff-workspace-client'
+import {
+  createStaffWorkspaceSession,
+  staffSessionErrorResponse,
+} from '@/lib/workspace/staff-workspace-client'
 import { getGuidelineVersionHistory } from '@/lib/clients/editorial-guideline-persistence'
 
 /**
@@ -33,12 +36,9 @@ export async function GET(_req: NextRequest, { params }: Params) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const session = await createStaffWorkspaceClient(workspaceId, user.id)
-  if (!session) {
-    return NextResponse.json(
-      { error: 'Workspace not found or staff access denied' },
-      { status: 403 },
-    )
+  const session = await createStaffWorkspaceSession(workspaceId, user.id)
+  if (!session.ok) {
+    return staffSessionErrorResponse(session)
   }
 
   try {

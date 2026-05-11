@@ -39,6 +39,30 @@ export interface EditorialGuidelinePayload {
   transcript_draft: string | null
   /** ISO timestamp of the last successful extractor run; null on a never-extracted guideline. */
   last_extraction_at: string | null
+  /**
+   * Last question-generator attempt outcome (B4 / rel-007). Recorded on
+   * both success and failure so the AM has a trace when the AI errors —
+   * without this, the UI would render "no question set" on reload with no
+   * clue why. Cleared on the next successful question set persist (the
+   * generator route overwrites `question_set` plus this field together).
+   *
+   * Optional + nullable because pre-rel-007 drafts may not have it.
+   */
+  last_question_set_attempt?: QuestionSetAttempt | null
+}
+
+/**
+ * Outcome record for the Operational Question Generator. Written by the
+ * `[guidelineId]/generate-questions` route on both success and failure
+ * so the AM's UI can surface "last attempt at X — succeeded / failed
+ * because Y". Cleared on the next successful question-set persist.
+ */
+export interface QuestionSetAttempt {
+  /** ISO timestamp the attempt finished. */
+  at: string
+  status: 'ok' | 'ai_error' | 'parse_error'
+  /** Error detail when status != 'ok'. Bounded to ~500 chars by the route. */
+  error?: string | null
 }
 
 /** Per-section payload — fields keyed by FieldDescriptor.key. */

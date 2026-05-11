@@ -237,6 +237,64 @@ describe('<EditorialGuidelineEditor>', () => {
     })
   })
 
+  it('flush-on-unmount: fires the pending patch when the user navigates mid-debounce (B4 / rel-006)', async () => {
+    const onPatch = vi
+      .fn()
+      .mockResolvedValue({ version: 2, payload: emptyPayload() })
+    const { unmount } = render(
+      <EditorialGuidelineEditor
+        workspaceId="w1"
+        guidelineId="g1"
+        payload={emptyPayload()}
+        version={1}
+        onPatch={onPatch}
+        onError={vi.fn()}
+        debounceMs={1000}
+      />
+    )
+    expandSection(/6\. Voice operational constraints/i)
+    const input = document.getElementById(
+      'field-section_6-headline_word_count_target'
+    ) as HTMLInputElement
+    fireEvent.change(input, { target: { value: '8-12' } })
+
+    // Mid-debounce — saver hasn't fired yet
+    await act(async () => {
+      vi.advanceTimersByTime(200)
+    })
+    expect(onPatch).not.toHaveBeenCalled()
+
+    // Unmount during the debounce window — flush should fire the patch
+    unmount()
+    expect(onPatch).toHaveBeenCalledTimes(1)
+    const [patch, source] = onPatch.mock.calls[0]
+    expect(source).toBe('am_inline')
+    expect(patch).toEqual({
+      section_6: {
+        fields: {
+          'section_6.headline_word_count_target': { value: '8-12' },
+        },
+      },
+    })
+  })
+
+  it('flush-on-unmount: no fire when there is no pending patch', async () => {
+    const onPatch = vi.fn()
+    const { unmount } = render(
+      <EditorialGuidelineEditor
+        workspaceId="w1"
+        guidelineId="g1"
+        payload={emptyPayload()}
+        version={1}
+        onPatch={onPatch}
+        onError={vi.fn()}
+        debounceMs={1000}
+      />
+    )
+    unmount()
+    expect(onPatch).not.toHaveBeenCalled()
+  })
+
   it('409 stale response routes to onError({type: "stale"})', async () => {
     const onPatch = vi.fn().mockResolvedValue({ stale: true, currentVersion: 5 })
     const onError = vi.fn()

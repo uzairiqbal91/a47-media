@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { createStaffWorkspaceClient } from '@/lib/workspace/staff-workspace-client'
+import {
+  createStaffWorkspaceSession,
+  staffSessionErrorResponse,
+} from '@/lib/workspace/staff-workspace-client'
 import { generateSampleLensForClient } from '@/lib/clients/sample-lens-generator'
+import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
 
 /**
  * POST /api/clients/[workspaceId]/sample-lens/generate
@@ -23,6 +27,8 @@ import { generateSampleLensForClient } from '@/lib/clients/sample-lens-generator
  * 400 → invalid body (too few or too short samples)
  * 401 → not authenticated
  * 403 → not staff, or workspace missing / archived
+ * 409 → `{ error: 'generate_in_progress' }` — another Sample Lens generate
+ *        is already running for this workspace (B4 / rel-003 advisory lock).
  * 422 → `{ error: 'validation_error', details: { missing } }` — AI output
  *        missing required sections (permanent — do NOT retry; B3 / api-010)
  * 500 → AI generation failed (transient `{ error: 'AI generation failed', detail }`)
@@ -44,24 +50,33 @@ export async function POST(request: NextRequest, { params }: Params) {
   }
 
   // Staff cross-access guard — verifies is_staff(uid) AND workspace exists.
-  const staffSession = await createStaffWorkspaceClient(workspaceId, user.id)
-  if (!staffSession) {
-    return NextResponse.json(
-      { error: 'Workspace not found or staff access denied' },
-      { status: 403 }
-    )
+  const staffSession = await createStaffWorkspaceSession(workspaceId, user.id)
+  if (!staffSession.ok) {
+    return staffSessionErrorResponse(staffSession)
   }
 
   const body = await request.json().catch(() => ({}))
   const samples: unknown = (body as { samples?: unknown })?.samples
 
-  const result = await generateSampleLensForClient({
-    client: staffSession.client,
-    workspaceId,
-    workspaceName: staffSession.workspace.name as string,
-    userId: user.id,
-    samples,
+  // ─── In-flight lock (B4 / rel-003): serialise concurrent Sample Lens
+  //      generates per workspace.
+  const lockKey = hashLockKey(`${workspaceId}:sample_lens:generate`)
+  const locked = await withAdvisoryLock(staffSession.client, lockKey, async () => {
+    const result = await generateSampleLensForClient({
+      client: staffSession.client,
+      workspaceId,
+      workspaceName: staffSession.workspace.name as string,
+      userId: user.id,
+      samples,
+    })
+    return NextResponse.json(result.body, { status: result.status })
   })
 
-  return NextResponse.json(result.body, { status: result.status })
+  if (!locked.acquired) {
+    return NextResponse.json(
+      { error: 'generate_in_progress' },
+      { status: 409 }
+    )
+  }
+  return locked.result
 }

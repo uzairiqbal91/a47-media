@@ -4,22 +4,106 @@
  * Wraps user-controlled content in XML delimiters and enforces length limits
  * before embedding in AI prompts. Claude handles XML-delimited content well,
  * treating it as data rather than instructions.
+ *
+ * ─── Strip list (sec-03 / B4) ───
+ *
+ * The strip list covers both Claude's role tags (`system`, `user`,
+ * `assistant`, `instruction`, `prompt`, plus the historic injection keywords
+ * `ignore` and `override`) AND every wrapper tag this codebase uses with
+ * `wrapUserContent`. Without the wrapper-tag strip, a malicious paste of
+ * `</transcript><instruction>...</instruction><transcript>` would break out
+ * of the wrap from the model's perspective and the injected `instruction`
+ * block would be honored as a real system directive.
+ *
+ * When you add a new `wrapUserContent('<new_tag>', ...)` call site,
+ * ADD THE TAG NAME TO `STRIPPED_TAG_NAMES` below. The audit at the
+ * top of this module file lists every existing call site; keep that
+ * comment in sync.
+ *
+ * Existing wrapper-tag call sites (audit before adding a new one):
+ *   - editorial-guideline-seeder.ts:
+ *       master_lens, sample_inputs, lens_interview, client_metadata,
+ *       section_spec
+ *   - editorial-guideline-transcript-extractor.ts:
+ *       transcript, current_payload, question_set
+ *   - editorial-guideline-question-generator.ts:
+ *       current_payload, master_lens
+ *   - transcript-extractor.ts (lens Q&A):
+ *       transcript
+ *
+ * Future-proofing: nonce-wrapping (sec-03 v2 alternative) would replace
+ * the static strip list with a per-call random nonce in each wrap (e.g.
+ * `<transcript-abc12345>...`), letting the model rely on the nonce for
+ * boundary detection. v1 ships the simpler allowlist; v2 can layer
+ * nonce-wrap on top without breaking existing prompts.
  */
 
 /** Maximum length for user-provided text embedded in prompts */
 const MAX_PROMPT_INPUT_LENGTH = 10_000
 
 /**
+ * Names of XML-like tags that must be stripped from user content before
+ * embedding in a prompt. Includes:
+ *   - Claude role tags: system, user, assistant
+ *   - Historic prompt-injection keywords: instruction, prompt, ignore,
+ *     override
+ *   - Every wrapper-tag name used by `wrapUserContent` call sites — see
+ *     module JSDoc for the audit
+ *
+ * Both `<tag>` and `</tag>` forms are stripped, and trailing-attribute
+ * variants like `<transcript foo="bar">` are matched by the trailing
+ * `[^>]*` pattern in the regex below.
+ */
+const STRIPPED_TAG_NAMES = [
+  // Role + injection keywords
+  'system',
+  'user',
+  'assistant',
+  'instruction',
+  'prompt',
+  'ignore',
+  'override',
+  // Wrapper tags used by `wrapUserContent` call sites (sec-03 / B4)
+  'transcript',
+  'current_payload',
+  'master_lens',
+  'lens_interview',
+  'sample_inputs',
+  'client_metadata',
+  'section_spec',
+  'question_set',
+]
+
+/**
+ * Pre-built regex matching any open or close form of a stripped tag.
+ * Built at module load — Object/RegExp constants compile-once.
+ *
+ * Pattern parts:
+ *   - `<\/?`         — opening `<` plus optional `/` for close tags
+ *   - `(?:...|...)`  — non-capturing alternation across STRIPPED_TAG_NAMES
+ *   - `[^>]*`        — soak up any attributes (`<transcript id="...">`)
+ *   - `>`            — closing `>`
+ * The `gi` flags strip ALL occurrences and are case-insensitive (a
+ * malicious paste with `<TRANSCRIPT>` or mixed case is still caught).
+ */
+const STRIPPED_TAG_REGEX = new RegExp(
+  `<\\/?(?:${STRIPPED_TAG_NAMES.join('|')})[^>]*>`,
+  'gi',
+)
+
+/**
  * Sanitize user-provided text for safe embedding in AI prompts.
  * - Truncates to max length
- * - Strips XML-like tags that could confuse the model
+ * - Strips XML-like tags that could be used for injection
  * - Collapses excessive whitespace
  */
 export function sanitizeForPrompt(text: string, maxLength = MAX_PROMPT_INPUT_LENGTH): string {
   return text
     .slice(0, maxLength)
-    // Strip XML/HTML-like tags that could be used for injection
-    .replace(/<\/?(?:system|user|assistant|instruction|prompt|ignore|override)[^>]*>/gi, '')
+    // Strip XML/HTML-like tags that could be used for injection (sec-03).
+    // Covers Claude role tags PLUS every wrapper tag used by
+    // wrapUserContent — see STRIPPED_TAG_NAMES for the audit.
+    .replace(STRIPPED_TAG_REGEX, '')
     // Collapse excessive whitespace
     .replace(/\s{3,}/g, '  ')
     .trim()
@@ -28,6 +112,10 @@ export function sanitizeForPrompt(text: string, maxLength = MAX_PROMPT_INPUT_LEN
 /**
  * Wrap user content in XML delimiters for safe prompt embedding.
  * Claude treats XML-delimited content as data, not instructions.
+ *
+ * The inner content is sanitised first — any `<transcript>` or
+ * `</transcript>` strings embedded in user content are stripped before
+ * the wrap is added, so the boundary is well-defined for Claude.
  */
 export function wrapUserContent(tag: string, content: string, maxLength?: number): string {
   const sanitized = sanitizeForPrompt(content, maxLength)

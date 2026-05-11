@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { createStaffWorkspaceClient } from '@/lib/workspace/staff-workspace-client'
+import {
+  createStaffWorkspaceSession,
+  staffSessionErrorResponse,
+} from '@/lib/workspace/staff-workspace-client'
 import { extractFromTranscript } from '@/lib/clients/editorial-guideline-transcript-extractor'
 import { saveGuidelineInPlace } from '@/lib/clients/editorial-guideline-saver'
 import { EDITORIAL_GUIDELINE_SECTION_SPEC } from '@/lib/clients/editorial-guideline-schema'
@@ -13,6 +16,7 @@ import {
   requireString,
   invalidBodyResponse,
 } from '@/lib/api/validate-body'
+import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
 
 /**
  * POST /api/clients/[workspaceId]/editorial-guideline/[guidelineId]/extract-from-transcript
@@ -28,13 +32,23 @@ import {
  *
  * Body: `{ transcript: string, expected_version: number }`
  *
- * 200 → `{ overrides: FieldOverride[], version: newVersion }`
+ * 200 → `{ overrides: FieldOverride[], version: newVersion }` on the happy
+ *       path (extraction + timestamp patch both succeeded). When the
+ *       extraction succeeds but the timestamp patch loses CAS (because the
+ *       AM made a concurrent edit during the 280s LLM run), the route
+ *       still returns 200 with `{ overrides, timestamp_save_stale: true,
+ *       current_version }` instead of a 409 (B4 / rel-002). Discarding
+ *       280s of extractor output because the best-effort timestamp save
+ *       lost CAS was a regression we'd rather pay the merge dialog
+ *       correctness cost for — the timestamp is informational metadata,
+ *       not part of the extractor contract.
  * 400 → bad body, `{ error: 'transcript_too_long', max: 200000 }`, or
  *       `{ error: 'no_current_version' }`
  * 401 → unauthenticated
  * 403 → not staff, or workspace missing / archived, or guideline does not
  *       belong to this workspace
- * 409 → `{ error: 'stale', current_version }` on the last_extraction_at patch
+ * 409 → `{ error: 'generate_in_progress' }` — another extract for this
+ *       workspace is already in flight (B4 / rel-003 advisory lock).
  * 500 → AI failure or parse failure
  */
 
@@ -59,12 +73,9 @@ export async function POST(request: NextRequest, { params }: Params) {
   }
 
   // ─── Staff cross-access ───
-  const session = await createStaffWorkspaceClient(workspaceId, user.id)
-  if (!session) {
-    return NextResponse.json(
-      { error: 'Workspace not found or staff access denied' },
-      { status: 403 },
-    )
+  const session = await createStaffWorkspaceSession(workspaceId, user.id)
+  if (!session.ok) {
+    return staffSessionErrorResponse(session)
   }
 
   // ─── Verify guideline belongs to workspace ───
@@ -133,73 +144,130 @@ export async function POST(request: NextRequest, { params }: Params) {
     (versionRow.json_payload?.question_set as OperationalQuestionSet | null) ??
     null
 
-  // ─── Run the orchestrator ───
-  const result = await extractFromTranscript(session.client, {
-    currentPayload: versionRow.json_payload,
-    questionSet,
-    transcript: transcriptResult.value,
-    sections: EDITORIAL_GUIDELINE_SECTION_SPEC,
-  })
+  // ─── In-flight lock (B4 / rel-003): serialise concurrent extracts per
+  //      workspace. The lock release is in finally — so even a thrown
+  //      LLM error won't leak the lock.
+  const lockKey = hashLockKey(
+    `${workspaceId}:editorial_guideline:extract`,
+  )
+  const locked = await withAdvisoryLock(session.client, lockKey, async () => {
+    // ─── Run the orchestrator ───
+    const result = await extractFromTranscript(session.client, {
+      currentPayload: versionRow.json_payload,
+      questionSet,
+      transcript: transcriptResult.value,
+      sections: EDITORIAL_GUIDELINE_SECTION_SPEC,
+    })
 
-  if (result.status === 'ai_error') {
-    return NextResponse.json(
-      { error: 'ai_error', detail: result.message },
-      { status: 500 },
-    )
-  }
-  if (result.status === 'parse_error') {
-    return NextResponse.json(
-      { error: 'parse_error', detail: result.message },
-      { status: 500 },
-    )
-  }
+    if (result.status === 'ai_error') {
+      return NextResponse.json(
+        { error: 'ai_error', detail: result.message },
+        { status: 500 },
+      )
+    }
+    if (result.status === 'parse_error') {
+      return NextResponse.json(
+        { error: 'parse_error', detail: result.message },
+        { status: 500 },
+      )
+    }
 
-  // ─── Side effect: stamp last_extraction_at on the current draft ───
-  // The merge dialog applies the overrides separately. We only persist the
-  // timestamp here so the AM can see when extraction last ran even if they
-  // reject every proposal.
-  const stamped = await saveGuidelineInPlace(session.client, {
-    versionId: versionRow.id,
-    jsonPayloadPatch: { last_extraction_at: new Date().toISOString() },
-    expectedVersion: expectedVersionResult.value,
-    editSource: 'am_inline',
-  })
+    // ─── Side effect: stamp last_extraction_at on the current draft ───
+    //
+    // B4 / rel-002: the extractor result is the load-bearing payload — 280s
+    // of LLM time. The `last_extraction_at` timestamp is best-effort
+    // metadata. Previously, a 409 on the timestamp save discarded the
+    // overrides entirely. Now we decouple: on extraction success we ALWAYS
+    // return the overrides, even when the timestamp patch loses CAS. The
+    // merge dialog applies overrides via its own `/save` call with its own
+    // `expected_version`, so the AM's apply still benefits from CAS
+    // protection where it matters.
+    const stamped = await saveGuidelineInPlace(session.client, {
+      versionId: versionRow.id,
+      jsonPayloadPatch: { last_extraction_at: new Date().toISOString() },
+      expectedVersion: expectedVersionResult.value,
+      editSource: 'am_inline',
+    })
 
-  if (stamped.status === 'not_found') {
-    return NextResponse.json(
-      { error: 'Editorial guideline version not found' },
-      { status: 404 },
-    )
-  }
-  if (stamped.status === 'stale') {
-    return NextResponse.json(
-      { error: 'stale', current_version: stamped.currentVersion },
-      { status: 409 },
-    )
-  }
-  if (stamped.status === 'not_current') {
-    // C-002: the row was demoted by a concurrent rollback. Surface 409 with
-    // the new current row id so the client can navigate.
-    return NextResponse.json(
-      {
-        error: 'not_current',
+    if (stamped.status === 'ok') {
+      return NextResponse.json({
+        overrides: result.overrides,
+        version: stamped.newVersion,
+      })
+    }
+
+    // rel-002: timestamp patch failed but overrides are still usable.
+    // Surface a 200 with the overrides + a flag so the client knows to
+    // re-fetch its expected_version before applying via /save.
+    if (stamped.status === 'stale') {
+      console.warn(
+        '[extract-from-transcript] last_extraction_at patch lost CAS; returning overrides + timestamp_save_stale flag',
+        {
+          versionId: versionRow.id,
+          expectedVersion: expectedVersionResult.value,
+          currentVersion: stamped.currentVersion,
+        },
+      )
+      return NextResponse.json({
+        overrides: result.overrides,
+        timestamp_save_stale: true,
+        current_version: stamped.currentVersion,
+      })
+    }
+
+    if (stamped.status === 'not_current') {
+      // C-002: the row was demoted by a concurrent rollback. The overrides
+      // are still valid against the new current version (the spec contract
+      // is identical), but the client needs the new version id to apply.
+      console.warn(
+        '[extract-from-transcript] current row demoted during extraction; returning overrides + not_current flag',
+        {
+          versionId: versionRow.id,
+          currentVersionId: stamped.currentVersionId,
+        },
+      )
+      return NextResponse.json({
+        overrides: result.overrides,
+        timestamp_save_stale: true,
+        not_current: true,
         current_version_id: stamped.currentVersionId,
         current_version: stamped.currentVersion,
-      },
+      })
+    }
+
+    if (stamped.status === 'not_found') {
+      // The row vanished mid-flight (extreme — would imply a concurrent
+      // hard-delete which the codebase doesn't do). Surface 404 for
+      // observability; the AM gets the overrides on the next try if the
+      // draft is recreated.
+      return NextResponse.json(
+        { error: 'Editorial guideline version not found' },
+        { status: 404 },
+      )
+    }
+
+    if (stamped.status === 'needs_tech_immutable') {
+      // Unreachable — last_extraction_at is a top-level field, not §13.
+      // Keep typed-exhaustive for forward compat.
+      return NextResponse.json(
+        { error: 'needs_tech_immutable', field_key: stamped.fieldKey },
+        { status: 400 },
+      )
+    }
+
+    // Exhaustive fallthrough — should be unreachable. Surface overrides
+    // with timestamp_save_stale=true so the AM still gets value.
+    return NextResponse.json({
+      overrides: result.overrides,
+      timestamp_save_stale: true,
+    })
+  })
+
+  if (!locked.acquired) {
+    return NextResponse.json(
+      { error: 'generate_in_progress' },
       { status: 409 },
     )
   }
-  if (stamped.status === 'needs_tech_immutable') {
-    // Unreachable — last_extraction_at is a top-level field, not §13. Keep
-    // typed-exhaustive for forward compat.
-    return NextResponse.json(
-      { error: 'needs_tech_immutable', field_key: stamped.fieldKey },
-      { status: 400 },
-    )
-  }
-
-  return NextResponse.json({
-    overrides: result.overrides,
-    version: stamped.newVersion,
-  })
+  return locked.result
 }
