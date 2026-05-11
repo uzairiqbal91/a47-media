@@ -178,7 +178,11 @@ describe('<EditorialGuidelineEditor>', () => {
     const [patch, source] = onPatch.mock.calls[0]
     expect(source).toBe('am_inline')
     expect(patch).toEqual({
-      section_6: { headline_word_count_target: '8-12' },
+      section_6: {
+        fields: {
+          'section_6.headline_word_count_target': { value: '8-12' },
+        },
+      },
     })
   })
 
@@ -225,8 +229,10 @@ describe('<EditorialGuidelineEditor>', () => {
     const [patch] = onPatch.mock.calls[0]
     expect(patch).toEqual({
       section_6: {
-        headline_word_count_target: '8-12',
-        headline_word_count_max: 14,
+        fields: {
+          'section_6.headline_word_count_target': { value: '8-12' },
+          'section_6.headline_word_count_max': { value: 14 },
+        },
       },
     })
   })

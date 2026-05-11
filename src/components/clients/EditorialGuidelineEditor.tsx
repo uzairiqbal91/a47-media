@@ -62,13 +62,25 @@ export type EditorialGuidelineEditorError =
   | { type: 'needs_tech_immutable'; message?: string; fieldKey?: string }
   | { type: 'network'; message?: string; fieldKey?: string }
 
+/**
+ * Patch shape consumed by `onPatch`. Mirrors
+ * `Partial<EditorialGuidelinePayload>.sections` so the saver can apply it
+ * verbatim. Field keys are FULL dot-notation (e.g., `section_3.primary_beats`)
+ * to match the spec, the seeder's OUTPUT_OVERRIDE contract, and the saver's
+ * §13 NEEDS_TECH lookup (which keys by `FieldDescriptor.key`).
+ */
+export type EditorialGuidelineSectionsPatch = Record<
+  string,
+  { fields: Record<string, { value: unknown }> }
+>
+
 export interface EditorialGuidelineEditorProps {
   workspaceId: string
   guidelineId: string
   payload: EditorialGuidelinePayload
   version: number
   onPatch: (
-    patch: Record<string, Record<string, unknown>>,
+    patch: EditorialGuidelineSectionsPatch,
     source: EditorialGuidelineEditSource
   ) => Promise<EditorialGuidelineSaveResult>
   onError: (err: EditorialGuidelineEditorError) => void
@@ -97,7 +109,7 @@ export function EditorialGuidelineEditor({
 
   // Patch accumulator + debounce machinery. Refs (not state) so we never
   // close over a stale callback during the debounced fire.
-  const pendingPatchRef = useRef<Record<string, Record<string, unknown>>>({})
+  const pendingPatchRef = useRef<EditorialGuidelineSectionsPatch>({})
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const onPatchRef = useRef(onPatch)
   const onErrorRef = useRef(onError)
@@ -140,9 +152,9 @@ export function EditorialGuidelineEditor({
     // Drain the pending patch BEFORE the await so further keystrokes in
     // flight only re-arm a fresh debounce window. We retain a snapshot
     // for the in-flight call.
-    const snapshot: Record<string, Record<string, unknown>> = {}
-    for (const [sectionId, fields] of Object.entries(patch)) {
-      snapshot[sectionId] = { ...fields }
+    const snapshot: EditorialGuidelineSectionsPatch = {}
+    for (const [sectionId, sectionPatch] of Object.entries(patch)) {
+      snapshot[sectionId] = { fields: { ...sectionPatch.fields } }
     }
     pendingPatchRef.current = {}
 
@@ -173,24 +185,28 @@ export function EditorialGuidelineEditor({
   // ─── Field-edit handler ───
   // Mutates local payload + accumulates into pendingPatchRef + schedules
   // the debounced save.
+  //
+  // Patch shape (canonical, matches U3 saver's Partial<EditorialGuidelinePayload>):
+  //   pendingPatchRef.current = {
+  //     <sectionId>: {
+  //       fields: {
+  //         <field.key full dot-notation>: { value: <newValue> }
+  //       }
+  //     }
+  //   }
+  // The saver applies the marker transition; we don't send a marker on the patch.
   const handleFieldChange = useCallback(
     (sectionId: string, fieldKey: string, newValue: unknown) => {
-      // Sanitize `field.key` (`section_3.banned_beats`) → short name
-      // (`banned_beats`) for the saver patch shape.
-      const shortKey = fieldKey.includes('.')
-        ? fieldKey.slice(fieldKey.indexOf('.') + 1)
-        : fieldKey
-
       setLocalPayload(prev => {
         const prevSection: EditorialGuidelineSectionValue =
           prev.sections[sectionId] ?? { fields: {} }
         const prevField: EditorialGuidelineFieldValueWithMarker = prevSection
-          .fields[shortKey] ?? { value: undefined, marker: 'INFERRED' }
+          .fields[fieldKey] ?? { value: undefined, marker: 'INFERRED' }
         const nextSection: EditorialGuidelineSectionValue = {
           ...prevSection,
           fields: {
             ...prevSection.fields,
-            [shortKey]: { ...prevField, value: newValue },
+            [fieldKey]: { ...prevField, value: newValue },
           },
         }
         return {
@@ -199,8 +215,11 @@ export function EditorialGuidelineEditor({
         }
       })
 
-      const sectionPatch = pendingPatchRef.current[sectionId] ?? {}
-      sectionPatch[shortKey] = newValue
+      const sectionPatch = pendingPatchRef.current[sectionId] ?? { fields: {} }
+      sectionPatch.fields = {
+        ...(sectionPatch.fields ?? {}),
+        [fieldKey]: { value: newValue },
+      }
       pendingPatchRef.current[sectionId] = sectionPatch
 
       scheduleSave()
@@ -255,11 +274,8 @@ export function EditorialGuidelineEditor({
             <AccordionContent className="px-4">
               <div className="space-y-5 py-2">
                 {section.fields.map(field => {
-                  const shortKey = field.key.slice(
-                    field.key.indexOf('.') + 1
-                  )
                   const fieldValue =
-                    sectionValue?.fields[shortKey] ?? undefined
+                    sectionValue?.fields[field.key] ?? undefined
                   const marker = resolveMarker(field, sectionValue)
                   return (
                     <EditorialGuidelineFieldControl
@@ -307,8 +323,7 @@ function resolveMarker(
   sectionValue: EditorialGuidelineSectionValue | undefined
 ): StatusMarker {
   if (field.alwaysMarker) return field.alwaysMarker
-  const shortKey = field.key.slice(field.key.indexOf('.') + 1)
-  const fieldValue = sectionValue?.fields[shortKey]
+  const fieldValue = sectionValue?.fields[field.key]
   if (fieldValue?.marker) return fieldValue.marker
   if (field.defaultMarker) return field.defaultMarker
   return 'INFERRED'
@@ -325,7 +340,7 @@ function resolveMarker(
 export async function postEditorialGuidelineSave(
   workspaceId: string,
   guidelineId: string,
-  patch: Record<string, Record<string, unknown>>,
+  patch: EditorialGuidelineSectionsPatch,
   expectedVersion: number,
   source: EditorialGuidelineEditSource
 ): Promise<EditorialGuidelineSaveResult> {
