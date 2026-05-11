@@ -156,7 +156,7 @@ describe('writePatchAuditEntries', () => {
     expect(spies.insert).not.toHaveBeenCalled()
   })
 
-  it('returns written: 0 on DB error without throwing', async () => {
+  it('returns written: 0 + structured error on DB error without throwing', async () => {
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     const { client } = makeAuditMock({
       error: { message: 'rls violation', code: '42501' },
@@ -169,8 +169,16 @@ describe('writePatchAuditEntries', () => {
       changedByUserId: STAFF_USER_ID,
     })
 
-    expect(result).toEqual({ written: 0 })
-    expect(consoleSpy).toHaveBeenCalled()
+    expect(result).toEqual({ written: 0, error: 'rls violation' })
+    // Structured log so ops can grep/alert by prefix.
+    expect(consoleSpy).toHaveBeenCalledWith(
+      '[audit-log] failed to write patch audit rows',
+      expect.objectContaining({
+        client_workspace_id: WORKSPACE_ID,
+        fields: ['am_user_id'],
+        error: 'rls violation',
+      }),
+    )
     consoleSpy.mockRestore()
   })
 
@@ -203,7 +211,7 @@ describe('writeAuditLog (generic single-row helper, U3+)', () => {
       changedByUserId: STAFF_USER_ID,
     })
 
-    expect(result).toEqual({ written: 1 })
+    expect(result).toEqual({ written: true })
     expect(client.from).toHaveBeenCalledWith('client_workspace_audit_log')
     expect(insert).toHaveBeenCalledWith({
       client_workspace_id: WORKSPACE_ID,
@@ -230,12 +238,12 @@ describe('writeAuditLog (generic single-row helper, U3+)', () => {
         newValue: null,
         changedByUserId: STAFF_USER_ID,
       })
-      expect(r).toEqual({ written: 1 })
+      expect(r).toEqual({ written: true })
     }
     expect(insert).toHaveBeenCalledTimes(3)
   })
 
-  it('returns written: 0 on DB error without throwing', async () => {
+  it('returns written: false + structured error on DB error without throwing', async () => {
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     const insert = vi
       .fn()
@@ -250,8 +258,17 @@ describe('writeAuditLog (generic single-row helper, U3+)', () => {
       changedByUserId: STAFF_USER_ID,
     })
 
-    expect(result).toEqual({ written: 0 })
-    expect(consoleSpy).toHaveBeenCalled()
+    expect(result).toEqual({ written: false, error: 'rls violation' })
+    // C-008: structured log with field + workspace + error message so
+    // operators can filter/alert on audit drops.
+    expect(consoleSpy).toHaveBeenCalledWith(
+      '[audit-log] failed to write audit row',
+      expect.objectContaining({
+        field: 'editorial_guideline_approved',
+        client_workspace_id: WORKSPACE_ID,
+        error: 'rls violation',
+      }),
+    )
     consoleSpy.mockRestore()
   })
 })

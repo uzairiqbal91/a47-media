@@ -157,6 +157,18 @@ export async function POST(request: NextRequest, { params }: Params) {
       { status: 409 },
     )
   }
+  if (saved.status === 'not_current') {
+    // C-002: the row was demoted by a concurrent rollback. 409 + new row id
+    // so the client can navigate.
+    return NextResponse.json(
+      {
+        error: 'not_current',
+        current_version_id: saved.currentVersionId,
+        current_version: saved.currentVersion,
+      },
+      { status: 409 },
+    )
+  }
   if (saved.status === 'needs_tech_immutable') {
     // Unreachable for question_set (top-level field, no §13 mapping) but
     // typed-exhaustive: surface the same shape so we don't silently swallow.

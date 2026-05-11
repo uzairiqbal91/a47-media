@@ -132,50 +132,37 @@ describe('upsertEditorialGuideline', () => {
 // insertGuidelineVersion
 // ────────────────────────────────────────────────────────────
 
+/**
+ * C-005 reshape: insertGuidelineVersion now delegates to the Postgres
+ * function `replace_current_editorial_guideline_version`, which performs the
+ * flip-prior-and-insert atomically inside a single transaction. The mock
+ * mirrors that surface — one rpc() call replaces the previous
+ * update().eq().eq() → select().eq().order().limit() → insert().select()
+ * triplet.
+ */
 function makeInsertVersionMock(opts: {
-  maxVersionRow?: { version_number: number } | null
-  insertResult: {
+  rpcResult: {
     data: Record<string, unknown> | null
-    error?: unknown
+    error?: { message: string } | null
   }
-  updateError?: unknown
 }) {
-  // .from('editorial_guideline_versions').update({...}).eq(...).eq(...)
-  const updateEqIsCurrent = vi
+  const rpc = vi
     .fn()
-    .mockResolvedValue({ error: opts.updateError ?? null })
-  const updateEqId = vi.fn().mockReturnValue({ eq: updateEqIsCurrent })
-  const update = vi.fn().mockReturnValue({ eq: updateEqId })
-
-  // .from('editorial_guideline_versions').select('version_number').eq(...).order(...).limit(...).maybeSingle()
-  const selectMaybeSingle = vi
-    .fn()
-    .mockResolvedValue({ data: opts.maxVersionRow ?? null, error: null })
-  const limit = vi.fn().mockReturnValue({ maybeSingle: selectMaybeSingle })
-  const order = vi.fn().mockReturnValue({ limit })
-  const selectEq = vi.fn().mockReturnValue({ order })
-  const select = vi.fn().mockReturnValue({ eq: selectEq })
-
-  // .from(...).insert(...).select('*').single()
-  const insertSingle = vi
-    .fn()
-    .mockResolvedValue({ data: opts.insertResult.data, error: opts.insertResult.error ?? null })
-  const insertSelect = vi.fn().mockReturnValue({ single: insertSingle })
-  const insert = vi.fn().mockReturnValue({ select: insertSelect })
+    .mockResolvedValue({ data: opts.rpcResult.data, error: opts.rpcResult.error ?? null })
 
   return {
     client: {
-      from: vi.fn().mockReturnValue({ update, select, insert }),
+      from: vi.fn().mockImplementation(() => ({})),
+      rpc,
     },
-    spies: { update, select, insert, updateEqId, updateEqIsCurrent },
+    spies: { rpc },
   }
 }
 
 describe('insertGuidelineVersion', () => {
-  it('marks prior versions stale before inserting', async () => {
+  it('delegates to replace_current_editorial_guideline_version RPC for atomic flip+insert', async () => {
     const { client, spies } = makeInsertVersionMock({
-      maxVersionRow: { version_number: 2 },
-      insertResult: {
+      rpcResult: {
         data: {
           id: VERSION_ID,
           version_number: 3,
@@ -192,23 +179,23 @@ describe('insertGuidelineVersion', () => {
       createdByUserId: STAFF_USER_ID,
     })
 
-    expect(spies.update).toHaveBeenCalledWith({ is_current: false })
-    expect(spies.updateEqId).toHaveBeenCalledWith(
-      'editorial_guideline_id',
-      GUIDELINE_ID,
+    expect(spies.rpc).toHaveBeenCalledWith(
+      'replace_current_editorial_guideline_version',
+      expect.objectContaining({
+        p_guideline_id: GUIDELINE_ID,
+        p_json_payload: { schema_version: 1 },
+        p_created_by: STAFF_USER_ID,
+        p_is_approved: false,
+        // null → function picks MAX + 1 atomically under its row lock.
+        p_version_number: null,
+      }),
     )
-    expect(spies.updateEqIsCurrent).toHaveBeenCalledWith('is_current', true)
   })
 
-  it('inserts with version_number = MAX + 1 when prior versions exist', async () => {
+  it('passes the json payload verbatim to the RPC', async () => {
     const { client, spies } = makeInsertVersionMock({
-      maxVersionRow: { version_number: 7 },
-      insertResult: {
-        data: {
-          id: VERSION_ID,
-          version_number: 8,
-          version: 1,
-        },
+      rpcResult: {
+        data: { id: VERSION_ID, version_number: 8, version: 1 },
       },
     })
 
@@ -218,41 +205,39 @@ describe('insertGuidelineVersion', () => {
       createdByUserId: STAFF_USER_ID,
     })
 
-    expect(spies.insert).toHaveBeenCalledWith(
+    expect(spies.rpc).toHaveBeenCalledWith(
+      'replace_current_editorial_guideline_version',
       expect.objectContaining({
-        editorial_guideline_id: GUIDELINE_ID,
-        version_number: 8,
-        is_current: true,
-        is_approved: false,
-        version: 1,
-        created_by: STAFF_USER_ID,
+        p_json_payload: { schema_version: 1, foo: 'bar' },
       }),
     )
   })
 
-  it('starts at version_number = 1 when no prior versions exist', async () => {
-    const { client, spies } = makeInsertVersionMock({
-      maxVersionRow: null,
-      insertResult: {
-        data: { id: VERSION_ID, version_number: 1, version: 1 },
-      },
-    })
+  it('returns the row produced by the RPC', async () => {
+    const newRow = {
+      id: VERSION_ID,
+      version_number: 1,
+      version: 1,
+      is_current: true,
+      is_approved: false,
+    }
+    const { client } = makeInsertVersionMock({ rpcResult: { data: newRow } })
 
-    await insertGuidelineVersion(client as never, {
+    const result = await insertGuidelineVersion(client as never, {
       guidelineId: GUIDELINE_ID,
       jsonPayload: {},
       createdByUserId: STAFF_USER_ID,
     })
 
-    expect(spies.insert).toHaveBeenCalledWith(
-      expect.objectContaining({ version_number: 1 }),
-    )
+    expect(result).toMatchObject(newRow)
   })
 
-  it('throws when the stale-versions UPDATE fails', async () => {
+  it('throws when the RPC errors (atomic — neither write committed)', async () => {
     const { client } = makeInsertVersionMock({
-      updateError: { message: 'rls violation' },
-      insertResult: { data: null },
+      rpcResult: {
+        data: null,
+        error: { message: 'simulated FK violation' },
+      },
     })
 
     await expect(
@@ -261,7 +246,7 @@ describe('insertGuidelineVersion', () => {
         jsonPayload: {},
         createdByUserId: STAFF_USER_ID,
       }),
-    ).rejects.toThrow(/mark prior guideline versions stale/)
+    ).rejects.toThrow(/simulated FK violation/)
   })
 })
 

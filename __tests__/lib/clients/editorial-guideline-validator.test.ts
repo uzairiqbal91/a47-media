@@ -242,4 +242,177 @@ describe('validateGuidelinePayload', () => {
       }
     }
   })
+
+  describe('§13 NEEDS_TECH stickiness (sec-02)', () => {
+    /**
+     * Spec snippet mirroring §13: every field is `alwaysMarker: 'NEEDS_TECH'`,
+     * control `needs_tech_only`. Validator must refuse any payload that
+     * persists a non-NEEDS_TECH marker or a non-null/non-empty value for these
+     * fields — even when the rest of the shape is otherwise correct.
+     */
+    const NEEDS_TECH_SPEC: ReadonlyArray<SectionDescriptor> = [
+      {
+        id: 'section_13',
+        number: '13',
+        title: 'Distribution (NEEDS_TECH)',
+        kind: 'needs_tech_section',
+        fields: [
+          {
+            key: 'section_13.primary_destination',
+            label: 'Primary destination',
+            control: 'needs_tech_only',
+            alwaysMarker: 'NEEDS_TECH',
+          },
+          {
+            key: 'section_13.cms_credential_id',
+            label: 'CMS credential ID',
+            control: 'needs_tech_only',
+            alwaysMarker: 'NEEDS_TECH',
+          },
+        ],
+      },
+    ]
+
+    it('accepts §13 fields with marker=NEEDS_TECH + empty value', () => {
+      const payload = {
+        schema_version: 1,
+        sections: {
+          section_13: {
+            fields: {
+              'section_13.primary_destination': {
+                value: '',
+                marker: 'NEEDS_TECH',
+              },
+              'section_13.cms_credential_id': {
+                value: null,
+                marker: 'NEEDS_TECH',
+              },
+            },
+          },
+        },
+      }
+      const result = validateGuidelinePayload(payload, NEEDS_TECH_SPEC)
+      expect(result).toEqual({ valid: true })
+    })
+
+    it('rejects a §13 field with marker !== NEEDS_TECH', () => {
+      const payload = {
+        schema_version: 1,
+        sections: {
+          section_13: {
+            fields: {
+              'section_13.primary_destination': {
+                value: '',
+                marker: 'confirmed by AM',
+              },
+              'section_13.cms_credential_id': {
+                value: null,
+                marker: 'NEEDS_TECH',
+              },
+            },
+          },
+        },
+      }
+      const result = validateGuidelinePayload(payload, NEEDS_TECH_SPEC)
+      expect(result.valid).toBe(false)
+      if (!result.valid) {
+        expect(result.typeMismatches).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              key: 'section_13.primary_destination',
+              expected: '§13 marker=NEEDS_TECH',
+            }),
+          ]),
+        )
+      }
+    })
+
+    it('rejects a §13 field with a non-empty value even when marker=NEEDS_TECH', () => {
+      // The Config Seeder must NEVER write a credential or destination value
+      // into the payload. Even with the correct marker, the value must stay
+      // null or empty.
+      const payload = {
+        schema_version: 1,
+        sections: {
+          section_13: {
+            fields: {
+              'section_13.primary_destination': {
+                value: 'wordpress',
+                marker: 'NEEDS_TECH',
+              },
+              'section_13.cms_credential_id': {
+                value: null,
+                marker: 'NEEDS_TECH',
+              },
+            },
+          },
+        },
+      }
+      const result = validateGuidelinePayload(payload, NEEDS_TECH_SPEC)
+      expect(result.valid).toBe(false)
+      if (!result.valid) {
+        expect(result.typeMismatches).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              key: 'section_13.primary_destination',
+              expected: '§13 value=null|""',
+            }),
+          ]),
+        )
+      }
+    })
+
+    it('rejects both invariants when BOTH marker and value are wrong', () => {
+      const payload = {
+        schema_version: 1,
+        sections: {
+          section_13: {
+            fields: {
+              'section_13.primary_destination': {
+                value: 'wordpress',
+                marker: 'confirmed by AM',
+              },
+              'section_13.cms_credential_id': {
+                value: null,
+                marker: 'NEEDS_TECH',
+              },
+            },
+          },
+        },
+      }
+      const result = validateGuidelinePayload(payload, NEEDS_TECH_SPEC)
+      expect(result.valid).toBe(false)
+      if (!result.valid) {
+        const keys = result.typeMismatches
+          .filter(m => m.key === 'section_13.primary_destination')
+          .map(m => m.expected)
+        expect(keys).toEqual(
+          expect.arrayContaining([
+            '§13 marker=NEEDS_TECH',
+            '§13 value=null|""',
+          ]),
+        )
+      }
+    })
+
+    it('accepts the full default-spec §13 when every field is correctly sticky', () => {
+      // Sanity: the full spec's §13 is shaped exactly as the invariant requires.
+      const sectionFields: Record<string, unknown> = {}
+      const s13 = EDITORIAL_GUIDELINE_SECTION_SPEC.find(s => s.id === 'section_13')!
+      for (const field of s13.fields) {
+        sectionFields[field.key] = { value: '', marker: 'NEEDS_TECH' }
+      }
+      // To keep this test focused on §13 we only assert §13 fields pass —
+      // the other sections will report missing. We narrow the spec to §13
+      // for this assertion.
+      const result = validateGuidelinePayload(
+        {
+          schema_version: 1,
+          sections: { section_13: { fields: sectionFields } },
+        },
+        [s13],
+      )
+      expect(result).toEqual({ valid: true })
+    })
+  })
 })

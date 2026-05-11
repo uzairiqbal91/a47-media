@@ -18,10 +18,13 @@
  *   - Every field declared by each section is present under that section's
  *     `fields` map
  *   - Each field's `value` shape matches its control kind
+ *   - §13 NEEDS_TECH stickiness (sec-02): fields declared with
+ *     `alwaysMarker === 'NEEDS_TECH'` MUST persist as `marker === 'NEEDS_TECH'`
+ *     with a null/empty value. This is the persistence-boundary gate against
+ *     a misconfigured Config Seeder ever populating §13.
  *
  * What the validator does NOT check:
  *   - Whether NEEDS_INTERVIEW markers are resolved (soft gate — AM judgment)
- *   - Whether NEEDS_TECH §13 fields stay sticky (saver enforces server-side)
  *   - Marker transitions (handled by transitionMarkerOnEdit in U2)
  */
 import {
@@ -31,9 +34,15 @@ import {
   type SectionDescriptor,
 } from './editorial-guideline-schema'
 
+/**
+ * `expected` widens beyond FieldControlKind so the §13 stickiness check can
+ * surface its invariants ("§13 marker=NEEDS_TECH", "§13 value=null|\"\"")
+ * via the same array consumers already inspect. Use string for the wider
+ * surface; the values are documentation, not branching keys.
+ */
 export interface ValidatorTypeMismatch {
   key: string
-  expected: FieldControlKind
+  expected: FieldControlKind | string
   got: string
 }
 
@@ -258,13 +267,41 @@ export function validateGuidelinePayload(
 
     // Declared fields must be present.
     for (const field of section.fields) {
-      const fv = fieldsMap[field.key] as { value?: unknown } | undefined
+      const fv = fieldsMap[field.key] as
+        | { value?: unknown; marker?: unknown }
+        | undefined
       if (!fv || typeof fv !== 'object') {
         missing.push(field.key)
         continue
       }
       const mismatch = checkFieldValueShape(fv.value, field)
       if (mismatch) typeMismatches.push(mismatch)
+
+      // ─── §13 NEEDS_TECH stickiness (sec-02) ───
+      // R23 + persistence-boundary defense: any field declared with
+      // `alwaysMarker: 'NEEDS_TECH'` (i.e. every §13 field) MUST persist as
+      // marker=NEEDS_TECH with a null/empty value. The Config Seeder is not
+      // supposed to populate §13, and the saver guards the AM/extractor
+      // write paths — but if either layer were bypassed (forged request,
+      // future regression, AI-generated payload), the validator surfaces the
+      // violation here and the seeder orchestrator's `validateGuidelinePayload`
+      // gate at the DB-write boundary refuses to persist.
+      if (field.alwaysMarker === 'NEEDS_TECH') {
+        if (fv.marker !== 'NEEDS_TECH') {
+          typeMismatches.push({
+            key: field.key,
+            expected: '§13 marker=NEEDS_TECH',
+            got: String(fv.marker ?? 'undefined'),
+          })
+        }
+        if (fv.value !== null && fv.value !== undefined && fv.value !== '') {
+          typeMismatches.push({
+            key: field.key,
+            expected: '§13 value=null|""',
+            got: describeValueType(fv.value),
+          })
+        }
+      }
     }
 
     // Fields in payload but not in spec — report as extras (non-blocking).

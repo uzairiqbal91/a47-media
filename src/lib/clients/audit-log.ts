@@ -52,12 +52,13 @@ export interface WritePatchAuditEntriesParams {
  * audit row per changed field.
  *
  * Returns the count of rows written for visibility in tests. A best-effort
- * failure path (DB error) returns `{ written: 0 }` rather than throwing.
+ * failure path (DB error) returns `{ written: 0, error }` rather than
+ * throwing — callers can opt in to surfacing the audit drop if they care.
  */
 export async function writePatchAuditEntries(
   client: SupabaseClient,
   params: WritePatchAuditEntriesParams
-): Promise<{ written: number }> {
+): Promise<{ written: number; error?: string }> {
   const rows: Array<{
     client_workspace_id: string
     field: ProtectedField
@@ -87,8 +88,18 @@ export async function writePatchAuditEntries(
     .insert(rows, { count: 'exact' })
 
   if (error) {
-    console.error('[audit-log] write failed', error)
-    return { written: 0 }
+    // C-008 — structured log so ops can filter/alert on audit drops without
+    // grep'ing raw `console.error(_, error)` shapes. Field list is captured
+    // up-front so the operator can see WHICH protected-field rows went
+    // unrecorded — important for compliance forensics.
+    const message =
+      (error as { message?: string } | null)?.message ?? 'unknown error'
+    console.error('[audit-log] failed to write patch audit rows', {
+      client_workspace_id: params.workspaceId,
+      fields: rows.map(r => r.field),
+      error: message,
+    })
+    return { written: 0, error: message }
   }
   return { written: count ?? rows.length }
 }
@@ -117,7 +128,7 @@ export interface WriteAuditLogParams {
 export async function writeAuditLog(
   client: SupabaseClient,
   params: WriteAuditLogParams,
-): Promise<{ written: number }> {
+): Promise<{ written: boolean; error?: string }> {
   const { error } = await client.from('client_workspace_audit_log').insert({
     client_workspace_id: params.workspaceId,
     field: params.field,
@@ -127,8 +138,18 @@ export async function writeAuditLog(
   })
 
   if (error) {
-    console.error('[audit-log] writeAuditLog failed', error)
-    return { written: 0 }
+    // C-008 — structured log so ops can filter/alert. The primary mutation
+    // (approval, rollback, etc.) has already succeeded by the time we get
+    // here, so we don't throw — but we DO surface a structured prefix so
+    // the audit gap is greppable in logs.
+    const message =
+      (error as { message?: string } | null)?.message ?? 'unknown error'
+    console.error('[audit-log] failed to write audit row', {
+      field: params.field,
+      client_workspace_id: params.workspaceId,
+      error: message,
+    })
+    return { written: false, error: message }
   }
-  return { written: 1 }
+  return { written: true }
 }

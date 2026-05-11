@@ -167,6 +167,18 @@ export async function POST(request: NextRequest, { params }: Params) {
       { status: 409 },
     )
   }
+  if (stamped.status === 'not_current') {
+    // C-002: the row was demoted by a concurrent rollback. Surface 409 with
+    // the new current row id so the client can navigate.
+    return NextResponse.json(
+      {
+        error: 'not_current',
+        current_version_id: stamped.currentVersionId,
+        current_version: stamped.currentVersion,
+      },
+      { status: 409 },
+    )
+  }
   if (stamped.status === 'needs_tech_immutable') {
     // Unreachable — last_extraction_at is a top-level field, not §13. Keep
     // typed-exhaustive for forward compat.

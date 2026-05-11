@@ -86,15 +86,20 @@ export async function upsertEditorialGuideline(
 }
 
 /**
- * Append a new version to a guideline. Marks prior `is_current=true` rows
- * stale in a single UPDATE; computes `version_number = MAX + 1`; INSERTs the
- * new row with `is_current=true`, `is_approved=false`, `version=1`.
+ * Append a new version to a guideline atomically. Delegates to the Postgres
+ * function `replace_current_editorial_guideline_version` which, in one
+ * transaction:
  *
- * Known minor race (same as `insertLensVersion`): SELECT MAX + INSERT is not
- * transactional through the JS client. The `(editorial_guideline_id,
- * version_number)` unique index in U1 prevents data corruption — a concurrent
- * insert would 23505 and surface here as a thrown error rather than a silent
- * duplicate.
+ *   - computes `version_number = MAX + 1` under a row lock on the parent
+ *   - flips prior `is_current=true` rows to `is_current=false`
+ *   - INSERTs the new row with `is_current=true`, `is_approved=false`,
+ *     `version=1`
+ *
+ * Either both writes happen or neither does. This eliminates the
+ * zero-is_current window the previous JS-side two-statement sequence opened
+ * up when an INSERT failed after the UPDATE committed (C-005). The
+ * `(editorial_guideline_id, version_number)` unique index in U1 and the
+ * dm-2 unique `is_current` partial index (B1) both still apply.
  */
 export async function insertGuidelineVersion(
   client: SupabaseClient,
@@ -106,61 +111,27 @@ export async function insertGuidelineVersion(
 ): Promise<GuidelineVersionRow> {
   const { guidelineId, jsonPayload, createdByUserId } = params
 
-  // Step 1: mark prior versions stale.
-  const { error: updateError } = await client
-    .from('editorial_guideline_versions')
-    .update({ is_current: false })
-    .eq('editorial_guideline_id', guidelineId)
-    .eq('is_current', true)
+  const { data: rpcRow, error: rpcErr } = await client.rpc(
+    'replace_current_editorial_guideline_version',
+    {
+      p_guideline_id: guidelineId,
+      p_json_payload: jsonPayload,
+      p_created_by: createdByUserId,
+      p_is_approved: false,
+      p_version_number: null,
+    },
+  )
 
-  if (updateError) {
-    throw new Error(
-      `Failed to mark prior guideline versions stale for guideline ${guidelineId}: ${updateError.message}`,
-    )
-  }
-
-  // Step 2: compute next version_number.
-  const { data: maxRow, error: maxError } = await client
-    .from('editorial_guideline_versions')
-    .select('version_number')
-    .eq('editorial_guideline_id', guidelineId)
-    .order('version_number', { ascending: false })
-    .limit(1)
-    .maybeSingle()
-
-  if (maxError) {
-    throw new Error(
-      `Failed to read max version_number for guideline ${guidelineId}: ${maxError.message}`,
-    )
-  }
-
-  const nextVersionNumber =
-    typeof maxRow?.version_number === 'number' ? maxRow.version_number + 1 : 1
-
-  // Step 3: INSERT the new version.
-  const { data: inserted, error: insertError } = await client
-    .from('editorial_guideline_versions')
-    .insert({
-      editorial_guideline_id: guidelineId,
-      version_number: nextVersionNumber,
-      json_payload: jsonPayload,
-      is_current: true,
-      is_approved: false,
-      version: 1,
-      created_by: createdByUserId,
-    })
-    .select('*')
-    .single()
-
-  if (insertError || !inserted) {
+  if (rpcErr || !rpcRow) {
     throw new Error(
       `Failed to insert editorial_guideline_version for guideline ${guidelineId}: ${
-        insertError?.message || 'unknown error'
+        rpcErr?.message || 'unknown error'
       }`,
     )
   }
 
-  return inserted as GuidelineVersionRow
+  const inserted = (Array.isArray(rpcRow) ? rpcRow[0] : rpcRow) as GuidelineVersionRow
+  return inserted
 }
 
 /**

@@ -16,6 +16,20 @@ import { parseMasterMarkdown } from './master-lens-parser'
  * locking via `expectedVersion` so the AM never overwrites a parallel edit
  * silently. Re-validates + re-parses the supplied markdown so the saved
  * payload never drifts out of structural shape.
+ *
+ * Concurrency (C-004): the prior implementation read the current row, did
+ * a JS-side `if (current.version_number !== expectedVersion) return stale`,
+ * then issued two more statements (clear is_current, insert new). Two
+ * concurrent saves with the same `expectedVersion` would both pass the JS
+ * check; the second would either insert a duplicate or hit a unique-index
+ * 23505 and surface as a 500.
+ *
+ * Fix: read for shape/identity (lens_type guard, is_definitive snapshot,
+ * prior payload), then run a CAS UPDATE that flips is_current=false ONLY
+ * for the exact (lens_id, is_current=true, version_number=expectedVersion)
+ * row. If no row matches the UPDATE, the saver re-reads to surface the
+ * actual current version and returns `stale` — same status the JS check
+ * used to return, but driven by the database under MVCC instead.
  */
 
 export type SaveMasterResult =
@@ -52,6 +66,11 @@ export async function saveMasterLens(
   params: SaveMasterParams
 ): Promise<SaveMasterResult> {
   // ─── Step 1: read the current master version ───
+  // We still need the read for: (a) lens_type guard, (b) is_definitive
+  // inheritance, (c) prior json_payload for the preserve-on-miss fields,
+  // (d) current version_number for the `stale` return shape when CAS fails.
+  // The JS-side version comparison is REMOVED — the CAS UPDATE in step 4
+  // is now the source of truth for the version-match check.
   const { data: currentRow, error: readErr } = await client
     .from('lens_versions')
     .select('id, version_number, is_definitive, json_payload, lens_type')
@@ -73,10 +92,6 @@ export async function saveMasterLens(
     // Defensive — this route is master-only. If U10/U11 ever wires the wrong
     // lensId we want a 404, not a silent overwrite of a different lens type.
     return { status: 'not_found' }
-  }
-
-  if (current.version_number !== params.expectedVersion) {
-    return { status: 'stale', currentVersion: current.version_number }
   }
 
   // ─── Step 2: validate the supplied markdown ───
@@ -112,17 +127,44 @@ export async function saveMasterLens(
     client_metadata: priorPayload.client_metadata ?? null,
   }
 
-  // ─── Step 4: mark prior is_current = false ───
-  const { error: clearErr } = await client
+  // ─── Step 4: CAS clear of prior is_current row (C-004) ───
+  // The predicate is intentionally narrow: lens_id = X AND is_current = true
+  // AND version_number = expectedVersion. Only one of two concurrent
+  // savers can match this — the loser sees zero rows updated and falls
+  // through to the stale-recovery branch. This pushes the version-match
+  // check into the database (atomic under MVCC) instead of relying on a
+  // JS-side compare that TOCTOUs.
+  const { data: clearedRows, error: clearErr } = await client
     .from('lens_versions')
     .update({ is_current: false })
     .eq('lens_id', params.lensId)
     .eq('is_current', true)
+    .eq('version_number', params.expectedVersion)
+    .select('id, version_number')
 
   if (clearErr) {
     throw new Error(
       `Failed to mark prior master version stale for lens ${params.lensId}: ${clearErr.message}`
     )
+  }
+
+  const clearedArr = Array.isArray(clearedRows) ? clearedRows : []
+  if (clearedArr.length === 0) {
+    // CAS miss — version mismatch or a parallel saver beat us. Re-read the
+    // current row to surface the actual current version_number. (The first
+    // read may itself be stale by now; the explicit re-read narrows the
+    // observable race window.)
+    const { data: reread } = await client
+      .from('lens_versions')
+      .select('version_number')
+      .eq('lens_id', params.lensId)
+      .eq('is_current', true)
+      .maybeSingle()
+    const rereadRow = reread as { version_number?: number } | null
+    return {
+      status: 'stale',
+      currentVersion: rereadRow?.version_number ?? current.version_number,
+    }
   }
 
   // ─── Step 5: insert new version ───

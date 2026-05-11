@@ -33,13 +33,11 @@ beforeEach(() => {
 /**
  * Helper to build the multi-table Supabase mock for the rollback flow.
  *
- * Call order from the helper:
+ * Call order from the helper (C-005 atomic-RPC variant):
  *   1. `editorial_guideline_versions` .select(...).eq('id', X).maybeSingle()      READ source
- *   2. `editorial_guideline_versions` .select('version_number').eq(...).order().limit().maybeSingle()
- *   3. `editorial_guideline_versions` .update(...).eq(...).eq(...)                clear is_current
- *   4. `editorial_guideline_versions` .insert(...).select('*').single()           insert new
- *   5. `editorial_guidelines` .select(...).eq(...).maybeSingle()                  workspace lookup
- *   6. `client_workspace_audit_log` .insert(...)                                  audit row
+ *   2. `rpc('replace_current_editorial_guideline_version', { … })`                atomic flip+insert
+ *   3. `editorial_guidelines` .select(...).eq(...).maybeSingle()                  workspace lookup
+ *   4. `client_workspace_audit_log` .insert(...)                                  audit row
  */
 function buildClient(opts: {
   sourceRow: {
@@ -48,41 +46,14 @@ function buildClient(opts: {
     version_number: number
     json_payload: Record<string, unknown>
   } | null
-  maxVersionRow?: { version_number: number } | null
+  /** Row returned by the RPC. Defaults to a sensible new-version shape. */
   newRow?: Record<string, unknown>
+  rpcError?: { message: string } | null
 }) {
   // Source read
   const readMaybe = vi.fn().mockResolvedValue({ data: opts.sourceRow, error: null })
   const readEq = vi.fn().mockReturnValue({ maybeSingle: readMaybe })
   const readSelect = vi.fn().mockReturnValue({ eq: readEq })
-
-  // MAX(version_number) read
-  const maxMaybe = vi
-    .fn()
-    .mockResolvedValue({ data: opts.maxVersionRow ?? null, error: null })
-  const maxLimit = vi.fn().mockReturnValue({ maybeSingle: maxMaybe })
-  const maxOrder = vi.fn().mockReturnValue({ limit: maxLimit })
-  const maxEq = vi.fn().mockReturnValue({ order: maxOrder })
-  const maxSelect = vi.fn().mockReturnValue({ eq: maxEq })
-
-  // Clear is_current update
-  const clearEq2 = vi.fn().mockResolvedValue({ error: null })
-  const clearEq1 = vi.fn().mockReturnValue({ eq: clearEq2 })
-  const update = vi.fn().mockReturnValue({ eq: clearEq1 })
-
-  // Insert new row
-  const insertSingle = vi.fn().mockResolvedValue({
-    data: opts.newRow ?? {
-      id: NEW_VERSION_ID,
-      version_number: 5,
-      version: 1,
-      is_current: true,
-      is_approved: false,
-    },
-    error: null,
-  })
-  const insertSelect = vi.fn().mockReturnValue({ single: insertSingle })
-  const insert = vi.fn().mockReturnValue({ select: insertSelect })
 
   // Workspace lookup
   const wsMaybe = vi.fn().mockResolvedValue({
@@ -95,15 +66,24 @@ function buildClient(opts: {
   // Audit insert
   const auditInsert = vi.fn().mockResolvedValue({ error: null })
 
-  let evgIndex = 0
+  // RPC for atomic flip+insert
+  const rpc = vi.fn().mockResolvedValue({
+    data:
+      opts.newRow ??
+      {
+        id: NEW_VERSION_ID,
+        editorial_guideline_id: GUIDELINE_ID,
+        version_number: 5,
+        version: 1,
+        is_current: true,
+        is_approved: false,
+      },
+    error: opts.rpcError ?? null,
+  })
+
   const from = vi.fn().mockImplementation((tableName: string) => {
     if (tableName === 'editorial_guideline_versions') {
-      const i = evgIndex
-      evgIndex++
-      if (i === 0) return { select: readSelect }
-      if (i === 1) return { select: maxSelect }
-      if (i === 2) return { update }
-      return { insert }
+      return { select: readSelect }
     }
     if (tableName === 'editorial_guidelines') {
       return { select: wsSelect }
@@ -115,13 +95,13 @@ function buildClient(opts: {
   })
 
   return {
-    client: { from } as never,
-    spies: { from, update, insert, auditInsert, clearEq1, clearEq2 },
+    client: { from, rpc } as never,
+    spies: { from, rpc, auditInsert },
   }
 }
 
 describe('rollbackToVersion', () => {
-  it('happy path: creates new row with copy-forward payload, prior current flipped, audit written', async () => {
+  it('happy path: atomic RPC creates new row with copy-forward payload + audit written', async () => {
     const sourcePayload = {
       schema_version: 1,
       sections: { section_3: { fields: { 'section_3.primary_beats': { value: ['x'], marker: 'INFERRED' } } } },
@@ -134,7 +114,6 @@ describe('rollbackToVersion', () => {
         version_number: 1,
         json_payload: sourcePayload,
       },
-      maxVersionRow: { version_number: 4 },
       newRow: {
         id: NEW_VERSION_ID,
         editorial_guideline_id: GUIDELINE_ID,
@@ -158,26 +137,18 @@ describe('rollbackToVersion', () => {
       expect(result.newVersion.is_approved).toBe(false)
     }
 
-    // Insert call carries the source payload verbatim + is_approved=false.
-    expect(spies.insert).toHaveBeenCalledWith(
+    // RPC called with the source payload verbatim + is_approved=false.
+    expect(spies.rpc).toHaveBeenCalledWith(
+      'replace_current_editorial_guideline_version',
       expect.objectContaining({
-        editorial_guideline_id: GUIDELINE_ID,
-        version_number: 5,
-        json_payload: sourcePayload,
-        is_current: true,
-        is_approved: false,
-        version: 1,
-        created_by: STAFF_USER_ID,
+        p_guideline_id: GUIDELINE_ID,
+        p_json_payload: sourcePayload,
+        p_created_by: STAFF_USER_ID,
+        p_is_approved: false,
+        // Pass null to let the function compute MAX+1 under its row lock.
+        p_version_number: null,
       }),
     )
-
-    // Prior current rows flipped.
-    expect(spies.update).toHaveBeenCalledWith({ is_current: false })
-    expect(spies.clearEq1).toHaveBeenCalledWith(
-      'editorial_guideline_id',
-      GUIDELINE_ID,
-    )
-    expect(spies.clearEq2).toHaveBeenCalledWith('is_current', true)
 
     // Audit row written.
     expect(spies.auditInsert).toHaveBeenCalledWith(
@@ -193,15 +164,17 @@ describe('rollbackToVersion', () => {
     )
   })
 
-  it('starts version_number at 1 when the parent has no prior versions', async () => {
-    const { client, spies } = buildClient({
+  it('returns the row shape produced by the RPC verbatim', async () => {
+    // The RPC's responsibility is to flip + insert in one transaction; the
+    // version_number is computed inside Postgres. The helper just surfaces
+    // the inserted row to the caller.
+    const { client } = buildClient({
       sourceRow: {
         id: SOURCE_VERSION_ID,
         editorial_guideline_id: GUIDELINE_ID,
         version_number: 1,
         json_payload: {},
       },
-      maxVersionRow: null,
       newRow: {
         id: NEW_VERSION_ID,
         editorial_guideline_id: GUIDELINE_ID,
@@ -212,21 +185,18 @@ describe('rollbackToVersion', () => {
       },
     })
 
-    await rollbackToVersion(client, {
+    const result = await rollbackToVersion(client, {
       guidelineId: GUIDELINE_ID,
       sourceVersionId: SOURCE_VERSION_ID,
       createdByUserId: STAFF_USER_ID,
     })
 
-    expect(spies.insert).toHaveBeenCalledWith(
-      expect.objectContaining({ version_number: 1 }),
-    )
+    if (result.status === 'ok') {
+      expect(result.newVersion.version_number).toBe(1)
+    }
   })
 
   it('rolling back from an approved source still produces is_approved=false (approval does NOT transfer)', async () => {
-    // The source payload may have markers that say "confirmed" but that's
-    // unrelated — what matters is that the NEW row goes in with is_approved=false
-    // regardless of what the source had.
     const { client, spies } = buildClient({
       sourceRow: {
         id: SOURCE_VERSION_ID,
@@ -234,7 +204,6 @@ describe('rollbackToVersion', () => {
         version_number: 2,
         json_payload: { schema_version: 1, sections: {} },
       },
-      maxVersionRow: { version_number: 3 },
     })
 
     await rollbackToVersion(client, {
@@ -243,9 +212,10 @@ describe('rollbackToVersion', () => {
       createdByUserId: STAFF_USER_ID,
     })
 
-    const insertArg = spies.insert.mock.calls[0][0] as Record<string, unknown>
-    expect(insertArg.is_approved).toBe(false)
-    expect(insertArg.version).toBe(1)
+    expect(spies.rpc).toHaveBeenCalledWith(
+      'replace_current_editorial_guideline_version',
+      expect.objectContaining({ p_is_approved: false }),
+    )
   })
 
   it('returns wrong_guideline when the source version belongs to another guideline', async () => {
@@ -265,8 +235,7 @@ describe('rollbackToVersion', () => {
     })
 
     expect(result).toEqual({ status: 'wrong_guideline' })
-    expect(spies.update).not.toHaveBeenCalled()
-    expect(spies.insert).not.toHaveBeenCalled()
+    expect(spies.rpc).not.toHaveBeenCalled()
   })
 
   it('returns source_not_found when no row matches the sourceVersionId', async () => {
@@ -281,7 +250,30 @@ describe('rollbackToVersion', () => {
     })
 
     expect(result).toEqual({ status: 'source_not_found' })
-    expect(spies.update).not.toHaveBeenCalled()
-    expect(spies.insert).not.toHaveBeenCalled()
+    expect(spies.rpc).not.toHaveBeenCalled()
+  })
+
+  it('atomic surface: if the RPC errors, the whole rollback throws — no partial state visible to the caller', async () => {
+    // The Postgres function wraps both writes in one transaction. If
+    // either write fails, the entire transaction rolls back — there's no
+    // "prior cleared but new insert missing" scenario any more. We assert
+    // that the helper surfaces the failure cleanly.
+    const { client } = buildClient({
+      sourceRow: {
+        id: SOURCE_VERSION_ID,
+        editorial_guideline_id: GUIDELINE_ID,
+        version_number: 1,
+        json_payload: {},
+      },
+      rpcError: { message: 'simulated FK violation' },
+    })
+
+    await expect(
+      rollbackToVersion(client, {
+        guidelineId: GUIDELINE_ID,
+        sourceVersionId: SOURCE_VERSION_ID,
+        createdByUserId: STAFF_USER_ID,
+      }),
+    ).rejects.toThrow(/simulated FK violation/)
   })
 })

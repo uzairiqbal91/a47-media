@@ -142,8 +142,15 @@ export async function POST(request: NextRequest, { params }: Params) {
     )
   }
   if (result.status === 'stale') {
+    // C-011: include current_version_id so the client can navigate to the
+    // new current row when a rollback raced. The version_number on its own
+    // is misleading if the now-current row is a DIFFERENT row entirely.
     return NextResponse.json(
-      { error: 'stale', current_version: result.currentVersion },
+      {
+        error: 'stale',
+        current_version: result.currentVersion,
+        current_version_id: result.currentVersionId,
+      },
       { status: 409 },
     )
   }

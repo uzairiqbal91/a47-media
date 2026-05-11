@@ -97,20 +97,36 @@ Educate, signal taste.
 `
 
 /**
- * Build a thin Supabase client stub that mirrors saveMasterLens's call chain:
+ * Build a thin Supabase client stub that mirrors saveMasterLens's call chain
+ * (C-004 variant):
  *
  *   .from('lens_versions')
- *     .select(...).eq(...).eq(...).maybeSingle()           ← READ current
- *     .update({ is_current: false }).eq(...).eq(...)        ← clear prior
- *     .insert({...}).select(...).single()                   ← insert new
- *     .update({ is_definitive: false }).eq(...).neq(...).eq(...)  ← paranoia
+ *     .select(...).eq(...).eq(...).maybeSingle()                    ← READ current
+ *     .update({ is_current: false })
+ *        .eq('lens_id', X).eq('is_current', true)
+ *        .eq('version_number', expectedVersion)
+ *        .select('id, version_number')                              ← CAS clear
+ *     (if CAS miss) .select('version_number').eq().eq().maybeSingle()  ← re-read
+ *     .insert({...}).select(...).single()                           ← insert new
+ *     .update({ is_definitive: false })
+ *        .eq().neq().eq()                                           ← paranoia
+ *
+ * The `casReturnedRows` option drives whether the CAS clear UPDATE matches
+ * or not — empty array = stale, one row = ok.
  */
 function buildClient(options: {
   currentRow: Record<string, unknown> | null
   readError?: { message: string } | null
+  /** CAS clear UPDATE returned rows. Default: one row (matching the
+   * expectedVersion, simulating success). Empty array = stale. */
+  casReturnedRows?: Array<{ id: string; version_number: number }> | null
+  /** Re-read of current row when CAS misses — returns the actual current
+   * version_number. */
+  rereadVersion?: number | null
   insertedRow?: { id: string; version_number: number; is_definitive: boolean }
   insertError?: { message: string } | null
 }) {
+  // ── READ current ──
   const readMaybeSingle = vi
     .fn()
     .mockResolvedValue({
@@ -119,13 +135,51 @@ function buildClient(options: {
     })
   const readEq2 = vi.fn().mockReturnValue({ maybeSingle: readMaybeSingle })
   const readEq1 = vi.fn().mockReturnValue({ eq: readEq2 })
-  const select = vi.fn().mockReturnValue({ eq: readEq1 })
 
-  const clearEq2 = vi.fn().mockResolvedValue({ error: null })
+  // ── Re-read after CAS miss (.select('version_number').eq().eq().maybeSingle()) ──
+  const rereadMaybe = vi.fn().mockResolvedValue({
+    data:
+      options.rereadVersion !== undefined && options.rereadVersion !== null
+        ? { version_number: options.rereadVersion }
+        : null,
+    error: null,
+  })
+  const rereadEq2 = vi.fn().mockReturnValue({ maybeSingle: rereadMaybe })
+  const rereadEq1 = vi.fn().mockReturnValue({ eq: rereadEq2 })
+
+  let selectCallCount = 0
+  const select = vi.fn().mockImplementation(() => {
+    selectCallCount++
+    if (selectCallCount === 1) {
+      // First .select() comes from the READ current chain.
+      return { eq: readEq1 }
+    }
+    // Subsequent .select() calls come from the re-read after CAS miss.
+    return { eq: rereadEq1 }
+  })
+
+  // ── CAS clear UPDATE: .update().eq().eq().eq().select('id, version_number') ──
+  const defaultCasRows = options.casReturnedRows
+  const clearSelect = vi.fn().mockResolvedValue({
+    data:
+      defaultCasRows ??
+      // Default: pretend the CAS matched and returned one row.
+      [
+        {
+          id: PRIOR_VERSION_ID,
+          version_number:
+            ((options.currentRow as { version_number?: number } | null)
+              ?.version_number ?? 1),
+        },
+      ],
+    error: null,
+  })
+  const clearEq3 = vi.fn().mockReturnValue({ select: clearSelect })
+  const clearEq2 = vi.fn().mockReturnValue({ eq: clearEq3 })
   const clearEq1 = vi.fn().mockReturnValue({ eq: clearEq2 })
-  // The .update().eq().eq() chain is used both for "clear prior is_current"
-  // and the paranoia "clear other is_definitive". The paranoia chain has
-  // an extra .neq().eq(); we wire a flexible double-update stub.
+
+  // ── Paranoia UPDATE (.update().eq().neq().eq()) — runs only when the
+  // inherited row is Definitive. ──
   const paranoiaEq = vi.fn().mockResolvedValue({ error: null })
   const paranoiaNeq = vi.fn().mockReturnValue({ eq: paranoiaEq })
   const paranoiaEq1 = vi.fn().mockReturnValue({ neq: paranoiaNeq })
@@ -134,7 +188,7 @@ function buildClient(options: {
   const update = vi.fn().mockImplementation(() => {
     updateCallCount++
     if (updateCallCount === 1) {
-      // First update is the "clear prior is_current" path.
+      // First update is the CAS clear path.
       return { eq: clearEq1 }
     }
     // Second+ update is the paranoia path.
@@ -158,6 +212,10 @@ function buildClient(options: {
       insert,
       insertSingle,
       readEq1,
+      clearEq1,
+      clearEq2,
+      clearEq3,
+      clearSelect,
     },
   }
 }
@@ -203,8 +261,13 @@ describe('saveMasterLens', () => {
     expect(result).toEqual({ status: 'not_found' })
   })
 
-  it('returns stale with the current version number on mismatch', async () => {
-    const { client } = buildClient({
+  it('returns stale when the CAS clear UPDATE matches zero rows (expected_version moved)', async () => {
+    // C-004: the JS-side version check is gone. The CAS clear UPDATE has
+    // version_number=expectedVersion in its predicate; if the database row
+    // has version_number=3 and the caller passed expected_version=2, the
+    // UPDATE matches zero rows. The saver then re-reads to surface the
+    // actual current version_number.
+    const { client, spies } = buildClient({
       currentRow: {
         id: PRIOR_VERSION_ID,
         version_number: 3,
@@ -212,6 +275,8 @@ describe('saveMasterLens', () => {
         json_payload: {},
         lens_type: 'master',
       },
+      casReturnedRows: [], // CAS missed — expected_version did not match.
+      rereadVersion: 3,
     })
 
     const result = await saveMasterLens(client, {
@@ -223,6 +288,12 @@ describe('saveMasterLens', () => {
     })
 
     expect(result).toEqual({ status: 'stale', currentVersion: 3 })
+    // INSERT must NOT have fired — the CAS missed.
+    expect(spies.insert).not.toHaveBeenCalled()
+    // CAS predicate fires the three eqs in order: lens_id, is_current, version_number.
+    expect(spies.clearEq1).toHaveBeenCalledWith('lens_id', LENS_ID)
+    expect(spies.clearEq2).toHaveBeenCalledWith('is_current', true)
+    expect(spies.clearEq3).toHaveBeenCalledWith('version_number', 2)
   })
 
   it('returns validation_error when supplied markdown is malformed', async () => {
@@ -326,6 +397,42 @@ describe('saveMasterLens', () => {
         is_definitive: false,
       })
     )
+  })
+
+  it('C-004: concurrent saves race cleanly — the loser sees stale, not a 500', async () => {
+    // Race scenario: AM A and AM B both opened the lens at version_number=5.
+    // A's save lands first — the CAS UPDATE matches and the new row at
+    // version_number=6 is inserted. The DB row for version 5 is now
+    // is_current=false.
+    //
+    // B's save arrives. The READ returns the new current row (v6), but
+    // B's CAS clear UPDATE looks for (is_current=true AND version_number=5)
+    // — that combination no longer matches any row. The UPDATE matches zero
+    // rows; the saver re-reads (v6) and returns stale with currentVersion=6.
+    // No 23505. No 500. Same status the JS check used to surface, but now
+    // honestly resolved by the database.
+    const { client, spies } = buildClient({
+      currentRow: {
+        id: PRIOR_VERSION_ID,
+        version_number: 6, // A already bumped it to 6
+        is_definitive: false,
+        json_payload: {},
+        lens_type: 'master',
+      },
+      casReturnedRows: [], // CAS misses — no row has (is_current=true, version_number=5)
+      rereadVersion: 6,
+    })
+
+    const result = await saveMasterLens(client, {
+      workspaceId: WORKSPACE_ID,
+      lensId: LENS_ID,
+      expectedVersion: 5, // B's stale view
+      masterLensMd: VALID_MASTER_MD,
+      changedByUserId: USER_ID,
+    })
+
+    expect(result).toEqual({ status: 'stale', currentVersion: 6 })
+    expect(spies.insert).not.toHaveBeenCalled()
   })
 
   it('preserves prior client_metadata when the new parse misses it', async () => {

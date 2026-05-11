@@ -16,7 +16,11 @@ import type { EditorialGuidelineVersion } from '@/types/database'
  * Status discriminator:
  *   - `'ok'`               approval landed
  *   - `'stale'`            CAS lost — another edit bumped `version` since the
- *                          AM opened the dialog
+ *                          AM opened the dialog. `currentVersion` is the
+ *                          parent guideline's NOW-current version_number,
+ *                          which may be on a DIFFERENT row than `versionId`
+ *                          if a rollback raced (C-011). `currentVersionId`
+ *                          surfaces that new row so the client can navigate.
  *   - `'already_approved'` idempotent — the row was already `is_approved=true`
  *   - `'not_current'`      the target row isn't the current draft (rolled-back
  *                          or otherwise stale; protects against approving via
@@ -31,7 +35,13 @@ export type ApproveResult =
       status: 'ok'
       version: EditorialGuidelineVersion
     }
-  | { status: 'stale'; currentVersion: number }
+  | {
+      status: 'stale'
+      currentVersion: number
+      /** When a rollback raced, the parent guideline's now-current row id —
+       *  may differ from the versionId the approver targeted. */
+      currentVersionId: string | null
+    }
   | { status: 'already_approved' }
   | { status: 'not_current' }
   | { status: 'not_found' }
@@ -119,16 +129,23 @@ export async function approveCurrentVersion(
 
   const updated = Array.isArray(updatedRows) ? updatedRows[0] : updatedRows
   if (!updated) {
-    // CAS miss — re-read to surface the actual current version.
+    // CAS miss — disambiguate by querying the parent guideline's
+    // now-current version directly. C-011: if a rollback raced, the row
+    // at `versionId` may no longer be is_current=true and its `version`
+    // column is technically correct for that row but misleading — the AM
+    // should see the version_number of whichever row is NOW current. We
+    // surface `currentVersionId` too so the client can navigate.
     const { data: reread } = await client
       .from('editorial_guideline_versions')
-      .select('version')
-      .eq('id', versionId)
+      .select('id, version')
+      .eq('editorial_guideline_id', current.editorial_guideline_id)
+      .eq('is_current', true)
       .maybeSingle()
+    const rereadRow = reread as { id?: string; version?: number } | null
     return {
       status: 'stale',
-      currentVersion:
-        (reread as { version?: number } | null)?.version ?? expectedVersion,
+      currentVersion: rereadRow?.version ?? expectedVersion,
+      currentVersionId: rereadRow?.id ?? null,
     }
   }
 

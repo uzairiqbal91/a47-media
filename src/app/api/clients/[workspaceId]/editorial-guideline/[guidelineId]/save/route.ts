@@ -21,7 +21,11 @@ import {
  * 403 → not staff, or workspace missing / archived, or guideline does not
  *       belong to this workspace
  * 404 → version row not found for this guideline (no current version)
- * 409 → `{ error: 'stale', current_version }` — CAS lost
+ * 409 → `{ error: 'stale', current_version }` — CAS lost (version moved)
+ * 409 → `{ error: 'not_current', current_version_id, current_version }` —
+ *       row demoted by a concurrent rollback (C-002). Distinct from 'stale'
+ *       so the client can reload-and-navigate rather than show a generic
+ *       merge dialog.
  *
  * No audit row written: 1Hz debounced auto-saves would generate too much noise.
  */
@@ -137,6 +141,19 @@ export async function POST(request: NextRequest, { params }: Params) {
   if (result.status === 'stale') {
     return NextResponse.json(
       { error: 'stale', current_version: result.currentVersion },
+      { status: 409 },
+    )
+  }
+  if (result.status === 'not_current') {
+    // C-002: the row was demoted by a concurrent rollback. 409 + a distinct
+    // `not_current` error code (separate from `stale`) so the client can
+    // reload-and-navigate cleanly rather than re-fire the same merge dialog.
+    return NextResponse.json(
+      {
+        error: 'not_current',
+        current_version_id: result.currentVersionId,
+        current_version: result.currentVersion,
+      },
       { status: 409 },
     )
   }
