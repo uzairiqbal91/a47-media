@@ -57,13 +57,12 @@ const lensVersionsChain = {
   select: vi.fn().mockReturnThis(),
   in: vi.fn().mockReturnThis(),
   eq: vi.fn().mockImplementation(function (this: typeof lensVersionsChain, _col: string, _val: unknown) {
-    // After three `.eq(...)` calls the chain resolves to the terminal.
     eqCallCount += 1
-    if (eqCallCount >= 3) {
-      return lensVersionsTerminal()
-    }
     return this
   }),
+  // C-006: page now appends a defensive `.is('archived_at', null)` after the
+  // three `.eq(...)` discriminators. That call is the chain terminal.
+  is: vi.fn().mockImplementation(() => lensVersionsTerminal()),
 }
 
 let eqCallCount = 0
@@ -134,6 +133,12 @@ describe('/mission-control page filter (U2)', () => {
     expect(eqArgs).toContainEqual(['lens_type', 'master'])
     expect(eqArgs).toContainEqual(['is_definitive', true])
     expect(eqArgs).toContainEqual(['is_current', true])
+    // C-006: defensive `archived_at IS NULL` predicate on the lens_versions
+    // subquery — keeps the EXISTS gate from matching archived rows even if
+    // a future code path manages to flip is_definitive=true on an archived
+    // version (which the soft-delete migration ought to prevent, but
+    // defense in depth).
+    expect(lensVersionsChain.is).toHaveBeenCalledWith('archived_at', null)
 
     const passed = workspacesFromElement(result as ReactElement)
     expect(passed).toHaveLength(1)

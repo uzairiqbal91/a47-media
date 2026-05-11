@@ -163,13 +163,31 @@ export async function approveCurrentVersion(
     (guideline as { client_workspace_id?: string } | null)?.client_workspace_id ?? null
 
   if (workspaceId) {
+    // rel-009: guard the `version_number` cast. The column is NOT NULL in
+    // the schema and the row was just successfully UPDATEd, so a missing /
+    // non-numeric value here would be a data-integrity bug — but the cost
+    // of a defensive check is zero and the cost of writing NaN into the
+    // audit row would be silent corruption of compliance-grade history.
+    // We fall back to the bumped `nextVersion` when the row's
+    // `version_number` is missing rather than refuse the audit row.
+    const updatedVersionNumber = (updated as { version_number?: unknown }).version_number
+    const auditVersionNumber =
+      typeof updatedVersionNumber === 'number' && Number.isFinite(updatedVersionNumber)
+        ? updatedVersionNumber
+        : nextVersion
+    if (typeof updatedVersionNumber !== 'number' || !Number.isFinite(updatedVersionNumber)) {
+      console.warn(
+        '[editorial-guideline-approve] approved row missing numeric version_number — using CAS-bumped fallback',
+        { versionId, fallbackVersion: nextVersion, observed: updatedVersionNumber },
+      )
+    }
     await writeAuditLog(client, {
       workspaceId,
       field: 'editorial_guideline_approved',
       oldValue: null,
       newValue: {
         version_id: versionId,
-        version_number: (updated as { version_number: number }).version_number,
+        version_number: auditVersionNumber,
         approved_at: nowIso,
         approved_by_name: approverDisplayName,
       },

@@ -135,6 +135,13 @@ export function EditorialGuidelineEditor({
 
   // Patch accumulator + debounce machinery. Refs (not state) so we never
   // close over a stale callback during the debounced fire.
+  //
+  // C-012: the accumulator is typed as `EditorialGuidelineSectionsPatch`
+  // (the canonical wire-shape from `editorial-guideline-types`, post-M6/B6)
+  // so inserts here can't drift from what the saver expects. Future
+  // contributors: do NOT widen this to `Record<string, unknown>` "for
+  // flexibility" — that would let a typo in the per-field shape compile
+  // and silently get rejected by the saver as an unknown key (C-010).
   const pendingPatchRef = useRef<EditorialGuidelineSectionsPatch>({})
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const onPatchRef = useRef(onPatch)

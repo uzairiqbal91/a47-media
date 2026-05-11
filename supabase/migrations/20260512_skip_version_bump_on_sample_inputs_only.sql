@@ -12,6 +12,34 @@
 -- queries reflect the most recent activity.
 --
 -- Idempotent: CREATE OR REPLACE FUNCTION.
+--
+-- ─── Maintenance trap (dm-8) ────────────────────────────────────────────
+-- The IS-NOT-DISTINCT-FROM block below enumerates editorial-tier columns
+-- EXPLICITLY (one IS-NOT-DISTINCT-FROM per column). This is intentional —
+-- a generic `to_jsonb(NEW) - 'sample_inputs' = to_jsonb(OLD) - 'sample_inputs'`
+-- form would auto-cover new columns but at the cost of opacity and
+-- per-row JSON overhead on every UPDATE.
+--
+-- Cost of the explicit form: ANY new column added to `client_workspaces`
+-- requires touching this trigger. Two scenarios to be aware of:
+--
+--   1. Adding a new EDITORIAL-tier column (e.g. a new beat/policy field):
+--      add it to the IS-NOT-DISTINCT-FROM block below so edits to OTHER
+--      columns (e.g. sample_inputs) don't falsely bypass the version
+--      bump on a row that ALSO changed the new field. If you forget, the
+--      sample_inputs-only path will mishandle combined writes — the
+--      version stays put even though an editorial-tier column changed.
+--
+--   2. Adding a new DRAFT-tier column (a sibling to sample_inputs that
+--      should NOT bump version): do NOT add it to the block. Without
+--      action it will fall into the editorial-tier branch and bump
+--      version on every keystroke — see the bug this migration fixes.
+--      Instead, broaden the first `IF` predicate to also tolerate the
+--      new draft column changing (mirror the `sample_inputs IS DISTINCT
+--      FROM` clause).
+--
+-- If you find this trigger growing past ~15-20 columns, the to_jsonb
+-- diff form becomes more defensible — revisit the trade-off then.
 
 CREATE OR REPLACE FUNCTION public.increment_client_workspace_version()
 RETURNS trigger

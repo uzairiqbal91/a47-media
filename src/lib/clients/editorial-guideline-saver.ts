@@ -8,6 +8,7 @@ import type {
   EditorialGuidelineFieldValueWithMarker,
   EditorialGuidelinePayload,
   EditorialGuidelineSectionValue,
+  StatusMarker,
 } from './editorial-guideline-types'
 
 /**
@@ -353,15 +354,9 @@ export async function saveGuidelineInPlace(
         | undefined
 
       // Existing marker; default to whatever the field descriptor says.
-      const currentMarker =
-        (fieldCurrent?.marker as
-          | 'INFERRED'
-          | 'INFERRED_NEEDS_VALIDATION'
-          | 'DEFAULT_APPLIED'
-          | 'NEEDS_INTERVIEW'
-          | 'NEEDS_TECH'
-          | 'confirmed by interview'
-          | 'confirmed by AM') ?? 'INFERRED'
+      // C-009: cast through the imported `StatusMarker` union rather than a
+      // hand-spelled literal list — keeps this in sync if the union grows.
+      const currentMarker = (fieldCurrent?.marker as StatusMarker | undefined) ?? 'INFERRED'
 
       // For `'system'` writes, transitionSource is null — preserve the
       // existing marker rather than claiming AM/interview confirmation.

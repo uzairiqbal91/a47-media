@@ -55,6 +55,11 @@ export default async function MissionControlPage() {
 
   const definitiveLensIds = new Set<string>()
   if (lensIds.length > 0) {
+    // Defensive `archived_at IS NULL` (C-006): the `is_definitive=true`
+    // predicate alone is unlikely to match an archived row in practice
+    // (archived versions shouldn't be Definitive), but stating the soft-delete
+    // filter explicitly makes intent unambiguous and matches the convention
+    // in `loadMasterLens` / `listClientWorkspaces`.
     const { data: versions } = await service
       .from('lens_versions')
       .select('lens_id')
@@ -62,6 +67,7 @@ export default async function MissionControlPage() {
       .eq('lens_type', 'master')
       .eq('is_definitive', true)
       .eq('is_current', true)
+      .is('archived_at', null)
     for (const v of versions ?? []) {
       const row = v as { lens_id: string | null }
       if (row.lens_id) definitiveLensIds.add(row.lens_id)
