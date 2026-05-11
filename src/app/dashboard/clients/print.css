@@ -17,6 +17,29 @@
     display: none !important;
   }
 
+  /* Hide the dashboard sidebar nav and top header so the PDF is just the
+   * lens — they would otherwise print as the first few pages of chrome. */
+  body.lens-print-mode aside,
+  body.lens-print-mode header {
+    display: none !important;
+  }
+
+  /* Release the dashboard layout's viewport-clipping ancestors so multi-page
+   * printing works. The layout wraps every page in `flex h-screen
+   * overflow-hidden` + `<main className="overflow-y-auto">`, which at print
+   * time captures only the visible viewport instead of flowing the full
+   * document. Targeting the body modifier keeps this scoped to print pages. */
+  body.lens-print-mode,
+  body.lens-print-mode > div,
+  body.lens-print-mode > div > div,
+  body.lens-print-mode main {
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+  }
+
   .printable-lens {
     background: white !important;
     color: black !important;

@@ -183,6 +183,7 @@ Hard rules:
 - ALWAYS include every question from CANONICAL_BASELINE_QUESTIONS in its matching section, verbatim, in addition to your generated probes. If the baseline list is empty, ignore it.
 - Use the client's publication name and beats in the question wording when natural.
 - Open-ended questions only. No yes/no. No leading questions.
+- **Reading level: Grade 10 or below.** Use short sentences (aim for ≤20 words per question) and common words. Avoid academic or industry jargon like "institutional credibility," "editorial logic," "consciously adjust assumptions," "consequentialist," "polymathic." If a Sample Lens phrase is technical, paraphrase it in plain English. A good test: an interviewee who is not a journalism academic should understand every question on first read.
 - Output JSON ONLY. No preamble, no explanation, no markdown fences.
 
 The 6 sections (use these exact strings as the "section" field):

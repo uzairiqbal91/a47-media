@@ -565,19 +565,19 @@ export function InterviewStep({
                   {section.questions.map((q, qIdx) => (
                     <div
                       key={qIdx}
-                      className="flex items-center gap-2 group"
+                      className="flex items-start gap-2 group"
                     >
-                      <input
-                        type="text"
+                      <textarea
                         value={q}
                         onChange={e => updateQuestion(sIdx, qIdx, e.target.value)}
-                        className="flex-1 px-3 py-1.5 text-sm bg-background border border-input rounded-md focus:outline-none focus:ring-1 focus:ring-ring font-sans"
+                        rows={1}
+                        className="flex-1 px-3 py-1.5 text-sm bg-background border border-input rounded-md focus:outline-none focus:ring-1 focus:ring-ring font-sans resize-none leading-relaxed [field-sizing:content] min-h-[2.25rem]"
                       />
                       <button
                         type="button"
                         onClick={() => removeQuestion(sIdx, qIdx)}
                         aria-label={`Remove question ${qIdx + 1}`}
-                        className="text-muted-foreground hover:text-destructive transition-colors opacity-0 group-hover:opacity-100"
+                        className="mt-2 text-muted-foreground hover:text-destructive transition-colors opacity-0 group-hover:opacity-100"
                       >
                         <X className="w-4 h-4" />
                       </button>

@@ -1,5 +1,6 @@
 'use client'
 
+import { useEffect } from 'react'
 import { Printer } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { GuideRenderer } from '@/components/handbook/GuideRenderer'
@@ -46,6 +47,17 @@ export function PrintableLensView({
   autoPrint,
 }: PrintableLensViewProps) {
   const generatedDateLabel = new Date(generatedAt).toLocaleDateString()
+
+  // Toggle a body-level class so print.css can target the dashboard layout's
+  // ancestors (aside/header/main wrappers) and release their viewport-clipping
+  // sizing at print time. Without this the PDF captures only the visible
+  // viewport instead of the full document.
+  useEffect(() => {
+    document.body.classList.add('lens-print-mode')
+    return () => {
+      document.body.classList.remove('lens-print-mode')
+    }
+  }, [])
 
   return (
     <div className="printable-lens min-h-screen bg-white text-black">
