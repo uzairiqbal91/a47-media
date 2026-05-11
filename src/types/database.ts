@@ -166,6 +166,12 @@ export type ClientWorkspaceAuditField =
   | 'editorial_owner_name'
   | 'next_refresh_due'
   | 'definitive_transition'
+  // ─── New (editorial-guideline pipeline, U1) ───
+  // Widened in lockstep with the DB CHECK extension migration
+  // 20260511_extend_audit_log_for_editorial_guideline.sql.
+  | 'editorial_guideline_generated'
+  | 'editorial_guideline_approved'
+  | 'editorial_guideline_rolled_back'
 
 export interface ClientWorkspaceAuditEvent {
   id: string
@@ -175,6 +181,85 @@ export interface ClientWorkspaceAuditEvent {
   new_value: unknown
   changed_by: string
   changed_at: string
+}
+
+// ============================================
+// EDITORIAL GUIDELINES (U1)
+// ============================================
+//
+// Parent + version log for the per-client editorial guideline. Mirrors the
+// lenses → lens_versions shape used elsewhere in the Clients pipeline. See
+// supabase/migrations/20260511_create_editorial_guidelines.sql and
+// supabase/migrations/20260511_create_editorial_guideline_versions.sql for
+// the schema and column semantics.
+
+export interface EditorialGuideline {
+  id: string
+  client_workspace_id: string
+  created_at: string
+  // Nullable timestamp reserved for future soft-delete; unused in v1.
+  archived_at: string | null
+}
+
+// The seven status markers governing how each field was populated and
+// whether it has been confirmed. Full transition table lives in U2's
+// schema-spec module. Listed here as the top-level union so persistence,
+// API, and UI layers can share a single source of truth.
+export type StatusMarker =
+  | 'INFERRED'
+  | 'INFERRED_NEEDS_VALIDATION'
+  | 'DEFAULT_APPLIED'
+  | 'NEEDS_INTERVIEW'
+  | 'NEEDS_TECH'
+  | 'confirmed by interview'
+  | 'confirmed by AM'
+
+// Top-level shape of the JSONB payload stored in
+// editorial_guideline_versions.json_payload. Detail types — SectionValue,
+// FieldValueWithMarker, OperationalQuestionSet — are declared in U2's
+// schema-spec module (src/lib/clients/editorial-guideline-types.ts) and
+// re-exported as needed. This row-type module only fixes the top-level
+// shape so the persistence layer (U3) can type its JSONB reads/writes.
+export interface EditorialGuidelinePayload {
+  schema_version: 1
+  // Keyed by SectionDescriptor.id (e.g. 'section_3', 'appendix_a'). Value
+  // shape governed by U2's SectionValue type.
+  sections: Record<string, unknown>
+  // Populated by the Question Generator (U4). Null on freshly-seeded
+  // guidelines.
+  question_set: unknown | null
+  // Debounced auto-saved transcript paste; null when no transcript draft
+  // has been pasted in the current session.
+  transcript_draft: string | null
+  // ISO timestamp of the last successful extractor run; null on a
+  // never-extracted guideline.
+  last_extraction_at: string | null
+}
+
+export interface EditorialGuidelineVersion {
+  id: string
+  editorial_guideline_id: string
+  // Human-facing monotonic counter. Increments only on generation /
+  // extraction-merge / rollback.
+  version_number: number
+  json_payload: EditorialGuidelinePayload
+  // Computed at Approve time; null on draft rows.
+  rendered_markdown: string | null
+  is_current: boolean
+  is_approved: boolean
+  approved_by: string | null
+  approved_at: string | null
+  // Snapshot of approver display name at approval time.
+  approved_by_name: string | null
+  // Snapshot of `version` at the most recent approval; null until first
+  // approval. Used to compute the "Edits since approval" indicator.
+  version_at_approval: number | null
+  // CAS optimistic-lock token, bumped on every in-place draft edit.
+  version: number
+  created_by: string | null
+  created_at: string
+  updated_at: string
+  archived_at: string | null
 }
 
 export interface NewsArticle {
