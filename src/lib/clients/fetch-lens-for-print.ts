@@ -60,7 +60,6 @@ export async function fetchLensForPrint(
     .from('lens_versions')
     .select('id, version_number, json_payload, is_definitive, created_by')
     .eq('lens_id', lens.id as string)
-    .is('archived_at', null)
 
   if (requestedVersion !== null) {
     versionQuery = versionQuery.eq('version_number', requestedVersion)

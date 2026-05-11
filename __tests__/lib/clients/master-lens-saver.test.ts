@@ -100,7 +100,7 @@ Educate, signal taste.
  * Build a thin Supabase client stub that mirrors saveMasterLens's call chain:
  *
  *   .from('lens_versions')
- *     .select(...).eq(...).eq(...).is(...).maybeSingle()   ← READ current
+ *     .select(...).eq(...).eq(...).maybeSingle()           ← READ current
  *     .update({ is_current: false }).eq(...).eq(...)        ← clear prior
  *     .insert({...}).select(...).single()                   ← insert new
  *     .update({ is_definitive: false }).eq(...).neq(...).eq(...)  ← paranoia
@@ -117,8 +117,7 @@ function buildClient(options: {
       data: options.currentRow,
       error: options.readError ?? null,
     })
-  const readIs = vi.fn().mockReturnValue({ maybeSingle: readMaybeSingle })
-  const readEq2 = vi.fn().mockReturnValue({ is: readIs })
+  const readEq2 = vi.fn().mockReturnValue({ maybeSingle: readMaybeSingle })
   const readEq1 = vi.fn().mockReturnValue({ eq: readEq2 })
   const select = vi.fn().mockReturnValue({ eq: readEq1 })
 

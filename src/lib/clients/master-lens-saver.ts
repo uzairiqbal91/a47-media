@@ -57,7 +57,6 @@ export async function saveMasterLens(
     .select('id, version_number, is_definitive, json_payload, lens_type')
     .eq('lens_id', params.lensId)
     .eq('is_current', true)
-    .is('archived_at', null)
     .maybeSingle()
 
   if (readErr) {

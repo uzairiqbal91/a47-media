@@ -190,9 +190,9 @@ export async function insertLensVersion(
 }
 
 /**
- * Look up the current version (`is_current = true`, `archived_at IS NULL`) of
- * the lens for `(workspaceId, lensType)`. Returns `null` if either the lens
- * row or its current version is missing.
+ * Look up the current version (`is_current = true`) of the lens for
+ * `(workspaceId, lensType)`. Returns `null` if either the lens row or its
+ * current version is missing.
  *
  * Two-query path: (1) find the lens row, (2) find its current version. A
  * nested select would work too, but two queries keeps the failure modes
@@ -220,10 +220,9 @@ export async function getCurrentLensVersion(
 
   const version = await client
     .from('lens_versions')
-    .select('id, version_number, json_payload, archived_at')
+    .select('id, version_number, json_payload')
     .eq('lens_id', lens.data.id)
     .eq('is_current', true)
-    .is('archived_at', null)
     .maybeSingle()
 
   if (!version.data?.id) return null

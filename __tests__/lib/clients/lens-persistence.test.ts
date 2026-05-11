@@ -372,8 +372,7 @@ describe('getCurrentLensVersion', () => {
     const maybeSingleVer = vi
       .fn()
       .mockResolvedValue({ data: null, error: null })
-    const isVer = vi.fn().mockReturnValue({ maybeSingle: maybeSingleVer })
-    const eq2Ver = vi.fn().mockReturnValue({ is: isVer })
+    const eq2Ver = vi.fn().mockReturnValue({ maybeSingle: maybeSingleVer })
     const eq1Ver = vi.fn().mockReturnValue({ eq: eq2Ver })
     const selectVer = vi.fn().mockReturnValue({ eq: eq1Ver })
 
@@ -407,12 +406,10 @@ describe('getCurrentLensVersion', () => {
         id: VERSION_ID,
         version_number: 5,
         json_payload: payload,
-        archived_at: null,
       },
       error: null,
     })
-    const isVer = vi.fn().mockReturnValue({ maybeSingle: maybeSingleVer })
-    const eq2Ver = vi.fn().mockReturnValue({ is: isVer })
+    const eq2Ver = vi.fn().mockReturnValue({ maybeSingle: maybeSingleVer })
     const eq1Ver = vi.fn().mockReturnValue({ eq: eq2Ver })
     const selectVer = vi.fn().mockReturnValue({ eq: eq1Ver })
 

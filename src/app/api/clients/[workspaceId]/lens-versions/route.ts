@@ -64,12 +64,11 @@ export async function GET(req: NextRequest, { params }: Params) {
     return NextResponse.json({ versions: [] })
   }
 
-  // Pull all non-archived versions for that lens, newest first.
+  // Pull all versions for that lens, newest first.
   const { data: versions, error: versionsError } = await session.client
     .from('lens_versions')
     .select('id, version_number, json_payload, created_at, created_by, is_current, is_definitive')
     .eq('lens_id', lens.id)
-    .is('archived_at', null)
     .order('version_number', { ascending: false })
 
   if (versionsError) {
