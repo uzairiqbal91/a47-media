@@ -25,6 +25,15 @@ export {
 // Master Lens synthesis prompt (loaded from docs/master-lens-sysprompt.md)
 export { MASTER_LENS_SYNTHESIS_PROMPT } from './master-lens-prompt-loader'
 
+// Config Seeder prompt (loaded from docs/config_seeder_prompt.md + runtime OUTPUT_OVERRIDE)
+export { CONFIG_SEEDER_PROMPT } from './config-seeder-prompt-loader'
+
+// Editorial Guideline prompts — Operational Question Generator + Transcript Extractor
+export {
+  OPERATIONAL_QUESTION_GENERATOR_PROMPT,
+  OPERATIONAL_TRANSCRIPT_EXTRACTOR_PROMPT,
+} from './editorial-guideline-prompts'
+
 // Search prompts (keyword search + deep research + summary + brand search + topic creation)
 export { SEARCH_SYSTEM_PROMPT, DEEP_RESEARCH_SYSTEM, buildDeepResearchUser, SUMMARY_AGENT_SYSTEM, GENERATE_BRAND_QUERIES_PROMPT, BRAND_SEARCH_SYSTEM_PROMPT, TOPIC_RESEARCH_SYSTEM_PROMPT, TOPIC_SYNTHESIS_PROMPT, BRAND_SYNTHESIS_SYSTEM_PROMPT } from './search-prompts'
 
