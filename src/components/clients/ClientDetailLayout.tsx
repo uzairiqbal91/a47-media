@@ -1,6 +1,7 @@
 'use client'
 
 import { ClientMetadataHeader } from './ClientMetadataHeader'
+import { IntakeBanner } from './IntakeBanner'
 import { PipelineStepper } from './PipelineStepper'
 import type { WorkspaceRow } from '@/lib/workspace/workspace-types'
 import type { ClientInterview } from '@/types/database'
@@ -37,6 +38,7 @@ export interface ClientDetailLayoutProps {
 export function ClientDetailLayout(props: ClientDetailLayoutProps) {
   return (
     <div className="max-w-6xl mx-auto space-y-6">
+      <IntakeBanner workspace={props.workspace} />
       <ClientMetadataHeader
         workspace={props.workspace}
         amName={props.amName}

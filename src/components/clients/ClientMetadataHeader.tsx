@@ -140,7 +140,10 @@ export function ClientMetadataHeader({
   }
 
   return (
-    <header className="bg-card rounded-2xl border border-border p-6 shadow-sm">
+    <header
+      id="metadata-header"
+      className="bg-card rounded-2xl border border-border p-6 shadow-sm"
+    >
       <div className="flex items-start justify-between gap-4 mb-4">
         <div className="min-w-0">
           <h1 className="text-3xl font-display font-bold text-foreground mb-1 truncate">
