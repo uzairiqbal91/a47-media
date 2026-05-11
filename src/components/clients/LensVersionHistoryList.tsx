@@ -2,13 +2,14 @@
 
 import { useEffect, useState } from 'react'
 import { formatDistanceToNowStrict } from 'date-fns'
-import { Download, Loader2 } from 'lucide-react'
+import { Download, History, Loader2 } from 'lucide-react'
 import {
   Accordion,
   AccordionContent,
   AccordionItem,
   AccordionTrigger,
 } from '@/components/ui/accordion'
+import { Button } from '@/components/ui/button'
 import { GuideRenderer } from '@/components/handbook/GuideRenderer'
 
 /**
@@ -27,6 +28,17 @@ import { GuideRenderer } from '@/components/handbook/GuideRenderer'
 export interface LensVersionHistoryListProps {
   workspaceId: string
   lensType: 'sample' | 'qa' | 'master'
+  /**
+   * Optional rollback affordance. When provided, every non-current
+   * accordion item renders a "Roll back to this version" button that
+   * calls this handler with the source version's id + number. The
+   * dialog lives in the PARENT — this component stays a pure
+   * presentation surface (no state for the dialog itself).
+   *
+   * Backwards-compatible: when omitted, no rollback button is rendered
+   * anywhere, preserving the prior read-only behavior.
+   */
+  onRollbackClick?: (sourceVersionId: string, sourceVersionNumber: number) => void
 }
 
 interface VersionEntry {
@@ -57,6 +69,7 @@ const LENS_TYPE_LABEL: Record<LensVersionHistoryListProps['lensType'], string> =
 export function LensVersionHistoryList({
   workspaceId,
   lensType,
+  onRollbackClick,
 }: LensVersionHistoryListProps) {
   const [versions, setVersions] = useState<VersionEntry[]>([])
   const [isLoading, setIsLoading] = useState(true)
@@ -200,6 +213,22 @@ export function LensVersionHistoryList({
                   <p className="text-xs italic text-muted-foreground font-sans">
                     No markdown payload on this version.
                   </p>
+                )}
+                {onRollbackClick && !v.is_current && (
+                  <div className="mt-3 pt-3 border-t border-border">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() =>
+                        onRollbackClick(v.id, v.version_number)
+                      }
+                      className="gap-1"
+                    >
+                      <History className="w-3 h-3" />
+                      Roll back to this version
+                    </Button>
+                  </div>
                 )}
               </AccordionContent>
             </AccordionItem>

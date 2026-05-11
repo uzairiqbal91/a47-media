@@ -6,7 +6,7 @@
  * action (R25).
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 
 // Pin Date.now for `formatDistanceToNowStrict`. We deliberately do NOT use
 // `vi.useFakeTimers()` here — fake timers stall React's effect flushing /
@@ -138,4 +138,185 @@ describe('<LensVersionHistoryList>', () => {
     'expands an entry on click and renders the per-version markdown via GuideRenderer'
   )
   it.todo('renders a Download link that targets the print route in a new tab')
+
+  // ──────────────────────────────────────────────────────────
+  // Optional rollback affordance (added in U7).
+  // The prop is OPTIONAL — without it, no rollback UI renders
+  // (regression-protect existing consumers).
+  // ──────────────────────────────────────────────────────────
+
+  it('renders a "Roll back to this version" button on non-current items when onRollbackClick is provided', async () => {
+    mockFetchOnce({
+      versions: [
+        {
+          id: 'v2',
+          version_number: 2,
+          created_at: '2026-05-10T12:00:00Z',
+          created_by_name: 'Jamie Lee',
+          json_payload: { sample_lens_md: '# v2' },
+          is_current: true,
+          is_definitive: false,
+        },
+        {
+          id: 'v1',
+          version_number: 1,
+          created_at: '2026-05-08T12:00:00Z',
+          created_by_name: 'Sam Park',
+          json_payload: { sample_lens_md: '# v1' },
+          is_current: false,
+          is_definitive: false,
+        },
+      ],
+    })
+    render(
+      <LensVersionHistoryList
+        workspaceId="workspace-1"
+        lensType="sample"
+        onRollbackClick={vi.fn()}
+      />
+    )
+    await waitFor(() =>
+      expect(screen.getByText(/^Version 2$/)).toBeInTheDocument()
+    )
+
+    // Expand both items — Radix Accordion only renders AccordionContent
+    // children once a section is expanded, so the rollback button isn't in
+    // the DOM until then. We expand both and assert that ONLY the non-current
+    // (V1) gets a rollback button.
+    fireEvent.click(
+      screen.getByRole('button', { name: /Version 2.*Jamie Lee/i })
+    )
+    fireEvent.click(
+      screen.getByRole('button', { name: /Version 1.*Sam Park/i })
+    )
+
+    const rollbackButtons = screen.getAllByRole('button', {
+      name: /roll back to this version/i,
+    })
+    expect(rollbackButtons).toHaveLength(1)
+  })
+
+  it('does NOT render any rollback button when onRollbackClick is omitted (regression test)', async () => {
+    mockFetchOnce({
+      versions: [
+        {
+          id: 'v2',
+          version_number: 2,
+          created_at: '2026-05-10T12:00:00Z',
+          created_by_name: 'Jamie Lee',
+          json_payload: { sample_lens_md: '# v2' },
+          is_current: true,
+          is_definitive: false,
+        },
+        {
+          id: 'v1',
+          version_number: 1,
+          created_at: '2026-05-08T12:00:00Z',
+          created_by_name: 'Sam Park',
+          json_payload: { sample_lens_md: '# v1' },
+          is_current: false,
+          is_definitive: false,
+        },
+      ],
+    })
+    render(
+      <LensVersionHistoryList workspaceId="workspace-1" lensType="sample" />
+    )
+    await waitFor(() =>
+      expect(screen.getByText(/^Version 2$/)).toBeInTheDocument()
+    )
+    // Expand both items so the AccordionContent renders into the DOM.
+    fireEvent.click(
+      screen.getByRole('button', { name: /Version 2.*Jamie Lee/i })
+    )
+    fireEvent.click(
+      screen.getByRole('button', { name: /Version 1.*Sam Park/i })
+    )
+    expect(
+      screen.queryByRole('button', { name: /roll back to this version/i })
+    ).toBeNull()
+  })
+
+  it('current version NEVER renders a rollback button', async () => {
+    mockFetchOnce({
+      versions: [
+        {
+          id: 'v1',
+          version_number: 1,
+          created_at: '2026-05-10T12:00:00Z',
+          created_by_name: 'Jamie Lee',
+          json_payload: { sample_lens_md: '# v1' },
+          is_current: true,
+          is_definitive: false,
+        },
+      ],
+    })
+    render(
+      <LensVersionHistoryList
+        workspaceId="workspace-1"
+        lensType="sample"
+        onRollbackClick={vi.fn()}
+      />
+    )
+    await waitFor(() =>
+      expect(screen.getByText(/^Version 1$/)).toBeInTheDocument()
+    )
+    // Expand the current version so AccordionContent renders.
+    fireEvent.click(
+      screen.getByRole('button', { name: /Version 1.*Jamie Lee/i })
+    )
+    expect(
+      screen.queryByRole('button', { name: /roll back to this version/i })
+    ).toBeNull()
+  })
+
+  it('clicking a rollback button calls onRollbackClick with (versionId, versionNumber)', async () => {
+    mockFetchOnce({
+      versions: [
+        {
+          id: 'v2',
+          version_number: 2,
+          created_at: '2026-05-10T12:00:00Z',
+          created_by_name: 'Jamie Lee',
+          json_payload: { sample_lens_md: '# v2' },
+          is_current: true,
+          is_definitive: false,
+        },
+        {
+          id: 'v1',
+          version_number: 1,
+          created_at: '2026-05-08T12:00:00Z',
+          created_by_name: 'Sam Park',
+          json_payload: { sample_lens_md: '# v1' },
+          is_current: false,
+          is_definitive: false,
+        },
+      ],
+    })
+    const onRollbackClick = vi.fn()
+    render(
+      <LensVersionHistoryList
+        workspaceId="workspace-1"
+        lensType="sample"
+        onRollbackClick={onRollbackClick}
+      />
+    )
+    await waitFor(() =>
+      expect(screen.getByText(/^Version 1$/)).toBeInTheDocument()
+    )
+
+    // Expand V1 first so the rollback button isn't hidden, then click it.
+    // The trigger's accessible name includes the creator + relative time
+    // suffix, so we anchor to the "Version 1" prefix.
+    const v1Trigger = screen.getByRole('button', {
+      name: /Version 1.*Sam Park/i,
+    })
+    fireEvent.click(v1Trigger)
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /roll back to this version/i })
+    )
+    expect(onRollbackClick).toHaveBeenCalledTimes(1)
+    expect(onRollbackClick).toHaveBeenCalledWith('v1', 1)
+  })
 })
