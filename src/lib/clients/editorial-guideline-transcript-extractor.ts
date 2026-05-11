@@ -249,7 +249,9 @@ function isValueShapeValid(value: unknown, control: FieldControlKind): boolean {
       )
 
     case 'number':
-      return typeof value === 'number' && !Number.isNaN(value)
+      // Number.isFinite rejects NaN, Infinity, and -Infinity. Infinity slips
+      // past !Number.isNaN; defense-in-depth for LLM-emitted garbage.
+      return Number.isFinite(value)
 
     case 'select':
       return typeof value === 'string'

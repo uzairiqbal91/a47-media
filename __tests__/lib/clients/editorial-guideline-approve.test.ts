@@ -176,7 +176,11 @@ describe('approveCurrentVersion', () => {
     expect(updateArg.is_approved).toBe(true)
     expect(updateArg.approved_by_name).toBe('Andre')
     expect(updateArg.approved_by).toBe(APPROVER_ID)
-    expect(updateArg.version_at_approval).toBe(5)
+    // version_at_approval snapshots the POST-bump `version` so the R18
+    // "Edits since approval" indicator stays quiet until the AM makes a
+    // fresh edit. Setting it to the pre-bump value would fire the
+    // indicator immediately on every approval.
+    expect(updateArg.version_at_approval).toBe(6)
     expect(updateArg.version).toBe(6)
     expect(typeof updateArg.rendered_markdown).toBe('string')
     expect(updateArg.rendered_markdown).toContain('hello')

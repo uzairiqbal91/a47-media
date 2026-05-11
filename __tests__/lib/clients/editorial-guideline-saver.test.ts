@@ -291,6 +291,39 @@ describe('saveGuidelineInPlace', () => {
     expect(spies.from).not.toHaveBeenCalled()
   })
 
+  it('§13 field on extractor_apply source is ALSO rejected — guard is source-agnostic (defense-in-depth)', async () => {
+    // The extractor's per-field shape check drops NEEDS_TECH-targeted overrides
+    // before the merge dialog (U4 spec), so this path should not fire in
+    // practice. But a forged extractor_apply patch or a future bug in the
+    // extractor pipeline must not bypass §13 stickiness at the persistence
+    // boundary.
+    const { client, spies } = buildClient({
+      currentRow: { id: VERSION_ID, version: 1, json_payload: {} },
+      casReturnRows: [],
+    })
+
+    const result = await saveGuidelineInPlace(client, {
+      versionId: VERSION_ID,
+      jsonPayloadPatch: {
+        sections: {
+          section_13: {
+            fields: {
+              'section_13.primary_destination': fv('wordpress', 'NEEDS_TECH'),
+            },
+          },
+        },
+      },
+      expectedVersion: 1,
+      editSource: 'extractor_apply',
+    })
+
+    expect(result).toEqual({
+      status: 'needs_tech_immutable',
+      fieldKey: 'section_13.primary_destination',
+    })
+    expect(spies.from).not.toHaveBeenCalled()
+  })
+
   it('NEEDS_TECH marker is sticky under am_inline (non-§13 example would not happen in practice, but defensive)', async () => {
     // This proves the transition rule, not the §13 guard. Use a field that
     // isn't §13 but somehow has NEEDS_TECH (defensive code path).

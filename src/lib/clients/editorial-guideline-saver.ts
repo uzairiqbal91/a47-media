@@ -123,15 +123,18 @@ export async function saveGuidelineInPlace(
 ): Promise<SaveGuidelineResult> {
   const { versionId, jsonPayloadPatch, expectedVersion, editSource } = params
 
-  // ─── §13 guard: AM inline edits CANNOT touch a needs_tech field ───
-  // We check this BEFORE the read so a malformed direct API call fails fast
-  // without spending a round trip on the DB.
-  if (editSource === 'am_inline') {
-    const patched = extractPatchedFields(jsonPayloadPatch)
-    for (const p of patched) {
-      if (isNeedsTechField(p.fieldKey)) {
-        return { status: 'needs_tech_immutable', fieldKey: p.fieldKey }
-      }
+  // ─── §13 guard: NO write source may touch a needs_tech field ───
+  // §13 (CMS / social credentials) is permanently NEEDS_TECH per R23. The
+  // extractor's per-field shape check already drops NEEDS_TECH-targeted
+  // overrides before the merge dialog (U4 spec), but this is defense in
+  // depth: even a forged extractor_apply patch or a future bug in the
+  // extractor pipeline cannot bypass §13 stickiness at the persistence
+  // boundary. We check BEFORE the read so a malformed direct API call
+  // fails fast without spending a round trip on the DB.
+  const patched = extractPatchedFields(jsonPayloadPatch)
+  for (const p of patched) {
+    if (isNeedsTechField(p.fieldKey)) {
+      return { status: 'needs_tech_immutable', fieldKey: p.fieldKey }
     }
   }
 

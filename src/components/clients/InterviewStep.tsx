@@ -249,13 +249,28 @@ export function InterviewStep({
     async (next: string) => {
       if (!interview?.id) return
       try {
-        await fetch(`/api/clients/${workspaceId}/interview`, {
+        const res = await fetch(`/api/clients/${workspaceId}/interview`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ transcript: next }),
         })
-      } catch {
-        // Best-effort autosave — never block the AM mid-type with a toast.
+        if (!res.ok) {
+          // A non-2xx here is silent data loss from the AM's POV. Log it
+          // so it's at least visible in the browser console + any error
+          // monitoring; we still don't toast (would interrupt typing
+          // mid-paste). Surfacing this via a passive "Save failed —
+          // your transcript may not be saved" status indicator is the
+          // intended v2 fix.
+          console.error(
+            `[clients/interview] transcript autosave failed: ${res.status} ${res.statusText}`
+          )
+        }
+      } catch (err) {
+        // Network failure path — same posture as the !res.ok branch.
+        console.error(
+          '[clients/interview] transcript autosave threw',
+          err
+        )
       }
     },
     [workspaceId, interview?.id]

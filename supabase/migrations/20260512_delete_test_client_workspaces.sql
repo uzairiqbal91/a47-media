@@ -3,15 +3,22 @@
 -- creation surface; deleting them ensures both /dashboard/clients and
 -- Mission Control start from an empty, curated state.
 --
--- FK reality (corrected from earlier plan claim):
--- Only client_interviews and client_workspace_audit_log CASCADE. The 14 other
--- tables that reference client_workspaces are ON DELETE NO ACTION. For the
--- 4 test workspace IDs the only non-zero referencing tables were agent_*
--- (10 conversations / 105 messages / 20 tasks); all 13 others (lenses,
--- brand_kits, content_outputs, runs, automations, social_connections, etc.)
--- had 0 rows. We delete the agent_* rows for these workspace IDs explicitly
--- here so the workspace DELETE succeeds. Operator-owned lenses with NULL
--- client_workspace_id are unaffected.
+-- FK reality (snapshot at the time this migration ran on prod):
+-- At apply time, only client_interviews and client_workspace_audit_log
+-- CASCADE'd from client_workspaces. For the 4 test workspace IDs, the only
+-- non-zero referencing tables were agent_* (10 conversations / 105 messages
+-- / 20 tasks); 13 other reference tables (lenses, brand_kits, content_outputs,
+-- runs, automations, social_connections, etc.) had 0 rows. We delete the
+-- agent_* rows explicitly so the workspace DELETE succeeds. Operator-owned
+-- lenses with NULL client_workspace_id are unaffected.
+--
+-- IMPORTANT for future maintainers: the cascade surface has grown since this
+-- migration was authored. As of plan 001 (lenses → client_workspaces) and
+-- plan 004 (editorial_guidelines / editorial_guideline_versions), those
+-- tables now CASCADE on workspace delete. The explicit agent_* DELETEs below
+-- remain necessary because agent_* still does NOT cascade. Do not remove
+-- the agent_* DELETEs assuming "everything cascades now" — only some things
+-- do, and the divergence is the whole reason this migration exists.
 --
 -- Order matters: agent_messages references agent_conversations (FK with
 -- NO ACTION inside the agent subsystem too), so messages go first.

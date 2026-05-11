@@ -100,7 +100,11 @@ export async function approveCurrentVersion(
       approved_at: nowIso,
       approved_by_name: approverDisplayName,
       rendered_markdown: rendered,
-      version_at_approval: current.version,
+      // Snapshot the POST-bump version so the "Edits since approval"
+      // indicator (R18) only fires once the AM makes a fresh edit after
+      // approval — otherwise version > version_at_approval would be true
+      // immediately on approval (the CAS step bumps version by 1).
+      version_at_approval: nextVersion,
       version: nextVersion,
     })
     .eq('id', versionId)

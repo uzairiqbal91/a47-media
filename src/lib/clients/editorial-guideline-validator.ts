@@ -105,7 +105,11 @@ function checkFieldValueShape(
       return null
 
     case 'number':
-      if (typeof value !== 'number' || Number.isNaN(value)) {
+      // Number.isFinite rejects NaN, Infinity, and -Infinity — Infinity slips
+      // past the bare typeof + isNaN check and would corrupt downstream
+      // serialization. Same rule applied in the transcript extractor's
+      // shape check.
+      if (!Number.isFinite(value)) {
         return {
           key: field.key,
           expected: field.control,
