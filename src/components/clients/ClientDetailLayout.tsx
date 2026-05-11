@@ -4,7 +4,10 @@ import { ClientMetadataHeader } from './ClientMetadataHeader'
 import { IntakeBanner } from './IntakeBanner'
 import { PipelineStepper } from './PipelineStepper'
 import type { WorkspaceRow } from '@/lib/workspace/workspace-types'
-import type { ClientInterview } from '@/types/database'
+import type {
+  ClientInterview,
+  EditorialGuidelineVersion,
+} from '@/types/database'
 
 /**
  * Shape returned by `getCurrentLensVersion` — duplicated here so the layout
@@ -26,6 +29,14 @@ export interface ClientDetailLayoutProps {
   masterLens: LensVersionLite | null
   interview: ClientInterview | null
   staffPublishers: Array<{ id: string; name: string }>
+  // ─── Editorial Guideline (Step 5) ───
+  currentGuidelineVersion: EditorialGuidelineVersion | null
+  guidelineVersions: EditorialGuidelineVersion[]
+  masterLensDefinitiveSet: boolean
+  masterLensDefinitiveAt: string | null
+  sampleInputsUpdatedAt: string | null
+  currentUserId: string
+  currentUserDisplayName: string
 }
 
 /**
@@ -54,6 +65,13 @@ export function ClientDetailLayout(props: ClientDetailLayoutProps) {
         masterLens={props.masterLens}
         interview={props.interview}
         initialSampleInputs={props.workspace.sample_inputs ?? []}
+        currentGuidelineVersion={props.currentGuidelineVersion}
+        guidelineVersions={props.guidelineVersions}
+        masterLensDefinitiveSet={props.masterLensDefinitiveSet}
+        masterLensDefinitiveAt={props.masterLensDefinitiveAt}
+        sampleInputsUpdatedAt={props.sampleInputsUpdatedAt}
+        currentUserId={props.currentUserId}
+        currentUserDisplayName={props.currentUserDisplayName}
       />
     </div>
   )

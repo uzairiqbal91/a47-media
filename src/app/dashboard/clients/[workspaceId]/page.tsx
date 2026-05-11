@@ -2,6 +2,7 @@ import { redirect, notFound } from 'next/navigation'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { getCurrentLensVersion } from '@/lib/clients/lens-persistence'
 import { getCurrentInterview } from '@/lib/clients/interview-persistence'
+import { loadCurrentEditorialGuideline } from '@/lib/clients/client-crud'
 import { ClientDetailLayout } from '@/components/clients/ClientDetailLayout'
 import type { WorkspaceRow } from '@/lib/workspace/workspace-types'
 
@@ -55,13 +56,46 @@ export default async function ClientDetailPage({ params }: Params) {
   }
   const workspace = workspaceData as WorkspaceRow
 
-  // Parallel fetch the four pipeline reads. Each helper is independent.
-  const [sampleLens, qaLens, masterLens, interview] = await Promise.all([
-    getCurrentLensVersion(service, { workspaceId, lensType: 'sample' }),
-    getCurrentLensVersion(service, { workspaceId, lensType: 'qa' }),
-    getCurrentLensVersion(service, { workspaceId, lensType: 'master' }),
-    getCurrentInterview(service, workspaceId),
-  ])
+  // Parallel fetch the four pipeline reads plus the editorial guideline
+  // state for Step 5. Each helper is independent.
+  const [sampleLens, qaLens, masterLens, interview, editorialGuidelineState] =
+    await Promise.all([
+      getCurrentLensVersion(service, { workspaceId, lensType: 'sample' }),
+      getCurrentLensVersion(service, { workspaceId, lensType: 'qa' }),
+      getCurrentLensVersion(service, { workspaceId, lensType: 'master' }),
+      getCurrentInterview(service, workspaceId),
+      loadCurrentEditorialGuideline(workspaceId, service),
+    ])
+
+  // Master Lens Definitive lookup — Step 5 gate (R1) + stale-badge timestamp.
+  // The fetch above only returns the current version's id/payload, not the
+  // is_definitive flag or row created_at. Read the raw lens_versions row for
+  // both. Returns null when no Master Lens has ever been promoted.
+  let masterLensDefinitiveSet = false
+  let masterLensDefinitiveAt: string | null = null
+  if (workspace.lens_id) {
+    const { data: definitiveRow } = await service
+      .from('lens_versions')
+      .select('created_at')
+      .eq('lens_id', workspace.lens_id)
+      .eq('lens_type', 'master')
+      .eq('is_current', true)
+      .eq('is_definitive', true)
+      .maybeSingle()
+    if (definitiveRow) {
+      masterLensDefinitiveSet = true
+      const row = definitiveRow as { created_at?: string }
+      masterLensDefinitiveAt = row.created_at ?? null
+    }
+  }
+
+  // Sample-inputs timestamp — used for the stale badge. We fall back to the
+  // workspace's `updated_at` because we don't track a dedicated
+  // sample_inputs_updated_at column in v1. Good-enough heuristic: a
+  // sample_inputs change is one of the few things that triggers an
+  // updated_at bump on the workspace row.
+  const sampleInputsUpdatedAt =
+    (workspace.sample_inputs?.length ?? 0) > 0 ? workspace.updated_at : null
 
   // Resolve display names for AM + last editor (single .in() batch).
   const publisherIds = [workspace.am_user_id, workspace.updated_by].filter(
@@ -95,6 +129,20 @@ export default async function ClientDetailPage({ params }: Params) {
     ? publisherMap.get(workspace.updated_by) ?? null
     : null
 
+  // Display name for the current user — surfaces in the Approve dialog +
+  // the Approve badge after re-approval.
+  const { data: currentUserPublisher } = await service
+    .from('publishers')
+    .select('name, display_name')
+    .eq('id', user.id)
+    .maybeSingle()
+  const currentUserDisplayName =
+    (currentUserPublisher as
+      | { name: string | null; display_name: string | null }
+      | null)?.display_name ||
+    (currentUserPublisher as { name: string | null } | null)?.name ||
+    'Unknown'
+
   return (
     <ClientDetailLayout
       workspace={workspace}
@@ -108,6 +156,13 @@ export default async function ClientDetailPage({ params }: Params) {
         const row = p as { id: string; name: string | null; display_name: string | null }
         return { id: row.id, name: row.display_name || row.name || 'Unknown' }
       })}
+      currentGuidelineVersion={editorialGuidelineState?.currentVersion ?? null}
+      guidelineVersions={editorialGuidelineState?.versionHistory ?? []}
+      masterLensDefinitiveSet={masterLensDefinitiveSet}
+      masterLensDefinitiveAt={masterLensDefinitiveAt}
+      sampleInputsUpdatedAt={sampleInputsUpdatedAt}
+      currentUserId={user.id}
+      currentUserDisplayName={currentUserDisplayName}
     />
   )
 }

@@ -27,6 +27,9 @@ vi.mock('@/components/clients/QaLensStep', () => ({
 vi.mock('@/components/clients/MasterLensStep', () => ({
   MasterLensStep: () => <div data-testid="master-step-stub" />,
 }))
+vi.mock('@/components/clients/EditorialGuidelineStep', () => ({
+  EditorialGuidelineStep: () => <div data-testid="editorial-guideline-step-stub" />,
+}))
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }),
 }))
@@ -118,6 +121,28 @@ describe('computeMaxStepReached', () => {
       })
     ).toBe(3)
   })
+
+  it('returns 4 when Q&A lens exists AND Master Lens is Definitive', () => {
+    expect(
+      computeMaxStepReached({
+        sampleLens: makeLens(),
+        qaLens: makeLens(),
+        interview: null,
+        masterLensDefinitiveSet: true,
+      })
+    ).toBe(4)
+  })
+
+  it('still returns 3 when Master Lens is Definitive but Q&A lens missing', () => {
+    expect(
+      computeMaxStepReached({
+        sampleLens: makeLens(),
+        qaLens: null,
+        interview: null,
+        masterLensDefinitiveSet: true,
+      })
+    ).toBe(1)
+  })
 })
 
 describe('<PipelineStepper>', () => {
@@ -126,6 +151,8 @@ describe('<PipelineStepper>', () => {
     qaLens = null as LensVersionLite | null,
     masterLens = null as LensVersionLite | null,
     interview = null as ClientInterview | null,
+    masterLensDefinitiveSet = false,
+    masterLensDefinitiveAt = null as string | null,
   } = {}) {
     return render(
       <PipelineStepper
@@ -137,16 +164,24 @@ describe('<PipelineStepper>', () => {
         masterLens={masterLens}
         interview={interview}
         initialSampleInputs={[]}
+        currentGuidelineVersion={null}
+        guidelineVersions={[]}
+        masterLensDefinitiveSet={masterLensDefinitiveSet}
+        masterLensDefinitiveAt={masterLensDefinitiveAt}
+        sampleInputsUpdatedAt={null}
+        currentUserId="user-1"
+        currentUserDisplayName="Andre"
       />
     )
   }
 
-  it('renders all four step titles', () => {
+  it('renders all five step titles', () => {
     renderWith()
     expect(screen.getByText('Sample Lens')).toBeInTheDocument()
     expect(screen.getByText('Interview')).toBeInTheDocument()
     expect(screen.getByText('Q&A Lens')).toBeInTheDocument()
     expect(screen.getByText('Master Lens')).toBeInTheDocument()
+    expect(screen.getByText('Editorial Guideline')).toBeInTheDocument()
   })
 
   it('renders the SampleStep component as the active step on a brand-new client', () => {

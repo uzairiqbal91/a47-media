@@ -71,6 +71,13 @@ describe('<ClientDetailLayout>', () => {
         masterLens={null}
         interview={null}
         staffPublishers={[]}
+        currentGuidelineVersion={null}
+        guidelineVersions={[]}
+        masterLensDefinitiveSet={false}
+        masterLensDefinitiveAt={null}
+        sampleInputsUpdatedAt={null}
+        currentUserId="user-1"
+        currentUserDisplayName="Andre"
       />
     )
 
@@ -89,6 +96,13 @@ describe('<ClientDetailLayout>', () => {
         masterLens={null}
         interview={null}
         staffPublishers={[]}
+        currentGuidelineVersion={null}
+        guidelineVersions={[]}
+        masterLensDefinitiveSet={false}
+        masterLensDefinitiveAt={null}
+        sampleInputsUpdatedAt={null}
+        currentUserId="user-1"
+        currentUserDisplayName="Andre"
       />
     )
 

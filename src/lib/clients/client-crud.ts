@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { writePatchAuditEntries } from '@/lib/clients/audit-log'
+import type { EditorialGuidelineVersion } from '@/types/database'
 
 /**
  * Business logic for the Clients CRUD API (U5).
@@ -327,4 +328,75 @@ export async function patchClientWorkspace(
   })
 
   return { status: 'ok', workspace: newRow }
+}
+
+// ────────────────────────────────────────────────────────────
+// Editorial guideline state loader (U8)
+// ────────────────────────────────────────────────────────────
+
+/**
+ * Shape returned by `loadCurrentEditorialGuideline`. `currentVersion` is the
+ * `is_current=true` row (or null if the AM hasn't generated yet). `history`
+ * is every version for the parent guideline sorted `version_number DESC` —
+ * matches the `LensVersionHistoryList` history shape.
+ */
+export interface EditorialGuidelineLoadedState {
+  guidelineId: string
+  currentVersion: EditorialGuidelineVersion | null
+  versionHistory: EditorialGuidelineVersion[]
+}
+
+/**
+ * Load the per-workspace editorial guideline parent + every version row.
+ *
+ * Returns `null` when no `editorial_guidelines` parent exists for the
+ * workspace (AM has not run the seeder yet). When the parent exists but
+ * no versions are present (rare race), returns a state with
+ * `currentVersion: null` and `versionHistory: []`.
+ *
+ * Two-query path mirrors `getCurrentGuidelineVersion`: (1) look up the
+ * parent row keyed on `(client_workspace_id, archived_at IS NULL)`; (2)
+ * SELECT all versions sorted DESC. Used by the Server Component
+ * `ClientDetailPage` to prefetch Step 5 state.
+ */
+export async function loadCurrentEditorialGuideline(
+  workspaceId: string,
+  client: SupabaseClient,
+): Promise<EditorialGuidelineLoadedState | null> {
+  const parent = await client
+    .from('editorial_guidelines')
+    .select('id')
+    .eq('client_workspace_id', workspaceId)
+    .is('archived_at', null)
+    .maybeSingle()
+
+  if (parent.error) {
+    throw new Error(
+      `Failed to load editorial_guidelines for workspace ${workspaceId}: ${parent.error.message}`,
+    )
+  }
+  if (!parent.data?.id) return null
+
+  const guidelineId = parent.data.id as string
+
+  const { data: versions, error } = await client
+    .from('editorial_guideline_versions')
+    .select('*')
+    .eq('editorial_guideline_id', guidelineId)
+    .order('version_number', { ascending: false })
+
+  if (error) {
+    throw new Error(
+      `Failed to load editorial_guideline_versions for workspace ${workspaceId}: ${error.message}`,
+    )
+  }
+
+  const rows = (versions ?? []) as EditorialGuidelineVersion[]
+  const currentVersion = rows.find(v => v.is_current === true) ?? null
+
+  return {
+    guidelineId,
+    currentVersion,
+    versionHistory: rows,
+  }
 }

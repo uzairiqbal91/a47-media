@@ -7,7 +7,11 @@ import { SampleStep } from './SampleStep'
 import { InterviewStep } from './InterviewStep'
 import { QaLensStep } from './QaLensStep'
 import { MasterLensStep } from './MasterLensStep'
-import type { ClientInterview } from '@/types/database'
+import { EditorialGuidelineStep } from './EditorialGuidelineStep'
+import type {
+  ClientInterview,
+  EditorialGuidelineVersion,
+} from '@/types/database'
 import type { LensVersionLite } from './ClientDetailLayout'
 
 /**
@@ -41,6 +45,11 @@ export const PIPELINE_STEPS: WizardStep[] = [
     title: 'Master Lens',
     description: 'Sample + Q&A → Definitive lens',
   },
+  {
+    id: 'editorial_guideline',
+    title: 'Editorial Guideline',
+    description: 'Per-client guideline for the downstream newsroom',
+  },
 ]
 
 export interface PipelineStepperProps {
@@ -52,14 +61,23 @@ export interface PipelineStepperProps {
   masterLens: LensVersionLite | null
   interview: ClientInterview | null
   initialSampleInputs: string[]
+  // ─── Editorial Guideline (Step 5) ───
+  currentGuidelineVersion: EditorialGuidelineVersion | null
+  guidelineVersions: EditorialGuidelineVersion[]
+  masterLensDefinitiveSet: boolean
+  masterLensDefinitiveAt: string | null
+  sampleInputsUpdatedAt: string | null
+  currentUserId: string
+  currentUserDisplayName: string
 }
 
 /**
  * Compute the highest index of a step whose prerequisites are satisfied:
- *   - 0 (Sample)    — always reachable
- *   - 1 (Interview) — reachable iff sample lens exists
- *   - 2 (Q&A)       — reachable iff interview has any captured answers
- *   - 3 (Master)    — reachable iff Q&A lens exists
+ *   - 0 (Sample)               — always reachable
+ *   - 1 (Interview)            — reachable iff sample lens exists
+ *   - 2 (Q&A)                  — reachable iff interview has any captured answers
+ *   - 3 (Master)               — reachable iff Q&A lens exists
+ *   - 4 (Editorial Guideline)  — reachable iff Master Lens is Definitive
  *
  * Exported for the test suite.
  */
@@ -67,6 +85,7 @@ export function computeMaxStepReached(args: {
   sampleLens: LensVersionLite | null
   qaLens: LensVersionLite | null
   interview: ClientInterview | null
+  masterLensDefinitiveSet?: boolean
 }): number {
   if (!args.sampleLens) return 0
   // Sample exists → Interview unlocked.
@@ -82,6 +101,10 @@ export function computeMaxStepReached(args: {
   )
   if (hasCapturedAnswers) reached = 2
   if (args.qaLens) reached = 3
+  // Editorial Guideline (Step 5) unlocks only when the Master Lens is
+  // Definitive. R1 — defense-in-depth in the API ensures the gate isn't
+  // bypassable; here we just hide the affordance.
+  if (args.masterLensDefinitiveSet === true && reached >= 3) reached = 4
   return reached
 }
 
@@ -91,6 +114,7 @@ export function PipelineStepper(props: PipelineStepperProps) {
     sampleLens: props.sampleLens,
     qaLens: props.qaLens,
     interview: props.interview,
+    masterLensDefinitiveSet: props.masterLensDefinitiveSet,
   })
 
   // Start focused on the next actionable step. The user can navigate back
@@ -156,6 +180,20 @@ export function PipelineStepper(props: PipelineStepperProps) {
           qaLens={props.qaLens}
           masterLens={props.masterLens}
           onMasterUpdated={refresh}
+        />
+      )
+    }
+    if (stepId === 'editorial_guideline') {
+      return (
+        <EditorialGuidelineStep
+          workspaceId={props.workspaceId}
+          currentGuidelineVersion={props.currentGuidelineVersion}
+          guidelineVersions={props.guidelineVersions}
+          masterLensDefinitiveSet={props.masterLensDefinitiveSet}
+          masterLensDefinitiveAt={props.masterLensDefinitiveAt}
+          sampleInputsUpdatedAt={props.sampleInputsUpdatedAt}
+          currentUserId={props.currentUserId}
+          currentUserDisplayName={props.currentUserDisplayName}
         />
       )
     }
