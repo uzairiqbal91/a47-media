@@ -2,6 +2,7 @@
 
 import Link from 'next/link'
 import { cn } from '@/lib/utils'
+import { Button } from '@/components/ui/button'
 import {
   BarChart3,
   AlertTriangle,
@@ -9,6 +10,7 @@ import {
   Send,
   Bot,
   ArrowRight,
+  UsersRound,
 } from 'lucide-react'
 
 interface WorkspaceStats {
@@ -63,6 +65,25 @@ const AVATAR_COLORS = [
 export function MissionControlDashboard({
   workspaces,
 }: MissionControlDashboardProps) {
+  if (workspaces.length === 0) {
+    return (
+      <div className="p-6 lg:p-8">
+        <div className="flex flex-col items-center justify-center text-center max-w-[400px] mx-auto py-12">
+          <UsersRound className="h-12 w-12 text-muted-foreground" />
+          <h2 className="font-display text-lg font-semibold mt-4">
+            No active clients yet
+          </h2>
+          <p className="text-sm text-muted-foreground mt-2">
+            Onboard a new client via /clients to graduate them here.
+          </p>
+          <Button asChild className="mt-4">
+            <Link href="/dashboard/clients">Go to Clients</Link>
+          </Button>
+        </div>
+      </div>
+    )
+  }
+
   // Aggregate stats across all workspaces
   const totals = workspaces.reduce(
     (acc, ws) => {
