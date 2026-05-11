@@ -13,6 +13,11 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
   } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
+  const { data: isStaff, error: staffError } = await supabase.rpc('is_staff', { uid: user.id })
+  if (staffError || !isStaff) {
+    return NextResponse.json({ error: 'Staff access required' }, { status: 403 })
+  }
+
   const { data: workspace, error } = await supabase
     .from('client_workspaces')
     .select(`

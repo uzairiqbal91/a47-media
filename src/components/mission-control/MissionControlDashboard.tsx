@@ -1,6 +1,5 @@
 'use client'
 
-import { useState } from 'react'
 import Link from 'next/link'
 import { cn } from '@/lib/utils'
 import {
@@ -10,10 +9,7 @@ import {
   Send,
   Bot,
   ArrowRight,
-  Plus,
 } from 'lucide-react'
-import { Button } from '@/components/ui/button'
-import { CreateWorkspaceDialog } from '@/components/workspace/CreateWorkspaceDialog'
 
 interface WorkspaceStats {
   draft_count: number
@@ -30,21 +26,8 @@ interface WorkspaceItem {
   workspace_content_stats?: WorkspaceStats | WorkspaceStats[] | null
 }
 
-interface LensOption {
-  id: string
-  name: string
-}
-
-interface BrandKitOption {
-  id: string
-  name: string
-}
-
 interface MissionControlDashboardProps {
   workspaces: WorkspaceItem[]
-  lenses?: LensOption[]
-  brandKits?: BrandKitOption[]
-  showCreateDialog?: boolean
 }
 
 function getStats(ws: WorkspaceItem): WorkspaceStats {
@@ -79,11 +62,7 @@ const AVATAR_COLORS = [
 
 export function MissionControlDashboard({
   workspaces,
-  lenses = [],
-  brandKits = [],
-  showCreateDialog: initialShowCreate = false,
 }: MissionControlDashboardProps) {
-  const [createDialogOpen, setCreateDialogOpen] = useState(initialShowCreate)
   // Aggregate stats across all workspaces
   const totals = workspaces.reduce(
     (acc, ws) => {
@@ -104,18 +83,6 @@ export function MissionControlDashboard({
 
   return (
     <div className="p-6 lg:p-8 space-y-6">
-      {/* Header with Add Client button */}
-      <div className="flex items-center justify-between">
-        <div />
-        <Button
-          onClick={() => setCreateDialogOpen(true)}
-          className="text-[13px]"
-        >
-          <Plus className="h-4 w-4 mr-1.5" />
-          Add Client
-        </Button>
-      </div>
-
       {/* Stat Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard
@@ -294,14 +261,6 @@ export function MissionControlDashboard({
           </div>
         </div>
       )}
-
-      {/* Create Workspace Dialog */}
-      <CreateWorkspaceDialog
-        open={createDialogOpen}
-        onOpenChange={setCreateDialogOpen}
-        lenses={lenses}
-        brandKits={brandKits}
-      />
     </div>
   )
 }

@@ -10,6 +10,11 @@ export async function GET() {
   } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
+  const { data: isStaff, error: staffError } = await supabase.rpc('is_staff', { uid: user.id })
+  if (staffError || !isStaff) {
+    return NextResponse.json({ error: 'Staff access required' }, { status: 403 })
+  }
+
   const { data: workspaces, error } = await supabase
     .from('client_workspaces')
     .select(`
@@ -41,6 +46,11 @@ export async function POST(req: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const { data: isStaff, error: staffError } = await supabase.rpc('is_staff', { uid: user.id })
+  if (staffError || !isStaff) {
+    return NextResponse.json({ error: 'Staff access required' }, { status: 403 })
+  }
 
   const body = await req.json()
   const { name, slug: rawSlug, lens_id, brand_kit_id, agent_config: rawConfig } = body

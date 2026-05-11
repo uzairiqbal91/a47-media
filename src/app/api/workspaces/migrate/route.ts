@@ -30,6 +30,10 @@ export async function POST(req: NextRequest) {
   const mode = body.mode || 'self'
 
   if (mode === 'self') {
+    const { data: isStaff, error: staffError } = await supabase.rpc('is_staff', { uid: user.id })
+    if (staffError || !isStaff) {
+      return NextResponse.json({ error: 'Staff access required' }, { status: 403 })
+    }
     const serviceClient = await createServiceClient()
     const report = await migratePublisherToWorkspaces(user.id, serviceClient)
     return NextResponse.json({ report })
