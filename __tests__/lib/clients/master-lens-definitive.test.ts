@@ -142,6 +142,33 @@ describe('markMasterDefinitive', () => {
     expect(result).toEqual({ status: 'stale' })
   })
 
+  it('returns no_am when the workspace has am_user_id IS NULL (U6 AM-required gate)', async () => {
+    // U6: the SQL function now returns status='no_am' when the parent
+    // client_workspaces row has am_user_id IS NULL. The helper must map
+    // this to `{ status: 'no_am' }` so the route can respond 400 with a
+    // clear "assign an AM first" message.
+    const { client } = buildClient({
+      data: [
+        {
+          status: 'no_am',
+          definitive_version_id: null,
+          definitive_at: null,
+          am_name: null,
+          previous_definitive_version_id: null,
+        },
+      ],
+    })
+
+    const result = await markMasterDefinitive(client, {
+      workspaceId: WORKSPACE_ID,
+      lensId: LENS_ID,
+      targetVersionId: TARGET_VERSION_ID,
+      changedByUserId: USER_ID,
+    })
+
+    expect(result).toEqual({ status: 'no_am' })
+  })
+
   it('returns already_definitive when the target is already promoted', async () => {
     const { client } = buildClient({
       data: [

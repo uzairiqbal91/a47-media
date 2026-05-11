@@ -54,6 +54,9 @@ const promoteMasterToDefinitiveSql = readMigration(
 const deleteTestClientWorkspacesSql = readMigration(
   '20260512_delete_test_client_workspaces.sql',
 );
+const promoteMasterRequireAmSql = readMigration(
+  '20260512_promote_master_to_definitive_require_am.sql',
+);
 
 describe('20260511_extend_client_workspaces_for_clients_section (SQL smoke checks)', () => {
   it('adds am_user_id with FK to publishers', () => {
@@ -404,6 +407,66 @@ describe('20260512_delete_test_client_workspaces (SQL smoke checks)', () => {
     expect(deleteTestClientWorkspacesSql).toContain("'test xxx brand'");
     expect(deleteTestClientWorkspacesSql).toContain("'News site A47'");
     expect(deleteTestClientWorkspacesSql).toContain("'Test Fashion Brand'");
+  });
+});
+
+describe('20260512_promote_master_to_definitive_require_am (SQL smoke checks)', () => {
+  it('re-defines the function idempotently via CREATE OR REPLACE FUNCTION', () => {
+    expect(promoteMasterRequireAmSql).toMatch(
+      /CREATE OR REPLACE FUNCTION promote_master_to_definitive\(/,
+    );
+  });
+
+  it("introduces the new 'no_am' status literal", () => {
+    expect(promoteMasterRequireAmSql).toMatch(/'no_am'::text/);
+  });
+
+  it('contains the am_user_id IS NOT NULL AM-required check clause', () => {
+    expect(promoteMasterRequireAmSql).toMatch(/am_user_id IS NOT NULL/);
+  });
+
+  it('returns no_am with NULL metadata when the AM is missing', () => {
+    // The function emits the same 5-column shape on every status. When
+    // status='no_am' the four metadata columns must be NULL so the JS
+    // helper's discriminated mapping (no metadata for this variant) stays
+    // honest.
+    expect(promoteMasterRequireAmSql).toMatch(
+      /RETURN QUERY SELECT 'no_am'::text,\s*NULL::uuid,\s*NULL::timestamptz,\s*NULL::text,\s*NULL::uuid/,
+    );
+  });
+
+  it('runs SECURITY DEFINER with a pinned search_path (preserved from prior migration)', () => {
+    expect(promoteMasterRequireAmSql).toMatch(/SECURITY DEFINER/);
+    expect(promoteMasterRequireAmSql).toMatch(/SET search_path = public/);
+  });
+
+  it('preserves the LANGUAGE plpgsql declaration', () => {
+    expect(promoteMasterRequireAmSql).toMatch(/LANGUAGE plpgsql/);
+  });
+
+  it('still locks the target version FOR UPDATE (preserved from prior migration)', () => {
+    expect(promoteMasterRequireAmSql).toMatch(/FOR UPDATE/);
+  });
+
+  it('still inserts an audit row with field=definitive_transition (preserved)', () => {
+    expect(promoteMasterRequireAmSql).toMatch(
+      /INSERT INTO client_workspace_audit_log[\s\S]+'definitive_transition'/,
+    );
+  });
+
+  it('grants EXECUTE to authenticated and service_role (preserved)', () => {
+    expect(promoteMasterRequireAmSql).toMatch(
+      /GRANT EXECUTE ON FUNCTION promote_master_to_definitive\(uuid, uuid, uuid\) TO authenticated/,
+    );
+    expect(promoteMasterRequireAmSql).toMatch(
+      /GRANT EXECUTE ON FUNCTION promote_master_to_definitive\(uuid, uuid, uuid\) TO service_role/,
+    );
+  });
+
+  it("updates the COMMENT to advertise the new no_am status in the status list", () => {
+    expect(promoteMasterRequireAmSql).toMatch(
+      /COMMENT ON FUNCTION promote_master_to_definitive\(uuid, uuid, uuid\)[\s\S]+no_am/,
+    );
   });
 });
 

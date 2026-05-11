@@ -16,6 +16,7 @@ describe('POST /api/clients/[workspaceId]/master-lens/[lensId]/definitive', () =
   it.todo('403 when caller is not staff')
   it.todo('400 when body confirmed !== true')
   it.todo('400 when target_version_id missing')
+  it.todo('400 when the workspace has am_user_id IS NULL (U6 AM-required gate)')
   it.todo('404 when the target version does not exist')
   it.todo('409 when the target version is not the current draft (stale)')
   it.todo('200 with already_definitive flag when target is already promoted')

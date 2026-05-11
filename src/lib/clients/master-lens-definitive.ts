@@ -30,10 +30,14 @@ export type DefinitiveResult =
       definitiveVersionId: string
       amName: string | null
     }
+  // U6 (2026-05-12): the parent client_workspaces row has am_user_id IS NULL.
+  // Enforced inside `promote_master_to_definitive` — the CRM cannot ship a
+  // content-generation lens for a client without naming who owns it.
+  | { status: 'no_am' }
 
 /** Shape of a single row returned by the `promote_master_to_definitive` fn. */
 interface PromoteRow {
-  status: 'ok' | 'not_found' | 'stale' | 'already_definitive'
+  status: 'ok' | 'not_found' | 'stale' | 'already_definitive' | 'no_am'
   definitive_version_id: string | null
   definitive_at: string | null
   am_name: string | null
@@ -76,6 +80,8 @@ export async function markMasterDefinitive(
       return { status: 'not_found' }
     case 'stale':
       return { status: 'stale' }
+    case 'no_am':
+      return { status: 'no_am' }
     case 'already_definitive':
       return {
         status: 'already_definitive',

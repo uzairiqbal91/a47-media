@@ -20,7 +20,8 @@ import { markMasterDefinitive } from '@/lib/clients/master-lens-definitive'
  *     confirmed; if it's not the current draft anymore, we return 409.
  *
  * 200 → `{ definitive_version_id, definitive_at, am_name }`
- * 400 → bad body (confirmed !== true or missing target_version_id)
+ * 400 → bad body (confirmed !== true or missing target_version_id), or the
+ *       workspace has am_user_id IS NULL (U6 — AM-required hard gate)
  * 401 → not authenticated
  * 403 → not staff, or workspace missing / archived
  * 404 → target version not found
@@ -85,6 +86,15 @@ export async function POST(request: NextRequest, { params }: Params) {
     return NextResponse.json(
       { error: 'Target version is no longer the current draft' },
       { status: 409 }
+    )
+  }
+  if (result.status === 'no_am') {
+    return NextResponse.json(
+      {
+        error:
+          'Cannot mark Definitive without an Account Manager assigned. Set am_user_id on the workspace first.',
+      },
+      { status: 400 }
     )
   }
   if (result.status === 'already_definitive') {
