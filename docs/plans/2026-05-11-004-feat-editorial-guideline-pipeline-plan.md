@@ -2,7 +2,7 @@
 date: 2026-05-11
 type: feat
 origin: docs/brainstorms/2026-05-11-003-editorial-guideline-pipeline-requirements.md
-status: active
+status: completed
 ---
 
 # feat: Editorial Guideline pipeline — Step 5 on the Clients page
