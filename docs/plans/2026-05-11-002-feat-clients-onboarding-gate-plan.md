@@ -2,7 +2,7 @@
 date: 2026-05-11
 type: feat
 origin: docs/brainstorms/2026-05-11-002-clients-onboarding-gate-requirements.md
-status: active
+status: completed
 ---
 
 # feat: Clients onboarding gate — /clients as single creation surface, MC filtered to Definitive
