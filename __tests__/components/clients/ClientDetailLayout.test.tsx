@@ -50,6 +50,7 @@ function makeWorkspace(overrides: Partial<WorkspaceRow> = {}): WorkspaceRow {
     next_refresh_due: null,
     updated_by: 'edit-1',
     version: 3,
+    sample_inputs: [],
     ...overrides,
   }
 }

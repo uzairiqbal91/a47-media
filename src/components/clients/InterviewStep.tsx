@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useMemo, useCallback } from 'react'
+import { useDebouncedSave } from '@/lib/clients/use-debounced-save'
 import { toast } from 'sonner'
 import {
   Loader2,
@@ -238,6 +239,28 @@ export function InterviewStep({
   const transcriptTooLarge = tokenEstimate > TRANSCRIPT_TOKEN_LIMIT
   const [isExtracting, setIsExtracting] = useState(false)
   const [extractError, setExtractError] = useState<string | null>(null)
+
+  // Auto-save the transcript draft (debounced 1.5s) to client_interviews.transcript
+  // so a page reload doesn't blank the AM's paste. Only fires when an interview
+  // row already exists for this workspace (the row is created the first time
+  // questions are generated). If the AM pastes a transcript before generating
+  // questions, the draft is held in memory until the row exists.
+  const saveTranscriptDraft = useCallback(
+    async (next: string) => {
+      if (!interview?.id) return
+      try {
+        await fetch(`/api/clients/${workspaceId}/interview`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ transcript: next }),
+        })
+      } catch {
+        // Best-effort autosave — never block the AM mid-type with a toast.
+      }
+    },
+    [workspaceId, interview?.id]
+  )
+  useDebouncedSave(transcript, saveTranscriptDraft, 1500)
 
   // ────────────────────────────────────────────────────────────
   // Sub 3 — Capture form (shared by both tabs)

@@ -51,6 +51,7 @@ export interface PipelineStepperProps {
   qaLens: LensVersionLite | null
   masterLens: LensVersionLite | null
   interview: ClientInterview | null
+  initialSampleInputs: string[]
 }
 
 /**
@@ -114,6 +115,7 @@ export function PipelineStepper(props: PipelineStepperProps) {
           workspaceId={props.workspaceId}
           workspaceName={props.workspaceName}
           currentLens={props.sampleLens}
+          initialSampleInputs={props.initialSampleInputs}
           onLensUpdated={refresh}
         />
       )

@@ -37,6 +37,9 @@ export interface WorkspaceRow {
   next_refresh_due: string | null
   updated_by: string | null
   version: number
+  // Draft writing samples for SampleStep — persisted so the AM does not
+  // lose pasted content on page reload (2026-05-12).
+  sample_inputs: string[]
 }
 
 // ─── API Input Types ───

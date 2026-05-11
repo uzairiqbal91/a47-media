@@ -46,6 +46,7 @@ export interface ClientPatchUpdates {
   primary_beats?: string[]
   next_refresh_due?: string | null
   interview_date?: string | null
+  sample_inputs?: string[]
 }
 
 export interface PatchClientWorkspaceParams {
@@ -218,7 +219,7 @@ export async function listClientWorkspaces(
 // ────────────────────────────────────────────────────────────
 
 const PATCH_SELECT_COLUMNS =
-  'id, name, slug, created_by, lens_id, brand_kit_id, agent_config, am_user_id, editorial_owner_name, interview_date, primary_beats, next_refresh_due, updated_by, version, created_at, updated_at, archived_at'
+  'id, name, slug, created_by, lens_id, brand_kit_id, agent_config, am_user_id, editorial_owner_name, interview_date, primary_beats, next_refresh_due, updated_by, version, created_at, updated_at, archived_at, sample_inputs'
 
 interface PatchableWorkspaceRow {
   id: string

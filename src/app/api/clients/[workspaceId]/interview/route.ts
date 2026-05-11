@@ -21,6 +21,7 @@ import {
  *     field_origin_flags?: Record<string, boolean>,
  *     interview_question_set?: Record<string, unknown>,
  *     interview_date?: string | null,
+ *     transcript?: string,
  *   }
  *
  * Server-diff on field_origin_flags: when the caller sends `captured_answers`,
@@ -95,6 +96,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     field_origin_flags?: unknown
     interview_question_set?: unknown
     interview_date?: unknown
+    transcript?: unknown
   }
 
   // ─── Minimal shape validation per field ───
@@ -161,6 +163,17 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     >
   }
 
+  let transcriptDraft: string | undefined
+  if (body.transcript !== undefined) {
+    if (typeof body.transcript !== 'string') {
+      return NextResponse.json(
+        { error: 'transcript must be a string' },
+        { status: 400 }
+      )
+    }
+    transcriptDraft = body.transcript
+  }
+
   let interviewDate: string | null | undefined
   if (body.interview_date !== undefined) {
     if (body.interview_date === null) {
@@ -222,6 +235,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     field_origin_flags: mergedFlags,
     interview_question_set: interviewQuestionSet,
     interview_date: interviewDate,
+    transcript: transcriptDraft,
   })
 
   return NextResponse.json({ interview: updated })

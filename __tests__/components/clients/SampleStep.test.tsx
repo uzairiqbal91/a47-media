@@ -58,6 +58,7 @@ describe('<SampleStep>', () => {
         workspaceId="w1"
         workspaceName="Acme"
         currentLens={null}
+        initialSampleInputs={[]}
         onLensUpdated={vi.fn()}
       />
     )
@@ -70,6 +71,7 @@ describe('<SampleStep>', () => {
         workspaceId="w1"
         workspaceName="Acme"
         currentLens={null}
+        initialSampleInputs={[]}
         onLensUpdated={vi.fn()}
       />
     )
@@ -83,6 +85,7 @@ describe('<SampleStep>', () => {
         workspaceId="w1"
         workspaceName="Acme"
         currentLens={null}
+        initialSampleInputs={[]}
         onLensUpdated={vi.fn()}
       />
     )
@@ -111,6 +114,7 @@ describe('<SampleStep>', () => {
         workspaceId="w1"
         workspaceName="Acme"
         currentLens={null}
+        initialSampleInputs={[]}
         onLensUpdated={onLensUpdated}
       />
     )
@@ -154,6 +158,7 @@ describe('<SampleStep>', () => {
         workspaceId="w1"
         workspaceName="Acme"
         currentLens={null}
+        initialSampleInputs={[]}
         onLensUpdated={vi.fn()}
       />
     )
@@ -184,6 +189,7 @@ describe('<SampleStep>', () => {
           versionNumber: 2,
           jsonPayload: { sample_lens_md: '# Existing body' },
         }}
+        initialSampleInputs={[]}
         onLensUpdated={vi.fn()}
       />
     )

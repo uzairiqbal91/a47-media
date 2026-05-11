@@ -136,6 +136,7 @@ describe('<PipelineStepper>', () => {
         qaLens={qaLens}
         masterLens={masterLens}
         interview={interview}
+        initialSampleInputs={[]}
       />
     )
   }

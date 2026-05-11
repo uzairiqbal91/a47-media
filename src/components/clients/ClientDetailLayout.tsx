@@ -53,6 +53,7 @@ export function ClientDetailLayout(props: ClientDetailLayoutProps) {
         qaLens={props.qaLens}
         masterLens={props.masterLens}
         interview={props.interview}
+        initialSampleInputs={props.workspace.sample_inputs ?? []}
       />
     </div>
   )

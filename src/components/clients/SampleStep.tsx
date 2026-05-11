@@ -1,7 +1,8 @@
 'use client'
 
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useCallback } from 'react'
 import { toast } from 'sonner'
+import { useDebouncedSave } from '@/lib/clients/use-debounced-save'
 import {
   Loader2,
   Plus,
@@ -41,6 +42,7 @@ export interface SampleStepProps {
   workspaceId: string
   workspaceName: string
   currentLens: LensVersionLite | null
+  initialSampleInputs: string[]
   onLensUpdated: () => void
 }
 
@@ -48,11 +50,37 @@ export function SampleStep({
   workspaceId,
   workspaceName,
   currentLens,
+  initialSampleInputs,
   onLensUpdated,
 }: SampleStepProps) {
-  const [samples, setSamples] = useState<string[]>(() =>
-    Array(MIN_SAMPLES).fill('')
+  // Seed from the persisted draft (DB column client_workspaces.sample_inputs).
+  // Pad up to MIN_SAMPLES so the AM always sees at least 3 textareas.
+  const [samples, setSamples] = useState<string[]>(() => {
+    const seed = [...initialSampleInputs]
+    while (seed.length < MIN_SAMPLES) seed.push('')
+    return seed.slice(0, MAX_SAMPLES)
+  })
+
+  // Auto-save drafts (debounced 1s) to client_workspaces.sample_inputs so a
+  // page reload doesn't blank the AM's pasted content. The trigger
+  // increment_client_workspace_version skips bumping `version` on this column,
+  // so this won't 409 the editorial-metadata save path.
+  const saveSampleInputs = useCallback(
+    async (next: string[]) => {
+      try {
+        await fetch(`/api/clients/${workspaceId}/sample-inputs`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sample_inputs: next }),
+        })
+      } catch {
+        // Best-effort autosave — never block the AM mid-type with a toast.
+        // A failure means the next save attempt retries.
+      }
+    },
+    [workspaceId]
   )
+  useDebouncedSave(samples, saveSampleInputs)
   const [isGenerating, setIsGenerating] = useState(false)
   const [error, setError] = useState<string | null>(null)
   // Snapshot of `currentLens` we render. We update this only on success so
