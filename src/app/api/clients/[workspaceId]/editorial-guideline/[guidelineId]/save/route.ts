@@ -1,0 +1,154 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { createClient } from '@/lib/supabase/server'
+import { createStaffWorkspaceClient } from '@/lib/workspace/staff-workspace-client'
+import {
+  saveGuidelineInPlace,
+  type EditSource,
+} from '@/lib/clients/editorial-guideline-saver'
+
+/**
+ * POST /api/clients/[workspaceId]/editorial-guideline/[guidelineId]/save
+ *
+ * In-place CAS-locked save of a partial `json_payload` patch. Used by the
+ * debounced auto-save (R15) and the merge-dialog apply path (R12).
+ *
+ * Body:
+ *   `{ json_payload_patch: object, expected_version: number, edit_source: 'am_inline' | 'extractor_apply' }`
+ *
+ * 200 → `{ version: number, json_payload }`
+ * 400 → bad body, or `{ error: 'needs_tech_immutable', field_key }` (§13 guard)
+ * 401 → unauthenticated
+ * 403 → not staff, or workspace missing / archived, or guideline does not
+ *       belong to this workspace
+ * 404 → version row not found for this guideline (no current version)
+ * 409 → `{ error: 'stale', current_version }` — CAS lost
+ *
+ * No audit row written: 1Hz debounced auto-saves would generate too much noise.
+ */
+
+type Params = {
+  params: Promise<{ workspaceId: string; guidelineId: string }>
+}
+
+const VALID_EDIT_SOURCES: ReadonlyArray<EditSource> = [
+  'am_inline',
+  'extractor_apply',
+]
+
+export async function POST(request: NextRequest, { params }: Params) {
+  const { workspaceId, guidelineId } = await params
+
+  // ─── Auth ───
+  const supabase = await createClient()
+  const {
+    data: { user },
+  } = await supabase.auth.getUser()
+  if (!user) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+
+  // ─── Staff cross-access ───
+  const session = await createStaffWorkspaceClient(workspaceId, user.id)
+  if (!session) {
+    return NextResponse.json(
+      { error: 'Workspace not found or staff access denied' },
+      { status: 403 },
+    )
+  }
+
+  // ─── Verify guideline belongs to workspace ───
+  const { data: parent } = await session.client
+    .from('editorial_guidelines')
+    .select('client_workspace_id')
+    .eq('id', guidelineId)
+    .maybeSingle()
+  const parentRow = parent as { client_workspace_id?: string } | null
+  if (!parentRow || parentRow.client_workspace_id !== workspaceId) {
+    return NextResponse.json(
+      { error: 'Workspace not found or staff access denied' },
+      { status: 403 },
+    )
+  }
+
+  // ─── Body validation ───
+  const body = (await request.json().catch(() => ({}))) as {
+    json_payload_patch?: unknown
+    expected_version?: unknown
+    edit_source?: unknown
+  }
+
+  if (
+    !body.json_payload_patch ||
+    typeof body.json_payload_patch !== 'object' ||
+    Array.isArray(body.json_payload_patch)
+  ) {
+    return NextResponse.json(
+      { error: 'json_payload_patch must be an object' },
+      { status: 400 },
+    )
+  }
+  if (
+    typeof body.expected_version !== 'number' ||
+    !Number.isFinite(body.expected_version)
+  ) {
+    return NextResponse.json(
+      { error: 'expected_version is required (number)' },
+      { status: 400 },
+    )
+  }
+  if (
+    typeof body.edit_source !== 'string' ||
+    !VALID_EDIT_SOURCES.includes(body.edit_source as EditSource)
+  ) {
+    return NextResponse.json(
+      {
+        error: `edit_source must be one of: ${VALID_EDIT_SOURCES.join(', ')}`,
+      },
+      { status: 400 },
+    )
+  }
+
+  // ─── Look up the current version for this guideline ───
+  const { data: currentVersion } = await session.client
+    .from('editorial_guideline_versions')
+    .select('id')
+    .eq('editorial_guideline_id', guidelineId)
+    .eq('is_current', true)
+    .maybeSingle()
+
+  const versionRow = currentVersion as { id?: string } | null
+  if (!versionRow?.id) {
+    return NextResponse.json({ error: 'no_current_version' }, { status: 400 })
+  }
+
+  const result = await saveGuidelineInPlace(session.client, {
+    versionId: versionRow.id,
+    jsonPayloadPatch: body.json_payload_patch as Record<string, unknown>,
+    expectedVersion: body.expected_version,
+    editSource: body.edit_source as EditSource,
+  })
+
+  if (result.status === 'not_found') {
+    return NextResponse.json(
+      { error: 'Editorial guideline version not found' },
+      { status: 404 },
+    )
+  }
+  if (result.status === 'stale') {
+    return NextResponse.json(
+      { error: 'stale', current_version: result.currentVersion },
+      { status: 409 },
+    )
+  }
+  if (result.status === 'needs_tech_immutable') {
+    return NextResponse.json(
+      { error: 'needs_tech_immutable', field_key: result.fieldKey },
+      { status: 400 },
+    )
+  }
+
+  return NextResponse.json({
+    version: result.newVersion,
+    json_payload: result.jsonPayload,
+  })
+}
