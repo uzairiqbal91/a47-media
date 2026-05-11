@@ -22,6 +22,14 @@ import { getCurrentInterview } from './interview-persistence'
 
 const QA_LENS_MAX_TOKENS = 8192
 const QA_LENS_TEMPERATURE = 0.7
+/**
+ * B3 / api-009: route declares `maxDuration = 180`. Without these caps,
+ * `callOpenRouter` defaults are `180s × 3 = 540s` — Vercel kills at 180s and
+ * the client sees a generic 504. One retry at 160s gives the response decode
+ * + persistence step headroom.
+ */
+const QA_LENS_TIMEOUT_MS = 160_000
+const QA_LENS_MAX_RETRIES = 1
 
 const SECTION_KEYS = [
   'brand_voice',
@@ -94,6 +102,8 @@ export async function generateQaLensForClient(
       {
         maxTokens: QA_LENS_MAX_TOKENS,
         temperature: QA_LENS_TEMPERATURE,
+        timeout: QA_LENS_TIMEOUT_MS,
+        maxRetries: QA_LENS_MAX_RETRIES,
       }
     )
   } catch (err) {

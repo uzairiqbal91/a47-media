@@ -10,7 +10,11 @@ import { getGuidelineVersionHistory } from '@/lib/clients/editorial-guideline-pe
  * `GET /api/clients/[workspaceId]/lens-versions` — sorted `version_number
  * DESC`, creator display names batch-resolved.
  *
- * 200 → `{ versions: Array<{ id, version_number, is_current, is_approved, approved_by_name, approved_at, version_at_approval, version, json_payload, rendered_markdown, created_at, created_by, created_by_name }> }`
+ * 200 → `{ versions: Array<{ id, version_number, is_current, is_approved,
+ *        approved_by_name, approved_at, version_at_approval, version,
+ *        json_payload, rendered_markdown, created_at, created_by_name }> }`
+ *        B3 / api-004: `created_by` raw UUID is intentionally omitted —
+ *        mirrors lens-versions which only exposes `created_by_name`.
  * 401 → unauthenticated
  * 403 → not staff, or workspace missing / archived
  * 500 → unexpected DB error during history lookup

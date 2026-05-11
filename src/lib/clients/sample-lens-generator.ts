@@ -19,6 +19,14 @@ const MIN_SAMPLE_COUNT = 3
 const MIN_SAMPLE_LENGTH = 100
 const SAMPLE_LENS_MAX_TOKENS = 8192
 const SAMPLE_LENS_TEMPERATURE = 0.7
+/**
+ * B3 / api-009: route declares `maxDuration = 180`. Default
+ * `callOpenRouter` would do `180s × 3 = 540s`; Vercel kills at 180s and the
+ * client sees a generic 504 with no AI surfacing. One retry at 160s keeps us
+ * under the ceiling with headroom for the response decode + persist round-trip.
+ */
+const SAMPLE_LENS_TIMEOUT_MS = 160_000
+const SAMPLE_LENS_MAX_RETRIES = 1
 
 export type GenerateSampleLensInput = {
   client: SupabaseClient
@@ -32,7 +40,7 @@ export type GenerateSampleLensInput = {
 export type GenerateSampleLensResult =
   | {
       ok: true
-      status: 200
+      status: 201
       body: {
         lens_id: string
         version_id: string
@@ -42,8 +50,15 @@ export type GenerateSampleLensResult =
     }
   | {
       ok: false
-      status: 400 | 500
-      body: { error: string; missing?: string[]; detail?: string }
+      // 400 = bad body; 422 = AI output failed shape validation (permanent,
+      // do NOT retry — B3 / api-010); 500 = transient AI/network failure
+      status: 400 | 422 | 500
+      body: {
+        error: string
+        missing?: string[]
+        detail?: string
+        details?: { missing?: string[] }
+      }
     }
 
 /**
@@ -87,6 +102,8 @@ export async function generateSampleLensForClient(
     aiOutput = await callOpenRouter(SAMPLE_EXTRACTION_PROMPT, userPrompt, {
       maxTokens: SAMPLE_LENS_MAX_TOKENS,
       temperature: SAMPLE_LENS_TEMPERATURE,
+      timeout: SAMPLE_LENS_TIMEOUT_MS,
+      maxRetries: SAMPLE_LENS_MAX_RETRIES,
     })
   } catch (err) {
     return {
@@ -103,12 +120,17 @@ export async function generateSampleLensForClient(
   const lensData = parseMarkdownToLensData(aiOutput)
   const validation = validateLensData(lensData)
   if (!validation.isValid) {
+    // B3 / api-010: permanent validation failures return 422 — clients
+    // should NOT retry. Keep legacy `missing` for backcompat with any caller
+    // still reading the flat shape, but new callers should consume
+    // `details.missing`.
     return {
       ok: false,
-      status: 500,
+      status: 422,
       body: {
-        error: 'AI output missing required sections',
+        error: 'validation_error',
         missing: validation.missingFields,
+        details: { missing: validation.missingFields },
       },
     }
   }
@@ -146,9 +168,11 @@ export async function generateSampleLensForClient(
     lensType: 'sample',
   })
 
+  // B3 / api-002: new row creation returns 201 (matches editorial-guideline
+  // generate). Callers use `res.ok` so 200 → 201 is non-breaking.
   return {
     ok: true,
-    status: 200,
+    status: 201,
     body: {
       lens_id: lensId,
       version_id: version.versionId,

@@ -18,11 +18,14 @@ import { generateSampleLensForClient } from '@/lib/clients/sample-lens-generator
  * Body: `{ samples: string[] }` — at least 3 entries of at least 100 chars
  * each. Empty / short entries are dropped before counting.
  *
- * 200 → `{ lens_id, version_id, version_number, json_payload }`
+ * 201 → `{ lens_id, version_id, version_number, json_payload }` — new row
+ *        created (B3 / api-002 — matches editorial-guideline generate)
  * 400 → invalid body (too few or too short samples)
  * 401 → not authenticated
  * 403 → not staff, or workspace missing / archived
- * 500 → AI generation failed, or AI output missing required sections
+ * 422 → `{ error: 'validation_error', details: { missing } }` — AI output
+ *        missing required sections (permanent — do NOT retry; B3 / api-010)
+ * 500 → AI generation failed (transient `{ error: 'AI generation failed', detail }`)
  */
 export const maxDuration = 180
 

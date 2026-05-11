@@ -3,6 +3,11 @@ import { createClient } from '@/lib/supabase/server'
 import { createStaffWorkspaceClient } from '@/lib/workspace/staff-workspace-client'
 import { approveCurrentVersion } from '@/lib/clients/editorial-guideline-approve'
 import { EDITORIAL_GUIDELINE_SECTION_SPEC } from '@/lib/clients/editorial-guideline-schema'
+import {
+  requireNumber,
+  requireUuid,
+  invalidBodyResponse,
+} from '@/lib/api/validate-body'
 
 /**
  * POST /api/clients/[workspaceId]/editorial-guideline/[guidelineId]/approve
@@ -14,13 +19,21 @@ import { EDITORIAL_GUIDELINE_SECTION_SPEC } from '@/lib/clients/editorial-guidel
  *
  * Body: `{ expected_version: number, version_id: string }`
  *
- * 200 → updated version row (also returned on `already_approved`)
- * 400 → bad body, or version not current draft
+ * 200 → updated version row (also returned on `already_approved` — body
+ *       includes `status: 'ok' | 'already_approved'` token so the AM UI can
+ *       distinguish without parsing the payload. HTTP status remains the
+ *       primary discriminator per B3 / api-008.)
+ * 400 → bad body, or `{ error: 'not_current' }` (version exists in this
+ *       guideline but is not the current draft — NOT a probe leak)
  * 401 → unauthenticated
- * 403 → not staff, workspace missing / archived, or version doesn't belong
- *       to this guideline / workspace
- * 404 → version not found
- * 409 → `{ error: 'stale', current_version }` — CAS lost
+ * 403 → not staff, workspace missing / archived, OR version_id doesn't
+ *       belong to this guideline / workspace (B3 / api-005 — same envelope
+ *       for "doesn't exist" + "exists elsewhere" prevents probing)
+ * 404 → editorial-guideline-saver reported version disappeared mid-flight
+ *       (caller already proved workspace ownership)
+ * 409 → `{ error: 'stale', current_version, current_version_id }` — CAS lost.
+ *       `current_version_id` included (C-011) so the client can navigate
+ *       when a rollback raced.
  */
 
 type Params = {
@@ -62,44 +75,47 @@ export async function POST(request: NextRequest, { params }: Params) {
     )
   }
 
-  // ─── Body validation ───
-  const body = (await request.json().catch(() => ({}))) as {
-    expected_version?: unknown
-    version_id?: unknown
-  }
-  if (
-    typeof body.expected_version !== 'number' ||
-    !Number.isFinite(body.expected_version)
-  ) {
-    return NextResponse.json(
-      { error: 'expected_version is required (number)' },
-      { status: 400 },
+  // ─── Body validation (B3 / api-007 — uniform helpers) ───
+  const rawBody = (await request.json().catch(() => ({}))) as Record<
+    string,
+    unknown
+  >
+  const expectedVersionResult = requireNumber(rawBody, 'expected_version')
+  const versionIdResult = requireUuid(rawBody, 'version_id')
+
+  const missing: string[] = []
+  const wrongType: string[] = []
+  if (!expectedVersionResult.ok) {
+    ;(rawBody.expected_version === undefined ? missing : wrongType).push(
+      'expected_version',
     )
   }
-  if (typeof body.version_id !== 'string' || body.version_id.length === 0) {
-    return NextResponse.json(
-      { error: 'version_id is required (uuid string)' },
-      { status: 400 },
-    )
+  if (!versionIdResult.ok) {
+    ;(rawBody.version_id === undefined ? missing : wrongType).push('version_id')
+  }
+  if (missing.length > 0 || wrongType.length > 0) {
+    return invalidBodyResponse({ missing, wrong_type: wrongType })
+  }
+  if (!expectedVersionResult.ok || !versionIdResult.ok) {
+    return invalidBodyResponse({}) // unreachable; type narrow
   }
 
   // ─── Verify version belongs to guideline ───
+  // B3 / api-005: both "doesn't exist" and "belongs to a different guideline"
+  // return the same 403 envelope. Reserve 404 for path-discoverable resources
+  // where the caller already proved workspace ownership (e.g. version
+  // disappeared mid-operation). Returning 404 here would let a caller probe
+  // arbitrary UUIDs to distinguish "exists somewhere" from "doesn't exist".
   const { data: targetVersion } = await session.client
     .from('editorial_guideline_versions')
     .select('id, editorial_guideline_id')
-    .eq('id', body.version_id)
+    .eq('id', versionIdResult.value)
     .maybeSingle()
 
   const target = targetVersion as
     | { id: string; editorial_guideline_id: string }
     | null
-  if (!target) {
-    return NextResponse.json(
-      { error: 'Editorial guideline version not found' },
-      { status: 404 },
-    )
-  }
-  if (target.editorial_guideline_id !== guidelineId) {
+  if (!target || target.editorial_guideline_id !== guidelineId) {
     return NextResponse.json(
       { error: 'Workspace not found or staff access denied' },
       { status: 403 },
@@ -122,10 +138,10 @@ export async function POST(request: NextRequest, { params }: Params) {
   }
 
   const result = await approveCurrentVersion(session.client, {
-    versionId: body.version_id,
+    versionId: versionIdResult.value,
     approverUserId: user.id,
     approverDisplayName,
-    expectedVersion: body.expected_version,
+    expectedVersion: expectedVersionResult.value,
     sections: EDITORIAL_GUIDELINE_SECTION_SPEC,
   })
 
@@ -160,7 +176,7 @@ export async function POST(request: NextRequest, { params }: Params) {
     const { data: row } = await session.client
       .from('editorial_guideline_versions')
       .select('*')
-      .eq('id', body.version_id)
+      .eq('id', versionIdResult.value)
       .maybeSingle()
     const v = row as
       | {

@@ -567,5 +567,11 @@ describe('getGuidelineVersionHistory', () => {
       is_approved: true,
       approved_by_name: 'Andre Teow',
     })
+    // B3 / api-004: raw `created_by` UUID must NOT appear in the entries —
+    // only the resolved `created_by_name`. Mirrors the lens-versions sibling
+    // route. Defense-in-depth against a future widening of the staff gate.
+    for (const entry of result) {
+      expect(entry).not.toHaveProperty('created_by')
+    }
   })
 })

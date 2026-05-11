@@ -31,6 +31,14 @@ import { parseMasterMarkdown } from './master-lens-parser'
 
 const MASTER_LENS_MAX_TOKENS = 12288
 const MASTER_LENS_TEMPERATURE = 0.7
+/**
+ * B3 / api-009: route declares `maxDuration = 300`. Without these caps,
+ * `callOpenRouter` defaults are `180s × 3 retries = 540s` — Vercel kills at
+ * 300s and the client sees a generic 504 with no AI surfacing. One retry at
+ * 280s keeps us comfortably under the Vercel ceiling while leaving headroom.
+ */
+const MASTER_LENS_TIMEOUT_MS = 280_000
+const MASTER_LENS_MAX_RETRIES = 1
 
 export type GenerateMasterResult =
   | {
@@ -92,6 +100,8 @@ export async function generateMasterLensForClient(
       {
         maxTokens: MASTER_LENS_MAX_TOKENS,
         temperature: MASTER_LENS_TEMPERATURE,
+        timeout: MASTER_LENS_TIMEOUT_MS,
+        maxRetries: MASTER_LENS_MAX_RETRIES,
       }
     )
   } catch (err) {

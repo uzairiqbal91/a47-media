@@ -148,7 +148,7 @@ describe('generateSampleLensForClient — AI surfacing', () => {
     expect(vi.mocked(insertLensVersion)).not.toHaveBeenCalled()
   })
 
-  it('returns 500 when AI output is missing required sections', async () => {
+  it('returns 422 with validation_error envelope when AI output is missing required sections (B3 / api-010)', async () => {
     vi.mocked(callOpenRouter).mockResolvedValue(
       '# Brand Voice & Personality\n\nSomething\n\n(no other sections)'
     )
@@ -162,13 +162,22 @@ describe('generateSampleLensForClient — AI surfacing', () => {
     })
 
     expect(result.ok).toBe(false)
-    expect(result.status).toBe(500)
-    expect(
-      (result as { body: { missing?: string[] } }).body.missing
-    ).toBeDefined()
-    expect(
-      (result as { body: { missing?: string[] } }).body.missing!.length
-    ).toBeGreaterThan(0)
+    // B3 / api-010: permanent validation failures are 422, not 500. Clients
+    // should NOT retry — the AI prompt + spec need attention upstream.
+    expect(result.status).toBe(422)
+    const body = (result as {
+      body: {
+        error: string
+        missing?: string[]
+        details?: { missing?: string[] }
+      }
+    }).body
+    expect(body.error).toBe('validation_error')
+    // Details envelope (preferred) + legacy flat `missing` (backcompat).
+    expect(body.details?.missing).toBeDefined()
+    expect(body.details?.missing!.length).toBeGreaterThan(0)
+    expect(body.missing).toBeDefined()
+    expect(body.missing!.length).toBeGreaterThan(0)
     expect(vi.mocked(upsertLensForType)).not.toHaveBeenCalled()
     expect(vi.mocked(insertLensVersion)).not.toHaveBeenCalled()
   })
@@ -195,7 +204,7 @@ describe('generateSampleLensForClient — AI surfacing', () => {
 })
 
 describe('generateSampleLensForClient — happy path persistence', () => {
-  it('returns 200 with lens + version metadata on success', async () => {
+  it('returns 201 (new row creation, B3 / api-002) with lens + version metadata on success', async () => {
     vi.mocked(callOpenRouter).mockResolvedValue(VALID_LENS_MARKDOWN)
 
     const result = await generateSampleLensForClient({
@@ -207,7 +216,9 @@ describe('generateSampleLensForClient — happy path persistence', () => {
     })
 
     expect(result.ok).toBe(true)
-    expect(result.status).toBe(200)
+    // B3 / api-002: new row creation returns 201 — matches editorial-guideline
+    // generate. Callers use `res.ok` (200-299) so non-breaking.
+    expect(result.status).toBe(201)
     if (!result.ok) throw new Error('unreachable')
     expect(result.body.lens_id).toBe(LENS_ID)
     expect(result.body.version_id).toBe(VERSION_ID_V1)
@@ -304,5 +315,10 @@ describe('generateSampleLensForClient — happy path persistence', () => {
 describe('POST /api/clients/[workspaceId]/sample-lens/generate (route boundary)', () => {
   it.todo('returns 401 when supabase.auth.getUser() returns no user')
   it.todo('returns 403 when createStaffWorkspaceClient returns null')
-  it.todo('returns 200 with body matching generateSampleLensForClient result')
+  it.todo(
+    'returns 201 with body matching generateSampleLensForClient result (B3 / api-002)',
+  )
+  it.todo(
+    'returns 422 with validation_error envelope when AI output fails shape validation (B3 / api-010)',
+  )
 })

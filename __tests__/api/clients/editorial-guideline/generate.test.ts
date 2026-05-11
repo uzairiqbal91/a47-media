@@ -14,7 +14,9 @@ describe('POST /api/clients/[workspaceId]/editorial-guideline/generate', () => {
   it.todo('400 with { error: no_definitive_master_lens } when workspace.lens_id is null')
   it.todo('400 with { error: no_definitive_master_lens } when no current+definitive master version exists')
   it.todo('500 with { error: ai_error, detail } on Config Seeder ai_error')
-  it.todo('500 with { error: validation_error, missing, extra, type_mismatches } on validator failure')
+  it.todo(
+    '422 with { error: validation_error, details: { missing, extra, type_mismatches } } on validator failure (B3 / api-010)',
+  )
   it.todo('201 with { guideline_id, version_id, version_number, json_payload } on success')
   it.todo('writes a client_workspace_audit_log row with field=editorial_guideline_generated on success')
 

@@ -28,7 +28,12 @@ import { getMasterLensMarkdown } from '@/lib/clients/lens-persistence'
  * 400 → `{ error: 'no_definitive_master_lens' }` — gate failed
  * 401 → unauthenticated
  * 403 → not staff, or workspace missing / archived
- * 500 → AI failure, JSON parse failure, or validator rejected payload shape
+ * 422 → `{ error: 'validation_error', details: { missing, extra,
+ *       type_mismatches } }` — Config Seeder output failed schema validation
+ *       (permanent — do NOT retry; per B3 / api-010, 5xx implies retry-after
+ *       semantics, which is wrong for permanent validation failures)
+ * 500 → `{ error: 'ai_error', detail }` — transient AI/network failure, OR
+ *       persistence failure
  */
 
 export const maxDuration = 300
@@ -152,14 +157,20 @@ export async function POST(_req: NextRequest, { params }: Params) {
     )
   }
   if (result.status === 'validation_error') {
+    // B3 / api-010: permanent schema-validation failures return 422
+    // (Unprocessable Entity). 5xx implies retry-after semantics, which is
+    // wrong here — the Config Seeder produced a payload that will never
+    // satisfy the spec without prompt + spec changes upstream.
     return NextResponse.json(
       {
         error: 'validation_error',
-        missing: result.missing,
-        extra: result.extra,
-        type_mismatches: result.typeMismatches,
+        details: {
+          missing: result.missing,
+          extra: result.extra,
+          type_mismatches: result.typeMismatches,
+        },
       },
-      { status: 500 },
+      { status: 422 },
     )
   }
 

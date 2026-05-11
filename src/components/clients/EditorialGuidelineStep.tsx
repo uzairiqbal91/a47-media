@@ -490,9 +490,12 @@ export function EditorialGuidelineStep({
             body: JSON.stringify({ source_version_id: sourceVersionId }),
           },
         )
-        if (res.status === 404) {
-          return { status: 'source_not_found' }
-        }
+        // B3 / api-005: server returns 403 for both "source doesn't exist"
+        // and "source belongs to a different guideline" — both surface here
+        // as `wrong_guideline` (the dialog renders an error toast either
+        // way). Keep `source_not_found` in the result union for backward
+        // compatibility with callers that already handle it; the route no
+        // longer emits it.
         if (res.status === 403) {
           return { status: 'wrong_guideline' }
         }

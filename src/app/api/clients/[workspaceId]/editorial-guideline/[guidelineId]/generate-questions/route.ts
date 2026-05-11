@@ -5,6 +5,7 @@ import { generateOperationalQuestions } from '@/lib/clients/editorial-guideline-
 import { saveGuidelineInPlace } from '@/lib/clients/editorial-guideline-saver'
 import { getMasterLensMarkdown } from '@/lib/clients/lens-persistence'
 import type { EditorialGuidelinePayload } from '@/lib/clients/editorial-guideline-types'
+import { requireNumber, invalidBodyResponse } from '@/lib/api/validate-body'
 
 /**
  * POST /api/clients/[workspaceId]/editorial-guideline/[guidelineId]/generate-questions
@@ -66,18 +67,18 @@ export async function POST(request: NextRequest, { params }: Params) {
     )
   }
 
-  // ─── Body validation ───
-  const body = (await request.json().catch(() => ({}))) as {
-    expected_version?: unknown
-  }
-  if (
-    typeof body.expected_version !== 'number' ||
-    !Number.isFinite(body.expected_version)
-  ) {
-    return NextResponse.json(
-      { error: 'expected_version is required (number)' },
-      { status: 400 },
-    )
+  // ─── Body validation (B3 / api-007 — uniform helpers) ───
+  const rawBody = (await request.json().catch(() => ({}))) as Record<
+    string,
+    unknown
+  >
+  const expectedVersionResult = requireNumber(rawBody, 'expected_version')
+  if (!expectedVersionResult.ok) {
+    return invalidBodyResponse({
+      [rawBody.expected_version === undefined ? 'missing' : 'wrong_type']: [
+        'expected_version',
+      ],
+    })
   }
 
   // ─── Load current draft + Master Lens markdown ───
@@ -141,7 +142,7 @@ export async function POST(request: NextRequest, { params }: Params) {
   const saved = await saveGuidelineInPlace(session.client, {
     versionId: versionRow.id,
     jsonPayloadPatch: { question_set: result.questionSet },
-    expectedVersion: body.expected_version,
+    expectedVersion: expectedVersionResult.value,
     editSource: 'am_inline',
   })
 

@@ -12,11 +12,14 @@ import { generateQaLensForClient } from '@/lib/clients/qa-lens-generator'
  *
  * Auth: staff via `createStaffWorkspaceClient`. Body: none.
  *
- * 200 → `{ lens_id, version_id, version_number, json_payload }`
+ * 201 → `{ lens_id, version_id, version_number, json_payload }` — new row
+ *        created (B3 / api-002 — matches editorial-guideline generate)
  * 400 → no interview row, or any of the 6 captured answers missing
  * 401 → not authenticated
  * 403 → not staff, or workspace missing / archived
- * 500 → AI failed, or AI output failed shape validation
+ * 422 → `{ error: 'validation_error', details: { missing } }` — AI output
+ *        failed shape validation (permanent — do NOT retry; per B3 / api-010)
+ * 500 → `{ error: 'ai_error', detail }` — transient AI failure
  */
 
 export const maxDuration = 180
@@ -81,19 +84,25 @@ export async function POST(_req: NextRequest, { params }: Params) {
     )
   }
   if (result.status === 'validation_error') {
+    // B3 / api-010: permanent validation failures return 422 (Unprocessable
+    // Entity). Clients should NOT retry.
     return NextResponse.json(
       {
-        error: 'AI output missing required sections',
-        missing: result.missing,
+        error: 'validation_error',
+        details: { missing: result.missing },
       },
-      { status: 500 }
+      { status: 422 }
     )
   }
 
-  return NextResponse.json({
-    lens_id: result.lensId,
-    version_id: result.versionId,
-    version_number: result.versionNumber,
-    json_payload: result.jsonPayload,
-  })
+  // B3 / api-002: new row creation returns 201 (matches editorial-guideline).
+  return NextResponse.json(
+    {
+      lens_id: result.lensId,
+      version_id: result.versionId,
+      version_number: result.versionNumber,
+      json_payload: result.jsonPayload,
+    },
+    { status: 201 }
+  )
 }

@@ -8,6 +8,11 @@ import type {
   EditorialGuidelinePayload,
   OperationalQuestionSet,
 } from '@/lib/clients/editorial-guideline-types'
+import {
+  requireNumber,
+  requireString,
+  invalidBodyResponse,
+} from '@/lib/api/validate-body'
 
 /**
  * POST /api/clients/[workspaceId]/editorial-guideline/[guidelineId]/extract-from-transcript
@@ -76,30 +81,35 @@ export async function POST(request: NextRequest, { params }: Params) {
     )
   }
 
-  // ─── Body validation ───
-  const body = (await request.json().catch(() => ({}))) as {
-    transcript?: unknown
-    expected_version?: unknown
-  }
+  // ─── Body validation (B3 / api-007 — uniform helpers) ───
+  const rawBody = (await request.json().catch(() => ({}))) as Record<
+    string,
+    unknown
+  >
+  const transcriptResult = requireString(rawBody, 'transcript')
+  const expectedVersionResult = requireNumber(rawBody, 'expected_version')
 
-  if (typeof body.transcript !== 'string' || body.transcript.length === 0) {
-    return NextResponse.json(
-      { error: 'transcript (non-empty string) is required' },
-      { status: 400 },
+  const missing: string[] = []
+  const wrongType: string[] = []
+  if (!transcriptResult.ok) {
+    ;(rawBody.transcript === undefined ? missing : wrongType).push('transcript')
+  }
+  if (!expectedVersionResult.ok) {
+    ;(rawBody.expected_version === undefined ? missing : wrongType).push(
+      'expected_version',
     )
   }
-  if (body.transcript.length > TRANSCRIPT_CHAR_LIMIT) {
+  if (missing.length > 0 || wrongType.length > 0) {
+    return invalidBodyResponse({ missing, wrong_type: wrongType })
+  }
+  if (!transcriptResult.ok || !expectedVersionResult.ok) {
+    return invalidBodyResponse({}) // unreachable; type narrow
+  }
+  // Length cap retains its own error code (not a body-validation failure —
+  // the transcript is well-typed; it's a domain constraint).
+  if (transcriptResult.value.length > TRANSCRIPT_CHAR_LIMIT) {
     return NextResponse.json(
       { error: 'transcript_too_long', max: TRANSCRIPT_CHAR_LIMIT },
-      { status: 400 },
-    )
-  }
-  if (
-    typeof body.expected_version !== 'number' ||
-    !Number.isFinite(body.expected_version)
-  ) {
-    return NextResponse.json(
-      { error: 'expected_version is required (number)' },
       { status: 400 },
     )
   }
@@ -127,7 +137,7 @@ export async function POST(request: NextRequest, { params }: Params) {
   const result = await extractFromTranscript(session.client, {
     currentPayload: versionRow.json_payload,
     questionSet,
-    transcript: body.transcript,
+    transcript: transcriptResult.value,
     sections: EDITORIAL_GUIDELINE_SECTION_SPEC,
   })
 
@@ -151,7 +161,7 @@ export async function POST(request: NextRequest, { params }: Params) {
   const stamped = await saveGuidelineInPlace(session.client, {
     versionId: versionRow.id,
     jsonPayloadPatch: { last_extraction_at: new Date().toISOString() },
-    expectedVersion: body.expected_version,
+    expectedVersion: expectedVersionResult.value,
     editSource: 'am_inline',
   })
 

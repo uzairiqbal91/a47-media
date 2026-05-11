@@ -216,6 +216,12 @@ export async function getCurrentApprovedVersion(
 /**
  * One history entry: a version row plus its resolved creator display name.
  * Shape mirrors `GET /api/clients/[workspaceId]/lens-versions`.
+ *
+ * B3 / api-004: `created_by` (raw UUID) is intentionally NOT exposed — the
+ * sibling lens-versions route resolves it to `created_by_name` and drops the
+ * UUID. Mirroring that posture keeps `auth.users.id` out of staff-facing
+ * payloads (defense-in-depth — the route is staff-only today, but a future
+ * widening shouldn't accidentally expose user IDs).
  */
 export interface GuidelineVersionHistoryEntry {
   id: string
@@ -229,7 +235,6 @@ export interface GuidelineVersionHistoryEntry {
   json_payload: Record<string, unknown>
   rendered_markdown: string | null
   created_at: string
-  created_by: string | null
   created_by_name: string | null
 }
 
@@ -306,6 +311,8 @@ export async function getGuidelineVersionHistory(
     )
   }
 
+  // B3 / api-004: do NOT expose `created_by` raw UUID — only the resolved
+  // `created_by_name`. Mirrors the lens-versions route shape.
   return rows.map(r => ({
     id: r.id,
     version_number: r.version_number,
@@ -318,7 +325,6 @@ export async function getGuidelineVersionHistory(
     json_payload: r.json_payload ?? {},
     rendered_markdown: r.rendered_markdown,
     created_at: r.created_at,
-    created_by: r.created_by,
     created_by_name: r.created_by ? nameMap.get(r.created_by) ?? 'Unknown' : null,
   }))
 }

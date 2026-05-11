@@ -5,6 +5,12 @@ import {
   saveGuidelineInPlace,
   type EditSource,
 } from '@/lib/clients/editorial-guideline-saver'
+import {
+  requireNumber,
+  requireObject,
+  requireString,
+  invalidBodyResponse,
+} from '@/lib/api/validate-body'
 
 /**
  * POST /api/clients/[workspaceId]/editorial-guideline/[guidelineId]/save
@@ -16,11 +22,24 @@ import {
  *   `{ json_payload_patch: object, expected_version: number, edit_source: 'am_inline' | 'extractor_apply' }`
  *
  * 200 → `{ version: number, json_payload }`
- * 400 → bad body, or `{ error: 'needs_tech_immutable', field_key }` (§13 guard)
+ * 400 envelope — three concrete shapes (B3 / api-006):
+ *   1. `{ error: 'invalid_body', details: { missing, wrong_type, message? } }`
+ *      — generic body-validation failure (B3 / api-007 — uniform across the
+ *      Clients API surface).
+ *   2. `{ error: 'no_current_version' }` — guideline exists but has no
+ *      current version row.
+ *   3. `{ error: 'needs_tech_immutable', field_key: <string> }` — §13 guard
+ *      caught an am_inline attempt to set a NEEDS_TECH field. The
+ *      `field_key` is informational for the dialog renderer.
+ *   The variance is intentional: shape #3 carries actionable diagnostic info
+ *   the AM UI uses to render a domain-specific toast ("That field is handled
+ *   offline by the technical team."). Normalizing to a uniform `{ error,
+ *   details }` envelope is a v2 if a second consumer needs the same nuance.
  * 401 → unauthenticated
  * 403 → not staff, or workspace missing / archived, or guideline does not
  *       belong to this workspace
- * 404 → version row not found for this guideline (no current version)
+ * 404 → version row not found for this guideline (post-ownership check —
+ *       not a probe leak; caller proved guideline_id ownership above)
  * 409 → `{ error: 'stale', current_version }` — CAS lost (version moved)
  * 409 → `{ error: 'not_current', current_version_id, current_version }` —
  *       row demoted by a concurrent rollback (C-002). Distinct from 'stale'
@@ -74,42 +93,55 @@ export async function POST(request: NextRequest, { params }: Params) {
     )
   }
 
-  // ─── Body validation ───
-  const body = (await request.json().catch(() => ({}))) as {
-    json_payload_patch?: unknown
-    expected_version?: unknown
-    edit_source?: unknown
+  // ─── Body validation (B3 / api-007 — uniform helpers) ───
+  const rawBody = (await request.json().catch(() => ({}))) as Record<
+    string,
+    unknown
+  >
+
+  const patchResult = requireObject(rawBody, 'json_payload_patch')
+  const versionResult = requireNumber(rawBody, 'expected_version')
+  const sourceResult = requireString(rawBody, 'edit_source')
+
+  const wrongType: string[] = []
+  const missing: string[] = []
+  if (!patchResult.ok) {
+    ;(rawBody.json_payload_patch === undefined ? missing : wrongType).push(
+      'json_payload_patch',
+    )
+  }
+  if (!versionResult.ok) {
+    ;(rawBody.expected_version === undefined ? missing : wrongType).push(
+      'expected_version',
+    )
+  }
+  if (!sourceResult.ok) {
+    ;(rawBody.edit_source === undefined ? missing : wrongType).push(
+      'edit_source',
+    )
+  }
+  if (
+    sourceResult.ok &&
+    !VALID_EDIT_SOURCES.includes(sourceResult.value as EditSource)
+  ) {
+    wrongType.push('edit_source')
+  }
+  if (missing.length > 0 || wrongType.length > 0) {
+    return invalidBodyResponse({
+      missing,
+      wrong_type: wrongType,
+      message:
+        wrongType.includes('edit_source') && sourceResult.ok
+          ? `edit_source must be one of: ${VALID_EDIT_SOURCES.join(', ')}`
+          : undefined,
+    })
   }
 
-  if (
-    !body.json_payload_patch ||
-    typeof body.json_payload_patch !== 'object' ||
-    Array.isArray(body.json_payload_patch)
-  ) {
-    return NextResponse.json(
-      { error: 'json_payload_patch must be an object' },
-      { status: 400 },
-    )
-  }
-  if (
-    typeof body.expected_version !== 'number' ||
-    !Number.isFinite(body.expected_version)
-  ) {
-    return NextResponse.json(
-      { error: 'expected_version is required (number)' },
-      { status: 400 },
-    )
-  }
-  if (
-    typeof body.edit_source !== 'string' ||
-    !VALID_EDIT_SOURCES.includes(body.edit_source as EditSource)
-  ) {
-    return NextResponse.json(
-      {
-        error: `edit_source must be one of: ${VALID_EDIT_SOURCES.join(', ')}`,
-      },
-      { status: 400 },
-    )
+  // Re-narrow after the gates above (sourceResult/versionResult/patchResult
+  // all succeeded if we reached here).
+  if (!patchResult.ok || !versionResult.ok || !sourceResult.ok) {
+    // Unreachable — placates the type narrower.
+    return invalidBodyResponse({})
   }
 
   // ─── Look up the current version for this guideline ───
@@ -127,9 +159,9 @@ export async function POST(request: NextRequest, { params }: Params) {
 
   const result = await saveGuidelineInPlace(session.client, {
     versionId: versionRow.id,
-    jsonPayloadPatch: body.json_payload_patch as Record<string, unknown>,
-    expectedVersion: body.expected_version,
-    editSource: body.edit_source as EditSource,
+    jsonPayloadPatch: patchResult.value,
+    expectedVersion: versionResult.value,
+    editSource: sourceResult.value as EditSource,
   })
 
   if (result.status === 'not_found') {

@@ -2,6 +2,11 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { createStaffWorkspaceClient } from '@/lib/workspace/staff-workspace-client'
 import { saveMasterLens } from '@/lib/clients/master-lens-saver'
+import {
+  requireNumber,
+  requireString,
+  invalidBodyResponse,
+} from '@/lib/api/validate-body'
 
 /**
  * POST /api/clients/[workspaceId]/master-lens/[lensId]/save
@@ -20,7 +25,8 @@ import { saveMasterLens } from '@/lib/clients/master-lens-saver'
  * 401 → not authenticated
  * 403 → not staff, or workspace missing / archived
  * 404 → lens row has no current version (master never generated)
- * 409 → `{ error, current_version }` — version mismatch
+ * 409 → `{ error: 'stale', current_version }` — version mismatch (canonical
+ *       envelope mirrors `editorial-guideline/[id]/save` per B3 / api-001)
  * 500 → re-validation of the supplied markdown failed (`missing[]` lists gaps)
  */
 
@@ -47,32 +53,44 @@ export async function POST(request: NextRequest, { params }: Params) {
     )
   }
 
-  // ─── Body validation ───
-  const body = (await request.json().catch(() => ({}))) as {
-    master_lens_md?: unknown
-    expected_version?: unknown
-  }
-  const masterLensMd = body.master_lens_md
-  const expectedVersion = body.expected_version
+  // ─── Body validation (B3 / api-007 — uniform helpers) ───
+  const rawBody = (await request.json().catch(() => ({}))) as Record<
+    string,
+    unknown
+  >
+  const masterLensMdResult = requireString(rawBody, 'master_lens_md')
+  const expectedVersionResult = requireNumber(rawBody, 'expected_version')
 
-  if (typeof masterLensMd !== 'string' || masterLensMd.trim().length === 0) {
-    return NextResponse.json(
-      { error: 'master_lens_md is required (non-empty string)' },
-      { status: 400 }
+  const missing: string[] = []
+  const wrongType: string[] = []
+  if (!masterLensMdResult.ok) {
+    ;(rawBody.master_lens_md === undefined ? missing : wrongType).push(
+      'master_lens_md',
     )
   }
-  if (typeof expectedVersion !== 'number' || !Number.isFinite(expectedVersion)) {
-    return NextResponse.json(
-      { error: 'expected_version is required (number)' },
-      { status: 400 }
+  if (!expectedVersionResult.ok) {
+    ;(rawBody.expected_version === undefined ? missing : wrongType).push(
+      'expected_version',
     )
+  }
+  if (missing.length > 0 || wrongType.length > 0) {
+    return invalidBodyResponse({ missing, wrong_type: wrongType })
+  }
+  if (!masterLensMdResult.ok || !expectedVersionResult.ok) {
+    return invalidBodyResponse({}) // unreachable
+  }
+  if (masterLensMdResult.value.trim().length === 0) {
+    return invalidBodyResponse({
+      wrong_type: ['master_lens_md'],
+      message: 'master_lens_md must be a non-empty string',
+    })
   }
 
   const result = await saveMasterLens(session.client, {
     workspaceId,
     lensId,
-    expectedVersion,
-    masterLensMd,
+    expectedVersion: expectedVersionResult.value,
+    masterLensMd: masterLensMdResult.value,
     changedByUserId: user.id,
   })
 
@@ -83,11 +101,11 @@ export async function POST(request: NextRequest, { params }: Params) {
     )
   }
   if (result.status === 'stale') {
+    // Canonical CAS-409 envelope (B3 / api-001) — mirrors
+    // editorial-guideline/[id]/save so consumers get one shape across the
+    // Clients API.
     return NextResponse.json(
-      {
-        error: 'Version mismatch — refetch and retry',
-        current_version: result.currentVersion,
-      },
+      { error: 'stale', current_version: result.currentVersion },
       { status: 409 }
     )
   }

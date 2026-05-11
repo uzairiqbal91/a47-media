@@ -16,13 +16,17 @@ import { generateMasterLensForClient } from '@/lib/clients/master-lens-generator
  *
  * Auth: staff via `createStaffWorkspaceClient`. Body: none.
  *
- * 200 → `{ lens_id, version_id, version_number, json_payload, master_lens_md }`
+ * 201 → `{ lens_id, version_id, version_number, json_payload, master_lens_md }`
+ *        — new row created (B3 / api-002 — matches editorial-guideline generate)
  * 400 → no Sample Lens, or no Q&A Lens (run `/sample-lens/generate` +
  *        `/interview/generate-qa-lens` first)
  * 401 → not authenticated
  * 403 → not staff, or workspace missing / archived
- * 500 → AI generation failed, or AI output missing required structural
- *        components (`missing[]` lists the gaps)
+ * 422 → `{ error: 'validation_error', details: { missing } }` — AI output
+ *        missing required structural components (permanent — do NOT retry;
+ *        per B3 / api-010)
+ * 500 → AI generation failed (`{ error: 'ai_error', detail }`) — transient,
+ *        retry-able
  */
 export const maxDuration = 300
 
@@ -123,20 +127,26 @@ export async function POST(_req: NextRequest, { params }: Params) {
     )
   }
   if (result.status === 'validation_error') {
+    // B3 / api-010: permanent validation failures return 422 — clients
+    // should NOT retry. The 5xx default implies retry-after semantics.
     return NextResponse.json(
       {
-        error: 'AI output missing required structural components',
-        missing: result.missing,
+        error: 'validation_error',
+        details: { missing: result.missing },
       },
-      { status: 500 }
+      { status: 422 }
     )
   }
 
-  return NextResponse.json({
-    lens_id: result.lensId,
-    version_id: result.versionId,
-    version_number: result.versionNumber,
-    json_payload: result.jsonPayload,
-    master_lens_md: result.masterLensMd,
-  })
+  // B3 / api-002: new row creation returns 201 (matches editorial-guideline).
+  return NextResponse.json(
+    {
+      lens_id: result.lensId,
+      version_id: result.versionId,
+      version_number: result.versionNumber,
+      json_payload: result.jsonPayload,
+      master_lens_md: result.masterLensMd,
+    },
+    { status: 201 }
+  )
 }

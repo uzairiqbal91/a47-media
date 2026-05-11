@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { createStaffWorkspaceClient } from '@/lib/workspace/staff-workspace-client'
 import { rollbackToVersion } from '@/lib/clients/editorial-guideline-rollback'
+import { requireUuid, invalidBodyResponse } from '@/lib/api/validate-body'
 
 /**
  * POST /api/clients/[workspaceId]/editorial-guideline/[guidelineId]/rollback
@@ -15,10 +16,11 @@ import { rollbackToVersion } from '@/lib/clients/editorial-guideline-rollback'
  * 201 → new version row
  * 400 → bad body
  * 401 → unauthenticated
- * 403 → not staff, workspace missing / archived, or guideline does not
- *       belong to this workspace, or source version belongs to a different
- *       guideline (cross-workspace probe)
- * 404 → source version not found
+ * 403 → not staff, workspace missing / archived, guideline does not belong
+ *       to this workspace, source version belongs to a different guideline,
+ *       OR source version doesn't exist at all (B3 / api-005 — collapsed
+ *       into the same envelope so a caller can't distinguish "doesn't exist"
+ *       from "exists in a different workspace's guideline").
  */
 
 type Params = {
@@ -60,33 +62,34 @@ export async function POST(request: NextRequest, { params }: Params) {
     )
   }
 
-  // ─── Body validation ───
-  const body = (await request.json().catch(() => ({}))) as {
-    source_version_id?: unknown
-  }
-  if (
-    typeof body.source_version_id !== 'string' ||
-    body.source_version_id.length === 0
-  ) {
-    return NextResponse.json(
-      { error: 'source_version_id is required (uuid string)' },
-      { status: 400 },
-    )
+  // ─── Body validation (B3 / api-007 — uniform helpers) ───
+  const rawBody = (await request.json().catch(() => ({}))) as Record<
+    string,
+    unknown
+  >
+  const sourceVersionResult = requireUuid(rawBody, 'source_version_id')
+  if (!sourceVersionResult.ok) {
+    return invalidBodyResponse({
+      [rawBody.source_version_id === undefined ? 'missing' : 'wrong_type']: [
+        'source_version_id',
+      ],
+    })
   }
 
   const result = await rollbackToVersion(session.client, {
     guidelineId,
-    sourceVersionId: body.source_version_id,
+    sourceVersionId: sourceVersionResult.value,
     createdByUserId: user.id,
   })
 
-  if (result.status === 'source_not_found') {
-    return NextResponse.json(
-      { error: 'Source version not found' },
-      { status: 404 },
-    )
-  }
-  if (result.status === 'wrong_guideline') {
+  // B3 / api-005: collapse `source_not_found` and `wrong_guideline` into the
+  // same 403 envelope. The two cases are indistinguishable to a caller and
+  // returning 404 vs 403 would let an attacker probe UUIDs to discover which
+  // source_version_ids exist somewhere on the platform.
+  if (
+    result.status === 'source_not_found' ||
+    result.status === 'wrong_guideline'
+  ) {
     return NextResponse.json(
       { error: 'Workspace not found or staff access denied' },
       { status: 403 },
