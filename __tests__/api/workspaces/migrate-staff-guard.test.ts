@@ -1,8 +1,12 @@
 /**
- * Tests for `POST /api/workspaces/migrate` (U1).
+ * Tests for `POST /api/workspaces/migrate` (U1 + B5 / sec-04).
  *
- * Only the `mode: 'self'` branch gets a new `is_staff` guard. The `mode: 'all'`
- * branch keeps its existing `ADMIN_USER_IDS` gate — verified untouched.
+ * Every mode requires `is_staff(auth.uid()) = true` after auth.getUser().
+ * Previously only `mode: 'self'` enforced the staff check — `mode: 'dry-run'`
+ * skipped it and used the service client to enumerate platform-wide row
+ * counts across 9 tables. B5 / sec-04 hoists the staff check above the
+ * mode branching so dry-run is also gated. `mode: 'all'` keeps its
+ * stricter `ADMIN_USER_IDS` allowlist on TOP of the staff gate.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
@@ -93,10 +97,11 @@ describe('POST /api/workspaces/migrate — staff guard on mode:self (U1)', () =>
     expect(migratePublisherToWorkspaces).toHaveBeenCalledOnce()
   })
 
-  it('leaves mode: all guarded by ADMIN_USER_IDS, not is_staff', async () => {
-    // Force the non-staff path; if mode:'all' were re-routed through is_staff,
-    // this user would be denied. Instead, ADMIN_USER_IDS is unset → 403 via
-    // the existing admin gate (different error string, no rpc call).
+  it('mode: all is still gated by ADMIN_USER_IDS — staff alone is not enough (B5 / sec-04)', async () => {
+    // The staff gate is now hoisted above the mode branch, so it DOES fire
+    // for mode:'all'. But ADMIN_USER_IDS remains a stricter additional gate.
+    // Result: a staff user who isn't in ADMIN_USER_IDS still gets 403, just
+    // with the admin-specific message after passing the staff check.
     const prev = process.env.ADMIN_USER_IDS
     delete process.env.ADMIN_USER_IDS
     try {
@@ -107,11 +112,37 @@ describe('POST /api/workspaces/migrate — staff guard on mode:self (U1)', () =>
       expect(res.status).toBe(403)
       const body = await res.json()
       expect(body.error).toMatch(/admin/i)
-      // The mode:'all' branch must NOT touch the is_staff RPC.
-      expect(rpc).not.toHaveBeenCalled()
+      // The staff gate fires first (one RPC call), then the admin gate denies.
+      expect(rpc).toHaveBeenCalledWith('is_staff', { uid: STAFF_USER_ID })
       expect(migrateAllPublishers).not.toHaveBeenCalled()
     } finally {
       if (prev !== undefined) process.env.ADMIN_USER_IDS = prev
     }
+  })
+
+  // ─── B5 / sec-04: dry-run was the leak ───
+
+  it('returns 403 when non-staff calls mode: dry-run (B5 / sec-04)', async () => {
+    getUser.mockResolvedValue({ data: { user: { id: STAFF_USER_ID } } })
+    rpc.mockResolvedValue({ data: false, error: null })
+
+    const res = await POST(buildRequest({ mode: 'dry-run' }))
+    expect(res.status).toBe(403)
+    const body = await res.json()
+    expect(body.error).toMatch(/Staff/)
+    // Most importantly: the service client was never reached. Previously,
+    // the dry-run branch jumped straight to `createServiceClient()` and
+    // counted rows across 9 platform tables — exposing dataset size to
+    // any signed-in user.
+    expect(createServiceClient).not.toHaveBeenCalled()
+  })
+
+  it('returns 401 when unauthenticated calls mode: dry-run (B5 / sec-04)', async () => {
+    getUser.mockResolvedValue({ data: { user: null } })
+
+    const res = await POST(buildRequest({ mode: 'dry-run' }))
+    expect(res.status).toBe(401)
+    expect(rpc).not.toHaveBeenCalled()
+    expect(createServiceClient).not.toHaveBeenCalled()
   })
 })

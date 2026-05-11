@@ -56,6 +56,14 @@ type Params = {
   params: Promise<{ workspaceId: string; guidelineId: string }>
 }
 
+/**
+ * Edit sources accepted from API clients. `'system'` is intentionally NOT
+ * in this list — it's reserved for server-internal call sites (e.g. the
+ * extract-from-transcript route stamping `last_extraction_at`). A client
+ * cannot forge `edit_source: 'system'` to bypass the §13 guard or marker
+ * transition; the saver's `EditSource` union accepts it, but this route's
+ * validation drops the request as `invalid_body`. (B5 / sec-10)
+ */
 const VALID_EDIT_SOURCES: ReadonlyArray<EditSource> = [
   'am_inline',
   'extractor_apply',

@@ -43,9 +43,24 @@ import type {
  *   - Edit-source naming reconciliation: callers may pass `'extractor_apply'`
  *     (the route-side term that includes the action context) — we normalize to
  *     `'extractor'` before calling `transitionMarkerOnEdit`.
+ *
+ * ─── Edit sources (B5 / sec-10) ───
+ *
+ *   - `am_inline`        AM user edits a field via the structured editor.
+ *                        Applies §13 guard + marker transition to
+ *                        `confirmed by AM`.
+ *   - `extractor_apply`  Extractor-proposed override applied via the merge
+ *                        dialog. Applies §13 guard + marker transition to
+ *                        `confirmed by interview`.
+ *   - `system`           System-triggered metadata write (e.g.
+ *                        `last_extraction_at` after a successful extraction).
+ *                        NO §13 guard (the patch never touches a section
+ *                        field) and NO marker transition. Honest attribution
+ *                        for non-human, non-extractor writes — previously
+ *                        stamped as `am_inline` which was an audit lie.
  */
 
-export type EditSource = 'am_inline' | 'extractor_apply'
+export type EditSource = 'am_inline' | 'extractor_apply' | 'system'
 
 export type SaveGuidelineResult =
   | {
@@ -191,7 +206,7 @@ export async function saveGuidelineInPlace(
 ): Promise<SaveGuidelineResult> {
   const { versionId, jsonPayloadPatch, expectedVersion, editSource } = params
 
-  // ─── §13 guard: NO write source may touch a needs_tech field ───
+  // ─── §13 guard: AM/extractor sources may never touch a needs_tech field ───
   // §13 (CMS / social credentials) is permanently NEEDS_TECH per R23. The
   // extractor's per-field shape check already drops NEEDS_TECH-targeted
   // overrides before the merge dialog (U4 spec), but this is defense in
@@ -204,10 +219,20 @@ export async function saveGuidelineInPlace(
   // a forged key like `sections.section_13.fields["not_a_real_§13_key"]`
   // gets dropped by extractPatchedFields below (unknown key) rather than
   // being silently allowed to bypass the guard.
+  //
+  // B5 / sec-10: `editSource: 'system'` skips both the §13 guard and the
+  // marker transition. In practice it's used only for top-level metadata
+  // writes (`last_extraction_at`) that don't touch any section field. If
+  // a future system writer ever submits a section-field patch (it never
+  // should), the patch would still be merged but markers would NOT
+  // transition — that's deliberate, system writes should not claim AM or
+  // interview confirmation.
   const initialExtraction = extractPatchedFields(jsonPayloadPatch)
-  for (const p of initialExtraction.patched) {
-    if (isNeedsTechField(p.fieldKey)) {
-      return { status: 'needs_tech_immutable', fieldKey: p.fieldKey }
+  if (editSource !== 'system') {
+    for (const p of initialExtraction.patched) {
+      if (isNeedsTechField(p.fieldKey)) {
+        return { status: 'needs_tech_immutable', fieldKey: p.fieldKey }
+      }
     }
   }
   if (initialExtraction.droppedKeys.length > 0) {
@@ -308,7 +333,14 @@ export async function saveGuidelineInPlace(
 
     // U2's transition table accepts `'am_inline' | 'extractor'`. The route-side
     // term `'extractor_apply'` collapses to `'extractor'` for marker logic.
-    const transitionSource = editSource === 'am_inline' ? 'am_inline' : 'extractor'
+    // B5 / sec-10: `'system'` writes preserve the existing marker — system
+    // writes don't claim AM or interview confirmation.
+    const transitionSource: 'am_inline' | 'extractor' | null =
+      editSource === 'am_inline'
+        ? 'am_inline'
+        : editSource === 'extractor_apply'
+          ? 'extractor'
+          : null
 
     for (const p of patchedFields) {
       const sectionCurrent = (currentSections[p.sectionId] ?? { fields: {} }) as
@@ -331,7 +363,11 @@ export async function saveGuidelineInPlace(
           | 'confirmed by interview'
           | 'confirmed by AM') ?? 'INFERRED'
 
-      const newMarker = transitionMarkerOnEdit(currentMarker, transitionSource)
+      // For `'system'` writes, transitionSource is null — preserve the
+      // existing marker rather than claiming AM/interview confirmation.
+      const newMarker = transitionSource
+        ? transitionMarkerOnEdit(currentMarker, transitionSource)
+        : currentMarker
 
       const newFieldValue: EditorialGuidelineFieldValueWithMarker = {
         value: p.newValue,

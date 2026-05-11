@@ -811,6 +811,186 @@ describe('saveGuidelineInPlace', () => {
     consoleSpy.mockRestore()
   })
 
+  // ────────────────────────────────────────────────────────────
+  // B5 / sec-10: editSource: 'system' — system-triggered metadata write
+  // ────────────────────────────────────────────────────────────
+
+  it("B5 / sec-10: 'system' source patches last_extraction_at without §13 guard or marker transition", async () => {
+    // The extract-from-transcript route stamps last_extraction_at after a
+    // successful extractor run. Previously that used editSource: 'am_inline'
+    // (an attribution lie — it's a system-triggered write, not an AM
+    // action). Now it uses editSource: 'system' which:
+    //   - skips the §13 guard (no section fields are touched anyway)
+    //   - skips marker transitions (system writes don't claim AM or
+    //     interview confirmation)
+    const initialPayload: EditorialGuidelinePayload = {
+      schema_version: 1,
+      sections: {},
+      question_set: null,
+      transcript_draft: null,
+      last_extraction_at: null,
+    }
+
+    const { client, spies } = buildClient({
+      currentRow: {
+        id: VERSION_ID,
+        version: 3,
+        is_current: true,
+        editorial_guideline_id: GUIDELINE_ID,
+        json_payload: initialPayload,
+      },
+      casReturnRows: [
+        {
+          version: 4,
+          json_payload: {
+            ...initialPayload,
+            last_extraction_at: '2026-05-12T00:00:00Z',
+          } as EditorialGuidelinePayload,
+        },
+      ],
+    })
+
+    const result = await saveGuidelineInPlace(client, {
+      versionId: VERSION_ID,
+      jsonPayloadPatch: { last_extraction_at: '2026-05-12T00:00:00Z' },
+      expectedVersion: 3,
+      editSource: 'system',
+    })
+
+    expect(result.status).toBe('ok')
+    if (result.status === 'ok') {
+      expect(result.newVersion).toBe(4)
+    }
+    const updateArg = spies.update.mock.calls[0][0] as {
+      json_payload: { last_extraction_at: string }
+    }
+    expect(updateArg.json_payload.last_extraction_at).toBe(
+      '2026-05-12T00:00:00Z',
+    )
+  })
+
+  it("B5 / sec-10: 'system' source does NOT trip the §13 guard even when a section_13 field is patched", async () => {
+    // Defensive: if a future system writer ever submits a section-field
+    // patch (it never should — last_extraction_at is top-level), the §13
+    // guard is intentionally bypassed for 'system'. The patch still merges
+    // but markers do NOT transition. The contract is "system writes don't
+    // claim AM or interview confirmation"; rejecting the patch outright
+    // would be the wrong abstraction.
+    const initialPayload: EditorialGuidelinePayload = {
+      schema_version: 1,
+      sections: {
+        section_13: {
+          fields: {
+            'section_13.primary_destination': fv('substack', 'NEEDS_TECH'),
+          },
+        },
+      },
+      question_set: null,
+      transcript_draft: null,
+      last_extraction_at: null,
+    }
+
+    const { client, spies } = buildClient({
+      currentRow: {
+        id: VERSION_ID,
+        version: 1,
+        is_current: true,
+        editorial_guideline_id: GUIDELINE_ID,
+        json_payload: initialPayload,
+      },
+      casReturnRows: [{ version: 2, json_payload: initialPayload }],
+    })
+
+    const result = await saveGuidelineInPlace(client, {
+      versionId: VERSION_ID,
+      jsonPayloadPatch: {
+        sections: {
+          section_13: {
+            fields: {
+              'section_13.primary_destination': fv('wordpress', 'NEEDS_TECH'),
+            },
+          },
+        },
+      },
+      expectedVersion: 1,
+      editSource: 'system',
+    })
+
+    expect(result.status).toBe('ok')
+    // The §13 patch was merged (no immutable guard fired) but the marker
+    // stayed NEEDS_TECH — the system source must not flip a marker to
+    // 'confirmed by AM' or 'confirmed by interview'.
+    const updateArg = spies.update.mock.calls[0][0] as {
+      json_payload: EditorialGuidelinePayload
+    }
+    const fieldNew = (
+      updateArg.json_payload.sections['section_13'] as {
+        fields: Record<string, EditorialGuidelineFieldValueWithMarker>
+      }
+    ).fields['section_13.primary_destination']
+    expect(fieldNew.value).toBe('wordpress')
+    expect(fieldNew.marker).toBe('NEEDS_TECH')
+  })
+
+  it("B5 / sec-10: 'system' source on a non-§13 INFERRED field preserves the existing marker", async () => {
+    // System writes don't claim AM or interview confirmation — they preserve
+    // whatever marker the field carried. Compare to:
+    //   - am_inline → INFERRED → 'confirmed by AM'
+    //   - extractor_apply → INFERRED → 'confirmed by interview'
+    //   - system → INFERRED → INFERRED (preserved)
+    const initialPayload: EditorialGuidelinePayload = {
+      schema_version: 1,
+      sections: {
+        section_3: {
+          fields: {
+            'section_3.primary_beats': fv(['old'], 'INFERRED'),
+          },
+        },
+      },
+      question_set: null,
+      transcript_draft: null,
+      last_extraction_at: null,
+    }
+
+    const { client, spies } = buildClient({
+      currentRow: {
+        id: VERSION_ID,
+        version: 1,
+        is_current: true,
+        editorial_guideline_id: GUIDELINE_ID,
+        json_payload: initialPayload,
+      },
+      casReturnRows: [{ version: 2, json_payload: initialPayload }],
+    })
+
+    await saveGuidelineInPlace(client, {
+      versionId: VERSION_ID,
+      jsonPayloadPatch: {
+        sections: {
+          section_3: {
+            fields: {
+              'section_3.primary_beats': fv(['new'], 'INFERRED'),
+            },
+          },
+        },
+      },
+      expectedVersion: 1,
+      editSource: 'system',
+    })
+
+    const updateArg = spies.update.mock.calls[0][0] as {
+      json_payload: EditorialGuidelinePayload
+    }
+    const fieldNew = (
+      updateArg.json_payload.sections['section_3'] as {
+        fields: Record<string, EditorialGuidelineFieldValueWithMarker>
+      }
+    ).fields['section_3.primary_beats']
+    expect(fieldNew.value).toEqual(['new'])
+    // Marker preserved — NOT 'confirmed by AM' / 'confirmed by interview'.
+    expect(fieldNew.marker).toBe('INFERRED')
+  })
+
   it('sec-08: schema_version in the patch is recognized but dropped (read-only)', async () => {
     const initialPayload: EditorialGuidelinePayload = {
       schema_version: 1,

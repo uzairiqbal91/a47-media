@@ -182,11 +182,16 @@ export async function POST(request: NextRequest, { params }: Params) {
     // merge dialog applies overrides via its own `/save` call with its own
     // `expected_version`, so the AM's apply still benefits from CAS
     // protection where it matters.
+    //
+    // B5 / sec-10: editSource is `'system'` (not `'am_inline'`) — this is a
+    // system-triggered metadata write, not an AM action. `'system'` skips
+    // §13 guard + marker transition; the patch only touches the top-level
+    // `last_extraction_at`, so no section markers should move anyway.
     const stamped = await saveGuidelineInPlace(session.client, {
       versionId: versionRow.id,
       jsonPayloadPatch: { last_extraction_at: new Date().toISOString() },
       expectedVersion: expectedVersionResult.value,
-      editSource: 'am_inline',
+      editSource: 'system',
     })
 
     if (stamped.status === 'ok') {
