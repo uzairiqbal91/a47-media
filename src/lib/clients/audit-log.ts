@@ -13,11 +13,30 @@ import type { ClientWorkspaceAuditField } from '@/types/database'
  *   `editorial_guideline_generated`, `editorial_guideline_approved`,
  *   `editorial_guideline_rolled_back`.
  *
- * `writePatchAuditEntries` below handles the diff-and-insert path for the
- * `client_workspaces` PATCH route (am_user_id / editorial_owner_name /
- * next_refresh_due). `writeAuditLog` is the generic single-row helper used by
- * every other audit emitter (Definitive transition, editorial guideline
- * generate / approve / rollback).
+ * ─── Two exported helpers — pick by call shape (M9) ───────────────────
+ *
+ * `writePatchAuditEntries(client, { workspaceId, oldRow, newRow,
+ *                                   changedByUserId })`
+ *   - Diffs the THREE `PROTECTED_FIELDS` on `client_workspaces`
+ *     (`am_user_id`, `editorial_owner_name`, `next_refresh_due`) between
+ *     `oldRow` and `newRow`.
+ *   - Emits ONE audit row per changed field — so a PATCH that updates
+ *     two fields produces two rows.
+ *   - Used by EXACTLY ONE call site: `PATCH /api/clients/[workspaceId]`,
+ *     which is the only path that does multi-field updates against the
+ *     `client_workspaces` row.
+ *
+ * `writeAuditLog(client, { workspaceId, field, oldValue, newValue,
+ *                          changedByUserId })`
+ *   - Single-row helper for explicit, individually-named events that
+ *     don't fit the "diff a row" model.
+ *   - Used by everything else: `definitive_transition` (lens promotion),
+ *     `editorial_guideline_generated` / `_approved` / `_rolled_back`,
+ *     and any future single-event audit emitter.
+ *
+ * The `field` union (`ClientWorkspaceAuditField`) widens automatically
+ * as the DB CHECK constraint is extended in migrations — DB is the
+ * source of truth.
  *
  * Best-effort by design: the primary mutation has already succeeded by the
  * time these helpers run, so failure here logs but does not throw. Reverting

@@ -49,6 +49,14 @@ interface PillSpec {
 /**
  * Source-of-truth lookup table. Exported for tests so the assertions don't
  * drift from the rendered copy.
+ *
+ * M12 (B6 review): this is the CANONICAL source for the marker → pill UI
+ * spec (label, icon, colors, tooltip). The plan doc at
+ * `docs/plans/2026-05-11-004-feat-editorial-guideline-pipeline-plan.md`
+ * carries a derived table (the "Marker → pill spec" section under U6) as
+ * documentation, which may drift from this file. Treat the plan as
+ * documentation and THIS file as truth — if the two disagree, the test
+ * suite and rendered UI follow this constant.
  */
 export const STATUS_MARKER_SPEC: Record<StatusMarker, PillSpec> = {
   INFERRED: {

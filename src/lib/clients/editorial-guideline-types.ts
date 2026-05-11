@@ -13,13 +13,27 @@
  * that spec — each section descriptor maps to a SectionValue; each field
  * descriptor maps to a FieldValueWithMarker.
  *
- * StatusMarker is re-exported so consumers can import it from this module OR
- * from `src/types/database.ts` (where it originates). Both paths resolve to
- * the same union type.
+ * ─── StatusMarker canonical source (M7) ──────────────────────────────
+ * This module is the canonical source for `StatusMarker`. The DB-row
+ * module (`src/types/database.ts`) re-exports it for backward
+ * compatibility so older imports keep compiling. Prefer importing from
+ * `@/lib/clients/editorial-guideline-types` in new code.
  */
-import type { StatusMarker } from '@/types/database'
 
-export type { StatusMarker }
+/**
+ * The seven status markers governing how each editorial-guideline field
+ * was populated and whether it has been confirmed. The full transition
+ * table lives in `editorial-guideline-schema.ts`. This is the single
+ * source of truth — `src/types/database.ts` re-exports this union.
+ */
+export type StatusMarker =
+  | 'INFERRED'
+  | 'INFERRED_NEEDS_VALIDATION'
+  | 'DEFAULT_APPLIED'
+  | 'NEEDS_INTERVIEW'
+  | 'NEEDS_TECH'
+  | 'confirmed by interview'
+  | 'confirmed by AM'
 
 /**
  * Top-level payload shape stored in `editorial_guideline_versions.json_payload`.
@@ -124,3 +138,30 @@ export interface FieldOverride {
   evidence_snippet: string
   confidence?: 'high' | 'medium' | 'low'
 }
+
+/**
+ * Patch shape consumed by `POST /api/clients/[workspaceId]/editorial-
+ * guideline/[guidelineId]/save`. Mirrors
+ * `Partial<EditorialGuidelinePayload>.sections` so the saver can apply it
+ * verbatim. Field keys are FULL dot-notation (e.g.,
+ * `section_3.primary_beats`) to match the spec, the seeder's
+ * OUTPUT_OVERRIDE contract, and the saver's §13 NEEDS_TECH lookup (which
+ * keys by `FieldDescriptor.key`).
+ *
+ * M6 (B6 review): the type lives here — next to `EditorialGuidelinePayload`
+ * — rather than in `EditorialGuidelineEditor.tsx` (a 'use client' file) so
+ * route handlers, server helpers, and tests can import it without pulling
+ * a client-only module into the server graph.
+ */
+export type EditorialGuidelineSectionsPatch = Record<
+  string,
+  { fields: Record<string, { value: unknown }> }
+>
+
+/**
+ * Edit-source enum stamped on every save → audit row. `am_inline` is the
+ * AM typing in the editor; `extractor_apply` is the merge-dialog
+ * "Apply" handler. The saver's audit row writes this verbatim so we can
+ * reconstruct who/what touched a field later.
+ */
+export type EditorialGuidelineEditSource = 'am_inline' | 'extractor_apply'

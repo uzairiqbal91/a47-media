@@ -7,7 +7,7 @@
  *   - Generate Q&A Lens disabled until all 6 captured answers present
  *
  * The full merge-on-overwrite flow is covered in
- * `MergeOverwriteDialog.test.tsx`. Higher-fidelity InterviewStep paths
+ * `InterviewExtractOverwriteDialog.test.tsx`. Higher-fidelity InterviewStep paths
  * (extract → merge dialog, save → PATCH wire, etc.) are left as `it.todo`
  * — exercising them needs more elaborate fetch sequencing and DOM cleanup
  * than is justifiable for v1.

@@ -1,8 +1,6 @@
 'use client'
 
-import { useCallback, useState } from 'react'
-import { useRouter } from 'next/navigation'
-import { toast } from 'sonner'
+import { useState } from 'react'
 import { format } from 'date-fns'
 import {
   Loader2,
@@ -21,28 +19,16 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from '@/components/ui/accordion'
-import {
-  EditorialGuidelineEditor,
-  postEditorialGuidelineSave,
-  type EditorialGuidelineSectionsPatch,
-} from './EditorialGuidelineEditor'
+import { EditorialGuidelineEditor } from './EditorialGuidelineEditor'
 import { EditorialGuidelineStaleInputBadge } from './EditorialGuidelineStaleInputBadge'
 import { EditorialGuidelineProgressIndicator } from './EditorialGuidelineProgressIndicator'
 import { EditorialGuidelineTranscriptInput } from './EditorialGuidelineTranscriptInput'
 import { EditorialGuidelineMergeDialog } from './EditorialGuidelineMergeDialog'
-import {
-  EditorialGuidelineApproveDialog,
-  type EditorialGuidelineApproveResult,
-} from './EditorialGuidelineApproveDialog'
-import {
-  EditorialGuidelineRollbackDialog,
-  type EditorialGuidelineRollbackResult,
-} from './EditorialGuidelineRollbackDialog'
+import { EditorialGuidelineApproveDialog } from './EditorialGuidelineApproveDialog'
+import { EditorialGuidelineRollbackDialog } from './EditorialGuidelineRollbackDialog'
 import type { EditorialGuidelineVersion } from '@/types/database'
-import type {
-  EditorialGuidelinePayload,
-  FieldOverride,
-} from '@/lib/clients/editorial-guideline-types'
+import type { EditorialGuidelinePayload } from '@/lib/clients/editorial-guideline-types'
+import { useEditorialGuidelineActions } from '@/lib/clients/use-editorial-guideline-actions'
 
 /**
  * Pipeline step 5 — Editorial Guideline (U8).
@@ -63,6 +49,12 @@ import type {
  * accordion stays in sync, and a `router.refresh()` so the parent server
  * component re-runs the Master Lens + sample-inputs reads (the stale badge
  * depends on those timestamps).
+ *
+ * M5 (B6 review): the orchestration surface (isXxx flags, 9 mutation
+ * handlers, refetch helper) lives in
+ * `useEditorialGuidelineActions` (`src/lib/clients/use-editorial-guideline-actions.ts`).
+ * This file is render-focused and delegates state + side effects to the
+ * hook.
  */
 
 export interface EditorialGuidelineStepProps {
@@ -96,462 +88,26 @@ export function EditorialGuidelineStep({
   currentUserId: _currentUserId,
   currentUserDisplayName,
 }: EditorialGuidelineStepProps) {
-  const router = useRouter()
+  const { state, actions } = useEditorialGuidelineActions({
+    workspaceId,
+    initialCurrentVersion: currentGuidelineVersion,
+    initialVersions: guidelineVersions,
+  })
 
-  // ─── State ───
-  const [version, setVersion] = useState<EditorialGuidelineVersion | null>(
-    currentGuidelineVersion,
-  )
-  const [history, setHistory] =
-    useState<EditorialGuidelineVersion[]>(guidelineVersions)
-
-  const [isGenerating, setIsGenerating] = useState(false)
-  const [isGeneratingQuestions, setIsGeneratingQuestions] = useState(false)
-  const [isExtracting, setIsExtracting] = useState(false)
-  const [isRegenerating, setIsRegenerating] = useState(false)
-  const [isApproving, setIsApproving] = useState(false)
-  const [isRollingBack, setIsRollingBack] = useState(false)
-
-  const [mergeDialogOverrides, setMergeDialogOverrides] = useState<
-    FieldOverride[] | null
-  >(null)
-  const [approveOpen, setApproveOpen] = useState(false)
-  const [rollbackTarget, setRollbackTarget] = useState<{
-    id: string
-    versionNumber: number
-  } | null>(null)
-
-  // ─── Helpers ───
-  const refetchEverything = useCallback(async () => {
-    // Pull the latest version-history list; the current row is the entry
-    // with `is_current === true`. Mirrors the lens-versions route shape.
-    try {
-      const res = await fetch(
-        `/api/clients/${workspaceId}/editorial-guideline-versions`,
-      )
-      if (res.ok) {
-        const body = (await res.json()) as {
-          versions: EditorialGuidelineVersion[]
-        }
-        const rows = body.versions ?? []
-        setHistory(rows)
-        const current = rows.find(v => v.is_current === true) ?? null
-        setVersion(current)
-      }
-    } catch {
-      // Best-effort — the router.refresh below will surface fresh state on
-      // the next paint if the version-history fetch transiently failed.
-    }
-    router.refresh()
-  }, [workspaceId, router])
-
-  // ─── Action handlers ───
-  const handleGenerate = useCallback(async () => {
-    setIsGenerating(true)
-    try {
-      const res = await fetch(
-        `/api/clients/${workspaceId}/editorial-guideline/generate`,
-        { method: 'POST' },
-      )
-      if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as {
-          error?: string
-        }
-        if (body.error === 'no_definitive_master_lens') {
-          toast.error('Master Lens must be Definitive before generating.')
-          return
-        }
-        toast.error(body.error ?? `Generation failed (${res.status})`)
-        return
-      }
-      await refetchEverything()
-      toast.success('Draft editorial guideline generated')
-    } catch (err) {
-      toast.error((err as Error).message || 'Generation failed')
-    } finally {
-      setIsGenerating(false)
-    }
-  }, [workspaceId, refetchEverything])
-
-  const handleRegenerate = useCallback(async () => {
-    setIsRegenerating(true)
-    try {
-      const res = await fetch(
-        `/api/clients/${workspaceId}/editorial-guideline/generate`,
-        { method: 'POST' },
-      )
-      if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as {
-          error?: string
-        }
-        toast.error(body.error ?? `Regeneration failed (${res.status})`)
-        return
-      }
-      await refetchEverything()
-      toast.success('Editorial guideline regenerated from current inputs')
-    } catch (err) {
-      toast.error((err as Error).message || 'Regeneration failed')
-    } finally {
-      setIsRegenerating(false)
-    }
-  }, [workspaceId, refetchEverything])
-
-  const handleGenerateQuestions = useCallback(async () => {
-    if (!version) return
-    // If a question set already exists AND there's been at least one
-    // extractor run, surface the brainstorm-spec'd confirm copy. Native
-    // confirm() is acceptable for v1 — the brainstorm F2 note didn't
-    // require a custom dialog.
-    const hasExistingQuestionSet =
-      version.json_payload.question_set !== null &&
-      version.json_payload.question_set !== undefined
-    const hasExtracted = version.json_payload.last_extraction_at !== null
-    if (hasExistingQuestionSet && hasExtracted) {
-      if (
-        typeof window !== 'undefined' &&
-        !window.confirm(
-          'Re-generating questions will not affect already-extracted field values. Continue?',
-        )
-      ) {
-        return
-      }
-    }
-
-    setIsGeneratingQuestions(true)
-    try {
-      const res = await fetch(
-        `/api/clients/${workspaceId}/editorial-guideline/${version.editorial_guideline_id}/generate-questions`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ expected_version: version.version }),
-        },
-      )
-      if (res.status === 409) {
-        toast.error('Another staff member has edited. Reload to see latest.', {
-          action: {
-            label: 'Reload',
-            onClick: () => {
-              if (typeof window !== 'undefined') window.location.reload()
-            },
-          },
-        })
-        return
-      }
-      if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as {
-          error?: string
-        }
-        toast.error(body.error ?? `Question generation failed (${res.status})`)
-        return
-      }
-      await refetchEverything()
-      toast.success('Operational questions generated')
-    } catch (err) {
-      toast.error((err as Error).message || 'Question generation failed')
-    } finally {
-      setIsGeneratingQuestions(false)
-    }
-  }, [workspaceId, version, refetchEverything])
-
-  const handleExtract = useCallback(
-    async (transcript: string) => {
-      if (!version) return
-      setIsExtracting(true)
-      try {
-        const res = await fetch(
-          `/api/clients/${workspaceId}/editorial-guideline/${version.editorial_guideline_id}/extract-from-transcript`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              transcript,
-              expected_version: version.version,
-            }),
-          },
-        )
-        if (res.status === 409) {
-          // 409 now exclusively means the in-flight advisory lock is held
-          // (B4 / rel-003). The "extractor lost CAS on the timestamp
-          // patch" path is no longer a 409 (B4 / rel-002 — overrides are
-          // returned as 200 with `timestamp_save_stale: true`).
-          const body = (await res.json().catch(() => ({}))) as {
-            error?: string
-          }
-          if (body.error === 'generate_in_progress') {
-            toast.error(
-              'Another extraction is in progress. Wait for it to finish before retrying.',
-            )
-            return
-          }
-          toast.error(
-            'Another staff member has edited. Reload to see latest.',
-            {
-              action: {
-                label: 'Reload',
-                onClick: () => {
-                  if (typeof window !== 'undefined') window.location.reload()
-                },
-              },
-            },
-          )
-          return
-        }
-        if (!res.ok) {
-          const body = (await res.json().catch(() => ({}))) as {
-            error?: string
-          }
-          toast.error(body.error ?? `Extraction failed (${res.status})`)
-          return
-        }
-        const body = (await res.json()) as {
-          overrides: FieldOverride[]
-          // B4 / rel-002: present and truthy when the extractor succeeded
-          // but the `last_extraction_at` patch lost CAS. Overrides are
-          // still actionable — the merge dialog's /save uses its own
-          // expected_version. We still re-fetch (router.refresh +
-          // version-history GET) so the AM sees the AM's concurrent edit
-          // landed during the extraction.
-          timestamp_save_stale?: boolean
-        }
-        // Always re-fetch so the version-bump from last_extraction_at AND
-        // any concurrent edit that landed during the 280s LLM run both
-        // surface. Do this BEFORE opening the merge dialog so the dialog's
-        // currentPayload reflects the latest state.
-        await refetchEverything()
-        setMergeDialogOverrides(body.overrides ?? [])
-        if (body.timestamp_save_stale) {
-          // Surface a hint so the AM knows their concurrent edit was
-          // picked up — without it the apply could feel surprising.
-          toast.info(
-            'Extracted overrides — a concurrent edit landed during extraction. Review against the latest draft.',
-          )
-        }
-      } catch (err) {
-        toast.error((err as Error).message || 'Extraction failed')
-      } finally {
-        setIsExtracting(false)
-      }
-    },
-    [workspaceId, version, refetchEverything],
-  )
-
-  const handleMergeApply = useCallback(
-    async (accepted: FieldOverride[]) => {
-      if (!version) return
-      if (accepted.length === 0) return
-      // Group accepted overrides by section_id (the part before the dot
-      // in `field_key`) and build the canonical full-key patch the saver
-      // expects.
-      const patch: EditorialGuidelineSectionsPatch = {}
-      for (const o of accepted) {
-        const sectionId = o.field_key.split('.')[0]
-        if (!sectionId) continue
-        const sectionPatch = patch[sectionId] ?? { fields: {} }
-        sectionPatch.fields = {
-          ...sectionPatch.fields,
-          [o.field_key]: { value: o.proposed_value },
-        }
-        patch[sectionId] = sectionPatch
-      }
-
-      try {
-        const result = await postEditorialGuidelineSave(
-          workspaceId,
-          version.editorial_guideline_id,
-          patch,
-          version.version,
-          'extractor_apply',
-        )
-        if ('stale' in result && result.stale) {
-          toast.error(
-            'Another staff member has edited. Reload to see latest.',
-            {
-              action: {
-                label: 'Reload',
-                onClick: () => {
-                  if (typeof window !== 'undefined') window.location.reload()
-                },
-              },
-            },
-          )
-          return
-        }
-        toast.success(
-          `Applied ${accepted.length} extractor change${accepted.length === 1 ? '' : 's'}`,
-        )
-        await refetchEverything()
-      } catch (err) {
-        toast.error((err as Error).message || 'Failed to apply changes')
-      }
-    },
-    [workspaceId, version, refetchEverything],
-  )
-
-  const handleEditorPatch = useCallback(
-    async (
-      patch: EditorialGuidelineSectionsPatch,
-      source: 'am_inline' | 'extractor_apply',
-    ) => {
-      if (!version) {
-        throw new Error('No current version to save against')
-      }
-      const result = await postEditorialGuidelineSave(
-        workspaceId,
-        version.editorial_guideline_id,
-        patch,
-        version.version,
-        source,
-      )
-      // Reflect the bumped version locally so subsequent saves carry the
-      // latest CAS token without needing a full refetch round-trip.
-      if (!('stale' in result) || !result.stale) {
-        setVersion(prev =>
-          prev
-            ? {
-                ...prev,
-                version: result.version,
-                json_payload: result.payload,
-              }
-            : prev,
-        )
-      }
-      return result
-    },
-    [workspaceId, version],
-  )
-
-  const handleEditorError = useCallback(
-    (err: {
-      type: 'stale' | 'needs_tech_immutable' | 'network'
-      message?: string
-    }) => {
-      if (err.type === 'stale') {
-        toast.error('Another staff member has edited. Reload to see latest.', {
-          action: {
-            label: 'Reload',
-            onClick: () => {
-              if (typeof window !== 'undefined') window.location.reload()
-            },
-          },
-        })
-        return
-      }
-      if (err.type === 'needs_tech_immutable') {
-        toast.error('That field is handled offline by the technical team.')
-        return
-      }
-      toast.error(err.message ?? 'Save failed')
-    },
-    [],
-  )
-
-  const handleApprove = useCallback(
-    async (input: {
-      expectedVersion: number
-      versionId: string
-    }): Promise<EditorialGuidelineApproveResult> => {
-      if (!version) {
-        return { status: 'stale', errorMessage: 'No current version' }
-      }
-      setIsApproving(true)
-      try {
-        const res = await fetch(
-          `/api/clients/${workspaceId}/editorial-guideline/${version.editorial_guideline_id}/approve`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              expected_version: input.expectedVersion,
-              version_id: input.versionId,
-            }),
-          },
-        )
-        if (res.status === 409) {
-          const body = (await res.json().catch(() => ({}))) as {
-            current_version?: number
-          }
-          return { status: 'stale', currentVersion: body.current_version }
-        }
-        if (!res.ok) {
-          const body = (await res.json().catch(() => ({}))) as {
-            error?: string
-          }
-          if (body.error === 'not_current') {
-            return { status: 'not_current' }
-          }
-          return {
-            status: 'stale',
-            errorMessage: body.error ?? `Approval failed (${res.status})`,
-          }
-        }
-        const body = (await res.json()) as {
-          status: 'ok' | 'already_approved'
-        }
-        if (body.status === 'already_approved') {
-          await refetchEverything()
-          return { status: 'already_approved' }
-        }
-        await refetchEverything()
-        return { status: 'ok' }
-      } catch (err) {
-        return {
-          status: 'stale',
-          errorMessage: (err as Error).message || 'Approval failed',
-        }
-      } finally {
-        setIsApproving(false)
-      }
-    },
-    [workspaceId, version, refetchEverything],
-  )
-
-  const handleRollback = useCallback(
-    async (sourceVersionId: string): Promise<EditorialGuidelineRollbackResult> => {
-      if (!version) {
-        return { status: 'source_not_found', errorMessage: 'No current version' }
-      }
-      setIsRollingBack(true)
-      try {
-        const res = await fetch(
-          `/api/clients/${workspaceId}/editorial-guideline/${version.editorial_guideline_id}/rollback`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ source_version_id: sourceVersionId }),
-          },
-        )
-        // B3 / api-005: server returns 403 for both "source doesn't exist"
-        // and "source belongs to a different guideline" — both surface here
-        // as `wrong_guideline` (the dialog renders an error toast either
-        // way). Keep `source_not_found` in the result union for backward
-        // compatibility with callers that already handle it; the route no
-        // longer emits it.
-        if (res.status === 403) {
-          return { status: 'wrong_guideline' }
-        }
-        if (!res.ok) {
-          const body = (await res.json().catch(() => ({}))) as {
-            error?: string
-          }
-          return {
-            status: 'source_not_found',
-            errorMessage: body.error ?? `Rollback failed (${res.status})`,
-          }
-        }
-        await refetchEverything()
-        return { status: 'ok' }
-      } catch (err) {
-        return {
-          status: 'source_not_found',
-          errorMessage: (err as Error).message || 'Rollback failed',
-        }
-      } finally {
-        setIsRollingBack(false)
-      }
-    },
-    [workspaceId, version, refetchEverything],
-  )
+  const {
+    version,
+    history,
+    isGenerating,
+    isGeneratingQuestions,
+    isExtracting,
+    isRegenerating,
+    isApproving,
+    isRollingBack,
+    isAnyOpRunning,
+    mergeDialogOverrides,
+    approveOpen,
+    rollbackTarget,
+  } = state
 
   // ─── Gate: Master Lens not Definitive ───
   if (!masterLensDefinitiveSet) {
@@ -573,14 +129,6 @@ export function EditorialGuidelineStep({
       </div>
     )
   }
-
-  const isAnyOpRunning =
-    isGenerating ||
-    isGeneratingQuestions ||
-    isExtracting ||
-    isRegenerating ||
-    isApproving ||
-    isRollingBack
 
   // ─── No current version — Generate draft CTA ───
   if (!version) {
@@ -604,7 +152,7 @@ export function EditorialGuidelineStep({
         <div>
           <Button
             type="button"
-            onClick={handleGenerate}
+            onClick={actions.handleGenerate}
             disabled={isGenerating}
             className="gap-2"
           >
@@ -632,9 +180,7 @@ export function EditorialGuidelineStep({
   const hasQuestionSet =
     questionSet !== null &&
     questionSet !== undefined &&
-    Array.isArray(
-      (questionSet as { blocks?: unknown }).blocks,
-    )
+    Array.isArray((questionSet as { blocks?: unknown }).blocks)
   // B4 / rel-007: surface the last question-generator attempt outcome so the
   // AM has a trace when the AI errored. Only render the failed-attempt
   // banner when the most recent attempt failed AND the AM hasn't yet
@@ -648,17 +194,6 @@ export function EditorialGuidelineStep({
     version.is_approved &&
     version.version_at_approval !== null &&
     version.version > version.version_at_approval
-
-  // History list shaping — convert raw EditorialGuidelineVersion rows into
-  // the shape `LensVersionHistoryList`'s internal fetch returns. We pass
-  // the workspaceId for download URLs but mock `lensType` as 'master' —
-  // however `LensVersionHistoryList` actually re-fetches its own list, so
-  // we cannot directly inject our rows. Instead, render an in-line history
-  // accordion below the editor mirroring the LensVersionHistoryList shape.
-  //
-  // For simplicity and to keep this within scope, the version history
-  // here is rendered as a small custom accordion list using the in-memory
-  // `history` array so we don't double-fetch.
 
   const progressLabel = isGenerating
     ? 'Generating draft editorial guideline…'
@@ -680,7 +215,7 @@ export function EditorialGuidelineStep({
       {version.is_approved && (
         <button
           type="button"
-          onClick={() => setApproveOpen(true)}
+          onClick={() => actions.setApproveOpen(true)}
           className="inline-flex items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 transition-colors"
           aria-label="View approval — click to re-approve"
         >
@@ -706,7 +241,7 @@ export function EditorialGuidelineStep({
         workspaceSampleInputsUpdatedAt={sampleInputsUpdatedAt}
         guidelineCreatedAt={version.created_at}
         isRegenerating={isRegenerating}
-        onRegenerate={handleRegenerate}
+        onRegenerate={actions.handleRegenerate}
       />
 
       {/* Progress indicator */}
@@ -721,8 +256,8 @@ export function EditorialGuidelineStep({
         guidelineId={version.editorial_guideline_id}
         payload={payload}
         version={version.version}
-        onPatch={handleEditorPatch}
-        onError={handleEditorError}
+        onPatch={actions.handleEditorPatch}
+        onError={actions.handleEditorError}
         readOnly={isAnyOpRunning}
       />
 
@@ -743,7 +278,7 @@ export function EditorialGuidelineStep({
             type="button"
             size="sm"
             variant={hasQuestionSet ? 'outline' : 'default'}
-            onClick={handleGenerateQuestions}
+            onClick={actions.handleGenerateQuestions}
             disabled={isAnyOpRunning}
             className="gap-2 shrink-0"
           >
@@ -806,10 +341,12 @@ export function EditorialGuidelineStep({
         guidelineId={version.editorial_guideline_id}
         version={version.version}
         onPatchVersion={newVersion =>
-          setVersion(prev => (prev ? { ...prev, version: newVersion } : prev))
+          actions.setVersion(prev =>
+            prev ? { ...prev, version: newVersion } : prev,
+          )
         }
-        onError={handleEditorError}
-        onExtract={handleExtract}
+        onError={actions.handleEditorError}
+        onExtract={actions.handleExtract}
         isExtracting={isExtracting}
         disabled={isAnyOpRunning && !isExtracting}
       />
@@ -826,7 +363,7 @@ export function EditorialGuidelineStep({
         )}
         <Button
           type="button"
-          onClick={() => setApproveOpen(true)}
+          onClick={() => actions.setApproveOpen(true)}
           disabled={isAnyOpRunning}
           className="gap-2"
         >
@@ -844,42 +381,54 @@ export function EditorialGuidelineStep({
         </Button>
       </div>
 
-      {/* Version history — uses the shared component pointed at the
-          editorial-guideline endpoint via the lensType `master` slot? No —
-          LensVersionHistoryList is lens-specific. Render a tailored inline
-          history accordion instead, keyed to our in-memory rows. */}
+      {/*
+        Inline editorial guideline version history (M2 / B6 review).
+        Intentionally NOT consolidated with `LensVersionHistoryList`:
+          - This list reuses the in-memory rows the parent already
+            holds (no extra /editorial-guideline-versions GET on mount).
+          - Guideline versions carry `is_approved` (+ rollback) where
+            lens versions carry `is_definitive` (read-only by R25).
+          - Guideline versions render raw `rendered_markdown` from the
+            DB (only present on approved versions) while lens versions
+            stream through `GuideRenderer`.
+        When a third consumer emerges, extract a shared
+        `VersionHistoryAccordion` primitive. Until then keep these
+        flavors independent (drift documented).
+      */}
       <EditorialGuidelineHistoryList
         history={history}
-        onRollbackClick={(id, n) => setRollbackTarget({ id, versionNumber: n })}
+        onRollbackClick={(id, n) =>
+          actions.setRollbackTarget({ id, versionNumber: n })
+        }
       />
 
       {/* Dialogs */}
       <EditorialGuidelineMergeDialog
         open={mergeDialogOverrides !== null}
-        onClose={() => setMergeDialogOverrides(null)}
+        onClose={() => actions.setMergeDialogOverrides(null)}
         overrides={mergeDialogOverrides ?? []}
         currentPayload={payload}
-        onApply={handleMergeApply}
+        onApply={actions.handleMergeApply}
       />
 
       <EditorialGuidelineApproveDialog
         open={approveOpen}
-        onClose={() => setApproveOpen(false)}
+        onClose={() => actions.setApproveOpen(false)}
         approverName={currentUserDisplayName}
         currentVersionNumber={version.version_number}
         expectedVersion={version.version}
         versionId={version.id}
-        onApprove={handleApprove}
+        onApprove={actions.handleApprove}
       />
 
       {rollbackTarget && (
         <EditorialGuidelineRollbackDialog
           open
-          onClose={() => setRollbackTarget(null)}
+          onClose={() => actions.setRollbackTarget(null)}
           currentVersionNumber={version.version_number}
           sourceVersionNumber={rollbackTarget.versionNumber}
           sourceVersionId={rollbackTarget.id}
-          onRollback={handleRollback}
+          onRollback={actions.handleRollback}
         />
       )}
     </div>
@@ -946,8 +495,15 @@ function QuestionSetAccordion({
 }
 
 // ────────────────────────────────────────────────────────────
-// EditorialGuidelineHistoryList — small inline version-history accordion
+// EditorialGuidelineHistoryList — inline version-history accordion
 // ────────────────────────────────────────────────────────────
+//
+// DRIFT NOTE (M2 / B6 review). This sibling of `LensVersionHistoryList`
+// is intentionally separate. See the comment block on the parent
+// `<EditorialGuidelineHistoryList />` JSX above (and the one on
+// `LensVersionHistoryList`) for the rationale. The pragmatic v1 decision
+// is to keep these independent and extract a shared
+// `VersionHistoryAccordion` only when a third consumer emerges.
 
 function EditorialGuidelineHistoryList({
   history,
@@ -1024,4 +580,3 @@ function EditorialGuidelineHistoryList({
     </div>
   )
 }
-

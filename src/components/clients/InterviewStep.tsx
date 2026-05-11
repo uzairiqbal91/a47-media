@@ -28,7 +28,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { ExtractedFromTranscriptBadge } from './ExtractedFromTranscriptBadge'
-import { MergeOverwriteDialog } from './MergeOverwriteDialog'
+import { InterviewExtractOverwriteDialog } from './InterviewExtractOverwriteDialog'
 import type { LensVersionLite } from './ClientDetailLayout'
 import type { ClientInterview } from '@/types/database'
 
@@ -866,7 +866,7 @@ export function InterviewStep({
         </div>
       </section>
 
-      <MergeOverwriteDialog
+      <InterviewExtractOverwriteDialog
         open={mergeOpen}
         onClose={() => {
           setMergeOpen(false)

@@ -15,10 +15,19 @@ import {
   type SectionDescriptor,
 } from '@/lib/clients/editorial-guideline-schema'
 import type {
+  EditorialGuidelineEditSource,
   EditorialGuidelineFieldValueWithMarker,
   EditorialGuidelinePayload,
+  EditorialGuidelineSectionsPatch,
   EditorialGuidelineSectionValue,
   StatusMarker,
+} from '@/lib/clients/editorial-guideline-types'
+
+// Re-exports retained for source-compatibility with consumers that
+// previously imported these types alongside the component (M6).
+export type {
+  EditorialGuidelineEditSource,
+  EditorialGuidelineSectionsPatch,
 } from '@/lib/clients/editorial-guideline-types'
 import { cn } from '@/lib/utils'
 
@@ -48,10 +57,39 @@ import { cn } from '@/lib/utils'
  * a single `setTimeout`, not a `useEffect`-watching-array, so reference
  * equality on the parent payload doesn't fight us.
  *
+ * ─── Why this editor does NOT use `useDebouncedSave` (M4) ─────────────
+ * `src/lib/clients/use-debounced-save.ts` is the canonical debounce hook
+ * for single-value saves (one input → one PATCH, 1500ms debounce). This
+ * editor's contract is different and the hook does not fit:
+ *
+ *   1. Batched per-field accumulation. A single debounce window may
+ *      coalesce edits across MULTIPLE fields in MULTIPLE sections into
+ *      ONE patch — the saver's optimistic-version model strongly prefers
+ *      one POST per debounce instead of N parallel POSTs racing for
+ *      `expected_version`.
+ *   2. Patch shape is keyed by `{sectionId: {fields: {fieldKey: {value}}}}`,
+ *      not a flat scalar. The hook would treat this as a single opaque
+ *      "value" and re-fire every keystroke instead of merging.
+ *   3. Debounce window is 1000ms here vs the hook's 1500ms. The hook
+ *      doesn't accept a per-call window.
+ *   4. The success path also has to replace `localPayload` with the
+ *      server-canonical response (post-validation + marker transition),
+ *      which the hook does not expose.
+ *
+ * Future contributors: do NOT "simplify" this by switching to
+ * `useDebouncedSave`. The hand-rolled ref-based debounce + accumulator
+ * here is intentional, exercised by `__tests__/components/clients/
+ * EditorialGuidelineEditor.test.tsx`, and pinned by the U6 plan in
+ * `docs/plans/2026-05-11-004-feat-editorial-guideline-pipeline-plan.md`.
+ *
  * `readOnly` disables every control (used by "view past version" mode).
  */
 
-export type EditorialGuidelineEditSource = 'am_inline' | 'extractor_apply'
+// `EditorialGuidelineEditSource` and `EditorialGuidelineSectionsPatch`
+// are declared next to `EditorialGuidelinePayload` in
+// `src/lib/clients/editorial-guideline-types.ts` (M6) and re-exported
+// above so importers that previously pulled them from this module keep
+// working.
 
 export type EditorialGuidelineSaveResult =
   | { stale?: false; version: number; payload: EditorialGuidelinePayload }
@@ -61,18 +99,6 @@ export type EditorialGuidelineEditorError =
   | { type: 'stale'; message?: string; fieldKey?: string }
   | { type: 'needs_tech_immutable'; message?: string; fieldKey?: string }
   | { type: 'network'; message?: string; fieldKey?: string }
-
-/**
- * Patch shape consumed by `onPatch`. Mirrors
- * `Partial<EditorialGuidelinePayload>.sections` so the saver can apply it
- * verbatim. Field keys are FULL dot-notation (e.g., `section_3.primary_beats`)
- * to match the spec, the seeder's OUTPUT_OVERRIDE contract, and the saver's
- * §13 NEEDS_TECH lookup (which keys by `FieldDescriptor.key`).
- */
-export type EditorialGuidelineSectionsPatch = Record<
-  string,
-  { fields: Record<string, { value: unknown }> }
->
 
 export interface EditorialGuidelineEditorProps {
   workspaceId: string

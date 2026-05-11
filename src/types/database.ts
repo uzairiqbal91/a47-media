@@ -202,17 +202,14 @@ export interface EditorialGuideline {
 }
 
 // The seven status markers governing how each field was populated and
-// whether it has been confirmed. Full transition table lives in U2's
-// schema-spec module. Listed here as the top-level union so persistence,
-// API, and UI layers can share a single source of truth.
-export type StatusMarker =
-  | 'INFERRED'
-  | 'INFERRED_NEEDS_VALIDATION'
-  | 'DEFAULT_APPLIED'
-  | 'NEEDS_INTERVIEW'
-  | 'NEEDS_TECH'
-  | 'confirmed by interview'
-  | 'confirmed by AM'
+// whether it has been confirmed.
+//
+// M7 (B6 review): the canonical declaration lives in
+// `src/lib/clients/editorial-guideline-types.ts` next to the rest of the
+// editorial-guideline detail types. This module re-exports it so older
+// callers that import from `@/types/database` keep compiling. Prefer
+// importing from `@/lib/clients/editorial-guideline-types` in new code.
+export type { StatusMarker } from '@/lib/clients/editorial-guideline-types'
 
 // Top-level shape of the JSONB payload stored in
 // editorial_guideline_versions.json_payload. Detail types — SectionValue,

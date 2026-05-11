@@ -19,9 +19,18 @@ import { Button } from '@/components/ui/button'
  * current content. Each pre-filled field becomes a checkbox; checking means
  * "yes, overwrite this one with the extraction." Empty fields are always
  * populated (handled by the parent — they're never listed here).
+ *
+ * M8 (B6 review): renamed from `MergeOverwriteDialog` →
+ * `InterviewExtractOverwriteDialog` to disambiguate from
+ * `EditorialGuidelineMergeDialog`. Both end in "Dialog" and dealt with
+ * "merging" extracted fields, but they have different semantics:
+ *   - This dialog: boolean per-field overwrite (Interview flow, R12 / AE3).
+ *   - `EditorialGuidelineMergeDialog`: three-state accept / edit / reject
+ *     (editorial guideline flow, U7 / R12).
+ * The explicit name makes the intent obvious at the call site.
  */
 
-export interface MergeOverwriteDialogProps {
+export interface InterviewExtractOverwriteDialogProps {
   open: boolean
   onClose: () => void
   /** Fields that already contain content — only these need confirmation. */
@@ -34,12 +43,12 @@ export interface MergeOverwriteDialogProps {
   onConfirm: (overwriteKeys: string[]) => void
 }
 
-export function MergeOverwriteDialog({
+export function InterviewExtractOverwriteDialog({
   open,
   onClose,
   fieldsWithContent,
   onConfirm,
-}: MergeOverwriteDialogProps) {
+}: InterviewExtractOverwriteDialogProps) {
   // Track the AM's checkbox selections. Defaults to empty set on every open —
   // the safe default is "keep current" (none checked).
   const [checked, setChecked] = useState<Set<string>>(new Set())

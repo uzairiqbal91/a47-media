@@ -2,14 +2,13 @@
 
 import { useEffect, useState } from 'react'
 import { formatDistanceToNowStrict } from 'date-fns'
-import { Download, History, Loader2 } from 'lucide-react'
+import { Download, Loader2 } from 'lucide-react'
 import {
   Accordion,
   AccordionContent,
   AccordionItem,
   AccordionTrigger,
 } from '@/components/ui/accordion'
-import { Button } from '@/components/ui/button'
 import { GuideRenderer } from '@/components/handbook/GuideRenderer'
 
 /**
@@ -20,25 +19,33 @@ import { GuideRenderer } from '@/components/handbook/GuideRenderer'
  * expand reveals the markdown body via `GuideRenderer` plus a Download
  * button that opens the print stylesheet route in a new tab.
  *
- * Per origin R25, version history is read-only — there is no revert action.
- * The Download button targets `/dashboard/clients/[workspaceId]/{type}-lens/print`
- * which U12 will implement; until then the link 404s, which is acceptable.
+ * Per origin R25, version history is read-only — there is no revert action
+ * here. The Download button targets
+ * `/dashboard/clients/[workspaceId]/{type}-lens/print` which U12 will
+ * implement; until then the link 404s, which is acceptable.
+ *
+ * ─── DRIFT NOTE (M2 pragmatic decision) ───────────────────────────────
+ * Step 5 (editorial guideline) renders an *inline* sibling component
+ * `EditorialGuidelineHistoryList` inside `EditorialGuidelineStep.tsx`
+ * with a similar shape but different concerns:
+ *   - Lens versions carry `is_definitive`; guideline versions carry
+ *     `is_approved` and support rollback.
+ *   - Lens versions expose a Download → print route; guideline versions
+ *     render a raw `<pre>` of `rendered_markdown` (only generated on
+ *     approval) and do not have a print route in v1.
+ *   - This list re-fetches via `/api/clients/[wid]/lens-versions`;
+ *     the guideline list reuses the in-memory rows the parent already
+ *     loaded (no extra round-trip).
+ *
+ * The drift is intentional. Do NOT add a rollback prop here speculatively
+ * — when a third consumer emerges, extract a shared
+ * `VersionHistoryAccordion` primitive (see review M2). Until then keep
+ * the two flavors independent.
  */
 
 export interface LensVersionHistoryListProps {
   workspaceId: string
   lensType: 'sample' | 'qa' | 'master'
-  /**
-   * Optional rollback affordance. When provided, every non-current
-   * accordion item renders a "Roll back to this version" button that
-   * calls this handler with the source version's id + number. The
-   * dialog lives in the PARENT — this component stays a pure
-   * presentation surface (no state for the dialog itself).
-   *
-   * Backwards-compatible: when omitted, no rollback button is rendered
-   * anywhere, preserving the prior read-only behavior.
-   */
-  onRollbackClick?: (sourceVersionId: string, sourceVersionNumber: number) => void
 }
 
 interface VersionEntry {
@@ -69,7 +76,6 @@ const LENS_TYPE_LABEL: Record<LensVersionHistoryListProps['lensType'], string> =
 export function LensVersionHistoryList({
   workspaceId,
   lensType,
-  onRollbackClick,
 }: LensVersionHistoryListProps) {
   const [versions, setVersions] = useState<VersionEntry[]>([])
   const [isLoading, setIsLoading] = useState(true)
@@ -213,22 +219,6 @@ export function LensVersionHistoryList({
                   <p className="text-xs italic text-muted-foreground font-sans">
                     No markdown payload on this version.
                   </p>
-                )}
-                {onRollbackClick && !v.is_current && (
-                  <div className="mt-3 pt-3 border-t border-border">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      onClick={() =>
-                        onRollbackClick(v.id, v.version_number)
-                      }
-                      className="gap-1"
-                    >
-                      <History className="w-3 h-3" />
-                      Roll back to this version
-                    </Button>
-                  </div>
                 )}
               </AccordionContent>
             </AccordionItem>

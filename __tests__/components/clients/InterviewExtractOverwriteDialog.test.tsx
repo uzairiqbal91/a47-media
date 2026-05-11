@@ -1,5 +1,8 @@
 /**
- * Tests for `<MergeOverwriteDialog>` (U10).
+ * Tests for `<InterviewExtractOverwriteDialog>` (U10).
+ *
+ * Renamed from `MergeOverwriteDialog` in M8 (B6 review) to disambiguate
+ * from `EditorialGuidelineMergeDialog`.
  *
  * The dialog is the safety net for AE3: when Extract would overwrite filled
  * fields, the AM has to explicitly opt in per-field. Defaults to "keep
@@ -8,7 +11,7 @@
  */
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
-import { MergeOverwriteDialog } from '@/components/clients/MergeOverwriteDialog'
+import { InterviewExtractOverwriteDialog } from '@/components/clients/InterviewExtractOverwriteDialog'
 
 function makeFields() {
   return [
@@ -27,10 +30,10 @@ function makeFields() {
   ]
 }
 
-describe('<MergeOverwriteDialog>', () => {
+describe('<InterviewExtractOverwriteDialog>', () => {
   it('renders the title, description, and one row per affected field', () => {
     render(
-      <MergeOverwriteDialog
+      <InterviewExtractOverwriteDialog
         open
         onClose={() => {}}
         fieldsWithContent={makeFields()}
@@ -49,7 +52,7 @@ describe('<MergeOverwriteDialog>', () => {
 
   it('shows word-count previews so the AM can gauge the change', () => {
     render(
-      <MergeOverwriteDialog
+      <InterviewExtractOverwriteDialog
         open
         onClose={() => {}}
         fieldsWithContent={makeFields()}
@@ -62,7 +65,7 @@ describe('<MergeOverwriteDialog>', () => {
 
   it('defaults all checkboxes to unchecked — safe default keeps current content', () => {
     render(
-      <MergeOverwriteDialog
+      <InterviewExtractOverwriteDialog
         open
         onClose={() => {}}
         fieldsWithContent={makeFields()}
@@ -77,7 +80,7 @@ describe('<MergeOverwriteDialog>', () => {
   it('Apply with no boxes checked calls onConfirm with an empty array', () => {
     const onConfirm = vi.fn()
     render(
-      <MergeOverwriteDialog
+      <InterviewExtractOverwriteDialog
         open
         onClose={() => {}}
         fieldsWithContent={makeFields()}
@@ -91,7 +94,7 @@ describe('<MergeOverwriteDialog>', () => {
   it('Apply with selected boxes passes only the checked keys', () => {
     const onConfirm = vi.fn()
     render(
-      <MergeOverwriteDialog
+      <InterviewExtractOverwriteDialog
         open
         onClose={() => {}}
         fieldsWithContent={makeFields()}
@@ -108,7 +111,7 @@ describe('<MergeOverwriteDialog>', () => {
     const onClose = vi.fn()
     const onConfirm = vi.fn()
     render(
-      <MergeOverwriteDialog
+      <InterviewExtractOverwriteDialog
         open
         onClose={onClose}
         fieldsWithContent={makeFields()}

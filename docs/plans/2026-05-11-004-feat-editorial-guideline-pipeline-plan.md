@@ -659,6 +659,8 @@ Long-running route hardening (per `docs/solutions/security-issues/video-generato
 
 Marker → pill spec (final shape, resolved from R25):
 
+> **Live source: `src/components/clients/StatusMarkerPill.tsx` — `STATUS_MARKER_SPEC`.** The table below documents the spec at plan time and may drift; the file above is authoritative.
+
 | Marker | Label | Icon | Classes | Tooltip |
 |---|---|---|---|---|
 | `INFERRED` | "Inferred" | `Sparkles` | `bg-purple-50 text-purple-700 border-purple-200` | "AI inferred this from your inputs. Review and edit if needed." |

@@ -19,7 +19,7 @@
  * the control is disabled in the UI (R23). Appendices A–D carry only
  * read-only boilerplate.
  */
-import type { StatusMarker } from '@/types/database'
+import type { StatusMarker } from './editorial-guideline-types'
 
 // ────────────────────────────────────────────────────────────
 // Control + marker primitives
