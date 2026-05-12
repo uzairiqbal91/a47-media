@@ -2,9 +2,9 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   callOpenRouter,
   parseAIResponse,
-  CONFIG_SEEDER_PROMPT,
   wrapUserContent,
 } from '@/lib/ai'
+import { CONFIG_SEEDER_PROMPT } from '@/lib/ai/config-seeder-prompt-loader'
 import { validateGuidelinePayload, type ValidatorTypeMismatch } from './editorial-guideline-validator'
 import type { EditorialGuidelinePayload } from './editorial-guideline-types'
 import type { SectionDescriptor } from './editorial-guideline-schema'

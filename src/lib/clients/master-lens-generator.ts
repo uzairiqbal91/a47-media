@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { callOpenRouter, MASTER_LENS_SYNTHESIS_PROMPT } from '@/lib/ai'
+import { callOpenRouter } from '@/lib/ai'
+import { MASTER_LENS_SYNTHESIS_PROMPT } from '@/lib/ai/master-lens-prompt-loader'
 import {
   getCurrentLensVersion,
   insertLensVersion,

@@ -22,11 +22,14 @@ export {
   CANONICAL_BASELINE_QUESTIONS,
 } from './lens-prompts'
 
-// Master Lens synthesis prompt (loaded from docs/master-lens-sysprompt.md)
-export { MASTER_LENS_SYNTHESIS_PROMPT } from './master-lens-prompt-loader'
-
-// Config Seeder prompt (loaded from docs/config_seeder_prompt.md + runtime OUTPUT_OVERRIDE)
-export { CONFIG_SEEDER_PROMPT } from './config-seeder-prompt-loader'
+// NOTE: MASTER_LENS_SYNTHESIS_PROMPT and CONFIG_SEEDER_PROMPT are intentionally
+// NOT re-exported here. Both loaders read from disk at module-evaluation time
+// (`import fs from 'node:fs'`), and re-exporting them caused Turbopack to drag
+// `node:fs` into client chunks via this barrel (e.g. ContentWizard pulled it
+// transitively and failed chunk codegen in Next 16.2.6). Import directly from
+// the server-only loader paths instead:
+//   import { MASTER_LENS_SYNTHESIS_PROMPT } from '@/lib/ai/master-lens-prompt-loader'
+//   import { CONFIG_SEEDER_PROMPT } from '@/lib/ai/config-seeder-prompt-loader'
 
 // Editorial Guideline prompts — Operational Question Generator + Transcript Extractor
 export {
