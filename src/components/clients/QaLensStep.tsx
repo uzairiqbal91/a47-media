@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import {
   Loader2,
@@ -44,6 +44,17 @@ export function QaLensStep({
   // Hold the last successfully rendered lens so re-gen failure doesn't blank
   // the preview (R24 atomic-replace contract).
   const [displayed, setDisplayed] = useState<LensVersionLite | null>(qaLens)
+
+  // Sync prop → local state when the server-fetched lens points at a newer
+  // versionId. Without this, `useState(qaLens)` captures only the mount-time
+  // value, so a Q&A Lens generated from the previous step (Interview →
+  // "Generate House Lens by Q&A" → router.refresh()) is invisible here even
+  // though `LensVersionHistoryList` shows the new row.
+  useEffect(() => {
+    if (qaLens && qaLens.versionId !== displayed?.versionId) {
+      setDisplayed(qaLens)
+    }
+  }, [qaLens, displayed?.versionId])
 
   async function handleRegenerate() {
     setIsGenerating(true)
