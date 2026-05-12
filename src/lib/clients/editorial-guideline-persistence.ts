@@ -225,6 +225,12 @@ export async function getCurrentApprovedVersion(
  */
 export interface GuidelineVersionHistoryEntry {
   id: string
+  // FK back to the parent `editorial_guidelines` row. Surfaced because the
+  // client hook (use-editorial-guideline-actions.ts) uses it to build mutation
+  // URLs after refetchEverything() refreshes the version state — without it,
+  // the next "generate questions" / "extract" / "approve" / "rollback" POST
+  // interpolates `undefined` into the path and gets 403'd at the route.
+  editorial_guideline_id: string
   version_number: number
   is_current: boolean
   is_approved: boolean
@@ -263,7 +269,7 @@ export async function getGuidelineVersionHistory(
   const { data: versions, error } = await client
     .from('editorial_guideline_versions')
     .select(
-      'id, version_number, json_payload, rendered_markdown, is_current, is_approved, approved_by_name, approved_at, version_at_approval, version, created_at, created_by',
+      'id, editorial_guideline_id, version_number, json_payload, rendered_markdown, is_current, is_approved, approved_by_name, approved_at, version_at_approval, version, created_at, created_by',
     )
     .eq('editorial_guideline_id', parent.data.id as string)
     .order('version_number', { ascending: false })
@@ -276,6 +282,7 @@ export async function getGuidelineVersionHistory(
 
   const rows = (versions ?? []) as Array<{
     id: string
+    editorial_guideline_id: string
     version_number: number
     json_payload: Record<string, unknown> | null
     rendered_markdown: string | null
@@ -315,6 +322,7 @@ export async function getGuidelineVersionHistory(
   // `created_by_name`. Mirrors the lens-versions route shape.
   return rows.map(r => ({
     id: r.id,
+    editorial_guideline_id: r.editorial_guideline_id,
     version_number: r.version_number,
     is_current: r.is_current,
     is_approved: r.is_approved,
