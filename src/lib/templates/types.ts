@@ -68,9 +68,27 @@ export type PipelineFlagNumber = {
   hideWhen?: { key: string; equals: string | boolean }
 }
 
+/**
+ * A free-text pipeline flag rendered as a single-line text input. Empty value
+ * means "unset" — the flag is omitted from the emitted command. Used for
+ * inputs that can't be enumerated (e.g. AP search query, region filter, GUID).
+ */
+export type PipelineFlagText = {
+  key: string
+  flag: string
+  label: string
+  type: 'text'
+  default?: string
+  placeholder?: string
+  description?: string
+  showWhen?: { key: string; equals: string | boolean }
+  hideWhen?: { key: string; equals: string | boolean }
+}
+
 /** Discriminated union — the runtime renderer narrows on `type`. */
 export type PipelineFlag =
   | PipelineFlagSelect
   | PipelineFlagSlider
   | PipelineFlagToggle
   | PipelineFlagNumber
+  | PipelineFlagText

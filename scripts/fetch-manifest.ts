@@ -156,7 +156,8 @@ function validatePipelineFlags(
       runtimeType !== 'select' &&
       runtimeType !== 'slider' &&
       runtimeType !== 'toggle' &&
-      runtimeType !== 'number'
+      runtimeType !== 'number' &&
+      runtimeType !== 'text'
     ) {
       throw new Error(`[fetch-manifest] ${ctx}: unknown type "${runtimeType}"`)
     }
@@ -206,6 +207,13 @@ function validatePipelineFlags(
         if (typeof flag.max === 'number' && flag.default > flag.max) {
           throw new Error(`[fetch-manifest] ${ctx}: default ${flag.default} above max ${flag.max}`)
         }
+      }
+    } else if (flag.type === 'text') {
+      if (flag.default !== undefined && typeof flag.default !== 'string') {
+        throw new Error(`[fetch-manifest] ${ctx}: text default must be a string when set`)
+      }
+      if (flag.placeholder !== undefined && typeof flag.placeholder !== 'string') {
+        throw new Error(`[fetch-manifest] ${ctx}: text placeholder must be a string when set`)
       }
     }
 

@@ -79,7 +79,8 @@ export function VideoCommandBuilder({
   const [flagState, setFlagState] = useState<Record<string, FlagValue>>(() => {
     const initial: Record<string, FlagValue> = {}
     for (const flag of pipelineFlags) {
-      initial[flag.key] = flag.default
+      // text flags may omit `default` in the manifest — fall back to empty string
+      initial[flag.key] = flag.type === 'text' ? (flag.default ?? '') : flag.default
     }
     return initial
   })
@@ -190,6 +191,15 @@ export function VideoCommandBuilder({
           if (value === null || value === undefined || value === '') continue
           parts.push(`${flag.flag} ${value}`)
           break
+        case 'text': {
+          // Empty / whitespace-only means "unset" — omit the flag entirely.
+          const text = typeof value === 'string' ? value.trim() : ''
+          if (text === '') continue
+          // Collapse newlines, then shell-escape and quote (same pattern as URLs).
+          const safe = text.replace(/\r?\n/g, ' ').replace(/[\\"`$]/g, c => '\\' + c)
+          parts.push(`${flag.flag} "${safe}"`)
+          break
+        }
         case 'select':
         case 'slider':
           parts.push(`${flag.flag} ${value}`)
@@ -376,6 +386,28 @@ export function VideoCommandBuilder({
                 }
               }}
               className="h-10 max-w-[160px]"
+            />
+          </div>
+        )
+      }
+
+      case 'text': {
+        const raw = flagState[flag.key]
+        const inputValue = typeof raw === 'string' ? raw : ''
+        return (
+          <div className="space-y-1.5" key={flag.key}>
+            <div className="group relative inline-block">
+              <Label className="cursor-default font-sans font-semibold text-xs uppercase tracking-wide text-muted-foreground">
+                {flag.label}
+              </Label>
+              <FlagTooltip description={flag.description} />
+            </div>
+            <Input
+              type="text"
+              placeholder={flag.placeholder ?? ''}
+              value={inputValue}
+              onChange={(e) => handleFlagChange(flag.key, e.target.value)}
+              className="h-10"
             />
           </div>
         )
