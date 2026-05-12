@@ -41,9 +41,15 @@
 -- If you find this trigger growing past ~15-20 columns, the to_jsonb
 -- diff form becomes more defensible — revisit the trade-off then.
 
+-- `SET search_path = public` mirrors the harden_helper_functions_search_path
+-- migration. Without this line, CREATE OR REPLACE silently reverts the
+-- hardening because function attributes (SET search_path among them) must be
+-- re-stated on every redefinition — they're not preserved across redefines
+-- (post-PR-222 ce-code-review dm-2).
 CREATE OR REPLACE FUNCTION public.increment_client_workspace_version()
 RETURNS trigger
 LANGUAGE plpgsql
+SET search_path = public
 AS $function$
 BEGIN
   -- If only sample_inputs changed (plus the derived updated_by / updated_at),

@@ -110,12 +110,16 @@ export async function POST(request: NextRequest, { params }: Params) {
     )
   }
   if (result.status === 'validation_error') {
+    // 422 (not 500) — the payload is structurally invalid, retrying with
+    // the same body will fail the same way. 500 implies "retry after" and
+    // would mislead the client. Aligns with the B3 sweep that moved
+    // editorial-guideline routes to 422 on validation_error.
     return NextResponse.json(
       {
         error: 'Master Lens markdown missing required structural components',
         missing: result.missing,
       },
-      { status: 500 }
+      { status: 422 }
     )
   }
 

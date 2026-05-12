@@ -1,0 +1,24 @@
+-- ============================================
+-- Restore SET search_path = public on increment_client_workspace_version.
+-- Date: 2026-05-13
+-- Plan: post-PR-222 ce-code-review residuals (P2 dm-2)
+--
+-- 20260512_harden_helper_functions_search_path.sql added SET search_path = public
+-- to five helper functions. 20260512_skip_version_bump_on_sample_inputs_only.sql
+-- sorts AFTER that hardening migration and rewrites
+-- increment_client_workspace_version via CREATE OR REPLACE FUNCTION without
+-- restating SET search_path. CREATE OR REPLACE preserves only the function
+-- body — function attributes like SET search_path must be re-declared on
+-- every redefinition, so the hardening was silently reverted on the
+-- optimistic-locking trigger.
+--
+-- This migration re-asserts the hardening AND fixes the source file
+-- in the same PR so future redefinitions don't repeat the mistake.
+--
+-- Idempotent: ALTER FUNCTION … SET … is a no-op if the attribute is already
+-- set. On prod (which is missing the attribute) this is the actual fix; on
+-- fresh DB (where the edit to skip_version_bump already includes the
+-- attribute) this is a confirmation.
+-- ============================================
+
+ALTER FUNCTION public.increment_client_workspace_version() SET search_path = public;

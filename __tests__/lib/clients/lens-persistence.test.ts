@@ -42,7 +42,10 @@ describe('upsertLensForType', () => {
     const maybeSingle = vi
       .fn()
       .mockResolvedValue({ data: { id: LENS_ID }, error: null })
-    const eq2 = vi.fn().mockReturnValue({ maybeSingle })
+    // Lens lookups chain `.is('archived_at', null)` between the second eq()
+    // and the terminal (soft-delete filter, post-PR-222 P2 #14).
+    const isArchivedNull = vi.fn().mockReturnValue({ maybeSingle })
+    const eq2 = vi.fn().mockReturnValue({ is: isArchivedNull })
     const eq1 = vi.fn().mockReturnValue({ eq: eq2 })
     const select = vi.fn().mockReturnValue({ eq: eq1 })
     const insert = vi.fn() // should NOT be called
@@ -70,7 +73,8 @@ describe('upsertLensForType', () => {
     const maybeSingleSelect = vi
       .fn()
       .mockResolvedValue({ data: null, error: null })
-    const eq2Select = vi.fn().mockReturnValue({ maybeSingle: maybeSingleSelect })
+    const isSelect = vi.fn().mockReturnValue({ maybeSingle: maybeSingleSelect })
+    const eq2Select = vi.fn().mockReturnValue({ is: isSelect })
     const eq1Select = vi.fn().mockReturnValue({ eq: eq2Select })
     const select = vi.fn().mockReturnValue({ eq: eq1Select })
 
@@ -105,14 +109,16 @@ describe('upsertLensForType', () => {
     const maybeSingleSelect = vi
       .fn()
       .mockResolvedValue({ data: null, error: null })
-    const eq2Select = vi.fn().mockReturnValue({ maybeSingle: maybeSingleSelect })
+    const isSelect = vi.fn().mockReturnValue({ maybeSingle: maybeSingleSelect })
+    const eq2Select = vi.fn().mockReturnValue({ is: isSelect })
     const eq1Select = vi.fn().mockReturnValue({ eq: eq2Select })
 
     // Re-select after 23505: row exists.
     const singleRetry = vi
       .fn()
       .mockResolvedValue({ data: { id: LENS_ID }, error: null })
-    const eq2Retry = vi.fn().mockReturnValue({ single: singleRetry })
+    const isRetry = vi.fn().mockReturnValue({ single: singleRetry })
+    const eq2Retry = vi.fn().mockReturnValue({ is: isRetry })
     const eq1Retry = vi.fn().mockReturnValue({ eq: eq2Retry })
 
     // Select chain is called twice — first time .maybeSingle(), then .single() retry.
@@ -151,7 +157,8 @@ describe('upsertLensForType', () => {
     const maybeSingleSelect = vi
       .fn()
       .mockResolvedValue({ data: null, error: null })
-    const eq2Select = vi.fn().mockReturnValue({ maybeSingle: maybeSingleSelect })
+    const isSelect = vi.fn().mockReturnValue({ maybeSingle: maybeSingleSelect })
+    const eq2Select = vi.fn().mockReturnValue({ is: isSelect })
     const eq1Select = vi.fn().mockReturnValue({ eq: eq2Select })
     const select = vi.fn().mockReturnValue({ eq: eq1Select })
 
@@ -347,7 +354,8 @@ describe('getCurrentLensVersion', () => {
     const maybeSingleLens = vi
       .fn()
       .mockResolvedValue({ data: null, error: null })
-    const eq2Lens = vi.fn().mockReturnValue({ maybeSingle: maybeSingleLens })
+    const isLens = vi.fn().mockReturnValue({ maybeSingle: maybeSingleLens })
+    const eq2Lens = vi.fn().mockReturnValue({ is: isLens })
     const eq1Lens = vi.fn().mockReturnValue({ eq: eq2Lens })
     const selectLens = vi.fn().mockReturnValue({ eq: eq1Lens })
 
@@ -365,7 +373,8 @@ describe('getCurrentLensVersion', () => {
     const maybeSingleLens = vi
       .fn()
       .mockResolvedValue({ data: { id: LENS_ID }, error: null })
-    const eq2Lens = vi.fn().mockReturnValue({ maybeSingle: maybeSingleLens })
+    const isLens = vi.fn().mockReturnValue({ maybeSingle: maybeSingleLens })
+    const eq2Lens = vi.fn().mockReturnValue({ is: isLens })
     const eq1Lens = vi.fn().mockReturnValue({ eq: eq2Lens })
     const selectLens = vi.fn().mockReturnValue({ eq: eq1Lens })
 
@@ -397,7 +406,8 @@ describe('getCurrentLensVersion', () => {
     const maybeSingleLens = vi
       .fn()
       .mockResolvedValue({ data: { id: LENS_ID }, error: null })
-    const eq2Lens = vi.fn().mockReturnValue({ maybeSingle: maybeSingleLens })
+    const isLens = vi.fn().mockReturnValue({ maybeSingle: maybeSingleLens })
+    const eq2Lens = vi.fn().mockReturnValue({ is: isLens })
     const eq1Lens = vi.fn().mockReturnValue({ eq: eq2Lens })
     const selectLens = vi.fn().mockReturnValue({ eq: eq1Lens })
 

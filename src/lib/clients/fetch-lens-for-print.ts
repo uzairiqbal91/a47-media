@@ -46,12 +46,14 @@ export async function fetchLensForPrint(
     requestedVersion = n
   }
 
-  // Look up the lens row for (workspace, type).
+  // Look up the lens row for (workspace, type). Soft-delete filter so the
+  // print routes don't render an archived lens.
   const { data: lens } = await service
     .from('lenses')
     .select('id')
     .eq('client_workspace_id', workspaceId)
     .eq('lens_type', lensType)
+    .is('archived_at', null)
     .maybeSingle()
   if (!lens?.id) return null
 

@@ -53,11 +53,13 @@ export async function GET(req: NextRequest, { params }: Params) {
   }
 
   // Find the lens row first (may not exist yet — return empty list).
+  // Soft-delete filter so archived lenses don't surface version history.
   const { data: lens } = await session.client
     .from('lenses')
     .select('id')
     .eq('client_workspace_id', workspaceId)
     .eq('lens_type', type)
+    .is('archived_at', null)
     .maybeSingle()
 
   if (!lens?.id) {

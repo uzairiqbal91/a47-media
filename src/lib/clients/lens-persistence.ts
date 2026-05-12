@@ -44,11 +44,14 @@ export async function upsertLensForType(
   const { workspaceId, workspaceName, lensType, createdByUserId } = params
 
   // Fast path — does the lens already exist?
+  // Excludes soft-deleted rows so a freshly-upserted lens is created rather
+  // than resurrecting an archived one (CLAUDE.md soft-delete invariant).
   const existing = await client
     .from('lenses')
     .select('id')
     .eq('client_workspace_id', workspaceId)
     .eq('lens_type', lensType)
+    .is('archived_at', null)
     .maybeSingle()
 
   if (existing.data?.id) {
@@ -79,11 +82,15 @@ export async function upsertLensForType(
   // duplicate. Re-select to grab their row's id.
   const errCode = (inserted.error as { code?: string } | null)?.code
   if (errCode === '23505') {
+    // Same soft-delete filter as the fast path — if the colliding row is
+    // archived, fall through to the throw rather than returning a
+    // soft-deleted lens id.
     const retry = await client
       .from('lenses')
       .select('id')
       .eq('client_workspace_id', workspaceId)
       .eq('lens_type', lensType)
+      .is('archived_at', null)
       .single()
     if (retry.data?.id) return { lensId: retry.data.id as string }
   }
@@ -214,6 +221,7 @@ export async function getCurrentLensVersion(
     .select('id')
     .eq('client_workspace_id', workspaceId)
     .eq('lens_type', lensType)
+    .is('archived_at', null)
     .maybeSingle()
 
   if (!lens.data?.id) return null
