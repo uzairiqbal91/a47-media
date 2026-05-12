@@ -71,4 +71,10 @@ figmatic_handover.md
 
 # Infra usage dumps (saved dashboard HTML, billing CSVs) — keep out of git
 docs/Infra-usage/
+
+# Agent tool scratch (per-machine, not project code)
 .compound-engineering/*.local.yaml
+.compound-engineering/*.local.example.yaml
+.codex/
+.agents/
+AGENTS.md
