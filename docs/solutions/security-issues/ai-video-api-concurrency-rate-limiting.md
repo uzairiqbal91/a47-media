@@ -114,7 +114,7 @@ Defensive `.catch()` fallback if response body cannot be parsed. Toast title sho
 
 **Check ordering**: stale cleanup → quantity extraction → concurrency check → rate limit → credit deduction. Stale rows don't inflate counts, rejected users are never charged.
 
-**TOCTOU race accepted**: Two concurrent POSTs could both pass. Advisory-level enforcement, acceptable for hackathon scale. Postgres advisory lock or stored procedure would fix it but is YAGNI.
+**TOCTOU race accepted**: Two concurrent POSTs could both pass. Advisory-level enforcement, acceptable for hackathon scale. A stored procedure that wraps the whole check-and-claim in ONE `.rpc()` call would fix it, but is YAGNI. (Naive `pg_advisory_lock` + later `pg_advisory_unlock` via two separate `.rpc()` calls would NOT fix it — Supabase JS goes through PostgREST/PgBouncer with no session affinity between calls, so the unlock lands on a different backend and the lock leaks. See [`docs/solutions/integration-issues/supabase-advisory-lock-leak-postgrest-pgbouncer-row-lease-2026-05-12.md`](../integration-issues/supabase-advisory-lock-leak-postgrest-pgbouncer-row-lease-2026-05-12.md). If you do reach for a lock, use the row-lease pattern documented there.)
 
 **Configurable via env vars**: `MAX_USER_CONCURRENT_JOBS` (default 2) and `MAX_USER_HOURLY_VIDEOS` (default 50). Change in Vercel dashboard → redeploy → takes effect on next cold start. No code change needed.
 
@@ -134,7 +134,7 @@ Defensive `.catch()` fallback if response body cannot be parsed. Toast title sho
 
 ### Known Limitations
 
-- **TOCTOU race**: Two concurrent POSTs can both pass. Advisory-level only. Fix with Postgres advisory lock if needed.
+- **TOCTOU race**: Two concurrent POSTs can both pass. Advisory-level only. If a real fix is needed, use a single-RPC stored procedure that atomically checks and claims, OR the row-lease pattern (see [`integration-issues/supabase-advisory-lock-leak-postgrest-pgbouncer-row-lease-2026-05-12.md`](../integration-issues/supabase-advisory-lock-leak-postgrest-pgbouncer-row-lease-2026-05-12.md)). Do NOT reach for `pg_advisory_lock` over Supabase JS — it leaks under PostgREST pool routing.
 - **Fail-open**: DB error → request proceeds. Acceptable because credits are still gated atomically.
 - **Sliding window**: Rate limit uses "last 60 minutes from now", not fixed hourly buckets. A burst at minute 0 blocks until minute 60.
 
