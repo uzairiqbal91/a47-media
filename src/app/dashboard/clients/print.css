@@ -1,0 +1,91 @@
+/*
+ * Print stylesheet for `<PrintableLensView>` (U12).
+ *
+ * Scoped via the `.printable-lens` / `.printable-content` classes the
+ * component applies — so importing this file globally would still be safe
+ * (no element selectors leak), though we import it directly from the
+ * component module.
+ *
+ * The toolbar uses `.no-print` so it stays visible on screen but disappears
+ * in the printed/PDF output.
+ */
+
+@media print {
+  /* Hide the on-screen-only chrome (toolbar with the "Download as PDF" button)
+   * when the user actually invokes the browser print dialog. */
+  .no-print {
+    display: none !important;
+  }
+
+  /* Hide the dashboard sidebar nav and top header so the PDF is just the
+   * lens — they would otherwise print as the first few pages of chrome. */
+  body.lens-print-mode aside,
+  body.lens-print-mode header {
+    display: none !important;
+  }
+
+  /* Release the dashboard layout's viewport-clipping ancestors so multi-page
+   * printing works. The layout wraps every page in `flex h-screen
+   * overflow-hidden` + `<main className="overflow-y-auto">`, which at print
+   * time captures only the visible viewport instead of flowing the full
+   * document. Targeting the body modifier keeps this scoped to print pages. */
+  body.lens-print-mode,
+  body.lens-print-mode > div,
+  body.lens-print-mode > div > div,
+  body.lens-print-mode main {
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+  }
+
+  .printable-lens {
+    background: white !important;
+    color: black !important;
+  }
+
+  /* Drop the on-screen max-width so the page fills the printable area. */
+  .printable-content {
+    max-width: none !important;
+    padding: 0.75in !important;
+  }
+
+  /* Per-page margins live in CSS so the browser dialog doesn't add doubled
+   * margins on top of our padding. */
+  @page {
+    size: A4;
+    margin: 0;
+  }
+
+  /* Keep headings with the paragraph that follows, and avoid splitting
+   * blockquotes / tables — the typical Master Lens has a Fidelity Sample
+   * blockquote and a Metadata table both worth keeping intact. */
+  h1,
+  h2,
+  h3 {
+    page-break-after: avoid;
+  }
+
+  table,
+  blockquote {
+    page-break-inside: avoid;
+  }
+
+  /* Keep the footer attached to the preceding content. */
+  .print-footer {
+    page-break-before: avoid;
+  }
+}
+
+/* Even on screen, the body of the printable surface uses a serif so the
+ * preview matches the PDF the user will end up with. */
+.printable-content {
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 11pt;
+  line-height: 1.5;
+}
+
+.printable-lens article h1 {
+  font-family: 'Inter', system-ui, sans-serif;
+}

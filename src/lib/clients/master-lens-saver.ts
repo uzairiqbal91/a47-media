@@ -1,0 +1,226 @@
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { validateMasterLensStructure } from './master-lens-validator'
+import { parseMasterMarkdown } from './master-lens-parser'
+
+/**
+ * Business logic for `POST /api/clients/[workspaceId]/master-lens/[lensId]/save` (U7).
+ *
+ * Handles in-place edits to a Master House Lens version. Per the origin Key
+ * Decision (see plan §"In-place edits to Definitive preserve Definitive"):
+ *
+ *   - If the current version is Definitive, the new version inherits the
+ *     Definitive flag and the prior Definitive flag is cleared.
+ *   - If the current version is a draft, the new version stays a draft.
+ *
+ * Either way, version_number monotonically increments per lens. Optimistic
+ * locking via `expectedVersion` so the AM never overwrites a parallel edit
+ * silently. Re-validates + re-parses the supplied markdown so the saved
+ * payload never drifts out of structural shape.
+ *
+ * Concurrency (C-004): the prior implementation read the current row, did
+ * a JS-side `if (current.version_number !== expectedVersion) return stale`,
+ * then issued two more statements (clear is_current, insert new). Two
+ * concurrent saves with the same `expectedVersion` would both pass the JS
+ * check; the second would either insert a duplicate or hit a unique-index
+ * 23505 and surface as a 500.
+ *
+ * Fix: read for shape/identity (lens_type guard, is_definitive snapshot,
+ * prior payload), then run a CAS UPDATE that flips is_current=false ONLY
+ * for the exact (lens_id, is_current=true, version_number=expectedVersion)
+ * row. If no row matches the UPDATE, the saver re-reads to surface the
+ * actual current version and returns `stale` — same status the JS check
+ * used to return, but driven by the database under MVCC instead.
+ */
+
+export type SaveMasterResult =
+  | {
+      status: 'ok'
+      versionId: string
+      versionNumber: number
+      masterLensMd: string
+      isDefinitive: boolean
+    }
+  | { status: 'not_found' }
+  | { status: 'stale'; currentVersion: number }
+  | { status: 'validation_error'; missing: string[] }
+
+export interface SaveMasterParams {
+  workspaceId: string
+  lensId: string
+  expectedVersion: number
+  masterLensMd: string
+  changedByUserId: string
+}
+
+/** Subset of lens_versions we read for the save flow. */
+interface CurrentVersionRow {
+  id: string
+  version_number: number
+  is_definitive: boolean
+  json_payload: Record<string, unknown> | null
+  lens_type: string
+}
+
+export async function saveMasterLens(
+  client: SupabaseClient,
+  params: SaveMasterParams
+): Promise<SaveMasterResult> {
+  // ─── Step 1: read the current master version ───
+  // We still need the read for: (a) lens_type guard, (b) is_definitive
+  // inheritance, (c) prior json_payload for the preserve-on-miss fields,
+  // (d) current version_number for the `stale` return shape when CAS fails.
+  // The JS-side version comparison is REMOVED — the CAS UPDATE in step 4
+  // is now the source of truth for the version-match check.
+  const { data: currentRow, error: readErr } = await client
+    .from('lens_versions')
+    .select('id, version_number, is_definitive, json_payload, lens_type')
+    .eq('lens_id', params.lensId)
+    .eq('is_current', true)
+    .maybeSingle()
+
+  if (readErr) {
+    throw new Error(
+      `Failed to read current master version for lens ${params.lensId}: ${readErr.message}`
+    )
+  }
+  if (!currentRow) {
+    return { status: 'not_found' }
+  }
+
+  const current = currentRow as CurrentVersionRow
+  if (current.lens_type !== 'master') {
+    // Defensive — this route is master-only. If U10/U11 ever wires the wrong
+    // lensId we want a 404, not a silent overwrite of a different lens type.
+    return { status: 'not_found' }
+  }
+
+  // ─── Step 2: validate the supplied markdown ───
+  const validation = validateMasterLensStructure(params.masterLensMd)
+  if (!validation.valid) {
+    return { status: 'validation_error', missing: validation.missing }
+  }
+
+  // ─── Step 3: parse for downstream consumers ───
+  const parsed = parseMasterMarkdown(params.masterLensMd)
+  const priorPayload = (current.json_payload ?? {}) as Record<string, unknown>
+
+  // Preserve client_metadata + signature_quotes + fidelity_sample + card_summary
+  // from the prior version if the new parse misses them — defensive, since
+  // the validator only enforces structural skeleton, not field-extraction
+  // success.
+  const jsonPayload: Record<string, unknown> = {
+    ...parsed.lensData,
+    extraction_method: 'master',
+    extracted_at: new Date().toISOString(),
+    is_definitive: current.is_definitive,
+    card_summary: parsed.cardSummary ?? priorPayload.card_summary ?? null,
+    master_lens_md: params.masterLensMd,
+    signature_quotes:
+      Object.keys(parsed.signatureQuotes).length > 0
+        ? parsed.signatureQuotes
+        : (priorPayload.signature_quotes as Record<string, string> | undefined) ?? {},
+    fidelity_sample: parsed.fidelitySample || priorPayload.fidelity_sample || '',
+    metadata_table:
+      Object.keys(parsed.metadataTable).length > 0
+        ? parsed.metadataTable
+        : (priorPayload.metadata_table as Record<string, string> | undefined) ?? {},
+    client_metadata: priorPayload.client_metadata ?? null,
+  }
+
+  // ─── Step 4: CAS clear of prior is_current row (C-004) ───
+  // The predicate is intentionally narrow: lens_id = X AND is_current = true
+  // AND version_number = expectedVersion. Only one of two concurrent
+  // savers can match this — the loser sees zero rows updated and falls
+  // through to the stale-recovery branch. This pushes the version-match
+  // check into the database (atomic under MVCC) instead of relying on a
+  // JS-side compare that TOCTOUs.
+  const { data: clearedRows, error: clearErr } = await client
+    .from('lens_versions')
+    .update({ is_current: false })
+    .eq('lens_id', params.lensId)
+    .eq('is_current', true)
+    .eq('version_number', params.expectedVersion)
+    .select('id, version_number')
+
+  if (clearErr) {
+    throw new Error(
+      `Failed to mark prior master version stale for lens ${params.lensId}: ${clearErr.message}`
+    )
+  }
+
+  const clearedArr = Array.isArray(clearedRows) ? clearedRows : []
+  if (clearedArr.length === 0) {
+    // CAS miss — version mismatch or a parallel saver beat us. Re-read the
+    // current row to surface the actual current version_number. (The first
+    // read may itself be stale by now; the explicit re-read narrows the
+    // observable race window.)
+    const { data: reread } = await client
+      .from('lens_versions')
+      .select('version_number')
+      .eq('lens_id', params.lensId)
+      .eq('is_current', true)
+      .maybeSingle()
+    const rereadRow = reread as { version_number?: number } | null
+    return {
+      status: 'stale',
+      currentVersion: rereadRow?.version_number ?? current.version_number,
+    }
+  }
+
+  // ─── Step 5: insert new version ───
+  // We do the version_number arithmetic directly here (rather than calling
+  // insertLensVersion) because we need to preserve the prior is_definitive
+  // flag on the new row — insertLensVersion always inserts with
+  // is_definitive = false.
+  const nextVersion = current.version_number + 1
+
+  const { data: inserted, error: insertErr } = await client
+    .from('lens_versions')
+    .insert({
+      lens_id: params.lensId,
+      version_number: nextVersion,
+      json_payload: jsonPayload,
+      is_current: true,
+      is_definitive: current.is_definitive,
+      created_by: params.changedByUserId,
+      lens_type: 'master',
+    })
+    .select('id, version_number, is_definitive')
+    .single()
+
+  if (insertErr || !inserted) {
+    throw new Error(
+      `Failed to insert new master version for lens ${params.lensId}: ${
+        insertErr?.message ?? 'unknown error'
+      }`
+    )
+  }
+
+  // ─── Step 6: if the new version is Definitive, ensure ALL other versions
+  // for this lens have is_definitive = false (paranoia — only one Definitive
+  // at a time, even though we just inherited the flag from the previous
+  // current version).
+  if (current.is_definitive) {
+    const { error: paranoiaErr } = await client
+      .from('lens_versions')
+      .update({ is_definitive: false })
+      .eq('lens_id', params.lensId)
+      .neq('id', inserted.id as string)
+      .eq('is_definitive', true)
+
+    if (paranoiaErr) {
+      // Don't fail the save — the new row is already in place. Log and move on.
+      console.error(
+        `[master-lens-saver] paranoia cleanup failed for lens ${params.lensId}: ${paranoiaErr.message}`
+      )
+    }
+  }
+
+  return {
+    status: 'ok',
+    versionId: inserted.id as string,
+    versionNumber: inserted.version_number as number,
+    masterLensMd: params.masterLensMd,
+    isDefinitive: inserted.is_definitive as boolean,
+  }
+}

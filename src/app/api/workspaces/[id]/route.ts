@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import {
+  createStaffWorkspaceSession,
+  staffSessionErrorResponse,
+} from '@/lib/workspace/staff-workspace-client'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
 
 type RouteParams = { params: Promise<{ id: string }> }
@@ -12,6 +16,11 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
     data: { user },
   } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const { data: isStaff, error: staffError } = await supabase.rpc('is_staff', { uid: user.id })
+  if (staffError || !isStaff) {
+    return NextResponse.json({ error: 'Staff access required' }, { status: 403 })
+  }
 
   const { data: workspace, error } = await supabase
     .from('client_workspaces')
@@ -40,7 +49,21 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
   return NextResponse.json({ workspace })
 }
 
-/** PATCH /api/workspaces/[id] — Update workspace config */
+/**
+ * PATCH /api/workspaces/[id] — Update workspace config
+ *
+ * Staff-gated via `createStaffWorkspaceSession` (B5 / sec-09). GET already
+ * checks `is_staff`; PATCH/DELETE previously relied only on
+ * `.eq('created_by', user.id)`, which is safe today because
+ * `client_workspaces.created_by` is always a staff user — but the
+ * divergence becomes exploitable the moment co-owner / shared-workspace
+ * semantics land. Closing the gap proactively keeps the gate uniform.
+ *
+ * Lens / brand-kit ownership checks still run against the user-scoped
+ * client because those tables are publisher-owned (`publisher_id =
+ * user.id`), not workspace-scoped — only the workspace UPDATE itself
+ * needs the staff session.
+ */
 export async function PATCH(req: NextRequest, { params }: RouteParams) {
   const { id } = await params
   const supabase = await createClient()
@@ -48,6 +71,12 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
     data: { user },
   } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  // ─── Staff gate (B5 / sec-09) ───
+  const session = await createStaffWorkspaceSession(id, user.id)
+  if (!session.ok) {
+    return staffSessionErrorResponse(session)
+  }
 
   const body = await req.json()
   const updates: Record<string, unknown> = {}
@@ -113,11 +142,15 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
     return NextResponse.json({ error: 'No fields to update' }, { status: 400 })
   }
 
-  const { data: workspace, error } = await supabase
+  // ─── UPDATE via the staff session (RLS bypassed; staff already verified) ───
+  // The session already proved the workspace exists and is not archived.
+  // We drop the `.eq('created_by', user.id)` filter because the primary
+  // gate is now `is_staff`, and keeping the filter would block any future
+  // co-owner semantics (the very brittleness this fix removes).
+  const { data: workspace, error } = await session.client
     .from('client_workspaces')
     .update(updates)
-    .eq('id', id)
-    .eq('created_by', user.id)
+    .eq('id', session.workspaceId)
     .select()
     .single()
 
@@ -135,7 +168,12 @@ export async function PATCH(req: NextRequest, { params }: RouteParams) {
   return NextResponse.json({ workspace })
 }
 
-/** DELETE /api/workspaces/[id] — Archive (soft delete) */
+/**
+ * DELETE /api/workspaces/[id] — Archive (soft delete)
+ *
+ * Staff-gated (B5 / sec-09) for the same reason as PATCH — keeps the gate
+ * uniform across the three handlers (GET / PATCH / DELETE).
+ */
 export async function DELETE(_req: NextRequest, { params }: RouteParams) {
   const { id } = await params
   const supabase = await createClient()
@@ -144,11 +182,16 @@ export async function DELETE(_req: NextRequest, { params }: RouteParams) {
   } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const { error } = await supabase
+  // ─── Staff gate (B5 / sec-09) ───
+  const session = await createStaffWorkspaceSession(id, user.id)
+  if (!session.ok) {
+    return staffSessionErrorResponse(session)
+  }
+
+  const { error } = await session.client
     .from('client_workspaces')
     .update({ archived_at: new Date().toISOString() })
-    .eq('id', id)
-    .eq('created_by', user.id)
+    .eq('id', session.workspaceId)
 
   if (error) {
     console.error('[workspaces] DELETE error:', error)

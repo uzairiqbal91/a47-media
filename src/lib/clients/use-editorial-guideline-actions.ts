@@ -1,0 +1,610 @@
+'use client'
+
+import { useCallback, useState } from 'react'
+import { useRouter } from 'next/navigation'
+import { toast } from 'sonner'
+import {
+  postEditorialGuidelineSave,
+} from '@/components/clients/EditorialGuidelineEditor'
+import type {
+  EditorialGuidelineEditorError,
+  EditorialGuidelineSaveResult,
+} from '@/components/clients/EditorialGuidelineEditor'
+import type { EditorialGuidelineApproveResult } from '@/components/clients/EditorialGuidelineApproveDialog'
+import type { EditorialGuidelineRollbackResult } from '@/components/clients/EditorialGuidelineRollbackDialog'
+import type { EditorialGuidelineVersion } from '@/types/database'
+import type {
+  EditorialGuidelineEditSource,
+  EditorialGuidelineSectionsPatch,
+  FieldOverride,
+} from '@/lib/clients/editorial-guideline-types'
+
+/**
+ * Step 5 (Editorial Guideline) action hook (M5 / B6 review).
+ *
+ * Extracts the orchestration surface of `EditorialGuidelineStep` — the
+ * isXxx loading flags, 9 mutation handlers, dialog state, and the
+ * `refetchEverything` helper — into a single hook so the component file
+ * stays render-focused.
+ *
+ * Why a hook (not a context, not a store)?
+ *   - Single consumer (the step component). A hook is the lightest
+ *     abstraction that achieves separation.
+ *   - All state is local to one rendered subtree — no cross-component
+ *     sharing required.
+ *   - Mirrors React's idiomatic "extract a custom hook" guidance for
+ *     "component is doing too much."
+ *
+ * The hook returns `{ state, actions }` where:
+ *   - `state` is everything the JSX reads (current version, version
+ *     history, isXxx flags, dialog open states).
+ *   - `actions` is everything the JSX wires to event handlers
+ *     (handleGenerate, handleApprove, …) plus the explicit setters the
+ *     JSX needs (open the approve dialog, set the rollback target, …).
+ *
+ * Tests for the step component remain compatible — the hook is private to
+ * the step's call site and the step's exported component contract is
+ * unchanged.
+ */
+
+interface UseEditorialGuidelineActionsParams {
+  workspaceId: string
+  initialCurrentVersion: EditorialGuidelineVersion | null
+  initialVersions: EditorialGuidelineVersion[]
+}
+
+export interface EditorialGuidelineActionsState {
+  version: EditorialGuidelineVersion | null
+  history: EditorialGuidelineVersion[]
+  isGenerating: boolean
+  isGeneratingQuestions: boolean
+  isExtracting: boolean
+  isRegenerating: boolean
+  isApproving: boolean
+  isRollingBack: boolean
+  isAnyOpRunning: boolean
+  mergeDialogOverrides: FieldOverride[] | null
+  approveOpen: boolean
+  rollbackTarget: { id: string; versionNumber: number } | null
+}
+
+export interface EditorialGuidelineActions {
+  // Mutation handlers
+  handleGenerate: () => Promise<void>
+  handleRegenerate: () => Promise<void>
+  handleGenerateQuestions: () => Promise<void>
+  handleExtract: (transcript: string) => Promise<void>
+  handleMergeApply: (accepted: FieldOverride[]) => Promise<void>
+  handleEditorPatch: (
+    patch: EditorialGuidelineSectionsPatch,
+    source: EditorialGuidelineEditSource,
+  ) => Promise<EditorialGuidelineSaveResult>
+  handleEditorError: (err: EditorialGuidelineEditorError) => void
+  handleApprove: (input: {
+    expectedVersion: number
+    versionId: string
+  }) => Promise<EditorialGuidelineApproveResult>
+  handleRollback: (
+    sourceVersionId: string,
+  ) => Promise<EditorialGuidelineRollbackResult>
+  // Setters the JSX needs directly (dialogs)
+  setMergeDialogOverrides: (next: FieldOverride[] | null) => void
+  setApproveOpen: (next: boolean) => void
+  setRollbackTarget: (
+    next: { id: string; versionNumber: number } | null,
+  ) => void
+  // Direct version mutation (used by transcript input + extractor flows)
+  setVersion: (
+    updater: (
+      prev: EditorialGuidelineVersion | null,
+    ) => EditorialGuidelineVersion | null,
+  ) => void
+  // Refetch helper for callers that mutate outside the hook surface
+  refetchEverything: () => Promise<void>
+}
+
+export function useEditorialGuidelineActions({
+  workspaceId,
+  initialCurrentVersion,
+  initialVersions,
+}: UseEditorialGuidelineActionsParams): {
+  state: EditorialGuidelineActionsState
+  actions: EditorialGuidelineActions
+} {
+  const router = useRouter()
+
+  // ─── State ───
+  const [version, setVersion] = useState<EditorialGuidelineVersion | null>(
+    initialCurrentVersion,
+  )
+  const [history, setHistory] =
+    useState<EditorialGuidelineVersion[]>(initialVersions)
+
+  const [isGenerating, setIsGenerating] = useState(false)
+  const [isGeneratingQuestions, setIsGeneratingQuestions] = useState(false)
+  const [isExtracting, setIsExtracting] = useState(false)
+  const [isRegenerating, setIsRegenerating] = useState(false)
+  const [isApproving, setIsApproving] = useState(false)
+  const [isRollingBack, setIsRollingBack] = useState(false)
+
+  const [mergeDialogOverrides, setMergeDialogOverrides] = useState<
+    FieldOverride[] | null
+  >(null)
+  const [approveOpen, setApproveOpen] = useState(false)
+  const [rollbackTarget, setRollbackTarget] = useState<{
+    id: string
+    versionNumber: number
+  } | null>(null)
+
+  // ─── Helpers ───
+  const refetchEverything = useCallback(async () => {
+    // Pull the latest version-history list; the current row is the entry
+    // with `is_current === true`. Mirrors the lens-versions route shape.
+    try {
+      const res = await fetch(
+        `/api/clients/${workspaceId}/editorial-guideline-versions`,
+      )
+      if (res.ok) {
+        const body = (await res.json()) as {
+          versions: EditorialGuidelineVersion[]
+        }
+        const rows = body.versions ?? []
+        setHistory(rows)
+        const current = rows.find(v => v.is_current === true) ?? null
+        setVersion(current)
+      }
+    } catch {
+      // Best-effort — the router.refresh below will surface fresh state on
+      // the next paint if the version-history fetch transiently failed.
+    }
+    router.refresh()
+  }, [workspaceId, router])
+
+  // ─── Action handlers ───
+  const handleGenerate = useCallback(async () => {
+    setIsGenerating(true)
+    try {
+      const res = await fetch(
+        `/api/clients/${workspaceId}/editorial-guideline/generate`,
+        { method: 'POST' },
+      )
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as {
+          error?: string
+        }
+        if (body.error === 'no_definitive_master_lens') {
+          toast.error('Master Lens must be Definitive before generating.')
+          return
+        }
+        toast.error(body.error ?? `Generation failed (${res.status})`)
+        return
+      }
+      await refetchEverything()
+      toast.success('Draft editorial guideline generated')
+    } catch (err) {
+      toast.error((err as Error).message || 'Generation failed')
+    } finally {
+      setIsGenerating(false)
+    }
+  }, [workspaceId, refetchEverything])
+
+  const handleRegenerate = useCallback(async () => {
+    setIsRegenerating(true)
+    try {
+      const res = await fetch(
+        `/api/clients/${workspaceId}/editorial-guideline/generate`,
+        { method: 'POST' },
+      )
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as {
+          error?: string
+        }
+        toast.error(body.error ?? `Regeneration failed (${res.status})`)
+        return
+      }
+      await refetchEverything()
+      toast.success('Editorial guideline regenerated from current inputs')
+    } catch (err) {
+      toast.error((err as Error).message || 'Regeneration failed')
+    } finally {
+      setIsRegenerating(false)
+    }
+  }, [workspaceId, refetchEverything])
+
+  const handleGenerateQuestions = useCallback(async () => {
+    if (!version) return
+    // If a question set already exists AND there's been at least one
+    // extractor run, surface the brainstorm-spec'd confirm copy. Native
+    // confirm() is acceptable for v1 — the brainstorm F2 note didn't
+    // require a custom dialog.
+    const hasExistingQuestionSet =
+      version.json_payload.question_set !== null &&
+      version.json_payload.question_set !== undefined
+    const hasExtracted = version.json_payload.last_extraction_at !== null
+    if (hasExistingQuestionSet && hasExtracted) {
+      if (
+        typeof window !== 'undefined' &&
+        !window.confirm(
+          'Re-generating questions will not affect already-extracted field values. Continue?',
+        )
+      ) {
+        return
+      }
+    }
+
+    setIsGeneratingQuestions(true)
+    try {
+      const res = await fetch(
+        `/api/clients/${workspaceId}/editorial-guideline/${version.editorial_guideline_id}/generate-questions`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ expected_version: version.version }),
+        },
+      )
+      if (res.status === 409) {
+        toast.error('Another staff member has edited. Reload to see latest.', {
+          action: {
+            label: 'Reload',
+            onClick: () => {
+              if (typeof window !== 'undefined') window.location.reload()
+            },
+          },
+        })
+        return
+      }
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as {
+          error?: string
+        }
+        toast.error(body.error ?? `Question generation failed (${res.status})`)
+        return
+      }
+      await refetchEverything()
+      toast.success('Operational questions generated')
+    } catch (err) {
+      toast.error((err as Error).message || 'Question generation failed')
+    } finally {
+      setIsGeneratingQuestions(false)
+    }
+  }, [workspaceId, version, refetchEverything])
+
+  const handleExtract = useCallback(
+    async (transcript: string) => {
+      if (!version) return
+      setIsExtracting(true)
+      try {
+        const res = await fetch(
+          `/api/clients/${workspaceId}/editorial-guideline/${version.editorial_guideline_id}/extract-from-transcript`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              transcript,
+              expected_version: version.version,
+            }),
+          },
+        )
+        if (res.status === 409) {
+          // 409 now exclusively means the in-flight advisory lock is held
+          // (B4 / rel-003). The "extractor lost CAS on the timestamp
+          // patch" path is no longer a 409 (B4 / rel-002 — overrides are
+          // returned as 200 with `timestamp_save_stale: true`).
+          const body = (await res.json().catch(() => ({}))) as {
+            error?: string
+          }
+          if (body.error === 'generate_in_progress') {
+            toast.error(
+              'Another extraction is in progress. Wait for it to finish before retrying.',
+            )
+            return
+          }
+          toast.error(
+            'Another staff member has edited. Reload to see latest.',
+            {
+              action: {
+                label: 'Reload',
+                onClick: () => {
+                  if (typeof window !== 'undefined') window.location.reload()
+                },
+              },
+            },
+          )
+          return
+        }
+        if (!res.ok) {
+          const body = (await res.json().catch(() => ({}))) as {
+            error?: string
+          }
+          toast.error(body.error ?? `Extraction failed (${res.status})`)
+          return
+        }
+        const body = (await res.json()) as {
+          overrides: FieldOverride[]
+          // B4 / rel-002: present and truthy when the extractor succeeded
+          // but the `last_extraction_at` patch lost CAS. Overrides are
+          // still actionable — the merge dialog's /save uses its own
+          // expected_version. We still re-fetch (router.refresh +
+          // version-history GET) so the AM sees the AM's concurrent edit
+          // landed during the extraction.
+          timestamp_save_stale?: boolean
+        }
+        // Always re-fetch so the version-bump from last_extraction_at AND
+        // any concurrent edit that landed during the 280s LLM run both
+        // surface. Do this BEFORE opening the merge dialog so the dialog's
+        // currentPayload reflects the latest state.
+        await refetchEverything()
+        setMergeDialogOverrides(body.overrides ?? [])
+        if (body.timestamp_save_stale) {
+          // Surface a hint so the AM knows their concurrent edit was
+          // picked up — without it the apply could feel surprising.
+          toast.info(
+            'Extracted overrides — a concurrent edit landed during extraction. Review against the latest draft.',
+          )
+        }
+      } catch (err) {
+        toast.error((err as Error).message || 'Extraction failed')
+      } finally {
+        setIsExtracting(false)
+      }
+    },
+    [workspaceId, version, refetchEverything],
+  )
+
+  const handleMergeApply = useCallback(
+    async (accepted: FieldOverride[]) => {
+      if (!version) return
+      if (accepted.length === 0) return
+      // Group accepted overrides by section_id (the part before the dot
+      // in `field_key`) and build the canonical full-key patch the saver
+      // expects.
+      const patch: EditorialGuidelineSectionsPatch = {}
+      for (const o of accepted) {
+        const sectionId = o.field_key.split('.')[0]
+        if (!sectionId) continue
+        const sectionPatch = patch[sectionId] ?? { fields: {} }
+        sectionPatch.fields = {
+          ...sectionPatch.fields,
+          [o.field_key]: { value: o.proposed_value },
+        }
+        patch[sectionId] = sectionPatch
+      }
+
+      try {
+        const result = await postEditorialGuidelineSave(
+          workspaceId,
+          version.editorial_guideline_id,
+          patch,
+          version.version,
+          'extractor_apply',
+        )
+        if ('stale' in result && result.stale) {
+          toast.error(
+            'Another staff member has edited. Reload to see latest.',
+            {
+              action: {
+                label: 'Reload',
+                onClick: () => {
+                  if (typeof window !== 'undefined') window.location.reload()
+                },
+              },
+            },
+          )
+          return
+        }
+        toast.success(
+          `Applied ${accepted.length} extractor change${accepted.length === 1 ? '' : 's'}`,
+        )
+        await refetchEverything()
+      } catch (err) {
+        toast.error((err as Error).message || 'Failed to apply changes')
+      }
+    },
+    [workspaceId, version, refetchEverything],
+  )
+
+  const handleEditorPatch = useCallback(
+    async (
+      patch: EditorialGuidelineSectionsPatch,
+      source: EditorialGuidelineEditSource,
+    ) => {
+      if (!version) {
+        throw new Error('No current version to save against')
+      }
+      const result = await postEditorialGuidelineSave(
+        workspaceId,
+        version.editorial_guideline_id,
+        patch,
+        version.version,
+        source,
+      )
+      // Reflect the bumped version locally so subsequent saves carry the
+      // latest CAS token without needing a full refetch round-trip.
+      if (!('stale' in result) || !result.stale) {
+        setVersion(prev =>
+          prev
+            ? {
+                ...prev,
+                version: result.version,
+                json_payload: result.payload,
+              }
+            : prev,
+        )
+      }
+      return result
+    },
+    [workspaceId, version],
+  )
+
+  const handleEditorError = useCallback(
+    (err: EditorialGuidelineEditorError) => {
+      if (err.type === 'stale') {
+        toast.error('Another staff member has edited. Reload to see latest.', {
+          action: {
+            label: 'Reload',
+            onClick: () => {
+              if (typeof window !== 'undefined') window.location.reload()
+            },
+          },
+        })
+        return
+      }
+      if (err.type === 'needs_tech_immutable') {
+        toast.error('That field is handled offline by the technical team.')
+        return
+      }
+      toast.error(err.message ?? 'Save failed')
+    },
+    [],
+  )
+
+  const handleApprove = useCallback(
+    async (input: {
+      expectedVersion: number
+      versionId: string
+    }): Promise<EditorialGuidelineApproveResult> => {
+      if (!version) {
+        return { status: 'stale', errorMessage: 'No current version' }
+      }
+      setIsApproving(true)
+      try {
+        const res = await fetch(
+          `/api/clients/${workspaceId}/editorial-guideline/${version.editorial_guideline_id}/approve`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              expected_version: input.expectedVersion,
+              version_id: input.versionId,
+            }),
+          },
+        )
+        if (res.status === 409) {
+          const body = (await res.json().catch(() => ({}))) as {
+            current_version?: number
+          }
+          return { status: 'stale', currentVersion: body.current_version }
+        }
+        if (!res.ok) {
+          const body = (await res.json().catch(() => ({}))) as {
+            error?: string
+          }
+          if (body.error === 'not_current') {
+            return { status: 'not_current' }
+          }
+          return {
+            status: 'stale',
+            errorMessage: body.error ?? `Approval failed (${res.status})`,
+          }
+        }
+        const body = (await res.json()) as {
+          status: 'ok' | 'already_approved'
+        }
+        if (body.status === 'already_approved') {
+          await refetchEverything()
+          return { status: 'already_approved' }
+        }
+        await refetchEverything()
+        return { status: 'ok' }
+      } catch (err) {
+        return {
+          status: 'stale',
+          errorMessage: (err as Error).message || 'Approval failed',
+        }
+      } finally {
+        setIsApproving(false)
+      }
+    },
+    [workspaceId, version, refetchEverything],
+  )
+
+  const handleRollback = useCallback(
+    async (
+      sourceVersionId: string,
+    ): Promise<EditorialGuidelineRollbackResult> => {
+      if (!version) {
+        return { status: 'source_not_found', errorMessage: 'No current version' }
+      }
+      setIsRollingBack(true)
+      try {
+        const res = await fetch(
+          `/api/clients/${workspaceId}/editorial-guideline/${version.editorial_guideline_id}/rollback`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ source_version_id: sourceVersionId }),
+          },
+        )
+        // B3 / api-005: server returns 403 for both "source doesn't exist"
+        // and "source belongs to a different guideline" — both surface here
+        // as `wrong_guideline` (the dialog renders an error toast either
+        // way). Keep `source_not_found` in the result union for backward
+        // compatibility with callers that already handle it; the route no
+        // longer emits it.
+        if (res.status === 403) {
+          return { status: 'wrong_guideline' }
+        }
+        if (!res.ok) {
+          const body = (await res.json().catch(() => ({}))) as {
+            error?: string
+          }
+          return {
+            status: 'source_not_found',
+            errorMessage: body.error ?? `Rollback failed (${res.status})`,
+          }
+        }
+        await refetchEverything()
+        return { status: 'ok' }
+      } catch (err) {
+        return {
+          status: 'source_not_found',
+          errorMessage: (err as Error).message || 'Rollback failed',
+        }
+      } finally {
+        setIsRollingBack(false)
+      }
+    },
+    [workspaceId, version, refetchEverything],
+  )
+
+  const isAnyOpRunning =
+    isGenerating ||
+    isGeneratingQuestions ||
+    isExtracting ||
+    isRegenerating ||
+    isApproving ||
+    isRollingBack
+
+  return {
+    state: {
+      version,
+      history,
+      isGenerating,
+      isGeneratingQuestions,
+      isExtracting,
+      isRegenerating,
+      isApproving,
+      isRollingBack,
+      isAnyOpRunning,
+      mergeDialogOverrides,
+      approveOpen,
+      rollbackTarget,
+    },
+    actions: {
+      handleGenerate,
+      handleRegenerate,
+      handleGenerateQuestions,
+      handleExtract,
+      handleMergeApply,
+      handleEditorPatch,
+      handleEditorError,
+      handleApprove,
+      handleRollback,
+      setMergeDialogOverrides,
+      setApproveOpen,
+      setRollbackTarget,
+      setVersion,
+      refetchEverything,
+    },
+  }
+}

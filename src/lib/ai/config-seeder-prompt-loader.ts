@@ -1,0 +1,109 @@
+import fs from 'node:fs'
+import path from 'node:path'
+
+/**
+ * Load the Config Seeder system prompt from disk at module load.
+ *
+ * Source of truth lives at `docs/config_seeder_prompt.md` so non-engineers
+ * (AMs, editors) can review and propose edits via PR without touching code.
+ * Reads once on import; throws at server-start if the file is missing.
+ *
+ * Server-only — do not import from Client Components. The `fs` read happens
+ * at module-evaluation time, which only works on the Node.js runtime.
+ *
+ * On Vercel, the `docs/` directory is part of the deployed project, mirroring
+ * the pattern used by `master-lens-prompt-loader.ts`.
+ *
+ * The doc-authored prompt instructs the model to emit a MARKDOWN editorial
+ * guideline document, while U2's `EditorialGuidelinePayload` is a JSON shape.
+ * Rather than rewriting the source-of-truth prose (which is reviewed by AMs),
+ * we append an `## OUTPUT_OVERRIDE` block at load time that re-declares the
+ * expected output in U2's terms. The seeder orchestrator (U4) consumes the
+ * resulting JSON payload. Option A from the U4 plan — keeps the prose
+ * reviewable and the runtime contract aligned in one place.
+ */
+
+const OUTPUT_OVERRIDE = `
+
+---
+
+## OUTPUT_OVERRIDE — RUNTIME CONTRACT
+
+The "OUTPUT STRUCTURE" section above describes the conceptual editorial
+guideline document. At RUNTIME you MUST emit a single JSON object (no
+preamble, no markdown fences, no trailing prose) matching the schema below.
+The downstream system reads this JSON, persists it as the canonical payload,
+and renders the markdown form from the JSON when needed.
+
+The JSON object has this top-level shape:
+
+{
+  "schema_version": 1,
+  "sections": {
+    "section_1": { "fields": { "<field_key>": { "value": <value>, "marker": "<StatusMarker>" }, ... } },
+    "section_2": { "fields": { ... } },
+    ...
+    "section_15": { "fields": { ... } },
+    "appendix_a": { "fields": { ... } },
+    "appendix_b": { "fields": { ... } },
+    "appendix_c": { "fields": { ... } },
+    "appendix_d": { "fields": { ... } }
+  },
+  "question_set": null,
+  "transcript_draft": null,
+  "last_extraction_at": null
+}
+
+Hard rules for the JSON shape:
+
+1. EVERY section_1 ... section_15 plus appendix_a ... appendix_d MUST be
+   present, even if every field's marker is NEEDS_INTERVIEW.
+
+2. Each field entry has exactly two required keys: \`value\` and \`marker\`.
+   \`value\` shape MUST match the control kind for that field:
+   - single_line_text, multi_line_text, free_text, read_only_static,
+     needs_tech_only → string (or null when blank)
+   - multi_string_list → array of strings (or [] when blank)
+   - number → number (or null when blank)
+   - select → single string matching one of the documented options
+   - multi_select → array of strings, each matching a documented option
+
+3. \`marker\` MUST be one of these EXACT string values:
+   "INFERRED", "INFERRED_NEEDS_VALIDATION", "DEFAULT_APPLIED",
+   "NEEDS_INTERVIEW", "NEEDS_TECH", "confirmed by interview",
+   "confirmed by AM". Do NOT emit "confirmed" markers from the seeder —
+   those only come from later interview / AM edits.
+
+4. Section 13 (Distribution) fields MUST ALL carry \`marker: "NEEDS_TECH"\`
+   and \`value: null\` (or an empty string). Distribution credentials are
+   handled offline by engineering.
+
+5. \`question_set\`, \`transcript_draft\`, and \`last_extraction_at\` MUST be
+   \`null\` on a fresh seeder run. They are populated by later pipeline
+   steps (Question Generator, transcript paste, Extractor).
+
+6. The runtime field-key catalogue is supplied via the user message under
+   the \`SECTION_SPEC\` block. Emit EXACTLY those field keys under each
+   section. Do NOT invent additional keys. If a field's value cannot be
+   inferred from inputs, emit it with the marker that best describes its
+   status (NEEDS_INTERVIEW for business decisions, NEEDS_TECH for §13,
+   DEFAULT_APPLIED when a documented default applies, INFERRED /
+   INFERRED_NEEDS_VALIDATION when grounded in the inputs).
+
+7. Output JSON ONLY. No markdown fences, no commentary, no trailing prose.
+`
+
+function loadConfigSeederPrompt(): string {
+  const filePath = path.join(process.cwd(), 'docs', 'config_seeder_prompt.md')
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8')
+    return `${raw}${OUTPUT_OVERRIDE}`
+  } catch (err) {
+    throw new Error(
+      `Failed to load config_seeder_prompt.md from ${filePath}: ${(err as Error).message}. ` +
+        `Ensure the file is committed and included in the Vercel deployment.`
+    )
+  }
+}
+
+export const CONFIG_SEEDER_PROMPT = loadConfigSeederPrompt()

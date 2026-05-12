@@ -23,6 +23,7 @@ interface DashboardHeaderProps {
   user: SupabaseUser
   lensCount?: number | null
   isUnlocked?: boolean
+  isStaff?: boolean
 }
 
 const creditFormatter = new Intl.NumberFormat(
@@ -61,7 +62,7 @@ function getPageTitle(pathname: string | null): string {
   return match ? match[1] : 'Dashboard'
 }
 
-export function DashboardHeader({ user, lensCount, isUnlocked = false }: DashboardHeaderProps) {
+export function DashboardHeader({ user, lensCount, isUnlocked = false, isStaff = false }: DashboardHeaderProps) {
   const router = useRouter()
   const pathname = usePathname()
   const pageTitle = getPageTitle(pathname)
@@ -148,7 +149,7 @@ export function DashboardHeader({ user, lensCount, isUnlocked = false }: Dashboa
                   className="w-[280px] bg-secondary border-none p-0"
                 >
                   <SheetTitle className="sr-only">Navigation</SheetTitle>
-                  <NavSheetContent onClose={() => setMobileOpen(false)} isUnlocked={isUnlocked} />
+                  <NavSheetContent onClose={() => setMobileOpen(false)} isUnlocked={isUnlocked} isStaff={isStaff} />
                 </SheetContent>
               </Sheet>
             ) : (

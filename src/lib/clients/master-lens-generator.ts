@@ -1,0 +1,244 @@
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { callOpenRouter, MASTER_LENS_SYNTHESIS_PROMPT } from '@/lib/ai'
+import {
+  getCurrentLensVersion,
+  insertLensVersion,
+  upsertLensForType,
+} from './lens-persistence'
+import { validateMasterLensStructure } from './master-lens-validator'
+import { parseMasterMarkdown } from './master-lens-parser'
+
+/**
+ * Business logic for `POST /api/clients/[workspaceId]/master-lens/generate` (U7).
+ *
+ * Synthesises the final Master House Lens from the previously-generated
+ * Sample Lens + Q&A Lens. Per docs/master-lens-sysprompt.md, this is the
+ * writer agent's voice anchor for autonomous publishing — the AM reviews +
+ * marks it Definitive before any autonomous output ships.
+ *
+ * The function:
+ *   1. Verifies both prerequisite lenses exist (sample + qa).
+ *   2. Calls Claude via OpenRouter with MASTER_LENS_SYNTHESIS_PROMPT.
+ *   3. Validates the AI output against the required structural skeleton.
+ *   4. Parses the prose into LensData (downstream writer compatibility) +
+ *      master-only extras (Card Summary, signature quotes, fidelity sample,
+ *      metadata table).
+ *   5. Supersedes any in-flight non-Definitive draft (single in-flight draft
+ *      per workspace), then INSERTs a new lens_versions row.
+ *
+ * Returns a discriminated result the route maps to NextResponse status codes.
+ */
+
+const MASTER_LENS_MAX_TOKENS = 12288
+const MASTER_LENS_TEMPERATURE = 0.7
+/**
+ * B3 / api-009: route declares `maxDuration = 300`. Without these caps,
+ * `callOpenRouter` defaults are `180s × 3 retries = 540s` — Vercel kills at
+ * 300s and the client sees a generic 504 with no AI surfacing. One retry at
+ * 280s keeps us comfortably under the Vercel ceiling while leaving headroom.
+ */
+const MASTER_LENS_TIMEOUT_MS = 280_000
+const MASTER_LENS_MAX_RETRIES = 1
+
+export type GenerateMasterResult =
+  | {
+      status: 'ok'
+      lensId: string
+      versionId: string
+      versionNumber: number
+      jsonPayload: Record<string, unknown>
+      masterLensMd: string
+    }
+  | { status: 'no_sample_lens' }
+  | { status: 'no_qa_lens' }
+  | { status: 'ai_error'; message: string }
+  | { status: 'validation_error'; missing: string[] }
+
+export interface GenerateMasterParams {
+  workspaceId: string
+  workspaceName: string
+  createdByUserId: string
+  clientMetadata: {
+    publication_name: string
+    editorial_owner_name: string | null
+    interview_date: string | null
+    am_name: string | null
+    sample_count: number
+    primary_beats: string[]
+    next_refresh_due: string | null
+  }
+}
+
+export async function generateMasterLensForClient(
+  client: SupabaseClient,
+  params: GenerateMasterParams
+): Promise<GenerateMasterResult> {
+  // ─── Step 1: prerequisites ───
+  const sampleLens = await getCurrentLensVersion(client, {
+    workspaceId: params.workspaceId,
+    lensType: 'sample',
+  })
+  if (!sampleLens) return { status: 'no_sample_lens' }
+
+  const qaLens = await getCurrentLensVersion(client, {
+    workspaceId: params.workspaceId,
+    lensType: 'qa',
+  })
+  if (!qaLens) return { status: 'no_qa_lens' }
+
+  const sampleMd = readLensMd(sampleLens.jsonPayload, 'sample_lens_md')
+  const qaMd = readLensMd(qaLens.jsonPayload, 'qa_lens_md')
+
+  // ─── Step 2: AI call ───
+  const userPrompt = buildMasterUserPrompt(params, sampleMd, qaMd)
+
+  let aiOutput: string
+  try {
+    aiOutput = await callOpenRouter(
+      MASTER_LENS_SYNTHESIS_PROMPT,
+      userPrompt,
+      {
+        maxTokens: MASTER_LENS_MAX_TOKENS,
+        temperature: MASTER_LENS_TEMPERATURE,
+        timeout: MASTER_LENS_TIMEOUT_MS,
+        maxRetries: MASTER_LENS_MAX_RETRIES,
+      }
+    )
+  } catch (err) {
+    return { status: 'ai_error', message: (err as Error).message }
+  }
+
+  // ─── Step 3: structural validation ───
+  const validation = validateMasterLensStructure(aiOutput)
+  if (!validation.valid) {
+    return { status: 'validation_error', missing: validation.missing }
+  }
+
+  // ─── Step 4: parse for downstream consumers ───
+  const parsed = parseMasterMarkdown(aiOutput)
+
+  // ─── Step 5: supersede prior in-flight draft if any ───
+  // The lens row for master may not exist yet; upsert handles that. If a
+  // prior non-Definitive draft is currently `is_current = true`, mark it
+  // stale so the new draft becomes the single in-flight version.
+  const { lensId } = await upsertLensForType(client, {
+    workspaceId: params.workspaceId,
+    workspaceName: params.workspaceName,
+    lensType: 'master',
+    createdByUserId: params.createdByUserId,
+  })
+
+  await supersedeInFlightDraft(client, lensId)
+
+  // ─── Step 6: build hybrid json_payload + insert ───
+  const jsonPayload: Record<string, unknown> = {
+    ...parsed.lensData,
+    extraction_method: 'master',
+    extracted_at: new Date().toISOString(),
+    is_definitive: false,
+    card_summary: parsed.cardSummary,
+    master_lens_md: aiOutput,
+    signature_quotes: parsed.signatureQuotes,
+    fidelity_sample: parsed.fidelitySample,
+    metadata_table: parsed.metadataTable,
+    client_metadata: {
+      publication_name: params.clientMetadata.publication_name,
+      editorial_owner_name: params.clientMetadata.editorial_owner_name,
+      interview_date: params.clientMetadata.interview_date,
+      primary_beats: params.clientMetadata.primary_beats,
+      next_refresh_due: params.clientMetadata.next_refresh_due,
+      interview_am_name: params.clientMetadata.am_name,
+      sample_count: params.clientMetadata.sample_count,
+      conflicts_resolved_samples_won: parsed.conflictsResolvedSamplesWon,
+    },
+  }
+
+  const version = await insertLensVersion(client, {
+    lensId,
+    jsonPayload,
+    createdByUserId: params.createdByUserId,
+    lensType: 'master',
+  })
+
+  return {
+    status: 'ok',
+    lensId,
+    versionId: version.versionId,
+    versionNumber: version.versionNumber,
+    jsonPayload: version.jsonPayload,
+    masterLensMd: aiOutput,
+  }
+}
+
+/**
+ * Mark any non-Definitive current draft on this lens as superseded. The new
+ * insert (in `insertLensVersion`) will then become the single in-flight
+ * draft. No-op when the lens has no current version yet (first generate).
+ */
+async function supersedeInFlightDraft(
+  client: SupabaseClient,
+  lensId: string
+): Promise<void> {
+  // insertLensVersion already marks ALL prior is_current = true rows stale
+  // before inserting, so this helper is technically belt-and-suspenders for
+  // the plan's explicit "supersede non-Definitive draft" requirement. We
+  // keep it as a separate query so the intent is auditable in code review.
+  await client
+    .from('lens_versions')
+    .update({ is_current: false })
+    .eq('lens_id', lensId)
+    .eq('is_current', true)
+    .eq('is_definitive', false)
+}
+
+/**
+ * Best-effort read of a lens's raw markdown from its json_payload. Falls back
+ * to an empty string — we always have at least the structured fields, so a
+ * missing markdown blob shouldn't fail the master synthesis.
+ */
+function readLensMd(
+  payload: Record<string, unknown>,
+  key: 'sample_lens_md' | 'qa_lens_md'
+): string {
+  const v = payload[key]
+  return typeof v === 'string' ? v : ''
+}
+
+/**
+ * Build the user prompt that gets paired with MASTER_LENS_SYNTHESIS_PROMPT.
+ * The sysprompt's INPUTS section lists exactly:
+ *   1. SAMPLE_EXTRACTED_LENS  — markdown
+ *   2. INTERVIEW_SYNTHESIZED_LENS — markdown
+ *   3. SIGNATURE_QUOTES        — may be empty in v1 (interview wrap-up
+ *                                hasn't been wired to capture them yet)
+ *   4. CLIENT_METADATA         — publication + AM + dates + beats
+ */
+function buildMasterUserPrompt(
+  params: GenerateMasterParams,
+  sampleMd: string,
+  qaMd: string
+): string {
+  const m = params.clientMetadata
+  const beats =
+    m.primary_beats.length > 0 ? m.primary_beats.join(', ') : 'unknown'
+
+  return `CLIENT_METADATA
+- Publication name: ${m.publication_name}
+- Editorial owner name: ${m.editorial_owner_name ?? 'unknown'}
+- Interview date: ${m.interview_date ?? 'unknown'}
+- Interview conducted by (AM): ${m.am_name ?? 'unknown'}
+- Sample count: ${m.sample_count}
+- Primary beats: ${beats}
+- Next scheduled refresh: ${m.next_refresh_due ?? 'unscheduled'}
+
+SAMPLE_EXTRACTED_LENS
+${sampleMd || '(no sample lens markdown available — work from the structured fields in INPUTS instead)'}
+
+INTERVIEW_SYNTHESIZED_LENS
+${qaMd || '(no interview lens markdown available — work from the structured fields in INPUTS instead)'}
+
+SIGNATURE_QUOTES
+(none captured for v1 — extract quote-worthy sentences from the INTERVIEW_SYNTHESIZED_LENS per Hard Rule 3)
+
+Now produce the final Master House Lens markdown per the output structure in the system prompt.`
+}

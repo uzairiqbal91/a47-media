@@ -11,7 +11,28 @@ export { GENERATE_INFOGRAPHIC_PROMPT } from './infographic-prompts'
 export { buildHeroImagePrompt } from './hero-image-prompts'
 
 // Lens prompts
-export { SAMPLE_EXTRACTION_PROMPT, QA_GENERATION_PROMPT, TEST_TRANSFORM_PROMPT, CARD_SUMMARY_PROMPT } from './lens-prompts'
+export {
+  SAMPLE_EXTRACTION_PROMPT,
+  QA_GENERATION_PROMPT,
+  TEST_TRANSFORM_PROMPT,
+  CARD_SUMMARY_PROMPT,
+  CLIENT_INTERVIEW_QUESTIONS_PROMPT,
+  CLIENT_INTERVIEW_TRANSCRIPT_EXTRACTION_PROMPT,
+  CLIENT_INTERVIEW_LENS_PROMPT,
+  CANONICAL_BASELINE_QUESTIONS,
+} from './lens-prompts'
+
+// Master Lens synthesis prompt (loaded from docs/master-lens-sysprompt.md)
+export { MASTER_LENS_SYNTHESIS_PROMPT } from './master-lens-prompt-loader'
+
+// Config Seeder prompt (loaded from docs/config_seeder_prompt.md + runtime OUTPUT_OVERRIDE)
+export { CONFIG_SEEDER_PROMPT } from './config-seeder-prompt-loader'
+
+// Editorial Guideline prompts — Operational Question Generator + Transcript Extractor
+export {
+  OPERATIONAL_QUESTION_GENERATOR_PROMPT,
+  OPERATIONAL_TRANSCRIPT_EXTRACTOR_PROMPT,
+} from './editorial-guideline-prompts'
 
 // Search prompts (keyword search + deep research + summary + brand search + topic creation)
 export { SEARCH_SYSTEM_PROMPT, DEEP_RESEARCH_SYSTEM, buildDeepResearchUser, SUMMARY_AGENT_SYSTEM, GENERATE_BRAND_QUERIES_PROMPT, BRAND_SEARCH_SYSTEM_PROMPT, TOPIC_RESEARCH_SYSTEM_PROMPT, TOPIC_SYNTHESIS_PROMPT, BRAND_SYNTHESIS_SYSTEM_PROMPT } from './search-prompts'

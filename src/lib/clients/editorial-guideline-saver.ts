@@ -1,0 +1,463 @@
+import type { SupabaseClient } from '@supabase/supabase-js'
+import {
+  EDITORIAL_GUIDELINE_SECTION_SPEC,
+  transitionMarkerOnEdit,
+  type FieldDescriptor,
+} from './editorial-guideline-schema'
+import type {
+  EditorialGuidelineFieldValueWithMarker,
+  EditorialGuidelinePayload,
+  EditorialGuidelineSectionValue,
+  StatusMarker,
+} from './editorial-guideline-types'
+
+/**
+ * Editorial-guideline in-place saver (U3).
+ *
+ * Handles debounced AM auto-saves and merge-dialog applies. Both go through
+ * a single CAS UPDATE on `editorial_guideline_versions` keyed by `id` AND
+ * `version` (the optimistic-lock token) AND `is_current = true` (C-002). On
+ * a CAS hit, the saver:
+ *
+ *   1. Merges the patch into the current `json_payload`
+ *   2. For every patched field, runs `transitionMarkerOnEdit(currentMarker, editSource)`
+ *      to set the new marker
+ *   3. Bumps `version: expectedVersion + 1`
+ *
+ * Critical invariants:
+ *   - CAS predicate uses real `version: expectedVersion` AND `is_current=true`.
+ *     A concurrent rollback can flip `is_current=false` between the AM's
+ *     edit and the CAS UPDATE landing — without the `is_current=true`
+ *     predicate, the saver would silently persist AM edits into a stranded
+ *     version the AM no longer sees in the UI (C-002).
+ *   - §13 fields are NEVER writable via `am_inline` edits. The UI control is
+ *     disabled, but a direct API call would otherwise bypass — the saver
+ *     short-circuits with `needs_tech_immutable` so the route can map to 400.
+ *   - Top-level patch keys are allowlisted (sec-08). Only `sections`,
+ *     `question_set`, `transcript_draft`, `last_extraction_at` are accepted.
+ *     `schema_version` is read-only post-creation. Other keys are dropped
+ *     with a warning.
+ *   - Per-field keys must exist in the spec (C-010). Unknown field keys
+ *     (e.g. a forged `sections.section_99.fields["bogus.key"]`) are dropped
+ *     with a warning, not merged — protects against payload pollution while
+ *     keeping the door open for schema evolution.
+ *   - Edit-source naming reconciliation: callers may pass `'extractor_apply'`
+ *     (the route-side term that includes the action context) — we normalize to
+ *     `'extractor'` before calling `transitionMarkerOnEdit`.
+ *
+ * ─── Edit sources (B5 / sec-10) ───
+ *
+ *   - `am_inline`        AM user edits a field via the structured editor.
+ *                        Applies §13 guard + marker transition to
+ *                        `confirmed by AM`.
+ *   - `extractor_apply`  Extractor-proposed override applied via the merge
+ *                        dialog. Applies §13 guard + marker transition to
+ *                        `confirmed by interview`.
+ *   - `system`           System-triggered metadata write (e.g.
+ *                        `last_extraction_at` after a successful extraction).
+ *                        NO §13 guard (the patch never touches a section
+ *                        field) and NO marker transition. Honest attribution
+ *                        for non-human, non-extractor writes — previously
+ *                        stamped as `am_inline` which was an audit lie.
+ */
+
+export type EditSource = 'am_inline' | 'extractor_apply' | 'system'
+
+export type SaveGuidelineResult =
+  | {
+      status: 'ok'
+      newVersion: number
+      jsonPayload: EditorialGuidelinePayload
+    }
+  | { status: 'stale'; currentVersion: number }
+  /**
+   * The row exists at this id but is no longer `is_current=true` (a concurrent
+   * rollback bumped a different row to current). Surfaced as a distinct
+   * status so the route can reload-and-refetch UX rather than the generic
+   * stale dialog. Caller may navigate to the new current row using
+   * `currentVersionId` if provided.
+   */
+  | {
+      status: 'not_current'
+      currentVersionId: string | null
+      currentVersion: number | null
+    }
+  | { status: 'not_found' }
+  | { status: 'needs_tech_immutable'; fieldKey: string }
+
+export interface SaveGuidelineInPlaceParams {
+  versionId: string
+  /**
+   * Partial patch over `EditorialGuidelinePayload`. Either:
+   *   - Top-level keys (e.g. `transcript_draft`, `question_set`, `last_extraction_at`)
+   *   - Or `sections: { <section_id>: { fields: { <field_key>: { value, marker? } } } }`
+   *
+   * For section/field updates, the saver merges into the existing payload
+   * field-by-field; for top-level keys, the patch overwrites verbatim.
+   */
+  jsonPayloadPatch: Partial<EditorialGuidelinePayload>
+  expectedVersion: number
+  editSource: EditSource
+}
+
+/** Lookup map from field_key → FieldDescriptor for fast §13 detection. */
+const FIELD_INDEX = (() => {
+  const map = new Map<string, FieldDescriptor>()
+  for (const section of EDITORIAL_GUIDELINE_SECTION_SPEC) {
+    for (const field of section.fields) {
+      map.set(field.key, field)
+    }
+  }
+  return map
+})()
+
+function isNeedsTechField(fieldKey: string): boolean {
+  const field = FIELD_INDEX.get(fieldKey)
+  if (!field) return false
+  return field.alwaysMarker === 'NEEDS_TECH'
+}
+
+function isKnownFieldKey(fieldKey: string): boolean {
+  return FIELD_INDEX.has(fieldKey)
+}
+
+/**
+ * Allowlisted top-level keys for `jsonPayloadPatch` (sec-08). Anything else
+ * coming in via a forged or buggy patch is dropped with a warning rather
+ * than merged into `json_payload`. `schema_version` is intentionally
+ * read-only post-creation — bumping schema is a migration concern, not a
+ * runtime patch.
+ *
+ * `last_question_set_attempt` (B4 / rel-007) is written by the
+ * generate-questions route on both success and failure so the AM has a
+ * trace when the Question Generator AI fails — without an allowlist
+ * entry the patch would be silently dropped.
+ */
+const ALLOWED_TOP_LEVEL_KEYS = new Set<string>([
+  'sections',
+  'question_set',
+  'transcript_draft',
+  'last_extraction_at',
+  'last_question_set_attempt',
+])
+
+/** `schema_version` is acknowledged but never overwritten via patch. */
+const READ_ONLY_TOP_LEVEL_KEYS = new Set<string>(['schema_version'])
+
+/**
+ * Internal type of one parsed patched field entry — used to feed the marker
+ * transition rule for each touched field.
+ */
+interface PatchedField {
+  sectionId: string
+  fieldKey: string
+  newValue: unknown
+  /** Marker carried by the patch, if any. Most patches let the saver decide. */
+  patchedMarker?: string
+}
+
+/**
+ * Walk `patch.sections` and produce a flat list of touched fields. Empty
+ * sections (no fields key) are ignored.
+ *
+ * C-010: drops any `fieldKey` that is not declared in the spec
+ * (`FIELD_INDEX`). The dropped keys are surfaced via `console.warn` so
+ * forged or buggy clients can be diagnosed in logs, but their values do
+ * NOT propagate into the merged payload. Returning a dropped-keys list
+ * keeps the door open for the route layer to surface a 207-style "partial
+ * acceptance" response in the future; for now, the v1 silent-drop behavior
+ * is safer than rejecting the whole patch (and forcing the AM to manually
+ * find the bad key).
+ */
+function extractPatchedFields(
+  patch: Partial<EditorialGuidelinePayload>,
+): { patched: PatchedField[]; droppedKeys: string[] } {
+  const out: PatchedField[] = []
+  const dropped: string[] = []
+  const sections = patch.sections
+  if (!sections) return { patched: out, droppedKeys: dropped }
+
+  for (const [sectionId, sectionValue] of Object.entries(sections)) {
+    const fields = (sectionValue as EditorialGuidelineSectionValue | undefined)?.fields
+    if (!fields || typeof fields !== 'object') continue
+
+    for (const [fieldKey, fv] of Object.entries(fields)) {
+      if (!isKnownFieldKey(fieldKey)) {
+        // Unknown field key — drop without merging. The spec is authoritative;
+        // a key that isn't in FIELD_INDEX is either a forged write or a
+        // schema-evolution path that needs a code change to land.
+        dropped.push(`${sectionId}.fields.${fieldKey}`)
+        continue
+      }
+      const patched = fv as EditorialGuidelineFieldValueWithMarker
+      out.push({
+        sectionId,
+        fieldKey,
+        newValue: patched?.value,
+        patchedMarker: typeof patched?.marker === 'string' ? patched.marker : undefined,
+      })
+    }
+  }
+  return { patched: out, droppedKeys: dropped }
+}
+
+export async function saveGuidelineInPlace(
+  client: SupabaseClient,
+  params: SaveGuidelineInPlaceParams,
+): Promise<SaveGuidelineResult> {
+  const { versionId, jsonPayloadPatch, expectedVersion, editSource } = params
+
+  // ─── §13 guard: AM/extractor sources may never touch a needs_tech field ───
+  // §13 (CMS / social credentials) is permanently NEEDS_TECH per R23. The
+  // extractor's per-field shape check already drops NEEDS_TECH-targeted
+  // overrides before the merge dialog (U4 spec), but this is defense in
+  // depth: even a forged extractor_apply patch or a future bug in the
+  // extractor pipeline cannot bypass §13 stickiness at the persistence
+  // boundary. We check BEFORE the read so a malformed direct API call
+  // fails fast without spending a round trip on the DB.
+  //
+  // C-010: the §13 check runs over the spec-known patched fields only —
+  // a forged key like `sections.section_13.fields["not_a_real_§13_key"]`
+  // gets dropped by extractPatchedFields below (unknown key) rather than
+  // being silently allowed to bypass the guard.
+  //
+  // B5 / sec-10: `editSource: 'system'` skips both the §13 guard and the
+  // marker transition. In practice it's used only for top-level metadata
+  // writes (`last_extraction_at`) that don't touch any section field. If
+  // a future system writer ever submits a section-field patch (it never
+  // should), the patch would still be merged but markers would NOT
+  // transition — that's deliberate, system writes should not claim AM or
+  // interview confirmation.
+  const initialExtraction = extractPatchedFields(jsonPayloadPatch)
+  if (editSource !== 'system') {
+    for (const p of initialExtraction.patched) {
+      if (isNeedsTechField(p.fieldKey)) {
+        return { status: 'needs_tech_immutable', fieldKey: p.fieldKey }
+      }
+    }
+  }
+  if (initialExtraction.droppedKeys.length > 0) {
+    // C-010: structured warning so ops can see forged/stale keys land here.
+    console.warn(
+      '[editorial-guideline-saver] dropping unknown field keys from patch',
+      {
+        versionId,
+        editSource,
+        droppedKeys: initialExtraction.droppedKeys,
+      },
+    )
+  }
+
+  // ─── Step 1: read current row (for json_payload + markers) ───
+  const { data: currentRow, error: readErr } = await client
+    .from('editorial_guideline_versions')
+    .select('id, version, json_payload, is_current, editorial_guideline_id')
+    .eq('id', versionId)
+    .maybeSingle()
+
+  if (readErr) {
+    throw new Error(
+      `Failed to read editorial_guideline_version ${versionId}: ${readErr.message}`,
+    )
+  }
+  if (!currentRow) {
+    return { status: 'not_found' }
+  }
+
+  const current = currentRow as {
+    id: string
+    version: number
+    json_payload: Record<string, unknown>
+    is_current: boolean
+    editorial_guideline_id: string
+  }
+
+  // C-002: short-circuit when the row is no longer current. A concurrent
+  // rollback can flip is_current=false between the AM's edit and the CAS
+  // UPDATE — without this gate, the saver would silently persist into a
+  // stranded version the AM no longer sees.
+  if (!current.is_current) {
+    const { data: reread } = await client
+      .from('editorial_guideline_versions')
+      .select('id, version')
+      .eq('editorial_guideline_id', current.editorial_guideline_id)
+      .eq('is_current', true)
+      .maybeSingle()
+    const rereadRow = reread as { id?: string; version?: number } | null
+    return {
+      status: 'not_current',
+      currentVersionId: rereadRow?.id ?? null,
+      currentVersion: rereadRow?.version ?? null,
+    }
+  }
+
+  if (current.version !== expectedVersion) {
+    return { status: 'stale', currentVersion: current.version }
+  }
+
+  // ─── Step 2: build the new json_payload by merging the patch in ───
+  const currentPayload = (current.json_payload ?? {}) as Record<string, unknown>
+  const nextPayload: Record<string, unknown> = { ...currentPayload }
+
+  // sec-08: top-level keys — allowlist only. Anything outside
+  // ALLOWED_TOP_LEVEL_KEYS is dropped with a warning. `schema_version` is
+  // recognized but never overwritten via patch.
+  for (const [key, value] of Object.entries(jsonPayloadPatch)) {
+    if (key === 'sections') continue
+    if (READ_ONLY_TOP_LEVEL_KEYS.has(key)) {
+      console.warn(
+        '[editorial-guideline-saver] dropping read-only top-level key from patch',
+        { versionId, editSource, key },
+      )
+      continue
+    }
+    if (!ALLOWED_TOP_LEVEL_KEYS.has(key)) {
+      console.warn(
+        '[editorial-guideline-saver] dropping unknown top-level key from patch',
+        { versionId, editSource, key },
+      )
+      continue
+    }
+    nextPayload[key] = value as unknown
+  }
+
+  // Sections: merge per-field. For every touched field, compute the new marker
+  // via the transition rule unless the patch carries an explicit marker.
+  // (We already extracted patched fields at the top of the function for the
+  // §13 + unknown-key guard — reuse that result here.)
+  const patchedFields = initialExtraction.patched
+  if (patchedFields.length > 0) {
+    const currentSections = (currentPayload.sections ?? {}) as Record<string, unknown>
+    const nextSections: Record<string, EditorialGuidelineSectionValue> = {
+      ...(currentSections as Record<string, EditorialGuidelineSectionValue>),
+    }
+
+    // U2's transition table accepts `'am_inline' | 'extractor'`. The route-side
+    // term `'extractor_apply'` collapses to `'extractor'` for marker logic.
+    // B5 / sec-10: `'system'` writes preserve the existing marker — system
+    // writes don't claim AM or interview confirmation.
+    const transitionSource: 'am_inline' | 'extractor' | null =
+      editSource === 'am_inline'
+        ? 'am_inline'
+        : editSource === 'extractor_apply'
+          ? 'extractor'
+          : null
+
+    for (const p of patchedFields) {
+      const sectionCurrent = (currentSections[p.sectionId] ?? { fields: {} }) as
+        EditorialGuidelineSectionValue
+      const sectionNext = (nextSections[p.sectionId] ?? { fields: {} }) as
+        EditorialGuidelineSectionValue
+
+      const fieldCurrent = sectionCurrent.fields?.[p.fieldKey] as
+        | EditorialGuidelineFieldValueWithMarker
+        | undefined
+
+      // Existing marker; default to whatever the field descriptor says.
+      // C-009: cast through the imported `StatusMarker` union rather than a
+      // hand-spelled literal list — keeps this in sync if the union grows.
+      const currentMarker = (fieldCurrent?.marker as StatusMarker | undefined) ?? 'INFERRED'
+
+      // For `'system'` writes, transitionSource is null — preserve the
+      // existing marker rather than claiming AM/interview confirmation.
+      const newMarker = transitionSource
+        ? transitionMarkerOnEdit(currentMarker, transitionSource)
+        : currentMarker
+
+      const newFieldValue: EditorialGuidelineFieldValueWithMarker = {
+        value: p.newValue,
+        marker: newMarker,
+      }
+
+      const nextFields = {
+        ...(sectionNext.fields ?? {}),
+        [p.fieldKey]: newFieldValue,
+      }
+      nextSections[p.sectionId] = { fields: nextFields }
+    }
+
+    nextPayload.sections = nextSections
+  }
+
+  // ─── Step 3: CAS UPDATE — real predicate (id + version + is_current=true) ───
+  // C-002: is_current=true in the predicate closes the rollback race. If a
+  // concurrent rollback flips this row's is_current=false between Step 1
+  // and Step 3, the CAS UPDATE returns 0 rows and we fall through to the
+  // recovery branch — same UX as a CAS miss, with `not_current` reported
+  // when the row has been demoted.
+  const nextVersion = expectedVersion + 1
+  const { data: updatedRows, error: updateErr } = await client
+    .from('editorial_guideline_versions')
+    .update({
+      json_payload: nextPayload,
+      version: nextVersion,
+    })
+    .eq('id', versionId)
+    .eq('version', expectedVersion)
+    .eq('is_current', true)
+    .select('version, json_payload')
+
+  if (updateErr) {
+    throw new Error(
+      `Failed to CAS-update editorial_guideline_version ${versionId}: ${updateErr.message}`,
+    )
+  }
+
+  const updated = Array.isArray(updatedRows) ? updatedRows[0] : updatedRows
+  if (!updated) {
+    // CAS miss — either:
+    //   (a) another writer bumped `version` (classic stale), or
+    //   (b) a rollback flipped `is_current=false` (not_current)
+    //
+    // Re-read by id to disambiguate. If the row is still current, surface
+    // the version as `stale`. If the row is no longer current, surface
+    // `not_current` plus the parent guideline's new current row id/version
+    // so the client can navigate cleanly.
+    const { data: reread } = await client
+      .from('editorial_guideline_versions')
+      .select('version, is_current, editorial_guideline_id')
+      .eq('id', versionId)
+      .maybeSingle()
+    const rereadRow = reread as
+      | {
+          version?: number
+          is_current?: boolean
+          editorial_guideline_id?: string
+        }
+      | null
+
+    if (rereadRow && rereadRow.is_current === false) {
+      // The row was demoted by a concurrent rollback. Look up the current
+      // version for the parent guideline so the client can navigate.
+      let currentVersionId: string | null = null
+      let currentVersionNum: number | null = null
+      if (rereadRow.editorial_guideline_id) {
+        const { data: nowCurrent } = await client
+          .from('editorial_guideline_versions')
+          .select('id, version')
+          .eq('editorial_guideline_id', rereadRow.editorial_guideline_id)
+          .eq('is_current', true)
+          .maybeSingle()
+        const nc = nowCurrent as { id?: string; version?: number } | null
+        currentVersionId = nc?.id ?? null
+        currentVersionNum = nc?.version ?? null
+      }
+      return {
+        status: 'not_current',
+        currentVersionId,
+        currentVersion: currentVersionNum,
+      }
+    }
+
+    return {
+      status: 'stale',
+      currentVersion: rereadRow?.version ?? expectedVersion,
+    }
+  }
+
+  return {
+    status: 'ok',
+    newVersion: (updated as { version: number }).version,
+    jsonPayload: (updated as { json_payload: EditorialGuidelinePayload }).json_payload,
+  }
+}

@@ -18,6 +18,15 @@ export const maxDuration = 120
  *   - { mode: 'dry-run' }  — report what would be migrated without making changes
  *
  * Idempotent: safe to call multiple times.
+ *
+ * ─── Staff gate (B5 / sec-04) ───
+ *
+ * Every mode requires `is_staff(auth.uid()) = true`. The check sits ABOVE
+ * the mode branching so the `dry-run` branch — which uses
+ * `createServiceClient()` to count rows across 9 platform tables — can no
+ * longer be used by any signed-in user to enumerate platform dataset size.
+ * The `mode: 'all'` branch keeps its stricter `ADMIN_USER_IDS` allowlist on
+ * top of the staff gate.
  */
 export async function POST(req: NextRequest) {
   const supabase = await createClient()
@@ -25,6 +34,15 @@ export async function POST(req: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  // ─── Staff gate (B5 / sec-04) ───
+  // Hoisted above mode branching so `dry-run` is also gated. Previously
+  // `dry-run` skipped this and used a service client to count rows across
+  // 9 platform tables — every signed-in user could probe dataset size.
+  const { data: isStaff, error: staffError } = await supabase.rpc('is_staff', { uid: user.id })
+  if (staffError || !isStaff) {
+    return NextResponse.json({ error: 'Staff access required' }, { status: 403 })
+  }
 
   const body = await req.json()
   const mode = body.mode || 'self'
@@ -36,7 +54,7 @@ export async function POST(req: NextRequest) {
   }
 
   if (mode === 'all') {
-    // Admin-only: restrict to allowlisted user IDs
+    // Admin-only: stricter than `is_staff`. Restrict to allowlisted user IDs.
     const adminIds = (process.env.ADMIN_USER_IDS || '').split(',').filter(Boolean)
     if (!adminIds.includes(user.id)) {
       return NextResponse.json({ error: 'Forbidden: admin access required' }, { status: 403 })

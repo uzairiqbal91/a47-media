@@ -29,6 +29,17 @@ export interface WorkspaceRow {
   created_at: string
   updated_at: string
   archived_at: string | null
+  // ─── New (Clients section, U2) ───
+  am_user_id: string | null
+  editorial_owner_name: string | null
+  interview_date: string | null
+  primary_beats: string[]
+  next_refresh_due: string | null
+  updated_by: string | null
+  version: number
+  // Draft writing samples for SampleStep — persisted so the AM does not
+  // lose pasted content on page reload (2026-05-12).
+  sample_inputs: string[]
 }
 
 // ─── API Input Types ───

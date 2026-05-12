@@ -1,12 +1,22 @@
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import { MissionControlDashboard } from '@/components/mission-control/MissionControlDashboard'
 
-export default async function MissionControlPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ action?: string }>
-}) {
+/**
+ * Mission Control (U2): list is gated by Master-Lens Definitive state.
+ *
+ * RLS on `client_workspaces` is single-owner (`created_by = auth.uid()`), so
+ * the user-bound client would bifurcate visibility across staff — staff A
+ * could not see workspaces created by staff B. We fetch via the service
+ * client AFTER verifying `is_staff`, which preserves the shared-visibility
+ * actor invariant (mirrors `/dashboard/clients/page.tsx`).
+ *
+ * The filter is `EXISTS (lens_versions.is_definitive)` semantics, expressed
+ * as a two-step JS fetch (mirrors `listClientWorkspaces` in
+ * `src/lib/clients/client-crud.ts`) — a bare `lens_id IS NOT NULL` check
+ * would leak workspaces whose lens was set by some other path.
+ */
+export default async function MissionControlPage() {
   const supabase = await createClient()
   const {
     data: { user },
@@ -14,43 +24,59 @@ export default async function MissionControlPage({
 
   if (!user) redirect('/auth/login')
 
-  const { action } = await searchParams
+  const { data: isStaff } = await supabase.rpc('is_staff', { uid: user.id })
 
-  // Fetch workspaces, lenses, and brand kits in parallel
-  const [workspacesResult, lensesResult, brandKitsResult] = await Promise.all([
-    supabase
-      .from('client_workspaces')
-      .select(`
-        id, name, slug,
-        lenses!client_workspaces_lens_id_fkey (id, name),
-        workspace_content_stats (
-          draft_count,
-          pending_review_count,
-          approved_count,
-          published_count
-        )
-      `)
-      .is('archived_at', null)
-      .order('created_at', { ascending: false }),
-    supabase
-      .from('lenses')
-      .select('id, name')
-      .eq('publisher_id', user.id)
-      .is('archived_at', null)
-      .order('name'),
-    supabase
-      .from('brand_kits')
-      .select('id, name')
-      .eq('publisher_id', user.id)
-      .order('name'),
-  ])
+  if (!isStaff) {
+    return <MissionControlDashboard workspaces={[]} />
+  }
 
-  return (
-    <MissionControlDashboard
-      workspaces={workspacesResult.data ?? []}
-      lenses={lensesResult.data ?? []}
-      brandKits={brandKitsResult.data ?? []}
-      showCreateDialog={action === 'create'}
-    />
+  const service = await createServiceClient()
+
+  const { data: rawWorkspaces } = await service
+    .from('client_workspaces')
+    .select(`
+      id, name, slug, lens_id,
+      lenses!client_workspaces_lens_id_fkey (id, name),
+      workspace_content_stats (
+        draft_count,
+        pending_review_count,
+        approved_count,
+        published_count
+      )
+    `)
+    .is('archived_at', null)
+    .order('created_at', { ascending: false })
+
+  const workspaces = rawWorkspaces ?? []
+
+  const lensIds = workspaces
+    .map((w) => w.lens_id as string | null)
+    .filter((id): id is string => !!id)
+
+  const definitiveLensIds = new Set<string>()
+  if (lensIds.length > 0) {
+    // Defensive `archived_at IS NULL` (C-006): the `is_definitive=true`
+    // predicate alone is unlikely to match an archived row in practice
+    // (archived versions shouldn't be Definitive), but stating the soft-delete
+    // filter explicitly makes intent unambiguous and matches the convention
+    // in `loadMasterLens` / `listClientWorkspaces`.
+    const { data: versions } = await service
+      .from('lens_versions')
+      .select('lens_id')
+      .in('lens_id', lensIds)
+      .eq('lens_type', 'master')
+      .eq('is_definitive', true)
+      .eq('is_current', true)
+      .is('archived_at', null)
+    for (const v of versions ?? []) {
+      const row = v as { lens_id: string | null }
+      if (row.lens_id) definitiveLensIds.add(row.lens_id)
+    }
+  }
+
+  const filtered = workspaces.filter(
+    (w) => w.lens_id && definitiveLensIds.has(w.lens_id as string)
   )
+
+  return <MissionControlDashboard workspaces={filtered} />
 }

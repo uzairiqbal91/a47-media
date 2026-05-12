@@ -82,6 +82,30 @@ async function callOpenRouterBase(
 
       const data = await response.json()
 
+      // OpenRouter sometimes returns errors with HTTP 200 + an error in the body.
+      // Mirror the pattern in callOpenRouterImageGen (lines 376-394) so all OpenRouter
+      // callers surface upstream rate-limit / provider failures instead of swallowing
+      // them as "Invalid response format".
+      if (data.error) {
+        const errCode = typeof data.error === 'object' ? data.error.code : undefined
+        const errMsg = typeof data.error === 'string'
+          ? data.error
+          : (data.error.message || JSON.stringify(data.error))
+        const isRetryable = errCode === 429 || errCode === 502 || errCode === 503
+        const userHint = errCode === 429
+          ? ' (rate limited — try again in a moment)'
+          : errCode === 502 || errCode === 503
+            ? ' (upstream provider temporarily unavailable — try again)'
+            : ''
+        const error = new Error(`OpenRouter ${label} error ${errCode || ''}: ${errMsg}${userHint}`)
+        if (isRetryable && attempt < maxRetries - 1) {
+          lastError = error
+          await new Promise(resolve => setTimeout(resolve, RETRY_DELAY * (attempt + 1)))
+          continue
+        }
+        throw error
+      }
+
       if (!data.choices || !data.choices[0] || !data.choices[0].message) {
         throw new Error(`Invalid response format from OpenRouter ${label}`)
       }

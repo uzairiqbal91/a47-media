@@ -1,8 +1,8 @@
 'use client'
 
-import { useState } from 'react'
 import Link from 'next/link'
 import { cn } from '@/lib/utils'
+import { Button } from '@/components/ui/button'
 import {
   BarChart3,
   AlertTriangle,
@@ -10,10 +10,8 @@ import {
   Send,
   Bot,
   ArrowRight,
-  Plus,
+  UsersRound,
 } from 'lucide-react'
-import { Button } from '@/components/ui/button'
-import { CreateWorkspaceDialog } from '@/components/workspace/CreateWorkspaceDialog'
 
 interface WorkspaceStats {
   draft_count: number
@@ -30,21 +28,8 @@ interface WorkspaceItem {
   workspace_content_stats?: WorkspaceStats | WorkspaceStats[] | null
 }
 
-interface LensOption {
-  id: string
-  name: string
-}
-
-interface BrandKitOption {
-  id: string
-  name: string
-}
-
 interface MissionControlDashboardProps {
   workspaces: WorkspaceItem[]
-  lenses?: LensOption[]
-  brandKits?: BrandKitOption[]
-  showCreateDialog?: boolean
 }
 
 function getStats(ws: WorkspaceItem): WorkspaceStats {
@@ -79,11 +64,26 @@ const AVATAR_COLORS = [
 
 export function MissionControlDashboard({
   workspaces,
-  lenses = [],
-  brandKits = [],
-  showCreateDialog: initialShowCreate = false,
 }: MissionControlDashboardProps) {
-  const [createDialogOpen, setCreateDialogOpen] = useState(initialShowCreate)
+  if (workspaces.length === 0) {
+    return (
+      <div className="p-6 lg:p-8">
+        <div className="flex flex-col items-center justify-center text-center max-w-[400px] mx-auto py-12">
+          <UsersRound className="h-12 w-12 text-muted-foreground" />
+          <h2 className="font-display text-lg font-semibold mt-4">
+            No active clients yet
+          </h2>
+          <p className="text-sm text-muted-foreground mt-2">
+            Onboard a new client via /clients to graduate them here.
+          </p>
+          <Button asChild className="mt-4">
+            <Link href="/dashboard/clients">Go to Clients</Link>
+          </Button>
+        </div>
+      </div>
+    )
+  }
+
   // Aggregate stats across all workspaces
   const totals = workspaces.reduce(
     (acc, ws) => {
@@ -104,18 +104,6 @@ export function MissionControlDashboard({
 
   return (
     <div className="p-6 lg:p-8 space-y-6">
-      {/* Header with Add Client button */}
-      <div className="flex items-center justify-between">
-        <div />
-        <Button
-          onClick={() => setCreateDialogOpen(true)}
-          className="text-[13px]"
-        >
-          <Plus className="h-4 w-4 mr-1.5" />
-          Add Client
-        </Button>
-      </div>
-
       {/* Stat Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard
@@ -294,14 +282,6 @@ export function MissionControlDashboard({
           </div>
         </div>
       )}
-
-      {/* Create Workspace Dialog */}
-      <CreateWorkspaceDialog
-        open={createDialogOpen}
-        onOpenChange={setCreateDialogOpen}
-        lenses={lenses}
-        brandKits={brandKits}
-      />
     </div>
   )
 }

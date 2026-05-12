@@ -12,6 +12,7 @@ export interface Publisher {
   default_format: string | null
   interests: string[]
   full_platform_access: boolean
+  is_staff: boolean
   created_at: string
   updated_at: string
 }
@@ -81,6 +82,15 @@ export interface Lens {
   publisher_id: string
   name: string
   created_at: string
+  // ─── New (U4) ───
+  // Links the lens to a client workspace in the Clients section pipeline.
+  // NULL on legacy operator-scoped lenses; combined with `lens_type`
+  // uniquely identifies the lens row for a client.
+  client_workspace_id: string | null
+  // One of 'sample' | 'qa' | 'master' for Clients pipeline; NULL on legacy
+  // operator-scoped lenses. Mirrors lens_versions.lens_type so we don't
+  // have to join just to know what kind of lens we're dealing with.
+  lens_type: 'sample' | 'qa' | 'master' | null
 }
 
 export interface LensVersion {
@@ -91,6 +101,9 @@ export interface LensVersion {
   is_current: boolean
   is_definitive?: boolean
   created_at: string
+  // ─── New (U2) ───
+  created_by: string | null
+  lens_type: 'sample' | 'qa' | 'master'
 }
 
 export interface LensJson {
@@ -128,6 +141,122 @@ export interface LensJson {
     uniqueValue: string
     recognizableElements: string[]
   }
+}
+
+// ============================================
+// CLIENTS SECTION (U2) — interview + audit log
+// ============================================
+
+export interface ClientInterview {
+  id: string
+  client_workspace_id: string
+  am_user_id: string | null
+  interview_date: string | null
+  transcript: string | null
+  interview_question_set: Record<string, unknown>
+  captured_answers: Record<string, unknown>
+  field_origin_flags: Record<string, boolean>
+  created_at: string
+  updated_at: string
+  archived_at: string | null
+}
+
+export type ClientWorkspaceAuditField =
+  | 'am_user_id'
+  | 'editorial_owner_name'
+  | 'next_refresh_due'
+  | 'definitive_transition'
+  // ─── New (editorial-guideline pipeline, U1) ───
+  // Widened in lockstep with the DB CHECK extension migration
+  // 20260511_extend_audit_log_for_editorial_guideline.sql.
+  | 'editorial_guideline_generated'
+  | 'editorial_guideline_approved'
+  | 'editorial_guideline_rolled_back'
+
+export interface ClientWorkspaceAuditEvent {
+  id: string
+  client_workspace_id: string
+  field: ClientWorkspaceAuditField
+  old_value: unknown
+  new_value: unknown
+  changed_by: string
+  changed_at: string
+}
+
+// ============================================
+// EDITORIAL GUIDELINES (U1)
+// ============================================
+//
+// Parent + version log for the per-client editorial guideline. Mirrors the
+// lenses → lens_versions shape used elsewhere in the Clients pipeline. See
+// supabase/migrations/20260511_create_editorial_guidelines.sql and
+// supabase/migrations/20260511_create_editorial_guideline_versions.sql for
+// the schema and column semantics.
+
+export interface EditorialGuideline {
+  id: string
+  client_workspace_id: string
+  created_at: string
+  // Nullable timestamp reserved for future soft-delete; unused in v1.
+  archived_at: string | null
+}
+
+// The seven status markers governing how each field was populated and
+// whether it has been confirmed.
+//
+// M7 (B6 review): the canonical declaration lives in
+// `src/lib/clients/editorial-guideline-types.ts` next to the rest of the
+// editorial-guideline detail types. This module re-exports it so older
+// callers that import from `@/types/database` keep compiling. Prefer
+// importing from `@/lib/clients/editorial-guideline-types` in new code.
+export type { StatusMarker } from '@/lib/clients/editorial-guideline-types'
+
+// Top-level shape of the JSONB payload stored in
+// editorial_guideline_versions.json_payload. Detail types — SectionValue,
+// FieldValueWithMarker, OperationalQuestionSet — are declared in U2's
+// schema-spec module (src/lib/clients/editorial-guideline-types.ts) and
+// re-exported as needed. This row-type module only fixes the top-level
+// shape so the persistence layer (U3) can type its JSONB reads/writes.
+export interface EditorialGuidelinePayload {
+  schema_version: 1
+  // Keyed by SectionDescriptor.id (e.g. 'section_3', 'appendix_a'). Value
+  // shape governed by U2's SectionValue type.
+  sections: Record<string, unknown>
+  // Populated by the Question Generator (U4). Null on freshly-seeded
+  // guidelines.
+  question_set: unknown | null
+  // Debounced auto-saved transcript paste; null when no transcript draft
+  // has been pasted in the current session.
+  transcript_draft: string | null
+  // ISO timestamp of the last successful extractor run; null on a
+  // never-extracted guideline.
+  last_extraction_at: string | null
+}
+
+export interface EditorialGuidelineVersion {
+  id: string
+  editorial_guideline_id: string
+  // Human-facing monotonic counter. Increments only on generation /
+  // extraction-merge / rollback.
+  version_number: number
+  json_payload: EditorialGuidelinePayload
+  // Computed at Approve time; null on draft rows.
+  rendered_markdown: string | null
+  is_current: boolean
+  is_approved: boolean
+  approved_by: string | null
+  approved_at: string | null
+  // Snapshot of approver display name at approval time.
+  approved_by_name: string | null
+  // Snapshot of `version` at the most recent approval; null until first
+  // approval. Used to compute the "Edits since approval" indicator.
+  version_at_approval: number | null
+  // CAS optimistic-lock token, bumped on every in-place draft edit.
+  version: number
+  created_by: string | null
+  created_at: string
+  updated_at: string
+  archived_at: string | null
 }
 
 export interface NewsArticle {

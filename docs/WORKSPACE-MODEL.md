@@ -1,10 +1,39 @@
 # Workspace Model — Schema, RLS & Migration
 
-**Last Updated: March 18, 2026**
+**Last Updated: May 13, 2026**
 
 ## Overview
 
 The workspace model transforms A47 from single-user SaaS into a multi-tenant agency platform. Each **client workspace** bundles a client's lens, brand kit, templates, social accounts, content library, and AI agent config under a single entity.
+
+## Two Ownership Models (PR #222, May 2026)
+
+Two access patterns now coexist on `client_workspaces`. Pick the right one for each new feature.
+
+| Model | Use for | Helper | RLS pattern |
+|-------|---------|--------|-------------|
+| **Single-owner** (original) | Auto-created signup workspaces, agent tool executors, content-generation routes where one human owns the workspace | `createWorkspaceScopedClient(workspaceId, userId)` | `created_by = auth.uid()` |
+| **Cross-staff visible** (Clients section) | `/clients` surface, 5-step pipeline routes, editorial guideline routes, Mission Control filter | `createStaffWorkspaceSession(workspaceId, staffUserId)` from `src/lib/workspace/staff-workspace-client.ts` | `is_staff(auth.uid())` on the new Clients-section tables; `client_workspaces` itself retains `created_by`-based RLS but is queried through the service client after staff verification |
+
+**Why both:** the original model is correct for product surfaces where workspace ownership is the privacy boundary (your dashboard, your runs, your content). The new model is correct for the internal agency surface where any A47 staff member must be able to pick up any client without explicit per-workspace ACLs. Per-client ACLs are out of scope for v1 of the Clients section.
+
+**Never collapse the two.** Agent tool executors still pass through `createWorkspaceScopedClient` even for cross-staff workspaces — the tool's privacy boundary is the human who triggered it, not workspace visibility.
+
+### `publishers.is_staff`
+
+Added in `20260511_add_is_staff_to_publishers.sql`. The `prevent_self_update_is_staff` trigger blocks direct PATCH writes to this column from `authenticated` role (allowlisted on `service_role`). Granting staff requires admin SQL or a service-role update path.
+
+The `is_staff(uid uuid)` SQL function (hardened with `SET search_path = public` in `20260512_harden_helper_functions_search_path.sql`) is the canonical staff check used by RLS policies and route helpers alike.
+
+### Clients-section `SECURITY DEFINER` RPCs
+
+The following functions are `SECURITY DEFINER` and **must** restrict EXECUTE to `service_role` only — they take caller identity as a parameter (not `auth.uid()`), so an open `authenticated` grant lets any signed-in user forge audit attribution and mutate cross-workspace state.
+
+- `promote_master_to_definitive(p_lens_id, p_version_id, p_user_id)` — Master House Lens Definitive flip + audit row. `REVOKE FROM authenticated` shipped in `20260513_revoke_promote_master_definitive_from_authenticated.sql` (originally granted to authenticated; sec-new-01).
+- `replace_current_editorial_guideline_version(...)` — atomic rollback path closing the zero-`is_current` window.
+- `try_acquire_api_lease(p_scope, p_ttl_seconds)` / `release_api_lease(p_scope)` — row-level lease backing `withAdvisoryLock`.
+
+Any new `SECURITY DEFINER` function on Clients-section tables that accepts caller identity as a parameter must follow the same `REVOKE` pattern. RLS doesn't help here — `SECURITY DEFINER` runs as the function owner, bypassing the policy stack.
 
 ## Entity Relationship
 

@@ -24,14 +24,15 @@ export default async function DashboardLayout({
     redirect('/auth/login')
   }
 
-  // Fetch header metrics + platform access flag in parallel
+  // Fetch header metrics + platform access flag + staff flag in parallel
   const [creditsResult, lensesResult, publisherResult] = await Promise.all([
     supabase.from('credits').select('balance').eq('publisher_id', user.id).single(),
     supabase.from('lenses').select('id', { count: 'exact', head: true }).eq('publisher_id', user.id).is('archived_at', null),
-    supabase.from('publishers').select('full_platform_access').eq('id', user.id).single(),
+    supabase.from('publishers').select('full_platform_access, is_staff').eq('id', user.id).single(),
   ])
 
   const isUnlocked = publisherResult.data?.full_platform_access ?? false
+  const isStaff = publisherResult.data?.is_staff ?? false
 
   // Auto-initialize credits for new users who don't have a row yet
   let creditBalance = creditsResult.data?.balance ?? null
@@ -55,7 +56,7 @@ export default async function DashboardLayout({
   return (
     <div className="flex h-screen w-full overflow-hidden bg-[#F9FAFB]">
       {/* Sidebar Navigation */}
-      <DashboardNav isUnlocked={isUnlocked} />
+      <DashboardNav isUnlocked={isUnlocked} isStaff={isStaff} />
 
       {/* Main Content Area — 80px offset for collapsed sidebar */}
       <div className="flex-1 flex flex-col h-screen overflow-hidden lg:pl-20 transition-all duration-300">
@@ -66,6 +67,7 @@ export default async function DashboardLayout({
               user={user}
               lensCount={lensesResult.count ?? 0}
               isUnlocked={isUnlocked}
+              isStaff={isStaff}
             />
 
             {/* Page Content */}
