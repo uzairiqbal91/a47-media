@@ -323,4 +323,100 @@ describe('<EditorialGuidelineEditor>', () => {
       expect.objectContaining({ type: 'stale' })
     )
   })
+
+  it("adv-02: stale response re-arms pending patch so user's typing isn't lost", async () => {
+    // Regression test for adv-02. The original flushSave drained
+    // pendingPatchRef before the await; on stale the snapshot was lost
+    // and a follow-up Reload wiped the AM's typing. The fix re-arms the
+    // snapshot back into pendingPatchRef so the next flush re-sends it.
+    let resolveFirst: ((v: { stale: true; currentVersion: number }) => void) | null = null
+    const onPatch = vi
+      .fn()
+      // First call: hang until we manually resolve with stale.
+      .mockImplementationOnce(
+        () =>
+          new Promise<{ stale: true; currentVersion: number }>(resolve => {
+            resolveFirst = resolve
+          }),
+      )
+      // Second call: succeed cleanly so the test can assert what was sent.
+      .mockResolvedValueOnce({
+        stale: false,
+        version: 2,
+        payload: emptyPayload(),
+      })
+
+    render(
+      <EditorialGuidelineEditor
+        workspaceId="w1"
+        guidelineId="g1"
+        payload={emptyPayload()}
+        version={1}
+        onPatch={onPatch}
+        onError={vi.fn()}
+        debounceMs={500}
+      />,
+    )
+
+    expandSection(/6\. Voice operational constraints/i)
+    const firstInput = document.getElementById(
+      'field-section_6-headline_word_count_target',
+    ) as HTMLInputElement
+    fireEvent.change(firstInput, { target: { value: '8-12' } })
+
+    // Fire the first debounced save; it hangs on the unresolved promise.
+    await act(async () => {
+      vi.advanceTimersByTime(500)
+    })
+    expect(onPatch).toHaveBeenCalledTimes(1)
+    const firstCallPatch = onPatch.mock.calls[0][0]
+    // Field keys in the patch shape are full dot-notation (sectionId.fieldKey)
+    // per handleFieldChange — NOT the bare field name.
+    expect(firstCallPatch).toMatchObject({
+      section_6: {
+        fields: expect.objectContaining({
+          'section_6.headline_word_count_target': { value: '8-12' },
+        }),
+      },
+    })
+
+    // Now resolve with stale. The fix should re-arm the snapshot into
+    // pendingPatchRef so the next debounce fire picks it back up.
+    await act(async () => {
+      if (resolveFirst) resolveFirst({ stale: true, currentVersion: 5 })
+      // Flush microtasks so the awaited stale-handling code runs.
+      await Promise.resolve()
+    })
+
+    // Type into a different field — the next save should include BOTH the
+    // re-armed snapshot AND the new keystroke. section_2 is used because
+    // its fields are editable single_line_text (section_1 is read-only
+    // metadata).
+    expandSection(/2\. Lens onboarding audit trail/i)
+    const secondInput = document.getElementById(
+      'field-section_2-onboarding_interview_duration',
+    ) as HTMLInputElement
+    fireEvent.change(secondInput, { target: { value: '45 minutes' } })
+
+    await act(async () => {
+      vi.advanceTimersByTime(500)
+    })
+
+    expect(onPatch).toHaveBeenCalledTimes(2)
+    const secondCallPatch = onPatch.mock.calls[1][0]
+    // The original field's typing must still be there (re-armed) alongside
+    // the newly-typed field.
+    expect(secondCallPatch).toMatchObject({
+      section_6: {
+        fields: expect.objectContaining({
+          'section_6.headline_word_count_target': { value: '8-12' },
+        }),
+      },
+      section_2: {
+        fields: expect.objectContaining({
+          'section_2.onboarding_interview_duration': { value: '45 minutes' },
+        }),
+      },
+    })
+  })
 })

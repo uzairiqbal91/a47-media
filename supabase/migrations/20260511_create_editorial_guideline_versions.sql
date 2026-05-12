@@ -38,9 +38,18 @@
 -- rollback). service_role bypasses RLS automatically.
 -- ============================================
 
+-- The FK on editorial_guideline_id → editorial_guidelines(id) is added in a
+-- separate migration (20260513_add_editorial_guideline_versions_fk.sql)
+-- because this file sorts alphabetically BEFORE
+-- 20260511_create_editorial_guidelines.sql ('_' < 's' at position 19), so a
+-- fresh-DB / CI / staging clone replay would fail with "relation
+-- editorial_guidelines does not exist" if the FK were inline here. The
+-- deferred FK migration is idempotent — prod already has the FK from the
+-- original inline definition (applied via manual Supabase MCP push) and the
+-- check skips re-creation there.
 CREATE TABLE IF NOT EXISTS editorial_guideline_versions (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  editorial_guideline_id uuid NOT NULL REFERENCES editorial_guidelines(id) ON DELETE CASCADE,
+  editorial_guideline_id uuid NOT NULL,
   version_number int NOT NULL,
   json_payload jsonb NOT NULL,
   rendered_markdown text,

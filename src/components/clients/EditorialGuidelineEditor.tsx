@@ -100,6 +100,42 @@ export type EditorialGuidelineEditorError =
   | { type: 'needs_tech_immutable'; message?: string; fieldKey?: string }
   | { type: 'network'; message?: string; fieldKey?: string }
 
+/**
+ * Re-arm a saved-snapshot patch back into `pendingPatchRef` after a failed
+ * save (stale, network error) so the user's typing isn't lost (adv-02).
+ *
+ * Newer keystrokes that arrived during the in-flight await sit in the ref
+ * and must win on per-field collision — so we merge the snapshot UNDER the
+ * current ref state. The merge is per-section + per-field: if the user
+ * re-typed the same field during the await, the newer value wins; any
+ * fields they didn't touch fall back to the snapshot.
+ *
+ * Module-level (not closed over component state) so React Strict Mode
+ * double-mounts and ref-identity quirks don't change behavior.
+ */
+function rearmPendingPatch(
+  pendingPatchRef: { current: EditorialGuidelineSectionsPatch },
+  snapshot: EditorialGuidelineSectionsPatch,
+) {
+  const current = pendingPatchRef.current
+  const remerged: EditorialGuidelineSectionsPatch = {}
+  // Start from the snapshot — every section the snapshot covers carries
+  // forward unless current overrides on a per-field basis.
+  for (const [sectionId, sectionPatch] of Object.entries(snapshot)) {
+    remerged[sectionId] = { fields: { ...sectionPatch.fields } }
+  }
+  // Layer current on top: newer keystrokes win on per-field collision.
+  for (const [sectionId, sectionPatch] of Object.entries(current)) {
+    const target = remerged[sectionId]
+    if (!target) {
+      remerged[sectionId] = { fields: { ...sectionPatch.fields } }
+    } else {
+      target.fields = { ...target.fields, ...sectionPatch.fields }
+    }
+  }
+  pendingPatchRef.current = remerged
+}
+
 export interface EditorialGuidelineEditorProps {
   workspaceId: string
   guidelineId: string
@@ -220,6 +256,12 @@ export function EditorialGuidelineEditor({
     try {
       const res = await onPatchRef.current(snapshot, 'am_inline')
       if ('stale' in res && res.stale) {
+        // adv-02: re-arm the snapshot so the user's typing isn't lost when
+        // they resolve the conflict. Newer keystrokes that arrived during
+        // the await sit in pendingPatchRef and must win on per-field
+        // collision — merge snapshot UNDER current so any field the user
+        // re-typed since the save started is preserved as the newer value.
+        rearmPendingPatch(pendingPatchRef, snapshot)
         onErrorRef.current({ type: 'stale' })
         return
       }
@@ -228,6 +270,9 @@ export function EditorialGuidelineEditor({
       setLocalPayload(res.payload)
       setLocalVersion(res.version)
     } catch (err) {
+      // adv-02: network failures also lose the snapshot if we don't re-arm.
+      // Same merge semantics — newer keystrokes win on collision.
+      rearmPendingPatch(pendingPatchRef, snapshot)
       const message =
         err instanceof Error ? err.message : 'Failed to save edits'
       onErrorRef.current({ type: 'network', message })
